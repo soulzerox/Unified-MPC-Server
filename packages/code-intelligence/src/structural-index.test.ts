@@ -188,7 +188,8 @@ describe('structural file discovery', () => {
     const { store, writes } = fakeStore();
 
     const empty = await indexStructuralWorkspace({ store, identity: head, repositoryRoot: root });
-    expect(empty).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    // The refusal cannot carry the report, so it must not lose its cause either.
+    expect(empty).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT', message: expect.stringContaining('1 files skipped') } });
 
     const failed = await indexStructuralWorkspace({
       store,
@@ -213,6 +214,7 @@ describe('structural file discovery', () => {
     expect(writes[0]?.records.map((record) => record.path)).toEqual(['src/a.ts', 'src/b.ts']);
     // The composite keeps the half discovery dropped, so a caller can see the coverage gap.
     expect(built.value.discovery.skippedPaths).toEqual(['notes.md']);
+    expect(built.value.generation.fileCount).toBe(2);
   });
 
   it('refuses through the injected reader, so the gate is testable without Git', async () => {

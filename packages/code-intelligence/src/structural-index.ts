@@ -202,7 +202,14 @@ export async function indexStructuralWorkspace(
   });
   if (!discovered.ok) return discovered;
   if (discovered.value.files.length === 0) {
-    return err(appError('INVALID_INPUT', 'structural discovery found no source files under the repository root'));
+    // The refusal cannot carry the report, so it carries the number that explains it:
+    // a tree whose code is only in unsupported extensions must not read as a tree with
+    // no code. Nothing is skipped silently, even on the path that stores nothing.
+    const skipped = discovered.value.skippedPaths.length;
+    return err(appError(
+      'INVALID_INPUT',
+      `structural discovery found no source files under the repository root (${skipped} files skipped as unsupported extensions)`,
+    ));
   }
   const built = await buildStructuralGeneration({ ...input, files: discovered.value.files });
   if (!built.ok) return built;

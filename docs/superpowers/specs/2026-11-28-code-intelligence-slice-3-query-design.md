@@ -94,13 +94,14 @@ page. The query surface never asks the store for "everything".
 4. **Unparsed is not empty.** `outlineOf` on a file with `parseError` returns the
    error and the (possibly empty) symbol list; `repoSummary` counts `unparsed`
    separately, so "no symbols because the file is broken" never reads as "file has
-   no symbols". Every cross-file lookup carries the same distinction beside its
+   no symbols". A lookup that scans many files carries the same distinction beside its
    items: `findSymbols`/`definitionsOf` and `dependentsOf` return a bounded
-   `unparsedPaths` list, `importsOf` carries the file's `parseError`, and `impactOf`
-   reports the unparsed dependents as well as each target's own parse error. A
-   lookup that could not read a file returns a list that may be short, and says so
-   instead of letting "not found" and "could not look" read the same. The list is
-   scoped to what the query actually looked at: a file the `pathPrefix` excluded, or
+   `unparsedPaths` list, and `impactOf` reports the unparsed dependents as well as each
+   target's own parse error. A lookup that answers about a single file carries that
+   file's own `parseError` instead of a list: `outlineOf`, `importsOf` and `calleesOf`.
+   Either way, a lookup that could not read a file says so, instead of letting "not
+   found" and "could not look" read the same. Where there is a list, it is scoped to
+   what the query actually looked at: a file the `pathPrefix` excluded, or
    the queried file itself in a dependent lookup, is not reported as a blind spot. It
    cannot narrow further than that — an unparsed file is reported even when the
    `name`/`kind`/`exported` filters exclude it from `items`, because its symbols are

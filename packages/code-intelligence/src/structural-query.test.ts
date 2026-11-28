@@ -380,6 +380,27 @@ describe('calleesOf', () => {
     expect(found.value).toBeUndefined();
   });
 
+  it('reports an empty list for a file that was looked at and calls nothing', () => {
+    const found = calleesOf([record({ path: 'a.ts', calls: [] })], { path: 'a.ts', limit: 5 });
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value).toEqual({ path: 'a.ts', items: [], truncated: false, callsRecorded: true });
+  });
+
+  it('carries a parse failure, so a short list is not read as a complete one', () => {
+    const found = calleesOf(
+      [record({ path: 'a.ts', parseError: 'Expression expected.', calls: [{ callee: 'run', startLine: 2 }] })],
+      { path: 'a.ts', limit: 5 },
+    );
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value).toMatchObject({
+      items: [{ callee: 'run', startLine: 2 }],
+      callsRecorded: true,
+      parseError: 'Expression expected.',
+    });
+  });
+
   it('says calls were not recorded instead of reporting an empty file', () => {
     const older: SourceStructuralRecord = record({ path: 'a.ts' });
     delete (older as { calls?: unknown }).calls;

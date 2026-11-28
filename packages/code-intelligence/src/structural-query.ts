@@ -313,6 +313,11 @@ export interface CalleesReport {
    * nothing was looked at, not because the file calls nothing.
    */
   readonly callsRecorded: boolean;
+  /**
+   * Present when the file could not be parsed. The parser recovers, so `items` can still
+   * hold calls — but the list may be short, and a caller must not read it as complete.
+   */
+  readonly parseError?: string;
 }
 
 /**
@@ -334,13 +339,25 @@ export function calleesOf(
   const record = records.find((entry) => entry.path === query.path);
   if (record === undefined) return ok(undefined);
   if (record.calls === undefined) {
-    return ok({ path: query.path, items: [], truncated: false, callsRecorded: false });
+    return ok({
+      path: query.path,
+      items: [],
+      truncated: false,
+      callsRecorded: false,
+      ...(record.parseError === undefined ? {} : { parseError: record.parseError }),
+    });
   }
   const items = [...record.calls]
     .sort((left, right) => left.startLine - right.startLine || compareCodeUnit(left.callee, right.callee))
     .map((call): CalleeHit => ({ callee: call.callee, startLine: call.startLine }));
   const page = paginate(items, limit.value);
-  return ok({ path: query.path, items: page.items, truncated: page.truncated, callsRecorded: true });
+  return ok({
+    path: query.path,
+    items: page.items,
+    truncated: page.truncated,
+    callsRecorded: true,
+    ...(record.parseError === undefined ? {} : { parseError: record.parseError }),
+  });
 }
 
 /** Call sites of `name`, one per file and line, labelled heuristic. */

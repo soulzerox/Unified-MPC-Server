@@ -25,11 +25,17 @@ Four statements, each distinguishable:
 | `callsRecorded: false` | the path is there, but the generation predates call recording |
 | `items: []`, `callsRecorded: true` | looked at, the file calls nothing |
 | `items` non-empty | those call sites |
+| `parseError` present | the file could not be parsed, so the list may be short |
 
 Items are ordered by line then callee name in code-unit order, `limit` is bounded
 1..2000 like every other query, and `truncated` says when it cut. No `heuristic` label
 here: the record holds the call site itself, so this is what the extractor saw, not a
 match against an unresolved specifier.
+
+`parseError` is carried for the same reason `callersOf` lists unparsed files: the parser
+recovers, so a broken file can still yield call sites, and a caller must not read that
+list as complete. `callsRecorded: true` plus no `parseError` is the only shape that
+claims completeness.
 
 ## Capability token
 
@@ -40,6 +46,7 @@ re-deriving them from the source made the immutable contract untested.
 
 ## Tests
 
-- four cases for `calleesOf`: ordering, unknown path, unrecorded generation, truncation,
-  plus empty path and out-of-range limit refused;
+- six cases for `calleesOf`: ordering, unknown path, a looked-at file that calls nothing,
+  unrecorded generation, a carried `parseError`, truncation, plus empty path and
+  out-of-range limit refused;
 - one case pinning the provides list and the manifest version.

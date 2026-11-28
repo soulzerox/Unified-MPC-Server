@@ -89,6 +89,12 @@ export interface HeritageReport {
   /** Files stored before heritage was recorded: no clause data at all. */
   readonly unrecordedPaths: readonly string[];
   readonly unrecordedTruncated: boolean;
+  /**
+   * Files with a clause whose supertype had no written identifier (`extends mixin(Base)`),
+   * so `items` may be missing a clause that does exist.
+   */
+  readonly unresolvedPaths: readonly string[];
+  readonly unresolvedTruncated: boolean;
 }
 
 export interface FileOutline {
@@ -186,7 +192,7 @@ function compareCodeUnit(left: string, right: string): number {
 }
 
 /** What a heritage lookup needs; narrower than the shared view so a caller can pass less. */
-export type HeritageRecordView = Pick<SourceStructuralRecord, 'path' | 'heritage' | 'parseError'>;
+export type HeritageRecordView = Pick<SourceStructuralRecord, 'path' | 'heritage' | 'heritageUnresolved' | 'parseError'>;
 
 /** What a caller lookup needs; narrower than the shared view so a caller can pass less. */
 export type CallableRecordView = Pick<SourceStructuralRecord, 'path' | 'calls' | 'parseError'>;
@@ -408,9 +414,11 @@ export function heritageOf(
   const hits: HeritageHit[] = [];
   const unparsed: string[] = [];
   const unrecorded: string[] = [];
+  const unresolved: string[] = [];
   const ordered = [...records].sort((left, right) => compareCodeUnit(left.path, right.path));
   for (const record of ordered) {
     if (record.parseError !== undefined) unparsed.push(record.path);
+    if (record.heritageUnresolved === true) unresolved.push(record.path);
     if (record.heritage === undefined) {
       unrecorded.push(record.path);
       continue;
@@ -430,6 +438,7 @@ export function heritageOf(
   const page = paginate(hits, limit.value);
   const unparsedPage = paginate(unparsed, limit.value);
   const unrecordedPage = paginate(unrecorded, limit.value);
+  const unresolvedPage = paginate(unresolved, limit.value);
   return ok({
     items: page.items,
     truncated: page.truncated,
@@ -437,6 +446,8 @@ export function heritageOf(
     unparsedTruncated: unparsedPage.truncated,
     unrecordedPaths: unrecordedPage.items,
     unrecordedTruncated: unrecordedPage.truncated,
+    unresolvedPaths: unresolvedPage.items,
+    unresolvedTruncated: unresolvedPage.truncated,
   });
 }
 

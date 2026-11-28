@@ -4,6 +4,7 @@ import type { SourceStructuralRecord, StructuralImport, StructuralSymbol } from 
 import {
   calleesOf,
   callersOf,
+  heritageOf,
   definitionsOf,
   dependentsOf,
   findSymbols,
@@ -33,6 +34,7 @@ function record(overrides: Partial<SourceStructuralRecord> = {}): SourceStructur
     symbols: [symbol()],
     imports: [],
     calls: [],
+    heritage: [],
     ...overrides,
   };
 }
@@ -419,5 +421,82 @@ describe('calleesOf', () => {
 
     expect(calleesOf([record()], { path: '', limit: 5 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     expect(calleesOf([record()], { path: 'a.ts', limit: 0 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+});
+
+describe('heritageOf', () => {
+  it('reports extends and implements hits separately, in path then line order', () => {
+    const found = heritageOf(
+      [
+        record({ path: 'b.ts', heritage: [{ relation: 'implements', name: 'Codec', startLine: 3 }] }),
+        record({
+          path: 'a.ts',
+          heritage: [
+            { relation: 'extends', name: 'Codec', startLine: 1 },
+            { relation: 'implements', name: 'Codec', startLine: 1 },
+          ],
+        }),
+      ],
+      { name: 'Codec', limit: 10 },
+    );
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.items).toEqual([
+      { path: 'a.ts', relation: 'extends', startLine: 1, resolution: 'heuristic' },
+      { path: 'a.ts', relation: 'implements', startLine: 1, resolution: 'heuristic' },
+      { path: 'b.ts', relation: 'implements', startLine: 3, resolution: 'heuristic' },
+    ]);
+  });
+
+  it('is exact, so a longer name is not a match', () => {
+    const found = heritageOf(
+      [record({ heritage: [{ relation: 'extends', name: 'Base2', startLine: 1 }] })],
+      { name: 'Base', limit: 5 },
+    );
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.items).toEqual([]);
+  });
+
+  it('separates a generation without heritage data from one with none', () => {
+    const older: SourceStructuralRecord = record({ path: 'old.ts' });
+    delete (older as { heritage?: unknown }).heritage;
+    const found = heritageOf([older, record({ path: 'new.ts', heritage: [] })], { name: 'Base', limit: 10 });
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.unrecordedPaths).toEqual(['old.ts']);
+    expect(found.value.items).toEqual([]);
+  });
+
+  it('carries a parse failure and bounds the diagnostic lists', () => {
+    const broken = record({ path: 'a.ts', parseError: 'Expression expected.', heritage: [] });
+    const found = heritageOf([broken], { name: 'Base', limit: 1 });
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.unparsedPaths).toEqual(['a.ts']);
+
+    const older = Array.from({ length: 3 }, (_, index) => {
+      const entry: SourceStructuralRecord = record({ path: `old${String(index)}.ts` });
+      delete (entry as { heritage?: unknown }).heritage;
+      return entry;
+    });
+    const bounded = heritageOf(older, { name: 'Base', limit: 2 });
+    if (!bounded.ok) throw new Error(bounded.error.message);
+    expect(bounded.value.unrecordedPaths).toHaveLength(2);
+    expect(bounded.value.unrecordedTruncated).toBe(true);
+  });
+
+  it('truncates hits and refuses a bad name or limit', () => {
+    const heritage = Array.from({ length: 4 }, (_, index) => ({
+      relation: 'extends' as const,
+      name: 'Base',
+      startLine: index + 1,
+    }));
+    const found = heritageOf([record({ heritage })], { name: 'Base', limit: 2 });
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.items).toHaveLength(2);
+    expect(found.value.truncated).toBe(true);
+
+    expect(heritageOf([record()], { name: '', limit: 5 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    expect(heritageOf([record()], { name: 'Base', limit: 0 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 });

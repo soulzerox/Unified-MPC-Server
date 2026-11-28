@@ -135,15 +135,25 @@ describe('structural generation builder', () => {
 
 describe('structural file discovery', () => {
   it('keeps only source files, dedupes them and orders them by code unit', async () => {
-    const listed = ['b.ts', 'a.ts', 'README.md', 'c.mts', 'b.ts', 'dist/d.js', 'UP.TS', ''];
+    const listed = ['b.ts', 'a.ts', 'README.md', 'c.mts', 'b.ts', 'dist/d.js', 'UP.TS', '', 'z.txt', 'A.MD', 'README.md', 'z.txt'];
     const discovered = await discoverStructuralFiles({
       repositoryRoot: '/nowhere',
       listFiles: async () => ok(listed),
     });
     if (!discovered.ok) throw new Error(discovered.error.message);
     expect(discovered.value.files).toEqual(['UP.TS', 'a.ts', 'b.ts', 'c.mts', 'dist/d.js']);
-    // A file the gate left out is named, not dropped; the empty entry never was a path.
-    expect(discovered.value.skippedPaths).toEqual(['README.md']);
+    // Empty entries are not paths; the rest of the skipped half dedupes and sorts like
+    // the admitted half, so the same file reached twice is named once.
+    expect(discovered.value.skippedPaths).toEqual(['A.MD', 'README.md', 'z.txt']);
+  });
+
+  it('answers an empty tree with two empty lists instead of an error', async () => {
+    const discovered = await discoverStructuralFiles({
+      repositoryRoot: '/nowhere',
+      listFiles: async () => ok([]),
+    });
+    if (!discovered.ok) throw new Error(discovered.error.message);
+    expect(discovered.value).toEqual({ files: [], skippedPaths: [] });
   });
 
   it('asks git which committed files exist, so ignored and uncommitted files stay out', async () => {

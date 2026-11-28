@@ -46,6 +46,24 @@ export interface DependentHit {
   readonly resolution: 'heuristic';
 }
 
+export interface CallHit {
+  readonly path: string;
+  readonly startLine: number;
+  /** Always `heuristic`: a stored callee name is not a resolved declaration. */
+  readonly resolution: 'heuristic';
+}
+
+export interface CallersReport {
+  readonly items: readonly CallHit[];
+  readonly truncated: boolean;
+  /**
+   * Files whose parse failed, so they contributed no call sites at all.
+   *
+   * Empty `items` plus a non-empty list here is "not looked at", not "not called".
+   */
+  readonly unparsedPaths: readonly string[];
+}
+
 export interface FileOutline {
   readonly path: string;
   readonly language: StructuralLanguage;
@@ -78,6 +96,12 @@ export interface SymbolQuery {
 
 export interface OutlineQuery {
   readonly path: string;
+}
+
+export interface CallersQuery {
+  /** The called name, exactly as the extractor recorded it (final identifier). */
+  readonly name: string;
+  readonly limit: number;
 }
 
 export interface PathQuery {
@@ -121,6 +145,9 @@ function compareCodeUnit(left: string, right: string): number {
   if (left === right) return 0;
   return left < right ? -1 : 1;
 }
+
+/** What a caller lookup needs; narrower than the shared view so a caller can pass less. */
+export type CallableRecordView = Pick<SourceStructuralRecord, 'path' | 'calls' | 'parseError'>;
 
 /** The subset every query reads; a stored record satisfies it. Exported so a caller can name it. */
 export type StructuralRecordView = Pick<
@@ -255,6 +282,28 @@ export function dependentsOf(records: readonly StructuralRecordView[], query: Pa
     }
   }
   return ok(paginate(hits, limit.value));
+}
+
+/** Call sites of `name`, one per file and line, labelled heuristic. */
+export function callersOf(records: readonly CallableRecordView[], query: CallersQuery): Result<CallersReport> {
+  const limit = validateLimit(query.limit);
+  if (!limit.ok) return limit;
+  if (typeof query.name !== 'string' || query.name.length === 0) {
+    return invalid('a caller lookup needs a name');
+  }
+
+  const hits: CallHit[] = [];
+  const unparsedPaths: string[] = [];
+  const ordered = [...records].sort((left, right) => compareCodeUnit(left.path, right.path));
+  for (const record of ordered) {
+    if (record.parseError !== undefined) unparsedPaths.push(record.path);
+    for (const call of [...record.calls].sort((left, right) => left.startLine - right.startLine)) {
+      if (call.callee !== query.name) continue;
+      hits.push({ path: record.path, startLine: call.startLine, resolution: 'heuristic' });
+    }
+  }
+  const page = paginate(hits, limit.value);
+  return ok({ items: page.items, truncated: page.truncated, unparsedPaths });
 }
 
 /** Counts per language, with unparsed files kept distinct from files without symbols. */

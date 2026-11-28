@@ -294,3 +294,38 @@ describe('structural extractor', () => {
     expect(result).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 });
+
+describe('call sites', () => {
+  it('records bare and member calls by their final identifier, and skips computed ones', async () => {
+    const contents = [
+      'declare const handler: () => void;',
+      'const key = "k";',
+      'export function run(): void {',
+      '  handler();',
+      '  api.handler();',
+      '  handlers[key]();',
+      '  handler(); handler();',
+      '}',
+      '',
+    ].join('\n');
+
+    const extracted = await extractStructuralRecord({ path: 'a.ts', identity, contents });
+
+    if (!extracted.ok) throw new Error(extracted.error.message);
+    expect(extracted.value.calls).toEqual([
+      { callee: 'handler', startLine: 4 },
+      { callee: 'handler', startLine: 5 },
+      { callee: 'handler', startLine: 7 },
+    ]);
+  });
+
+  it('is deterministic: the same bytes produce the same call list twice', async () => {
+    const contents = 'export function a() { b(); c(); }\nexport function b() { c(); }\n';
+
+    const first = await extractStructuralRecord({ path: 'a.ts', identity, contents });
+    const second = await extractStructuralRecord({ path: 'a.ts', identity, contents });
+
+    if (!first.ok || !second.ok) throw new Error('extraction failed');
+    expect(first.value.calls).toEqual(second.value.calls);
+  });
+});

@@ -21,7 +21,12 @@ import type { SourceStructuralRecord } from './structural-extractor.js';
 
 export type { SourceStructuralRecord } from './structural-extractor.js';
 
-export const STRUCTURAL_RECORD_SCHEMA_VERSION = 1;
+/**
+ * Bumped with the record shape, not with the file format: a generation stored without
+ * `calls` would read as "this file calls nothing", which is a different claim from
+ * "this build did not look". Version 2 adds `calls`.
+ */
+export const STRUCTURAL_RECORD_SCHEMA_VERSION = 2;
 
 export interface StructuralGeneration {
   readonly identity: CanonicalSourceIdentity;

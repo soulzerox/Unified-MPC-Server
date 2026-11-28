@@ -29,7 +29,15 @@ const generation: StructuralGeneration = {
 };
 
 function record(path: string): SourceStructuralRecord {
-  return { path, identity, fingerprint: 'sha256:' + '2'.repeat(64), language: 'typescript', symbols: [], imports: [] };
+  return {
+    path,
+    identity,
+    fingerprint: 'sha256:' + '2'.repeat(64),
+    language: 'typescript',
+    symbols: [],
+    imports: [],
+    calls: [],
+  };
 }
 
 function fakeStore(records: readonly SourceStructuralRecord[], options: { readonly missing?: boolean } = {}): {

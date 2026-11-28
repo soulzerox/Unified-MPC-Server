@@ -5,7 +5,11 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
-import { buildStructuralGeneration, type SourceStructuralRecord } from '@unified-mpc/code-intelligence';
+import {
+  STRUCTURAL_RECORD_SCHEMA_VERSION,
+  buildStructuralGeneration,
+  type SourceStructuralRecord,
+} from '@unified-mpc/code-intelligence';
 import { SqliteDatabase } from './database.js';
 import { SqliteStructuralRecordStore } from './structural-record-repository.js';
 import { STRUCTURAL_RECORD_MIGRATION_SQL } from './migrations/structural-record-migration.js';
@@ -46,7 +50,11 @@ describe('SqliteStructuralRecordStore', () => {
       const written = await records.writeGeneration({ identity, records: records2 });
       if (!written.ok) throw new Error(written.error.message);
 
-      expect(written.value).toMatchObject({ schemaVersion: 1, fileCount: 2, writtenAt: NOW.toISOString() });
+      expect(written.value).toMatchObject({
+        schemaVersion: STRUCTURAL_RECORD_SCHEMA_VERSION,
+        fileCount: 2,
+        writtenAt: NOW.toISOString(),
+      });
 
       const read = await records.readGeneration(identity);
       expect(read).toMatchObject({ ok: true, value: { fileCount: 2, writtenAt: NOW.toISOString() } });
@@ -267,7 +275,7 @@ describe('SqliteStructuralRecordStore', () => {
       if (!written.ok) throw new Error(written.error.message);
       database.connection
         .prepare('UPDATE structural_record_generations SET schema_version = ? WHERE generation_id = ?')
-        .run(2, written.value.generationId);
+        .run(STRUCTURAL_RECORD_SCHEMA_VERSION + 1, written.value.generationId);
 
       const read = await records.readRecords({ generationId: written.value.generationId, limit: 10 });
       expect(read).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });

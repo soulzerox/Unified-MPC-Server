@@ -50,6 +50,20 @@ export interface StructuralSymbol {
   readonly exported: boolean;
 }
 
+/**
+ * One call site, by the name it calls.
+ *
+ * `callee` is the final identifier of the callee expression, so `a.b()` and `b()` both
+ * record `b`. Resolving that name to a declaration needs provenance this slice does not
+ * have, so a hit is a lead, not a proof — see `callersOf`.
+ */
+export interface StructuralCall {
+  /** The called name as written; never empty, never a computed key. */
+  readonly callee: string;
+  /** 1-based line of the call expression. */
+  readonly startLine: number;
+}
+
 export interface StructuralImport {
   /** The specifier as written, un-resolved. */
   readonly specifier: string;
@@ -66,6 +80,8 @@ export interface SourceStructuralRecord {
   readonly language: StructuralLanguage;
   readonly symbols: readonly StructuralSymbol[];
   readonly imports: readonly StructuralImport[];
+  /** Call sites in source order, identical `(callee, line)` pairs collapsed. */
+  readonly calls: readonly StructuralCall[];
   /** Present only when the file could not be parsed; the record still exists. */
   readonly parseError?: string;
 }
@@ -265,6 +281,41 @@ function collectImports(source: ts.SourceFile): readonly StructuralImport[] {
   return imports.sort((left, right) => left.startLine - right.startLine || compareText(left.specifier, right.specifier));
 }
 
+/**
+ * Call sites, by the name called.
+ *
+ * Only a bare identifier or one property access is named: `foo()` records `foo` and
+ * `a.b()` records `b`. A computed call (`a[key]()`), a call on an expression
+ * (`(await f)()`, `f()()`) has no name to record and is skipped rather than guessed at,
+ * which is why a missing hit never proves a function is uncalled.
+ */
+function collectCalls(source: ts.SourceFile): readonly StructuralCall[] {
+  const calls: StructuralCall[] = [];
+  const seen = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const callee = calleeNameOf(node.expression);
+      if (callee !== undefined) {
+        const startLine = lineOf(source, node.getStart(source));
+        const key = `${String(startLine)}\0${callee}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          calls.push({ callee, startLine });
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return calls.sort((left, right) => left.startLine - right.startLine || compareText(left.callee, right.callee));
+}
+
+function calleeNameOf(expression: ts.Expression): string | undefined {
+  if (ts.isIdentifier(expression)) return expression.text;
+  if (ts.isPropertyAccessExpression(expression) && ts.isIdentifier(expression.name)) return expression.name.text;
+  return undefined;
+}
+
 function parseErrorOf(source: ts.SourceFile): string | undefined {
   // `parseDiagnostics` is the parser's own list; the public `SourceFile` type
   // does not expose it, and building a Program just to read it would need a
@@ -296,6 +347,7 @@ export function extractStructuralRecord(
     language: known.language,
     symbols: collectSymbols(source),
     imports: collectImports(source),
+    calls: collectCalls(source),
     ...(parseError === undefined ? {} : { parseError }),
   });
 }

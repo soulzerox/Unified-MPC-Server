@@ -44,6 +44,7 @@ export const CODE_INTELLIGENCE_PROVIDES = [
   'code_definitions',
   'code_imports',
   'code_dependents',
+  'code_callers',
   'code_repo_summary',
 ] as const;
 

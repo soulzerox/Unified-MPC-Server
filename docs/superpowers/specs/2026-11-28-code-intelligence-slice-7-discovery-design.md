@@ -57,16 +57,19 @@ indexStructuralWorkspace({ store, identity, repositoryRoot, listFiles? })
 - duplicates collapse and both lists are code-unit sorted, the order every query
   documents;
 - `skippedPaths` names the files the extension gate left out. The gate is the only
-  silent drop in discovery — an unreadable, non-UTF-8, absolute, escaping or non-regular
-  path is refused with an error — so a caller can tell "this tree is fully covered"
-  from "the code is in a language this subsystem does not read". A tree with neither
-  source files nor other files is `{ files: [], skippedPaths: [] }`;
+  silent drop on the way from index to generation — a path that is absolute, escapes the
+  root, is unreadable, is not a regular file or is not valid UTF-8 is refused by
+  `extractStructuralRecords` with an error, never skipped — so a caller can tell "this
+  tree is fully covered" from "the code is in a language this subsystem does not read".
+  A tree with neither source files nor other files is `{ files: [], skippedPaths: [] }`;
 - a producer that is not a Git worktree is `INVALID_INPUT` from Git with its message,
   not an empty list;
-- `discoverStructuralFiles` may return `ok({ files: [] })`: a tree with no source files
+- `discoverStructuralFiles` may return `ok({ files: [], skippedPaths: [] })`: a tree with no source files
   has no structural evidence, and that is an answer. `indexStructuralWorkspace` is the
   one that refuses an empty generation, because storing it would be immutable evidence
-  that the tree has no code;
+  that the tree has no code. That refusal cannot carry the report, so it names how many
+  files the gate skipped: a tree whose code is only in unsupported extensions must not
+  read as a tree with no code;
 - `indexStructuralWorkspace` refuses a dirty worktree, a `HEAD` that is not the
   identity's commit, and a root that is not the worktree toplevel;
 - `listFiles` is injectable so the filter and order are testable without spawning Git.

@@ -79,10 +79,12 @@ export interface StructuralDiscovery {
   /** Admitted source paths, deduplicated and code-unit sorted; a generation's `files`. */
   readonly files: readonly string[];
   /**
-   * Paths the extension gate excluded, code-unit sorted.
+   * Paths the extension gate excluded, deduplicated and code-unit sorted.
    *
-   * The gate is the only silent drop left in discovery: an unreadable, non-UTF-8,
-   * absolute, escaping or non-regular path is refused with an error, never skipped.
+   * The gate is the only silent drop on the way from index to generation: a path that
+   * is absolute, escapes the root, is unreadable, is not a regular file or is not valid
+   * UTF-8 is refused by `extractStructuralRecords` with an error, never skipped. The
+   * refusal lives there, not here, because discovery only reads a list of names.
    */
   readonly skippedPaths: readonly string[];
 }
@@ -200,7 +202,14 @@ export async function indexStructuralWorkspace(
   });
   if (!discovered.ok) return discovered;
   if (discovered.value.files.length === 0) {
-    return err(appError('INVALID_INPUT', 'structural discovery found no source files under the repository root'));
+    // The refusal cannot carry the report, so it carries the number that explains it:
+    // a tree whose code is only in unsupported extensions must not read as a tree with
+    // no code. Nothing is skipped silently, even on the path that stores nothing.
+    const skipped = discovered.value.skippedPaths.length;
+    return err(appError(
+      'INVALID_INPUT',
+      `structural discovery found no source files under the repository root (${skipped} files skipped as unsupported extensions)`,
+    ));
   }
   const built = await buildStructuralGeneration({ ...input, files: discovered.value.files });
   if (!built.ok) return built;

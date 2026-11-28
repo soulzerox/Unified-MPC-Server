@@ -26,7 +26,9 @@ ImpactReport
                    parseError?        the symbols are then partial
                    symbolsTruncated / dependentsTruncated
   missingPaths[]: changed paths the generation does not carry
+  unparsedPaths[]: dependents that failed to parse, so a dependent list may be short
   truncated:      targets or missingPaths were cut to `limit`
+  unparsedTruncated: the unparsedPaths list itself was cut
 ```
 
 Rules:
@@ -38,7 +40,8 @@ Rules:
 - **a missing path is reported.** A changed file the generation does not carry is
   `missingPaths`, never an implicit "unaffected".
 - **a parse error stays visible.** The target keeps the error, so a partial symbol
-  list cannot read as a complete one.
+  list cannot read as a complete one; the report also lists the dependents that
+  failed to parse, so a short dependent list is not mistaken for "nothing imports it".
 - **every list is bounded.** `changedPaths` set semantics: duplicates collapse, output
   is sorted by code unit. `limit` bounds targets, symbols, dependents and missing
   paths; `truncated` reports a cut to targets or missing paths, and each target carries

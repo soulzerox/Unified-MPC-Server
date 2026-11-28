@@ -88,7 +88,12 @@ page. The query surface never asks the store for "everything".
 4. **Unparsed is not empty.** `outlineOf` on a file with `parseError` returns the
    error and the (possibly empty) symbol list; `repoSummary` counts `unparsed`
    separately, so "no symbols because the file is broken" never reads as "file has
-   no symbols".
+   no symbols". Every cross-file lookup carries the same distinction beside its
+   items: `findSymbols`/`definitionsOf` and `dependentsOf` return a bounded
+   `unparsedPaths` list, `importsOf` carries the file's `parseError`, and `impactOf`
+   reports the unparsed dependents as well as each target's own parse error. A
+   lookup that could not read a file returns a list that may be short, and says so
+   instead of letting "not found" and "could not look" read the same.
 5. **No semantic claims.** `dependentsOf` matches a stored, *un-resolved* specifier
    against the requested path and marks every hit `resolution: 'heuristic'`. It does
    not claim to resolve `./b.js` to `b.ts`; that mapping needs a resolution slice

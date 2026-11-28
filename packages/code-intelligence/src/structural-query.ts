@@ -153,7 +153,9 @@ export interface QueryPage<T> {
  * The files a lookup could not fully read, bounded by the same `limit` as its page.
  *
  * "Not found" and "could not look" are different answers: a parse failure means the list
- * may be short, so every cross-file lookup carries this beside its items.
+ * may be short, so a lookup that scans many files carries this beside its items. A lookup
+ * that answers about one file carries that file's own `parseError` instead, because a
+ * single broken file is not a list.
  */
 export interface UnparsedPage {
   /** Files whose parse failed; their contribution to `items` may be incomplete. */
@@ -306,7 +308,7 @@ function paginate<T>(items: readonly T[], limit: number): QueryPage<T> {
     : { items, truncated: false };
 }
 
-/** The bounded pair of fields every answer that may have read a broken file carries. */
+/** The bounded pair of fields a multi-file answer carries when it may have read a broken file. */
 function boundedUnparsed(paths: readonly string[], limit: number): UnparsedPage {
   const page = paginate(paths, limit);
   return { unparsedPaths: page.items, unparsedTruncated: page.truncated };

@@ -100,8 +100,11 @@ page. The query surface never asks the store for "everything".
    reports the unparsed dependents as well as each target's own parse error. A
    lookup that could not read a file returns a list that may be short, and says so
    instead of letting "not found" and "could not look" read the same. The list is
-   scoped to what the query actually looked at: a file the filter excluded, or the
-   queried file itself in a dependent lookup, is not reported as a blind spot.
+   scoped to what the query actually looked at: a file the `pathPrefix` excluded, or
+   the queried file itself in a dependent lookup, is not reported as a blind spot. It
+   cannot narrow further than that — an unparsed file is reported even when the
+   `name`/`kind`/`exported` filters exclude it from `items`, because its symbols are
+   unknown, which is exactly why the list exists.
 5. **No semantic claims.** `dependentsOf` matches a stored, *un-resolved* specifier
    against the requested path and marks every hit `resolution: 'heuristic'`. It does
    not claim to resolve `./b.js` to `b.ts`; that mapping needs a resolution slice

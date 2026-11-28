@@ -369,5 +369,16 @@ describe('heritage', () => {
 
     if (!extracted.ok) throw new Error(extracted.error.message);
     expect(extracted.value.heritage).toEqual([]);
+    expect(extracted.value.heritageUnresolved).toBe(false);
+  });
+
+  it('flags an unnamed supertype instead of letting it look like no clause', async () => {
+    const contents = ['function mixin(base: unknown): new () => object { return base as new () => object; }', 'export class Mixed extends mixin(Object) { }', ''].join('\n');
+
+    const extracted = await extractStructuralRecord({ path: 'a.ts', identity, contents });
+
+    if (!extracted.ok) throw new Error(extracted.error.message);
+    expect(extracted.value.heritage).toEqual([]);
+    expect(extracted.value.heritageUnresolved).toBe(true);
   });
 });

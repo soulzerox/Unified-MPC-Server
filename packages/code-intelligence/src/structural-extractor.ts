@@ -104,12 +104,21 @@ export interface SourceStructuralRecord {
    */
   readonly calls?: readonly StructuralCall[];
   /**
-   * `extends` / `implements` clauses, in source order.
+   * `extends` / `implements` clauses, in line then relation then name order.
    *
    * Optional for the same reason as `calls`: a generation written before heritage was
    * recorded has no field, and absence must stay distinguishable from "no clause".
    */
   readonly heritage?: readonly StructuralHeritage[];
+  /**
+   * True when at least one heritage clause named its supertype through an expression
+   * with no written identifier — `extends mixin(Base)`, `extends (B as Any)` — so
+   * `heritage` is incomplete for this file rather than empty.
+   *
+   * Absent on a generation written before this flag existed; `heritage` present but
+   * flag absent means "no unnamed clause was seen", which older records cannot claim.
+   */
+  readonly heritageUnresolved?: boolean;
   /** Present only when the file could not be parsed; the record still exists. */
   readonly parseError?: string;
 }
@@ -322,7 +331,7 @@ function collectCalls(source: ts.SourceFile): readonly StructuralCall[] {
   const seen = new Set<string>();
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
-      const callee = calleeNameOf(node.expression);
+      const callee = writtenNameOf(node.expression);
       if (callee !== undefined) {
         const startLine = lineOf(source, node.getStart(source));
         const key = `${String(startLine)}\0${callee}`;
@@ -343,40 +352,49 @@ function collectCalls(source: ts.SourceFile): readonly StructuralCall[] {
  *
  * A clause entry is recorded by its final identifier (`A.B` -> `B`) and its line. Type
  * arguments are not recorded: `Foo<Bar>` names `Foo` as the relationship, and the
- * arguments are a different question.
+ * arguments are a different question. A supertype written as anything else — a mixin
+ * call, an `as` assertion — has no name to store, so it is counted as unresolved
+ * instead of silently shrinking the list.
  */
-function collectHeritage(source: ts.SourceFile): readonly StructuralHeritage[] {
+function collectHeritage(source: ts.SourceFile): {
+  readonly heritage: readonly StructuralHeritage[];
+  readonly unresolved: boolean;
+} {
   const heritage: StructuralHeritage[] = [];
+  let unresolved = false;
   const visit = (node: ts.Node): void => {
     if (ts.isClassLike(node) || ts.isInterfaceDeclaration(node)) {
       for (const clause of node.heritageClauses ?? []) {
         const relation = clause.token === ts.SyntaxKind.ImplementsKeyword ? 'implements' : 'extends';
         for (const type of clause.types) {
-          const name = entityNameOf(type.expression);
-          if (name !== undefined) {
-            heritage.push({ relation, name, startLine: lineOf(source, type.getStart(source)) });
+          const name = writtenNameOf(type.expression);
+          if (name === undefined) {
+            unresolved = true;
+            continue;
           }
+          heritage.push({ relation, name, startLine: lineOf(source, type.getStart(source)) });
         }
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return heritage.sort(
-    (left, right) =>
-      left.startLine - right.startLine ||
-      compareText(left.relation, right.relation) ||
-      compareText(left.name, right.name),
-  );
+  return {
+    heritage: heritage.sort(
+      (left, right) =>
+        left.startLine - right.startLine ||
+        compareText(left.relation, right.relation) ||
+        compareText(left.name, right.name),
+    ),
+    unresolved,
+  };
 }
 
-function entityNameOf(expression: ts.Expression): string | undefined {
-  if (ts.isIdentifier(expression)) return expression.text;
-  if (ts.isPropertyAccessExpression(expression) && ts.isIdentifier(expression.name)) return expression.name.text;
-  return undefined;
-}
-
-function calleeNameOf(expression: ts.Expression): string | undefined {
+/**
+ * The identifier a reader would say was written, for a call target or a supertype:
+ * `f` for `f()`, `b` for `a.b()`, `Base` for `pkg.Base`.
+ */
+function writtenNameOf(expression: ts.Expression): string | undefined {
   if (ts.isIdentifier(expression)) return expression.text;
   if (ts.isPropertyAccessExpression(expression) && ts.isIdentifier(expression.name)) return expression.name.text;
   return undefined;
@@ -406,6 +424,7 @@ export function extractStructuralRecord(
   }
   const source = ts.createSourceFile(options.path, options.contents, ts.ScriptTarget.Latest, true, known.kind);
   const parseError = parseErrorOf(source);
+  const heritage = collectHeritage(source);
   return ok({
     path: toPosix(options.path),
     identity: options.identity,
@@ -414,7 +433,8 @@ export function extractStructuralRecord(
     symbols: collectSymbols(source),
     imports: collectImports(source),
     calls: collectCalls(source),
-    heritage: collectHeritage(source),
+    heritage: heritage.heritage,
+    heritageUnresolved: heritage.unresolved,
     ...(parseError === undefined ? {} : { parseError }),
   });
 }

@@ -458,6 +458,25 @@ describe('heritageOf', () => {
     expect(found.value.items).toEqual([]);
   });
 
+  it('lists a file whose clause had no written name, so the omission is visible', () => {
+    const found = heritageOf(
+      [record({ path: 'a.ts', heritage: [], heritageUnresolved: true })],
+      { name: 'Base', limit: 5 },
+    );
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value).toEqual({
+      items: [],
+      truncated: false,
+      unparsedPaths: [],
+      unparsedTruncated: false,
+      unrecordedPaths: [],
+      unrecordedTruncated: false,
+      unresolvedPaths: ['a.ts'],
+      unresolvedTruncated: false,
+    });
+  });
+
   it('separates a generation without heritage data from one with none', () => {
     const older: SourceStructuralRecord = record({ path: 'old.ts' });
     delete (older as { heritage?: unknown }).heritage;

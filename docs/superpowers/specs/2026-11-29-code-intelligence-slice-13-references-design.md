@@ -30,8 +30,16 @@ A *use* is a name the file reads: an expression, a type annotation, a JSX tag. N
 | `a.b`'s `b`, `import { a as b }`'s specifiers | a member name and a local binding are not free names |
 | an object key (`{ key: value }`) | the key is not a read of `key` |
 | labels, `x is T`'s parameter name | not names being used |
+| `import.meta`'s `meta`, `new.target`'s `target` | keywords that happen to have a name shape |
+| both halves of `<ns:Tag>` / `<a ns:attr>` | the namespace is syntax, not a name |
 
-Shorthand `{ x }` **is** a use — it reads `x`.
+Shorthand `{ x }` **is** a use — it reads `x`, and so is the expression inside a JSX tag.
+
+**Barrel blind spot.** `export { Base } from './base.js'` forwards a name: the specifier is
+skipped, so a file that only re-exports records `references: []` even though it mentions
+`Base`. The module edge is still visible in `imports`, so `dependentsOf('./base.js')` finds
+the barrel; only `referencesOf` cannot see through it. Resolving this needs a re-export
+edge, which belongs with the provenance work #131 names, not with a list of identifier uses.
 
 `references` is optional and `STRUCTURAL_RECORD_SCHEMA_VERSION` stays 1, for the reason
 slices 9 and 11 established: a bump makes every already-indexed identity both unreadable and
@@ -53,6 +61,9 @@ referencesOf(records, { name, limit })
 - every hit is `heuristic`: shadowing is not resolved, so a local `X` and an imported `X`
   both record `X`, and a hit is a lead rather than proof of which declaration was meant.
 
+The repo map's per-file entry gained `references`, beside `calls` and `heritage`, so a
+count for every recorded list is available from the same answer.
+
 ## Capability
 
 `code_references` joins the token list and the lane moves to `version: 5`, because a
@@ -63,7 +74,9 @@ literals.
 
 - extractor: a file mixing imports, declarations, a heritage clause, member access, an
   object key, shorthand, a type annotation and a parameter use — exactly the nine expected
-  names at their first lines; a file with no name use records `[]`;
+  names at their first lines; a file with no name use records `[]`; labels, a type-predicate
+  parameter and `import.meta` are skipped; a JSX namespace is skipped while its expression
+  is kept;
 - query: one hit per file in path order and exactness, unrecorded vs empty, carried
   `parseError`, truncation, bad name and out-of-range limit refused;
 - capability: pinned token list and version.

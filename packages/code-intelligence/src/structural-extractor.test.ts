@@ -421,4 +421,34 @@ describe('references', () => {
     if (!extracted.ok) throw new Error(extracted.error.message);
     expect(extracted.value.references).toEqual([]);
   });
+
+  it('skips labels, a type predicate parameter and import.meta, and keeps the real uses', async () => {
+    const contents = [
+      'const meta = import.meta;',
+      'label: for (;;) { continue label; }',
+      'function isString(value: unknown): value is string {',
+      '  return Boolean(value);',
+      '}',
+      '',
+    ].join('\n');
+
+    const extracted = await extractStructuralRecord({ path: 'a.ts', identity, contents });
+
+    if (!extracted.ok) throw new Error(extracted.error.message);
+    expect(extracted.value.references).toEqual([
+      { name: 'Boolean', startLine: 4 },
+      { name: 'value', startLine: 4 },
+    ]);
+  });
+
+  it('skips both halves of a JSX namespace and keeps the expression inside', async () => {
+    const extracted = await extractStructuralRecord({
+      path: 'a.tsx',
+      identity,
+      contents: 'export const el = <ns:Tag>{value}</ns:Tag>;\n',
+    });
+
+    if (!extracted.ok) throw new Error(extracted.error.message);
+    expect(extracted.value.references).toEqual([{ name: 'value', startLine: 1 }]);
+  });
 });

@@ -404,6 +404,10 @@ function isReferenceUse(node: ts.Identifier): boolean {
   if (ts.isQualifiedName(parent) && parent.right === node) return false;
   if (ts.isPropertyAssignment(parent) && parent.name === node) return false;
   if (ts.isJsxAttribute(parent) && parent.name === node) return false;
+  // `import.meta`'s `meta` and `new.target`'s `target` are keywords with a name shape.
+  if (ts.isMetaProperty(parent) && parent.name === node) return false;
+  // `<ns:Tag>` / `<a ns:attr>`: both halves of a namespace are syntax, not names.
+  if (ts.isJsxNamespacedName(parent)) return false;
   // The name being introduced is a declaration, not a use. Any other identifier in the
   // same node — an initializer, a default value — is a use.
   if (

@@ -162,6 +162,7 @@ describe('structural query', () => {
           symbols: [symbol(), symbol({ startLine: 2 })],
           imports: [{ specifier: './light.js', kind: 'static', startLine: 1 }],
           calls: [{ callee: 'run', startLine: 3 }],
+          references: [{ name: 'run', startLine: 3 }],
         }),
         older,
       ],
@@ -177,6 +178,7 @@ describe('structural query', () => {
       imports: 1,
       calls: 1,
       heritage: 0,
+      references: 1,
     });
     expect(mapped.value.files[1]).toEqual({ path: 'older.ts', language: 'typescript', symbols: 1, imports: 0, heritage: 0 });
   });

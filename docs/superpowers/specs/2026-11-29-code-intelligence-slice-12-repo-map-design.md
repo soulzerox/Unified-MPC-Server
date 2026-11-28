@@ -20,6 +20,7 @@ interface RepoMapEntry {
   readonly imports: number;
   readonly calls?: number;      // absent when the generation predates call recording
   readonly heritage?: number;   // absent when the generation predates heritage recording
+  readonly references?: number; // added by slice 13
   readonly heritageUnresolved?: boolean;  // true: `heritage` is a lower bound
   readonly parseError?: string;           // present: counts are what a recovering parser saw
 }

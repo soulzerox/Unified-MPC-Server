@@ -141,7 +141,9 @@ describe('structural file discovery', () => {
       listFiles: async () => ok(listed),
     });
     if (!discovered.ok) throw new Error(discovered.error.message);
-    expect(discovered.value).toEqual(['UP.TS', 'a.ts', 'b.ts', 'c.mts', 'dist/d.js']);
+    expect(discovered.value.files).toEqual(['UP.TS', 'a.ts', 'b.ts', 'c.mts', 'dist/d.js']);
+    // A file the gate left out is named, not dropped; the empty entry never was a path.
+    expect(discovered.value.skippedPaths).toEqual(['README.md']);
   });
 
   it('asks git which committed files exist, so ignored and uncommitted files stay out', async () => {
@@ -157,7 +159,9 @@ describe('structural file discovery', () => {
 
     const discovered = await discoverStructuralFiles({ repositoryRoot: root });
     if (!discovered.ok) throw new Error(discovered.error.message);
-    expect(discovered.value).toEqual(['a.ts']);
+    // `notes.md` was never `git add`ed, so discovery never saw it; the tracked
+    // `.gitignore` is the one file the extension gate left out.
+    expect(discovered.value).toEqual({ files: ['a.ts'], skippedPaths: ['.gitignore'] });
   });
 
   it('refuses a directory git cannot read', async () => {
@@ -190,12 +194,15 @@ describe('structural file discovery', () => {
     const { root, identity: head } = await committedRepo({
       'src/a.ts': 'export const a = 1;\n',
       'src/b.ts': 'export const b = 2;\n',
+      'notes.md': '# notes\n',
     });
     const { store, writes } = fakeStore();
 
     const built = await indexStructuralWorkspace({ store, identity: head, repositoryRoot: root });
     if (!built.ok) throw new Error(built.error.message);
     expect(writes[0]?.records.map((record) => record.path)).toEqual(['src/a.ts', 'src/b.ts']);
+    // The composite keeps the half discovery dropped, so a caller can see the coverage gap.
+    expect(built.value.discovery.skippedPaths).toEqual(['notes.md']);
   });
 
   it('refuses through the injected reader, so the gate is testable without Git', async () => {
@@ -261,12 +268,13 @@ describe('source extension coupling', () => {
 
     const discovered = await discoverStructuralFiles({ repositoryRoot: root });
     if (!discovered.ok) throw new Error(discovered.error.message);
-    expect(discovered.value).toEqual(extensions.map((extension) => `src/file.${extension}`).sort());
+    expect(discovered.value.files).toEqual(extensions.map((extension) => `src/file.${extension}`).sort());
+    expect(discovered.value.skippedPaths).toEqual([]);
 
     const extracted = await extractStructuralRecords({
       repositoryRoot: root,
       identity,
-      files: discovered.value,
+      files: discovered.value.files,
     });
     if (!extracted.ok) throw new Error(extracted.error.message);
     expect(extracted.value).toHaveLength(extensions.length);

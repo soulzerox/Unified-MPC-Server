@@ -68,6 +68,25 @@ export async function buildStructuralGeneration(
 /** Lists repository files; injected so discovery is testable without a Git binary. */
 export type StructuralFileLister = (repositoryRoot: string) => Promise<Result<readonly string[]>>;
 
+/**
+ * What discovery kept and what it left out.
+ *
+ * A caller can only judge coverage if it sees both halves: "1041 files indexed" says
+ * nothing about the 266 that were never candidates, and a tree whose code lives in an
+ * extension this subsystem does not read would otherwise look fully covered.
+ */
+export interface StructuralDiscovery {
+  /** Admitted source paths, deduplicated and code-unit sorted; a generation's `files`. */
+  readonly files: readonly string[];
+  /**
+   * Paths the extension gate excluded, code-unit sorted.
+   *
+   * The gate is the only silent drop left in discovery: an unreadable, non-UTF-8,
+   * absolute, escaping or non-regular path is refused with an error, never skipped.
+   */
+  readonly skippedPaths: readonly string[];
+}
+
 export interface DiscoverStructuralFilesInput {
   readonly repositoryRoot: string;
   /** Defaults to `git ls-files -z --cached`. */
@@ -85,25 +104,28 @@ export interface DiscoverStructuralFilesInput {
  * exists in one developer's worktree would be attributed to a commit that never carried
  * it, and the store cannot correct an immutable generation. Commit the file, then index.
  *
- * An empty result is an answer, not an error: a tree with no source files has no
+ * An empty `files` list is an answer, not an error: a tree with no source files has no
  * structural evidence, and the composite `indexStructuralWorkspace` refuses to store
- * that as a generation.
+ * that as a generation. `skippedPaths` names the files the extension gate left out, so
+ * "the tree is fully covered" and "the code is in a language this subsystem does not
+ * read" do not look alike.
  */
 export async function discoverStructuralFiles(
   input: DiscoverStructuralFilesInput,
-): Promise<Result<readonly string[]>> {
+): Promise<Result<StructuralDiscovery>> {
   const listed = await (input.listFiles ?? gitListedFiles)(input.repositoryRoot);
   if (!listed.ok) return listed;
 
   // A `Set` collapses one path reached twice, and the default `.sort()` is code-unit
   // order, which is the order every other query documents.
   const sources = new Set<string>();
+  const skipped = new Set<string>();
   for (const file of listed.value) {
-    if (typeof file === 'string' && file.length > 0 && STRUCTURAL_SOURCE_EXTENSION.test(file)) {
-      sources.add(file);
-    }
+    if (typeof file !== 'string' || file.length === 0) continue;
+    const target = STRUCTURAL_SOURCE_EXTENSION.test(file) ? sources : skipped;
+    target.add(file);
   }
-  return ok([...sources].sort());
+  return ok({ files: [...sources].sort(), skippedPaths: [...skipped].sort() });
 }
 
 /** What the checkout says about itself: the commit it is on, its root, and whether it is clean. */
@@ -121,6 +143,12 @@ export interface IndexStructuralWorkspaceInput extends Omit<BuildStructuralGener
   readonly listFiles?: StructuralFileLister;
   /** Defaults to `git rev-parse HEAD`, `--show-toplevel`, `git status --porcelain`. */
   readonly readWorktree?: StructuralWorktreeReader;
+}
+
+/** Discovery plus the generation it produced, so the caller can see what was left out. */
+export interface IndexedStructuralWorkspace {
+  readonly generation: StructuralGeneration;
+  readonly discovery: StructuralDiscovery;
 }
 
 /**
@@ -143,7 +171,7 @@ export interface IndexStructuralWorkspaceInput extends Omit<BuildStructuralGener
  */
 export async function indexStructuralWorkspace(
   input: IndexStructuralWorkspaceInput,
-): Promise<Result<StructuralGeneration>> {
+): Promise<Result<IndexedStructuralWorkspace>> {
   const worktree = await (input.readWorktree ?? gitWorktreeState)(input.repositoryRoot);
   if (!worktree.ok) return worktree;
   if (worktree.value.dirty) {
@@ -171,10 +199,12 @@ export async function indexStructuralWorkspace(
     ...(input.listFiles === undefined ? {} : { listFiles: input.listFiles }),
   });
   if (!discovered.ok) return discovered;
-  if (discovered.value.length === 0) {
+  if (discovered.value.files.length === 0) {
     return err(appError('INVALID_INPUT', 'structural discovery found no source files under the repository root'));
   }
-  return buildStructuralGeneration({ ...input, files: discovered.value });
+  const built = await buildStructuralGeneration({ ...input, files: discovered.value.files });
+  if (!built.ok) return built;
+  return ok({ generation: built.value, discovery: discovered.value });
 }
 
 async function gitWorktreeState(repositoryRoot: string): Promise<Result<StructuralWorktreeState>> {

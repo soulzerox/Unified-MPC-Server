@@ -43,23 +43,30 @@ stays the resolver's to keep.
 ## Contract
 
 ```text
-discoverStructuralFiles({ repositoryRoot, listFiles? }) -> Result<readonly string[]>
+discoverStructuralFiles({ repositoryRoot, listFiles? })
+  -> Result<{ files: readonly string[], skippedPaths: readonly string[] }>
 
 indexStructuralWorkspace({ store, identity, repositoryRoot, listFiles? })
   = discoverStructuralFiles -> buildStructuralGeneration
+  -> Result<{ generation, discovery }>
 ```
 
 - only the eight `STRUCTURAL_SOURCE_EXTENSION` extensions survive, case-insensitively;
   that pattern is one module shared by discovery and the specifier heuristic, while the
   extractor's language table remains the extraction gate;
-- duplicates collapse and the result is code-unit sorted, the order every query
+- duplicates collapse and both lists are code-unit sorted, the order every query
   documents;
+- `skippedPaths` names the files the extension gate left out. The gate is the only
+  silent drop in discovery — an unreadable, non-UTF-8, absolute, escaping or non-regular
+  path is refused with an error — so a caller can tell "this tree is fully covered"
+  from "the code is in a language this subsystem does not read". A tree with neither
+  source files nor other files is `{ files: [], skippedPaths: [] }`;
 - a producer that is not a Git worktree is `INVALID_INPUT` from Git with its message,
   not an empty list;
-- `discoverStructuralFiles` may return `ok([])`: a tree with no source files has no
-  structural evidence, and that is an answer. `indexStructuralWorkspace` is the one that
-  refuses an empty generation, because storing it would be immutable evidence that the
-  tree has no code;
+- `discoverStructuralFiles` may return `ok({ files: [] })`: a tree with no source files
+  has no structural evidence, and that is an answer. `indexStructuralWorkspace` is the
+  one that refuses an empty generation, because storing it would be immutable evidence
+  that the tree has no code;
 - `indexStructuralWorkspace` refuses a dirty worktree, a `HEAD` that is not the
   identity's commit, and a root that is not the worktree toplevel;
 - `listFiles` is injectable so the filter and order are testable without spawning Git.

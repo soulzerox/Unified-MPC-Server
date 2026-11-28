@@ -72,6 +72,25 @@ export interface CallersReport {
   readonly unrecordedTruncated: boolean;
 }
 
+export interface HeritageHit {
+  readonly path: string;
+  readonly relation: 'extends' | 'implements';
+  readonly startLine: number;
+  /** Always `heuristic`: a stored type name is not a resolved declaration. */
+  readonly resolution: 'heuristic';
+}
+
+export interface HeritageReport {
+  readonly items: readonly HeritageHit[];
+  readonly truncated: boolean;
+  /** Parse-failed files: their clause list may be short. */
+  readonly unparsedPaths: readonly string[];
+  readonly unparsedTruncated: boolean;
+  /** Files stored before heritage was recorded: no clause data at all. */
+  readonly unrecordedPaths: readonly string[];
+  readonly unrecordedTruncated: boolean;
+}
+
 export interface FileOutline {
   readonly path: string;
   readonly language: StructuralLanguage;
@@ -104,6 +123,12 @@ export interface SymbolQuery {
 
 export interface OutlineQuery {
   readonly path: string;
+}
+
+export interface HeritageQuery {
+  /** The named type, exactly as the extractor recorded it (final identifier). */
+  readonly name: string;
+  readonly limit: number;
 }
 
 export interface CalleesQuery {
@@ -159,6 +184,9 @@ function compareCodeUnit(left: string, right: string): number {
   if (left === right) return 0;
   return left < right ? -1 : 1;
 }
+
+/** What a heritage lookup needs; narrower than the shared view so a caller can pass less. */
+export type HeritageRecordView = Pick<SourceStructuralRecord, 'path' | 'heritage' | 'parseError'>;
 
 /** What a caller lookup needs; narrower than the shared view so a caller can pass less. */
 export type CallableRecordView = Pick<SourceStructuralRecord, 'path' | 'calls' | 'parseError'>;
@@ -357,6 +385,58 @@ export function calleesOf(
     truncated: page.truncated,
     callsRecorded: true,
     ...(record.parseError === undefined ? {} : { parseError: record.parseError }),
+  });
+}
+
+/**
+ * Declarations that extend or implement `name`.
+ *
+ * `extends` and `implements` are kept apart in each hit, because a subclass and an
+ * implementation of an interface are different claims about a type. Matching is exact on
+ * the stored name, so `Base` does not match `Base2`.
+ */
+export function heritageOf(
+  records: readonly HeritageRecordView[],
+  query: HeritageQuery,
+): Result<HeritageReport> {
+  const limit = validateLimit(query.limit);
+  if (!limit.ok) return limit;
+  if (typeof query.name !== 'string' || query.name.length === 0) {
+    return invalid('a heritage lookup needs a name');
+  }
+
+  const hits: HeritageHit[] = [];
+  const unparsed: string[] = [];
+  const unrecorded: string[] = [];
+  const ordered = [...records].sort((left, right) => compareCodeUnit(left.path, right.path));
+  for (const record of ordered) {
+    if (record.parseError !== undefined) unparsed.push(record.path);
+    if (record.heritage === undefined) {
+      unrecorded.push(record.path);
+      continue;
+    }
+    for (const clause of [...record.heritage].sort(
+      (left, right) => left.startLine - right.startLine || compareCodeUnit(left.name, right.name),
+    )) {
+      if (clause.name !== query.name) continue;
+      hits.push({
+        path: record.path,
+        relation: clause.relation,
+        startLine: clause.startLine,
+        resolution: 'heuristic',
+      });
+    }
+  }
+  const page = paginate(hits, limit.value);
+  const unparsedPage = paginate(unparsed, limit.value);
+  const unrecordedPage = paginate(unrecorded, limit.value);
+  return ok({
+    items: page.items,
+    truncated: page.truncated,
+    unparsedPaths: unparsedPage.items,
+    unparsedTruncated: unparsedPage.truncated,
+    unrecordedPaths: unrecordedPage.items,
+    unrecordedTruncated: unrecordedPage.truncated,
   });
 }
 

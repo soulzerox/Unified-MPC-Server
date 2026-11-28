@@ -64,6 +64,20 @@ export interface StructuralCall {
   readonly startLine: number;
 }
 
+/**
+ * One `extends` or `implements` clause, by the type name it names.
+ *
+ * Like a call site, the name is stored as written and not resolved: `A.B` records `B`,
+ * and a relationship hit is a lead, not proof of which declaration was meant.
+ */
+export interface StructuralHeritage {
+  readonly relation: 'extends' | 'implements';
+  /** The named type's final identifier; never empty. */
+  readonly name: string;
+  /** 1-based line of the clause entry. */
+  readonly startLine: number;
+}
+
 export interface StructuralImport {
   /** The specifier as written, un-resolved. */
   readonly specifier: string;
@@ -89,6 +103,13 @@ export interface SourceStructuralRecord {
    * generation and says so instead of inventing an empty list.
    */
   readonly calls?: readonly StructuralCall[];
+  /**
+   * `extends` / `implements` clauses, in source order.
+   *
+   * Optional for the same reason as `calls`: a generation written before heritage was
+   * recorded has no field, and absence must stay distinguishable from "no clause".
+   */
+  readonly heritage?: readonly StructuralHeritage[];
   /** Present only when the file could not be parsed; the record still exists. */
   readonly parseError?: string;
 }
@@ -317,6 +338,44 @@ function collectCalls(source: ts.SourceFile): readonly StructuralCall[] {
   return calls.sort((left, right) => left.startLine - right.startLine || compareText(left.callee, right.callee));
 }
 
+/**
+ * `extends` and `implements` clauses on classes and interfaces.
+ *
+ * A clause entry is recorded by its final identifier (`A.B` -> `B`) and its line. Type
+ * arguments are not recorded: `Foo<Bar>` names `Foo` as the relationship, and the
+ * arguments are a different question.
+ */
+function collectHeritage(source: ts.SourceFile): readonly StructuralHeritage[] {
+  const heritage: StructuralHeritage[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isClassLike(node) || ts.isInterfaceDeclaration(node)) {
+      for (const clause of node.heritageClauses ?? []) {
+        const relation = clause.token === ts.SyntaxKind.ImplementsKeyword ? 'implements' : 'extends';
+        for (const type of clause.types) {
+          const name = entityNameOf(type.expression);
+          if (name !== undefined) {
+            heritage.push({ relation, name, startLine: lineOf(source, type.getStart(source)) });
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return heritage.sort(
+    (left, right) =>
+      left.startLine - right.startLine ||
+      compareText(left.relation, right.relation) ||
+      compareText(left.name, right.name),
+  );
+}
+
+function entityNameOf(expression: ts.Expression): string | undefined {
+  if (ts.isIdentifier(expression)) return expression.text;
+  if (ts.isPropertyAccessExpression(expression) && ts.isIdentifier(expression.name)) return expression.name.text;
+  return undefined;
+}
+
 function calleeNameOf(expression: ts.Expression): string | undefined {
   if (ts.isIdentifier(expression)) return expression.text;
   if (ts.isPropertyAccessExpression(expression) && ts.isIdentifier(expression.name)) return expression.name.text;
@@ -355,6 +414,7 @@ export function extractStructuralRecord(
     symbols: collectSymbols(source),
     imports: collectImports(source),
     calls: collectCalls(source),
+    heritage: collectHeritage(source),
     ...(parseError === undefined ? {} : { parseError }),
   });
 }

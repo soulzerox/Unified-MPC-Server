@@ -340,3 +340,34 @@ describe('call sites', () => {
     expect(second.value.calls).toEqual(first.value.calls);
   });
 });
+
+describe('heritage', () => {
+  it('records implements and extends clauses by final identifier, with lines', async () => {
+    const contents = [
+      'export interface Base { id: string; }',
+      'export interface Named extends Base, ns.Other { }',
+      'export class Thing implements Codec, ns.Encoder { }',
+      'export class Special extends Thing { }',
+      'export class Plain { }',
+      '',
+    ].join('\n');
+
+    const extracted = await extractStructuralRecord({ path: 'a.ts', identity, contents });
+
+    if (!extracted.ok) throw new Error(extracted.error.message);
+    expect(extracted.value.heritage).toEqual([
+      { relation: 'extends', name: 'Base', startLine: 2 },
+      { relation: 'extends', name: 'Other', startLine: 2 },
+      { relation: 'implements', name: 'Codec', startLine: 3 },
+      { relation: 'implements', name: 'Encoder', startLine: 3 },
+      { relation: 'extends', name: 'Thing', startLine: 4 },
+    ]);
+  });
+
+  it('records no heritage for a declaration that has none', async () => {
+    const extracted = await extractStructuralRecord({ path: 'a.ts', identity, contents: 'export class Plain { }\n' });
+
+    if (!extracted.ok) throw new Error(extracted.error.message);
+    expect(extracted.value.heritage).toEqual([]);
+  });
+});

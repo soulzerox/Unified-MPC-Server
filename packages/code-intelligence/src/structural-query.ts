@@ -119,6 +119,8 @@ export interface RepoMapEntry {
   readonly calls?: number;
   /** Absent when the generation predates heritage recording, so no count was taken. */
   readonly heritage?: number;
+  /** Absent when the generation predates reference recording, so no count was taken. */
+  readonly references?: number;
   /**
    * True when a heritage clause had no written name, so `heritage` is a lower bound.
    * Absent means no such clause was seen; older generations have no flag at all.
@@ -255,7 +257,7 @@ export type CallableRecordView = Pick<SourceStructuralRecord, 'path' | 'calls' |
 /** The subset every query reads; a stored record satisfies it. Exported so a caller can name it. */
 export type StructuralRecordView = Pick<
   SourceStructuralRecord,
-  'path' | 'language' | 'symbols' | 'imports' | 'calls' | 'heritage' | 'heritageUnresolved' | 'parseError'
+  'path' | 'language' | 'symbols' | 'imports' | 'calls' | 'heritage' | 'heritageUnresolved' | 'references' | 'parseError'
 >;
 
 function hitsOf(records: readonly StructuralRecordView[], matches: (record: StructuralRecordView) => boolean): SymbolHit[] {
@@ -606,6 +608,7 @@ export function repoSummary(records: readonly StructuralRecordView[], query: Sum
       imports: record.imports.length,
       ...(record.calls === undefined ? {} : { calls: record.calls.length }),
       ...(record.heritage === undefined ? {} : { heritage: record.heritage.length }),
+      ...(record.references === undefined ? {} : { references: record.references.length }),
       ...(record.heritageUnresolved === true ? { heritageUnresolved: true } : {}),
       ...(record.parseError === undefined ? {} : { parseError: record.parseError }),
     });

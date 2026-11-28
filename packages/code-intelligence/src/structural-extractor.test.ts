@@ -304,6 +304,8 @@ describe('call sites', () => {
       '  handler();',
       '  api.handler();',
       '  handlers[key]();',
+      '  new Handler();',
+      '  handler()();',
       '  handler(); handler();',
       '}',
       '',
@@ -315,17 +317,26 @@ describe('call sites', () => {
     expect(extracted.value.calls).toEqual([
       { callee: 'handler', startLine: 4 },
       { callee: 'handler', startLine: 5 },
-      { callee: 'handler', startLine: 7 },
+      // `handler()()` on line 8 records the inner call; the outer one is a call on an
+      // expression and has no written name. `new Handler()` on line 7 is a NewExpression,
+      // not a call, so it is absent.
+      { callee: 'handler', startLine: 8 },
+      { callee: 'handler', startLine: 9 },
     ]);
   });
 
-  it('is deterministic: the same bytes produce the same call list twice', async () => {
+  it('records calls in source order and is byte-identical on a second run', async () => {
     const contents = 'export function a() { b(); c(); }\nexport function b() { c(); }\n';
 
     const first = await extractStructuralRecord({ path: 'a.ts', identity, contents });
     const second = await extractStructuralRecord({ path: 'a.ts', identity, contents });
 
     if (!first.ok || !second.ok) throw new Error('extraction failed');
-    expect(first.value.calls).toEqual(second.value.calls);
+    expect(first.value.calls).toEqual([
+      { callee: 'b', startLine: 1 },
+      { callee: 'c', startLine: 1 },
+      { callee: 'c', startLine: 2 },
+    ]);
+    expect(second.value.calls).toEqual(first.value.calls);
   });
 });

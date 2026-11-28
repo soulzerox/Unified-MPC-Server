@@ -80,8 +80,15 @@ export interface SourceStructuralRecord {
   readonly language: StructuralLanguage;
   readonly symbols: readonly StructuralSymbol[];
   readonly imports: readonly StructuralImport[];
-  /** Call sites in source order, identical `(callee, line)` pairs collapsed. */
-  readonly calls: readonly StructuralCall[];
+  /**
+   * Call sites in source order, identical `(callee, line)` pairs collapsed.
+   *
+   * Optional because a generation written before call sites were recorded has no such
+   * field, and "absent" must stay distinguishable from `[]` ("looked, calls nothing").
+   * The extractor always sets it; a reader that finds it missing is looking at an older
+   * generation and says so instead of inventing an empty list.
+   */
+  readonly calls?: readonly StructuralCall[];
   /** Present only when the file could not be parsed; the record still exists. */
   readonly parseError?: string;
 }

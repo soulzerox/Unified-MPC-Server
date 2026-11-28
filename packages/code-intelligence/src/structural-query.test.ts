@@ -307,15 +307,47 @@ describe('callersOf', () => {
     expect(found.value.truncated).toBe(true);
   });
 
-  it('lists files a parse failure left without call sites, so empty is not read as uncalled', () => {
+  it('marks a parse-failed file as incomplete while still reporting the calls it has', () => {
+    // The parser recovers, so a file with diagnostics can still yield call sites: the
+    // list is partial, not empty, and saying otherwise would hide real evidence.
     const found = callersOf(
-      [record({ path: 'a.ts', parseError: 'unexpected token', calls: [] }), record({ path: 'b.ts', calls: [{ callee: 'run', startLine: 4 }] })],
+      [
+        record({ path: 'a.ts', parseError: 'Expression expected.', calls: [{ callee: 'run', startLine: 2 }] }),
+        record({ path: 'b.ts', calls: [{ callee: 'run', startLine: 4 }] }),
+      ],
       { name: 'run', limit: 10 },
     );
 
     if (!found.ok) throw new Error(found.error.message);
     expect(found.value.unparsedPaths).toEqual(['a.ts']);
-    expect(found.value.items).toEqual([{ path: 'b.ts', startLine: 4, resolution: 'heuristic' }]);
+    expect(found.value.items).toEqual([
+      { path: 'a.ts', startLine: 2, resolution: 'heuristic' },
+      { path: 'b.ts', startLine: 4, resolution: 'heuristic' },
+    ]);
+  });
+
+  it('separates a generation that never recorded calls from one that recorded none', () => {
+    const older: SourceStructuralRecord = record({ path: 'old.ts' });
+    delete (older as { calls?: unknown }).calls;
+    const found = callersOf([older, record({ path: 'new.ts', calls: [] })], { name: 'run', limit: 10 });
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.unrecordedPaths).toEqual(['old.ts']);
+    expect(found.value.unparsedPaths).toEqual([]);
+    expect(found.value.items).toEqual([]);
+  });
+
+  it('bounds the diagnostic lists at the query limit instead of growing them', () => {
+    const older = Array.from({ length: 3 }, (_, index) => {
+      const entry: SourceStructuralRecord = record({ path: `old${String(index)}.ts` });
+      delete (entry as { calls?: unknown }).calls;
+      return entry;
+    });
+    const found = callersOf(older, { name: 'run', limit: 2 });
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.unrecordedPaths).toHaveLength(2);
+    expect(found.value.unrecordedTruncated).toBe(true);
   });
 
   it('refuses an empty name and a limit outside 1..2000', () => {

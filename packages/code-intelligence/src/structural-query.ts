@@ -57,11 +57,19 @@ export interface CallersReport {
   readonly items: readonly CallHit[];
   readonly truncated: boolean;
   /**
-   * Files whose parse failed, so they contributed no call sites at all.
-   *
-   * Empty `items` plus a non-empty list here is "not looked at", not "not called".
+   * Files whose parse failed. The parser recovers, so these may carry call sites — but a
+   * recovered tree can also have dropped some, so a hit here is "incomplete", not "safe".
    */
   readonly unparsedPaths: readonly string[];
+  readonly unparsedTruncated: boolean;
+  /**
+   * Files stored before call sites were recorded: no call data at all.
+   *
+   * Empty `items` plus a non-empty list here is "not looked at", not "not called" — a
+   * different statement from `unparsedPaths`, which was looked at and may be partial.
+   */
+  readonly unrecordedPaths: readonly string[];
+  readonly unrecordedTruncated: boolean;
 }
 
 export interface FileOutline {
@@ -293,17 +301,31 @@ export function callersOf(records: readonly CallableRecordView[], query: Callers
   }
 
   const hits: CallHit[] = [];
-  const unparsedPaths: string[] = [];
+  const unparsed: string[] = [];
+  const unrecorded: string[] = [];
   const ordered = [...records].sort((left, right) => compareCodeUnit(left.path, right.path));
   for (const record of ordered) {
-    if (record.parseError !== undefined) unparsedPaths.push(record.path);
+    if (record.parseError !== undefined) unparsed.push(record.path);
+    if (record.calls === undefined) {
+      unrecorded.push(record.path);
+      continue;
+    }
     for (const call of [...record.calls].sort((left, right) => left.startLine - right.startLine)) {
       if (call.callee !== query.name) continue;
       hits.push({ path: record.path, startLine: call.startLine, resolution: 'heuristic' });
     }
   }
   const page = paginate(hits, limit.value);
-  return ok({ items: page.items, truncated: page.truncated, unparsedPaths });
+  const unparsedPage = paginate(unparsed, limit.value);
+  const unrecordedPage = paginate(unrecorded, limit.value);
+  return ok({
+    items: page.items,
+    truncated: page.truncated,
+    unparsedPaths: unparsedPage.items,
+    unparsedTruncated: unparsedPage.truncated,
+    unrecordedPaths: unrecordedPage.items,
+    unrecordedTruncated: unrecordedPage.truncated,
+  });
 }
 
 /** Counts per language, with unparsed files kept distinct from files without symbols. */

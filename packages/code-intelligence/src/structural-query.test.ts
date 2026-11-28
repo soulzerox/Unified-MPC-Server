@@ -256,6 +256,9 @@ describe('structural impact', () => {
     // `src/c.ts` names `./a.js` and `./a`; the file is one lead, not two.
     expect(target.dependents.map((hit) => hit.path)).toEqual(['src/c.ts']);
     expect(target.dependentsTruncated).toBe(false);
+    // `src/c.ts` is also the dependent that failed to parse, so its import list may be short.
+    expect(impact.value.unparsedPaths).toEqual(['src/c.ts']);
+    expect(impact.value.unparsedTruncated).toBe(false);
   });
 
   it('reports a changed path the generation does not carry instead of calling it unaffected', () => {
@@ -572,6 +575,39 @@ describe('heritageOf', () => {
 
     expect(heritageOf([record()], { name: '', limit: 5 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     expect(heritageOf([record()], { name: 'Base', limit: 0 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+});
+
+describe('parse status', () => {
+  it('tells a symbol lookup which files it could not fully read', () => {
+    const found = findSymbols(records, { name: 'thing', limit: 10 });
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.unparsedPaths).toEqual(['src/c.ts']);
+    expect(found.value.unparsedTruncated).toBe(false);
+  });
+
+  it('carries a parse failure on a single file import list', () => {
+    const imports = importsOf(records, { path: 'src/c.ts', limit: 10 });
+
+    if (!imports.ok) throw new Error(imports.error.message);
+    expect(imports.value?.items).toHaveLength(2);
+    expect(imports.value?.parseError).toMatch(/line 1/);
+  });
+
+  it('tells a dependent lookup which files it could not fully read, bounded', () => {
+    const broken = (path: string): SourceStructuralRecord =>
+      record({
+        path,
+        symbols: [],
+        parseError: 'line 1: } expected.',
+        imports: [{ specifier: './b.js', kind: 'static', startLine: 1 }],
+      });
+    const found = dependentsOf([record({ path: 'b.ts' }), broken('a.ts'), broken('c.ts')], { path: 'b.ts', limit: 1 });
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.unparsedPaths).toEqual(['a.ts']);
+    expect(found.value.unparsedTruncated).toBe(true);
   });
 });
 

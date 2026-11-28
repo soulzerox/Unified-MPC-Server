@@ -797,7 +797,6 @@ export function impactOf(records: readonly StructuralRecordView[], query: Impact
     for (const blindSpot of dependents.value.unparsedPaths) unparsed.add(blindSpot);
     // The inner scan is capped at the hard ceiling, so its own cut must surface here too.
     unparsedTruncated ||= dependents.value.unparsedTruncated;
-    for (const path of dependents.value.unparsedPaths) unparsed.add(path);
 
     const symbols = paginate(outline.value.symbols, limit.value);
     targets.push({

@@ -34,8 +34,9 @@ compiler.
 
 ```ts
 interface QueryPage<T> { items: readonly T[]; truncated: boolean }
-// Every answer that may have read a broken file carries the same bounded pair, so a
-// list that could not see everything says so instead of looking complete.
+// A lookup that scans many files carries the bounded pair, so a list it could not fully
+// read says so instead of looking complete. A single-file answer carries that file's own
+// `parseError` instead.
 interface UnparsedPage { unparsedPaths: readonly string[]; unparsedTruncated: boolean }
 
 findSymbols(records, { name?, kind?, exported?, pathPrefix?, limit })

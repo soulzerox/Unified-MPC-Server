@@ -605,6 +605,16 @@ describe('parse status', () => {
     if (!found.ok) throw new Error(found.error.message);
     expect(found.value.unparsedPaths).toEqual([]);
 
+    // The same filter keeps an unparsed file that *is* in scope, so the list is not
+    // quietly empty for every prefixed query.
+    const brokenInsidePrefix = record({ path: 'src/b.ts', symbols: [], parseError: 'line 1: } expected.' });
+    const inScope = findSymbols([record({ path: 'src/a.ts' }), brokenInsidePrefix, brokenOutsidePrefix], {
+      pathPrefix: 'src/',
+      limit: 10,
+    });
+    if (!inScope.ok) throw new Error(inScope.error.message);
+    expect(inScope.value.unparsedPaths).toEqual(['src/b.ts']);
+
     // The queried file is excluded from its own dependent list, so it cannot be its own blind spot.
     const dependents = dependentsOf([brokenOutsidePrefix], { path: 'other/c.ts', limit: 10 });
     if (!dependents.ok) throw new Error(dependents.error.message);

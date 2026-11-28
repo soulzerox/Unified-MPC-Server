@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
 import type { SourceStructuralRecord, StructuralImport, StructuralSymbol } from './structural-extractor.js';
-import { definitionsOf, dependentsOf, findSymbols, impactOf, importsOf, outlineOf, repoSummary } from './structural-query.js';
+import {
+  callersOf,
+  definitionsOf,
+  dependentsOf,
+  findSymbols,
+  impactOf,
+  importsOf,
+  outlineOf,
+  repoSummary,
+} from './structural-query.js';
 
 function symbol(overrides: Partial<StructuralSymbol> = {}): StructuralSymbol {
   return { name: 'thing', kind: 'function', startLine: 1, endLine: 1, container: '', exported: true, ...overrides };
@@ -22,6 +31,7 @@ function record(overrides: Partial<SourceStructuralRecord> = {}): SourceStructur
     language: 'typescript',
     symbols: [symbol()],
     imports: [],
+    calls: [],
     ...overrides,
   };
 }
@@ -258,5 +268,90 @@ describe('structural impact', () => {
     const deduped = impactOf(records, { changedPaths: ['b.ts', 'b.ts'], limit: 10 });
     if (!deduped.ok) throw new Error(deduped.error.message);
     expect(deduped.value.targets).toHaveLength(1);
+  });
+});
+
+describe('callersOf', () => {
+  it('reports every call site of a name across files, in path then line order', () => {
+    const found = callersOf(
+      [
+        record({ path: 'b.ts', calls: [{ callee: 'run', startLine: 9 }] }),
+        record({ path: 'a.ts', calls: [{ callee: 'run', startLine: 7 }, { callee: 'run', startLine: 3 }] }),
+        record({ path: 'c.ts', calls: [{ callee: 'other', startLine: 1 }] }),
+      ],
+      { name: 'run', limit: 10 },
+    );
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.items).toEqual([
+      { path: 'a.ts', startLine: 3, resolution: 'heuristic' },
+      { path: 'a.ts', startLine: 7, resolution: 'heuristic' },
+      { path: 'b.ts', startLine: 9, resolution: 'heuristic' },
+    ]);
+    expect(found.value.truncated).toBe(false);
+  });
+
+  it('is exact, so a longer name is not a match', () => {
+    const found = callersOf([record({ calls: [{ callee: 'running', startLine: 1 }] })], { name: 'run', limit: 5 });
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.items).toEqual([]);
+  });
+
+  it('truncates at the limit rather than growing the page', () => {
+    const calls = Array.from({ length: 5 }, (_, index) => ({ callee: 'run', startLine: index + 1 }));
+    const found = callersOf([record({ calls })], { name: 'run', limit: 2 });
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.items).toHaveLength(2);
+    expect(found.value.truncated).toBe(true);
+  });
+
+  it('marks a parse-failed file as incomplete while still reporting the calls it has', () => {
+    // The parser recovers, so a file with diagnostics can still yield call sites: the
+    // list is partial, not empty, and saying otherwise would hide real evidence.
+    const found = callersOf(
+      [
+        record({ path: 'a.ts', parseError: 'Expression expected.', calls: [{ callee: 'run', startLine: 2 }] }),
+        record({ path: 'b.ts', calls: [{ callee: 'run', startLine: 4 }] }),
+      ],
+      { name: 'run', limit: 10 },
+    );
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.unparsedPaths).toEqual(['a.ts']);
+    expect(found.value.items).toEqual([
+      { path: 'a.ts', startLine: 2, resolution: 'heuristic' },
+      { path: 'b.ts', startLine: 4, resolution: 'heuristic' },
+    ]);
+  });
+
+  it('separates a generation that never recorded calls from one that recorded none', () => {
+    const older: SourceStructuralRecord = record({ path: 'old.ts' });
+    delete (older as { calls?: unknown }).calls;
+    const found = callersOf([older, record({ path: 'new.ts', calls: [] })], { name: 'run', limit: 10 });
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.unrecordedPaths).toEqual(['old.ts']);
+    expect(found.value.unparsedPaths).toEqual([]);
+    expect(found.value.items).toEqual([]);
+  });
+
+  it('bounds the diagnostic lists at the query limit instead of growing them', () => {
+    const older = Array.from({ length: 3 }, (_, index) => {
+      const entry: SourceStructuralRecord = record({ path: `old${String(index)}.ts` });
+      delete (entry as { calls?: unknown }).calls;
+      return entry;
+    });
+    const found = callersOf(older, { name: 'run', limit: 2 });
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.unrecordedPaths).toHaveLength(2);
+    expect(found.value.unrecordedTruncated).toBe(true);
+  });
+
+  it('refuses an empty name and a limit outside 1..2000', () => {
+    expect(callersOf([record()], { name: '', limit: 5 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    expect(callersOf([record()], { name: 'run', limit: 0 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 });

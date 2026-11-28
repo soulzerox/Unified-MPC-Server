@@ -294,3 +294,49 @@ describe('structural extractor', () => {
     expect(result).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 });
+
+describe('call sites', () => {
+  it('records bare and member calls by their final identifier, and skips computed ones', async () => {
+    const contents = [
+      'declare const handler: () => void;',
+      'const key = "k";',
+      'export function run(): void {',
+      '  handler();',
+      '  api.handler();',
+      '  handlers[key]();',
+      '  new Handler();',
+      '  handler()();',
+      '  handler(); handler();',
+      '}',
+      '',
+    ].join('\n');
+
+    const extracted = await extractStructuralRecord({ path: 'a.ts', identity, contents });
+
+    if (!extracted.ok) throw new Error(extracted.error.message);
+    expect(extracted.value.calls).toEqual([
+      { callee: 'handler', startLine: 4 },
+      { callee: 'handler', startLine: 5 },
+      // `handler()()` on line 8 records the inner call; the outer one is a call on an
+      // expression and has no written name. `new Handler()` on line 7 is a NewExpression,
+      // not a call, so it is absent.
+      { callee: 'handler', startLine: 8 },
+      { callee: 'handler', startLine: 9 },
+    ]);
+  });
+
+  it('records calls in source order and is byte-identical on a second run', async () => {
+    const contents = 'export function a() { b(); c(); }\nexport function b() { c(); }\n';
+
+    const first = await extractStructuralRecord({ path: 'a.ts', identity, contents });
+    const second = await extractStructuralRecord({ path: 'a.ts', identity, contents });
+
+    if (!first.ok || !second.ok) throw new Error('extraction failed');
+    expect(first.value.calls).toEqual([
+      { callee: 'b', startLine: 1 },
+      { callee: 'c', startLine: 1 },
+      { callee: 'c', startLine: 2 },
+    ]);
+    expect(second.value.calls).toEqual(first.value.calls);
+  });
+});

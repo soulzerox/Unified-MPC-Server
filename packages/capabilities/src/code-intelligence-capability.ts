@@ -38,18 +38,20 @@ export const SHARED_EVIDENCE_MANIFEST: CapabilityManifestInput = {
 
 export const CODE_INTELLIGENCE_CAPABILITY_ID = 'code-intelligence';
 
-/** The tokens a caller can ask this lane for; each maps to one slice-3 query. */
+/** The tokens a caller can ask this lane for; each maps to one structural query. */
 export const CODE_INTELLIGENCE_PROVIDES = [
   'code_symbols',
   'code_definitions',
   'code_imports',
   'code_dependents',
+  'code_callers',
   'code_repo_summary',
 ] as const;
 
 export const CODE_INTELLIGENCE_MANIFEST: CapabilityManifestInput = {
   id: CODE_INTELLIGENCE_CAPABILITY_ID,
-  version: 1,
+  // A manifest is immutable once registered, so a new token is a version bump.
+  version: 2,
   provides: [...CODE_INTELLIGENCE_PROVIDES],
   requires: [SHARED_EVIDENCE_CAPABILITY_ID],
   runtimeKind: 'in-process',

@@ -106,12 +106,40 @@ export interface FileOutline {
   readonly parseError?: string;
 }
 
+/**
+ * One file's size in the repo map. Counts only: a map is for orientation, so it says
+ * where the weight is without shipping the content again.
+ */
+export interface RepoMapEntry {
+  readonly path: string;
+  readonly language: StructuralLanguage;
+  readonly symbols: number;
+  readonly imports: number;
+  /** Absent when the generation predates call recording, so no count was taken. */
+  readonly calls?: number;
+  /** Absent when the generation predates heritage recording, so no count was taken. */
+  readonly heritage?: number;
+  /**
+   * True when a heritage clause had no written name, so `heritage` is a lower bound.
+   * Absent means no such clause was seen; older generations have no flag at all.
+   */
+  readonly heritageUnresolved?: boolean;
+  /**
+   * Present when the file did not parse. Its counts are what a recovering parser saw, so
+   * `symbols: 0` here means "unknown", not "an empty file".
+   */
+  readonly parseError?: string;
+}
+
 export interface RepoSummary {
   readonly fileCount: number;
   readonly symbolCount: number;
   readonly unparsedCount: number;
   readonly languages: readonly { readonly language: StructuralLanguage; readonly fileCount: number; readonly symbolCount: number }[];
   readonly truncated: boolean;
+  /** Heaviest files first: most symbols, then path. Bounded by the same `limit`. */
+  readonly files: readonly RepoMapEntry[];
+  readonly filesTruncated: boolean;
 }
 
 export interface QueryPage<T> {
@@ -200,7 +228,7 @@ export type CallableRecordView = Pick<SourceStructuralRecord, 'path' | 'calls' |
 /** The subset every query reads; a stored record satisfies it. Exported so a caller can name it. */
 export type StructuralRecordView = Pick<
   SourceStructuralRecord,
-  'path' | 'language' | 'symbols' | 'imports' | 'parseError'
+  'path' | 'language' | 'symbols' | 'imports' | 'calls' | 'heritage' | 'heritageUnresolved' | 'parseError'
 >;
 
 function hitsOf(records: readonly StructuralRecordView[], matches: (record: StructuralRecordView) => boolean): SymbolHit[] {
@@ -493,11 +521,22 @@ export function repoSummary(records: readonly StructuralRecordView[], query: Sum
   if (!limit.ok) return limit;
 
   const byLanguage = new Map<StructuralLanguage, { fileCount: number; symbolCount: number }>();
+  const files: RepoMapEntry[] = [];
   let symbolCount = 0;
   let unparsedCount = 0;
   for (const record of byPath(records)) {
     symbolCount += record.symbols.length;
     if (record.parseError !== undefined) unparsedCount += 1;
+    files.push({
+      path: record.path,
+      language: record.language,
+      symbols: record.symbols.length,
+      imports: record.imports.length,
+      ...(record.calls === undefined ? {} : { calls: record.calls.length }),
+      ...(record.heritage === undefined ? {} : { heritage: record.heritage.length }),
+      ...(record.heritageUnresolved === true ? { heritageUnresolved: true } : {}),
+      ...(record.parseError === undefined ? {} : { parseError: record.parseError }),
+    });
     const entry = byLanguage.get(record.language) ?? { fileCount: 0, symbolCount: 0 };
     byLanguage.set(record.language, {
       fileCount: entry.fileCount + 1,
@@ -509,12 +548,18 @@ export function repoSummary(records: readonly StructuralRecordView[], query: Sum
     .map(([language, counts]) => ({ language, ...counts }))
     .sort((left, right) => compareCodeUnit(left.language, right.language));
   const page = paginate(languages, limit.value);
+  const filesPage = paginate(
+    files.sort((left, right) => right.symbols - left.symbols || compareCodeUnit(left.path, right.path)),
+    limit.value,
+  );
   return ok({
     fileCount: records.length,
     symbolCount,
     unparsedCount,
     languages: page.items,
     truncated: page.truncated,
+    files: filesPage.items,
+    filesTruncated: filesPage.truncated,
   });
 }
 

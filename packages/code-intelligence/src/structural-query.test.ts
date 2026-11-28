@@ -181,6 +181,11 @@ describe('structural query', () => {
       references: 1,
     });
     expect(mapped.value.files[1]).toEqual({ path: 'older.ts', language: 'typescript', symbols: 1, imports: 0, heritage: 0 });
+
+    // Equal weight falls back to path, so the map does not depend on input order.
+    const tied = repoSummary([record({ path: 'b.ts' }), record({ path: 'a.ts' })], { limit: 5 });
+    if (!tied.ok) throw new Error(tied.error.message);
+    expect(tied.value.files.map((entry) => entry.path)).toEqual(['a.ts', 'b.ts']);
   });
 
   it('marks a parse failure and an unresolved clause instead of reading them as empty', () => {

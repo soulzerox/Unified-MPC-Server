@@ -372,6 +372,14 @@ describe('heritage', () => {
     expect(extracted.value.heritageUnresolved).toBe(false);
   });
 
+  it('records a parenthesised supertype by its name instead of flagging it', async () => {
+    const extracted = await extractStructuralRecord({ path: 'a.ts', identity, contents: 'export class Wrapped extends (Base) { }\n' });
+
+    if (!extracted.ok) throw new Error(extracted.error.message);
+    expect(extracted.value.heritage).toEqual([{ relation: 'extends', name: 'Base', startLine: 1 }]);
+    expect(extracted.value.heritageUnresolved).toBe(false);
+  });
+
   it('flags an unnamed supertype instead of letting it look like no clause', async () => {
     const contents = ['function mixin(base: unknown): new () => object { return base as new () => object; }', 'export class Mixed extends mixin(Object) { }', ''].join('\n');
 
@@ -439,6 +447,17 @@ describe('references', () => {
       { name: 'Boolean', startLine: 4 },
       { name: 'value', startLine: 4 },
     ]);
+  });
+
+  it('skips a namespace re-export binding', async () => {
+    const extracted = await extractStructuralRecord({
+      path: 'a.ts',
+      identity,
+      contents: "export * as ns from './x.js';\n",
+    });
+
+    if (!extracted.ok) throw new Error(extracted.error.message);
+    expect(extracted.value.references).toEqual([]);
   });
 
   it('skips both halves of a JSX namespace and keeps the expression inside', async () => {

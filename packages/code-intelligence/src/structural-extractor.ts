@@ -78,6 +78,20 @@ export interface StructuralHeritage {
   readonly startLine: number;
 }
 
+/**
+ * One identifier the file uses, by the name as written.
+ *
+ * One entry per distinct name, at its first line: a use-site list is for "does this file
+ * mention `X`", and repeating `X` for every occurrence would multiply the record without
+ * answering a different question. Call sites are recorded separately and keep their lines.
+ */
+export interface StructuralReference {
+  /** The identifier text; never empty. */
+  readonly name: string;
+  /** 1-based line of the first use in the file. */
+  readonly startLine: number;
+}
+
 export interface StructuralImport {
   /** The specifier as written, un-resolved. */
   readonly specifier: string;
@@ -119,6 +133,13 @@ export interface SourceStructuralRecord {
    * flag absent means "no unnamed clause was seen", which older records cannot claim.
    */
   readonly heritageUnresolved?: boolean;
+  /**
+   * Identifier names the file uses, one entry each at its first line.
+   *
+   * Optional for the same reason as `calls`: absence marks a generation written before
+   * references were recorded, and `[]` means the file was looked at and mentions no name.
+   */
+  readonly references?: readonly StructuralReference[];
   /** Present only when the file could not be parsed; the record still exists. */
   readonly parseError?: string;
 }
@@ -348,6 +369,83 @@ function collectCalls(source: ts.SourceFile): readonly StructuralCall[] {
 }
 
 /**
+ * Identifier uses, one entry per distinct name.
+ *
+ * A *use* is a name read by the file: an expression, a type annotation, a JSX tag. The
+ * name being declared, a member name in `a.b`, an object key, an import/export specifier's
+ * local binding and a label are not uses of a free name, so they are skipped. Shorthand
+ * `{ x }` is a use: it reads `x`.
+ *
+ * First line wins, because the question this answers is "does the file mention X", not
+ * "how many times". Shadowing is not resolved: a local named `X` and an imported `X` both
+ * record `X`, and a hit is a lead rather than a proof of which declaration was meant.
+ */
+function collectReferences(source: ts.SourceFile): readonly StructuralReference[] {
+  const firstLine = new Map<string, number>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && isReferenceUse(node)) {
+      const line = lineOf(source, node.getStart(source));
+      const seen = firstLine.get(node.text);
+      if (seen === undefined || line < seen) firstLine.set(node.text, line);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return [...firstLine]
+    .map(([name, startLine]) => ({ name, startLine }))
+    .sort((left, right) => left.startLine - right.startLine || compareText(left.name, right.name));
+}
+
+function isReferenceUse(node: ts.Identifier): boolean {
+  const parent = node.parent;
+  if (parent === undefined) return false;
+  // A member name or a key is not a free name; the receiver and the value still are.
+  if (ts.isPropertyAccessExpression(parent) && parent.name === node) return false;
+  if (ts.isQualifiedName(parent) && parent.right === node) return false;
+  if (ts.isPropertyAssignment(parent) && parent.name === node) return false;
+  if (ts.isJsxAttribute(parent) && parent.name === node) return false;
+  // The name being introduced is a declaration, not a use. Any other identifier in the
+  // same node — an initializer, a default value — is a use.
+  if (
+    ts.isVariableDeclaration(parent) ||
+    ts.isParameter(parent) ||
+    ts.isBindingElement(parent) ||
+    ts.isFunctionDeclaration(parent) ||
+    ts.isFunctionExpression(parent) ||
+    ts.isClassDeclaration(parent) ||
+    ts.isClassExpression(parent) ||
+    ts.isInterfaceDeclaration(parent) ||
+    ts.isTypeAliasDeclaration(parent) ||
+    ts.isTypeParameterDeclaration(parent) ||
+    ts.isEnumDeclaration(parent) ||
+    ts.isEnumMember(parent) ||
+    ts.isModuleDeclaration(parent) ||
+    ts.isPropertyDeclaration(parent) ||
+    ts.isPropertySignature(parent) ||
+    ts.isMethodDeclaration(parent) ||
+    ts.isMethodSignature(parent) ||
+    ts.isGetAccessorDeclaration(parent) ||
+    ts.isSetAccessorDeclaration(parent)
+  ) {
+    return (parent as { readonly name?: ts.Node }).name !== node;
+  }
+  // `x is T` names the parameter being narrowed, not a free name.
+  if (ts.isTypePredicateNode(parent) && parent.parameterName === node) return false;
+  // Import/export specifiers bind or forward a local name; imports are recorded separately.
+  if (
+    ts.isImportSpecifier(parent) ||
+    ts.isImportClause(parent) ||
+    ts.isNamespaceImport(parent) ||
+    ts.isImportEqualsDeclaration(parent) ||
+    ts.isExportSpecifier(parent)
+  ) {
+    return false;
+  }
+  if (ts.isLabeledStatement(parent) || ts.isBreakStatement(parent) || ts.isContinueStatement(parent)) return false;
+  return true;
+}
+
+/**
  * `extends` and `implements` clauses on classes and interfaces.
  *
  * A clause entry is recorded by its final identifier (`A.B` -> `B`) and its line. Type
@@ -435,6 +533,7 @@ export function extractStructuralRecord(
     calls: collectCalls(source),
     heritage: heritage.heritage,
     heritageUnresolved: heritage.unresolved,
+    references: collectReferences(source),
     ...(parseError === undefined ? {} : { parseError }),
   });
 }

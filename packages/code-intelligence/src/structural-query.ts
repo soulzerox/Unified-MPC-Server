@@ -159,8 +159,32 @@ export interface OutlineQuery {
   readonly path: string;
 }
 
+export interface ReferenceHit {
+  readonly path: string;
+  readonly startLine: number;
+  /** Always `heuristic`: a stored name is not a resolved declaration. */
+  readonly resolution: 'heuristic';
+}
+
+export interface ReferencesReport {
+  readonly items: readonly ReferenceHit[];
+  readonly truncated: boolean;
+  /** Parse-failed files: their name list may be short. */
+  readonly unparsedPaths: readonly string[];
+  readonly unparsedTruncated: boolean;
+  /** Files stored before references were recorded: no name data at all. */
+  readonly unrecordedPaths: readonly string[];
+  readonly unrecordedTruncated: boolean;
+}
+
 export interface HeritageQuery {
   /** The named type, exactly as the extractor recorded it (final identifier). */
+  readonly name: string;
+  readonly limit: number;
+}
+
+export interface ReferencesQuery {
+  /** The identifier, exactly as written. */
   readonly name: string;
   readonly limit: number;
 }
@@ -221,6 +245,9 @@ function compareCodeUnit(left: string, right: string): number {
 
 /** What a heritage lookup needs; narrower than the shared view so a caller can pass less. */
 export type HeritageRecordView = Pick<SourceStructuralRecord, 'path' | 'heritage' | 'heritageUnresolved' | 'parseError'>;
+
+/** What a reference lookup needs; narrower than the shared view so a caller can pass less. */
+export type ReferenceRecordView = Pick<SourceStructuralRecord, 'path' | 'references' | 'parseError'>;
 
 /** What a caller lookup needs; narrower than the shared view so a caller can pass less. */
 export type CallableRecordView = Pick<SourceStructuralRecord, 'path' | 'calls' | 'parseError'>;
@@ -419,6 +446,51 @@ export function calleesOf(
     truncated: page.truncated,
     callsRecorded: true,
     ...(record.parseError === undefined ? {} : { parseError: record.parseError }),
+  });
+}
+
+/**
+ * Files that mention `name`, at the first line each mentions it.
+ *
+ * Exact on the stored name, so `Base` does not match `Base2`. A hit is a lead, not a
+ * resolved reference: the extractor records the name as written and does not resolve
+ * shadowing, so `resolution` is always `heuristic`. One hit per file, because the record
+ * keeps one entry per name.
+ */
+export function referencesOf(
+  records: readonly ReferenceRecordView[],
+  query: ReferencesQuery,
+): Result<ReferencesReport> {
+  const limit = validateLimit(query.limit);
+  if (!limit.ok) return limit;
+  if (typeof query.name !== 'string' || query.name.length === 0) {
+    return invalid('a reference lookup needs a name');
+  }
+
+  const hits: ReferenceHit[] = [];
+  const unparsed: string[] = [];
+  const unrecorded: string[] = [];
+  const ordered = [...records].sort((left, right) => compareCodeUnit(left.path, right.path));
+  for (const record of ordered) {
+    if (record.parseError !== undefined) unparsed.push(record.path);
+    if (record.references === undefined) {
+      unrecorded.push(record.path);
+      continue;
+    }
+    const match = record.references.find((reference) => reference.name === query.name);
+    if (match === undefined) continue;
+    hits.push({ path: record.path, startLine: match.startLine, resolution: 'heuristic' });
+  }
+  const page = paginate(hits, limit.value);
+  const unparsedPage = paginate(unparsed, limit.value);
+  const unrecordedPage = paginate(unrecorded, limit.value);
+  return ok({
+    items: page.items,
+    truncated: page.truncated,
+    unparsedPaths: unparsedPage.items,
+    unparsedTruncated: unparsedPage.truncated,
+    unrecordedPaths: unrecordedPage.items,
+    unrecordedTruncated: unrecordedPage.truncated,
   });
 }
 

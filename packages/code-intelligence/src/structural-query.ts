@@ -119,6 +119,16 @@ export interface RepoMapEntry {
   readonly calls?: number;
   /** Absent when the generation predates heritage recording, so no count was taken. */
   readonly heritage?: number;
+  /**
+   * True when a heritage clause had no written name, so `heritage` is a lower bound.
+   * Absent means no such clause was seen; older generations have no flag at all.
+   */
+  readonly heritageUnresolved?: boolean;
+  /**
+   * Present when the file did not parse. Its counts are what a recovering parser saw, so
+   * `symbols: 0` here means "unknown", not "an empty file".
+   */
+  readonly parseError?: string;
 }
 
 export interface RepoSummary {
@@ -218,7 +228,7 @@ export type CallableRecordView = Pick<SourceStructuralRecord, 'path' | 'calls' |
 /** The subset every query reads; a stored record satisfies it. Exported so a caller can name it. */
 export type StructuralRecordView = Pick<
   SourceStructuralRecord,
-  'path' | 'language' | 'symbols' | 'imports' | 'calls' | 'heritage' | 'parseError'
+  'path' | 'language' | 'symbols' | 'imports' | 'calls' | 'heritage' | 'heritageUnresolved' | 'parseError'
 >;
 
 function hitsOf(records: readonly StructuralRecordView[], matches: (record: StructuralRecordView) => boolean): SymbolHit[] {
@@ -524,6 +534,8 @@ export function repoSummary(records: readonly StructuralRecordView[], query: Sum
       imports: record.imports.length,
       ...(record.calls === undefined ? {} : { calls: record.calls.length }),
       ...(record.heritage === undefined ? {} : { heritage: record.heritage.length }),
+      ...(record.heritageUnresolved === true ? { heritageUnresolved: true } : {}),
+      ...(record.parseError === undefined ? {} : { parseError: record.parseError }),
     });
     const entry = byLanguage.get(record.language) ?? { fileCount: 0, symbolCount: 0 };
     byLanguage.set(record.language, {

@@ -180,6 +180,21 @@ describe('structural query', () => {
     expect(mapped.value.files[1]).toEqual({ path: 'older.ts', language: 'typescript', symbols: 1, imports: 0, heritage: 0 });
   });
 
+  it('marks a parse failure and an unresolved clause instead of reading them as empty', () => {
+    const mapped = repoSummary(
+      [
+        record({ path: 'broken.ts', symbols: [], parseError: 'line 1: } expected.' }),
+        record({ path: 'mixed.ts', heritage: [], heritageUnresolved: true }),
+      ],
+      { limit: 10 },
+    );
+
+    if (!mapped.ok) throw new Error(mapped.error.message);
+    const byPath = new Map(mapped.value.files.map((entry) => [entry.path, entry]));
+    expect(byPath.get('broken.ts')).toMatchObject({ symbols: 0, parseError: 'line 1: } expected.' });
+    expect(byPath.get('mixed.ts')).toMatchObject({ heritage: 0, heritageUnresolved: true });
+  });
+
   it('returns imports in line order, respects the limit, and keeps them attached to the file', () => {
     const outline = outlineOf(records, { path: 'src/c.ts' });
     if (!outline.ok) throw new Error(outline.error.message);

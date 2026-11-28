@@ -51,12 +51,15 @@ dependentsOf(records, { path, limit })
   -> Result<QueryPage<DependentHit>>   // { path, specifier, resolution: 'heuristic' }
 
 repoSummary(records, { limit })
-  -> Result<RepoSummary>   // { fileCount, symbolCount, unparsedCount, languages, truncated }
+  -> Result<RepoSummary>
+     // { fileCount, symbolCount, unparsedCount, languages, truncated,
+     //   files, filesTruncated }   // files added by slice 12
 ```
 
-`RepoSummary` carries its own `truncated` because its per-language breakdown is the
-bounded part: a consumer must be able to tell a complete language list from the
-first `limit` of them.
+`RepoSummary` carries two truncation flags because it has two bounded parts: the
+per-language breakdown (`truncated`) and the per-file map added by slice 12
+(`filesTruncated`). A consumer must be able to tell a complete list from the first
+`limit` of one, in both sections.
 
 Every function takes records the caller already has. Nothing here reads the disk,
 opens a database or knows a generation id; the caller passes the generation it read,
@@ -74,8 +77,8 @@ page. The query surface never asks the store for "everything".
    bound is nameable from outside — it is the same number the store uses for a page,
    but the store's constant is private to `packages/storage`, and slice 3 must not
    depend on that package to state it. There is no "unbounded" overload, and
-   `repoSummary`'s `limit` bounds its per-language breakdown, which is why
-   `RepoSummary` reports `truncated` itself.
+   `repoSummary`'s `limit` bounds both its per-language breakdown and its file map,
+   which is why each section reports its own truncation flag.
 2. **Deterministic order.** `path` by code unit, then `startLine`, then `name`. No
    `localeCompare`, no score, no recency. Two callers with the same records and the
    same query get the same list, which is what makes a review citation stable.

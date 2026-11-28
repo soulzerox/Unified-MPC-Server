@@ -20,6 +20,8 @@ interface RepoMapEntry {
   readonly imports: number;
   readonly calls?: number;      // absent when the generation predates call recording
   readonly heritage?: number;   // absent when the generation predates heritage recording
+  readonly heritageUnresolved?: boolean;  // true: `heritage` is a lower bound
+  readonly parseError?: string;           // present: counts are what a recovering parser saw
 }
 
 RepoSummary.files: readonly RepoMapEntry[]   // most symbols first, then path
@@ -33,7 +35,10 @@ a map should not reorder itself because the process locale changed.
 
 Counts of an optional field stay **absent**, never zero, when the generation predates that
 field. `calls: 0` would be a claim that the file calls nothing; the absence says the
-question was never asked of that generation.
+question was never asked of that generation. The same rule applies to the two cases where a
+count is not the whole story: a parse-failed file carries its `parseError`, so `symbols: 0`
+reads as "unknown" rather than "empty", and a file with an unnamed heritage clause carries
+`heritageUnresolved: true`, so `heritage` reads as a lower bound.
 
 ## No capability change
 
@@ -48,4 +53,6 @@ number tracks the immutable token surface, not every field.
 - `calls` omitted (not `0`) for a generation written before call recording, `heritage: []`
   reported as `0` because that generation does carry the field;
 - a `limit` of 1 sets both `truncated` and `filesTruncated` instead of silently shortening
-  either list.
+  either list;
+- a parse-failed file carries `parseError`, and a file with an unnamed clause carries
+  `heritageUnresolved: true`, so neither reads as an empty file.

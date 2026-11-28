@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { SourceStructuralRecord, StructuralImport, StructuralSymbol } from './structural-extractor.js';
 import {
+  calleesOf,
   callersOf,
   definitionsOf,
   dependentsOf,
@@ -353,5 +354,49 @@ describe('callersOf', () => {
   it('refuses an empty name and a limit outside 1..2000', () => {
     expect(callersOf([record()], { name: '', limit: 5 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     expect(callersOf([record()], { name: 'run', limit: 0 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+});
+
+describe('calleesOf', () => {
+  it('lists one file\'s call sites in line then name order', () => {
+    const found = calleesOf(
+      [record({ path: 'a.ts', calls: [{ callee: 'z', startLine: 4 }, { callee: 'a', startLine: 4 }, { callee: 'm', startLine: 2 }] })],
+      { path: 'a.ts', limit: 10 },
+    );
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value).toMatchObject({ path: 'a.ts', callsRecorded: true, truncated: false });
+    expect(found.value?.items).toEqual([
+      { callee: 'm', startLine: 2 },
+      { callee: 'a', startLine: 4 },
+      { callee: 'z', startLine: 4 },
+    ]);
+  });
+
+  it('answers undefined for a path the generation does not carry', () => {
+    const found = calleesOf([record({ path: 'a.ts', calls: [] })], { path: 'missing.ts', limit: 5 });
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value).toBeUndefined();
+  });
+
+  it('says calls were not recorded instead of reporting an empty file', () => {
+    const older: SourceStructuralRecord = record({ path: 'a.ts' });
+    delete (older as { calls?: unknown }).calls;
+    const found = calleesOf([older], { path: 'a.ts', limit: 5 });
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value).toEqual({ path: 'a.ts', items: [], truncated: false, callsRecorded: false });
+  });
+
+  it('truncates at the limit and refuses a bad path or limit', () => {
+    const calls = Array.from({ length: 4 }, (_, index) => ({ callee: 'f', startLine: index + 1 }));
+    const found = calleesOf([record({ calls })], { path: 'a.ts', limit: 2 });
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value?.items).toHaveLength(2);
+    expect(found.value?.truncated).toBe(true);
+
+    expect(calleesOf([record()], { path: '', limit: 5 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    expect(calleesOf([record()], { path: 'a.ts', limit: 0 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 });

@@ -12,6 +12,7 @@ import {
   importsOf,
   outlineOf,
   repoSummary,
+  referencesOf,
 } from './structural-query.js';
 
 function symbol(overrides: Partial<StructuralSymbol> = {}): StructuralSymbol {
@@ -564,5 +565,52 @@ describe('heritageOf', () => {
 
     expect(heritageOf([record()], { name: '', limit: 5 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     expect(heritageOf([record()], { name: 'Base', limit: 0 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+});
+
+describe('referencesOf', () => {
+  it('reports one hit per file in path order, and matches the name exactly', () => {
+    const found = referencesOf(
+      [
+        record({ path: 'b.ts', references: [{ name: 'Base', startLine: 7 }] }),
+        record({ path: 'a.ts', references: [{ name: 'Base2', startLine: 1 }, { name: 'Base', startLine: 4 }] }),
+      ],
+      { name: 'Base', limit: 10 },
+    );
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.items).toEqual([
+      { path: 'a.ts', startLine: 4, resolution: 'heuristic' },
+      { path: 'b.ts', startLine: 7, resolution: 'heuristic' },
+    ]);
+  });
+
+  it('separates a generation without reference data from one that uses no name', () => {
+    const found = referencesOf([record({ path: 'old.ts' }), record({ path: 'new.ts', references: [] })], {
+      name: 'Base',
+      limit: 10,
+    });
+
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.unrecordedPaths).toEqual(['old.ts']);
+    expect(found.value.items).toEqual([]);
+  });
+
+  it('carries a parse failure, truncates, and refuses a bad name or limit', () => {
+    const broken = record({ path: 'a.ts', references: [], parseError: 'Expression expected.' });
+    const found = referencesOf([broken], { name: 'Base', limit: 5 });
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.unparsedPaths).toEqual(['a.ts']);
+
+    const many = ['a.ts', 'b.ts', 'c.ts'].map((path) =>
+      record({ path, references: [{ name: 'Base', startLine: 1 }] }),
+    );
+    const bounded = referencesOf(many, { name: 'Base', limit: 2 });
+    if (!bounded.ok) throw new Error(bounded.error.message);
+    expect(bounded.value.items).toHaveLength(2);
+    expect(bounded.value.truncated).toBe(true);
+
+    expect(referencesOf([record()], { name: '', limit: 5 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    expect(referencesOf([record()], { name: 'Base', limit: 2_001 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 });

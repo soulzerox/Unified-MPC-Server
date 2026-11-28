@@ -37,9 +37,10 @@ describe('code intelligence capability lane', () => {
       'code_callers',
       'code_callees',
       'code_heritage',
+      'code_references',
       'code_repo_summary',
     ]);
-    expect(CODE_INTELLIGENCE_MANIFEST.version).toBe(4);
+    expect(CODE_INTELLIGENCE_MANIFEST.version).toBe(5);
   });
 
   it('registers once and treats a repeated registration as already done', async () => {

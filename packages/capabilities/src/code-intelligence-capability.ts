@@ -47,13 +47,14 @@ export const CODE_INTELLIGENCE_PROVIDES = [
   'code_callers',
   'code_callees',
   'code_heritage',
+  'code_references',
   'code_repo_summary',
 ] as const;
 
 export const CODE_INTELLIGENCE_MANIFEST: CapabilityManifestInput = {
   id: CODE_INTELLIGENCE_CAPABILITY_ID,
   // A manifest is immutable once registered, so a new token is a version bump.
-  version: 4,
+  version: 5,
   provides: [...CODE_INTELLIGENCE_PROVIDES],
   requires: [SHARED_EVIDENCE_CAPABILITY_ID],
   runtimeKind: 'in-process',

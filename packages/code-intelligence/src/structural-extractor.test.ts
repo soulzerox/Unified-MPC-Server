@@ -382,3 +382,43 @@ describe('heritage', () => {
     expect(extracted.value.heritageUnresolved).toBe(true);
   });
 });
+
+describe('references', () => {
+  it('records one entry per used name, at its first line, and skips declarations and member names', async () => {
+    const contents = [
+      'import { helper } from "./helper.js";',
+      'const local = 1;',
+      'export class Thing extends Base implements Codec {',
+      '  field = helper(local);',
+      '  method(param: LocalType): void {',
+      '    this.name = param;',
+      '    const nested = { local, key: external };',
+      '    console.log(nested);',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+
+    const extracted = await extractStructuralRecord({ path: 'a.ts', identity, contents });
+
+    if (!extracted.ok) throw new Error(extracted.error.message);
+    expect(extracted.value.references).toEqual([
+      { name: 'Base', startLine: 3 },
+      { name: 'Codec', startLine: 3 },
+      { name: 'helper', startLine: 4 },
+      { name: 'local', startLine: 4 },
+      { name: 'LocalType', startLine: 5 },
+      { name: 'param', startLine: 6 },
+      { name: 'external', startLine: 7 },
+      { name: 'console', startLine: 8 },
+      { name: 'nested', startLine: 8 },
+    ]);
+  });
+
+  it('records an empty list for a file that uses no name', async () => {
+    const extracted = await extractStructuralRecord({ path: 'a.ts', identity, contents: 'export const answer = 42;\n' });
+
+    if (!extracted.ok) throw new Error(extracted.error.message);
+    expect(extracted.value.references).toEqual([]);
+  });
+});

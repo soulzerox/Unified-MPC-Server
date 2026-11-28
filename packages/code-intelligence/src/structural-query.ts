@@ -106,6 +106,12 @@ export interface OutlineQuery {
   readonly path: string;
 }
 
+export interface CalleesQuery {
+  /** Repo-relative path whose call sites to list. */
+  readonly path: string;
+  readonly limit: number;
+}
+
 export interface CallersQuery {
   /** The called name, exactly as the extractor recorded it (final identifier). */
   readonly name: string;
@@ -290,6 +296,68 @@ export function dependentsOf(records: readonly StructuralRecordView[], query: Pa
     }
   }
   return ok(paginate(hits, limit.value));
+}
+
+export interface CalleeHit {
+  /** The called name as written; see `StructuralCall`. */
+  readonly callee: string;
+  readonly startLine: number;
+}
+
+export interface CalleesReport {
+  readonly path: string;
+  readonly items: readonly CalleeHit[];
+  readonly truncated: boolean;
+  /**
+   * False when the generation predates call recording, so `items` is empty because
+   * nothing was looked at, not because the file calls nothing.
+   */
+  readonly callsRecorded: boolean;
+  /**
+   * Present when the file could not be parsed. The parser recovers, so `items` can still
+   * hold calls — but the list may be short, and a caller must not read it as complete.
+   */
+  readonly parseError?: string;
+}
+
+/**
+ * The call sites of one file, which is the other half of `callersOf`.
+ *
+ * `undefined` means the generation does not carry that path at all, so "no such file"
+ * stays distinguishable from "a file that calls nothing".
+ */
+export function calleesOf(
+  records: readonly CallableRecordView[],
+  query: CalleesQuery,
+): Result<CalleesReport | undefined> {
+  const limit = validateLimit(query.limit);
+  if (!limit.ok) return limit;
+  if (typeof query.path !== 'string' || query.path.length === 0) {
+    return invalid('a callee lookup needs a path');
+  }
+
+  const record = records.find((entry) => entry.path === query.path);
+  if (record === undefined) return ok(undefined);
+  if (record.calls === undefined) {
+    return ok({
+      path: query.path,
+      items: [],
+      truncated: false,
+      callsRecorded: false,
+      ...(record.parseError === undefined ? {} : { parseError: record.parseError }),
+    });
+  }
+  const items = [...record.calls]
+    .sort((left, right) => left.startLine - right.startLine || compareCodeUnit(left.callee, right.callee))
+    .map((call): CalleeHit => ({ callee: call.callee, startLine: call.startLine }));
+  const page = paginate(items, limit.value);
+  return ok({
+    path: query.path,
+    items: page.items,
+    truncated: page.truncated,
+    callsRecorded: true,
+    ...(record.parseError === undefined ? {} : { parseError: record.parseError }),
+  });
 }
 
 /** Call sites of `name`, one per file and line, labelled heuristic. */

@@ -26,6 +26,21 @@ describe('code intelligence capability lane', () => {
     });
   });
 
+  it('declares every token it answers with, and a version that records the change', async () => {
+    // Listed literally: a manifest is immutable once registered, so the token list and
+    // the version are a contract, not something a test should re-derive from the source.
+    expect([...CODE_INTELLIGENCE_PROVIDES]).toEqual([
+      'code_symbols',
+      'code_definitions',
+      'code_imports',
+      'code_dependents',
+      'code_callers',
+      'code_callees',
+      'code_repo_summary',
+    ]);
+    expect(CODE_INTELLIGENCE_MANIFEST.version).toBe(3);
+  });
+
   it('registers once and treats a repeated registration as already done', async () => {
     const registry = new CapabilityRegistry();
 

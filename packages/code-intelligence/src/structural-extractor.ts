@@ -441,7 +441,9 @@ function isReferenceUse(node: ts.Identifier): boolean {
     ts.isImportClause(parent) ||
     ts.isNamespaceImport(parent) ||
     ts.isImportEqualsDeclaration(parent) ||
-    ts.isExportSpecifier(parent)
+    ts.isExportSpecifier(parent) ||
+    ts.isNamespaceExport(parent) ||
+    ts.isNamespaceExportDeclaration(parent)
   ) {
     return false;
   }
@@ -497,6 +499,8 @@ function collectHeritage(source: ts.SourceFile): {
  * `f` for `f()`, `b` for `a.b()`, `Base` for `pkg.Base`.
  */
 function writtenNameOf(expression: ts.Expression): string | undefined {
+  // `(Base)` and `(foo())` are the same name inside parentheses.
+  if (ts.isParenthesizedExpression(expression)) return writtenNameOf(expression.expression);
   if (ts.isIdentifier(expression)) return expression.text;
   if (ts.isPropertyAccessExpression(expression) && ts.isIdentifier(expression.name)) return expression.name.text;
   return undefined;

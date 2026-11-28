@@ -32,14 +32,16 @@ A *use* is a name the file reads: an expression, a type annotation, a JSX tag. N
 | labels, `x is T`'s parameter name | not names being used |
 | `import.meta`'s `meta`, `new.target`'s `target` | keywords that happen to have a name shape |
 | both halves of `<ns:Tag>` / `<a ns:attr>` | the namespace is syntax, not a name |
+| `export * as ns from './x'`'s `ns` | a re-export binding, like an export specifier |
 
 Shorthand `{ x }` **is** a use — it reads `x`, and so is the expression inside a JSX tag.
 
 **Barrel blind spot.** `export { Base } from './base.js'` forwards a name: the specifier is
-skipped, so a file that only re-exports records `references: []` even though it mentions
-`Base`. The module edge is still visible in `imports`, so `dependentsOf('./base.js')` finds
-the barrel; only `referencesOf` cannot see through it. Resolving this needs a re-export
-edge, which belongs with the provenance work #131 names, not with a list of identifier uses.
+skipped, and `export * as ns from './base.js'` is skipped entirely, so a file that only
+re-exports records `references: []` even though it mentions `Base`. The module edge is still
+visible in `imports`, so `dependentsOf('./base.js')` finds the barrel; only `referencesOf`
+cannot see through it. Resolving this needs a re-export edge, which belongs with the
+provenance work #131 names, not with a list of identifier uses.
 
 `references` is optional and `STRUCTURAL_RECORD_SCHEMA_VERSION` stays 1, for the reason
 slices 9 and 11 established: a bump makes every already-indexed identity both unreadable and

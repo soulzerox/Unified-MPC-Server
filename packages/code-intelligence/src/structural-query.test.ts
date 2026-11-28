@@ -595,6 +595,39 @@ describe('parse status', () => {
     expect(imports.value?.parseError).toMatch(/line 1/);
   });
 
+  it('does not report a blind spot outside the lookup own scope', () => {
+    const brokenOutsidePrefix = record({ path: 'other/c.ts', symbols: [], parseError: 'line 1: } expected.' });
+
+    const found = findSymbols([record({ path: 'src/a.ts' }), brokenOutsidePrefix], {
+      pathPrefix: 'src/',
+      limit: 10,
+    });
+    if (!found.ok) throw new Error(found.error.message);
+    expect(found.value.unparsedPaths).toEqual([]);
+
+    // The queried file is excluded from its own dependent list, so it cannot be its own blind spot.
+    const dependents = dependentsOf([brokenOutsidePrefix], { path: 'other/c.ts', limit: 10 });
+    if (!dependents.ok) throw new Error(dependents.error.message);
+    expect(dependents.value.unparsedPaths).toEqual([]);
+  });
+
+  it('surfaces an inner truncation in an impact report instead of claiming a complete list', () => {
+    const broken = (index: number): SourceStructuralRecord =>
+      record({
+        path: `d${String(index).padStart(5, '0')}.ts`,
+        symbols: [],
+        parseError: 'line 1: } expected.',
+        imports: [{ specifier: './z.js', kind: 'static', startLine: 1 }],
+      });
+    // One more unparsed dependent than the inner hard ceiling can report.
+    const many = [record({ path: 'z.ts' }), ...Array.from({ length: 2_001 }, (_, index) => broken(index))];
+
+    const impact = impactOf(many, { changedPaths: ['z.ts'], limit: 2_000 });
+    if (!impact.ok) throw new Error(impact.error.message);
+    expect(impact.value.unparsedPaths).toHaveLength(2_000);
+    expect(impact.value.unparsedTruncated).toBe(true);
+  });
+
   it('tells a dependent lookup which files it could not fully read, bounded', () => {
     const broken = (path: string): SourceStructuralRecord =>
       record({

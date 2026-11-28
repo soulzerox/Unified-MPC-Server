@@ -306,13 +306,30 @@ function paginate<T>(items: readonly T[], limit: number): QueryPage<T> {
     : { items, truncated: false };
 }
 
-/** The bounded list of files whose parse failed, in path order. */
-function unparsedPage(records: readonly StructuralRecordView[], limit: number): UnparsedPage {
-  const paths = byPath(records)
-    .filter((record) => record.parseError !== undefined)
-    .map((record) => record.path);
+/** The bounded pair of fields every answer that may have read a broken file carries. */
+function boundedUnparsed(paths: readonly string[], limit: number): UnparsedPage {
   const page = paginate(paths, limit);
   return { unparsedPaths: page.items, unparsedTruncated: page.truncated };
+}
+
+/**
+ * The files a scan saw whose parse failed, in path order and bounded.
+ *
+ * `accepts` is the same filter the scan answered with, so a file the query excluded is
+ * not reported as a blind spot: `pathPrefix: 'src/a'` cannot be short because `src/c.ts`
+ * failed to parse.
+ */
+function unparsedPage(
+  records: readonly StructuralRecordView[],
+  limit: number,
+  accepts: (record: StructuralRecordView) => boolean,
+): UnparsedPage {
+  return boundedUnparsed(
+    byPath(records)
+      .filter((record) => record.parseError !== undefined && accepts(record))
+      .map((record) => record.path),
+    limit,
+  );
 }
 
 /** Symbols whose name, kind, exported flag and path match every supplied filter. */
@@ -333,11 +350,13 @@ export function findSymbols(records: readonly StructuralRecordView[], query: Sym
     return invalid('structural query pathPrefix must be a non-empty string');
   }
 
-  const hits = hitsOf(records, (record) => query.pathPrefix === undefined || record.path.startsWith(query.pathPrefix))
+  const inScope = (record: StructuralRecordView): boolean =>
+    query.pathPrefix === undefined || record.path.startsWith(query.pathPrefix);
+  const hits = hitsOf(records, inScope)
     .filter((hit) => (query.name === undefined || hit.name === query.name)
       && (query.kind === undefined || hit.kind === query.kind)
       && (query.exported === undefined || hit.exported === query.exported));
-  return ok({ ...paginate(hits, limit.value), ...unparsedPage(records, limit.value) });
+  return ok({ ...paginate(hits, limit.value), ...unparsedPage(records, limit.value, inScope) });
 }
 
 /** Exact, case-sensitive definitions. A prefix or a substring is not a definition. */
@@ -418,7 +437,12 @@ export function dependentsOf(records: readonly StructuralRecordView[], query: Pa
       hits.push({ path: record.path, specifier: imported.specifier, resolution: 'heuristic' });
     }
   }
-  return ok({ ...paginate(hits, limit.value), ...unparsedPage(records, limit.value) });
+  // The target itself is excluded from `items`, so its own parse failure cannot make
+  // this list short: it is not a candidate dependent.
+  return ok({
+    ...paginate(hits, limit.value),
+    ...unparsedPage(records, limit.value, (record) => record.path !== query.path),
+  });
 }
 
 export interface CalleeHit {
@@ -516,13 +540,11 @@ export function referencesOf(
     hits.push({ path: record.path, startLine: match.startLine, resolution: 'heuristic' });
   }
   const page = paginate(hits, limit.value);
-  const unparsedPage = paginate(unparsed, limit.value);
   const unrecordedPage = paginate(unrecorded, limit.value);
   return ok({
     items: page.items,
     truncated: page.truncated,
-    unparsedPaths: unparsedPage.items,
-    unparsedTruncated: unparsedPage.truncated,
+    ...boundedUnparsed(unparsed, limit.value),
     unrecordedPaths: unrecordedPage.items,
     unrecordedTruncated: unrecordedPage.truncated,
   });
@@ -570,14 +592,12 @@ export function heritageOf(
     }
   }
   const page = paginate(hits, limit.value);
-  const unparsedPage = paginate(unparsed, limit.value);
   const unrecordedPage = paginate(unrecorded, limit.value);
   const unresolvedPage = paginate(unresolved, limit.value);
   return ok({
     items: page.items,
     truncated: page.truncated,
-    unparsedPaths: unparsedPage.items,
-    unparsedTruncated: unparsedPage.truncated,
+    ...boundedUnparsed(unparsed, limit.value),
     unrecordedPaths: unrecordedPage.items,
     unrecordedTruncated: unrecordedPage.truncated,
     unresolvedPaths: unresolvedPage.items,
@@ -609,13 +629,11 @@ export function callersOf(records: readonly CallableRecordView[], query: Callers
     }
   }
   const page = paginate(hits, limit.value);
-  const unparsedPage = paginate(unparsed, limit.value);
   const unrecordedPage = paginate(unrecorded, limit.value);
   return ok({
     items: page.items,
     truncated: page.truncated,
-    unparsedPaths: unparsedPage.items,
-    unparsedTruncated: unparsedPage.truncated,
+    ...boundedUnparsed(unparsed, limit.value),
     unrecordedPaths: unrecordedPage.items,
     unrecordedTruncated: unrecordedPage.truncated,
   });
@@ -753,6 +771,7 @@ export function impactOf(records: readonly StructuralRecordView[], query: Impact
   const targets: ImpactTarget[] = [];
   const missingPaths: string[] = [];
   const unparsed = new Set<string>();
+  let unparsedTruncated = false;
 
   for (const path of changed) {
     const outline = outlineOf(records, { path });
@@ -775,7 +794,9 @@ export function impactOf(records: readonly StructuralRecordView[], query: Impact
     }
     const unique = paginate(distinct, limit.value);
     const dependentsTruncated = dependents.value.truncated || unique.truncated;
-    for (const path of dependents.value.unparsedPaths) unparsed.add(path);
+    for (const blindSpot of dependents.value.unparsedPaths) unparsed.add(blindSpot);
+    // The inner scan is capped at the hard ceiling, so its own cut must surface here too.
+    unparsedTruncated ||= dependents.value.unparsedTruncated;
 
     const symbols = paginate(outline.value.symbols, limit.value);
     targets.push({
@@ -790,13 +811,13 @@ export function impactOf(records: readonly StructuralRecordView[], query: Impact
 
   const boundedTargets = paginate(targets, limit.value);
   const boundedMissing = paginate(missingPaths, limit.value);
-  const boundedUnparsed = paginate([...unparsed].sort(compareCodeUnit), limit.value);
+  const unparsedBounded = boundedUnparsed([...unparsed].sort(compareCodeUnit), limit.value);
   return ok({
     basis: 'imports-only',
     targets: boundedTargets.items,
     missingPaths: boundedMissing.items,
     truncated: boundedTargets.truncated || boundedMissing.truncated,
-    unparsedPaths: boundedUnparsed.items,
-    unparsedTruncated: boundedUnparsed.truncated,
+    unparsedPaths: unparsedBounded.unparsedPaths,
+    unparsedTruncated: unparsedBounded.unparsedTruncated || unparsedTruncated,
   });
 }

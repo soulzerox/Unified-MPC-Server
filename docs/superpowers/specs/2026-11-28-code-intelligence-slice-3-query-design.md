@@ -34,21 +34,27 @@ compiler.
 
 ```ts
 interface QueryPage<T> { items: readonly T[]; truncated: boolean }
+// A lookup that scans many files carries the bounded pair, so a list it could not fully
+// read says so instead of looking complete. A single-file answer carries that file's own
+// `parseError` instead.
+interface UnparsedPage { unparsedPaths: readonly string[]; unparsedTruncated: boolean }
 
 findSymbols(records, { name?, kind?, exported?, pathPrefix?, limit })
-  -> Result<QueryPage<SymbolHit>>   // SymbolHit = { path, name, kind, container, startLine, endLine, exported }
+  -> Result<SymbolReport>           // QueryPage<SymbolHit> & UnparsedPage
+                                    // SymbolHit = { path, name, kind, container, startLine, endLine, exported }
 
 definitionsOf(records, { name, limit })
-  -> Result<QueryPage<SymbolHit>>   // exact, case-sensitive name match
+  -> Result<SymbolReport>           // exact, case-sensitive name match
 
 outlineOf(records, { path })     // one file, so no limit: it is not a list
   -> Result<FileOutline | undefined>   // { path, language, symbols, imports, parseError? }
 
 importsOf(records, { path, limit })
-  -> Result<QueryPage<StructuralImport> | undefined>
+  -> Result<ImportsReport | undefined>   // QueryPage<StructuralImport> + { parseError? }
 
 dependentsOf(records, { path, limit })
-  -> Result<QueryPage<DependentHit>>   // { path, specifier, resolution: 'heuristic' }
+  -> Result<DependentsReport>       // QueryPage<DependentHit> & UnparsedPage
+                                    // DependentHit = { path, specifier, resolution: 'heuristic' }
 
 repoSummary(records, { limit })
   -> Result<RepoSummary>
@@ -93,7 +99,9 @@ page. The query surface never asks the store for "everything".
    `unparsedPaths` list, `importsOf` carries the file's `parseError`, and `impactOf`
    reports the unparsed dependents as well as each target's own parse error. A
    lookup that could not read a file returns a list that may be short, and says so
-   instead of letting "not found" and "could not look" read the same.
+   instead of letting "not found" and "could not look" read the same. The list is
+   scoped to what the query actually looked at: a file the filter excluded, or the
+   queried file itself in a dependent lookup, is not reported as a blind spot.
 5. **No semantic claims.** `dependentsOf` matches a stored, *un-resolved* specifier
    against the requested path and marks every hit `resolution: 'heuristic'`. It does
    not claim to resolve `./b.js` to `b.ts`; that mapping needs a resolution slice

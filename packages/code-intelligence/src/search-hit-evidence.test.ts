@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { searchHitEvidenceId } from './search-hit-evidence.js';
+import { searchHitEvidenceId, type SearchHitEvidenceFields } from './search-hit-evidence.js';
 import { sourceEvidenceId } from './source-evidence.js';
 
 const identity = {
@@ -62,14 +62,28 @@ describe('search hit evidence id', () => {
   });
 
   it('refuses an id or an identity the consumer cannot verify', async () => {
-    for (const hit of [
-      { file_path: 'src/a.ts', evidence_id: 'sha1:abc' },
-      { file_path: 'src/a.ts', evidence_id: '' },
-      { file_path: 'src/a.ts', evidence_id: 42 },
-      { file_path: 'src/a.ts', source_identity: 'repo@main' },
-      { file_path: 'src/a.ts', source_identity: { repository_id: 'repo' } },
-    ]) {
-      expect(searchHitEvidenceId(hit)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    // The full matrix, so neither ordering of the two fields can hide a dropped claim: a
+    // malformed declared id must be refused even when a usable identity is present (the id is
+    // validated first), and a malformed identity must be refused even when the declared id is
+    // well formed.
+    const badIds = ['sha1:abc', '', 42];
+    const badIdentities: unknown[] = ['repo@main', { repository_id: 'repo' }, {}];
+    // The valid identity is in the first loop on purpose: a malformed declared id must be refused
+    // even when the identity would let a refactor derive a perfectly good id instead.
+    const hits: SearchHitEvidenceFields[] = [];
+    for (const declared of badIds) {
+      for (const identityField of [undefined, null, identity, ...badIdentities]) {
+        hits.push({ file_path: 'src/a.ts', evidence_id: declared, source_identity: identityField });
+      }
+    }
+    for (const declared of [undefined, null, idOf('src/a.ts')]) {
+      for (const identityField of badIdentities) {
+        hits.push({ file_path: 'src/a.ts', evidence_id: declared, source_identity: identityField });
+      }
+    }
+    for (const hit of hits) {
+      expect(searchHitEvidenceId(hit), JSON.stringify(hit))
+        .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }
   });
 

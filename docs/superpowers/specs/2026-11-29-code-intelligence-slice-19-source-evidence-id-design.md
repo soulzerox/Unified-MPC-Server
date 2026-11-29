@@ -29,6 +29,10 @@ isCanonicalSourcePath(value)                 -> boolean
 SourceEvidenceRef = { evidenceId, identity, path, fingerprint }
 ```
 
+Reading the id off a semantic hit is `searchHitEvidenceId` in
+`2026-11-29-code-intelligence-slice-20-search-hit-evidence-design.md`, not a function of this
+module: a hit carries optional fields rather than an identity, so it has its own refusals.
+
 ## What the id covers
 
 `(canonical source identity, repo-relative path)` — the **file evidence item**, not the bytes.
@@ -79,7 +83,7 @@ doc fails instead of silently disagreeing with a non-TypeScript consumer.
 
 ```text
 stored structural record ──► sourceEvidenceRefOfRecord ──► evidenceId
-Thai-RAG hit (path + revision) ──► sourceEvidenceRef ──► evidenceId
+Thai-RAG hit ──► searchHitEvidenceId ──► evidenceId (or undefined: not recorded)
                                         │
                                         └─ equal ⇒ the same file at the same revision
 ```
@@ -87,12 +91,19 @@ Thai-RAG hit (path + revision) ──► sourceEvidenceRef ──► evidenceId
 No path-string guessing, no second copy of the graph. A semantic record stores the id; a
 structural reader derives the same id; the comparison is an equality.
 
+A hit does not go through `sourceEvidenceRef` directly: it may carry `evidence_id` and
+`source_identity` as optional fields, and reading those — including refusing a declared id that
+disagrees with the id its own identity produces — is `searchHitEvidenceId`, defined in
+`2026-11-29-code-intelligence-slice-20-search-hit-evidence-design.md`.
+
 ## Not in this slice
 
 - Changing the Thai-RAG provider contract. `code_search_item` allows additive fields
-  (`additionalProperties: true`), and carrying the id on a hit is the next slice, which edits
-  `packages/thai-rag/contract/provider-contract.v1.schema.json` and regenerates the bindings
-  rather than hand-editing the generated file.
+  (`additionalProperties: true`), so carrying the id on a hit is the next slice — see
+  `2026-11-29-code-intelligence-slice-20-search-hit-evidence-design.md`. That slice reads the
+  optional field rather than editing the contract: `packages/thai-rag/contract/` is a verbatim
+  vendor of `soulzerox/thai-rag-mcp` and `contract/VENDORED.md` forbids hand edits. Typing the
+  fields belongs upstream in `thai-rag-mcp`, and when it lands this consumer does not move.
 - Persisting an id anywhere. This is a derivation, so there is nothing to migrate and nothing
   to keep in sync.
 - Symbol-level ids. A symbol is addressed inside a file (`path` + container + name), and naming

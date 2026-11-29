@@ -223,8 +223,11 @@ export function verifyIndexHandoffPublication(
   if (typeof publication !== 'object' || publication === null) {
     return invalid('publication must be an object');
   }
-  if (request.version !== INDEX_HANDOFF_CONTRACT_VERSION) {
-    return invalid(`handoff request version ${String(request.version)} is not supported by this build`);
+  // One read: a getter that answers differently on a second read would stamp the receipt with a
+  // version that was never checked.
+  const version = request.version;
+  if (version !== INDEX_HANDOFF_CONTRACT_VERSION) {
+    return invalid(`handoff request version ${String(version)} is not supported by this build`);
   }
 
   // The request is untrusted input too: it is an exported interface, so a hand-built one can pair
@@ -240,32 +243,37 @@ export function verifyIndexHandoffPublication(
 
   const returnedGenerationId = publication.generation_id;
   // A cancelled run is a legitimate publication that pinned nothing: `generation_id` is `null` in
-  // the contract, and there is no generation to tie to the request. Anything else that publishes
-  // no generation is a failed or malformed run, not a cancellation.
-  if (returnedGenerationId === null) {
+  // the contract. Anything else that publishes no generation is a failed or malformed run, not a
+  // cancellation — and a cancellation still has to be internally consistent, so it falls through
+  // the remaining checks instead of returning early.
+  const published = returnedGenerationId !== null;
+  if (!published) {
     if (publication.cancelled !== true) {
       return invalid('publication published no generation but did not report a cancellation');
     }
-    return ok(undefined);
-  }
-  if (typeof returnedGenerationId !== 'string' || returnedGenerationId.length === 0) {
-    return invalid('publication did not name the generation it produced');
-  }
-  if (returnedGenerationId !== request.generationId) {
-    return invalid('publication generation_id is not the generation this request handed off');
+  } else {
+    if (typeof returnedGenerationId !== 'string' || returnedGenerationId.length === 0) {
+      return invalid('publication did not name the generation it produced');
+    }
+    if (returnedGenerationId !== request.generationId) {
+      return invalid('publication generation_id is not the generation this request handed off');
+    }
   }
 
-  if (publication.source_identity === undefined || publication.source_identity === null) {
-    return invalid('publication did not name the source identity it published under');
-  }
-  const returnedIdentity = snapshotSourceIdentity(
-    publication.source_identity as CanonicalSourceIdentity,
-  );
-  if (!returnedIdentity.ok) return returnedIdentity;
-  for (const field of IDENTITY_FIELDS) {
-    if (returnedIdentity.value[field] !== request.sourceIdentity[field]) {
-      return invalid(`publication source_identity disagrees on ${field}`);
+  const returnedIdentityField = publication.source_identity;
+  let returnedIdentity: CanonicalSourceIdentity | undefined;
+  if (returnedIdentityField === undefined || returnedIdentityField === null) {
+    // Only a run that published nothing may omit the identity it would have published under.
+    if (published) return invalid('publication did not name the source identity it published under');
+  } else {
+    const snapshot = snapshotSourceIdentity(returnedIdentityField as CanonicalSourceIdentity);
+    if (!snapshot.ok) return snapshot;
+    for (const field of IDENTITY_FIELDS) {
+      if (snapshot.value[field] !== requestIdentity.value[field]) {
+        return invalid(`publication source_identity disagrees on ${field}`);
+      }
     }
+    returnedIdentity = snapshot.value;
   }
 
   if (publication.unfenced_paths !== undefined) {
@@ -289,10 +297,13 @@ export function verifyIndexHandoffPublication(
     }
   }
 
+  if (!published || returnedIdentity === undefined) return ok(undefined);
+  // `returnedGenerationId` is a non-empty string here: the branch above refused anything else.
+  const generationId = returnedGenerationId as string;
   return ok({
-    version: request.version,
-    generationId: returnedGenerationId,
-    manifestId: returnedIdentity.value.manifest_id,
-    sourceIdentity: returnedIdentity.value,
+    version,
+    generationId,
+    manifestId: returnedIdentity.manifest_id,
+    sourceIdentity: returnedIdentity,
   });
 }

@@ -171,6 +171,38 @@ describe('index handoff publication', () => {
     }
   });
 
+  it('still checks a cancelled publication it does not publish anything under', async () => {
+    const request = build();
+    expect(verifyIndexHandoffPublication(request, publication({
+      generation_id: null,
+      cancelled: true,
+      source_identity: { ...identity, tree_oid: 'f'.repeat(40) },
+    }))).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    expect(verifyIndexHandoffPublication(request, publication({
+      generation_id: null,
+      cancelled: true,
+      source_identity: null,
+      unfenced_paths: ['src/never-fenced.ts'],
+    }))).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('reads the request version once, so a getter cannot stamp an unchecked value', async () => {
+    const request = build();
+    let reads = 0;
+    const shifty = {
+      ...request,
+      get version(): typeof request.version {
+        reads += 1;
+        return (reads === 1 ? 1 : 2) as typeof request.version;
+      },
+    };
+    const result = verifyIndexHandoffPublication(shifty, publication());
+    if (!result.ok || result.value === undefined) {
+      throw new Error(result.ok ? 'no receipt' : result.error.message);
+    }
+    expect(result.value.version).toBe(1);
+  });
+
   it('refuses a hand-built request whose generation id its identity does not produce', async () => {
     const request = build();
     // The publication echoes the request exactly, so only re-deriving the id can catch it.

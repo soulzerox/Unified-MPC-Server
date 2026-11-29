@@ -87,8 +87,13 @@ property, so that root file would vanish from the fence while the request still 
 `generation_id: null` is the contract's shape for a **cancelled** run that published nothing. With
 `cancelled: true` it is read as `ok(undefined)` — "nothing to tie" — not as a contract violation,
 because there is no generation to disagree with; without it, a failed or malformed run would read
-as a cancellation. `source_identity: null` is accepted only on that path; a publication that names
-a generation must name the identity it published under.
+as a cancellation. A cancellation still passes the remaining checks: an identity it does report must
+match the request, and its `unfenced_paths`/`deleted_paths` must still respect the fence.
+`source_identity: null` is accepted only on that path; a publication that names a generation must
+name the identity it published under.
+
+The request is read once per field. A getter that answered differently on a second read could pass
+the version guard and then stamp the receipt with a version that was never checked.
 
 `unfenced_paths` is **not** a failure. The vendored contract defines it as an expected path the
 provider's scanner skipped by policy while it still exists on disk — a normal successful

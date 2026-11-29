@@ -98,7 +98,9 @@ export async function applyStructuralSizeGate(
   const realRoot = await realpath(input.repositoryRoot).catch(() => undefined);
   const admitted: string[] = [];
   const skipped = new Set<string>();
-  const skippedReasons: Record<string, StructuralSkipReason> = {};
+  // Built as entries and turned into an object at the end: assigning `reasons['__proto__']`
+  // on a plain object would hit the inherited setter and drop the reason silently.
+  const reasonEntries: [string, StructuralSkipReason][] = [];
   for (const file of input.files) {
     const reportAs = reportableSkipPath(input.repositoryRoot, file);
     const resolved = path.resolve(input.repositoryRoot, file);
@@ -107,12 +109,16 @@ export async function applyStructuralSizeGate(
     const stats = inside ? await stat(real).catch(() => undefined) : undefined;
     if (stats !== undefined && stats.isFile() && stats.size > maxBytes && reportAs !== undefined) {
       skipped.add(reportAs);
-      skippedReasons[reportAs] = 'oversize';
+      reasonEntries.push([reportAs, 'oversize']);
     } else {
       admitted.push(file);
     }
   }
-  return { files: admitted, skippedPaths: [...skipped].sort(), skippedReasons };
+  return {
+    files: admitted,
+    skippedPaths: [...skipped].sort(),
+    skippedReasons: Object.fromEntries(reasonEntries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))),
+  };
 }
 
 export interface BuildStructuralGenerationInput {
@@ -179,15 +185,20 @@ export async function buildStructuralGeneration(
   const skipped = [...new Set([...(input.skippedPaths ?? []), ...gated.skippedPaths])].sort();
   // A reason is only stored for a path this generation actually skipped: the store refuses a
   // reason for a file that was indexed, so a caller's stale map cannot smuggle one in.
-  const reasons: Record<string, StructuralSkipReason> = {};
+  const reasonEntries: [string, StructuralSkipReason][] = [];
   for (const [path, reason] of Object.entries({ ...(input.skippedReasons ?? {}), ...gated.skippedReasons })) {
-    if (skipped.includes(path)) reasons[path] = reason;
+    if (skipped.includes(path)) reasonEntries.push([path, reason]);
   }
+  // A caller that recorded an empty map meant "recorded, no reason this build can name",
+  // which is not the same claim as omitting it; only the omitted case stays omitted.
+  const reasons = input.skippedReasons === undefined && reasonEntries.length === 0
+    ? undefined
+    : Object.fromEntries(reasonEntries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)));
   const coverage = skipped.length === 0 && input.skippedPaths === undefined
     ? {}
     : {
       skippedPaths: skipped,
-      ...(Object.keys(reasons).length === 0 ? {} : { skippedReasons: reasons }),
+      ...(reasons === undefined ? {} : { skippedReasons: reasons }),
     };
 
   return input.store.writeGeneration({
@@ -262,9 +273,11 @@ export async function discoverStructuralFiles(
     const target = STRUCTURAL_SOURCE_EXTENSION.test(file) ? sources : skipped;
     target.add(file);
   }
-  const skippedReasons: Record<string, StructuralSkipReason> = {};
-  for (const file of skipped) skippedReasons[file] = 'unsupported-extension';
-  return ok({ files: [...sources].sort(), skippedPaths: [...skipped].sort(), skippedReasons });
+  return ok({
+    files: [...sources].sort(),
+    skippedPaths: [...skipped].sort(),
+    skippedReasons: Object.fromEntries([...skipped].sort().map((file): [string, StructuralSkipReason] => [file, 'unsupported-extension'])),
+  });
 }
 
 /** What the checkout says about itself: the commit it is on, its root, and whether it is clean. */

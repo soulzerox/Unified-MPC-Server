@@ -139,6 +139,44 @@ describe('SqliteStructuralRecordStore', () => {
     }
   });
 
+  it('keeps a recorded empty reason map distinct from not recorded', async () => {
+    const { database, store: records } = store();
+    try {
+      const recorded = await records.writeGeneration({ identity, records: [record()], skippedPaths: ['LICENSE'], skippedReasons: {} });
+      if (!recorded.ok) throw new Error(recorded.error.message);
+      expect(recorded.value.skippedReasons).toEqual({});
+
+      const read = await records.readGeneration(identity);
+      if (!read.ok) throw new Error(read.error.message);
+      expect(read.value?.skippedReasons).toEqual({});
+
+      const silentIdentity = { ...identity, ref: 'refs/heads/silent' };
+      const silent = await records.writeGeneration({ identity: silentIdentity, records: [record({ identity: silentIdentity })] });
+      if (!silent.ok) throw new Error(silent.error.message);
+      const silentRead = await records.readGeneration(silentIdentity);
+      if (!silentRead.ok) throw new Error(silentRead.error.message);
+      expect(silentRead.value?.skippedReasons).toBeUndefined();
+    } finally {
+      database.close();
+    }
+  });
+
+  it('truncates a skip list that carries a reason on every path instead of refusing the write', async () => {
+    const { database, store: records } = store();
+    try {
+      // One reason per path, past the cap: the stored list truncates, so the reasons must
+      // truncate with it rather than failing the whole generation.
+      const skippedPaths = Array.from({ length: MAX_STORED_SKIPPED_PATHS + 1 }, (_, index) => `docs/${index}.md`);
+      const skippedReasons = Object.fromEntries(skippedPaths.map((path) => [path, 'unsupported-extension' as const]));
+      const written = await records.writeGeneration({ identity, records: [record()], skippedPaths, skippedReasons });
+      if (!written.ok) throw new Error(written.error.message);
+      expect(written.value.skippedTruncated).toBe(true);
+      expect(Object.keys(written.value.skippedReasons ?? {})).toHaveLength(MAX_STORED_SKIPPED_PATHS);
+    } finally {
+      database.close();
+    }
+  });
+
   it('refuses a reason for a path the same write does not skip', async () => {
     const { database, store: records } = store();
     try {
@@ -191,7 +229,9 @@ describe('SqliteStructuralRecordStore', () => {
       if (!written.ok) throw new Error(written.error.message);
       expect(written.value.skippedTruncated).toBe(true);
       expect(written.value.skippedPaths).not.toContain('zzz.md');
-      expect(written.value.skippedReasons).toBeUndefined();
+      // The map was recorded, so it stays recorded: only the entry whose path was dropped is
+      // gone, and `{}` still means "recorded, no reason this build can name".
+      expect(written.value.skippedReasons).toEqual({});
     } finally {
       database.close();
     }

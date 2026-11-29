@@ -133,6 +133,19 @@ describe('structural size gate', () => {
     expect(gated.skippedPaths).toEqual([]);
   });
 
+  it('keeps a reason for a path literally named __proto__', async () => {
+    // Written directly: an object literal with a `__proto__` key sets the prototype, so the
+    // `repo()` helper would never create this file.
+    const root = await repo({});
+    await writeFile(join(root, '__proto__'), 'x'.repeat(64));
+    // Assigning `reasons['__proto__'] = ...` on a plain object hits the inherited setter and
+    // drops the entry; the gate builds entries instead.
+    const gated = await applyStructuralSizeGate({ repositoryRoot: root, files: ['__proto__'], maxBytes: 32 });
+    expect(gated.skippedPaths).toEqual(['__proto__']);
+    expect(Object.keys(gated.skippedReasons)).toEqual(['__proto__']);
+    expect(gated.skippedReasons['__proto__']).toBe('oversize');
+  });
+
   it('reports a skipped file under its repo-relative name, not the caller spelling', async () => {
     const root = await repo({ 'src/big.ts': 'x'.repeat(64) });
     // `./big.ts` is an accepted spelling (the extractor normalizes it), and the skip report is
@@ -203,9 +216,10 @@ describe('structural size gate', () => {
       skippedReasons: { 'src/a.ts': 'oversize' },
     });
     if (!built.ok) throw new Error(built.error.message);
-    // The store refuses a reason that explains nothing, so the generation must not carry one.
+    // The store refuses a reason that explains nothing, so the generation carries none — but
+    // the caller did record a map, so the answer is an empty one, not "not recorded".
     expect(writes[0]?.skippedPaths).toEqual([]);
-    expect(writes[0]?.skippedReasons).toBeUndefined();
+    expect(writes[0]?.skippedReasons).toEqual({});
   });
 
   it('keeps coverage omitted when nothing was skipped and nothing was reported', async () => {

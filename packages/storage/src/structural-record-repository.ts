@@ -156,9 +156,9 @@ function validateSkippedReasons(
     }
     entries.push([path, reason]);
   }
-  if (entries.length > MAX_STORED_SKIPPED_PATHS) {
-    return invalid(`structural skipped reasons store ${entries.length} entries, above the ${MAX_STORED_SKIPPED_PATHS} ceiling`);
-  }
+  // No count ceiling here on purpose: the stored skip list is capped and reasons are filtered
+  // to the paths that survived that cap, so a large tree truncates like it always did instead
+  // of failing the write.
   entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
   return ok(Object.fromEntries(entries));
 }
@@ -339,7 +339,7 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
         input.records.length,
         storedSkipped === undefined ? null : JSON.stringify(storedSkipped),
         skippedTruncated ? 1 : 0,
-        storedReasons === undefined || Object.keys(storedReasons).length === 0 ? null : JSON.stringify(storedReasons),
+        storedReasons === undefined ? null : JSON.stringify(storedReasons),
       );
 
       const insert = connection.prepare(`
@@ -369,7 +369,7 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
       writtenAt,
       fileCount: input.records.length,
       ...(storedSkipped === undefined ? {} : { skippedPaths: storedSkipped, skippedTruncated }),
-      ...(storedReasons === undefined || Object.keys(storedReasons).length === 0 ? {} : { skippedReasons: storedReasons }),
+      ...(storedReasons === undefined ? {} : { skippedReasons: storedReasons }),
     });
   }
 
@@ -557,6 +557,6 @@ function toGeneration(
     ...(skippedPaths === undefined
       ? {}
       : { skippedPaths, skippedTruncated: generation.skipped_truncated === 1 }),
-    ...(skippedReasons === undefined || Object.keys(skippedReasons).length === 0 ? {} : { skippedReasons }),
+    ...(skippedReasons === undefined ? {} : { skippedReasons }),
   };
 }

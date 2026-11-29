@@ -31,7 +31,11 @@ export interface StructuralRetentionPlan {
    *
    * A repository holding exactly `limit` generations also reports `true`: the page cannot
    * tell "the last one" from "one more", and guessing would let a plan claim a complete
-   * candidate list it never saw. Page again with a larger `limit` to find out.
+   * candidate list it never saw.
+   *
+   * There is no way to page past it yet. The store caps `limit` at 2 000, so a repository
+   * with more than 2 000 indexed commits reports `truncated` for every plan and its
+   * candidates stop at position 2 000 — a known ceiling, not a claim of completeness.
    */
   readonly truncated: boolean;
 }

@@ -35,6 +35,11 @@ too, because the page cannot tell the last one from one more, and guessing would
 claim a completeness it never saw. The default `limit` is `keep`, which means the default plan
 names *nothing* to delete and says so — a caller has to ask for a wider page to see candidates.
 
+That page cannot grow without bound: the store caps `limit` at `MAX_READ_LIMIT` (2 000), and
+there is no cursor yet, so a repository with more than 2 000 indexed commits reports
+`truncated` on every plan and its candidates stop at position 2 000. That is a stated ceiling
+rather than a silent one; keyset paging over generations is a later slice.
+
 ## Contract
 
 ```text
@@ -67,6 +72,8 @@ Refusals, all `INVALID_INPUT`:
 - **No scheduling.** Nothing runs this on a timer; it is a function a caller invokes.
 - **No cross-repository plan.** One repository per call, so a caller cannot accidentally
   retire another repository's evidence.
+- **No generation cursor.** A plan sees at most `MAX_READ_LIMIT` (2 000) generations and cannot
+  ask for the next page; a repository that large keeps `truncated: true`.
 - **The index is not a plan.** Migration `053` indexes
   `(repository_id, written_at DESC, generation_id DESC)` so the plan's query is a page rather
   than a full scan plus sort; it changes no semantics.

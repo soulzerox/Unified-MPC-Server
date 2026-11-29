@@ -64,7 +64,8 @@ identity the provider never reported.
 
 The same validation runs on the **write** path. Embedding fields are optional as a pair, so a
 half-specified generation type-checks; `ensure`/`restore` refuse it with `INVALID_INPUT` before any
-bytes are written. Without that check the write would succeed and every later `get` would return
+bytes are written. `restore` validates before it computes drift, so an untyped `null` generation is
+a refusal rather than a `TypeError` out of a `Result`-returning method. Without that check the write would succeed and every later `get` would return
 `CONFLICT` — and `ensure` reads before it writes, so it could not repair the namespace.
 
 A non-boolean `vectorsNeedRebuild` on disk is refused as `CONFLICT` like every other malformed

@@ -133,6 +133,11 @@ export class ThaiRagWorkspaceManifestStore {
   }
 
   public async restore(workspaceId: string, generation: ThaiRagIndexGeneration): Promise<Result<ThaiRagWorkspaceManifest>> {
+    // Before the transform reads it: an untyped caller can pass null, and `classifyGenerationDrift`
+    // would dereference it and throw out of a `Result`-returning method.
+    if (!isGeneration(generation)) {
+      return err(appError('INVALID_INPUT', 'Thai-RAG index generation must specify both embedding fields or neither'));
+    }
     return this.update(workspaceId, (stored) => {
       const drift = classifyGenerationDrift(stored.generation, generation);
       return {

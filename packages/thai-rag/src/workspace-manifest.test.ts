@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { resolveThaiRagWorkspaceNamespace } from './canonical-workspace.js';
 import {
   classifyGenerationDrift,
+  isGenerationCompatible,
   ThaiRagWorkspaceManifestStore,
   type ThaiRagIndexGeneration,
 } from './workspace-manifest.js';
@@ -126,6 +127,33 @@ describe('ThaiRagWorkspaceManifestStore', () => {
     expect(reembedded.value.reindexRequired).toBe(false);
     expect(reembedded.value.vectorsNeedRebuild).toBe(true);
     expect(reembedded.value.lifecycle).toBe('active');
+  });
+
+  it('applies a lexical-only change to reindexRequired alone', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
+
+    // Both verdicts are applied to their own field: a lexical change must not claim a vector rebuild.
+    const restored = await store.restore(WORKSPACE, { ...generation, indexGeneration: 4 });
+    expect(restored.ok).toBe(true);
+    if (!restored.ok) return;
+    expect(restored.value.reindexRequired).toBe(true);
+    expect(restored.value.vectorsNeedRebuild).toBe(false);
+  });
+
+  it('refuses a null generation before the transform dereferences it', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
+    expect(await store.restore(WORKSPACE, null as unknown as ThaiRagIndexGeneration))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('keeps isGenerationCompatible as the conjunction of both channels', () => {
+    expect(isGenerationCompatible(generation, generation)).toBe(true);
+    expect(isGenerationCompatible(generation, { ...generation, chunkingVersion: 3 })).toBe(false);
+    expect(isGenerationCompatible(generation, { ...generation, embeddingModel: 'other' })).toBe(false);
   });
 
   it('clears vectorsNeedRebuild once the vector channel is compatible again', async () => {
@@ -316,6 +344,8 @@ describe('ThaiRagWorkspaceManifestStore', () => {
     expect(classifyGenerationDrift(generation, { ...generation, chunkingVersion: 3 }))
       .toEqual({ lexicalReindexRequired: true, vectorRebuildRequired: false });
     // Every lexical field owns freshness: dropping any comparison would serve an old FTS5 index.
+    expect(classifyGenerationDrift(generation, { ...generation, indexGeneration: 4 }))
+      .toEqual({ lexicalReindexRequired: true, vectorRebuildRequired: false });
     expect(classifyGenerationDrift(generation, { ...generation, providerSchemaVersion: 2 }))
       .toEqual({ lexicalReindexRequired: true, vectorRebuildRequired: false });
     expect(classifyGenerationDrift(generation, { ...generation, migrationGeneration: 2 }))

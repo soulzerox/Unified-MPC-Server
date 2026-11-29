@@ -203,6 +203,43 @@ describe('dirty path hints', () => {
       .unchangedPaths).toEqual(['src/a.ts']);
   });
 
+  it('reads a list length once, for records and for hints', async () => {
+    const onceLength = <T>(items: T[], count: { reads: number }): T[] =>
+      new Proxy(items, {
+        get(target, property, receiver): unknown {
+          if (property === 'length') {
+            count.reads += 1;
+            // A second read answers a lie: nothing is copied and every hint would look new.
+            return count.reads === 1 ? items.length : 0;
+          }
+          return Reflect.get(target, property, receiver);
+        },
+      });
+    const recordsReads = { reads: 0 };
+    expect(value(reconcile({ records: onceLength(records(), recordsReads) })).unchangedPaths)
+      .toEqual(['src/a.ts']);
+    expect(recordsReads.reads).toBe(1);
+    const hintReads = { reads: 0 };
+    expect(value(reconcile({ hints: { paths: onceLength(['src/a.ts'], hintReads) } })).unchangedPaths)
+      .toEqual(['src/a.ts']);
+    expect(hintReads.reads).toBe(1);
+  });
+
+  it('reads the lookup method once, so a getter cannot answer twice', async () => {
+    const map = new Map([['src/a.ts', `sha256:${hashA}`]]);
+    let reads = 0;
+    const lookup = {
+      get get(): (key: string) => string | undefined {
+        reads += 1;
+        if (reads === 1) return (key: string) => map.get(key);
+        throw new Error('the second read must not happen');
+      },
+    };
+    const result = reconcile({ currentFingerprints: lookup as unknown as ReadonlyMap<string, string> });
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true);
+    expect(reads).toBe(1);
+  });
+
   it('reads the fingerprint map once, so a getter cannot answer twice', async () => {
     // A guard and the loop must see the same object: a getter that returned a Map first and a plain
     // object afterwards would otherwise throw out of a `Result`-returning function.

@@ -175,6 +175,51 @@ describe('index handoff request', () => {
   });
 });
 
+describe('index handoff request bounds', () => {
+  it('bounds the deleted-path and fingerprint lists it iterates', async () => {
+    for (const length of [-1, 1.5, '1']) {
+      const broken = (items: unknown[]): unknown[] =>
+        new Proxy(items, {
+          get(target, property, receiver): unknown {
+            if (property === 'length') return length;
+            return Reflect.get(target, property, receiver);
+          },
+        });
+      expect(buildIndexHandoffRequest({ identity, deletedPaths: broken([]) as string[] }))
+        .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+      expect(buildIndexHandoffRequest({
+        identity,
+        fingerprints: broken([{ path: 'src/a.ts', fingerprint: `sha256:${hashA}` }]) as { path: string; fingerprint: string }[],
+      })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
+  it('refuses a list above the reported-path ceiling instead of truncating it', async () => {
+    const long = { length: 10_001 } as unknown as unknown[];
+    expect(buildIndexHandoffRequest({ identity, deletedPaths: long as string[] }))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    expect(buildIndexHandoffRequest({ identity, fingerprints: long as never }))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('does not honour a custom iterator on either request list', async () => {
+    const withEndlessIterator = <T>(items: T[]): T[] => {
+      Object.defineProperty(items, Symbol.iterator, {
+        value: function* (): Generator<never> {
+          for (;;) yield undefined as never;
+        },
+      });
+      return items;
+    };
+    const request = buildIndexHandoffRequest({
+      identity,
+      deletedPaths: withEndlessIterator(['src/old.ts']),
+      fingerprints: withEndlessIterator([{ path: 'src/a.ts', fingerprint: `sha256:${hashA}` }]),
+    });
+    expect(request.ok, request.ok ? '' : request.error.message).toBe(true);
+  });
+});
+
 describe('index handoff publication', () => {
   it('bounds a reported list by the length it validated, not by a second read', async () => {
     // `slice` re-reads `length`; the end index is what bounds the work, so a Proxy whose `length`

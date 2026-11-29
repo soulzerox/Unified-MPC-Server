@@ -171,8 +171,16 @@ export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<
   if (!Array.isArray(declaredRemovals)) {
     return invalid('handoff deleted_paths must be an array');
   }
+  // Bounded like every other untrusted list: `for...of` would honour a custom iterator and let a
+  // Proxy yield without bound. Above the ceiling the request is refused, not truncated — an
+  // under-fenced request is worse than none.
+  const removalCount = readArrayLength(declaredRemovals, 'handoff deleted_paths');
+  if (!removalCount.ok) return removalCount;
+  if (removalCount.value > MAX_REPORTED_PATHS) {
+    return invalid(`handoff deleted_paths reports more than ${MAX_REPORTED_PATHS} paths`);
+  }
   const deleted = new Set<string>();
-  for (const removal of declaredRemovals) {
+  for (const removal of copyBounded(declaredRemovals, removalCount.value)) {
     if (!isProviderRelativePath(removal)) {
       return invalid(`handoff deleted path is not a provider relative_path: ${describe(removal)}`);
     }
@@ -183,20 +191,26 @@ export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<
   if (!Array.isArray(fingerprints)) {
     return invalid('handoff fingerprints must be an array');
   }
+  const fingerprintCount = readArrayLength(fingerprints, 'handoff fingerprints');
+  if (!fingerprintCount.ok) return fingerprintCount;
+  if (fingerprintCount.value > MAX_REPORTED_PATHS) {
+    return invalid(`handoff fingerprints reports more than ${MAX_REPORTED_PATHS} paths`);
+  }
 
   // Paths accumulate as entries, not as `expected[path] = hash`: a plain object routes a path
   // literally named `__proto__` through the inherited setter, which silently drops it from the
   // fence. `Object.fromEntries` defines own properties instead, so that path survives.
   const seen = new Set<string>();
   const entries: [string, string][] = [];
-  for (const entry of fingerprints) {
+  for (const entry of copyBounded(fingerprints, fingerprintCount.value)) {
     if (typeof entry !== 'object' || entry === null) {
       return invalid('handoff fingerprint entry must be an object');
     }
     // One read per field, as everywhere else: a getter must not pass the check with one path and
     // have another fenced.
-    const entryPath = entry.path;
-    const hash = bareFingerprint(entry.fingerprint);
+    const record = entry as { readonly path?: unknown; readonly fingerprint?: unknown };
+    const entryPath = record.path;
+    const hash = bareFingerprint(record.fingerprint);
     if (hash === undefined) {
       return invalid(`handoff fingerprint for ${describe(entryPath)} is not sha256:<64 hex>`);
     }

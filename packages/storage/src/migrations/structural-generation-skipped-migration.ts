@@ -6,9 +6,9 @@
  * could not tell full coverage from "the code is in a language this subsystem does not
  * read". These two columns are that half of the report.
  *
- * `skipped_paths` is nullable on purpose: a generation written before this migration has
- * no answer, and NULL says "not recorded" instead of inventing an empty list. New writes
- * always set it, because an empty list and an absent one are different claims.
+ * `skipped_paths` is nullable on purpose, and both a pre-migration row and a new write that
+ * did not discover the tree leave it NULL: that is "not recorded". An empty list is the
+ * different claim that discovery ran and skipped nothing, and the store keeps the two apart.
  */
 export const STRUCTURAL_GENERATION_SKIPPED_MIGRATION_SQL = `
 ALTER TABLE structural_record_generations ADD COLUMN skipped_paths TEXT;

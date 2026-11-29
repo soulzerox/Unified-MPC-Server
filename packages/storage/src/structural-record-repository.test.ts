@@ -71,17 +71,19 @@ describe('SqliteStructuralRecordStore', () => {
   it('stores the skipped half so a reader can tell full coverage from a language it cannot read', async () => {
     const { database, store: records } = store();
     try {
+      // Deliberately not in code-unit order: the store sorts, so the stored list does not
+      // inherit whatever order discovery happened to emit.
       const written = await records.writeGeneration({
         identity,
         records: [record()],
         skippedPaths: ['docs/guide.md', 'LICENSE'],
       });
       if (!written.ok) throw new Error(written.error.message);
-      expect(written.value).toMatchObject({ skippedPaths: ['docs/guide.md', 'LICENSE'], skippedTruncated: false });
+      expect(written.value).toMatchObject({ skippedPaths: ['LICENSE', 'docs/guide.md'], skippedTruncated: false });
 
       const read = await records.readGeneration(identity);
       if (!read.ok) throw new Error(read.error.message);
-      expect(read.value).toMatchObject({ skippedPaths: ['docs/guide.md', 'LICENSE'], skippedTruncated: false });
+      expect(read.value).toMatchObject({ skippedPaths: ['LICENSE', 'docs/guide.md'], skippedTruncated: false });
     } finally {
       database.close();
     }
@@ -115,12 +117,19 @@ describe('SqliteStructuralRecordStore', () => {
       const skippedPaths = Array.from({ length: MAX_STORED_SKIPPED_PATHS + 1 }, (_, index) => `docs/${index}.md`);
       const written = await records.writeGeneration({ identity, records: [record()], skippedPaths });
       if (!written.ok) throw new Error(written.error.message);
-      expect(written.value.skippedPaths).toHaveLength(MAX_STORED_SKIPPED_PATHS);
+      // The kept prefix is the code-unit-first slice, so truncation does not depend on
+      // discovery order. Code-unit order is not numeric: `docs/999.md` sorts last, so it
+      // is the one dropped.
+      const ordered = [...skippedPaths].sort();
+      const kept = ordered.slice(0, MAX_STORED_SKIPPED_PATHS);
+      const dropped = ordered[ordered.length - 1];
+      expect(written.value.skippedPaths).toEqual(kept);
+      expect(written.value.skippedPaths).not.toContain(dropped);
       expect(written.value.skippedTruncated).toBe(true);
 
       const read = await records.readGeneration(identity);
       if (!read.ok) throw new Error(read.error.message);
-      expect(read.value?.skippedPaths).toHaveLength(MAX_STORED_SKIPPED_PATHS);
+      expect(read.value?.skippedPaths).toEqual(kept);
       expect(read.value?.skippedTruncated).toBe(true);
     } finally {
       database.close();
@@ -138,6 +147,62 @@ describe('SqliteStructuralRecordStore', () => {
 
       const both = await records.writeGeneration({ identity, records: [record()], skippedPaths: ['src/a.ts'] });
       expect(both).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses a skipped report that is not a list of strings', async () => {
+    const { database, store: records } = store();
+    try {
+      // A bare string is iterable, so an unguarded store would write one path per character
+      // into a generation that can never be rewritten.
+      const bare = await records.writeGeneration({
+        identity,
+        records: [record()],
+        skippedPaths: 'notes.md' as unknown as readonly string[],
+      });
+      expect(bare).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+      const nonString = await records.writeGeneration({
+        identity,
+        records: [record()],
+        skippedPaths: [42 as unknown as string],
+      });
+      expect(nonString).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+      const read = await records.readGeneration(identity);
+      expect(read).toMatchObject({ ok: true, value: undefined });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses a stored skipped report it cannot read instead of repairing it', async () => {
+    const { database, store: records } = store();
+    try {
+      const written = await records.writeGeneration({ identity, records: [record()], skippedPaths: ['LICENSE'] });
+      if (!written.ok) throw new Error(written.error.message);
+      const generationId = written.value.generationId;
+
+      const setStored = (value: string): void => {
+        database.connection
+          .prepare('UPDATE structural_record_generations SET skipped_paths = ? WHERE generation_id = ?')
+          .run(value, generationId);
+      };
+
+      setStored('not json');
+      expect(await records.readGeneration(identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+      setStored('"LICENSE"');
+      expect(await records.readGeneration(identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+      setStored('[1,2]');
+      expect(await records.readGeneration(identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+      const aboveCap = JSON.stringify(Array.from({ length: MAX_STORED_SKIPPED_PATHS + 1 }, (_, index) => `docs/${index}.md`));
+      setStored(aboveCap);
+      expect(await records.readGeneration(identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     } finally {
       database.close();
     }

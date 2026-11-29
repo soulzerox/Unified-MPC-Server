@@ -392,6 +392,13 @@ describe('SqliteStructuralRecordStore', () => {
       setReasons('["LICENSE"]');
       expect(await expectRefused()).toContain('not an object keyed by path');
 
+      // Not an array, so only the "is an object" half refuses these: without it
+      // `Object.entries(42)` is empty and the reader would answer `{}` for a malformed row.
+      for (const scalar of ['42', 'true', 'null']) {
+        setReasons(scalar);
+        expect(await expectRefused()).toContain('not an object keyed by path');
+      }
+
       // A reason for a path the same row does not list as skipped is a contradiction: the row
       // is immutable, so a reader that trimmed it would answer from evidence nobody wrote.
       setReasons('{"src/a.ts":"oversize"}');

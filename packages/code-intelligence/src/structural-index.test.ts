@@ -180,8 +180,10 @@ describe('structural size gate', () => {
 
     expect(writes[0]?.records.map((entry) => entry.path)).toEqual(['src/a.ts']);
     // Both halves of the coverage report, merged and sorted: discovery said nothing, the
-    // size gate named the file it refused to read.
+    // size gate named the file it refused to read. The gate's reason survives even though the
+    // caller recorded no map at all — dropping it would lose the "why" this report exists for.
     expect(writes[0]?.skippedPaths).toEqual(['src/generated.ts']);
+    expect(writes[0]?.skippedReasons).toEqual({ 'src/generated.ts': 'oversize' });
   });
 
   it('merges the size skip with what discovery already reported', async () => {

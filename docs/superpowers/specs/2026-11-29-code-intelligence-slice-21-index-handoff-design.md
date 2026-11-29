@@ -1,0 +1,96 @@
+# Slice 21 — versioned index handoff contract (#131)
+
+## Why
+
+Two consumers share one source evidence graph: the structural store in this build owns the
+generation, and Thai-RAG publishes a semantic index of the same tree. §7 of #131 says the second
+must not become a second structural database, so the sharing has to be an identity, not a copy.
+
+Slice 19 named a file. Slice 20 read the name back off a hit. Neither answers the question that
+actually moves bytes: **what exactly did we ask Thai-RAG to index, and did the generation it
+returned describe that same tree?** The provider contract already has both halves — `source_identity`
+and `expected_paths` on `canonical_index_request`, `generation_id` and `source_identity` on
+`code_index_publication_data` — but nothing in this build ties a structural generation to them, so
+a caller can send a fence that does not match the generation it read, or accept a publication that
+names a different one.
+
+This slice is that bridge and nothing else: no provider call, no storage, no new graph.
+
+## Contract
+
+```text
+INDEX_HANDOFF_CONTRACT_VERSION = 1
+
+buildIndexHandoffRequest({ identity, fingerprints, deletedPaths?, generationId? })
+  -> Result<IndexHandoffRequest>
+
+verifyIndexHandoffPublication(request, publication)
+  -> Result<IndexHandoffReceipt>
+
+IndexHandoffRequest = {
+  version, generationId, manifestId, sourceIdentity,
+  expectedPaths: { path -> bare sha256 hex }, deletedPaths
+}
+
+IndexHandoffReceipt = { version, generationId, manifestId, sourceIdentity }
+```
+
+`generationId` is `structuralGenerationId(identity)` — the same `sha256` over the six canonical
+identity fields the store already uses, not a second naming scheme. `manifestId` is
+`identity.manifest_id`, carried explicitly so a caller joins on it without re-deriving the id.
+
+## The fence spelling
+
+A structural fingerprint is `sha256:<64 hex>`. The provider's `sha256` definition is the **bare**
+64-hex form, so `expected_paths` values are stripped:
+
+```text
+structural  sha256:9f2c…            (64 hex after the prefix)
+provider    9f2c…                   (same 64 hex, no prefix)
+```
+
+The builder refuses a fingerprint that is not `sha256:<64 hex>` rather than passing it through: a
+provider validating bare hex would reject the request anyway, and a value it happened to accept
+would be a different hash.
+
+## Refusals (build)
+
+| input | why |
+|---|---|
+| identity it cannot snapshot (missing/empty/NUL field) | the id would not be the one the store wrote |
+| `generationId` that the identity does not produce | the caller is handing off a name nothing stored |
+| fingerprint that is not `sha256:<64 hex>` | unverifiable content claim |
+| path that is not repo-relative | `expected_paths` keys are `relative_path` |
+| path both fenced and deleted | the provider refuses the contradiction; catching it here keeps the failure at the caller |
+| duplicate path | two hashes for one path is the ambiguity the fence exists to remove |
+
+Paths are sorted so the request is stable and diffable; a caller comparing two handoffs of one
+generation sees equality, not ordering noise.
+
+## Refusals (verify)
+
+| returned | why |
+|---|---|
+| `generation_id` absent, empty, non-string, or not ours | the publication describes another generation |
+| `source_identity` absent, `null`, or disagreeing on any field | the bytes are not claimed under this tree |
+| `unfenced_paths` non-empty | the provider published a path this request never fenced, so its bytes are not tied to the identity |
+| `deleted_paths` containing a fenced path | the provider hid a path it was told to read |
+
+Absent `deleted_paths`/`unfenced_paths` is the subsystem's honest-emptiness convention: "not
+reported", never "nothing happened". A reported empty list is the recorded answer that nothing did,
+and neither is a failure.
+
+The receipt carries the **validated snapshot** of the returned identity, not the caller's object —
+the same rule slice 19 applies, for the same reason: a reference whose identity re-reads as
+something other than what was checked would break the equality the contract exists for.
+
+## Not in this slice
+
+- Calling the provider. The request and the receipt are values; wiring them into an adapter is the
+  adapter's slice.
+- Typing `expected_paths`/`generation_id` upstream. `canonical_index_request` and
+  `code_index_publication_data` already define both; `packages/thai-rag/contract/` stays a verbatim
+  vendor (`contract/VENDORED.md`).
+- Verifying the bytes the provider indexed. The contract returns counts, not per-path hashes; the
+  fence plus the generation id is the strongest tie the payload supports, and inventing a
+  per-path proof would be a provider change, not a consumer one.

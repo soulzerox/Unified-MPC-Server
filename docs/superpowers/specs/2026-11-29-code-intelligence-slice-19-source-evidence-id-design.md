@@ -99,7 +99,8 @@ disagrees with the id its own identity produces — is `searchHitEvidenceId`, de
 ## Not in this slice
 
 - Changing the Thai-RAG provider contract. `code_search_item` allows additive fields
-  (`additionalProperties: true`), so carrying the id on a hit is the next slice — see
+  (`additionalProperties: true`), so a hit may already carry the id without a contract change, and
+  reading it is the next slice — see
   `2026-11-29-code-intelligence-slice-20-search-hit-evidence-design.md`. That slice reads the
   optional field rather than editing the contract: `packages/thai-rag/contract/` is a verbatim
   vendor of `soulzerox/thai-rag-mcp` and `contract/VENDORED.md` forbids hand edits. Typing the

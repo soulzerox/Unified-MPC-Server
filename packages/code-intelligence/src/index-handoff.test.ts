@@ -1,0 +1,178 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  buildIndexHandoffRequest,
+  INDEX_HANDOFF_CONTRACT_VERSION,
+  verifyIndexHandoffPublication,
+  type IndexHandoffRequest,
+} from './index-handoff.js';
+import { structuralGenerationId } from './structural-record-store.js';
+
+const identity = {
+  repository_id: 'repo',
+  manifest_id: 'manifest',
+  revision_id: 'revision',
+  commit_sha: 'a'.repeat(40),
+  tree_oid: 'b'.repeat(40),
+  ref: 'refs/heads/main',
+} as const;
+
+const generationId = structuralGenerationId(identity);
+const hashA = 'c'.repeat(64);
+const hashB = 'd'.repeat(64);
+
+function build(overrides: Partial<Parameters<typeof buildIndexHandoffRequest>[0]> = {}): IndexHandoffRequest {
+  const result = buildIndexHandoffRequest({
+    identity,
+    fingerprints: [
+      { path: 'src/b.ts', fingerprint: `sha256:${hashB}` },
+      { path: 'src/a.ts', fingerprint: `sha256:${hashA}` },
+    ],
+    ...overrides,
+  });
+  if (!result.ok) throw new Error(result.error.message);
+  return result.value;
+}
+
+function publication(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    generation_id: generationId,
+    source_identity: identity,
+    ...overrides,
+  };
+}
+
+describe('index handoff request', () => {
+  it('fences the generation with bare hashes and the manifest the identity names', async () => {
+    const request = build();
+    expect(request.version).toBe(INDEX_HANDOFF_CONTRACT_VERSION);
+    expect(request.generationId).toBe(generationId);
+    expect(request.manifestId).toBe('manifest');
+    // Bare hex, not `sha256:<hex>`: the provider's `sha256` definition is the bare form, so the
+    // same bytes have one spelling on both sides.
+    expect(request.expectedPaths).toEqual({ 'src/a.ts': hashA, 'src/b.ts': hashB });
+    expect(request.deletedPaths).toEqual([]);
+  });
+
+  it('pins the handoff version as a literal', async () => {
+    // A consumer in another language reads this number from the doc; changing it silently would
+    // make an old request look current.
+    expect(INDEX_HANDOFF_CONTRACT_VERSION).toBe(1);
+  });
+
+  it('refuses a generation id the identity does not produce', async () => {
+    expect(buildIndexHandoffRequest({
+      identity,
+      fingerprints: [],
+      generationId: `sha256:${'0'.repeat(64)}`,
+    })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('refuses a fingerprint it did not write', async () => {
+    for (const fingerprint of ['abc', `sha1:${hashA}`, `${hashA}`, `sha256:${'A'.repeat(64)}`]) {
+      expect(buildIndexHandoffRequest({
+        identity,
+        fingerprints: [{ path: 'src/a.ts', fingerprint }],
+      }), fingerprint).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
+  it('refuses a path that is not repo-relative', async () => {
+    for (const path of ['/abs.ts', '../out.ts', 'src/../out.ts', 'src\\a.ts', 'C:/a.ts', '']) {
+      expect(buildIndexHandoffRequest({
+        identity,
+        fingerprints: [{ path, fingerprint: `sha256:${hashA}` }],
+      }), path).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
+  it('refuses a path that is both fenced and deleted, and a duplicate path', async () => {
+    const fingerprints = [{ path: 'src/a.ts', fingerprint: `sha256:${hashA}` }];
+    expect(buildIndexHandoffRequest({ identity, fingerprints, deletedPaths: ['src/a.ts'] }))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    expect(buildIndexHandoffRequest({ identity, fingerprints: [...fingerprints, ...fingerprints] }))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('does not read a path named constructor off the prototype', async () => {
+    const request = build({
+      fingerprints: [{ path: 'constructor', fingerprint: `sha256:${hashA}` }],
+    });
+    expect(Object.keys(request.expectedPaths)).toEqual(['constructor']);
+    expect(request.expectedPaths['constructor']).toBe(hashA);
+  });
+
+  it('refuses an identity it cannot snapshot', async () => {
+    expect(buildIndexHandoffRequest({
+      identity: { ...identity, tree_oid: '' },
+      fingerprints: [],
+    })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+});
+
+describe('index handoff publication', () => {
+  it('accepts the generation it handed off and returns a snapshot, not the caller object', async () => {
+    const request = build();
+    // A copy, so mutating it cannot poison the module-level fixtures the other tests derive from.
+    const returned = publication({ source_identity: { ...identity } });
+    const result = verifyIndexHandoffPublication(request, returned);
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value.generationId).toBe(generationId);
+    expect(result.value.manifestId).toBe('manifest');
+    expect(result.value.sourceIdentity).toEqual(identity);
+
+    (returned.source_identity as Record<string, string>).tree_oid = 'e'.repeat(40);
+    expect(result.value.sourceIdentity.tree_oid).toBe(identity.tree_oid);
+  });
+
+  it('refuses a publication that did not name a generation', async () => {
+    const request = build();
+    for (const value of [undefined, null, '', 42]) {
+      expect(verifyIndexHandoffPublication(request, publication({ generation_id: value })))
+        .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+    expect(verifyIndexHandoffPublication(request, null))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('refuses a publication that names another generation or another tree', async () => {
+    const request = build();
+    expect(verifyIndexHandoffPublication(request, publication({
+      generation_id: `sha256:${'0'.repeat(64)}`,
+    }))).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    expect(verifyIndexHandoffPublication(request, publication({ source_identity: null })))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    for (const field of ['repository_id', 'manifest_id', 'revision_id', 'commit_sha', 'tree_oid', 'ref'] as const) {
+      expect(verifyIndexHandoffPublication(request, publication({
+        source_identity: { ...identity, [field]: 'other' },
+      })), field).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
+  it('refuses a path published outside the fence', async () => {
+    const request = build();
+    expect(verifyIndexHandoffPublication(request, publication({ unfenced_paths: ['src/c.ts'] })))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    expect(verifyIndexHandoffPublication(request, publication({ unfenced_paths: 'src/c.ts' })))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    // An honestly empty list is "reported nothing unfenced", not a failure.
+    const empty = verifyIndexHandoffPublication(request, publication({ unfenced_paths: [] }));
+    expect(empty.ok, empty.ok ? '' : empty.error.message).toBe(true);
+  });
+
+  it('refuses a publication that deleted a path the request fenced', async () => {
+    const request = build();
+    expect(verifyIndexHandoffPublication(request, publication({ deleted_paths: ['src/a.ts'] })))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    const expected = verifyIndexHandoffPublication(request, publication({ deleted_paths: ['src/gone.ts'] }));
+    expect(expected.ok, expected.ok ? '' : expected.error.message).toBe(true);
+  });
+
+  it('does not let a fenced path escape through the prototype', async () => {
+    const request: IndexHandoffRequest = build({
+      fingerprints: [{ path: 'constructor', fingerprint: `sha256:${hashA}` }],
+    });
+    expect(verifyIndexHandoffPublication(request, publication({ deleted_paths: ['constructor'] })))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+});

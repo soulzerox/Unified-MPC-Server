@@ -105,7 +105,7 @@ export function sourceEvidenceId(
   identity: CanonicalSourceIdentity,
   path: string,
 ): Result<string> {
-  const snapshot = snapshotIdentity(identity);
+  const snapshot = snapshotSourceIdentity(identity);
   if (!snapshot.ok) return snapshot;
   return evidenceIdOfSnapshot(snapshot.value, path);
 }
@@ -117,7 +117,7 @@ export function sourceEvidenceId(
  * the second read, so a value that passed the checks could be replaced by one carrying `\0` —
  * the collision the checks exist to prevent. Every consumer therefore works from the copy.
  */
-function snapshotIdentity(identity: CanonicalSourceIdentity): Result<CanonicalSourceIdentity> {
+export function snapshotSourceIdentity(identity: CanonicalSourceIdentity): Result<CanonicalSourceIdentity> {
   if (typeof identity !== 'object' || identity === null) {
     return invalid('source evidence needs a canonical source identity');
   }
@@ -177,7 +177,7 @@ export function sourceEvidenceRef(
   path: string,
   fingerprint: string,
 ): Result<SourceEvidenceRef> {
-  const snapshot = snapshotIdentity(identity);
+  const snapshot = snapshotSourceIdentity(identity);
   if (!snapshot.ok) return snapshot;
   const id = evidenceIdOfSnapshot(snapshot.value, path);
   if (!id.ok) return id;

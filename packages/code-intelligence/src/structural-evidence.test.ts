@@ -40,7 +40,10 @@ function record(path: string): SourceStructuralRecord {
   };
 }
 
-function fakeStore(records: readonly SourceStructuralRecord[], options: { readonly missing?: boolean } = {}): {
+function fakeStore(
+  records: readonly SourceStructuralRecord[],
+  options: { readonly missing?: boolean; readonly generation?: StructuralGeneration } = {},
+): {
   store: StructuralRecordStore;
   reads: ReadStructuralRecordsInput[];
 } {
@@ -51,7 +54,7 @@ function fakeStore(records: readonly SourceStructuralRecord[], options: { readon
       return err(appError('INVALID_INPUT', 'unused'));
     },
     async readGeneration() {
-      return ok(options.missing === true ? undefined : generation);
+      return ok(options.missing === true ? undefined : options.generation ?? generation);
     },
     async readRecords(input) {
       reads.push(input);
@@ -80,6 +83,25 @@ describe('loadStructuralEvidence', () => {
     const evidence = await loadStructuralEvidence({ store, identity });
 
     expect(evidence).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('reports the stored skipped half, and stays silent when the generation predates it', async () => {
+    const covered = fakeStore([record('a.ts')], {
+      generation: { ...generation, skippedPaths: ['LICENSE'], skippedTruncated: false },
+    });
+    const loaded = await loadStructuralEvidence({ store: covered.store, identity });
+    if (!loaded.ok) throw new Error(loaded.error.message);
+    expect(loaded.value).toMatchObject({ skippedPaths: ['LICENSE'], skippedTruncated: false });
+
+    // A scoped read answers about files, not about coverage, but it must not lose it either.
+    const scoped = await loadStructuralEvidence({ store: covered.store, identity, paths: ['a.ts'] });
+    if (!scoped.ok) throw new Error(scoped.error.message);
+    expect(scoped.value.skippedPaths).toEqual(['LICENSE']);
+
+    const silent = await loadStructuralEvidence({ store: fakeStore([record('a.ts')]).store, identity });
+    if (!silent.ok) throw new Error(silent.error.message);
+    expect(silent.value.skippedPaths).toBeUndefined();
+    expect(silent.value.skippedTruncated).toBeUndefined();
   });
 
   it('reads only the paths a scoped query names', async () => {

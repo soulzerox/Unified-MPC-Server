@@ -23,12 +23,31 @@ export type { SourceStructuralRecord } from './structural-extractor.js';
 
 export const STRUCTURAL_RECORD_SCHEMA_VERSION = 1;
 
+/**
+ * The most skipped paths one generation stores.
+ *
+ * A monorepo can leave out more files than a model-facing surface should carry, so the
+ * stored report is bounded the same way a read is: past this the generation says the
+ * list is truncated instead of claiming it is complete.
+ */
+export const MAX_STORED_SKIPPED_PATHS = 2_000;
+
 export interface StructuralGeneration {
   readonly identity: CanonicalSourceIdentity;
   readonly generationId: string;
   readonly schemaVersion: number;
   readonly writtenAt: string;
   readonly fileCount: number;
+  /**
+   * Files discovery left out of this generation, code-unit sorted.
+   *
+   * Optional because a generation written before the report was stored has no answer:
+   * absent means "not recorded", never "nothing was skipped". An empty list is the
+   * recorded answer that nothing was.
+   */
+  readonly skippedPaths?: readonly string[];
+  /** True when more files were skipped than `MAX_STORED_SKIPPED_PATHS`; the list is then short. */
+  readonly skippedTruncated?: boolean;
 }
 
 export interface StructuralFingerprint {
@@ -39,6 +58,8 @@ export interface StructuralFingerprint {
 export interface WriteStructuralGenerationInput {
   readonly identity: CanonicalSourceIdentity;
   readonly records: readonly SourceStructuralRecord[];
+  /** Discovery's skipped half; omitted means the caller did not report coverage. */
+  readonly skippedPaths?: readonly string[];
 }
 
 export interface ReadStructuralRecordsInput {

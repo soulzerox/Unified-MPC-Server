@@ -41,6 +41,16 @@ export interface LoadStructuralEvidenceInput {
 export interface StructuralEvidence {
   readonly generationId: string;
   readonly records: readonly SourceStructuralRecord[];
+  /**
+   * The files discovery left out of this generation, straight from the generation.
+   *
+   * Absent when the generation predates the stored report; an empty list is the recorded
+   * answer that nothing was skipped. Without this a consumer cannot tell "fully covered"
+   * from "the code is in a language this subsystem does not read".
+   */
+  readonly skippedPaths?: readonly string[];
+  /** True when the generation stored only the first `MAX_STORED_SKIPPED_PATHS` skipped paths. */
+  readonly skippedTruncated?: boolean;
 }
 
 /**
@@ -62,6 +72,11 @@ export async function loadStructuralEvidence(
     ));
   }
   const generationId = generation.value.generationId;
+  const coverage = {
+    ...(generation.value.skippedPaths === undefined
+      ? {}
+      : { skippedPaths: generation.value.skippedPaths, skippedTruncated: generation.value.skippedTruncated === true }),
+  };
 
   if (input.paths !== undefined) {
     if (input.paths.length > MAX_EVIDENCE_FILES) {
@@ -70,26 +85,26 @@ export async function loadStructuralEvidence(
         `a structural evidence read accepts at most ${MAX_EVIDENCE_FILES} paths`,
       ));
     }
-    if (input.paths.length === 0) return ok({ generationId, records: [] });
+    if (input.paths.length === 0) return ok({ generationId, records: [], ...coverage });
     const page = await input.store.readRecords({
       generationId,
       paths: input.paths,
       limit: input.paths.length,
     });
     if (!page.ok) return page;
-    return ok({ generationId, records: page.value });
+    return ok({ generationId, records: page.value, ...coverage });
   }
 
   const first = await input.store.readRecords({ generationId, limit: MAX_EVIDENCE_FILES });
   if (!first.ok) return first;
   if (first.value.length < MAX_EVIDENCE_FILES) {
-    return ok({ generationId, records: first.value });
+    return ok({ generationId, records: first.value, ...coverage });
   }
 
   // A full page means the generation may hold more. One keyset probe answers that
   // without reading the rest, so the ceiling is 2001 rows regardless of repository size.
   const cursor = first.value.at(-1)?.path;
-  if (cursor === undefined) return ok({ generationId, records: first.value });
+  if (cursor === undefined) return ok({ generationId, records: first.value, ...coverage });
   const probe = await input.store.readRecords({ generationId, afterPath: cursor, limit: 1 });
   if (!probe.ok) return probe;
   if (probe.value.length > 0) {
@@ -98,5 +113,5 @@ export async function loadStructuralEvidence(
       `structural generation ${generationId} holds more than ${MAX_EVIDENCE_FILES} files: pass the paths you need`,
     ));
   }
-  return ok({ generationId, records: first.value });
+  return ok({ generationId, records: first.value, ...coverage });
 }

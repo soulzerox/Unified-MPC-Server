@@ -2,6 +2,7 @@ import path from 'node:path';
 
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 import {
+  MAX_STORED_SKIPPED_PATHS,
   STRUCTURAL_RECORD_SCHEMA_VERSION,
   isStructuralFingerprint,
   sameStructuralIdentity,
@@ -41,6 +42,8 @@ interface GenerationRow {
   readonly schema_version: number;
   readonly written_at: string;
   readonly file_count: number;
+  readonly skipped_paths: string | null;
+  readonly skipped_truncated: number;
 }
 
 interface FingerprintRow {
@@ -87,6 +90,32 @@ function validateRecordPath(recordPath: unknown): Result<string> {
   return ok(recordPath);
 }
 
+/**
+ * A skipped path is held to the same rules as a record path: repo-relative, no `.`,
+ * `..` or empty segment, and no duplicate. A path cannot be both indexed and skipped.
+ */
+function validateSkippedPaths(
+  skippedPaths: readonly string[] | undefined,
+  recordPaths: ReadonlySet<string>,
+): Result<readonly string[] | undefined> {
+  // Absent is not empty: a caller that never discovered the tree has no answer to store,
+  // and writing `[]` there would claim the tree was fully covered.
+  if (skippedPaths === undefined) return ok(undefined);
+  const seen = new Set<string>();
+  for (const skippedPath of skippedPaths) {
+    const valid = validateRecordPath(skippedPath);
+    if (!valid.ok) return err(appError('INVALID_INPUT', valid.error.message.replace('structural record', 'skipped file')));
+    if (recordPaths.has(valid.value)) {
+      return invalid(`skipped file ${valid.value} is also an indexed record in this generation`);
+    }
+    if (seen.has(valid.value)) {
+      return invalid(`skipped file ${valid.value} appears twice in one generation`);
+    }
+    seen.add(valid.value);
+  }
+  return ok([...seen]);
+}
+
 export class SqliteStructuralRecordStore implements StructuralRecordStore {
   private readonly now: () => Date;
 
@@ -115,7 +144,9 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
       if (version !== STRUCTURAL_RECORD_SCHEMA_VERSION) {
         return Promise.resolve(invalid(`structural generation was stored with schema version ${String(version)}; this build reads version ${STRUCTURAL_RECORD_SCHEMA_VERSION}`));
       }
-      return Promise.resolve(ok(toGeneration(row)));
+      const skipped = parseStoredSkipped(row as unknown as GenerationRow);
+      if (!skipped.ok) return Promise.resolve(skipped);
+      return Promise.resolve(ok(toGeneration(row, skipped.value)));
     } catch (error) {
       return Promise.resolve(err(appError('INTERNAL_ERROR', `structural generation read failed: ${describe(error)}`)));
     }
@@ -175,6 +206,13 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
       seen.add(recordPath.value);
     }
 
+    const skipped = validateSkippedPaths(input.skippedPaths, seen);
+    if (!skipped.ok) return skipped;
+    // Bounded like a read: past the ceiling the generation says so instead of storing a
+    // list a consumer would mistake for the whole truth.
+    const storedSkipped = skipped.value?.slice(0, MAX_STORED_SKIPPED_PATHS);
+    const skippedTruncated = (skipped.value?.length ?? 0) > MAX_STORED_SKIPPED_PATHS;
+
     const writtenAt = this.now().toISOString();
     const connection = this.database.connection;
     connection.exec('BEGIN IMMEDIATE;');
@@ -193,8 +231,8 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
       connection.prepare(`
         INSERT INTO structural_record_generations (
           generation_id, repository_id, manifest_id, revision_id, commit_sha, tree_oid, ref,
-          schema_version, written_at, file_count
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          schema_version, written_at, file_count, skipped_paths, skipped_truncated
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         generationId,
         input.identity.repository_id,
@@ -206,6 +244,8 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
         STRUCTURAL_RECORD_SCHEMA_VERSION,
         writtenAt,
         input.records.length,
+        storedSkipped === undefined ? null : JSON.stringify(storedSkipped),
+        skippedTruncated ? 1 : 0,
       );
 
       const insert = connection.prepare(`
@@ -234,6 +274,7 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
       schemaVersion: STRUCTURAL_RECORD_SCHEMA_VERSION,
       writtenAt,
       fileCount: input.records.length,
+      ...(storedSkipped === undefined ? {} : { skippedPaths: storedSkipped, skippedTruncated }),
     });
   }
 
@@ -328,7 +369,27 @@ function parseRecord(payload: string): Result<SourceStructuralRecord> {
   }
 }
 
-function toGeneration(row: unknown): StructuralGeneration {
+/**
+ * The stored skipped half, or `undefined` when the generation predates the column.
+ *
+ * A malformed list is refused rather than repaired: the row is immutable, so a reader
+ * that "fixes" it would answer from evidence nobody wrote.
+ */
+function parseStoredSkipped(row: GenerationRow): Result<readonly string[] | undefined> {
+  if (row.skipped_paths === null || row.skipped_paths === undefined) return ok(undefined);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(row.skipped_paths);
+  } catch {
+    return invalid(`structural generation ${row.generation_id} has a skipped-path list that is not JSON`);
+  }
+  if (!Array.isArray(parsed) || parsed.some((entry) => typeof entry !== 'string')) {
+    return invalid(`structural generation ${row.generation_id} has a skipped-path list that is not an array of strings`);
+  }
+  return ok(parsed as readonly string[]);
+}
+
+function toGeneration(row: unknown, skippedPaths: readonly string[] | undefined): StructuralGeneration {
   if (!isRecord(row)) throw new Error('structural generation row is not an object');
   const generation = row as unknown as GenerationRow;
   return {
@@ -344,5 +405,8 @@ function toGeneration(row: unknown): StructuralGeneration {
     schemaVersion: generation.schema_version,
     writtenAt: generation.written_at,
     fileCount: generation.file_count,
+    ...(skippedPaths === undefined
+      ? {}
+      : { skippedPaths, skippedTruncated: generation.skipped_truncated === 1 }),
   };
 }

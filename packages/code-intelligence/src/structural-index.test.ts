@@ -234,6 +234,8 @@ describe('structural file discovery', () => {
     // The composite keeps the half discovery dropped, so a caller can see the coverage gap.
     expect(built.value.discovery.skippedPaths).toEqual(['notes.md']);
     expect(built.value.generation.fileCount).toBe(2);
+    // The builder hands the report to the store, which is where a later reader finds it.
+    expect(writes[0]?.skippedPaths).toEqual(['notes.md']);
   });
 
   it('refuses through the injected reader, so the gate is testable without Git', async () => {

@@ -27,10 +27,11 @@ export interface StructuralRetentionPlan {
   /** The generations the rule would drop, in store order. */
   readonly candidates: readonly StructuralGeneration[];
   /**
-   * True when the store page was full, so generations exist beyond what this plan saw.
+   * True when the store returned a full page, so more generations *may* exist beyond it.
    *
-   * A truncated plan never claims the candidate list is complete — the same honesty the
-   * skipped-path report uses. Page again with a larger `limit` to name them.
+   * A repository holding exactly `limit` generations also reports `true`: the page cannot
+   * tell "the last one" from "one more", and guessing would let a plan claim a complete
+   * candidate list it never saw. Page again with a larger `limit` to find out.
    */
   readonly truncated: boolean;
 }

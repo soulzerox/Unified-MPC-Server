@@ -28,10 +28,12 @@ which a human can review before any code can act on it.
 the freshest generation for it; ordering by commit date would put that evidence first in line
 for deletion while it is being read.
 
-**A full page is not a complete answer.** When the store returns exactly `limit` rows, more
-generations exist than the plan saw, so `truncated` is `true` and `candidates` is a prefix, not
-the whole set. The default `limit` is `keep`, which means the default plan names *nothing* to
-delete and says so — a caller has to ask for a wider page to see candidates.
+**A full page is not a complete answer.** When the store returns exactly `limit` rows,
+`truncated` is `true` and `candidates` is a prefix, not the whole set. That flag means *may be
+more*, not *there are more*: a repository holding exactly `limit` generations reports `true`
+too, because the page cannot tell the last one from one more, and guessing would let a plan
+claim a completeness it never saw. The default `limit` is `keep`, which means the default plan
+names *nothing* to delete and says so — a caller has to ask for a wider page to see candidates.
 
 ## Contract
 
@@ -65,3 +67,6 @@ Refusals, all `INVALID_INPUT`:
 - **No scheduling.** Nothing runs this on a timer; it is a function a caller invokes.
 - **No cross-repository plan.** One repository per call, so a caller cannot accidentally
   retire another repository's evidence.
+- **The index is not a plan.** Migration `053` indexes
+  `(repository_id, written_at DESC, generation_id DESC)` so the plan's query is a page rather
+  than a full scan plus sort; it changes no semantics.

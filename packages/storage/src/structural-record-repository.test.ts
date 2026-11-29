@@ -249,17 +249,29 @@ describe('SqliteStructuralRecordStore', () => {
   it('breaks a same-instant tie by generation id so the order is deterministic', async () => {
     const { database, store: records } = store();
     try {
+      // Migration 053 indexes `(repository_id, written_at DESC, generation_id DESC)`, and a
+      // scan over that index returns the right order on its own. Drop it so the ORDER BY
+      // clause is what the assertion actually tests.
+      database.connection.exec('DROP INDEX IF EXISTS idx_structural_generations_repository');
       const first = { ...identity, ref: 'refs/heads/a' };
       const second = { ...identity, ref: 'refs/heads/b' };
-      for (const entry of [first, second]) {
+      const byId = new Map([
+        [structuralGenerationId(first), first],
+        [structuralGenerationId(second), second],
+      ]);
+      // Insert in *ascending* id order, so rowid order and the expected descending order
+      // disagree: a missing `generation_id DESC` would return the reverse of what is asserted.
+      const ascending = [...byId.keys()].sort();
+      for (const generationId of ascending) {
+        const entry = byId.get(generationId);
+        if (entry === undefined) throw new Error('missing identity');
         const written = await records.writeGeneration({ identity: entry, records: [record({ identity: entry })] });
         if (!written.ok) throw new Error(written.error.message);
       }
 
       const listed = await records.listGenerations({ repositoryId: 'repo', limit: 10 });
       if (!listed.ok) throw new Error(listed.error.message);
-      const expected = [structuralGenerationId(first), structuralGenerationId(second)].sort().reverse();
-      expect(listed.value.map((entry) => entry.generationId)).toEqual(expected);
+      expect(listed.value.map((entry) => entry.generationId)).toEqual([...ascending].reverse());
     } finally {
       database.close();
     }

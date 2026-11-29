@@ -46,7 +46,10 @@ WriteStructuralGenerationInput.skippedReasons?: Record<path, reason>
 
 `buildStructuralGeneration` merges both maps, then keeps only the entries whose path is in the
 merged skip list, so a caller's stale map cannot smuggle a reason for an indexed file past the
-store's validation.
+store's validation. The all-oversized refusal uses the same filter: it answers the same question
+as the success path, so a reason for a path it does not name as skipped must not appear there
+either. The filter is a `Set` lookup, because the skip list is tree-sized rather than
+answer-sized.
 
 ## Storage
 
@@ -54,7 +57,12 @@ Migration `054` adds one nullable column, `skipped_reasons TEXT`, holding a JSON
 by path. `STRUCTURAL_RECORD_SCHEMA_VERSION` stays `1`: the field is additive, and a reader that
 predates it ignores the column the same way it ignores any column it does not select.
 
-Reads refuse a malformed row instead of repairing it: not JSON, not an object, a reason for a
-path the row does not list as skipped, a reason this build does not understand, or more entries
-than the cap. The row is immutable, so a reader that "fixed" it would answer from evidence
-nobody wrote.
+Reads refuse a malformed row instead of repairing it: not JSON, not an object, reasons with no
+skipped-path list beside them, a reason for a path the row does not list as skipped, or a reason
+this build does not understand. The row is immutable, so a reader that "fixed" it would answer
+from evidence nobody wrote. Each of those refusals is pinned by a test that writes the row
+directly, since the write path refuses to create them.
+
+The reader has no separate count ceiling for reasons, because it cannot need one: every key must
+be in the stored skip list, and that list is already refused above
+`MAX_STORED_SKIPPED_PATHS`.

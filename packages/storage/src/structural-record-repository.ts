@@ -503,6 +503,9 @@ function parseStoredSkipped(row: GenerationRow): Result<readonly string[] | unde
  * A reason must explain a path the same row says was skipped, and must be one this build
  * understands: a row that disagrees with itself is refused, not trimmed, because a reader
  * cannot tell which half of it was true.
+ *
+ * No count ceiling here: every key must be in the skipped list, and `parseStoredSkipped`
+ * already refuses a list above `MAX_STORED_SKIPPED_PATHS`, so the map cannot outgrow it.
  */
 function parseStoredReasons(
   row: GenerationRow,
@@ -531,9 +534,6 @@ function parseStoredReasons(
       return invalid(`structural generation ${row.generation_id} has a skip reason for ${path} this build does not understand`);
     }
     entries.push([path, reason]);
-  }
-  if (entries.length > MAX_STORED_SKIPPED_PATHS) {
-    return invalid(`structural generation ${row.generation_id} stores ${entries.length} skip reasons, above the ${MAX_STORED_SKIPPED_PATHS} ceiling`);
   }
   entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
   return ok(Object.fromEntries(entries));

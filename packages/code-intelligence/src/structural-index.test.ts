@@ -10,7 +10,13 @@ import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 import { appError, ok } from '@unified-mpc/domain';
 
 import { extractStructuralRecords } from './structural-extractor.js';
-import { buildStructuralGeneration, discoverStructuralFiles, indexStructuralWorkspace } from './structural-index.js';
+import {
+  MAX_STRUCTURAL_FILE_BYTES,
+  applyStructuralSizeGate,
+  buildStructuralGeneration,
+  discoverStructuralFiles,
+  indexStructuralWorkspace,
+} from './structural-index.js';
 import type {
   ReadStructuralRecordsInput,
   StructuralFingerprint,
@@ -87,6 +93,74 @@ function fakeStore(): { store: StructuralRecordStore; writes: WriteStructuralGen
   };
   return { store, writes };
 }
+
+describe('structural size gate', () => {
+  it('admits files at the ceiling and skips the ones above it', async () => {
+    const root = await repo({ 'src/small.ts': 'export const a = 1;\n', 'src/big.ts': 'x'.repeat(64) });
+    const gated = await applyStructuralSizeGate({ repositoryRoot: root, files: ['src/big.ts', 'src/small.ts'], maxBytes: 32 });
+    expect(gated.files).toEqual(['src/small.ts']);
+    expect(gated.skippedPaths).toEqual(['src/big.ts']);
+  });
+
+  it('admits a path it cannot stat, so the extractor keeps the refusal', async () => {
+    const root = await repo({ 'src/a.ts': 'export const a = 1;\n' });
+    // Discovery only reads names, so a listed file may be gone by the time this runs; a
+    // silent skip here would turn a broken tree into a coverage number.
+    const gated = await applyStructuralSizeGate({ repositoryRoot: root, files: ['src/missing.ts'], maxBytes: 1 });
+    expect(gated.files).toEqual(['src/missing.ts']);
+    expect(gated.skippedPaths).toEqual([]);
+  });
+
+  it('reports an oversized file in the generation instead of reading it', async () => {
+    const root = await repo({ 'src/a.ts': 'export const a = 1;\n', 'src/generated.ts': 'x'.repeat(MAX_STRUCTURAL_FILE_BYTES + 1) });
+    const { store, writes } = fakeStore();
+    const built = await buildStructuralGeneration({
+      store,
+      identity,
+      repositoryRoot: root,
+      files: ['src/a.ts', 'src/generated.ts'],
+    });
+    if (!built.ok) throw new Error(built.error.message);
+
+    expect(writes[0]?.records.map((entry) => entry.path)).toEqual(['src/a.ts']);
+    // Both halves of the coverage report, merged and sorted: discovery said nothing, the
+    // size gate named the file it refused to read.
+    expect(writes[0]?.skippedPaths).toEqual(['src/generated.ts']);
+  });
+
+  it('merges the size skip with what discovery already reported', async () => {
+    const root = await repo({ 'src/a.ts': 'export const a = 1;\n', 'src/generated.ts': 'x'.repeat(MAX_STRUCTURAL_FILE_BYTES + 1) });
+    const { store, writes } = fakeStore();
+    const built = await buildStructuralGeneration({
+      store,
+      identity,
+      repositoryRoot: root,
+      files: ['src/a.ts', 'src/generated.ts'],
+      skippedPaths: ['README.md'],
+    });
+    if (!built.ok) throw new Error(built.error.message);
+    expect(writes[0]?.skippedPaths).toEqual(['README.md', 'src/generated.ts']);
+  });
+
+  it('keeps coverage omitted when nothing was skipped and nothing was reported', async () => {
+    const root = await repo({ 'src/a.ts': 'export const a = 1;\n' });
+    const { store, writes } = fakeStore();
+    const built = await buildStructuralGeneration({ store, identity, repositoryRoot: root, files: ['src/a.ts'] });
+    if (!built.ok) throw new Error(built.error.message);
+    expect(writes[0]?.skippedPaths).toBeUndefined();
+  });
+
+  it('refuses a generation whose every file is over the ceiling, naming them', async () => {
+    const root = await repo({ 'src/generated.ts': 'x'.repeat(MAX_STRUCTURAL_FILE_BYTES + 1) });
+    const { store, writes } = fakeStore();
+    const refused = await buildStructuralGeneration({ store, identity, repositoryRoot: root, files: ['src/generated.ts'] });
+    expect(refused).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    if (refused.ok) throw new Error('unreachable');
+    expect(refused.error.message).toContain(String(MAX_STRUCTURAL_FILE_BYTES));
+    expect(refused.error.details).toEqual({ files: [], skippedPaths: ['src/generated.ts'] });
+    expect(writes).toEqual([]);
+  });
+});
 
 describe('structural generation builder', () => {
   it('extracts every admitted file and writes them as one generation', async () => {

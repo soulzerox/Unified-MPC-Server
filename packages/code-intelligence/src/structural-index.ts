@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { realpath } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
 
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
@@ -30,6 +31,53 @@ import type { StructuralGeneration, StructuralRecordStore } from './structural-r
  * check here would refuse a pair the extractor already understands, and refusing
  * nothing is better than a rule that disagrees with the reader.
  */
+/**
+ * The largest file this subsystem reads into memory to extract from.
+ *
+ * A generated or minified source file can be tens of megabytes; reading it whole to find
+ * three symbols is an allocation that scales with the tree, not with the answer. Files above
+ * the ceiling are skipped and named in the generation's coverage report rather than silently
+ * dropped, so "not indexed" and "not present" stay distinguishable.
+ */
+export const MAX_STRUCTURAL_FILE_BYTES = 1_048_576;
+
+export interface ApplyStructuralSizeGateInput {
+  readonly repositoryRoot: string;
+  readonly files: readonly string[];
+  /** Defaults to `MAX_STRUCTURAL_FILE_BYTES`; a caller may tighten it, never widen it in tests only. */
+  readonly maxBytes?: number;
+}
+
+export interface StructuralSizeGateResult {
+  readonly files: readonly string[];
+  /** Files left out because they are larger than the ceiling, code-unit sorted. */
+  readonly skippedPaths: readonly string[];
+}
+
+/**
+ * Splits the admitted files by size before anything reads them.
+ *
+ * A path whose size cannot be read is admitted: the extractor refuses it with a real message
+ * ("not readable", "not a regular file"), and turning that refusal into a silent skip here
+ * would hide a broken tree behind a coverage report.
+ */
+export async function applyStructuralSizeGate(
+  input: ApplyStructuralSizeGateInput,
+): Promise<StructuralSizeGateResult> {
+  const maxBytes = input.maxBytes ?? MAX_STRUCTURAL_FILE_BYTES;
+  const admitted: string[] = [];
+  const skipped: string[] = [];
+  for (const file of input.files) {
+    const stats = await stat(path.resolve(input.repositoryRoot, file)).catch(() => undefined);
+    if (stats !== undefined && stats.isFile() && stats.size > maxBytes) {
+      skipped.push(file);
+    } else {
+      admitted.push(file);
+    }
+  }
+  return { files: admitted, skippedPaths: skipped.sort() };
+}
+
 export interface BuildStructuralGenerationInput {
   readonly store: StructuralRecordStore;
   readonly identity: CanonicalSourceIdentity;
@@ -63,16 +111,36 @@ export async function buildStructuralGeneration(
     }
   }
 
+  // Gate by size before extraction reads anything: a file too large to be worth reading is
+  // a skip with a reason, not an allocation that scales with the tree.
+  const gated = await applyStructuralSizeGate({ repositoryRoot: input.repositoryRoot, files: input.files });
+  if (gated.files.length === 0) {
+    return err(appError(
+      'INVALID_INPUT',
+      `structural generation refused: every admitted file is larger than ${MAX_STRUCTURAL_FILE_BYTES} bytes`,
+      false,
+      { files: [], skippedPaths: gated.skippedPaths },
+    ));
+  }
+
   const records = await extractStructuralRecords({
     repositoryRoot: input.repositoryRoot,
     identity: input.identity,
-    files: input.files,
+    files: gated.files,
   });
   if (!records.ok) return records;
+
+  // Two sources of coverage now: what discovery left out by extension, and what this gate
+  // left out by size. Omitted stays omitted — a caller that reported nothing still reports
+  // nothing — but a gate skip must never be dropped, or the generation would claim coverage
+  // it does not have.
+  const skipped = [...new Set([...(input.skippedPaths ?? []), ...gated.skippedPaths])].sort();
+  const coverage = skipped.length === 0 && input.skippedPaths === undefined ? {} : { skippedPaths: skipped };
+
   return input.store.writeGeneration({
     identity: input.identity,
     records: records.value,
-    ...(input.skippedPaths === undefined ? {} : { skippedPaths: input.skippedPaths }),
+    ...coverage,
   });
 }
 

@@ -1,0 +1,71 @@
+# Slice 24 — lexical freshness never depends on an embedding backend (#131 line 690)
+
+**Issue line:** “Code indexing and evidence freshness remain FTS5/source-manifest capable without an
+embedding backend; optional vectors must not own source freshness.”
+
+## The problem
+
+Two different questions were answered by one predicate. `isGenerationCompatible` folded
+`embeddingModel` and `embeddingDimension` into the same verdict as `providerSchemaVersion`,
+`chunkingVersion`, `indexGeneration` and `migrationGeneration`, and `restore` turned that verdict
+into `reindexRequired`. So changing the embedding model marked the whole generation for reindex,
+even though the lexical index (FTS5) and the source manifest were untouched — the optional vector
+channel owned the freshness verdict.
+
+The same shape made a lexical-only provider unrepresentable: `embeddingModel` and
+`embeddingDimension` were required, so a provider with no embedding backend could not describe
+itself at all, and “no vectors” had no encoding.
+
+## The decision
+
+Two channels, one owner each.
+
+- **Lexical** — `providerSchemaVersion`, `chunkingVersion`, `indexGeneration`,
+  `migrationGeneration`. This channel owns `reindexRequired`.
+- **Vector** — `embeddingModel`, `embeddingDimension`. This channel owns `vectorsNeedRebuild`
+  only. It is absent when the provider has no embedding backend.
+
+Source freshness stays where it already lives: `ThaiRagWorkspaceVerificationStore.isFresh`
+compares the recorded `WorkspaceSourceEvidenceIdentity` with the current one. Nothing in this slice
+adds an embedding input to it.
+
+`classifyGenerationDrift(stored, incoming)` returns both verdicts, and `restore` applies each to its
+own field. `isGenerationCompatible` is kept for callers that need “identical in every channel”, and
+is now the conjunction of the two.
+
+## What is checked
+
+| rule | why |
+|---|---|
+| embedding fields are both present or both absent | a model without a dimension (or the reverse) cannot describe a vector channel; refusing is safer than guessing |
+| a present `embeddingModel` is non-empty and `embeddingDimension` is a positive integer | an empty name or a zero dimension is not a vector identity |
+| a change in the vector channel sets `vectorsNeedRebuild`, never `reindexRequired` | the issue line: optional vectors must not own freshness |
+| a change in the lexical channel sets `reindexRequired` | the lexical index cannot serve a generation it was not built for |
+| a stored manifest without `vectorsNeedRebuild` reads as `false` | pre-slice-24 manifests were written when vectors could not be rebuilt independently; absence is “not recorded”, not “rebuild” |
+| `vectorsNeedRebuild` is reset on a successful restore that is vector-compatible | a stale flag would make every restore re-embed |
+
+## Honest limits
+
+- This slice does not rebuild vectors. It records that a rebuild is due; the provider still owns
+  the work.
+- It does not verify that an FTS5 index exists for the recorded lexical generation. The manifest
+  says what the generation *is*, not that every channel was materialized.
+- A vector-only change cannot be detected from the source identity, and is not meant to be: source
+  freshness is deliberately blind to embeddings.
+- A provider that never has vectors can drop the fields permanently; there is no separate
+  “vectors disabled” flag, because absence is already that statement.
+
+## Refusals
+
+A generation with only one of `embeddingModel`/`embeddingDimension`; an empty `embeddingModel`; a
+non-integer or non-positive `embeddingDimension`; a non-integer lexical field. A manifest carrying
+any of these is refused as `CONFLICT` rather than repaired, because repairing it would invent an
+identity the provider never reported.
+
+## Tests
+
+Each guard fails when removed: vector-only change leaves `reindexRequired` false and sets
+`vectorsNeedRebuild`; a lexical-only generation round-trips through `ensure`/`get`/`restore` with
+no rebuild; dropping the vector channel sets `vectorsNeedRebuild` without reindex; a lexical change
+still reindexes; a half-specified vector channel is refused; a manifest without
+`vectorsNeedRebuild` reads as `false`; `classifyGenerationDrift` splits the two channels.

@@ -1,8 +1,9 @@
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  classifyGenerationDrift,
   ThaiRagWorkspaceManifestStore,
   type ThaiRagIndexGeneration,
 } from './workspace-manifest.js';
@@ -110,5 +111,144 @@ describe('ThaiRagWorkspaceManifestStore', () => {
       expect(eligible.value.lifecycle).toBe('purge-eligible');
       expect(eligible.value.purgeEligible).toBe(true);
     }
+  });
+
+  it('keeps lexical freshness independent of the optional vector channel', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
+
+    const reembedded = await store.restore(WORKSPACE, { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0' });
+    expect(reembedded.ok).toBe(true);
+    if (!reembedded.ok) return;
+    // A vector change is a rebuild, never a reindex: sources did not change.
+    expect(reembedded.value.reindexRequired).toBe(false);
+    expect(reembedded.value.vectorsNeedRebuild).toBe(true);
+    expect(reembedded.value.lifecycle).toBe('active');
+  });
+
+  it('persists and restores a lexical-only generation with no embedding backend', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    const lexicalOnly: ThaiRagIndexGeneration = {
+      providerSchemaVersion: 1,
+      chunkingVersion: 2,
+      indexGeneration: 3,
+      migrationGeneration: 1,
+    };
+    const ensured = await store.ensure(WORKSPACE, lexicalOnly);
+    expect(ensured.ok).toBe(true);
+    if (!ensured.ok) return;
+    expect(ensured.value.generation).toEqual(lexicalOnly);
+    expect(ensured.value.vectorsNeedRebuild).toBe(false);
+    expect((await store.get(WORKSPACE))).toEqual(ensured);
+
+    const restored = await store.restore(WORKSPACE, lexicalOnly);
+    expect(restored.ok).toBe(true);
+    if (!restored.ok) return;
+    expect(restored.value.reindexRequired).toBe(false);
+    expect(restored.value.vectorsNeedRebuild).toBe(false);
+  });
+
+  it('drops the vector channel without claiming the source went stale', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
+
+    const dropped = await store.restore(WORKSPACE, {
+      providerSchemaVersion: generation.providerSchemaVersion,
+      chunkingVersion: generation.chunkingVersion,
+      indexGeneration: generation.indexGeneration,
+      migrationGeneration: generation.migrationGeneration,
+    });
+    expect(dropped.ok).toBe(true);
+    if (!dropped.ok) return;
+    expect(dropped.value.reindexRequired).toBe(false);
+    expect(dropped.value.vectorsNeedRebuild).toBe(true);
+    expect(dropped.value.generation.embeddingModel).toBeUndefined();
+  });
+
+  it('still reindexes when the lexical identity changes', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
+
+    const restored = await store.restore(WORKSPACE, {
+      ...generation,
+      indexGeneration: 4,
+      embeddingModel: 'embeddinggemma-2-Q8_0',
+    });
+    expect(restored.ok).toBe(true);
+    if (!restored.ok) return;
+    expect(restored.value.reindexRequired).toBe(true);
+    expect(restored.value.vectorsNeedRebuild).toBe(true);
+  });
+
+  it('refuses a half-specified vector channel instead of guessing one', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    const ensured = await store.ensure(WORKSPACE, generation);
+    expect(ensured.ok).toBe(true);
+    if (!ensured.ok) return;
+
+    for (const broken of [
+      { providerSchemaVersion: 1, embeddingModel: 'x', chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, embeddingDimension: 768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, embeddingModel: '', embeddingDimension: 768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, embeddingModel: 'x', embeddingDimension: 0, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+    ]) {
+      const manifest = {
+        workspaceId: WORKSPACE,
+        lifecycle: 'active',
+        generation: broken,
+        reindexRequired: false,
+        purgeEligible: false,
+        temporary: false,
+        createdAt: '2026-11-30T00:00:00.000Z',
+        updatedAt: '2026-11-30T00:00:00.000Z',
+      };
+      await mkdir(path.dirname(ensured.value.namespace.manifest), { recursive: true });
+      await writeFile(ensured.value.namespace.manifest, JSON.stringify(manifest), 'utf8');
+      expect(await store.get(WORKSPACE)).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
+    }
+  });
+
+  it('reads a pre-slice-24 manifest without vectorsNeedRebuild as not recorded', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    const ensured = await store.ensure(WORKSPACE, generation);
+    expect(ensured.ok).toBe(true);
+    if (!ensured.ok) return;
+
+    const legacy = {
+      workspaceId: WORKSPACE,
+      lifecycle: 'active',
+      generation,
+      reindexRequired: false,
+      purgeEligible: false,
+      temporary: false,
+      createdAt: '2026-11-30T00:00:00.000Z',
+      updatedAt: '2026-11-30T00:00:00.000Z',
+    };
+    await writeFile(ensured.value.namespace.manifest, JSON.stringify(legacy), 'utf8');
+    const read = await store.get(WORKSPACE);
+    expect(read.ok).toBe(true);
+    if (!read.ok || read.value === null) return;
+    expect(read.value.vectorsNeedRebuild).toBe(false);
+  });
+
+  it('splits a generation change into its two channels', () => {
+    expect(classifyGenerationDrift(generation, generation))
+      .toEqual({ lexicalReindexRequired: false, vectorRebuildRequired: false });
+    expect(classifyGenerationDrift(generation, { ...generation, embeddingDimension: 1024 }))
+      .toEqual({ lexicalReindexRequired: false, vectorRebuildRequired: true });
+    expect(classifyGenerationDrift(generation, { ...generation, chunkingVersion: 3 }))
+      .toEqual({ lexicalReindexRequired: true, vectorRebuildRequired: false });
+    expect(classifyGenerationDrift(generation, {
+      providerSchemaVersion: 1,
+      chunkingVersion: 2,
+      indexGeneration: 3,
+      migrationGeneration: 1,
+    })).toEqual({ lexicalReindexRequired: false, vectorRebuildRequired: true });
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { searchHitEvidenceId } from './search-hit-evidence.js';
+import { searchHitEvidenceId, type SearchHitEvidenceFields } from './search-hit-evidence.js';
 import { sourceEvidenceId } from './source-evidence.js';
 
 const identity = {
@@ -68,9 +68,11 @@ describe('search hit evidence id', () => {
     // well formed.
     const badIds = ['sha1:abc', '', 42];
     const badIdentities: unknown[] = ['repo@main', { repository_id: 'repo' }, {}];
-    const hits: unknown[] = [];
+    // The valid identity is in the first loop on purpose: a malformed declared id must be refused
+    // even when the identity would let a refactor derive a perfectly good id instead.
+    const hits: SearchHitEvidenceFields[] = [];
     for (const declared of badIds) {
-      for (const identityField of [undefined, null, ...badIdentities]) {
+      for (const identityField of [undefined, null, identity, ...badIdentities]) {
         hits.push({ file_path: 'src/a.ts', evidence_id: declared, source_identity: identityField });
       }
     }
@@ -80,7 +82,7 @@ describe('search hit evidence id', () => {
       }
     }
     for (const hit of hits) {
-      expect(searchHitEvidenceId(hit as never), JSON.stringify(hit))
+      expect(searchHitEvidenceId(hit), JSON.stringify(hit))
         .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }
   });

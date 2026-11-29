@@ -225,14 +225,25 @@ export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<
   });
 }
 
+/**
+ * The most paths one publication may report.
+ *
+ * A list is untrusted input, and a huge or growing `length` would allocate before anything is
+ * validated; the ceiling is generous for a real publication and fails closed above it.
+ */
+export const MAX_REPORTED_PATHS = 10_000;
+
 function stringArray(value: unknown, field: string): Result<readonly string[]> {
   if (!Array.isArray(value)) {
     return invalid(`publication ${field} must be an array of strings`);
   }
-  // Snapshot before validating: the caller iterates what this returns, and an index accessor that
-  // answered the check with a string must not be able to answer the loop with something else.
-  const items: unknown[] = [];
-  for (const item of value) items.push(item);
+  // `slice` reads `length` once and the indices once each, and ignores a custom `Symbol.iterator`,
+  // so neither a Proxy that grows nor an accessor that answers twice can change the answer the
+  // caller iterates.
+  if (value.length > MAX_REPORTED_PATHS) {
+    return invalid(`publication ${field} reports more than ${MAX_REPORTED_PATHS} paths`);
+  }
+  const items = Array.prototype.slice.call(value) as unknown[];
   if (items.some((item) => typeof item !== 'string')) {
     return invalid(`publication ${field} must be an array of strings`);
   }
@@ -253,7 +264,7 @@ function stringArray(value: unknown, field: string): Result<readonly string[]> {
  * |---|---|
  * | `generation_id` absent, empty or non-string | the publication named no index generation |
  * | `generation_id: null` without `cancelled: true` | a run that published nothing must say so |
- * | `source_identity` absent, `null` or different | this build cannot tie the bytes to a tree |
+ * | `source_identity` absent, `null` or different | this build cannot tie the bytes to a tree (a cancelled run may omit it) |
  * | request `generationId`/`manifestId` disagree with its identity | a hand-built request asserted a tie that does not exist |
  * | `expectedPaths` is not an object | there is no fence to check the publication against |
  * | `unfenced_paths` names a path this request never fenced | a published path outside the fence |
@@ -285,7 +296,7 @@ export function verifyIndexHandoffPublication(
   const requestManifestId = request.manifestId;
   const expectedPaths = request.expectedPaths;
   if (version !== INDEX_HANDOFF_CONTRACT_VERSION) {
-    return invalid(`handoff request version ${String(version)} is not supported by this build`);
+    return invalid(`handoff request version ${describe(version)} is not supported by this build`);
   }
   if (typeof expectedPaths !== 'object' || expectedPaths === null || Array.isArray(expectedPaths)) {
     return invalid('handoff request expected_paths must be an object');

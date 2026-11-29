@@ -46,16 +46,21 @@ sha256:<hex> of
   commit_sha \0 tree_oid \0 ref \0 path
 ```
 
-`\0` cannot appear in a canonical path or in any identity field, so the concatenation is
-unambiguous. The test recomputes this material by hand rather than calling the module, so the
-documented format is what is verified — and it pins the collision that a separator-free join
-would allow (`manifest_id: 'ab', revision_id: 'c'` versus `manifest_id: 'a', revision_id: 'bc'`).
+`\0` is refused in the path *and* in every identity field, so the concatenation is unambiguous.
+The field check is not cosmetic: without it `{tree_oid: 'e\0f', ref: 'g'}` and
+`{tree_oid: 'e', ref: 'f\0g'}` re-split the same material and collide.
+
+The test recomputes this material by hand rather than calling the module, so the documented format
+is what is verified. It pins the separator-free collision (`manifest_id: 'ab', revision_id: 'c'`
+versus `manifest_id: 'a', revision_id: 'bc'`), the re-split collision above, and the version
+literal: `v1` is written as a literal so bumping `SOURCE_EVIDENCE_ID_VERSION` without editing the
+doc fails instead of silently disagreeing with a non-TypeScript consumer.
 
 ## Refusals
 
 | input | why refused |
 |---|---|
-| an identity field that is absent or empty | the id must mean the same thing to every producer; `''` standing in for "unknown" would collide two trees |
+| an identity field that is absent, empty, or carries a NUL | the id must mean the same thing to every producer; `''` standing in for "unknown" would collide two trees, and a NUL re-splits the material |
 | a path that is absolute, has a `\`, a NUL, an empty, `.` or `..` segment | the encoding would be ambiguous, or the path would name a file outside the tree the identity describes |
 | a fingerprint that is not `sha256:<64 hex>` | a reference carrying an unverifiable content claim is worse than one carrying none — a consumer would treat it as proof |
 

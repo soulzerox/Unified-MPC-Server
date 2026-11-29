@@ -32,9 +32,12 @@ describe('source evidence id', () => {
   it('hashes exactly the encoding the module documents', async () => {
     // Recomputed here from the written format rather than from the module's own helper, so the
     // documented encoding is what the test proves. A consumer in another language follows this.
+    // `v1` is a literal, not the constant: bumping the version without editing the doc and the
+    // JSDoc must fail here instead of silently disagreeing with a non-TypeScript consumer.
+    expect(SOURCE_EVIDENCE_ID_VERSION).toBe(1);
     const material = [
       'source-evidence',
-      `v${SOURCE_EVIDENCE_ID_VERSION}`,
+      'v1',
       identity.repository_id,
       identity.manifest_id,
       identity.revision_id,
@@ -62,6 +65,15 @@ describe('source evidence id', () => {
     expect(idOf('src/a.ts')).not.toBe(idOf('src/b.ts'));
     // Not a prefix collision: `src/a` and `src/a/b` are different files, not the same one.
     expect(idOf('src/a')).not.toBe(idOf('src/a/b'));
+  });
+
+  it('refuses an identity field that carries the separator itself', async () => {
+    // Without this check the two tuples below re-split the same material and collide.
+    const withNul = sourceEvidenceId({ ...identity, tree_oid: 'e\0f', ref: 'g' }, 'src/a.ts');
+    const shifted = sourceEvidenceId({ ...identity, tree_oid: 'e', ref: 'f\0g' }, 'src/a.ts');
+    for (const refused of [withNul, shifted]) {
+      expect(refused).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
   });
 
   it('is not confused by a field that shifts bytes between neighbours', async () => {

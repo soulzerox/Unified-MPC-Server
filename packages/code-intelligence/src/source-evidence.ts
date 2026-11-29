@@ -28,8 +28,10 @@ import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
  *                  commit_sha \0 tree_oid \0 ref \0 path
  * ```
  *
- * `\0` cannot appear in a canonical path or in any identity field, so the concatenation is
- * unambiguous: no two different tuples can produce the same material.
+ * `\0` is refused in the path *and* in every identity field, so the concatenation is
+ * unambiguous: no two different tuples can produce the same material. The field check is not
+ * cosmetic — without it `{tree_oid: 'e\0f', ref: 'g'}` and `{tree_oid: 'e', ref: 'f\0g'}`
+ * re-split the same material and collide.
  */
 export const SOURCE_EVIDENCE_ID_VERSION = 1;
 
@@ -67,9 +69,12 @@ function invalid(message: string): Result<never> {
 /**
  * True when `path` is a canonical repo-relative path.
  *
- * Deliberately the same shape the record store accepts: a `/`-separated relative path with no
- * empty, `.` or `..` segment. A backslash or a NUL would make the id's encoding ambiguous, and
- * an absolute path would name a file outside the tree the identity describes.
+ * Stricter than the record store's own validator on purpose: the store only refuses a
+ * platform-absolute path and empty, `.` or `..` segments, while an id additionally has to stay
+ * unambiguous, so a backslash or a NUL is refused here even though a stored record can carry
+ * one. That direction is fail-closed — the id refuses to name such a record rather than naming
+ * it ambiguously — and it is why `sourceEvidenceRefOfRecord` can return an error for a record
+ * the store accepted.
  */
 export function isCanonicalSourcePath(path: unknown): path is string {
   if (typeof path !== 'string' || path.length === 0) return false;
@@ -95,6 +100,10 @@ export function sourceEvidenceId(
     const value = identity[field];
     if (typeof value !== 'string' || value.length === 0) {
       return invalid(`source evidence identity is missing ${field}`);
+    }
+    // A NUL would re-split the material and let two different tuples hash the same bytes.
+    if (value.includes('\0')) {
+      return invalid(`source evidence identity field ${field} must not contain a NUL`);
     }
   }
   if (!isCanonicalSourcePath(path)) {

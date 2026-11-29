@@ -32,6 +32,10 @@ import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
  * unambiguous: no two different tuples can produce the same material. The field check is not
  * cosmetic — without it `{tree_oid: 'e\0f', ref: 'g'}` and `{tree_oid: 'e', ref: 'f\0g'}`
  * re-split the same material and collide.
+ *
+ * The material is hashed as **UTF-8 bytes, byte-for-byte, with no Unicode normalization**: the
+ * path is used exactly as given, so a producer that normalizes NFC/NFD or hashes UTF-16 computes
+ * a different id for the same file. That is the whole compatibility rule for another language.
  */
 export const SOURCE_EVIDENCE_ID_VERSION = 1;
 
@@ -75,10 +79,15 @@ function invalid(message: string): Result<never> {
  * one. That direction is fail-closed — the id refuses to name such a record rather than naming
  * it ambiguously — and it is why `sourceEvidenceRefOfRecord` can return an error for a record
  * the store accepted.
+ *
+ * A Windows drive prefix (`C:`) is refused too, even on a POSIX host: it is platform-absolute
+ * where it was produced, so accepting it would let one producer mint an id for a path that names
+ * a file outside the tree and no other producer could reproduce.
  */
 export function isCanonicalSourcePath(path: unknown): path is string {
   if (typeof path !== 'string' || path.length === 0) return false;
   if (path.startsWith('/') || path.includes('\\') || path.includes('\0')) return false;
+  if (/^[A-Za-z]:/.test(path)) return false;
   return path.split('/').every((segment) => segment.length > 0 && segment !== '.' && segment !== '..');
 }
 
@@ -96,6 +105,11 @@ export function sourceEvidenceId(
   if (typeof identity !== 'object' || identity === null) {
     return invalid('source evidence needs a canonical source identity');
   }
+  // Snapshot each field exactly once. Reading `identity[field]` again while building the
+  // material would let an accessor or Proxy answer differently on the second read, so a value
+  // that passed the checks could be replaced by one carrying `\0` — the collision the checks
+  // exist to prevent. The validated array is the array that is hashed.
+  const values: string[] = [];
   for (const field of IDENTITY_FIELDS) {
     const value = identity[field];
     if (typeof value !== 'string' || value.length === 0) {
@@ -105,6 +119,7 @@ export function sourceEvidenceId(
     if (value.includes('\0')) {
       return invalid(`source evidence identity field ${field} must not contain a NUL`);
     }
+    values.push(value);
   }
   if (!isCanonicalSourcePath(path)) {
     return invalid('source evidence path must be repo-relative with no empty, "." or ".." segment');
@@ -112,7 +127,7 @@ export function sourceEvidenceId(
   const material = [
     'source-evidence',
     `v${SOURCE_EVIDENCE_ID_VERSION}`,
-    ...IDENTITY_FIELDS.map((field) => identity[field]),
+    ...values,
     path,
   ].join('\0');
   return ok(`sha256:${createHash('sha256').update(material, 'utf8').digest('hex')}`);

@@ -1,6 +1,7 @@
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 
+import { copyBounded, readArrayLength } from './bounded-input.js';
 import { isCanonicalSourcePath, snapshotSourceIdentity } from './source-evidence.js';
 import {
   isStructuralFingerprint,
@@ -237,20 +238,15 @@ function stringArray(value: unknown, field: string): Result<readonly string[]> {
   if (!Array.isArray(value)) {
     return invalid(`publication ${field} must be an array of strings`);
   }
-  // `length` is read once and validated, then the copy is bounded by that number. An index loop
-  // is deliberate: `Array.prototype.slice` builds its result with `ArraySpeciesCreate`, which
-  // reads `constructor[Symbol.species]` off the input, so a hostile array could hand back its own
-  // object and the caller would then run that object's iterator. The loop consults neither the
-  // iterator nor the species constructor.
-  const length = (value as { readonly length?: unknown }).length;
-  if (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 0) {
-    return invalid(`publication ${field} must have a valid length`);
-  }
-  if (length > MAX_REPORTED_PATHS) {
+  // One validated read of `length`, then a copy bounded by it. Both live in `bounded-input.ts` so
+  // this file and the dirty-path module cannot drift: `slice` would honour a species constructor,
+  // and `for...of` would honour a custom iterator.
+  const length = readArrayLength(value as readonly unknown[], `publication ${field}`);
+  if (!length.ok) return length;
+  if (length.value > MAX_REPORTED_PATHS) {
     return invalid(`publication ${field} reports more than ${MAX_REPORTED_PATHS} paths`);
   }
-  const items: unknown[] = [];
-  for (let index = 0; index < length; index += 1) items.push((value as readonly unknown[])[index]);
+  const items = copyBounded(value as readonly unknown[], length.value);
   if (items.some((item) => typeof item !== 'string')) {
     return invalid(`publication ${field} must be an array of strings`);
   }

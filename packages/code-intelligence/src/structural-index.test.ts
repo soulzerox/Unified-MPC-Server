@@ -269,6 +269,42 @@ describe('structural size gate', () => {
     expect(writes).toEqual([]);
   });
 
+  it('drops a stale reason from the all-oversized refusal as well', async () => {
+    const root = await repo({ 'src/generated.ts': 'x'.repeat(MAX_STRUCTURAL_FILE_BYTES + 1) });
+    const { store } = fakeStore();
+    const refused = await buildStructuralGeneration({
+      store,
+      identity,
+      repositoryRoot: root,
+      files: ['src/generated.ts'],
+      skippedPaths: ['README.md'],
+      skippedReasons: { 'README.md': 'unsupported-extension', 'src/generated.ts': 'oversize' },
+    });
+    if (refused.ok) throw new Error('unreachable');
+    // The refusal answers the same question as the success path, so a reason for a path it
+    // does not name as skipped must not appear here either.
+    expect(refused.error.details).toEqual({
+      files: [],
+      skippedPaths: ['README.md', 'src/generated.ts'],
+      skippedReasons: { 'README.md': 'unsupported-extension', 'src/generated.ts': 'oversize' },
+    });
+
+    const stale = await buildStructuralGeneration({
+      store,
+      identity,
+      repositoryRoot: root,
+      files: ['src/generated.ts'],
+      skippedPaths: ['README.md'],
+      skippedReasons: { 'src/indexed.ts': 'oversize' },
+    });
+    if (stale.ok) throw new Error('unreachable');
+    expect(stale.error.details).toEqual({
+      files: [],
+      skippedPaths: ['README.md', 'src/generated.ts'],
+      skippedReasons: { 'src/generated.ts': 'oversize' },
+    });
+  });
+
   it('keeps discovery skips in the all-oversized refusal too', async () => {
     const root = await repo({ 'src/generated.ts': 'x'.repeat(MAX_STRUCTURAL_FILE_BYTES + 1) });
     const { store } = fakeStore();

@@ -139,6 +139,33 @@ export interface BuildStructuralGenerationInput {
   readonly skippedReasons?: Readonly<Record<string, StructuralSkipReason>>;
 }
 
+/**
+ * The reasons that explain a path this generation actually skipped.
+ *
+ * Merged from the caller's discovery report and this gate's own answer, then filtered against
+ * the merged skip list: the store refuses a reason for a file that was indexed, so a stale
+ * caller map must not reach it. The filter is a `Set` lookup rather than `Array.includes`
+ * because the skip list is tree-sized, not answer-sized.
+ *
+ * `undefined` means the caller recorded nothing at all; a recorded empty map stays an empty
+ * object, because "recorded, no reason this build can name" is a different claim from
+ * "not recorded".
+ */
+function skipReasonsFor(
+  callerReasons: Readonly<Record<string, StructuralSkipReason>> | undefined,
+  gateReasons: Readonly<Record<string, StructuralSkipReason>>,
+  skipped: readonly string[],
+): Record<string, StructuralSkipReason> | undefined {
+  const allowed = new Set(skipped);
+  const entries: [string, StructuralSkipReason][] = [];
+  for (const [path, reason] of Object.entries({ ...(callerReasons ?? {}), ...gateReasons })) {
+    if (allowed.has(path)) entries.push([path, reason]);
+  }
+  if (callerReasons === undefined && entries.length === 0) return undefined;
+  entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return Object.fromEntries(entries);
+}
+
 export async function buildStructuralGeneration(
   input: BuildStructuralGenerationInput,
 ): Promise<Result<StructuralGeneration>> {
@@ -163,11 +190,16 @@ export async function buildStructuralGeneration(
     // The refusal names both halves of what was left out, exactly like the success path:
     // an error that reported only the oversized files would hide the extension skips.
     const refusedSkips = [...new Set([...(input.skippedPaths ?? []), ...gated.skippedPaths])].sort();
+    const refusedReasons = skipReasonsFor(input.skippedReasons, gated.skippedReasons, refusedSkips);
     return err(appError(
       'INVALID_INPUT',
       `structural generation refused: every admitted file is larger than ${MAX_STRUCTURAL_FILE_BYTES} bytes`,
       false,
-      { files: [], skippedPaths: refusedSkips, skippedReasons: { ...(input.skippedReasons ?? {}), ...gated.skippedReasons } },
+      {
+        files: [],
+        skippedPaths: refusedSkips,
+        ...(refusedReasons === undefined ? {} : { skippedReasons: refusedReasons }),
+      },
     ));
   }
 
@@ -183,17 +215,7 @@ export async function buildStructuralGeneration(
   // nothing — but a gate skip must never be dropped, or the generation would claim coverage
   // it does not have.
   const skipped = [...new Set([...(input.skippedPaths ?? []), ...gated.skippedPaths])].sort();
-  // A reason is only stored for a path this generation actually skipped: the store refuses a
-  // reason for a file that was indexed, so a caller's stale map cannot smuggle one in.
-  const reasonEntries: [string, StructuralSkipReason][] = [];
-  for (const [path, reason] of Object.entries({ ...(input.skippedReasons ?? {}), ...gated.skippedReasons })) {
-    if (skipped.includes(path)) reasonEntries.push([path, reason]);
-  }
-  // A caller that recorded an empty map meant "recorded, no reason this build can name",
-  // which is not the same claim as omitting it; only the omitted case stays omitted.
-  const reasons = input.skippedReasons === undefined && reasonEntries.length === 0
-    ? undefined
-    : Object.fromEntries(reasonEntries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)));
+  const reasons = skipReasonsFor(input.skippedReasons, gated.skippedReasons, skipped);
   // A recorded reason map needs a recorded skip list, even an empty one: the store refuses
   // reasons that explain nothing it can point at, so `{}` is paired with `[]` here.
   const coverage = skipped.length === 0 && input.skippedPaths === undefined && reasons === undefined

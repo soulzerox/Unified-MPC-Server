@@ -362,6 +362,92 @@ describe('SqliteStructuralRecordStore', () => {
     }
   });
 
+  it('refuses a stored skip-reason report it cannot read instead of repairing it', async () => {
+    const { database, store: records } = store();
+    try {
+      const written = await records.writeGeneration({
+        identity,
+        records: [record()],
+        skippedPaths: ['LICENSE'],
+        skippedReasons: { LICENSE: 'unsupported-extension' },
+      });
+      if (!written.ok) throw new Error(written.error.message);
+      const generationId = written.value.generationId;
+
+      const setReasons = (value: string | null): void => {
+        database.connection
+          .prepare('UPDATE structural_record_generations SET skipped_reasons = ? WHERE generation_id = ?')
+          .run(value, generationId);
+      };
+      const expectRefused = async (): Promise<string> => {
+        const read = await records.readGeneration(identity);
+        expect(read).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+        if (read.ok) throw new Error('unreachable');
+        return read.error.message;
+      };
+
+      setReasons('not json');
+      expect(await expectRefused()).toContain('not JSON');
+
+      setReasons('["LICENSE"]');
+      expect(await expectRefused()).toContain('not an object keyed by path');
+
+      // A reason for a path the same row does not list as skipped is a contradiction: the row
+      // is immutable, so a reader that trimmed it would answer from evidence nobody wrote.
+      setReasons('{"src/a.ts":"oversize"}');
+      expect(await expectRefused()).toContain('which it does not list as skipped');
+
+      setReasons('{"LICENSE":"because I said so"}');
+      expect(await expectRefused()).toContain('this build does not understand');
+
+      // A row written before the write path refused this pairing: reasons with no list.
+      database.connection
+        .prepare('UPDATE structural_record_generations SET skipped_paths = NULL WHERE generation_id = ?')
+        .run(generationId);
+      expect(await expectRefused()).toContain('without a skipped-path list');
+
+      const aboveCap = Array.from({ length: MAX_STORED_SKIPPED_PATHS + 1 }, (_, index) => `docs/${index}.md`);
+      database.connection
+        .prepare('UPDATE structural_record_generations SET skipped_paths = ? WHERE generation_id = ?')
+        .run(JSON.stringify(aboveCap), generationId);
+      setReasons(JSON.stringify(Object.fromEntries(aboveCap.map((path) => [path, 'unsupported-extension']))));
+      expect(await expectRefused()).toContain(`above the ${MAX_STORED_SKIPPED_PATHS} ceiling`);
+
+      // A row written before the read path sorted still reads back in the documented order.
+      database.connection
+        .prepare('UPDATE structural_record_generations SET skipped_paths = ? WHERE generation_id = ?')
+        .run(JSON.stringify(['b.md', 'a.md']), generationId);
+      setReasons('{"b.md":"oversize","a.md":"unsupported-extension"}');
+      const legacy = await records.readGeneration(identity);
+      if (!legacy.ok) throw new Error(legacy.error.message);
+      expect(Object.keys(legacy.value?.skippedReasons ?? {})).toEqual(['a.md', 'b.md']);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('keeps a stored reason for a path literally named __proto__', async () => {
+    const { database, store: records } = store();
+    try {
+      // `JSON.parse` gives `__proto__` an own data property, and rebuilding with
+      // `Object.fromEntries` keeps it one; assignment on a plain object would drop it.
+      const written = await records.writeGeneration({
+        identity,
+        records: [record()],
+        skippedPaths: ['__proto__'],
+        skippedReasons: { ['__proto__']: 'unsupported-extension' },
+      });
+      if (!written.ok) throw new Error(written.error.message);
+      expect(Object.keys(written.value.skippedReasons ?? {})).toEqual(['__proto__']);
+
+      const read = await records.readGeneration(identity);
+      if (!read.ok) throw new Error(read.error.message);
+      expect(Object.keys(read.value?.skippedReasons ?? {})).toEqual(['__proto__']);
+    } finally {
+      database.close();
+    }
+  });
+
   it('lists a repository newest first and never another repository\'s generations', async () => {
     const database = new SqliteDatabase(':memory:');
     let clock = NOW;

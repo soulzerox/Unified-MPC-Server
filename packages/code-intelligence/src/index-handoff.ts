@@ -100,7 +100,16 @@ export interface IndexHandoffPublicationFields {
 /** The validated tie between one request and the publication it produced. */
 export interface IndexHandoffReceipt {
   readonly version: typeof INDEX_HANDOFF_CONTRACT_VERSION;
+  /** The structural generation handed off, re-derived from the identity rather than trusted. */
   readonly generationId: string;
+  /**
+   * The provider's own generation id, recorded but never compared.
+   *
+   * `code_index_publication_data.generation_id` is opaque — the schema pins only a non-empty
+   * string, and the fixtures publish `gen-8`. It names the provider's index generation, not this
+   * build's evidence generation; the tie between the two is `sourceIdentity`.
+   */
+  readonly providerGenerationId: string;
   readonly manifestId: string;
   /** The validated snapshot of the identity the provider returned, not the caller's object. */
   readonly sourceIdentity: CanonicalSourceIdentity;
@@ -196,15 +205,22 @@ function stringArray(value: unknown, field: string): Result<readonly string[]> {
 }
 
 /**
- * Check that a publication is the generation the request handed off.
+ * Check that a publication was produced under the identity the request handed off.
  *
- * Four ways it can fail, each refused rather than warned about:
+ * The provider's `generation_id` is its own opaque index-generation name; this build's evidence
+ * generation is `structuralGenerationId(identity)`. They are different namespaces, so the tie is
+ * the echoed `source_identity`, not the generation id — comparing them would demand a provider
+ * change this slice does not make.
+ *
+ * Each way it can fail is refused rather than warned about:
  *
  * | returned | why it is refused |
  * |---|---|
- * | `generation_id` absent, empty or different | the publication describes another generation |
+ * | `generation_id` absent, empty or non-string | the publication named no index generation |
  * | `generation_id: null` without `cancelled: true` | a run that published nothing must say so |
  * | `source_identity` absent, `null` or different | the bytes are not claimed under this tree |
+ * | request `generationId`/`manifestId` disagree with its identity | a hand-built request asserted a tie that does not exist |
+ * | `expectedPaths` is not an object | there is no fence to check the publication against |
  * | `unfenced_paths` names a path this request never fenced | a published path outside the fence |
  * | `deleted_paths` contains a fenced path | the provider hid a path it was told to read |
  *
@@ -223,25 +239,38 @@ export function verifyIndexHandoffPublication(
   if (typeof publication !== 'object' || publication === null) {
     return invalid('publication must be an object');
   }
-  // One read: a getter that answers differently on a second read would stamp the receipt with a
-  // version that was never checked.
+
+  // One read per request field: a getter that answered differently on a second read could pass a
+  // check with one value and have another stamped into the receipt.
   const version = request.version;
+  const requestGenerationId = request.generationId;
+  const requestManifestId = request.manifestId;
+  const expectedPaths = request.expectedPaths;
   if (version !== INDEX_HANDOFF_CONTRACT_VERSION) {
     return invalid(`handoff request version ${String(version)} is not supported by this build`);
+  }
+  if (typeof expectedPaths !== 'object' || expectedPaths === null || Array.isArray(expectedPaths)) {
+    return invalid('handoff request expected_paths must be an object');
   }
 
   // The request is untrusted input too: it is an exported interface, so a hand-built one can pair
   // any generation id with any identity. Re-deriving is what makes the receipt an assertion.
   const requestIdentity = snapshotSourceIdentity(request.sourceIdentity);
   if (!requestIdentity.ok) return requestIdentity;
-  if (requestIdentity.value.manifest_id !== request.manifestId) {
+  if (requestIdentity.value.manifest_id !== requestManifestId) {
     return invalid('handoff request manifest id disagrees with its source identity');
   }
-  if (structuralGenerationId(requestIdentity.value) !== request.generationId) {
+  if (structuralGenerationId(requestIdentity.value) !== requestGenerationId) {
     return invalid('handoff request generation id is not the one its source identity produces');
   }
 
+  // One read per publication field, for the same reason: a getter must not answer the guard with
+  // `undefined` and the check with a list.
   const returnedGenerationId = publication.generation_id;
+  const returnedIdentityField = publication.source_identity;
+  const returnedUnfenced = publication.unfenced_paths;
+  const returnedDeleted = publication.deleted_paths;
+
   // A cancelled run is a legitimate publication that pinned nothing: `generation_id` is `null` in
   // the contract. Anything else that publishes no generation is a failed or malformed run, not a
   // cancellation — and a cancellation still has to be internally consistent, so it falls through
@@ -251,16 +280,10 @@ export function verifyIndexHandoffPublication(
     if (publication.cancelled !== true) {
       return invalid('publication published no generation but did not report a cancellation');
     }
-  } else {
-    if (typeof returnedGenerationId !== 'string' || returnedGenerationId.length === 0) {
-      return invalid('publication did not name the generation it produced');
-    }
-    if (returnedGenerationId !== request.generationId) {
-      return invalid('publication generation_id is not the generation this request handed off');
-    }
+  } else if (typeof returnedGenerationId !== 'string' || returnedGenerationId.length === 0) {
+    return invalid('publication did not name the generation it produced');
   }
 
-  const returnedIdentityField = publication.source_identity;
   let returnedIdentity: CanonicalSourceIdentity | undefined;
   if (returnedIdentityField === undefined || returnedIdentityField === null) {
     // Only a run that published nothing may omit the identity it would have published under.
@@ -276,33 +299,32 @@ export function verifyIndexHandoffPublication(
     returnedIdentity = snapshot.value;
   }
 
-  if (publication.unfenced_paths !== undefined) {
-    const unfenced = stringArray(publication.unfenced_paths, 'unfenced_paths');
+  if (returnedUnfenced !== undefined) {
+    const unfenced = stringArray(returnedUnfenced, 'unfenced_paths');
     if (!unfenced.ok) return unfenced;
     for (const path of unfenced.value) {
       // A policy-skipped expected path is normal; one we never fenced is not.
-      if (!Object.hasOwn(request.expectedPaths, path)) {
+      if (!Object.hasOwn(expectedPaths, path)) {
         return invalid(`publication reported ${path} unfenced, but this request never fenced it`);
       }
     }
   }
 
-  if (publication.deleted_paths !== undefined) {
-    const returnedDeletions = stringArray(publication.deleted_paths, 'deleted_paths');
+  if (returnedDeleted !== undefined) {
+    const returnedDeletions = stringArray(returnedDeleted, 'deleted_paths');
     if (!returnedDeletions.ok) return returnedDeletions;
     for (const removed of returnedDeletions.value) {
-      if (Object.hasOwn(request.expectedPaths, removed)) {
+      if (Object.hasOwn(expectedPaths, removed)) {
         return invalid(`publication deleted ${removed}, which this request fenced`);
       }
     }
   }
 
   if (!published || returnedIdentity === undefined) return ok(undefined);
-  // `returnedGenerationId` is a non-empty string here: the branch above refused anything else.
-  const generationId = returnedGenerationId as string;
   return ok({
     version,
-    generationId,
+    generationId: requestGenerationId,
+    providerGenerationId: returnedGenerationId as string,
     manifestId: returnedIdentity.manifest_id,
     sourceIdentity: returnedIdentity,
   });

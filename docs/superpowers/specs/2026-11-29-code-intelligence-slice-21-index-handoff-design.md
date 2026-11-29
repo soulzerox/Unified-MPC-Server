@@ -32,12 +32,29 @@ IndexHandoffRequest = {
   expectedPaths: { path -> bare sha256 hex }, deletedPaths
 }
 
-IndexHandoffReceipt = { version, generationId, manifestId, sourceIdentity }
+IndexHandoffReceipt = {
+  version, generationId, providerGenerationId, manifestId, sourceIdentity
+}
 ```
 
 `generationId` is `structuralGenerationId(identity)` — the same `sha256` over the six canonical
 identity fields the store already uses, not a second naming scheme. `manifestId` is
 `identity.manifest_id`, carried explicitly so a caller joins on it without re-deriving the id.
+
+## Two generation ids, one tie
+
+The two sides name generations differently and the contract does not bridge them:
+
+| name | owner | shape |
+|---|---|---|
+| `generationId` | this build | `sha256:<hex>` over the six identity fields |
+| `providerGenerationId` | Thai-RAG | opaque non-empty string; the corpus fixtures publish `gen-8` |
+
+`canonical_index_request` carries no generation demand, and `code_index_publication_data` only says
+the provider echoes `source_identity`. So requiring the returned `generation_id` to equal ours
+would be a provider change this slice does not make — and an adapter could only satisfy it by
+rewriting the field, which makes the check tautological. The tie is therefore the echoed
+**identity**, and the provider's id is recorded in the receipt without being compared.
 
 ## The fence spelling
 
@@ -78,10 +95,11 @@ property, so that root file would vanish from the fence while the request still 
 | request `version` is not this build's | an old request must not look current |
 | request `generationId` is not `structuralGenerationId(request.sourceIdentity)` | the request is untrusted input; a hand-built one could assert a tie that does not exist |
 | request `manifestId` disagrees with its own identity | the same, one field |
-| `generation_id` absent, empty, non-string, or not ours | the publication describes another generation |
+| request `expectedPaths` is not an object | there is no fence to check the publication against |
+| `generation_id` absent, empty or non-string | the publication named no index generation |
 | `generation_id: null` without `cancelled: true` | a run that published nothing must say so |
 | `source_identity` absent, `null`, or disagreeing on any field | the bytes are not claimed under this tree |
-| `unfenced_paths` non-empty | the provider published a path this request never fenced, so its bytes are not tied to the identity |
+| `unfenced_paths` names a path this request never fenced | that byte is not tied to the identity at all |
 | `deleted_paths` containing a fenced path | the provider hid a path it was told to read |
 
 `generation_id: null` is the contract's shape for a **cancelled** run that published nothing. With
@@ -92,8 +110,8 @@ match the request, and its `unfenced_paths`/`deleted_paths` must still respect t
 `source_identity: null` is accepted only on that path; a publication that names a generation must
 name the identity it published under.
 
-The request is read once per field. A getter that answered differently on a second read could pass
-the version guard and then stamp the receipt with a version that was never checked.
+Every request and publication field is read once. A getter that answered differently on a second
+read could pass a guard with one value and have another validated or stamped into the receipt.
 
 `unfenced_paths` is **not** a failure. The vendored contract defines it as an expected path the
 provider's scanner skipped by policy while it still exists on disk — a normal successful

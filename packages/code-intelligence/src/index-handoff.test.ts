@@ -36,7 +36,9 @@ function build(overrides: Partial<Parameters<typeof buildIndexHandoffRequest>[0]
 
 function publication(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    generation_id: generationId,
+    // The provider's own opaque index-generation name, not this build's evidence id: the fixtures
+    // in the vendored corpus publish `gen-8`.
+    generation_id: 'gen-8',
     source_identity: identity,
     ...overrides,
   };
@@ -130,6 +132,7 @@ describe('index handoff publication', () => {
     const result = verifyIndexHandoffPublication(request, returned);
     if (!result.ok || result.value === undefined) throw new Error(result.ok ? 'no receipt' : result.error.message);
     expect(result.value.generationId).toBe(generationId);
+    expect(result.value.providerGenerationId).toBe('gen-8');
     expect(result.value.manifestId).toBe('manifest');
     expect(result.value.sourceIdentity).toEqual(identity);
 
@@ -223,6 +226,45 @@ describe('index handoff publication', () => {
       .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 
+  it('returns an error, not a throw, when the request has no fence', async () => {
+    const request = build();
+    for (const expectedPaths of [undefined, null, [], 'x']) {
+      expect(verifyIndexHandoffPublication(
+        { ...request, expectedPaths: expectedPaths as never },
+        publication({ unfenced_paths: ['src/a.ts'] }),
+      ), String(expectedPaths)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
+  it('reads each request and publication field once', async () => {
+    const request = build();
+    const reads = { generationId: 0, unfenced_paths: 0, deleted_paths: 0 };
+    const shiftyRequest = {
+      ...request,
+      get generationId(): string {
+        reads.generationId += 1;
+        return reads.generationId === 1 ? generationId : `sha256:${'0'.repeat(64)}`;
+      },
+    };
+    const shiftyPublication = {
+      ...publication({ unfenced_paths: ['src/a.ts'], deleted_paths: ['src/gone.ts'] }),
+      get unfenced_paths(): unknown {
+        reads.unfenced_paths += 1;
+        return reads.unfenced_paths === 1 ? ['src/a.ts'] : ['src/never-fenced.ts'];
+      },
+      get deleted_paths(): unknown {
+        reads.deleted_paths += 1;
+        return reads.deleted_paths === 1 ? ['src/gone.ts'] : ['src/a.ts'];
+      },
+    };
+    const result = verifyIndexHandoffPublication(shiftyRequest, shiftyPublication);
+    if (!result.ok || result.value === undefined) {
+      throw new Error(result.ok ? 'no receipt' : result.error.message);
+    }
+    expect(result.value.generationId).toBe(generationId);
+    expect(reads).toEqual({ generationId: 1, unfenced_paths: 1, deleted_paths: 1 });
+  });
+
   it('refuses a request version this build does not understand', async () => {
     const request = build();
     expect(verifyIndexHandoffPublication(
@@ -231,11 +273,22 @@ describe('index handoff publication', () => {
     )).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 
-  it('refuses a publication that names another generation or another tree', async () => {
+  it('records the provider generation id without comparing it to ours', async () => {
+    // They are different namespaces: the provider mints its own index generation id and never
+    // receives ours, so requiring equality would be a provider change this slice does not make.
     const request = build();
-    expect(verifyIndexHandoffPublication(request, publication({
+    const result = verifyIndexHandoffPublication(request, publication({
       generation_id: `sha256:${'0'.repeat(64)}`,
-    }))).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }));
+    if (!result.ok || result.value === undefined) {
+      throw new Error(result.ok ? 'no receipt' : result.error.message);
+    }
+    expect(result.value.generationId).toBe(generationId);
+    expect(result.value.providerGenerationId).toBe(`sha256:${'0'.repeat(64)}`);
+  });
+
+  it('refuses a publication that names another tree', async () => {
+    const request = build();
     expect(verifyIndexHandoffPublication(request, publication({ source_identity: null })))
       .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     for (const field of ['repository_id', 'manifest_id', 'revision_id', 'commit_sha', 'tree_oid', 'ref'] as const) {

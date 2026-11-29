@@ -156,11 +156,13 @@ describe('SqliteStructuralRecordStore', () => {
     const { database, store: records } = store();
     try {
       // A bare string is iterable, so an unguarded store would write one path per character
-      // into a generation that can never be rewritten.
+      // into a generation that can never be rewritten. `LICENSE` is the case that proves it:
+      // it has no `.` or `/`, so every character passes `validateRecordPath` and the write
+      // would succeed as seven one-character paths.
       const bare = await records.writeGeneration({
         identity,
         records: [record()],
-        skippedPaths: 'notes.md' as unknown as readonly string[],
+        skippedPaths: 'LICENSE' as unknown as readonly string[],
       });
       expect(bare).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
 

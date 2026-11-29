@@ -69,8 +69,8 @@ indexStructuralWorkspace({ store, identity, repositoryRoot, listFiles? })
   one that refuses an empty generation, because storing it would be immutable evidence
   that the tree has no code. The refusal carries the same shape as a successful
   discovery in its `details` (`files: []` plus the skipped paths) and names the count in
-  its message: a tree whose code is only in an extension this subsystem does not read
-  must not read as a tree with no code;
+  its message, omitting that clause when nothing was skipped: a tree whose code is only
+  in an extension this subsystem does not read must not read as a tree with no code;
 - `indexStructuralWorkspace` refuses a dirty worktree, a `HEAD` that is not the
   identity's commit, and a root that is not the worktree toplevel;
 - `listFiles` is injectable so the filter and order are testable without spawning Git.

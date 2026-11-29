@@ -188,7 +188,7 @@ describe('structural file discovery', () => {
     const { store, writes } = fakeStore();
 
     const empty = await indexStructuralWorkspace({ store, identity: head, repositoryRoot: root });
-    // The refusal cannot carry the report, so it must not lose its cause either.
+    // The refusal carries the whole report in `details`, so even the storing path loses nothing.
     expect(empty).toMatchObject({
       ok: false,
       error: {

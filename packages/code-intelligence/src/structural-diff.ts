@@ -88,7 +88,12 @@ export function diffStructuralGenerations(
   head: readonly StructuralFingerprintView[],
   query: StructuralDiffQuery,
 ): Result<StructuralChangeSet> {
-  const { limit } = query;
+  // `query` is guarded like the two sides: an untyped caller can pass anything, and a thrown
+  // TypeError would escape the `Result` contract every other refusal keeps.
+  if (typeof query !== 'object' || query === null) {
+    return invalid('structural diff needs a query object with a limit');
+  }
+  const { limit } = query as { limit?: unknown };
   if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1) {
     return invalid('structural diff limit must be a positive integer');
   }

@@ -37,6 +37,12 @@ StructuralChangeSet = {
   still the sorted prefix of the same change set.
 - **Fingerprints are held to the stored form** (`sha256:<64 hex>`), so a change set cannot
   compare two things the store would refuse to write.
+- **Every entry must be a comparable path.** A non-object entry and an empty path are refused,
+  not skipped: a list that carries them is not a generation, and silently dropping an entry would
+  understate the change.
+- **The query is guarded like the sides.** A missing or non-object `query` is an
+  `INVALID_INPUT` result, not a thrown `TypeError`, because the module already accepts untyped
+  callers — that is why `base` and `head` are runtime-checked.
 
 ## Why this is the missing half, not a second `impactOf`
 

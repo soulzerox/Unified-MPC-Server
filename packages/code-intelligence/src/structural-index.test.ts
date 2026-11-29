@@ -133,6 +133,19 @@ describe('structural size gate', () => {
     expect(gated.skippedPaths).toEqual([]);
   });
 
+  it('keeps a reason for a path literally named __proto__', async () => {
+    // Written directly: an object literal with a `__proto__` key sets the prototype, so the
+    // `repo()` helper would never create this file.
+    const root = await repo({});
+    await writeFile(join(root, '__proto__'), 'x'.repeat(64));
+    // Assigning `reasons['__proto__'] = ...` on a plain object hits the inherited setter and
+    // drops the entry; the gate builds entries instead.
+    const gated = await applyStructuralSizeGate({ repositoryRoot: root, files: ['__proto__'], maxBytes: 32 });
+    expect(gated.skippedPaths).toEqual(['__proto__']);
+    expect(Object.keys(gated.skippedReasons)).toEqual(['__proto__']);
+    expect(gated.skippedReasons['__proto__']).toBe('oversize');
+  });
+
   it('reports a skipped file under its repo-relative name, not the caller spelling', async () => {
     const root = await repo({ 'src/big.ts': 'x'.repeat(64) });
     // `./big.ts` is an accepted spelling (the extractor normalizes it), and the skip report is
@@ -180,9 +193,49 @@ describe('structural size gate', () => {
       repositoryRoot: root,
       files: ['src/a.ts', 'src/generated.ts'],
       skippedPaths: ['README.md'],
+      skippedReasons: { 'README.md': 'unsupported-extension' },
     });
     if (!built.ok) throw new Error(built.error.message);
     expect(writes[0]?.skippedPaths).toEqual(['README.md', 'src/generated.ts']);
+    // Each skip keeps its own reason: the caller's and the gate's do not overwrite each other.
+    expect(writes[0]?.skippedReasons).toEqual({
+      'README.md': 'unsupported-extension',
+      'src/generated.ts': 'oversize',
+    });
+  });
+
+  it('pairs a recorded empty reason map with an empty skip list', async () => {
+    const root = await repo({ 'src/a.ts': 'export const a = 1;\n' });
+    const { store, writes } = fakeStore();
+    const built = await buildStructuralGeneration({
+      store,
+      identity,
+      repositoryRoot: root,
+      files: ['src/a.ts'],
+      skippedReasons: {},
+    });
+    if (!built.ok) throw new Error(built.error.message);
+    // The store refuses reasons without a list, so recording `{}` must record `[]` beside it.
+    expect(writes[0]?.skippedPaths).toEqual([]);
+    expect(writes[0]?.skippedReasons).toEqual({});
+  });
+
+  it('drops a caller reason for a path that was not skipped', async () => {
+    const root = await repo({ 'src/a.ts': 'export const a = 1;\n' });
+    const { store, writes } = fakeStore();
+    const built = await buildStructuralGeneration({
+      store,
+      identity,
+      repositoryRoot: root,
+      files: ['src/a.ts'],
+      skippedPaths: [],
+      skippedReasons: { 'src/a.ts': 'oversize' },
+    });
+    if (!built.ok) throw new Error(built.error.message);
+    // The store refuses a reason that explains nothing, so the generation carries none — but
+    // the caller did record a map, so the answer is an empty one, not "not recorded".
+    expect(writes[0]?.skippedPaths).toEqual([]);
+    expect(writes[0]?.skippedReasons).toEqual({});
   });
 
   it('keeps coverage omitted when nothing was skipped and nothing was reported', async () => {
@@ -208,7 +261,11 @@ describe('structural size gate', () => {
     expect(refused).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     if (refused.ok) throw new Error('unreachable');
     expect(refused.error.message).toContain(String(MAX_STRUCTURAL_FILE_BYTES));
-    expect(refused.error.details).toEqual({ files: [], skippedPaths: ['src/generated.ts'] });
+    expect(refused.error.details).toEqual({
+      files: [],
+      skippedPaths: ['src/generated.ts'],
+      skippedReasons: { 'src/generated.ts': 'oversize' },
+    });
     expect(writes).toEqual([]);
   });
 
@@ -225,7 +282,11 @@ describe('structural size gate', () => {
     if (refused.ok) throw new Error('unreachable');
     // An error that named only the oversized file would hide the extension skip, which the
     // success path reports — the refusal has to answer the same question.
-    expect(refused.error.details).toEqual({ files: [], skippedPaths: ['README.md', 'src/generated.ts'] });
+    expect(refused.error.details).toEqual({
+      files: [],
+      skippedPaths: ['README.md', 'src/generated.ts'],
+      skippedReasons: { 'src/generated.ts': 'oversize' },
+    });
   });
 });
 
@@ -297,7 +358,7 @@ describe('structural file discovery', () => {
       listFiles: async () => ok([]),
     });
     if (!discovered.ok) throw new Error(discovered.error.message);
-    expect(discovered.value).toEqual({ files: [], skippedPaths: [] });
+    expect(discovered.value).toEqual({ files: [], skippedPaths: [], skippedReasons: {} });
   });
 
   it('asks git which committed files exist, so ignored and uncommitted files stay out', async () => {
@@ -315,7 +376,11 @@ describe('structural file discovery', () => {
     if (!discovered.ok) throw new Error(discovered.error.message);
     // `notes.md` was never `git add`ed, so discovery never saw it; the tracked
     // `.gitignore` is the one file the extension gate left out.
-    expect(discovered.value).toEqual({ files: ['a.ts'], skippedPaths: ['.gitignore'] });
+    expect(discovered.value).toEqual({
+      files: ['a.ts'],
+      skippedPaths: ['.gitignore'],
+      skippedReasons: { '.gitignore': 'unsupported-extension' },
+    });
   });
 
   it('refuses a directory git cannot read', async () => {

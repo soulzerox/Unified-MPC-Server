@@ -113,6 +113,148 @@ describe('SqliteStructuralRecordStore', () => {
     }
   });
 
+  it('stores why each skipped path was skipped and reads it back', async () => {
+    const { database, store: records } = store();
+    try {
+      const written = await records.writeGeneration({
+        identity,
+        records: [record()],
+        skippedPaths: ['LICENSE', 'src/generated.ts'],
+        skippedReasons: { 'src/generated.ts': 'oversize', LICENSE: 'unsupported-extension' },
+      });
+      if (!written.ok) throw new Error(written.error.message);
+      expect(written.value.skippedReasons).toEqual({
+        LICENSE: 'unsupported-extension',
+        'src/generated.ts': 'oversize',
+      });
+
+      const read = await records.readGeneration(identity);
+      if (!read.ok) throw new Error(read.error.message);
+      expect(read.value?.skippedReasons).toEqual({
+        LICENSE: 'unsupported-extension',
+        'src/generated.ts': 'oversize',
+      });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('keeps a recorded empty reason map distinct from not recorded', async () => {
+    const { database, store: records } = store();
+    try {
+      const recorded = await records.writeGeneration({ identity, records: [record()], skippedPaths: ['LICENSE'], skippedReasons: {} });
+      if (!recorded.ok) throw new Error(recorded.error.message);
+      expect(recorded.value.skippedReasons).toEqual({});
+
+      const read = await records.readGeneration(identity);
+      if (!read.ok) throw new Error(read.error.message);
+      expect(read.value?.skippedReasons).toEqual({});
+
+      const silentIdentity = { ...identity, ref: 'refs/heads/silent' };
+      const silent = await records.writeGeneration({ identity: silentIdentity, records: [record({ identity: silentIdentity })] });
+      if (!silent.ok) throw new Error(silent.error.message);
+      const silentRead = await records.readGeneration(silentIdentity);
+      if (!silentRead.ok) throw new Error(silentRead.error.message);
+      expect(silentRead.value?.skippedReasons).toBeUndefined();
+    } finally {
+      database.close();
+    }
+  });
+
+  it('truncates a skip list that carries a reason on every path instead of refusing the write', async () => {
+    const { database, store: records } = store();
+    try {
+      // One reason per path, past the cap: the stored list truncates, so the reasons must
+      // truncate with it rather than failing the whole generation.
+      const skippedPaths = Array.from({ length: MAX_STORED_SKIPPED_PATHS + 1 }, (_, index) => `docs/${index}.md`);
+      const skippedReasons = Object.fromEntries(skippedPaths.map((path) => [path, 'unsupported-extension' as const]));
+      const written = await records.writeGeneration({ identity, records: [record()], skippedPaths, skippedReasons });
+      if (!written.ok) throw new Error(written.error.message);
+      expect(written.value.skippedTruncated).toBe(true);
+      expect(Object.keys(written.value.skippedReasons ?? {})).toHaveLength(MAX_STORED_SKIPPED_PATHS);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses reasons with no skip list to explain', async () => {
+    const { database, store: records } = store();
+    try {
+      // The reader refuses a row that stores reasons without a skipped-path list, so accepting
+      // this write would create an immutable generation nobody could ever read.
+      const written = await records.writeGeneration({
+        identity,
+        records: [record()],
+        skippedReasons: {},
+      });
+      expect(written).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+      if (written.ok) throw new Error('unreachable');
+      expect(written.error.message).toContain('skipped-path list');
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses a reason for a path the same write does not skip', async () => {
+    const { database, store: records } = store();
+    try {
+      // The generation is immutable, so a reason that explains nothing is a contradiction,
+      // not a detail to drop silently.
+      const written = await records.writeGeneration({
+        identity,
+        records: [record()],
+        skippedPaths: ['LICENSE'],
+        skippedReasons: { 'src/indexed.ts': 'oversize' },
+      });
+      expect(written).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+      if (written.ok) throw new Error('unreachable');
+      expect(written.error.message).toContain('src/indexed.ts');
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses a skip reason this build does not understand', async () => {
+    const { database, store: records } = store();
+    try {
+      const written = await records.writeGeneration({
+        identity,
+        records: [record()],
+        skippedPaths: ['LICENSE'],
+        // Cast: the point is a caller outside the type system handing over free text.
+        skippedReasons: { LICENSE: 'because I said so' } as unknown as Record<string, 'oversize'>,
+      });
+      expect(written).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+      if (written.ok) throw new Error('unreachable');
+      expect(written.error.message).toContain('unsupported-extension, oversize');
+    } finally {
+      database.close();
+    }
+  });
+
+  it('drops the reason of a path the stored list truncated away', async () => {
+    const { database, store: records } = store();
+    try {
+      // `docs/…` sorts before `zzz.md`, so the cap drops the last path; the reason for the
+      // dropped path must not outlive the path it explains.
+      const skippedPaths = [...Array.from({ length: MAX_STORED_SKIPPED_PATHS }, (_, index) => `docs/${index}.md`), 'zzz.md'];
+      const written = await records.writeGeneration({
+        identity,
+        records: [record()],
+        skippedPaths,
+        skippedReasons: { 'zzz.md': 'unsupported-extension' },
+      });
+      if (!written.ok) throw new Error(written.error.message);
+      expect(written.value.skippedTruncated).toBe(true);
+      expect(written.value.skippedPaths).not.toContain('zzz.md');
+      // The map was recorded, so it stays recorded: only the entry whose path was dropped is
+      // gone, and `{}` still means "recorded, no reason this build can name".
+      expect(written.value.skippedReasons).toEqual({});
+    } finally {
+      database.close();
+    }
+  });
+
   it('bounds the stored skipped list and says it is truncated', async () => {
     const { database, store: records } = store();
     try {

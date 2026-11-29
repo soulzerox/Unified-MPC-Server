@@ -4,7 +4,9 @@ import { appError, err, ok, type Result } from '@unified-mpc/domain';
 import {
   MAX_STORED_SKIPPED_PATHS,
   STRUCTURAL_RECORD_SCHEMA_VERSION,
+  STRUCTURAL_SKIP_REASONS,
   isStructuralFingerprint,
+  isStructuralSkipReason,
   sameStructuralIdentity,
   structuralGenerationId,
   type ListStructuralGenerationsInput,
@@ -13,6 +15,7 @@ import {
   type StructuralGeneration,
   type SourceStructuralRecord,
   type StructuralRecordStore,
+  type StructuralSkipReason,
   type WriteStructuralGenerationInput,
 } from '@unified-mpc/code-intelligence/structural-record-store';
 import type { SqliteDatabase } from './database.js';
@@ -45,6 +48,7 @@ interface GenerationRow {
   readonly file_count: number;
   readonly skipped_paths: string | null;
   readonly skipped_truncated: number;
+  readonly skipped_reasons: string | null;
 }
 
 interface FingerprintRow {
@@ -125,6 +129,45 @@ function validateSkippedPaths(
   return ok([...seen].sort());
 }
 
+/**
+ * Why each skipped path was skipped, held to the paths it explains.
+ *
+ * A reason for a file that was not skipped, or one this build does not understand, is a
+ * contradiction: the generation is immutable, so the store refuses instead of dropping the
+ * entry and serving a report nobody wrote. Absent stays absent — "not recorded" is not
+ * "skipped for no reason".
+ */
+function validateSkippedReasons(
+  reasons: Readonly<Record<string, StructuralSkipReason>> | undefined,
+  skippedPaths: readonly string[] | undefined,
+): Result<Readonly<Record<string, StructuralSkipReason>> | undefined> {
+  if (reasons === undefined) return ok(undefined);
+  if (typeof reasons !== 'object' || reasons === null || Array.isArray(reasons)) {
+    return invalid('structural skipped reasons must be an object keyed by skipped path');
+  }
+  // Reasons annotate a skip list, so a map without one would be stored as a row the reader
+  // refuses — an immutable generation nobody can read. Refuse it at the door instead.
+  if (skippedPaths === undefined) {
+    return invalid('structural skipped reasons need the skipped-path list they explain');
+  }
+  const skipped = new Set(skippedPaths ?? []);
+  const entries: [string, StructuralSkipReason][] = [];
+  for (const [path, reason] of Object.entries(reasons)) {
+    if (!skipped.has(path)) {
+      return invalid(`structural skipped reason for ${path} does not match a skipped path in this generation`);
+    }
+    if (!isStructuralSkipReason(reason)) {
+      return invalid(`structural skipped reason for ${path} is not one of ${STRUCTURAL_SKIP_REASONS.join(', ')}`);
+    }
+    entries.push([path, reason]);
+  }
+  // No count ceiling here on purpose: the stored skip list is capped and reasons are filtered
+  // to the paths that survived that cap, so a large tree truncates like it always did instead
+  // of failing the write.
+  entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return ok(Object.fromEntries(entries));
+}
+
 export class SqliteStructuralRecordStore implements StructuralRecordStore {
   private readonly now: () => Date;
 
@@ -155,7 +198,9 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
       }
       const skipped = parseStoredSkipped(row as unknown as GenerationRow);
       if (!skipped.ok) return Promise.resolve(skipped);
-      return Promise.resolve(ok(toGeneration(row, skipped.value)));
+      const reasons = parseStoredReasons(row as unknown as GenerationRow, skipped.value);
+      if (!reasons.ok) return Promise.resolve(reasons);
+      return Promise.resolve(ok(toGeneration(row, skipped.value, reasons.value)));
     } catch (error) {
       return Promise.resolve(err(appError('INTERNAL_ERROR', `structural generation read failed: ${describe(error)}`)));
     }
@@ -218,7 +263,9 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
         }
         const skipped = parseStoredSkipped(row as unknown as GenerationRow);
         if (!skipped.ok) return Promise.resolve(skipped);
-        generations.push(toGeneration(row, skipped.value));
+        const reasons = parseStoredReasons(row as unknown as GenerationRow, skipped.value);
+        if (!reasons.ok) return Promise.resolve(reasons);
+        generations.push(toGeneration(row, skipped.value, reasons.value));
       }
       return Promise.resolve(ok(generations));
     } catch (error) {
@@ -256,6 +303,13 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
     // list a consumer would mistake for the whole truth.
     const storedSkipped = skipped.value?.slice(0, MAX_STORED_SKIPPED_PATHS);
     const skippedTruncated = (skipped.value?.length ?? 0) > MAX_STORED_SKIPPED_PATHS;
+    const reasons = validateSkippedReasons(input.skippedReasons, skipped.value);
+    if (!reasons.ok) return reasons;
+    // A truncated list dropped some paths, so their reasons must go too: a reason for a path
+    // the report no longer names would explain nothing.
+    const storedReasons = reasons.value === undefined || storedSkipped === undefined
+      ? reasons.value
+      : Object.fromEntries(Object.entries(reasons.value).filter(([path]) => storedSkipped.includes(path)));
 
     const writtenAt = this.now().toISOString();
     const connection = this.database.connection;
@@ -275,8 +329,8 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
       connection.prepare(`
         INSERT INTO structural_record_generations (
           generation_id, repository_id, manifest_id, revision_id, commit_sha, tree_oid, ref,
-          schema_version, written_at, file_count, skipped_paths, skipped_truncated
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          schema_version, written_at, file_count, skipped_paths, skipped_truncated, skipped_reasons
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         generationId,
         input.identity.repository_id,
@@ -290,6 +344,7 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
         input.records.length,
         storedSkipped === undefined ? null : JSON.stringify(storedSkipped),
         skippedTruncated ? 1 : 0,
+        storedReasons === undefined ? null : JSON.stringify(storedReasons),
       );
 
       const insert = connection.prepare(`
@@ -319,6 +374,7 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
       writtenAt,
       fileCount: input.records.length,
       ...(storedSkipped === undefined ? {} : { skippedPaths: storedSkipped, skippedTruncated }),
+      ...(storedReasons === undefined ? {} : { skippedReasons: storedReasons }),
     });
   }
 
@@ -441,7 +497,53 @@ function parseStoredSkipped(row: GenerationRow): Result<readonly string[] | unde
   return ok([...(parsed as readonly string[])].sort());
 }
 
-function toGeneration(row: unknown, skippedPaths: readonly string[] | undefined): StructuralGeneration {
+/**
+ * The stored reasons, or `undefined` when the generation predates the column.
+ *
+ * A reason must explain a path the same row says was skipped, and must be one this build
+ * understands: a row that disagrees with itself is refused, not trimmed, because a reader
+ * cannot tell which half of it was true.
+ */
+function parseStoredReasons(
+  row: GenerationRow,
+  skippedPaths: readonly string[] | undefined,
+): Result<Readonly<Record<string, StructuralSkipReason>> | undefined> {
+  if (row.skipped_reasons === null || row.skipped_reasons === undefined) return ok(undefined);
+  if (skippedPaths === undefined) {
+    return invalid(`structural generation ${row.generation_id} stores skip reasons without a skipped-path list`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(row.skipped_reasons);
+  } catch {
+    return invalid(`structural generation ${row.generation_id} has skip reasons that are not JSON`);
+  }
+  if (!isRecord(parsed) || Array.isArray(parsed)) {
+    return invalid(`structural generation ${row.generation_id} has skip reasons that are not an object keyed by path`);
+  }
+  const skipped = new Set(skippedPaths);
+  const entries: [string, StructuralSkipReason][] = [];
+  for (const [path, reason] of Object.entries(parsed)) {
+    if (!skipped.has(path)) {
+      return invalid(`structural generation ${row.generation_id} has a skip reason for ${path}, which it does not list as skipped`);
+    }
+    if (!isStructuralSkipReason(reason)) {
+      return invalid(`structural generation ${row.generation_id} has a skip reason for ${path} this build does not understand`);
+    }
+    entries.push([path, reason]);
+  }
+  if (entries.length > MAX_STORED_SKIPPED_PATHS) {
+    return invalid(`structural generation ${row.generation_id} stores ${entries.length} skip reasons, above the ${MAX_STORED_SKIPPED_PATHS} ceiling`);
+  }
+  entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return ok(Object.fromEntries(entries));
+}
+
+function toGeneration(
+  row: unknown,
+  skippedPaths: readonly string[] | undefined,
+  skippedReasons: Readonly<Record<string, StructuralSkipReason>> | undefined,
+): StructuralGeneration {
   if (!isRecord(row)) throw new Error('structural generation row is not an object');
   const generation = row as unknown as GenerationRow;
   return {
@@ -460,5 +562,6 @@ function toGeneration(row: unknown, skippedPaths: readonly string[] | undefined)
     ...(skippedPaths === undefined
       ? {}
       : { skippedPaths, skippedTruncated: generation.skipped_truncated === 1 }),
+    ...(skippedReasons === undefined ? {} : { skippedReasons }),
   };
 }

@@ -32,6 +32,23 @@ export const STRUCTURAL_RECORD_SCHEMA_VERSION = 1;
  */
 export const MAX_STORED_SKIPPED_PATHS = 2_000;
 
+/**
+ * Why a file was left out of a generation.
+ *
+ * A closed set on purpose: a reason is evidence, so it must not be free text a caller can
+ * invent. Two are known today because two gates exist — discovery's extension filter and the
+ * size gate. A parse failure or an unreadable file is still a whole-generation refusal, not a
+ * skip, so it has no reason here yet.
+ */
+export const STRUCTURAL_SKIP_REASONS = ['unsupported-extension', 'oversize'] as const;
+
+export type StructuralSkipReason = (typeof STRUCTURAL_SKIP_REASONS)[number];
+
+/** True when `value` is one of the reasons this build understands. */
+export function isStructuralSkipReason(value: unknown): value is StructuralSkipReason {
+  return typeof value === 'string' && (STRUCTURAL_SKIP_REASONS as readonly string[]).includes(value);
+}
+
 export interface StructuralGeneration {
   readonly identity: CanonicalSourceIdentity;
   readonly generationId: string;
@@ -52,6 +69,16 @@ export interface StructuralGeneration {
   readonly skippedPaths?: readonly string[];
   /** True when more files were skipped than `MAX_STORED_SKIPPED_PATHS`; the list is then short. */
   readonly skippedTruncated?: boolean;
+  /**
+   * Why each skipped path was skipped, keyed by path.
+   *
+   * Only paths in `skippedPaths` may appear here, and only reasons in
+   * `STRUCTURAL_SKIP_REASONS` may be stored: a reason for a file that was not skipped, or a
+   * reason this build does not understand, is a contradiction the store refuses rather than
+   * repairs. Absent means "not recorded", the same convention `skippedPaths` uses — a
+   * generation written before reasons existed has no answer.
+   */
+  readonly skippedReasons?: Readonly<Record<string, StructuralSkipReason>>;
 }
 
 export interface StructuralFingerprint {
@@ -64,6 +91,8 @@ export interface WriteStructuralGenerationInput {
   readonly records: readonly SourceStructuralRecord[];
   /** Discovery's skipped half; omitted means the caller did not report coverage. */
   readonly skippedPaths?: readonly string[];
+  /** Why each skipped path was skipped; keys must be a subset of `skippedPaths`. */
+  readonly skippedReasons?: Readonly<Record<string, StructuralSkipReason>>;
 }
 
 export interface ReadStructuralRecordsInput {

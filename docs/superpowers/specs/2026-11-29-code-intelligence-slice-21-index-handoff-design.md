@@ -101,7 +101,6 @@ property, so that root file would vanish from the fence while the request still 
 | `source_identity` absent, `null`, or disagreeing on any field | this build cannot tie the bytes to a tree |
 | `unfenced_paths` names a path this request never fenced | that byte is not tied to the identity at all |
 | `deleted_paths` containing a fenced path | the provider hid a path it was told to read |
-| `deleted_paths` containing a path the request never declared removed | the index lost a file the receipt would claim is tied to this generation |
 
 `generation_id: null` with `cancelled: true` is read as `ok(undefined)` — "nothing to tie" — not as
 a contract violation, because there is no generation to disagree with; without `cancelled: true`, a
@@ -113,9 +112,14 @@ one: the vendored schema only types `generation_id` as `[string, null]` and neve
 
 `source_identity: null` is contract-legal — the `lexical-only-index` fixture is a successful
 publication with `gen-8` and a null identity, and a core without identity support returns `ok`
-without recording one. This build still refuses it: without the identity there is no tie, so the
-refusal means "cannot tie" rather than "the provider disagrees". The same applies to a cancelled
-run, which may omit the identity it never published under.
+without recording one. This build still refuses a publication that **did** publish a generation
+without one: there is no tie, so the refusal means "cannot tie" rather than "the provider
+disagrees". A cancelled run may omit it, and that is accepted as `ok(undefined)`.
+
+The publication's `deleted_paths` is not compared against the request's own declarations. The
+contract does not say the provider echoes them — a scoped run carries unscoped paths forward from
+the active generation, and `code_index_publication_data` also carries `tombstones` — so a removal
+outside the fence is accepted, and only the fenced/removed contradiction is refused.
 
 Every request and publication field is read once. A getter that answered differently on a second
 read could pass a guard with one value and have another validated or stamped into the receipt.

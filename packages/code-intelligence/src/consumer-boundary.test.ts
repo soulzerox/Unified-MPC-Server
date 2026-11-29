@@ -29,33 +29,42 @@ function read(pkg: string, file: string): string {
 }
 
 describe('consumer boundary', () => {
-  it('does not depend on the other consumer in either package manifest', async () => {
-    const structural = JSON.parse(read('code-intelligence', 'package.json')) as {
-      dependencies?: Record<string, string>;
-    };
-    const semantic = JSON.parse(read('thai-rag', 'package.json')) as {
-      dependencies?: Record<string, string>;
-    };
-    expect(Object.keys(structural.dependencies ?? {})).not.toContain('@unified-mpc/thai-rag');
-    expect(Object.keys(semantic.dependencies ?? {})).not.toContain('@unified-mpc/code-intelligence');
+  it('does not depend on the other consumer in any dependency section', async () => {
+    const sections = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
+    for (const [pkg, other] of [
+      ['code-intelligence', '@unified-mpc/thai-rag'],
+      ['thai-rag', '@unified-mpc/code-intelligence'],
+    ] as const) {
+      const manifest = JSON.parse(read(pkg, 'package.json')) as Record<string, unknown>;
+      for (const section of sections) {
+        expect(Object.keys((manifest[section] ?? {}) as Record<string, string>), `${pkg} ${section}`)
+          .not.toContain(other);
+      }
+    }
   });
 
   it('does not import the other consumer from either source tree', async () => {
+    // Any specifier — bare, relative or `dist` — counts: the boundary is the import, not its
+    // spelling.
+    const importer = /(?:from|import|require)\s*\(?\s*['"]([^'"]*thai-rag[^'"]*)['"]/;
+    const reverse = /(?:from|import|require)\s*\(?\s*['"]([^'"]*code-intelligence[^'"]*)['"]/;
     for (const file of sourcesOf('code-intelligence')) {
-      expect(readFileSync(file, 'utf8'), file).not.toContain('@unified-mpc/thai-rag');
+      expect(readFileSync(file, 'utf8'), file).not.toMatch(importer);
     }
     for (const file of sourcesOf('thai-rag')) {
-      expect(readFileSync(file, 'utf8'), file).not.toContain('@unified-mpc/code-intelligence');
+      expect(readFileSync(file, 'utf8'), file).not.toMatch(reverse);
     }
   });
 
   it('derives the evidence identity in one place only', async () => {
     // A second derivation on the semantic side is exactly the competing identity graph the issue
-    // forbids: the two ids would look alike and mean different things.
+    // forbids: the two ids would look alike and mean different things. The material prefix is the
+    // thing a faithful copy would have to contain, and the id builders are the identifiers it
+    // would have to name.
     for (const file of sourcesOf('thai-rag')) {
       const source = readFileSync(file, 'utf8');
-      expect(source, file).not.toMatch(/export function (sourceEvidenceId|structuralGenerationId)\b/);
-      expect(source, file).not.toContain('source-evidence\\0v1\\0');
+      expect(source, file).not.toMatch(/\b(sourceEvidenceId|structuralGenerationId)\b/);
+      expect(source, file).not.toContain('source-evidence');
     }
   });
 });

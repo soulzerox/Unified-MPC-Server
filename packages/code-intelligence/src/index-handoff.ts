@@ -145,8 +145,11 @@ function bareFingerprint(value: unknown): string | undefined {
  * this identity.
  */
 export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<IndexHandoffRequest> {
-  // Untyped callers reach this too: a `null` list would throw at the loop and a bare string would
-  // iterate character by character into three tombstones.
+  // Untyped callers reach this too: `null` input, a `null` list or a bare string would throw or
+  // iterate character by character into tombstones.
+  if (typeof input !== 'object' || input === null) {
+    return invalid('handoff input must be an object');
+  }
   const identity = snapshotSourceIdentity(input.identity);
   if (!identity.ok) return identity;
   const derived = structuralGenerationId(identity.value);
@@ -167,7 +170,8 @@ export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<
     deleted.add(removal);
   }
 
-  if (!Array.isArray(input.fingerprints)) {
+  const fingerprints = input.fingerprints;
+  if (!Array.isArray(fingerprints)) {
     return invalid('handoff fingerprints must be an array');
   }
 
@@ -176,7 +180,7 @@ export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<
   // fence. `Object.fromEntries` defines own properties instead, so that path survives.
   const seen = new Set<string>();
   const entries: [string, string][] = [];
-  for (const entry of input.fingerprints) {
+  for (const entry of fingerprints) {
     if (typeof entry !== 'object' || entry === null) {
       return invalid('handoff fingerprint entry must be an object');
     }
@@ -290,10 +294,12 @@ export function verifyIndexHandoffPublication(
   const returnedUnfenced = publication.unfenced_paths;
   const returnedDeleted = publication.deleted_paths;
 
-  // A cancelled run is a legitimate publication that pinned nothing: `generation_id` is `null` in
-  // the contract. Anything else that publishes no generation is a failed or malformed run, not a
-  // cancellation — and a cancellation still has to be internally consistent, so it falls through
-  // the remaining checks instead of returning early.
+  // A cancelled run is read as a publication that pinned nothing. The shape is inferred, not
+  // pinned: the vendored schema types `generation_id` as `[string, null]` without tying it to
+  // `cancelled`, and the corpus has no cancelled-publication fixture. Anything else that publishes
+  // no generation is a failed or malformed run, not a cancellation — and a cancellation still has
+  // to be internally consistent, so it falls through the remaining checks instead of returning
+  // early.
   const published = returnedGenerationId !== null;
   if (!published) {
     if (publication.cancelled !== true) {
@@ -332,19 +338,9 @@ export function verifyIndexHandoffPublication(
   if (returnedDeleted !== undefined) {
     const returnedDeletions = stringArray(returnedDeleted, 'deleted_paths');
     if (!returnedDeletions.ok) return returnedDeletions;
-    const declaredPaths = request.deletedPaths;
-    if (!Array.isArray(declaredPaths)) {
-      return invalid('handoff request deleted_paths must be an array');
-    }
-    const declared = new Set(declaredPaths);
     for (const removed of returnedDeletions.value) {
       if (Object.hasOwn(expectedPaths, removed)) {
         return invalid(`publication deleted ${removed}, which this request fenced`);
-      }
-      // The provider only hides what the caller declared removed; an undeclared one is a file the
-      // index silently lost while the receipt claims the generation is tied to it.
-      if (!declared.has(removed)) {
-        return invalid(`publication deleted ${removed}, which this request never declared removed`);
       }
     }
   }

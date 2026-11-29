@@ -184,18 +184,41 @@ describe('dirty path hints', () => {
       .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 
-  it('refuses a current-fingerprint lookup that is not a Map', async () => {
-    // `.get` is the one thing read by method, so a plain object would throw out of a `Result`.
-    for (const currentFingerprints of [
-      undefined,
-      null,
-      {},
-      { get: (): string => `sha256:${hashA}` },
-      [['src/a.ts', `sha256:${hashA}`]],
-    ]) {
+  it('refuses a current-fingerprint lookup that cannot answer a lookup', async () => {
+    // `.get` is the one thing read by method, so anything without it must be refused rather than
+    // reached for and thrown from.
+    for (const currentFingerprints of [undefined, null, {}, 7, 'map', [['src/a.ts', `sha256:${hashA}`]]]) {
       expect(reconcile({ currentFingerprints: currentFingerprints as unknown as Map<string, string> }))
         .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }
+  });
+
+  it('accepts a structural map that is not a literal Map', async () => {
+    // The declared type is `ReadonlyMap`, so a wrapper that satisfies it must work; `instanceof`
+    // would refuse a legal implementation.
+    const wrapper = {
+      get: (key: string): string | undefined => (key === 'src/a.ts' ? `sha256:${hashA}` : undefined),
+    };
+    expect(value(reconcile({ currentFingerprints: wrapper as unknown as ReadonlyMap<string, string> }))
+      .unchangedPaths).toEqual(['src/a.ts']);
+  });
+
+  it('reads the fingerprint map once, so a getter cannot answer twice', async () => {
+    // A guard and the loop must see the same object: a getter that returned a Map first and a plain
+    // object afterwards would otherwise throw out of a `Result`-returning function.
+    let reads = 0;
+    const input = {
+      identity,
+      records: records(),
+      hints: { paths: ['src/a.ts'] },
+      get currentFingerprints(): unknown {
+        reads += 1;
+        return reads === 1 ? new Map([['src/a.ts', `sha256:${hashA}`]]) : {};
+      },
+    };
+    const result = reconcileDirtyPathHints(input as unknown as Parameters<typeof reconcileDirtyPathHints>[0]);
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true);
+    expect(reads).toBe(1);
   });
 
   it('refuses an empty records list, which would make every hint look new', async () => {
@@ -225,15 +248,38 @@ describe('dirty path hints', () => {
       .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 
+  it('copies either list without consulting its species constructor', async () => {
+    // `Array.prototype.slice` builds its result with `ArraySpeciesCreate`, so a hostile array can
+    // answer with a constructor that throws before any guard runs.
+    const hostile = <T>(items: T[]): T[] => {
+      Object.defineProperty(items, 'constructor', {
+        value: {
+          [Symbol.species]: function Hostile(): never {
+            throw new Error('the species constructor must not be consulted');
+          },
+        },
+      });
+      return items;
+    };
+    expect(value(reconcile({ records: hostile(records()) })).unchangedPaths).toEqual(['src/a.ts']);
+    expect(value(reconcile({ hints: { paths: hostile(['src/a.ts']) } })).unchangedPaths)
+      .toEqual(['src/a.ts']);
+  });
+
   it('does not honour a custom iterator on either list', async () => {
     // `for...of` on an untrusted array delegates to `Symbol.iterator`, which can yield without
-    // bound. The snapshot must read indices, not the iterator.
-    const recordsWithIterator = records();
-    Object.defineProperty(recordsWithIterator, Symbol.iterator, {
-      value: function* (): Generator<never> {
-        for (;;) yield undefined as never;
-      },
-    });
-    expect(value(reconcile({ records: recordsWithIterator })).unchangedPaths).toEqual(['src/a.ts']);
+    // bound. Both snapshots must read indices, not the iterator.
+    const withEndlessIterator = <T>(items: T[]): T[] => {
+      Object.defineProperty(items, Symbol.iterator, {
+        value: function* (): Generator<never> {
+          for (;;) yield undefined as never;
+        },
+      });
+      return items;
+    };
+    expect(value(reconcile({ records: withEndlessIterator(records()) })).unchangedPaths)
+      .toEqual(['src/a.ts']);
+    expect(value(reconcile({ hints: { paths: withEndlessIterator(['src/a.ts']) } })).unchangedPaths)
+      .toEqual(['src/a.ts']);
   });
 });

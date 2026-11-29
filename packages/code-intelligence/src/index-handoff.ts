@@ -237,9 +237,11 @@ function stringArray(value: unknown, field: string): Result<readonly string[]> {
   if (!Array.isArray(value)) {
     return invalid(`publication ${field} must be an array of strings`);
   }
-  // `length` is read once and validated, then `slice` is bounded by that number: it reads
-  // `length` again internally, so the end index is what bounds the work. `slice` also ignores a
-  // custom `Symbol.iterator`, so the caller iterates a snapshot rather than the caller's array.
+  // `length` is read once and validated, then the copy is bounded by that number. An index loop
+  // is deliberate: `Array.prototype.slice` builds its result with `ArraySpeciesCreate`, which
+  // reads `constructor[Symbol.species]` off the input, so a hostile array could hand back its own
+  // object and the caller would then run that object's iterator. The loop consults neither the
+  // iterator nor the species constructor.
   const length = (value as { readonly length?: unknown }).length;
   if (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 0) {
     return invalid(`publication ${field} must have a valid length`);
@@ -247,7 +249,8 @@ function stringArray(value: unknown, field: string): Result<readonly string[]> {
   if (length > MAX_REPORTED_PATHS) {
     return invalid(`publication ${field} reports more than ${MAX_REPORTED_PATHS} paths`);
   }
-  const items = Array.prototype.slice.call(value, 0, length) as unknown[];
+  const items: unknown[] = [];
+  for (let index = 0; index < length; index += 1) items.push((value as readonly unknown[])[index]);
   if (items.some((item) => typeof item !== 'string')) {
     return invalid(`publication ${field} must be an array of strings`);
   }

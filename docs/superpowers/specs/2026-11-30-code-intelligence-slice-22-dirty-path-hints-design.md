@@ -47,12 +47,16 @@ it as the whole answer would serve stale evidence for every unhinted change.
   so. Dropping hints is safe here precisely because they are only hints; refusing the batch would
   make a long pause look like a failure. The flag counts raw entries, before duplicates and invalid
   hints are discarded: it says "part of this batch was not read", not "a distinct path was lost".
-- `length` is read once, validated as a non-negative safe integer, and passed to
-  `Array.prototype.slice.call` as its end index. `slice` reads `length` again internally, so the
-  end index — not the check — is what bounds the work, and it ignores a custom `Symbol.iterator`.
-- `records` is snapshotted the same way and capped at `MAX_RECONCILED_RECORDS` (2000); an empty
-  list is refused, because the store never writes an empty generation and every hint would then
-  look like a new file.
+- this module reads `length` once and validates it as a non-negative safe integer, then copies
+  that many indices into an array it owns. The copy is an index loop, not `Array.prototype.slice`:
+  `slice` builds its result with `ArraySpeciesCreate`, which reads `constructor[Symbol.species]`
+  off the input, so a hostile array could hand back its own object and the caller would then run
+  that object's iterator.
+- `records` is copied the same way and capped at `MAX_RECONCILED_RECORDS` (2000); an empty list is
+  refused, because the store never writes an empty generation and every hint would then look like a
+  new file. A generation above the ceiling is refused too: a partial map cannot tell a new file from
+  one the caller left out, so above it the authoritative scan is the only answer — the same
+  fail-closed choice `MAX_EVIDENCE_FILES` makes for an evidence read.
 - Every returned list is code-unit sorted, so one batch has one answer.
 
 ## What this slice does not do

@@ -38,7 +38,13 @@ export const MAX_DIRTY_HINTS = 2_000;
  */
 export const MAX_RECONCILED_RECORDS = 2_000;
 
-/** The literal a consumer can check to see that no event was trusted. */
+/**
+ * The literal that names the rule which produced a result.
+ *
+ * A label, not provenance: the module cannot tell whether the caller filled
+ * `currentFingerprints` from the authoritative scan or from the hints themselves. A consumer may
+ * check that the rule was a fingerprint comparison, not that a fingerprint was ever trusted.
+ */
 export const DIRTY_HINT_AUTHORITY = 'content-fingerprint' as const;
 
 export interface ReconcileDirtyPathHintsInput {
@@ -47,6 +53,11 @@ export interface ReconcileDirtyPathHintsInput {
    * The stored generation, as its records: one per file.
    *
    * Only the path and the fingerprint are read; the rest of a record is the consumer's business.
+   *
+   * The whole generation, not a page: a partial map cannot tell a new file from one the caller
+   * left out, so a generation above `MAX_RECONCILED_RECORDS` is refused rather than half-compared.
+   * Above that ceiling the authoritative scan is the only answer, exactly as a structural evidence
+   * read above `MAX_EVIDENCE_FILES` refuses instead of paging silently.
    */
   readonly records: readonly { readonly path: string; readonly fingerprint: string }[];
   /** Raw watcher output: untrusted, unordered, possibly stale, possibly repeated. */
@@ -75,7 +86,11 @@ export interface DirtyPathReconciliation {
   readonly unchangedPaths: readonly string[];
   /** Hinted paths the scan did not report on, code-unit sorted. */
   readonly unobservedPaths: readonly string[];
-  /** Hint entries that were not canonical source paths (absolute, `..`, a directory, a non-string). */
+  /**
+   * Hint entries that cannot name a file in the tree: absolute, escaping with `..`, empty, or not a
+   * string. A directory-looking hint such as `src` is a legal spelling and is not counted here —
+   * whether it is a file is the scan's question.
+   */
   readonly ignoredHintCount: number;
   /**
    * True when the batch carried more than `MAX_DIRTY_HINTS` entries, so the rest were not
@@ -96,6 +111,20 @@ function invalid(message: string): Result<never> {
  * A negative, fractional or non-numeric length is refused rather than coerced: `slice` would
  * treat it as zero and the batch would read as empty, which is a silent "nothing changed".
  */
+/**
+ * Copy the first `length` indices into an array this module owns.
+ *
+ * `Array.prototype.slice` cannot do this safely: it builds its result with `ArraySpeciesCreate`,
+ * which reads `constructor` and then `constructor[Symbol.species]` off the input, so a hostile
+ * array can hand back an object of its own choosing whose iterator the caller then runs. An index
+ * loop consults neither the iterator nor the species constructor.
+ */
+function snapshotArray(value: readonly unknown[], length: number): unknown[] {
+  const items: unknown[] = [];
+  for (let index = 0; index < length; index += 1) items.push(value[index]);
+  return items;
+}
+
 function readLength(value: readonly unknown[], label: string): Result<number> {
   const length = (value as { readonly length?: unknown }).length;
   if (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 0) {
@@ -128,7 +157,7 @@ function storedFingerprints(
   const stored = new Map<string, string>();
   // Snapshot with the same bounded read the hint batch uses: `for...of` would honour a custom
   // `Symbol.iterator` and let a Proxy array yield without bound.
-  const snapshot = Array.prototype.slice.call(records, 0, length.value) as unknown[];
+  const snapshot = snapshotArray(records, length.value);
   for (const entry of snapshot) {
     if (typeof entry !== 'object' || entry === null) {
       return invalid('reconciliation record must be an object');
@@ -137,7 +166,7 @@ function storedFingerprints(
     const path = record.path;
     const fingerprint = record.fingerprint;
     if (!isRepoRelativePath(path)) {
-      return invalid('reconciliation record path is not a canonical source path');
+      return invalid('reconciliation record path is not repo-relative');
     }
     if (!isStructuralFingerprint(fingerprint)) {
       return invalid(`reconciliation record for ${JSON.stringify(path)} has no sha256 fingerprint`);
@@ -167,10 +196,17 @@ export function reconcileDirtyPathHints(
   if (!identity.ok) return identity;
   const generationId = structuralGenerationId(identity.value);
 
-  // The one input that is read by method, so it is the one input that must be the object it
-  // claims: a plain object here would throw out of a `Result`-returning function.
-  if (!(input.currentFingerprints instanceof Map)) {
-    return invalid('reconciliation needs a Map of current fingerprints');
+  // Read once into a local, and `get` read once with it: a stateful getter or a Proxy input that
+  // answered a `Map` to a guard and a plain object to the loop would otherwise reach `.get` and
+  // throw out of a `Result`-returning function. Calling `get` with the map as its receiver keeps a
+  // structural `ReadonlyMap` working without demanding a literal `Map`.
+  const fingerprints = input.currentFingerprints as unknown;
+  if (typeof fingerprints !== 'object' || fingerprints === null) {
+    return invalid('reconciliation needs a map of current fingerprints');
+  }
+  const getFingerprint = (fingerprints as { readonly get?: unknown }).get;
+  if (typeof getFingerprint !== 'function') {
+    return invalid('reconciliation needs a map of current fingerprints');
   }
 
   const storedResult = storedFingerprints(input.records);
@@ -186,12 +222,11 @@ export function reconcileDirtyPathHints(
     return invalid('dirty path hints must carry a paths array');
   }
 
-  // One read of `length`, validated, and `slice` bounded by it: a watcher that grew its buffer
-  // past the ceiling is truncated, not iterated to the end. `slice` reads `length` again
-  // internally, so the end index is what bounds the work, not the check.
+  // One read of `length`, validated, and the copy bounded by it: a watcher that grew its buffer
+  // past the ceiling is truncated, not iterated to the end.
   const length = readLength(paths, 'dirty path hints');
   if (!length.ok) return length;
-  const batch = Array.prototype.slice.call(paths, 0, Math.min(length.value, MAX_DIRTY_HINTS)) as unknown[];
+  const batch = snapshotArray(paths, Math.min(length.value, MAX_DIRTY_HINTS));
   const truncated = length.value > MAX_DIRTY_HINTS;
 
   const seen = new Set<string>();
@@ -202,15 +237,15 @@ export function reconcileDirtyPathHints(
 
   for (const hint of batch) {
     if (!isRepoRelativePath(hint)) {
-      // A directory, an absolute path, a `..` escape, a non-string: the watcher reports what it
-      // reports, and none of it names a file this generation could hold.
+      // An absolute path, a `..` escape, an empty string, a non-string: the watcher reports what
+      // it reports, and none of it names a file this generation could hold.
       ignoredHintCount += 1;
       continue;
     }
     if (seen.has(hint)) continue;
     seen.add(hint);
 
-    const current = input.currentFingerprints.get(hint);
+    const current = (getFingerprint as (this: unknown, key: string) => unknown).call(fingerprints, hint);
     if (current === undefined) {
       unobserved.push(hint);
       continue;

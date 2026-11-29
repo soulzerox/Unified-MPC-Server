@@ -207,6 +207,21 @@ describe('index handoff publication', () => {
     }
   });
 
+  it('copies a reported list without consulting its species constructor', async () => {
+    // `Array.prototype.slice` builds its result with `ArraySpeciesCreate`; a hostile array can
+    // answer with a constructor that throws, or with an object whose iterator is its own.
+    const hostile = ['src/b.ts'];
+    Object.defineProperty(hostile, 'constructor', {
+      value: {
+        [Symbol.species]: function Hostile(): never {
+          throw new Error('the species constructor must not be consulted');
+        },
+      },
+    });
+    const result = verifyIndexHandoffPublication(build(), publication({ unfenced_paths: hostile }));
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true);
+  });
+
   it('snapshots a reported path list, so an accessor cannot answer twice', async () => {
     const request = build();
     const list = ['src/b.ts'];

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DIRTY_HINT_AUTHORITY,
   MAX_DIRTY_HINTS,
+  MAX_RECONCILED_RECORDS,
   reconcileDirtyPathHints,
 } from './dirty-path-hints.js';
 import { structuralGenerationId } from './structural-record-store.js';
@@ -85,18 +86,39 @@ describe('dirty path hints', () => {
     expect(result.ignoredHintCount).toBe(0);
   });
 
-  it('ignores hints that do not name a canonical source path', async () => {
+  it('ignores hints that cannot name a file in the tree', async () => {
     const result = value(reconcile({
       hints: {
-        paths: ['/abs/a.ts', '../a.ts', 'src\\a.ts', 'src', 7, null, 'C:a.ts', 'src/a.ts'],
+        paths: ['/abs/a.ts', '../a.ts', 7, null, 'src', 'src\\a.ts', 'C:a.ts', 'src/a.ts'],
       },
       currentFingerprints: new Map([['src/a.ts', `sha256:${hashA}`]]),
     }));
-    expect(result.ignoredHintCount).toBe(6);
-    // `src` is a legal path spelling and could be a file: whether it is a directory is the scan's
-    // question, not the hint's, so it lands in `unobserved` rather than being guessed at.
-    expect(result.unobservedPaths).toEqual(['src']);
+    // Absolute, escaping, and non-string hints cannot be a file the generation holds.
+    expect(result.ignoredHintCount).toBe(4);
+    // These are legal repo-relative spellings: a Linux file may be named `src\\a.ts`, a top-level
+    // directory may be named `C:`, and `src` could be a file. Whether any of them is a file is the
+    // scan's question, so they land in `unobserved` rather than being guessed at.
+    expect(result.unobservedPaths).toEqual(['C:a.ts', 'src', 'src\\a.ts']);
     expect(result.unchangedPaths).toEqual(['src/a.ts']);
+  });
+
+  it('compares against a generation whose paths the stricter evidence rule would refuse', async () => {
+    // The store admitted these names on this host, so refusing them here would make a legal
+    // generation unreconcilable. `isCanonicalSourcePath` is for evidence ids, which must mean the
+    // same on every host; path comparison uses the laxer repo-relative rule.
+    const result = value(reconcile({
+      records: [
+        { path: 'src\\a.ts', fingerprint: `sha256:${hashA}` },
+        { path: 'C:b.ts', fingerprint: `sha256:${hashB}` },
+      ],
+      hints: { paths: ['src\\a.ts', 'C:b.ts'] },
+      currentFingerprints: new Map([
+        ['src\\a.ts', `sha256:${hashA}`],
+        ['C:b.ts', `sha256:${hashC}`],
+      ]),
+    }));
+    expect(result.unchangedPaths).toEqual(['src\\a.ts']);
+    expect(result.reindexPaths).toEqual(['C:b.ts']);
   });
 
   it('truncates a batch above the ceiling instead of iterating it', async () => {
@@ -160,5 +182,104 @@ describe('dirty path hints', () => {
   it('refuses a null input instead of throwing on it', async () => {
     expect(reconcileDirtyPathHints(null as unknown as Parameters<typeof reconcileDirtyPathHints>[0]))
       .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('refuses a current-fingerprint lookup that cannot answer a lookup', async () => {
+    // `.get` is the one thing read by method, so anything without it must be refused rather than
+    // reached for and thrown from.
+    for (const currentFingerprints of [undefined, null, {}, 7, 'map', [['src/a.ts', `sha256:${hashA}`]]]) {
+      expect(reconcile({ currentFingerprints: currentFingerprints as unknown as Map<string, string> }))
+        .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
+  it('accepts a structural map that is not a literal Map', async () => {
+    // The declared type is `ReadonlyMap`, so a wrapper that satisfies it must work; `instanceof`
+    // would refuse a legal implementation.
+    const wrapper = {
+      get: (key: string): string | undefined => (key === 'src/a.ts' ? `sha256:${hashA}` : undefined),
+    };
+    expect(value(reconcile({ currentFingerprints: wrapper as unknown as ReadonlyMap<string, string> }))
+      .unchangedPaths).toEqual(['src/a.ts']);
+  });
+
+  it('reads the fingerprint map once, so a getter cannot answer twice', async () => {
+    // A guard and the loop must see the same object: a getter that returned a Map first and a plain
+    // object afterwards would otherwise throw out of a `Result`-returning function.
+    let reads = 0;
+    const input = {
+      identity,
+      records: records(),
+      hints: { paths: ['src/a.ts'] },
+      get currentFingerprints(): unknown {
+        reads += 1;
+        return reads === 1 ? new Map([['src/a.ts', `sha256:${hashA}`]]) : {};
+      },
+    };
+    const result = reconcileDirtyPathHints(input as unknown as Parameters<typeof reconcileDirtyPathHints>[0]);
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true);
+    expect(reads).toBe(1);
+  });
+
+  it('refuses an empty records list, which would make every hint look new', async () => {
+    expect(reconcile({ records: [] }))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('refuses a batch whose length is not a valid array length', async () => {
+    for (const length of [-1, 1.5, Number.NaN, '3']) {
+      const broken = new Proxy(['src/a.ts'], {
+        get(target, property, receiver): unknown {
+          if (property === 'length') return length;
+          return Reflect.get(target, property, receiver);
+        },
+      });
+      expect(reconcile({ hints: { paths: broken } }), String(length))
+        .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
+  it('refuses a records list above the read ceiling', async () => {
+    const many = Array.from({ length: MAX_RECONCILED_RECORDS + 1 }, (_, index) => ({
+      path: `src/f${index}.ts`,
+      fingerprint: `sha256:${hashA}`,
+    }));
+    expect(reconcile({ records: many }))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('copies either list without consulting its species constructor', async () => {
+    // `Array.prototype.slice` builds its result with `ArraySpeciesCreate`, so a hostile array can
+    // answer with a constructor that throws before any guard runs.
+    const hostile = <T>(items: T[]): T[] => {
+      Object.defineProperty(items, 'constructor', {
+        value: {
+          [Symbol.species]: function Hostile(): never {
+            throw new Error('the species constructor must not be consulted');
+          },
+        },
+      });
+      return items;
+    };
+    expect(value(reconcile({ records: hostile(records()) })).unchangedPaths).toEqual(['src/a.ts']);
+    expect(value(reconcile({ hints: { paths: hostile(['src/a.ts']) } })).unchangedPaths)
+      .toEqual(['src/a.ts']);
+  });
+
+  it('does not honour a custom iterator on either list', async () => {
+    // `for...of` on an untrusted array delegates to `Symbol.iterator`, which can yield without
+    // bound. Both snapshots must read indices, not the iterator.
+    const withEndlessIterator = <T>(items: T[]): T[] => {
+      Object.defineProperty(items, Symbol.iterator, {
+        value: function* (): Generator<never> {
+          for (;;) yield undefined as never;
+        },
+      });
+      return items;
+    };
+    expect(value(reconcile({ records: withEndlessIterator(records()) })).unchangedPaths)
+      .toEqual(['src/a.ts']);
+    expect(value(reconcile({ hints: { paths: withEndlessIterator(['src/a.ts']) } })).unchangedPaths)
+      .toEqual(['src/a.ts']);
   });
 });

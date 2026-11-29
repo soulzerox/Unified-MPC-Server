@@ -23,14 +23,20 @@ the authoritative content fingerprints the caller already computed, and returns 
 
 `reindexPaths` is therefore reachable **only** through a fingerprint comparison. There is no
 `invalidate()` entry point, and `authority` is the literal `content-fingerprint` so a consumer can
-assert it did not trust an event.
+assert which rule produced the result. It is a label, not provenance: the module cannot tell
+whether a caller filled `currentFingerprints` from the authoritative scan or from the hints
+themselves, and it does not pretend to.
+
+`reindexPaths` is also **not a complete diff**. A path that changed without a hint is the
+authoritative scan's to find; this list is the subset the batch pointed at. A consumer that treats
+it as the whole answer would serve stale evidence for every unhinted change.
 
 ## Refusals
 
 | input | why |
 |---|---|
 | `input` not an object, `hints` not an object, `hints.paths` not an array | untyped callers reach this |
-| a record path that is not a canonical source path | the store refuses it, so a generation carrying one was not built by the store |
+| a record path that is not repo-relative | the store admitted it under this host's own filenames, so anything else was not a record this build wrote. The rule is deliberately laxer than the evidence id's: a Linux file may be named `a\b.ts` and a top-level directory may be named `C:`, and refusing those would make a legal generation unreconcilable |
 | a record fingerprint that is not `sha256:<64 hex>` | a comparison against a differently spelled hash would reindex everything |
 | two records for one path | the store writes one per path; picking one would silently choose what a hint is compared against |
 | a current fingerprint that is not `sha256:<64 hex>` | the authoritative side is a producer too, and a bare hex or `md5:` would compare unequal to every record |
@@ -39,10 +45,18 @@ assert it did not trust an event.
 
 - `MAX_DIRTY_HINTS` (2000) — a batch above the ceiling is **truncated**, and `truncated: true` says
   so. Dropping hints is safe here precisely because they are only hints; refusing the batch would
-  make a long pause look like a failure.
-- `length` is read once and the batch is taken with `Array.prototype.slice.call`, which reads the
-  indices once each and ignores a custom `Symbol.iterator`, so a Proxy cannot grow the batch while
-  it is being read.
+  make a long pause look like a failure. The flag counts raw entries, before duplicates and invalid
+  hints are discarded: it says "part of this batch was not read", not "a distinct path was lost".
+- this module reads `length` once and validates it as a non-negative safe integer, then copies
+  that many indices into an array it owns. The copy is an index loop, not `Array.prototype.slice`:
+  `slice` builds its result with `ArraySpeciesCreate`, which reads `constructor[Symbol.species]`
+  off the input, so a hostile array could hand back its own object and the caller would then run
+  that object's iterator.
+- `records` is copied the same way and capped at `MAX_RECONCILED_RECORDS` (2000); an empty list is
+  refused, because the store never writes an empty generation and every hint would then look like a
+  new file. A generation above the ceiling is refused too: a partial map cannot tell a new file from
+  one the caller left out, so above it the authoritative scan is the only answer — the same
+  fail-closed choice `MAX_EVIDENCE_FILES` makes for an evidence read.
 - Every returned list is code-unit sorted, so one batch has one answer.
 
 ## What this slice does not do

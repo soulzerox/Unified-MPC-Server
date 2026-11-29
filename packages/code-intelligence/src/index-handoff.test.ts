@@ -176,6 +176,52 @@ describe('index handoff request', () => {
 });
 
 describe('index handoff publication', () => {
+  it('bounds a reported list by the length it validated, not by a second read', async () => {
+    // `slice` re-reads `length`; the end index is what bounds the work, so a Proxy whose `length`
+    // grows after the check still yields the snapshot the check approved.
+    const base = ['src/b.ts'];
+    let reads = 0;
+    const growing = new Proxy(base, {
+      get(target, property, receiver): unknown {
+        if (property === 'length') {
+          reads += 1;
+          return reads === 1 ? 1 : 1_000_000;
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const result = verifyIndexHandoffPublication(build(), publication({ unfenced_paths: growing }));
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true);
+  });
+
+  it('refuses a reported list whose length is not a valid array length', async () => {
+    for (const length of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '3']) {
+      const broken = new Proxy(['src/b.ts'], {
+        get(target, property, receiver): unknown {
+          if (property === 'length') return length;
+          return Reflect.get(target, property, receiver);
+        },
+      });
+      const result = verifyIndexHandoffPublication(build(), publication({ unfenced_paths: broken }));
+      expect(result, String(length)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
+  it('copies a reported list without consulting its species constructor', async () => {
+    // `Array.prototype.slice` builds its result with `ArraySpeciesCreate`; a hostile array can
+    // answer with a constructor that throws, or with an object whose iterator is its own.
+    const hostile = ['src/b.ts'];
+    Object.defineProperty(hostile, 'constructor', {
+      value: {
+        [Symbol.species]: function Hostile(): never {
+          throw new Error('the species constructor must not be consulted');
+        },
+      },
+    });
+    const result = verifyIndexHandoffPublication(build(), publication({ unfenced_paths: hostile }));
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true);
+  });
+
   it('snapshots a reported path list, so an accessor cannot answer twice', async () => {
     const request = build();
     const list = ['src/b.ts'];

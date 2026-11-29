@@ -93,6 +93,10 @@ function validateRecordPath(recordPath: unknown): Result<string> {
 /**
  * A skipped path is held to the same rules as a record path: repo-relative, no `.`,
  * `..` or empty segment, and no duplicate. A path cannot be both indexed and skipped.
+ *
+ * The result is code-unit sorted, the order the port promises. Sorting here rather than
+ * trusting the caller matters because the cap keeps a prefix: an unsorted list would make
+ * *which* skipped files survive truncation depend on discovery order.
  */
 function validateSkippedPaths(
   skippedPaths: readonly string[] | undefined,
@@ -113,7 +117,7 @@ function validateSkippedPaths(
     }
     seen.add(valid.value);
   }
-  return ok([...seen]);
+  return ok([...seen].sort());
 }
 
 export class SqliteStructuralRecordStore implements StructuralRecordStore {

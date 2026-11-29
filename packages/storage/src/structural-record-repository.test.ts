@@ -71,17 +71,19 @@ describe('SqliteStructuralRecordStore', () => {
   it('stores the skipped half so a reader can tell full coverage from a language it cannot read', async () => {
     const { database, store: records } = store();
     try {
+      // Deliberately not in code-unit order: the store sorts, so the stored list does not
+      // inherit whatever order discovery happened to emit.
       const written = await records.writeGeneration({
         identity,
         records: [record()],
         skippedPaths: ['docs/guide.md', 'LICENSE'],
       });
       if (!written.ok) throw new Error(written.error.message);
-      expect(written.value).toMatchObject({ skippedPaths: ['docs/guide.md', 'LICENSE'], skippedTruncated: false });
+      expect(written.value).toMatchObject({ skippedPaths: ['LICENSE', 'docs/guide.md'], skippedTruncated: false });
 
       const read = await records.readGeneration(identity);
       if (!read.ok) throw new Error(read.error.message);
-      expect(read.value).toMatchObject({ skippedPaths: ['docs/guide.md', 'LICENSE'], skippedTruncated: false });
+      expect(read.value).toMatchObject({ skippedPaths: ['LICENSE', 'docs/guide.md'], skippedTruncated: false });
     } finally {
       database.close();
     }
@@ -115,12 +117,19 @@ describe('SqliteStructuralRecordStore', () => {
       const skippedPaths = Array.from({ length: MAX_STORED_SKIPPED_PATHS + 1 }, (_, index) => `docs/${index}.md`);
       const written = await records.writeGeneration({ identity, records: [record()], skippedPaths });
       if (!written.ok) throw new Error(written.error.message);
-      expect(written.value.skippedPaths).toHaveLength(MAX_STORED_SKIPPED_PATHS);
+      // The kept prefix is the code-unit-first slice, so truncation does not depend on
+      // discovery order. Code-unit order is not numeric: `docs/999.md` sorts last, so it
+      // is the one dropped.
+      const ordered = [...skippedPaths].sort();
+      const kept = ordered.slice(0, MAX_STORED_SKIPPED_PATHS);
+      const dropped = ordered[ordered.length - 1];
+      expect(written.value.skippedPaths).toEqual(kept);
+      expect(written.value.skippedPaths).not.toContain(dropped);
       expect(written.value.skippedTruncated).toBe(true);
 
       const read = await records.readGeneration(identity);
       if (!read.ok) throw new Error(read.error.message);
-      expect(read.value?.skippedPaths).toHaveLength(MAX_STORED_SKIPPED_PATHS);
+      expect(read.value?.skippedPaths).toEqual(kept);
       expect(read.value?.skippedTruncated).toBe(true);
     } finally {
       database.close();

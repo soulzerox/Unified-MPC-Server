@@ -37,6 +37,10 @@ The list is bounded by `MAX_STORED_SKIPPED_PATHS` (2 000), the same ceiling a re
 Past it the generation stores the first 2 000 paths and sets `skipped_truncated`, so the
 list is never presented as complete when it is not.
 
+The stored list is **code-unit sorted by the store**, not by the caller. Sorting there is
+what makes the cap well-defined: the kept prefix must not depend on the order discovery
+happened to emit, or two callers indexing the same tree could keep different skipped files.
+
 ## Contract
 
 ```text

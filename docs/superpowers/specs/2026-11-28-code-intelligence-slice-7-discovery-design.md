@@ -67,9 +67,10 @@ indexStructuralWorkspace({ store, identity, repositoryRoot, listFiles? })
 - `discoverStructuralFiles` may return `ok({ files: [], skippedPaths: [] })`: a tree with no source files
   has no structural evidence, and that is an answer. `indexStructuralWorkspace` is the
   one that refuses an empty generation, because storing it would be immutable evidence
-  that the tree has no code. That refusal cannot carry the report, so it names how many
-  files the gate skipped: a tree whose code is only in unsupported extensions must not
-  read as a tree with no code;
+  that the tree has no code. The refusal carries the same shape as a successful
+  discovery in its `details` (`files: []` plus the skipped paths) and names the count in
+  its message: a tree whose code is only in an extension this subsystem does not read
+  must not read as a tree with no code;
 - `indexStructuralWorkspace` refuses a dirty worktree, a `HEAD` that is not the
   identity's commit, and a root that is not the worktree toplevel;
 - `listFiles` is injectable so the filter and order are testable without spawning Git.

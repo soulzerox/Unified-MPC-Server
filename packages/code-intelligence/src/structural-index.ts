@@ -202,13 +202,18 @@ export async function indexStructuralWorkspace(
   });
   if (!discovered.ok) return discovered;
   if (discovered.value.files.length === 0) {
-    // The refusal cannot carry the report, so it carries the number that explains it:
-    // a tree whose code is only in unsupported extensions must not read as a tree with
-    // no code. Nothing is skipped silently, even on the path that stores nothing.
+    // The refusal carries the same shape as a successful discovery in `details`, so the
+    // skipped paths survive the path that stores nothing: a tree whose code is only in
+    // an extension this subsystem does not read must not read as a tree with no code.
     const skipped = discovered.value.skippedPaths.length;
+    const cause = skipped === 0
+      ? ''
+      : ` (${skipped} ${skipped === 1 ? 'file' : 'files'} skipped for having no source extension)`;
     return err(appError(
       'INVALID_INPUT',
-      `structural discovery found no source files under the repository root (${skipped} files skipped as unsupported extensions)`,
+      `structural discovery found no source files under the repository root${cause}`,
+      false,
+      { files: [], skippedPaths: discovered.value.skippedPaths },
     ));
   }
   const built = await buildStructuralGeneration({ ...input, files: discovered.value.files });

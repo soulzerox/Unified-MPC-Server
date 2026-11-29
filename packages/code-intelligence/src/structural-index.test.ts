@@ -189,7 +189,26 @@ describe('structural file discovery', () => {
 
     const empty = await indexStructuralWorkspace({ store, identity: head, repositoryRoot: root });
     // The refusal cannot carry the report, so it must not lose its cause either.
-    expect(empty).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT', message: expect.stringContaining('1 files skipped') } });
+    expect(empty).toMatchObject({
+      ok: false,
+      error: {
+        code: 'INVALID_INPUT',
+        message: expect.stringContaining('(1 file skipped for having no source extension)'),
+        details: { files: [], skippedPaths: ['notes.md'] },
+      },
+    });
+
+    // A tree Git lists nothing for has no cause to name, so the message stays bare.
+    const bare = await indexStructuralWorkspace({
+      store,
+      identity: head,
+      repositoryRoot: root,
+      listFiles: async () => ok([]),
+    });
+    expect(bare).toMatchObject({
+      ok: false,
+      error: { message: 'structural discovery found no source files under the repository root' },
+    });
 
     const failed = await indexStructuralWorkspace({
       store,

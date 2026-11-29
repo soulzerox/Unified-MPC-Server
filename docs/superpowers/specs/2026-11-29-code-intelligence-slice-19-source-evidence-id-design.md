@@ -54,9 +54,11 @@ The material is hashed as **UTF-8 bytes, byte-for-byte, with no Unicode normaliz
 producer that normalizes NFC/NFD, or hashes UTF-16, computes a different id for the same file —
 that is the whole compatibility rule for another language, so it is stated rather than implied.
 
-Each identity field is read exactly once and the validated array is the array that is hashed: an
-accessor or Proxy that answers differently on a second read would otherwise pass the checks and
-hash the value they exist to refuse.
+Each identity field is read exactly once and the validated copy is what is hashed: an accessor or
+Proxy that answers differently on a second read would otherwise pass the checks and hash the value
+they exist to refuse. `sourceEvidenceRef` returns that same copy, never the caller's live object —
+a reference whose `identity` re-reads as something other than what `evidenceId` hashed would break
+the equality the module exists for.
 
 The test recomputes this material by hand rather than calling the module, so the documented format
 is what is verified. It pins the separator-free collision (`manifest_id: 'ab', revision_id: 'c'`
@@ -69,7 +71,8 @@ doc fails instead of silently disagreeing with a non-TypeScript consumer.
 | input | why refused |
 |---|---|
 | an identity field that is absent, empty, or carries a NUL | the id must mean the same thing to every producer; `''` standing in for "unknown" would collide two trees, and a NUL re-splits the material |
-| a path that is absolute (POSIX `/`, or a Windows `C:` drive prefix even on a POSIX host), has a `\`, a NUL, an empty, `.` or `..` segment | the encoding would be ambiguous, or the path would name a file outside the tree the identity describes; a drive-prefixed path is platform-absolute where it was produced, so no other producer could reproduce the id |
+| a path that is absolute (POSIX `/`), has a `\`, a NUL, an empty, `.` or `..` segment | the encoding would be ambiguous, or the path would name a file outside the tree the identity describes |
+| a first segment starting with one letter and a colon (`C:`, `C:/x`, `C:foo`) | that is a Windows drive prefix — absolute or drive-relative, and it resolves outside the tree where it was produced. A root file legitimately named `a:b` is refused by the same rule: it is indistinguishable from a drive prefix, so the refusal is fail-closed. Only the first segment is checked, so `src/c:a.ts` is a normal path |
 | a fingerprint that is not `sha256:<64 hex>` | a reference carrying an unverifiable content claim is worse than one carrying none — a consumer would treat it as proof |
 
 ## How a consumer uses it

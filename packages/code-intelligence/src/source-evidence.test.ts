@@ -94,15 +94,15 @@ describe('source evidence id', () => {
   });
 
   it('refuses a path that is not repo-relative and canonical', async () => {
-    for (const path of ['', '/src/a.ts', 'src/../a.ts', './a.ts', 'src//a.ts', 'src/a.ts/', 'src\\a.ts', 'src/a\0.ts', 'C:/repo/src/a.ts', 'c:a.ts']) {
+    for (const path of ['', '/src/a.ts', 'src/../a.ts', './a.ts', 'src//a.ts', 'src/a.ts/', 'src\\a.ts', 'src/a\0.ts', 'C:/repo/src/a.ts', 'c:a.ts', 'C:foo', 'a:b']) {
       expect(isCanonicalSourcePath(path), path).toBe(false);
       expect(sourceEvidenceId(identity, path)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }
     expect(isCanonicalSourcePath('src/a.ts')).toBe(true);
     expect(isCanonicalSourcePath('LICENSE')).toBe(true);
-    // A drive letter is only refused as a prefix: a file may legitimately be named `c:a.ts`
-    // inside a directory.
+    // Only the first segment is checked, so a colon deeper in the path is an ordinary file name.
     expect(isCanonicalSourcePath('src/c:a.ts')).toBe(true);
+    expect(isCanonicalSourcePath('src/x/c:')).toBe(true);
   });
 
   it('hashes the path as UTF-8 bytes with no normalization', async () => {
@@ -119,6 +119,23 @@ describe('source evidence id', () => {
       'src/caf\u00e9.ts',
     ].join('\0');
     expect(nfc).toBe(`sha256:${createHash('sha256').update(Buffer.from(material, 'utf8')).digest('hex')}`);
+  });
+
+  it('returns a reference whose identity is the snapshot it hashed', async () => {
+    // `sourceEvidenceRef` must not hand back the caller's live object: a ref whose `identity`
+    // re-reads as something else would break the equality the module exists for.
+    let reads = 0;
+    const shifty = {
+      ...identity,
+      get tree_oid(): string {
+        reads += 1;
+        return reads === 1 ? identity.tree_oid : 'e\0f';
+      },
+    };
+    const ref = sourceEvidenceRef(shifty, 'src/a.ts', fingerprint);
+    if (!ref.ok) throw new Error(ref.error.message);
+    expect(ref.value.identity.tree_oid).toBe(identity.tree_oid);
+    expect(ref.value.evidenceId).toBe(idOf('src/a.ts'));
   });
 
   it('hashes the value it validated, not a second read of the field', async () => {

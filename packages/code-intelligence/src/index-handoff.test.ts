@@ -150,6 +150,23 @@ describe('index handoff request', () => {
     expect(reads).toBe(1);
   });
 
+  it('names a refused value without serializing it', async () => {
+    // `JSON.stringify` throws on a BigInt or a circular object; a refusal has to stay a `Result`,
+    // so the message names the type instead of serializing the value.
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const cases: unknown[] = [
+      { identity, fingerprints: [], deletedPaths: [10n] },
+      { identity, fingerprints: [], deletedPaths: [circular] },
+      { identity, fingerprints: [{ path: 10n, fingerprint: `sha256:${hashA}` }] },
+      { identity, fingerprints: [{ path: circular, fingerprint: `sha256:${hashA}` }] },
+    ];
+    for (const input of cases) {
+      expect(buildIndexHandoffRequest(input as Parameters<typeof buildIndexHandoffRequest>[0]))
+        .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
   it('refuses an identity it cannot snapshot', async () => {
     expect(buildIndexHandoffRequest({
       identity: { ...identity, tree_oid: '' },
@@ -159,6 +176,22 @@ describe('index handoff request', () => {
 });
 
 describe('index handoff publication', () => {
+  it('snapshots a reported path list, so an accessor cannot answer twice', async () => {
+    const request = build();
+    const list = ['src/b.ts'];
+    let reads = 0;
+    Object.defineProperty(list, 0, {
+      get(): string {
+        reads += 1;
+        return reads === 1 ? 'src/b.ts' : 'src/a.ts';
+      },
+      enumerable: true,
+    });
+    const result = verifyIndexHandoffPublication(request, publication({ unfenced_paths: list }));
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true);
+    expect(reads).toBe(1);
+  });
+
   it('accepts the generation it handed off and returns a snapshot, not the caller object', async () => {
     const request = build();
     // A copy, so mutating it cannot poison the module-level fixtures the other tests derive from.

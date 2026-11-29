@@ -52,7 +52,11 @@ export function searchHitEvidenceId(hit: SearchHitEvidenceFields): Result<string
   if (typeof hit !== 'object' || hit === null) {
     return invalid('a search hit must be an object');
   }
-  if (!isCanonicalSourcePath(hit.file_path)) {
+  // One read per field: a getter or Proxy that answers differently on a second read could pass
+  // the path check with one canonical path and have a different one hashed, which is an unsound
+  // join. The captured path is the path that is hashed.
+  const filePath = hit.file_path;
+  if (!isCanonicalSourcePath(filePath)) {
     return invalid('search hit file_path must be repo-relative with no empty, "." or ".." segment');
   }
 
@@ -71,7 +75,7 @@ export function searchHitEvidenceId(hit: SearchHitEvidenceFields): Result<string
     return invalid('search hit source_identity must be an object');
   }
 
-  const derived = sourceEvidenceId(identity as CanonicalSourceIdentity, hit.file_path);
+  const derived = sourceEvidenceId(identity as CanonicalSourceIdentity, filePath);
   if (!derived.ok) return derived;
   if (isSourceEvidenceId(declared) && declared !== derived.value) {
     return invalid('search hit evidence_id disagrees with the id its source identity and path produce');

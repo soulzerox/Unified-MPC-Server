@@ -34,6 +34,10 @@ hit = { file_path, evidence_id?, source_identity? }
 | `source_identity` (with or without `evidence_id`) | the id derived from identity + path |
 | `evidence_id` only | that id, after shape validation |
 
+Each field is read exactly once: a getter or Proxy that answered differently on a second read
+could pass the path check with one canonical path and have a different one hashed, which is an
+unsound join. The captured path is the path that is hashed.
+
 `undefined` is not a failure. An older provider has nothing to report, and a consumer must be able
 to tell "no evidence recorded" apart from "the evidence is broken" — the second is an error.
 

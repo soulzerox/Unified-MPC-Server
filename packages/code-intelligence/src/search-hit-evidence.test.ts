@@ -80,6 +80,22 @@ describe('search hit evidence id', () => {
     }
   });
 
+  it('hashes the path it checked, not a second read of the field', async () => {
+    // A getter that answers with one canonical path for the check and another for the hash would
+    // otherwise mint an id for a path the check never saw.
+    let reads = 0;
+    const shifty = {
+      get file_path(): string {
+        reads += 1;
+        return reads === 1 ? 'src/a.ts' : 'src/b.ts';
+      },
+      source_identity: identity,
+    };
+    const result = searchHitEvidenceId(shifty);
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toBe(idOf('src/a.ts'));
+  });
+
   it('treats null as not recorded, the contract spelling for an absent optional field', async () => {
     const result = searchHitEvidenceId({ file_path: 'src/a.ts', evidence_id: null, source_identity: null });
     if (!result.ok) throw new Error(result.error.message);

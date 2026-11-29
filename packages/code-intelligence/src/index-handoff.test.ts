@@ -78,7 +78,7 @@ describe('index handoff request', () => {
   });
 
   it('refuses a path that is not repo-relative', async () => {
-    for (const path of ['/abs.ts', '../out.ts', 'src/../out.ts', 'src\\a.ts', 'C:/a.ts', '']) {
+    for (const path of ['/abs.ts', '../out.ts', 'src/../out.ts', 'src\\a.ts', 'C:/a.ts', '', ' ', '\t']) {
       expect(buildIndexHandoffRequest({
         identity,
         fingerprints: [{ path, fingerprint: `sha256:${hashA}` }],
@@ -94,12 +94,24 @@ describe('index handoff request', () => {
       .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 
-  it('does not read a path named constructor off the prototype', async () => {
+  it('fences a path named constructor, which `in` would have read off the prototype', async () => {
     const request = build({
       fingerprints: [{ path: 'constructor', fingerprint: `sha256:${hashA}` }],
     });
     expect(Object.keys(request.expectedPaths)).toEqual(['constructor']);
     expect(request.expectedPaths['constructor']).toBe(hashA);
+  });
+
+  it('fences a path named __proto__, which a plain assignment would have dropped', async () => {
+    // `expected['__proto__'] = hash` invokes the inherited setter and creates no own property, so
+    // the fence would silently omit a root file with that name.
+    const request = build({
+      fingerprints: [{ path: '__proto__', fingerprint: `sha256:${hashA}` }],
+    });
+    expect(Object.hasOwn(request.expectedPaths, '__proto__')).toBe(true);
+    expect(request.expectedPaths['__proto__']).toBe(hashA);
+    expect(verifyIndexHandoffPublication(request, publication({ deleted_paths: ['__proto__'] })))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 
   it('refuses an identity it cannot snapshot', async () => {
@@ -116,7 +128,7 @@ describe('index handoff publication', () => {
     // A copy, so mutating it cannot poison the module-level fixtures the other tests derive from.
     const returned = publication({ source_identity: { ...identity } });
     const result = verifyIndexHandoffPublication(request, returned);
-    if (!result.ok) throw new Error(result.error.message);
+    if (!result.ok || result.value === undefined) throw new Error(result.ok ? 'no receipt' : result.error.message);
     expect(result.value.generationId).toBe(generationId);
     expect(result.value.manifestId).toBe('manifest');
     expect(result.value.sourceIdentity).toEqual(identity);
@@ -127,12 +139,31 @@ describe('index handoff publication', () => {
 
   it('refuses a publication that did not name a generation', async () => {
     const request = build();
-    for (const value of [undefined, null, '', 42]) {
+    for (const value of [undefined, '', 42]) {
       expect(verifyIndexHandoffPublication(request, publication({ generation_id: value })))
         .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }
     expect(verifyIndexHandoffPublication(request, null))
       .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('reads a cancelled publication as nothing published, not as a contract violation', async () => {
+    // A cancelled run is a legitimate `code_index_publication_data` with `generation_id: null`.
+    const request = build();
+    const result = verifyIndexHandoffPublication(request, publication({
+      generation_id: null,
+      source_identity: null,
+    }));
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toBeUndefined();
+  });
+
+  it('refuses a request version this build does not understand', async () => {
+    const request = build();
+    expect(verifyIndexHandoffPublication(
+      { ...request, version: 2 as typeof request.version },
+      publication(),
+    )).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 
   it('refuses a publication that names another generation or another tree', async () => {

@@ -25,7 +25,7 @@ buildIndexHandoffRequest({ identity, fingerprints, deletedPaths?, generationId? 
   -> Result<IndexHandoffRequest>
 
 verifyIndexHandoffPublication(request, publication)
-  -> Result<IndexHandoffReceipt>
+  -> Result<IndexHandoffReceipt | undefined>
 
 IndexHandoffRequest = {
   version, generationId, manifestId, sourceIdentity,
@@ -60,21 +60,31 @@ would be a different hash.
 | identity it cannot snapshot (missing/empty/NUL field) | the id would not be the one the store wrote |
 | `generationId` that the identity does not produce | the caller is handing off a name nothing stored |
 | fingerprint that is not `sha256:<64 hex>` | unverifiable content claim |
-| path that is not repo-relative | `expected_paths` keys are `relative_path` |
+| path that is not the provider's `relative_path` | the vendored pattern also requires a non-whitespace character, so a whitespace-only name is refused here rather than at the provider |
 | path both fenced and deleted | the provider refuses the contradiction; catching it here keeps the failure at the caller |
 | duplicate path | two hashes for one path is the ambiguity the fence exists to remove |
 
 Paths are sorted so the request is stable and diffable; a caller comparing two handoffs of one
 generation sees equality, not ordering noise.
 
+The fence is built from entries and `Object.fromEntries`, not from `expected[path] = hash`: a plain
+object routes a path literally named `__proto__` through the inherited setter, which creates no own
+property, so that root file would vanish from the fence while the request still looked complete.
+
 ## Refusals (verify)
 
 | returned | why |
 |---|---|
+| request `version` is not this build's | an old request must not look current |
 | `generation_id` absent, empty, non-string, or not ours | the publication describes another generation |
 | `source_identity` absent, `null`, or disagreeing on any field | the bytes are not claimed under this tree |
 | `unfenced_paths` non-empty | the provider published a path this request never fenced, so its bytes are not tied to the identity |
 | `deleted_paths` containing a fenced path | the provider hid a path it was told to read |
+
+`generation_id: null` is the contract's shape for a **cancelled** run that published nothing. It is
+read as `ok(undefined)` — "nothing to tie" — not as a contract violation, because there is no
+generation to disagree with. `source_identity: null` is accepted only on that path; a publication
+that names a generation must name the identity it published under.
 
 Absent `deleted_paths`/`unfenced_paths` is the subsystem's honest-emptiness convention: "not
 reported", never "nothing happened". A reported empty list is the recorded answer that nothing did,

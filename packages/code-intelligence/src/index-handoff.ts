@@ -47,7 +47,13 @@ const IDENTITY_FIELDS = [
   'ref',
 ] as const;
 
-/** What we send to `code_index`, plus the fields that tie it to one structural generation. */
+/**
+ * The fields this build pins on one `code_index` request, plus the tie to the generation.
+ *
+ * Not a complete request: `workspace_id` and the run options belong to the caller, which also owns
+ * the provider call. These are the fields whose disagreement would publish bytes under the wrong
+ * evidence.
+ */
 export interface IndexHandoffRequest {
   readonly version: typeof INDEX_HANDOFF_CONTRACT_VERSION;
   /** `sha256:<hex>` over the six identity fields — the same id the structural store uses. */
@@ -102,6 +108,17 @@ function invalid(message: string): Result<never> {
   return err(appError('INVALID_INPUT', message));
 }
 
+/**
+ * The provider's `relative_path`, not just this build's canonical path.
+ *
+ * `isCanonicalSourcePath` accepts a whitespace-only name; the vendored `relative_path` pattern
+ * requires a non-whitespace character (`(?=.*\S)`), so a fence key it would reject must fail here
+ * rather than at the provider.
+ */
+function isProviderRelativePath(value: unknown): value is string {
+  return isCanonicalSourcePath(value) && /\S/.test(value);
+}
+
 /** `sha256:<hex>` → bare `<hex>`; `undefined` when the value is not a fingerprint this build wrote. */
 function bareFingerprint(value: unknown): string | undefined {
   return isStructuralFingerprint(value) ? value.slice('sha256:'.length) : undefined;
@@ -126,33 +143,37 @@ export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<
 
   const deleted = new Set<string>();
   for (const removal of input.deletedPaths ?? []) {
-    if (!isCanonicalSourcePath(removal)) {
-      return invalid(`handoff deleted path is not repo-relative: ${JSON.stringify(removal)}`);
+    if (!isProviderRelativePath(removal)) {
+      return invalid(`handoff deleted path is not a provider relative_path: ${JSON.stringify(removal)}`);
     }
     deleted.add(removal);
   }
 
-  const expected: Record<string, string> = {};
+  // Paths accumulate as entries, not as `expected[path] = hash`: a plain object routes a path
+  // literally named `__proto__` through the inherited setter, which silently drops it from the
+  // fence. `Object.fromEntries` defines own properties instead, so that path survives.
+  const seen = new Set<string>();
+  const entries: [string, string][] = [];
   for (const entry of input.fingerprints) {
     const hash = bareFingerprint(entry.fingerprint);
     if (hash === undefined) {
       return invalid(`handoff fingerprint for ${entry.path} is not sha256:<64 hex>`);
     }
-    if (!isCanonicalSourcePath(entry.path)) {
-      return invalid(`handoff path is not repo-relative: ${JSON.stringify(entry.path)}`);
+    if (!isProviderRelativePath(entry.path)) {
+      return invalid(`handoff path is not a provider relative_path: ${JSON.stringify(entry.path)}`);
     }
     if (deleted.has(entry.path)) {
       return invalid(`handoff path ${entry.path} is both fenced and deleted`);
     }
-    // `Object.hasOwn`, not `in`: a path named `constructor` must not read the prototype.
-    if (Object.hasOwn(expected, entry.path)) {
+    if (seen.has(entry.path)) {
       return invalid(`handoff path ${entry.path} appears twice`);
     }
-    expected[entry.path] = hash;
+    seen.add(entry.path);
+    entries.push([entry.path, hash]);
   }
 
   const sortedExpected = Object.fromEntries(
-    Object.entries(expected).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   );
   return ok({
     version: INDEX_HANDOFF_CONTRACT_VERSION,
@@ -189,12 +210,20 @@ function stringArray(value: unknown, field: string): Result<readonly string[]> {
 export function verifyIndexHandoffPublication(
   request: IndexHandoffRequest,
   publication: IndexHandoffPublicationFields | null | undefined,
-): Result<IndexHandoffReceipt> {
+): Result<IndexHandoffReceipt | undefined> {
   if (typeof publication !== 'object' || publication === null) {
     return invalid('publication must be an object');
   }
+  if (request.version !== INDEX_HANDOFF_CONTRACT_VERSION) {
+    return invalid(`handoff request version ${String(request.version)} is not supported by this build`);
+  }
 
   const returnedGenerationId = publication.generation_id;
+  // A cancelled run is a legitimate publication that pinned nothing: `generation_id` is `null` in
+  // the contract, and there is no generation to tie to the request.
+  if (returnedGenerationId === null) {
+    return ok(undefined);
+  }
   if (typeof returnedGenerationId !== 'string' || returnedGenerationId.length === 0) {
     return invalid('publication did not name the generation it produced');
   }

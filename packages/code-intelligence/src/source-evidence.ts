@@ -32,6 +32,10 @@ import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
  * unambiguous: no two different tuples can produce the same material. The field check is not
  * cosmetic — without it `{tree_oid: 'e\0f', ref: 'g'}` and `{tree_oid: 'e', ref: 'f\0g'}`
  * re-split the same material and collide.
+ *
+ * The material is hashed as **UTF-8 bytes, byte-for-byte, with no Unicode normalization**: the
+ * path is used exactly as given, so a producer that normalizes NFC/NFD or hashes UTF-16 computes
+ * a different id for the same file. That is the whole compatibility rule for another language.
  */
 export const SOURCE_EVIDENCE_ID_VERSION = 1;
 
@@ -75,10 +79,18 @@ function invalid(message: string): Result<never> {
  * one. That direction is fail-closed — the id refuses to name such a record rather than naming
  * it ambiguously — and it is why `sourceEvidenceRefOfRecord` can return an error for a record
  * the store accepted.
+ *
+ * A path whose first segment starts with one letter and a colon (`C:`, `C:/x`, `C:foo`) is
+ * refused even on a POSIX host: that is a Windows drive prefix, absolute or drive-relative, and
+ * it resolves outside the tree where it was produced. A root file legitimately named `a:b` is
+ * refused by the same rule — it is indistinguishable from a drive prefix, so the refusal is
+ * fail-closed rather than clever. Only the first segment is checked, so `src/c:a.ts` is a normal
+ * path.
  */
 export function isCanonicalSourcePath(path: unknown): path is string {
   if (typeof path !== 'string' || path.length === 0) return false;
   if (path.startsWith('/') || path.includes('\\') || path.includes('\0')) return false;
+  if (/^[A-Za-z]:/.test(path)) return false;
   return path.split('/').every((segment) => segment.length > 0 && segment !== '.' && segment !== '..');
 }
 
@@ -93,11 +105,32 @@ export function sourceEvidenceId(
   identity: CanonicalSourceIdentity,
   path: string,
 ): Result<string> {
+  const snapshot = snapshotIdentity(identity);
+  if (!snapshot.ok) return snapshot;
+  return evidenceIdOfSnapshot(snapshot.value, path);
+}
+
+/**
+ * One read per field, validated, copied into a plain object.
+ *
+ * Reading `identity[field]` again later would let an accessor or a Proxy answer differently on
+ * the second read, so a value that passed the checks could be replaced by one carrying `\0` —
+ * the collision the checks exist to prevent. Every consumer therefore works from the copy.
+ */
+function snapshotIdentity(identity: CanonicalSourceIdentity): Result<CanonicalSourceIdentity> {
   if (typeof identity !== 'object' || identity === null) {
     return invalid('source evidence needs a canonical source identity');
   }
+  const entries = {
+    repository_id: identity.repository_id,
+    manifest_id: identity.manifest_id,
+    revision_id: identity.revision_id,
+    commit_sha: identity.commit_sha,
+    tree_oid: identity.tree_oid,
+    ref: identity.ref,
+  };
   for (const field of IDENTITY_FIELDS) {
-    const value = identity[field];
+    const value = entries[field];
     if (typeof value !== 'string' || value.length === 0) {
       return invalid(`source evidence identity is missing ${field}`);
     }
@@ -106,6 +139,11 @@ export function sourceEvidenceId(
       return invalid(`source evidence identity field ${field} must not contain a NUL`);
     }
   }
+  return ok(entries);
+}
+
+/** The id for an identity that has already been snapshotted and validated. */
+function evidenceIdOfSnapshot(identity: CanonicalSourceIdentity, path: string): Result<string> {
   if (!isCanonicalSourcePath(path)) {
     return invalid('source evidence path must be repo-relative with no empty, "." or ".." segment');
   }
@@ -129,18 +167,24 @@ export function isSourceEvidenceId(value: unknown): value is string {
  * The fingerprint is validated as `sha256:<64 hex>` because a reference carrying an
  * unverifiable content claim is worse than one carrying none: a consumer would treat it as
  * proof and be wrong.
+ *
+ * The returned `identity` is the validated snapshot, not the caller's object: a reference whose
+ * `identity` re-reads as something other than what `evidenceId` hashed would break the equality
+ * the whole module exists for.
  */
 export function sourceEvidenceRef(
   identity: CanonicalSourceIdentity,
   path: string,
   fingerprint: string,
 ): Result<SourceEvidenceRef> {
-  const id = sourceEvidenceId(identity, path);
+  const snapshot = snapshotIdentity(identity);
+  if (!snapshot.ok) return snapshot;
+  const id = evidenceIdOfSnapshot(snapshot.value, path);
   if (!id.ok) return id;
   if (typeof fingerprint !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(fingerprint)) {
     return invalid(`source evidence fingerprint for ${path} is not sha256:<64 hex>`);
   }
-  return ok({ evidenceId: id.value, identity, path, fingerprint });
+  return ok({ evidenceId: id.value, identity: snapshot.value, path, fingerprint });
 }
 
 /**

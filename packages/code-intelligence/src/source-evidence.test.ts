@@ -94,12 +94,68 @@ describe('source evidence id', () => {
   });
 
   it('refuses a path that is not repo-relative and canonical', async () => {
-    for (const path of ['', '/src/a.ts', 'src/../a.ts', './a.ts', 'src//a.ts', 'src/a.ts/', 'src\\a.ts', 'src/a\0.ts']) {
+    for (const path of ['', '/src/a.ts', 'src/../a.ts', './a.ts', 'src//a.ts', 'src/a.ts/', 'src\\a.ts', 'src/a\0.ts', 'C:/repo/src/a.ts', 'c:a.ts', 'C:foo', 'a:b']) {
       expect(isCanonicalSourcePath(path), path).toBe(false);
       expect(sourceEvidenceId(identity, path)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }
     expect(isCanonicalSourcePath('src/a.ts')).toBe(true);
     expect(isCanonicalSourcePath('LICENSE')).toBe(true);
+    // Only the first segment is checked, so a colon deeper in the path is an ordinary file name.
+    expect(isCanonicalSourcePath('src/c:a.ts')).toBe(true);
+    expect(isCanonicalSourcePath('src/x/c:')).toBe(true);
+  });
+
+  it('hashes the path as UTF-8 bytes with no normalization', async () => {
+    // A producer that normalizes, or that hashes UTF-16, disagrees with this module on these two
+    // paths — which is why the encoding block states the rule.
+    const nfc = idOf('src/caf\u00e9.ts');
+    const nfd = idOf('src/cafe\u0301.ts');
+    expect(nfc).not.toBe(nfd);
+
+    const material = [
+      'source-evidence', 'v1',
+      identity.repository_id, identity.manifest_id, identity.revision_id,
+      identity.commit_sha, identity.tree_oid, identity.ref,
+      'src/caf\u00e9.ts',
+    ].join('\0');
+    expect(nfc).toBe(`sha256:${createHash('sha256').update(Buffer.from(material, 'utf8')).digest('hex')}`);
+  });
+
+  it('returns a reference whose identity is the snapshot it hashed', async () => {
+    // `sourceEvidenceRef` must not hand back the caller's live object: a ref whose `identity`
+    // re-reads as something else would break the equality the module exists for.
+    let reads = 0;
+    const shifty = {
+      ...identity,
+      get tree_oid(): string {
+        reads += 1;
+        return reads === 1 ? identity.tree_oid : 'e\0f';
+      },
+    };
+    const ref = sourceEvidenceRef(shifty, 'src/a.ts', fingerprint);
+    if (!ref.ok) throw new Error(ref.error.message);
+    expect(ref.value.identity.tree_oid).toBe(identity.tree_oid);
+    expect(ref.value.evidenceId).toBe(idOf('src/a.ts'));
+  });
+
+  it('hashes the value it validated, not a second read of the field', async () => {
+    // An accessor that answers cleanly once and then hands back a NUL would otherwise pass the
+    // checks and hash the collision they exist to prevent.
+    let reads = 0;
+    const shifty = {
+      ...identity,
+      get tree_oid(): string {
+        reads += 1;
+        return reads === 1 ? identity.tree_oid : 'e\0f';
+      },
+    };
+    const refused = sourceEvidenceId(shifty, 'src/a.ts');
+    // Either it refuses, or it hashes the clean value it validated; it must never hash the NUL.
+    if (refused.ok) {
+      expect(refused.value).toBe(idOf('src/a.ts'));
+    } else {
+      expect(refused).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
   });
 
   it('rejects a value that is not an evidence id', async () => {
@@ -144,5 +200,17 @@ describe('source evidence reference', () => {
     const otherRevision = sourceEvidenceRef({ ...identity, revision_id: 'revision-2' }, 'src/a.ts', fingerprint);
     if (!otherRevision.ok) throw new Error(otherRevision.error.message);
     expect(otherRevision.value.evidenceId).not.toBe(fromRecord.value.evidenceId);
+  });
+
+  it('fails closed on a record the record store accepted but an id cannot name', async () => {
+    // The store's validator refuses only a platform-absolute path and empty, `.` or `..`
+    // segments, so it stores a backslash path and a NUL-bearing identity field. Naming those
+    // would make the encoding ambiguous, so the id refuses instead of guessing.
+    for (const record of [
+      { identity, path: 'a\\b.ts', fingerprint },
+      { identity: { ...identity, tree_oid: 'e\0f' }, path: 'src/a.ts', fingerprint },
+    ]) {
+      expect(sourceEvidenceRefOfRecord(record)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
   });
 });

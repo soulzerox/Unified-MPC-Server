@@ -32,7 +32,7 @@ applyStructuralSizeGate({ repositoryRoot, files, maxBytes? })
 ```
 
 - `maxBytes` defaults to the exported constant; the parameter exists so tests can pin the
-  boundary with a 64-byte file instead of a 1 MiB one.
+  boundary with a 32-byte file instead of a 1 MiB one.
 - A file **at** the ceiling is admitted. The rule is "larger than", not "as large as".
 - A path whose size cannot be read is **admitted**. The extractor already refuses it with a
   real message ("not readable", "not a regular file"), and converting that refusal into a

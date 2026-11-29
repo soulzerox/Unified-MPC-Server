@@ -118,6 +118,21 @@ describe('structural size gate', () => {
     expect(gated.skippedPaths).toEqual([]);
   });
 
+  it('does not treat a sibling directory that shares the root prefix as inside', async () => {
+    const root = await repo({ 'src/a.ts': 'export const a = 1;\n' });
+    // `${root}-outside` starts with `root` as a string, so a bare `startsWith(realRoot)`
+    // would call it inside; only the separator in the guard keeps it out.
+    const sibling = `${root}-outside`;
+    await mkdir(sibling, { recursive: true });
+    roots.push(sibling);
+    await writeFile(join(sibling, 'huge.ts'), 'x'.repeat(64));
+    await symlink(join(sibling, 'huge.ts'), join(root, 'src/link.ts'));
+
+    const gated = await applyStructuralSizeGate({ repositoryRoot: root, files: ['src/link.ts'], maxBytes: 32 });
+    expect(gated.files).toEqual(['src/link.ts']);
+    expect(gated.skippedPaths).toEqual([]);
+  });
+
   it('reports a skipped file under its repo-relative name, not the caller spelling', async () => {
     const root = await repo({ 'src/big.ts': 'x'.repeat(64) });
     // `./big.ts` is an accepted spelling (the extractor normalizes it), and the skip report is

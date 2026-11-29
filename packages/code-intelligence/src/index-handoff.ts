@@ -92,7 +92,9 @@ export interface IndexHandoffPublicationFields {
   readonly generation_id?: unknown;
   readonly source_identity?: unknown;
   readonly deleted_paths?: unknown;
+  /** Expected paths the provider's scanner skipped by policy while they still exist on disk. */
   readonly unfenced_paths?: unknown;
+  readonly cancelled?: unknown;
 }
 
 /** The validated tie between one request and the publication it produced. */
@@ -111,12 +113,13 @@ function invalid(message: string): Result<never> {
 /**
  * The provider's `relative_path`, not just this build's canonical path.
  *
- * `isCanonicalSourcePath` accepts a whitespace-only name; the vendored `relative_path` pattern
- * requires a non-whitespace character (`(?=.*\S)`), so a fence key it would reject must fail here
- * rather than at the provider.
+ * `isCanonicalSourcePath` covers the segment rules but accepts two names the vendored pattern
+ * refuses: a whitespace-only path (`(?=.*\S)` fails) and one containing a line terminator (`.` in
+ * `.+$` does not cross it, and git permits newlines in paths). Both must fail here rather than at
+ * the provider boundary.
  */
 function isProviderRelativePath(value: unknown): value is string {
-  return isCanonicalSourcePath(value) && /\S/.test(value);
+  return isCanonicalSourcePath(value) && /^(?=.*\S).+$/.test(value);
 }
 
 /** `sha256:<hex>` → bare `<hex>`; `undefined` when the value is not a fingerprint this build wrote. */
@@ -200,9 +203,15 @@ function stringArray(value: unknown, field: string): Result<readonly string[]> {
  * | returned | why it is refused |
  * |---|---|
  * | `generation_id` absent, empty or different | the publication describes another generation |
+ * | `generation_id: null` without `cancelled: true` | a run that published nothing must say so |
  * | `source_identity` absent, `null` or different | the bytes are not claimed under this tree |
- * | `unfenced_paths` non-empty | a published path carries no hash from this request |
+ * | `unfenced_paths` names a path this request never fenced | a published path outside the fence |
  * | `deleted_paths` contains a fenced path | the provider hid a path it was told to read |
+ *
+ * `unfenced_paths` is **not** a failure: the contract defines it as an expected path the provider's
+ * scanner skipped by policy while it still exists on disk — a normal successful publication, and
+ * exactly the skip decision Unified is told not to duplicate. What is refused is a path this
+ * request never fenced, because that byte is not tied to the identity at all.
  *
  * Absent `deleted_paths`/`unfenced_paths` reads as "not reported", the subsystem's usual
  * convention; a reported empty list is the same answer, and neither is a failure.
@@ -218,10 +227,25 @@ export function verifyIndexHandoffPublication(
     return invalid(`handoff request version ${String(request.version)} is not supported by this build`);
   }
 
+  // The request is untrusted input too: it is an exported interface, so a hand-built one can pair
+  // any generation id with any identity. Re-deriving is what makes the receipt an assertion.
+  const requestIdentity = snapshotSourceIdentity(request.sourceIdentity);
+  if (!requestIdentity.ok) return requestIdentity;
+  if (requestIdentity.value.manifest_id !== request.manifestId) {
+    return invalid('handoff request manifest id disagrees with its source identity');
+  }
+  if (structuralGenerationId(requestIdentity.value) !== request.generationId) {
+    return invalid('handoff request generation id is not the one its source identity produces');
+  }
+
   const returnedGenerationId = publication.generation_id;
   // A cancelled run is a legitimate publication that pinned nothing: `generation_id` is `null` in
-  // the contract, and there is no generation to tie to the request.
+  // the contract, and there is no generation to tie to the request. Anything else that publishes
+  // no generation is a failed or malformed run, not a cancellation.
   if (returnedGenerationId === null) {
+    if (publication.cancelled !== true) {
+      return invalid('publication published no generation but did not report a cancellation');
+    }
     return ok(undefined);
   }
   if (typeof returnedGenerationId !== 'string' || returnedGenerationId.length === 0) {
@@ -247,10 +271,11 @@ export function verifyIndexHandoffPublication(
   if (publication.unfenced_paths !== undefined) {
     const unfenced = stringArray(publication.unfenced_paths, 'unfenced_paths');
     if (!unfenced.ok) return unfenced;
-    if (unfenced.value.length > 0) {
-      return invalid(
-        `publication published ${unfenced.value.length} path(s) this request did not fence`,
-      );
+    for (const path of unfenced.value) {
+      // A policy-skipped expected path is normal; one we never fenced is not.
+      if (!Object.hasOwn(request.expectedPaths, path)) {
+        return invalid(`publication reported ${path} unfenced, but this request never fenced it`);
+      }
     }
   }
 

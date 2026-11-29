@@ -76,15 +76,24 @@ property, so that root file would vanish from the fence while the request still 
 | returned | why |
 |---|---|
 | request `version` is not this build's | an old request must not look current |
+| request `generationId` is not `structuralGenerationId(request.sourceIdentity)` | the request is untrusted input; a hand-built one could assert a tie that does not exist |
+| request `manifestId` disagrees with its own identity | the same, one field |
 | `generation_id` absent, empty, non-string, or not ours | the publication describes another generation |
+| `generation_id: null` without `cancelled: true` | a run that published nothing must say so |
 | `source_identity` absent, `null`, or disagreeing on any field | the bytes are not claimed under this tree |
 | `unfenced_paths` non-empty | the provider published a path this request never fenced, so its bytes are not tied to the identity |
 | `deleted_paths` containing a fenced path | the provider hid a path it was told to read |
 
-`generation_id: null` is the contract's shape for a **cancelled** run that published nothing. It is
-read as `ok(undefined)` — "nothing to tie" — not as a contract violation, because there is no
-generation to disagree with. `source_identity: null` is accepted only on that path; a publication
-that names a generation must name the identity it published under.
+`generation_id: null` is the contract's shape for a **cancelled** run that published nothing. With
+`cancelled: true` it is read as `ok(undefined)` — "nothing to tie" — not as a contract violation,
+because there is no generation to disagree with; without it, a failed or malformed run would read
+as a cancellation. `source_identity: null` is accepted only on that path; a publication that names
+a generation must name the identity it published under.
+
+`unfenced_paths` is **not** a failure. The vendored contract defines it as an expected path the
+provider's scanner skipped by policy while it still exists on disk — a normal successful
+publication, and exactly the skip decision Unified is told not to duplicate. Only a path this
+request never fenced is refused.
 
 Absent `deleted_paths`/`unfenced_paths` is the subsystem's honest-emptiness convention: "not
 reported", never "nothing happened". A reported empty list is the recorded answer that nothing did,

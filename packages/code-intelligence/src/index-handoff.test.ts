@@ -78,7 +78,7 @@ describe('index handoff request', () => {
   });
 
   it('refuses a path that is not repo-relative', async () => {
-    for (const path of ['/abs.ts', '../out.ts', 'src/../out.ts', 'src\\a.ts', 'C:/a.ts', '', ' ', '\t']) {
+    for (const path of ['/abs.ts', '../out.ts', 'src/../out.ts', 'src\\a.ts', 'C:/a.ts', '', ' ', '\t', 'a\nb', 'a\rb']) {
       expect(buildIndexHandoffRequest({
         identity,
         fingerprints: [{ path, fingerprint: `sha256:${hashA}` }],
@@ -153,9 +153,42 @@ describe('index handoff publication', () => {
     const result = verifyIndexHandoffPublication(request, publication({
       generation_id: null,
       source_identity: null,
+      cancelled: true,
     }));
     if (!result.ok) throw new Error(result.error.message);
     expect(result.value).toBeUndefined();
+  });
+
+  it('refuses a run that published no generation without claiming a cancellation', async () => {
+    // Otherwise a failed or malformed run reads as "nothing published".
+    const request = build();
+    for (const cancelled of [undefined, false, 'true']) {
+      expect(verifyIndexHandoffPublication(request, publication({
+        generation_id: null,
+        source_identity: null,
+        cancelled,
+      })), String(cancelled)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
+  it('refuses a hand-built request whose generation id its identity does not produce', async () => {
+    const request = build();
+    // The publication echoes the request exactly, so only re-deriving the id can catch it.
+    const wrongGeneration = `sha256:${'0'.repeat(64)}`;
+    expect(verifyIndexHandoffPublication(
+      { ...request, generationId: wrongGeneration },
+      publication({ generation_id: wrongGeneration }),
+    )).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+    // Same for an identity that is internally fine but not the one the id hashes.
+    const otherIdentity = { ...identity, tree_oid: 'f'.repeat(40) };
+    expect(verifyIndexHandoffPublication(
+      { ...request, sourceIdentity: otherIdentity },
+      publication({ source_identity: otherIdentity }),
+    )).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+    expect(verifyIndexHandoffPublication({ ...request, manifestId: 'other' }, publication()))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 
   it('refuses a request version this build does not understand', async () => {
@@ -180,15 +213,18 @@ describe('index handoff publication', () => {
     }
   });
 
-  it('refuses a path published outside the fence', async () => {
+  it('accepts a fenced path the provider skipped by policy, and refuses one it never fenced', async () => {
     const request = build();
+    // The contract defines `unfenced_paths` as an expected path the scanner skipped by policy
+    // while it still exists on disk: a normal successful publication, not a failure.
+    const skipped = verifyIndexHandoffPublication(request, publication({ unfenced_paths: ['src/a.ts'] }));
+    expect(skipped.ok, skipped.ok ? '' : skipped.error.message).toBe(true);
     expect(verifyIndexHandoffPublication(request, publication({ unfenced_paths: ['src/c.ts'] })))
       .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
-    expect(verifyIndexHandoffPublication(request, publication({ unfenced_paths: 'src/c.ts' })))
+    expect(verifyIndexHandoffPublication(request, publication({ unfenced_paths: 'src/a.ts' })))
       .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
-    // An honestly empty list is "reported nothing unfenced", not a failure.
     const empty = verifyIndexHandoffPublication(request, publication({ unfenced_paths: [] }));
-    expect(empty.ok, empty.ok ? '' : empty.error.message).toBe(true);
+    expect(empty.ok).toBe(true);
   });
 
   it('refuses a publication that deleted a path the request fenced', async () => {

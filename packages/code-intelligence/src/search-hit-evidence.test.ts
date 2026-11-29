@@ -115,4 +115,16 @@ describe('search hit evidence id', () => {
     if (!result.ok) throw new Error(result.error.message);
     expect(result.value).toBeUndefined();
   });
+
+  it('derives when a null declared id sits beside a usable identity', async () => {
+    // `null` means not recorded, so it must never be compared against the derived id: a guard
+    // that compares it would refuse this hit instead of deriving, which is a false refusal.
+    const result = searchHitEvidenceId({
+      file_path: 'src/a.ts',
+      evidence_id: null,
+      source_identity: identity,
+    });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toBe(idOf('src/a.ts'));
+  });
 });

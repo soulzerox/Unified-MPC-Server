@@ -145,6 +145,8 @@ function bareFingerprint(value: unknown): string | undefined {
  * this identity.
  */
 export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<IndexHandoffRequest> {
+  // Untyped callers reach this too: a `null` list would throw at the loop and a bare string would
+  // iterate character by character into three tombstones.
   const identity = snapshotSourceIdentity(input.identity);
   if (!identity.ok) return identity;
   const derived = structuralGenerationId(identity.value);
@@ -153,12 +155,20 @@ export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<
     return invalid('handoff generation id does not match the id its source identity produces');
   }
 
+  const declaredRemovals = input.deletedPaths ?? [];
+  if (!Array.isArray(declaredRemovals)) {
+    return invalid('handoff deleted_paths must be an array');
+  }
   const deleted = new Set<string>();
-  for (const removal of input.deletedPaths ?? []) {
+  for (const removal of declaredRemovals) {
     if (!isProviderRelativePath(removal)) {
       return invalid(`handoff deleted path is not a provider relative_path: ${JSON.stringify(removal)}`);
     }
     deleted.add(removal);
+  }
+
+  if (!Array.isArray(input.fingerprints)) {
+    return invalid('handoff fingerprints must be an array');
   }
 
   // Paths accumulate as entries, not as `expected[path] = hash`: a plain object routes a path
@@ -167,21 +177,27 @@ export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<
   const seen = new Set<string>();
   const entries: [string, string][] = [];
   for (const entry of input.fingerprints) {
+    if (typeof entry !== 'object' || entry === null) {
+      return invalid('handoff fingerprint entry must be an object');
+    }
+    // One read per field, as everywhere else: a getter must not pass the check with one path and
+    // have another fenced.
+    const entryPath = entry.path;
     const hash = bareFingerprint(entry.fingerprint);
     if (hash === undefined) {
-      return invalid(`handoff fingerprint for ${entry.path} is not sha256:<64 hex>`);
+      return invalid(`handoff fingerprint for ${String(entryPath)} is not sha256:<64 hex>`);
     }
-    if (!isProviderRelativePath(entry.path)) {
-      return invalid(`handoff path is not a provider relative_path: ${JSON.stringify(entry.path)}`);
+    if (!isProviderRelativePath(entryPath)) {
+      return invalid(`handoff path is not a provider relative_path: ${JSON.stringify(entryPath)}`);
     }
-    if (deleted.has(entry.path)) {
-      return invalid(`handoff path ${entry.path} is both fenced and deleted`);
+    if (deleted.has(entryPath)) {
+      return invalid(`handoff path ${entryPath} is both fenced and deleted`);
     }
-    if (seen.has(entry.path)) {
-      return invalid(`handoff path ${entry.path} appears twice`);
+    if (seen.has(entryPath)) {
+      return invalid(`handoff path ${entryPath} appears twice`);
     }
-    seen.add(entry.path);
-    entries.push([entry.path, hash]);
+    seen.add(entryPath);
+    entries.push([entryPath, hash]);
   }
 
   const sortedExpected = Object.fromEntries(
@@ -236,6 +252,9 @@ export function verifyIndexHandoffPublication(
   request: IndexHandoffRequest,
   publication: IndexHandoffPublicationFields | null | undefined,
 ): Result<IndexHandoffReceipt | undefined> {
+  if (typeof request !== 'object' || request === null) {
+    return invalid('handoff request must be an object');
+  }
   if (typeof publication !== 'object' || publication === null) {
     return invalid('publication must be an object');
   }
@@ -313,9 +332,19 @@ export function verifyIndexHandoffPublication(
   if (returnedDeleted !== undefined) {
     const returnedDeletions = stringArray(returnedDeleted, 'deleted_paths');
     if (!returnedDeletions.ok) return returnedDeletions;
+    const declaredPaths = request.deletedPaths;
+    if (!Array.isArray(declaredPaths)) {
+      return invalid('handoff request deleted_paths must be an array');
+    }
+    const declared = new Set(declaredPaths);
     for (const removed of returnedDeletions.value) {
       if (Object.hasOwn(expectedPaths, removed)) {
         return invalid(`publication deleted ${removed}, which this request fenced`);
+      }
+      // The provider only hides what the caller declared removed; an undeclared one is a file the
+      // index silently lost while the receipt claims the generation is tied to it.
+      if (!declared.has(removed)) {
+        return invalid(`publication deleted ${removed}, which this request never declared removed`);
       }
     }
   }

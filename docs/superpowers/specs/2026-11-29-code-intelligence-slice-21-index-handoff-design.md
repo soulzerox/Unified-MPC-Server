@@ -98,17 +98,24 @@ property, so that root file would vanish from the fence while the request still 
 | request `expectedPaths` is not an object | there is no fence to check the publication against |
 | `generation_id` absent, empty or non-string | the publication named no index generation |
 | `generation_id: null` without `cancelled: true` | a run that published nothing must say so |
-| `source_identity` absent, `null`, or disagreeing on any field | the bytes are not claimed under this tree |
+| `source_identity` absent, `null`, or disagreeing on any field | this build cannot tie the bytes to a tree |
 | `unfenced_paths` names a path this request never fenced | that byte is not tied to the identity at all |
 | `deleted_paths` containing a fenced path | the provider hid a path it was told to read |
+| `deleted_paths` containing a path the request never declared removed | the index lost a file the receipt would claim is tied to this generation |
 
-`generation_id: null` is the contract's shape for a **cancelled** run that published nothing. With
-`cancelled: true` it is read as `ok(undefined)` — "nothing to tie" — not as a contract violation,
-because there is no generation to disagree with; without it, a failed or malformed run would read
-as a cancellation. A cancellation still passes the remaining checks: an identity it does report must
-match the request, and its `unfenced_paths`/`deleted_paths` must still respect the fence.
-`source_identity: null` is accepted only on that path; a publication that names a generation must
-name the identity it published under.
+`generation_id: null` with `cancelled: true` is read as `ok(undefined)` — "nothing to tie" — not as
+a contract violation, because there is no generation to disagree with; without `cancelled: true`, a
+failed or malformed run would read as a cancellation. This is an **inferred** shape, not a pinned
+one: the vendored schema only types `generation_id` as `[string, null]` and never ties it to
+`cancelled`, and the corpus has no cancelled-publication fixture (its only cancelled fixture is an
+`index_status` envelope). If the provider ever publishes a cancelled run with a non-null
+`generation_id`, that run takes the ordinary path and is checked normally.
+
+`source_identity: null` is contract-legal — the `lexical-only-index` fixture is a successful
+publication with `gen-8` and a null identity, and a core without identity support returns `ok`
+without recording one. This build still refuses it: without the identity there is no tie, so the
+refusal means "cannot tie" rather than "the provider disagrees". The same applies to a cancelled
+run, which may omit the identity it never published under.
 
 Every request and publication field is read once. A getter that answered differently on a second
 read could pass a guard with one value and have another validated or stamped into the receipt.
@@ -121,6 +128,10 @@ request never fenced is refused.
 Absent `deleted_paths`/`unfenced_paths` is the subsystem's honest-emptiness convention: "not
 reported", never "nothing happened". A reported empty list is the recorded answer that nothing did,
 and neither is a failure.
+
+Both sides are untyped input. The builder refuses a `null` fingerprints list, a non-object entry and
+a string `deletedPaths` (which would otherwise iterate into one tombstone per character) instead of
+throwing; the verifier refuses a `null` request and a missing fence the same way.
 
 The receipt carries the **validated snapshot** of the returned identity, not the caller's object —
 the same rule slice 19 applies, for the same reason: a reference whose identity re-reads as

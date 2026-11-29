@@ -90,9 +90,11 @@ structural reader derives the same id; the comparison is an equality.
 ## Not in this slice
 
 - Changing the Thai-RAG provider contract. `code_search_item` allows additive fields
-  (`additionalProperties: true`), and carrying the id on a hit is the next slice, which edits
-  `packages/thai-rag/contract/provider-contract.v1.schema.json` and regenerates the bindings
-  rather than hand-editing the generated file.
+  (`additionalProperties: true`), so carrying the id on a hit is the next slice — see
+  `2026-11-29-code-intelligence-slice-20-search-hit-evidence-design.md`. That slice reads the
+  optional field rather than editing the contract: `packages/thai-rag/contract/` is a verbatim
+  vendor of `soulzerox/thai-rag-mcp` and `contract/VENDORED.md` forbids hand edits. Typing the
+  fields belongs upstream in `thai-rag-mcp`, and when it lands this consumer does not move.
 - Persisting an id anywhere. This is a derivation, so there is nothing to migrate and nothing
   to keep in sync.
 - Symbol-level ids. A symbol is addressed inside a file (`path` + container + name), and naming

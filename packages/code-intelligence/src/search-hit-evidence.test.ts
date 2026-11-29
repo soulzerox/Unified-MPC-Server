@@ -68,6 +68,10 @@ describe('search hit evidence id', () => {
       { file_path: 'src/a.ts', evidence_id: 42 },
       { file_path: 'src/a.ts', source_identity: 'repo@main' },
       { file_path: 'src/a.ts', source_identity: { repository_id: 'repo' } },
+      // A well-formed declared id must not rescue an identity the consumer cannot verify: the
+      // field is refused rather than dropped, so the join never degrades to a shape-only claim.
+      { file_path: 'src/a.ts', evidence_id: evidenceId, source_identity: { repository_id: 'repo' } },
+      { file_path: 'src/a.ts', evidence_id: evidenceId, source_identity: 'repo@main' },
     ]) {
       expect(searchHitEvidenceId(hit)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }

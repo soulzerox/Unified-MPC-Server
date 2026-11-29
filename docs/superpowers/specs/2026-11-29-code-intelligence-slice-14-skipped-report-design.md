@@ -41,6 +41,9 @@ cannot produce one, so it is not a row this code wrote.
 The stored list is **code-unit sorted by the store**, not by the caller. Sorting there is
 what makes the cap well-defined: the kept prefix must not depend on the order discovery
 happened to emit, or two callers indexing the same tree could keep different skipped files.
+Reads normalize the order as well, so a generation written before the store sorted still
+reads back in the documented order — the set is the information, the order is presentation,
+and the row itself is never rewritten.
 
 ## Contract
 

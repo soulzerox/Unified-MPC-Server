@@ -41,6 +41,10 @@ export interface StructuralGeneration {
   /**
    * Files discovery left out of this generation, code-unit sorted.
    *
+   * The store normalizes the order on both write and read, so a generation written before
+   * the store sorted still reads back in this order: the set is the information, the order
+   * is presentation.
+   *
    * Optional because a generation written before the report was stored has no answer:
    * absent means "not recorded", never "nothing was skipped". An empty list is the
    * recorded answer that nothing was.

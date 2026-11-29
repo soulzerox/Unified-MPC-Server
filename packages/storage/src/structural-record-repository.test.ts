@@ -156,11 +156,15 @@ describe('SqliteStructuralRecordStore', () => {
     const { database, store: records } = store();
     try {
       // A bare string is iterable, so an unguarded store would write one path per character
-      // into a generation that can never be rewritten.
+      // into a generation that can never be rewritten. `ABCDEFG` is the case that proves it:
+      // no `.` or `/`, and no repeated character, so every character passes
+      // `validateRecordPath` *and* the duplicate check, and the write would succeed as seven
+      // one-character entries. `notes.md` would not prove it (`.` is refused) and `LICENSE`
+      // would not either (the second `E` is refused as a duplicate).
       const bare = await records.writeGeneration({
         identity,
         records: [record()],
-        skippedPaths: 'notes.md' as unknown as readonly string[],
+        skippedPaths: 'ABCDEFG' as unknown as readonly string[],
       });
       expect(bare).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
 
@@ -203,6 +207,12 @@ describe('SqliteStructuralRecordStore', () => {
       const aboveCap = JSON.stringify(Array.from({ length: MAX_STORED_SKIPPED_PATHS + 1 }, (_, index) => `docs/${index}.md`));
       setStored(aboveCap);
       expect(await records.readGeneration(identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+      // A row written before the write path sorted still reads back in the documented order.
+      setStored('["b.md","a.md"]');
+      const legacy = await records.readGeneration(identity);
+      if (!legacy.ok) throw new Error(legacy.error.message);
+      expect(legacy.value?.skippedPaths).toEqual(['a.md', 'b.md']);
     } finally {
       database.close();
     }

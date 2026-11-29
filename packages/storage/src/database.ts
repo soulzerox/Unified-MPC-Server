@@ -61,6 +61,7 @@ import { WORKSPACE_JOURNAL_MIGRATION_SQL } from './migrations/workspace-journal-
 import { STRUCTURAL_RECORD_MIGRATION_SQL } from './migrations/structural-record-migration.js';
 import { STRUCTURAL_GENERATION_SKIPPED_MIGRATION_SQL } from './migrations/structural-generation-skipped-migration.js';
 import { STRUCTURAL_GENERATION_RETENTION_INDEX_MIGRATION_SQL } from './migrations/structural-generation-retention-index-migration.js';
+import { STRUCTURAL_GENERATION_SKIP_REASON_MIGRATION_SQL } from './migrations/structural-generation-skip-reason-migration.js';
 
 export type SqliteCompactionResult =
   | {
@@ -123,7 +124,7 @@ export interface Migration {
  * than duplicating a migration literal. Adding a newer migration without
  * advancing this value intentionally keeps those tests red.
  */
-export const CURRENT_SCHEMA_MIGRATION_ID = '053_structural_generation_retention_index' as const;
+export const CURRENT_SCHEMA_MIGRATION_ID = '054_structural_generation_skip_reason' as const;
 
 export const INITIAL_MIGRATION_SQL = `
 CREATE TABLE IF NOT EXISTS workspaces (
@@ -218,6 +219,7 @@ export class SqliteDatabase {
     this.applyMigration({ id: '051_structural_records', sql: STRUCTURAL_RECORD_MIGRATION_SQL });
     this.applyMigration({ id: '052_structural_generation_skipped', sql: STRUCTURAL_GENERATION_SKIPPED_MIGRATION_SQL });
     this.applyMigration({ id: '053_structural_generation_retention_index', sql: STRUCTURAL_GENERATION_RETENTION_INDEX_MIGRATION_SQL });
+    this.applyMigration({ id: '054_structural_generation_skip_reason', sql: STRUCTURAL_GENERATION_SKIP_REASON_MIGRATION_SQL });
   }
 
   private ensureDirectory(): void {

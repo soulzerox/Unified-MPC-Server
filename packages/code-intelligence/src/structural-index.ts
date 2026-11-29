@@ -7,7 +7,11 @@ import { appError, err, ok, type Result } from '@unified-mpc/domain';
 
 import { extractStructuralRecords } from './structural-extractor.js';
 import { STRUCTURAL_SOURCE_EXTENSION } from './structural-source-pattern.js';
-import type { StructuralGeneration, StructuralRecordStore } from './structural-record-store.js';
+import type {
+  StructuralGeneration,
+  StructuralRecordStore,
+  StructuralSkipReason,
+} from './structural-record-store.js';
 
 /**
  * #131 slice 6: the one call that turns a checked-out tree into a stored generation.
@@ -52,6 +56,8 @@ export interface StructuralSizeGateResult {
   readonly files: readonly string[];
   /** Files left out because they are larger than the ceiling, code-unit sorted. */
   readonly skippedPaths: readonly string[];
+  /** The same paths, each with the reason this gate can give. */
+  readonly skippedReasons: Readonly<Record<string, StructuralSkipReason>>;
 }
 
 /**
@@ -92,6 +98,7 @@ export async function applyStructuralSizeGate(
   const realRoot = await realpath(input.repositoryRoot).catch(() => undefined);
   const admitted: string[] = [];
   const skipped = new Set<string>();
+  const skippedReasons: Record<string, StructuralSkipReason> = {};
   for (const file of input.files) {
     const reportAs = reportableSkipPath(input.repositoryRoot, file);
     const resolved = path.resolve(input.repositoryRoot, file);
@@ -100,11 +107,12 @@ export async function applyStructuralSizeGate(
     const stats = inside ? await stat(real).catch(() => undefined) : undefined;
     if (stats !== undefined && stats.isFile() && stats.size > maxBytes && reportAs !== undefined) {
       skipped.add(reportAs);
+      skippedReasons[reportAs] = 'oversize';
     } else {
       admitted.push(file);
     }
   }
-  return { files: admitted, skippedPaths: [...skipped].sort() };
+  return { files: admitted, skippedPaths: [...skipped].sort(), skippedReasons };
 }
 
 export interface BuildStructuralGenerationInput {
@@ -121,6 +129,8 @@ export interface BuildStructuralGenerationInput {
    * which is the recorded answer that nothing was skipped.
    */
   readonly skippedPaths?: readonly string[];
+  /** Why each skipped path was skipped; keys must be a subset of the merged skip list. */
+  readonly skippedReasons?: Readonly<Record<string, StructuralSkipReason>>;
 }
 
 export async function buildStructuralGeneration(
@@ -151,7 +161,7 @@ export async function buildStructuralGeneration(
       'INVALID_INPUT',
       `structural generation refused: every admitted file is larger than ${MAX_STRUCTURAL_FILE_BYTES} bytes`,
       false,
-      { files: [], skippedPaths: refusedSkips },
+      { files: [], skippedPaths: refusedSkips, skippedReasons: { ...(input.skippedReasons ?? {}), ...gated.skippedReasons } },
     ));
   }
 
@@ -167,7 +177,18 @@ export async function buildStructuralGeneration(
   // nothing — but a gate skip must never be dropped, or the generation would claim coverage
   // it does not have.
   const skipped = [...new Set([...(input.skippedPaths ?? []), ...gated.skippedPaths])].sort();
-  const coverage = skipped.length === 0 && input.skippedPaths === undefined ? {} : { skippedPaths: skipped };
+  // A reason is only stored for a path this generation actually skipped: the store refuses a
+  // reason for a file that was indexed, so a caller's stale map cannot smuggle one in.
+  const reasons: Record<string, StructuralSkipReason> = {};
+  for (const [path, reason] of Object.entries({ ...(input.skippedReasons ?? {}), ...gated.skippedReasons })) {
+    if (skipped.includes(path)) reasons[path] = reason;
+  }
+  const coverage = skipped.length === 0 && input.skippedPaths === undefined
+    ? {}
+    : {
+      skippedPaths: skipped,
+      ...(Object.keys(reasons).length === 0 ? {} : { skippedReasons: reasons }),
+    };
 
   return input.store.writeGeneration({
     identity: input.identity,
@@ -199,6 +220,8 @@ export interface StructuralDiscovery {
    * those cases, and the size gate admits them for the same reason.
    */
   readonly skippedPaths: readonly string[];
+  /** Why each skipped path was skipped: discovery can only answer "no source extension". */
+  readonly skippedReasons: Readonly<Record<string, StructuralSkipReason>>;
 }
 
 export interface DiscoverStructuralFilesInput {
@@ -239,7 +262,9 @@ export async function discoverStructuralFiles(
     const target = STRUCTURAL_SOURCE_EXTENSION.test(file) ? sources : skipped;
     target.add(file);
   }
-  return ok({ files: [...sources].sort(), skippedPaths: [...skipped].sort() });
+  const skippedReasons: Record<string, StructuralSkipReason> = {};
+  for (const file of skipped) skippedReasons[file] = 'unsupported-extension';
+  return ok({ files: [...sources].sort(), skippedPaths: [...skipped].sort(), skippedReasons });
 }
 
 /** What the checkout says about itself: the commit it is on, its root, and whether it is clean. */
@@ -325,13 +350,14 @@ export async function indexStructuralWorkspace(
       'INVALID_INPUT',
       `structural discovery found no source files under the repository root${cause}`,
       false,
-      { files: [], skippedPaths: discovered.value.skippedPaths },
+      { files: [], skippedPaths: discovered.value.skippedPaths, skippedReasons: discovered.value.skippedReasons },
     ));
   }
   const built = await buildStructuralGeneration({
     ...input,
     files: discovered.value.files,
     skippedPaths: discovered.value.skippedPaths,
+    skippedReasons: discovered.value.skippedReasons,
   });
   if (!built.ok) return built;
   return ok({ generation: built.value, discovery: discovered.value });

@@ -95,6 +95,22 @@ export function isCanonicalSourcePath(path: unknown): path is string {
 }
 
 /**
+ * Whether a path is repo-relative in the sense a structural generation used.
+ *
+ * Deliberately laxer than `isCanonicalSourcePath`: that rule additionally refuses a backslash
+ * and a first segment like `C:`, because an evidence id must mean the same thing on every host.
+ * A generation is produced from one host's own filenames, so a Linux file literally named
+ * `a\b.ts`, or one under a top-level directory named `C:`, is admitted and must stay comparable
+ * here. A consumer that compared paths with the stricter rule would refuse a generation the
+ * store accepted.
+ */
+export function isRepoRelativePath(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  if (value.startsWith('/') || value.includes('\0')) return false;
+  return value.split('/').every((segment) => segment.length > 0 && segment !== '.' && segment !== '..');
+}
+
+/**
  * The evidence id for one file at one canonical revision.
  *
  * A field that is absent is refused rather than defaulted: the id must mean the same thing to

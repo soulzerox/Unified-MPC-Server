@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -95,10 +95,21 @@ function fakeStore(): { store: StructuralRecordStore; writes: WriteStructuralGen
 }
 
 describe('structural size gate', () => {
-  it('admits files at the ceiling and skips the ones above it', async () => {
-    const root = await repo({ 'src/small.ts': 'export const a = 1;\n', 'src/big.ts': 'x'.repeat(64) });
-    const gated = await applyStructuralSizeGate({ repositoryRoot: root, files: ['src/big.ts', 'src/small.ts'], maxBytes: 32 });
-    expect(gated.files).toEqual(['src/small.ts']);
+  it('admits a file exactly at the ceiling and skips the one byte above it', async () => {
+    // `at.ts` is exactly 32 bytes, so flipping the comparison to `>=` fails this test;
+    // a 20-byte file against a 32-byte ceiling would leave that mutation green.
+    const root = await repo({ 'src/at.ts': 'x'.repeat(32), 'src/above.ts': 'x'.repeat(33) });
+    const gated = await applyStructuralSizeGate({ repositoryRoot: root, files: ['src/above.ts', 'src/at.ts'], maxBytes: 32 });
+    expect(gated.files).toEqual(['src/at.ts']);
+    expect(gated.skippedPaths).toEqual(['src/above.ts']);
+  });
+
+  it('reports a skipped file under its repo-relative name, not the caller spelling', async () => {
+    const root = await repo({ 'src/big.ts': 'x'.repeat(64) });
+    // `./big.ts` is an accepted spelling (the extractor normalizes it), and the skip report is
+    // stored, so reporting the raw spelling would make the store refuse the generation.
+    const gated = await applyStructuralSizeGate({ repositoryRoot: root, files: ['./src/big.ts', 'src/big.ts'], maxBytes: 32 });
+    expect(gated.files).toEqual([]);
     expect(gated.skippedPaths).toEqual(['src/big.ts']);
   });
 
@@ -113,6 +124,9 @@ describe('structural size gate', () => {
 
   it('reports an oversized file in the generation instead of reading it', async () => {
     const root = await repo({ 'src/a.ts': 'export const a = 1;\n', 'src/generated.ts': 'x'.repeat(MAX_STRUCTURAL_FILE_BYTES + 1) });
+    // Unreadable but stat-able: if anything opened it, extraction would refuse the whole
+    // generation, so success here is the proof the bytes were never read.
+    await chmod(join(root, 'src/generated.ts'), 0o000);
     const { store, writes } = fakeStore();
     const built = await buildStructuralGeneration({
       store,
@@ -150,6 +164,14 @@ describe('structural size gate', () => {
     expect(writes[0]?.skippedPaths).toBeUndefined();
   });
 
+  it('stores a recorded empty skip list as empty, not as not reported', async () => {
+    const root = await repo({ 'src/a.ts': 'export const a = 1;\n' });
+    const { store, writes } = fakeStore();
+    const built = await buildStructuralGeneration({ store, identity, repositoryRoot: root, files: ['src/a.ts'], skippedPaths: [] });
+    if (!built.ok) throw new Error(built.error.message);
+    expect(writes[0]?.skippedPaths).toEqual([]);
+  });
+
   it('refuses a generation whose every file is over the ceiling, naming them', async () => {
     const root = await repo({ 'src/generated.ts': 'x'.repeat(MAX_STRUCTURAL_FILE_BYTES + 1) });
     const { store, writes } = fakeStore();
@@ -159,6 +181,22 @@ describe('structural size gate', () => {
     expect(refused.error.message).toContain(String(MAX_STRUCTURAL_FILE_BYTES));
     expect(refused.error.details).toEqual({ files: [], skippedPaths: ['src/generated.ts'] });
     expect(writes).toEqual([]);
+  });
+
+  it('keeps discovery skips in the all-oversized refusal too', async () => {
+    const root = await repo({ 'src/generated.ts': 'x'.repeat(MAX_STRUCTURAL_FILE_BYTES + 1) });
+    const { store } = fakeStore();
+    const refused = await buildStructuralGeneration({
+      store,
+      identity,
+      repositoryRoot: root,
+      files: ['src/generated.ts'],
+      skippedPaths: ['README.md'],
+    });
+    if (refused.ok) throw new Error('unreachable');
+    // An error that named only the oversized file would hide the extension skip, which the
+    // success path reports — the refusal has to answer the same question.
+    expect(refused.error.details).toEqual({ files: [], skippedPaths: ['README.md', 'src/generated.ts'] });
   });
 });
 

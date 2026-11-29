@@ -55,27 +55,48 @@ export interface StructuralSizeGateResult {
 }
 
 /**
+ * The name a skipped file is reported under: the same repo-relative spelling the extractor
+ * would have put on its record.
+ *
+ * A skip report is stored, and the store refuses a path that is not repo-relative, so
+ * reporting the caller's raw spelling would turn `./big.ts` into a refused generation. A
+ * spelling that normalizes outside the root is not reported either — it is admitted instead,
+ * so the extractor refuses it with its own message rather than the gate inventing a skip for
+ * a file it never read.
+ */
+function reportableSkipPath(repositoryRoot: string, file: string): string | undefined {
+  if (path.isAbsolute(file)) return undefined;
+  const normalized = path.relative(repositoryRoot, path.resolve(repositoryRoot, file)).split(path.sep).join('/');
+  if (normalized.length === 0 || normalized === '..' || normalized.startsWith('../') || path.isAbsolute(normalized)) {
+    return undefined;
+  }
+  return normalized;
+}
+
+/**
  * Splits the admitted files by size before anything reads them.
  *
  * A path whose size cannot be read is admitted: the extractor refuses it with a real message
  * ("not readable", "not a regular file"), and turning that refusal into a silent skip here
- * would hide a broken tree behind a coverage report.
+ * would hide a broken tree behind a coverage report. The same is true of a path that cannot be
+ * named repo-relatively.
  */
 export async function applyStructuralSizeGate(
   input: ApplyStructuralSizeGateInput,
 ): Promise<StructuralSizeGateResult> {
   const maxBytes = input.maxBytes ?? MAX_STRUCTURAL_FILE_BYTES;
   const admitted: string[] = [];
-  const skipped: string[] = [];
+  const skipped = new Set<string>();
   for (const file of input.files) {
     const stats = await stat(path.resolve(input.repositoryRoot, file)).catch(() => undefined);
-    if (stats !== undefined && stats.isFile() && stats.size > maxBytes) {
-      skipped.push(file);
+    const reportAs = reportableSkipPath(input.repositoryRoot, file);
+    if (stats !== undefined && stats.isFile() && stats.size > maxBytes && reportAs !== undefined) {
+      skipped.add(reportAs);
     } else {
       admitted.push(file);
     }
   }
-  return { files: admitted, skippedPaths: skipped.sort() };
+  return { files: admitted, skippedPaths: [...skipped].sort() };
 }
 
 export interface BuildStructuralGenerationInput {
@@ -115,11 +136,14 @@ export async function buildStructuralGeneration(
   // a skip with a reason, not an allocation that scales with the tree.
   const gated = await applyStructuralSizeGate({ repositoryRoot: input.repositoryRoot, files: input.files });
   if (gated.files.length === 0) {
+    // The refusal names both halves of what was left out, exactly like the success path:
+    // an error that reported only the oversized files would hide the extension skips.
+    const refusedSkips = [...new Set([...(input.skippedPaths ?? []), ...gated.skippedPaths])].sort();
     return err(appError(
       'INVALID_INPUT',
       `structural generation refused: every admitted file is larger than ${MAX_STRUCTURAL_FILE_BYTES} bytes`,
       false,
-      { files: [], skippedPaths: gated.skippedPaths },
+      { files: [], skippedPaths: refusedSkips },
     ));
   }
 
@@ -160,10 +184,11 @@ export interface StructuralDiscovery {
   /**
    * Paths the extension gate excluded, deduplicated and code-unit sorted.
    *
-   * The gate is the only silent drop on the way from index to generation: a path that
-   * is absolute, escapes the root, is unreadable, is not a regular file or is not valid
-   * UTF-8 is refused by `extractStructuralRecords` with an error, never skipped. The
-   * refusal lives there, not here, because discovery only reads a list of names.
+   * This list is one of two skip sources: `applyStructuralSizeGate` may add oversized files
+   * after discovery. A path that is absolute, escapes the root, is unreadable, is not a
+   * regular file or is not valid UTF-8 is still refused by `extractStructuralRecords` with
+   * an error, never skipped — discovery only reads a list of names, so it cannot decide
+   * those cases, and the size gate admits them for the same reason.
    */
   readonly skippedPaths: readonly string[];
 }

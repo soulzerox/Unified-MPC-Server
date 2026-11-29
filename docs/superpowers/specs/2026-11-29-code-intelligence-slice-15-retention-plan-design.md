@@ -35,12 +35,13 @@ too, because the page cannot tell the last one from one more, and guessing would
 claim a completeness it never saw. The default `limit` is `keep`, which means the default plan
 names *nothing* to delete and says so — a caller has to ask for a wider page to see candidates.
 
-That page cannot grow without bound: the store *refuses* `limit` above `MAX_READ_LIMIT`
-(2 000) rather than clamping it, and generations have no cursor yet. So a plan can inspect at
-most 2 000 generations, `candidates` stops at `limit` (by default `keep`, at most
-`MAX_RETENTION_KEEP` = 1 000), and a repository with more indexed commits reports
-`truncated` on every plan without ever naming every candidate. That is a stated ceiling rather
-than a silent one; keyset paging over generations is a later slice.
+That page cannot grow without bound: `limit` defaults to `keep` (bounded by
+`MAX_RETENTION_KEEP`, 1 000) and the store *refuses* a `limit` above `MAX_READ_LIMIT` (2 000)
+rather than clamping it, and generations have no cursor yet. So a plan inspects at most 2 000
+generations and `candidates` is `page.slice(keep)` — at most `limit - keep` of them, which is
+1 999 when `keep` is 1. A repository with more indexed commits therefore reports `truncated`
+on every plan without ever naming every candidate. That is a stated ceiling rather than a
+silent one; keyset paging over generations is a later slice.
 
 ## Contract
 
@@ -49,8 +50,8 @@ ListStructuralGenerationsInput { repositoryId, limit }        // limit bounded 1
   -> StructuralGeneration[]  ordered written_at DESC, generation_id DESC
 
 PlanStructuralGenerationRetentionInput { store, repositoryId, keep, limit? }
-  keep:  integer 1..1000
-  limit: integer >= keep, defaults to keep
+  keep:  integer 1..MAX_RETENTION_KEEP (1000)
+  limit: integer >= keep, defaults to keep, refused above MAX_READ_LIMIT (2000)
   -> { keep: page[0..keep), candidates: page[keep..], truncated: page.length === limit }
 ```
 

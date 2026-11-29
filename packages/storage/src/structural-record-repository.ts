@@ -105,12 +105,12 @@ function validateSkippedPaths(
   // Absent is not empty: a caller that never discovered the tree has no answer to store,
   // and writing `[]` there would claim the tree was fully covered.
   if (skippedPaths === undefined) return ok(undefined);
-  // A generation is immutable, so a caller that hands over a bare string (or a list holding
-  // a non-string) is refused here: iterating it would store one path per character.
+  // A generation is immutable, so a caller that hands over a bare string is refused here:
+  // iterating it would store one path per character. A non-string entry needs no guard of
+  // its own — `validateRecordPath` takes `unknown` and refuses it.
   if (!Array.isArray(skippedPaths)) return invalid('structural skipped paths must be an array of strings');
   const seen = new Set<string>();
   for (const skippedPath of skippedPaths) {
-    if (typeof skippedPath !== 'string') return invalid('structural skipped paths must be an array of strings');
     const valid = validateRecordPath(skippedPath);
     if (!valid.ok) return err(appError('INVALID_INPUT', valid.error.message.replace('structural record', 'skipped file')));
     if (recordPaths.has(valid.value)) {
@@ -399,7 +399,10 @@ function parseStoredSkipped(row: GenerationRow): Result<readonly string[] | unde
   if (parsed.length > MAX_STORED_SKIPPED_PATHS) {
     return invalid(`structural generation ${row.generation_id} stores ${parsed.length} skipped paths, above the ${MAX_STORED_SKIPPED_PATHS} ceiling`);
   }
-  return ok(parsed as readonly string[]);
+  // Order carries no information here, only the set does, so normalizing on read is not a
+  // repair of the row: it makes the documented order true for generations written before
+  // the write path sorted, which are immutable and could never be re-sorted in place.
+  return ok([...(parsed as readonly string[])].sort());
 }
 
 function toGeneration(row: unknown, skippedPaths: readonly string[] | undefined): StructuralGeneration {

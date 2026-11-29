@@ -203,6 +203,12 @@ describe('SqliteStructuralRecordStore', () => {
       const aboveCap = JSON.stringify(Array.from({ length: MAX_STORED_SKIPPED_PATHS + 1 }, (_, index) => `docs/${index}.md`));
       setStored(aboveCap);
       expect(await records.readGeneration(identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+      // A row written before the write path sorted still reads back in the documented order.
+      setStored('["b.md","a.md"]');
+      const legacy = await records.readGeneration(identity);
+      if (!legacy.ok) throw new Error(legacy.error.message);
+      expect(legacy.value?.skippedPaths).toEqual(['a.md', 'b.md']);
     } finally {
       database.close();
     }

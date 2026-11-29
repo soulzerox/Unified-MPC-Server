@@ -85,11 +85,19 @@ export async function applyStructuralSizeGate(
   input: ApplyStructuralSizeGateInput,
 ): Promise<StructuralSizeGateResult> {
   const maxBytes = input.maxBytes ?? MAX_STRUCTURAL_FILE_BYTES;
+  // Compare resolved targets against the resolved root: `stat` follows symlinks, and a link
+  // that leaves the tree must stay the extractor's refusal ("the resolved path is outside the
+  // admitted repository root"), not become a skip for a file this subsystem has no right to
+  // size. An unreadable root admits everything, which hands every refusal back to extraction.
+  const realRoot = await realpath(input.repositoryRoot).catch(() => undefined);
   const admitted: string[] = [];
   const skipped = new Set<string>();
   for (const file of input.files) {
-    const stats = await stat(path.resolve(input.repositoryRoot, file)).catch(() => undefined);
     const reportAs = reportableSkipPath(input.repositoryRoot, file);
+    const resolved = path.resolve(input.repositoryRoot, file);
+    const real = realRoot === undefined ? undefined : await realpath(resolved).catch(() => undefined);
+    const inside = real !== undefined && realRoot !== undefined && (real === realRoot || real.startsWith(`${realRoot}${path.sep}`));
+    const stats = inside ? await stat(real).catch(() => undefined) : undefined;
     if (stats !== undefined && stats.isFile() && stats.size > maxBytes && reportAs !== undefined) {
       skipped.add(reportAs);
     } else {

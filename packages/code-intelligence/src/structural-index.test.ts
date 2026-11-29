@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -102,6 +102,20 @@ describe('structural size gate', () => {
     const gated = await applyStructuralSizeGate({ repositoryRoot: root, files: ['src/above.ts', 'src/at.ts'], maxBytes: 32 });
     expect(gated.files).toEqual(['src/at.ts']);
     expect(gated.skippedPaths).toEqual(['src/above.ts']);
+  });
+
+  it('admits a symlink that leaves the tree, so extraction keeps its containment refusal', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'structural-gate-outside-'));
+    roots.push(outside);
+    await writeFile(join(outside, 'huge.ts'), 'x'.repeat(64));
+    const root = await repo({ 'src/a.ts': 'export const a = 1;\n' });
+    await symlink(join(outside, 'huge.ts'), join(root, 'src/link.ts'));
+
+    // `stat` follows the link and sees a 64-byte file, but the gate has no right to judge a
+    // target outside the tree: it must stay admitted so extraction refuses the escape.
+    const gated = await applyStructuralSizeGate({ repositoryRoot: root, files: ['src/link.ts'], maxBytes: 32 });
+    expect(gated.files).toEqual(['src/link.ts']);
+    expect(gated.skippedPaths).toEqual([]);
   });
 
   it('reports a skipped file under its repo-relative name, not the caller spelling', async () => {

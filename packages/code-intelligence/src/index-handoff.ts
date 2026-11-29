@@ -145,6 +145,11 @@ function bareFingerprint(value: unknown): string | undefined {
  * this identity.
  */
 export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<IndexHandoffRequest> {
+  // Untyped callers reach this too: `null` input, a `null` list or a bare string would throw or
+  // iterate character by character into tombstones.
+  if (typeof input !== 'object' || input === null) {
+    return invalid('handoff input must be an object');
+  }
   const identity = snapshotSourceIdentity(input.identity);
   if (!identity.ok) return identity;
   const derived = structuralGenerationId(identity.value);
@@ -153,12 +158,21 @@ export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<
     return invalid('handoff generation id does not match the id its source identity produces');
   }
 
+  const declaredRemovals = input.deletedPaths ?? [];
+  if (!Array.isArray(declaredRemovals)) {
+    return invalid('handoff deleted_paths must be an array');
+  }
   const deleted = new Set<string>();
-  for (const removal of input.deletedPaths ?? []) {
+  for (const removal of declaredRemovals) {
     if (!isProviderRelativePath(removal)) {
       return invalid(`handoff deleted path is not a provider relative_path: ${JSON.stringify(removal)}`);
     }
     deleted.add(removal);
+  }
+
+  const fingerprints = input.fingerprints;
+  if (!Array.isArray(fingerprints)) {
+    return invalid('handoff fingerprints must be an array');
   }
 
   // Paths accumulate as entries, not as `expected[path] = hash`: a plain object routes a path
@@ -166,22 +180,28 @@ export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<
   // fence. `Object.fromEntries` defines own properties instead, so that path survives.
   const seen = new Set<string>();
   const entries: [string, string][] = [];
-  for (const entry of input.fingerprints) {
+  for (const entry of fingerprints) {
+    if (typeof entry !== 'object' || entry === null) {
+      return invalid('handoff fingerprint entry must be an object');
+    }
+    // One read per field, as everywhere else: a getter must not pass the check with one path and
+    // have another fenced.
+    const entryPath = entry.path;
     const hash = bareFingerprint(entry.fingerprint);
     if (hash === undefined) {
-      return invalid(`handoff fingerprint for ${entry.path} is not sha256:<64 hex>`);
+      return invalid(`handoff fingerprint for ${String(entryPath)} is not sha256:<64 hex>`);
     }
-    if (!isProviderRelativePath(entry.path)) {
-      return invalid(`handoff path is not a provider relative_path: ${JSON.stringify(entry.path)}`);
+    if (!isProviderRelativePath(entryPath)) {
+      return invalid(`handoff path is not a provider relative_path: ${JSON.stringify(entryPath)}`);
     }
-    if (deleted.has(entry.path)) {
-      return invalid(`handoff path ${entry.path} is both fenced and deleted`);
+    if (deleted.has(entryPath)) {
+      return invalid(`handoff path ${entryPath} is both fenced and deleted`);
     }
-    if (seen.has(entry.path)) {
-      return invalid(`handoff path ${entry.path} appears twice`);
+    if (seen.has(entryPath)) {
+      return invalid(`handoff path ${entryPath} appears twice`);
     }
-    seen.add(entry.path);
-    entries.push([entry.path, hash]);
+    seen.add(entryPath);
+    entries.push([entryPath, hash]);
   }
 
   const sortedExpected = Object.fromEntries(
@@ -236,6 +256,9 @@ export function verifyIndexHandoffPublication(
   request: IndexHandoffRequest,
   publication: IndexHandoffPublicationFields | null | undefined,
 ): Result<IndexHandoffReceipt | undefined> {
+  if (typeof request !== 'object' || request === null) {
+    return invalid('handoff request must be an object');
+  }
   if (typeof publication !== 'object' || publication === null) {
     return invalid('publication must be an object');
   }
@@ -271,10 +294,12 @@ export function verifyIndexHandoffPublication(
   const returnedUnfenced = publication.unfenced_paths;
   const returnedDeleted = publication.deleted_paths;
 
-  // A cancelled run is a legitimate publication that pinned nothing: `generation_id` is `null` in
-  // the contract. Anything else that publishes no generation is a failed or malformed run, not a
-  // cancellation — and a cancellation still has to be internally consistent, so it falls through
-  // the remaining checks instead of returning early.
+  // A cancelled run is read as a publication that pinned nothing. The shape is inferred, not
+  // pinned: the vendored schema types `generation_id` as `[string, null]` without tying it to
+  // `cancelled`, and the corpus has no cancelled-publication fixture. Anything else that publishes
+  // no generation is a failed or malformed run, not a cancellation — and a cancellation still has
+  // to be internally consistent, so it falls through the remaining checks instead of returning
+  // early.
   const published = returnedGenerationId !== null;
   if (!published) {
     if (publication.cancelled !== true) {

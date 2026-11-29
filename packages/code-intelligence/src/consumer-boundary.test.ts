@@ -1,0 +1,70 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { describe, expect, it } from 'vitest';
+
+/**
+ * #131 line 687: CPG/code-graph extraction and semantic retrieval stay separate consumers of the
+ * same immutable source evidence, and neither grows a competing file-identity graph.
+ *
+ * The structural package owns the generation and the evidence id; the Thai-RAG package owns the
+ * semantic index and only ever *reads* those ids (slice 20). That separation is a dependency
+ * direction, so it is cheap to pin: neither package may import the other, and the identity
+ * derivation may not be reimplemented on the semantic side.
+ */
+const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+
+function sourcesOf(pkg: string): string[] {
+  const root = path.join(repoRoot, 'packages', pkg, 'src');
+  return (readdirSync(root, { recursive: true }) as string[])
+    .filter((entry) => entry.endsWith('.ts'))
+    .map((entry) => path.join(root, entry))
+    // This file names both packages on purpose; it is the guard, not a consumer.
+    .filter((file) => !file.endsWith('consumer-boundary.test.ts'));
+}
+
+function read(pkg: string, file: string): string {
+  return readFileSync(path.join(repoRoot, 'packages', pkg, file), 'utf8');
+}
+
+describe('consumer boundary', () => {
+  it('does not depend on the other consumer in any dependency section', async () => {
+    const sections = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
+    for (const [pkg, other] of [
+      ['code-intelligence', '@unified-mpc/thai-rag'],
+      ['thai-rag', '@unified-mpc/code-intelligence'],
+    ] as const) {
+      const manifest = JSON.parse(read(pkg, 'package.json')) as Record<string, unknown>;
+      for (const section of sections) {
+        expect(Object.keys((manifest[section] ?? {}) as Record<string, string>), `${pkg} ${section}`)
+          .not.toContain(other);
+      }
+    }
+  });
+
+  it('does not import the other consumer from either source tree', async () => {
+    // Any specifier — bare, relative or `dist` — counts: the boundary is the import, not its
+    // spelling.
+    const importer = /(?:from|import|require)\s*\(?\s*['"]([^'"]*thai-rag[^'"]*)['"]/;
+    const reverse = /(?:from|import|require)\s*\(?\s*['"]([^'"]*code-intelligence[^'"]*)['"]/;
+    for (const file of sourcesOf('code-intelligence')) {
+      expect(readFileSync(file, 'utf8'), file).not.toMatch(importer);
+    }
+    for (const file of sourcesOf('thai-rag')) {
+      expect(readFileSync(file, 'utf8'), file).not.toMatch(reverse);
+    }
+  });
+
+  it('derives the evidence identity in one place only', async () => {
+    // A second derivation on the semantic side is exactly the competing identity graph the issue
+    // forbids: the two ids would look alike and mean different things. The material prefix is the
+    // thing a faithful copy would have to contain, and the id builders are the identifiers it
+    // would have to name.
+    for (const file of sourcesOf('thai-rag')) {
+      const source = readFileSync(file, 'utf8');
+      expect(source, file).not.toMatch(/\b(sourceEvidenceId|structuralGenerationId)\b/);
+      expect(source, file).not.toContain('source-evidence');
+    }
+  });
+});

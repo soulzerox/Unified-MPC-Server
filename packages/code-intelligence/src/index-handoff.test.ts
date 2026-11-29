@@ -116,6 +116,40 @@ describe('index handoff request', () => {
       .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 
+  it('refuses hand-built input instead of throwing on it', async () => {
+    const cases: unknown[] = [
+      null,
+      undefined,
+      { identity, fingerprints: null },
+      { identity, fingerprints: 'src/a.ts' },
+      { identity, fingerprints: [null] },
+      { identity, fingerprints: [{ path: 'src/a.ts', fingerprint: `sha256:${hashA}` }], deletedPaths: 'abc' },
+    ];
+    for (const input of cases) {
+      expect(
+        buildIndexHandoffRequest(input as Parameters<typeof buildIndexHandoffRequest>[0]),
+        JSON.stringify(input),
+      ).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
+  it('reads the fingerprints list once, so a getter cannot make it throw', async () => {
+    let reads = 0;
+    const shifty = {
+      identity,
+      get fingerprints(): unknown {
+        reads += 1;
+        return reads === 1
+          ? [{ path: 'src/a.ts', fingerprint: `sha256:${hashA}` }]
+          : null;
+      },
+    };
+    const result = buildIndexHandoffRequest(shifty as Parameters<typeof buildIndexHandoffRequest>[0]);
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value.expectedPaths).toEqual({ 'src/a.ts': hashA });
+    expect(reads).toBe(1);
+  });
+
   it('refuses an identity it cannot snapshot', async () => {
     expect(buildIndexHandoffRequest({
       identity: { ...identity, tree_oid: '' },
@@ -237,7 +271,7 @@ describe('index handoff publication', () => {
   });
 
   it('reads each request and publication field once', async () => {
-    const request = build();
+    const request = build({ deletedPaths: ['src/gone.ts'] });
     const reads = { generationId: 0, unfenced_paths: 0, deleted_paths: 0 };
     const shiftyRequest = {
       ...request,
@@ -263,6 +297,13 @@ describe('index handoff publication', () => {
     }
     expect(result.value.generationId).toBe(generationId);
     expect(reads).toEqual({ generationId: 1, unfenced_paths: 1, deleted_paths: 1 });
+  });
+
+  it('refuses a missing request instead of throwing', async () => {
+    expect(verifyIndexHandoffPublication(null as never, publication()))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    expect(verifyIndexHandoffPublication(undefined as never, publication()))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 
   it('refuses a request version this build does not understand', async () => {
@@ -316,8 +357,13 @@ describe('index handoff publication', () => {
     const request = build();
     expect(verifyIndexHandoffPublication(request, publication({ deleted_paths: ['src/a.ts'] })))
       .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
-    const expected = verifyIndexHandoffPublication(request, publication({ deleted_paths: ['src/gone.ts'] }));
-    expect(expected.ok, expected.ok ? '' : expected.error.message).toBe(true);
+    // A removal outside the fence is not compared against the request's own declarations: the
+    // contract does not pin that the publication echoes them, and a scoped run carries unscoped
+    // paths forward from the active generation.
+    for (const path of ['src/gone.ts', 'src/other.ts']) {
+      const accepted = verifyIndexHandoffPublication(request, publication({ deleted_paths: [path] }));
+      expect(accepted.ok, accepted.ok ? '' : accepted.error.message).toBe(true);
+    }
   });
 
   it('does not let a fenced path escape through the prototype', async () => {

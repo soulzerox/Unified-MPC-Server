@@ -31,7 +31,7 @@ node and a structural record and a Thai-RAG hit can be compared without path gue
 | the node's fingerprint equals the generation's for that path | this is the content claim; disagreement is a competing identity graph |
 | the node's path exists in the generation | a node for a file the generation does not hold is a competing file identity |
 | the evidence id can be computed for the path | `sourceEvidenceId` is stricter than the record rule (no backslash, no `C:` prefix); a path it refuses is refused here too, fail-closed, instead of being silently admitted with no id |
-| a declared `source_identity` (or any of the six identity field names at top level) equals the handed identity | a graph that names another revision is not a consumer of this generation |
+| a declared `source_identity`, a nested `identity`, a `generation_id`, or any of the six identity field names at top level equals the handed identity | a graph that names another revision is not a consumer of this generation |
 | every edge endpoint names an admitted node | an edge to an unknown node cannot be attributed to evidence |
 | node ids are unique, and no two nodes claim the same path | one path, one evidence item; a second claim would make the join ambiguous |
 | `edges` is present, `nodes` is non-empty | absent is “not recorded”, `[]` is “recorded, none”. A graph with no nodes is not a graph; a graph without an edge list has not stated its edges |
@@ -53,12 +53,14 @@ deduplicated. No locale, no map iteration order, no score.
 - It carries no storage and no I/O, so nothing here can repair or persist a refused graph.
 - `generationId` is this build's `structuralGenerationId(identity)`. Unlike the provider handoff in
   slice 21 — where `generation_id` is the provider's own opaque namespace and is never compared —
-  a graph admitted here is our consumer, so the id it may echo is ours.
+  a graph admitted here is our consumer, so an echoed `generation_id` must be the id this identity
+  produces, and is refused when it is not.
 
 ## Refusals
 
 Untyped `input`, `graph`, `nodes` or `edges`; invalid identity; empty, above-cap, malformed or
-duplicate-path `records`; non-object node; non-string or duplicate node id; non-repo-relative node
+duplicate-path `records`; a malformed nested `identity`; a `generation_id` that is not this
+identity's; non-object node; non-string or duplicate node id; non-repo-relative node
 path; node path absent from the generation; node fingerprint absent, malformed, or different from
 the generation's; path whose evidence id cannot be computed; node path claimed twice; edge without
 string endpoints or a non-empty kind; edge endpoint that names no admitted node; above-cap edges;
@@ -68,5 +70,5 @@ declared identity field that disagrees.
 
 Each guard is exercised by a test that fails when the guard is removed: fingerprint disagreement,
 unknown path, duplicate path, duplicate node id, unknown edge endpoint, absent edges, empty nodes,
-cap, competing `revision_id`, competing `source_identity`, non-repo-relative path, and a path the
-evidence-id rule refuses.
+cap, competing `revision_id`, competing `source_identity`, competing nested `identity`, competing
+`generation_id`, non-repo-relative path, and a path the evidence-id rule refuses.

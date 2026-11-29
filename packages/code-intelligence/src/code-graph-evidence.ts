@@ -232,6 +232,24 @@ function identityDisagreement(graph: object, identity: CanonicalSourceIdentity):
       }
     }
   }
+  const declaredIdentity = (graph as { readonly identity?: unknown }).identity;
+  if (declaredIdentity !== undefined) {
+    const snapshot = snapshotSourceIdentity(declaredIdentity as CanonicalSourceIdentity);
+    if (!snapshot.ok) return 'code graph identity is not a canonical source identity';
+    for (const field of IDENTITY_FIELDS) {
+      if (snapshot.value[field] !== identity[field]) {
+        return `code graph identity names another ${field}`;
+      }
+    }
+  }
+  const declaredGeneration = (graph as { readonly generation_id?: unknown }).generation_id;
+  if (declaredGeneration !== undefined) {
+    // This is our generation id, not a provider's opaque one: a graph admitted here is our
+    // consumer, so an id it echoes must be the id this identity produces.
+    if (declaredGeneration !== structuralGenerationId(identity)) {
+      return 'code graph names another generation_id';
+    }
+  }
   for (const field of IDENTITY_FIELDS) {
     const value = (graph as Record<string, unknown>)[field];
     if (value !== undefined && value !== identity[field]) {

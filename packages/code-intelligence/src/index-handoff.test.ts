@@ -175,6 +175,73 @@ describe('index handoff request', () => {
   });
 });
 
+describe('index handoff request bounds', () => {
+  it('bounds the deleted-path and fingerprint lists it iterates', async () => {
+    for (const length of [-1, 1.5, '1']) {
+      const broken = (items: unknown[]): unknown[] =>
+        new Proxy(items, {
+          get(target, property, receiver): unknown {
+            if (property === 'length') return length;
+            return Reflect.get(target, property, receiver);
+          },
+        });
+      // `fingerprints: []` so the request is otherwise well formed: without the length guard this
+      // call would succeed with an empty removal list, under-declaring what the provider keeps.
+      const removals = buildIndexHandoffRequest({
+        identity,
+        deletedPaths: broken(['src/old.ts']) as string[],
+        fingerprints: [],
+      });
+      expect(removals.ok).toBe(false);
+      expect(removals.ok ? '' : removals.error.message).toMatch(/deleted_paths must have a valid length/);
+      expect(buildIndexHandoffRequest({
+        identity,
+        fingerprints: broken([{ path: 'src/a.ts', fingerprint: `sha256:${hashA}` }]) as { path: string; fingerprint: string }[],
+      })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
+  it('refuses a list above the reported-path ceiling instead of truncating it', async () => {
+    // A real array whose `length` lies: a plain `{ length }` object would be refused earlier by
+    // the array check, and would never reach the ceiling guard this test is about.
+    const aboveCeiling = <T>(items: T[]): T[] =>
+      new Proxy(items, {
+        get(target, property, receiver): unknown {
+          if (property === 'length') return 10_001;
+          return Reflect.get(target, property, receiver);
+        },
+      });
+    // The message is the assertion: without the ceiling guard these lists would be refused
+    // later for a different reason (a missing entry), so a bare code check would stay green.
+    const deleted = buildIndexHandoffRequest({ identity, deletedPaths: aboveCeiling(['src/old.ts']) });
+    expect(deleted.ok).toBe(false);
+    expect(deleted.ok ? '' : deleted.error.message).toMatch(/deleted_paths reports more than 10000 paths/);
+    const fenced = buildIndexHandoffRequest({
+      identity,
+      fingerprints: aboveCeiling([{ path: 'src/a.ts', fingerprint: `sha256:${hashA}` }]),
+    });
+    expect(fenced.ok).toBe(false);
+    expect(fenced.ok ? '' : fenced.error.message).toMatch(/fingerprints reports more than 10000 paths/);
+  });
+
+  it('does not honour a custom iterator on either request list', async () => {
+    const withEndlessIterator = <T>(items: T[]): T[] => {
+      Object.defineProperty(items, Symbol.iterator, {
+        value: function* (): Generator<never> {
+          for (;;) yield undefined as never;
+        },
+      });
+      return items;
+    };
+    const request = buildIndexHandoffRequest({
+      identity,
+      deletedPaths: withEndlessIterator(['src/old.ts']),
+      fingerprints: withEndlessIterator([{ path: 'src/a.ts', fingerprint: `sha256:${hashA}` }]),
+    });
+    expect(request.ok, request.ok ? '' : request.error.message).toBe(true);
+  });
+});
+
 describe('index handoff publication', () => {
   it('bounds a reported list by the length it validated, not by a second read', async () => {
     // `slice` re-reads `length`; the end index is what bounds the work, so a Proxy whose `length`

@@ -165,6 +165,63 @@ describe('code graph evidence admission', () => {
     expect(value(admit({ graph: graph({ source_identity: identity }) })).nodes).toHaveLength(2);
   });
 
+  it('refuses a payload that names another generation id', async () => {
+    expect(refusal(admit({ graph: graph({ generation_id: 'sha256:' + 'f'.repeat(64) }) })))
+      .toMatch(/another generation_id/);
+    expect(value(admit({ graph: graph({ generation_id: structuralGenerationId(identity) }) })).nodes)
+      .toHaveLength(2);
+  });
+
+  it('refuses a nested identity that disagrees or is malformed', async () => {
+    expect(refusal(admit({ graph: graph({ identity: { ...identity, commit_sha: 'f'.repeat(40) } }) })))
+      .toMatch(/identity names another commit_sha/);
+    expect(refusal(admit({ graph: graph({ identity: { repository_id: 'repo' } }) })))
+      .toMatch(/identity is not a canonical source identity/);
+    expect(value(admit({ graph: graph({ identity }) })).nodes).toHaveLength(2);
+  });
+
+  it('sorts evidence ids and edges, not just node ids', async () => {
+    // Node ids ascend while their evidence ids do not, so insertion order cannot pass this.
+    const result = value(admit({
+      graph: graph({
+        nodes: [
+          { id: 'n1', path: 'src/b.ts', fingerprint: `sha256:${hashB}` },
+          { id: 'n2', path: 'src/a.ts', fingerprint: `sha256:${hashA}` },
+        ],
+        edges: [
+          { from: 'n2', to: 'n1', kind: 'imports' },
+          { from: 'n1', to: 'n2', kind: 'imports' },
+          { from: 'n1', to: 'n2', kind: 'calls' },
+        ],
+      }),
+    }));
+    expect(result.nodes.map((node) => node.nodeId)).toEqual(['n1', 'n2']);
+    expect(result.evidenceIds).toEqual([...result.evidenceIds].sort());
+    expect(result.evidenceIds[0]).toBe(result.nodes[1]?.evidenceId);
+    expect(result.edges).toEqual([
+      { from: 'n1', to: 'n2', kind: 'calls' },
+      { from: 'n1', to: 'n2', kind: 'imports' },
+      { from: 'n2', to: 'n1', kind: 'imports' },
+    ]);
+  });
+
+  it('refuses a missing nodes list instead of throwing on it', async () => {
+    expect(refusal(admit({ graph: { edges: [] } }))).toMatch(/nodes array/);
+  });
+
+  it('refuses a malformed edge and an invalid list length', async () => {
+    expect(refusal(admit({ graph: graph({ edges: [null] }) }))).toMatch(/edge must be an object/);
+    for (const length of [-1, 1.5, '2']) {
+      const broken = new Proxy(graph().nodes as unknown[], {
+        get(target, property, receiver): unknown {
+          if (property === 'length') return length;
+          return Reflect.get(target, property, receiver);
+        },
+      });
+      expect(refusal(admit({ graph: graph({ nodes: broken }) }))).toMatch(/valid length/);
+    }
+  });
+
   it('refuses a node path that is not repo-relative', async () => {
     expect(refusal(admit({ graph: graph({ nodes: [{ id: 'n1', path: '/abs/a.ts', fingerprint: `sha256:${hashA}` }] }) })))
       .toMatch(/not repo-relative/);

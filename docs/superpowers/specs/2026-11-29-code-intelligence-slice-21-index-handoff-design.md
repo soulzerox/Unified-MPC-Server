@@ -70,10 +70,18 @@ The builder refuses a fingerprint that is not `sha256:<64 hex>` rather than pass
 provider validating bare hex would reject the request anyway, and a value it happened to accept
 would be a different hash.
 
+## Bounds
+
+Both request lists — `deletedPaths` and `fingerprints` — are read with one validated `length` and
+copied by index, so a Proxy cannot yield without bound and a species constructor is never
+consulted. Above `MAX_REPORTED_PATHS` (10 000) the request is **refused**, not truncated: an
+under-fenced request would let the provider publish under this identity without a hash to check.
+
 ## Refusals (build)
 
 | input | why |
 |---|---|
+| more than `MAX_REPORTED_PATHS` declared removals or fingerprints | a truncated fence would let the provider publish without a hash to check |
 | identity it cannot snapshot (missing/empty/NUL field) | the id would not be the one the store wrote |
 | `generationId` that the identity does not produce | the caller is handing off a name nothing stored |
 | fingerprint that is not `sha256:<64 hex>` | unverifiable content claim |

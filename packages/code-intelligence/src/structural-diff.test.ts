@@ -97,6 +97,15 @@ describe('structural diff', () => {
     }
   });
 
+  it('refuses a query that is missing instead of throwing', async () => {
+    // An untyped caller is why `base` and `head` are runtime-guarded; `query` gets the same
+    // treatment, so no argument can escape the `Result` contract.
+    for (const query of [undefined, null]) {
+      const refused = diffStructuralGenerations([], [], query as unknown as { limit: number });
+      expect(refused).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
   it('refuses a side that is not a list', async () => {
     const refused = diffStructuralGenerations(undefined as unknown as [], [], { limit: 10 });
     expect(refused).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
@@ -123,22 +132,35 @@ describe('structural diff', () => {
   });
 
   it('hands its paths to the impact query, so a change set answers what is around it', async () => {
-    const base = [record('src/a.ts', '1'), record('src/b.ts', '2')];
+    const base = [
+      record('src/a.ts', '1'),
+      record('src/b.ts', '2'),
+      record('src/gone.ts', '3'),
+    ];
     const head = [
       record('src/a.ts', '9'),
       record('src/b.ts', '2'),
-      record('src/c.ts', '3', { imports: [{ specifier: './a.js', kind: 'static', startLine: 1 }] }),
+      record('src/c.ts', '4', { imports: [{ specifier: './a.js', kind: 'static', startLine: 1 }] }),
     ];
 
     const diff = diffStructuralGenerations(base, head, { limit: 10 });
     if (!diff.ok) throw new Error(diff.error.message);
+    // The kinds, not just the paths: a `modified` file reported as `added` would still produce
+    // this path list, and the caller would lose the fact that the file existed before.
+    expect(diff.value.changes).toEqual([
+      { path: 'src/a.ts', change: 'modified' },
+      { path: 'src/c.ts', change: 'added' },
+      { path: 'src/gone.ts', change: 'removed' },
+    ]);
+
     const impact = impactOf(head, { changedPaths: changedPathsOf(diff.value), limit: 10 });
     if (!impact.ok) throw new Error(impact.error.message);
 
-    expect(changedPathsOf(diff.value)).toEqual(['src/a.ts', 'src/c.ts']);
     expect(impact.value.targets.map((target) => target.path)).toEqual(['src/a.ts', 'src/c.ts']);
     // `src/c.ts` imports `./a.js`, so it is a dependent of the modified file: the diff and the
     // impact query agree about the same evidence.
     expect(impact.value.targets[0]?.dependents.map((hit) => hit.path)).toEqual(['src/c.ts']);
+    // A removed path has no head evidence, so the impact answer names it instead of dropping it.
+    expect(impact.value.missingPaths).toEqual(['src/gone.ts']);
   });
 });

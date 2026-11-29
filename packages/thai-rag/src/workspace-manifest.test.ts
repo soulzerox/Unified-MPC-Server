@@ -128,6 +128,22 @@ describe('ThaiRagWorkspaceManifestStore', () => {
     expect(reembedded.value.lifecycle).toBe('active');
   });
 
+  it('clears vectorsNeedRebuild once the vector channel is compatible again', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
+
+    const rebuilt = await store.restore(WORKSPACE, { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0' });
+    expect(rebuilt.ok && rebuilt.value.vectorsNeedRebuild).toBe(true);
+
+    // A sticky flag would re-embed on every later restore, forever.
+    const settled = await store.restore(WORKSPACE, { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0' });
+    expect(settled.ok).toBe(true);
+    if (!settled.ok) return;
+    expect(settled.value.reindexRequired).toBe(false);
+    expect(settled.value.vectorsNeedRebuild).toBe(false);
+  });
+
   it('persists and restores a lexical-only generation with no embedding backend', async () => {
     const dataRoot = await root();
     const store = new ThaiRagWorkspaceManifestStore(dataRoot);
@@ -298,6 +314,11 @@ describe('ThaiRagWorkspaceManifestStore', () => {
     expect(classifyGenerationDrift(generation, { ...generation, embeddingDimension: 1024 }))
       .toEqual({ lexicalReindexRequired: false, vectorRebuildRequired: true });
     expect(classifyGenerationDrift(generation, { ...generation, chunkingVersion: 3 }))
+      .toEqual({ lexicalReindexRequired: true, vectorRebuildRequired: false });
+    // Every lexical field owns freshness: dropping any comparison would serve an old FTS5 index.
+    expect(classifyGenerationDrift(generation, { ...generation, providerSchemaVersion: 2 }))
+      .toEqual({ lexicalReindexRequired: true, vectorRebuildRequired: false });
+    expect(classifyGenerationDrift(generation, { ...generation, migrationGeneration: 2 }))
       .toEqual({ lexicalReindexRequired: true, vectorRebuildRequired: false });
     expect(classifyGenerationDrift(generation, {
       providerSchemaVersion: 1,

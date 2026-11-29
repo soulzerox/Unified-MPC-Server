@@ -62,18 +62,26 @@ describe('search hit evidence id', () => {
   });
 
   it('refuses an id or an identity the consumer cannot verify', async () => {
-    for (const hit of [
-      { file_path: 'src/a.ts', evidence_id: 'sha1:abc' },
-      { file_path: 'src/a.ts', evidence_id: '' },
-      { file_path: 'src/a.ts', evidence_id: 42 },
-      { file_path: 'src/a.ts', source_identity: 'repo@main' },
-      { file_path: 'src/a.ts', source_identity: { repository_id: 'repo' } },
-      // A well-formed declared id must not rescue an identity the consumer cannot verify: the
-      // field is refused rather than dropped, so the join never degrades to a shape-only claim.
-      { file_path: 'src/a.ts', evidence_id: evidenceId, source_identity: { repository_id: 'repo' } },
-      { file_path: 'src/a.ts', evidence_id: evidenceId, source_identity: 'repo@main' },
-    ]) {
-      expect(searchHitEvidenceId(hit)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    // The full matrix, so neither ordering of the two fields can hide a dropped claim: a
+    // malformed declared id must be refused even when a usable identity is present (the id is
+    // validated first), and a malformed identity must be refused even when the declared id is
+    // well formed.
+    const badIds = ['sha1:abc', '', 42];
+    const badIdentities: unknown[] = ['repo@main', { repository_id: 'repo' }, {}];
+    const hits: unknown[] = [];
+    for (const declared of badIds) {
+      for (const identityField of [undefined, null, ...badIdentities]) {
+        hits.push({ file_path: 'src/a.ts', evidence_id: declared, source_identity: identityField });
+      }
+    }
+    for (const declared of [undefined, null, idOf('src/a.ts')]) {
+      for (const identityField of badIdentities) {
+        hits.push({ file_path: 'src/a.ts', evidence_id: declared, source_identity: identityField });
+      }
+    }
+    for (const hit of hits) {
+      expect(searchHitEvidenceId(hit as never), JSON.stringify(hit))
+        .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }
   });
 

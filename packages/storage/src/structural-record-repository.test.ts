@@ -15,6 +15,7 @@ import {
 import { SqliteDatabase } from './database.js';
 import { SqliteStructuralRecordStore } from './structural-record-repository.js';
 import { STRUCTURAL_RECORD_MIGRATION_SQL } from './migrations/structural-record-migration.js';
+import { STRUCTURAL_GENERATION_RETENTION_INDEX_NAME } from './migrations/structural-generation-retention-index-migration.js';
 
 const NOW = new Date('2026-11-28T10:00:00.000Z');
 
@@ -252,7 +253,14 @@ describe('SqliteStructuralRecordStore', () => {
       // Migration 053 indexes `(repository_id, written_at DESC, generation_id DESC)`, and a
       // scan over that index returns the right order on its own. Drop it so the ORDER BY
       // clause is what the assertion actually tests.
-      database.connection.exec('DROP INDEX IF EXISTS idx_structural_generations_repository');
+      const indexRows = database.connection
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?")
+        .all(STRUCTURAL_GENERATION_RETENTION_INDEX_NAME);
+      // If migration 053 stopped creating this index, the drop below would silently no-op and
+      // the index would not be supplying the order either — but the assertion would pass for
+      // the wrong reason the moment someone adds an index that does.
+      expect(indexRows).toHaveLength(1);
+      database.connection.exec(`DROP INDEX ${STRUCTURAL_GENERATION_RETENTION_INDEX_NAME}`);
       const first = { ...identity, ref: 'refs/heads/a' };
       const second = { ...identity, ref: 'refs/heads/b' };
       const byId = new Map([

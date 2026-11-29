@@ -33,9 +33,12 @@ export interface StructuralRetentionPlan {
    * tell "the last one" from "one more", and guessing would let a plan claim a complete
    * candidate list it never saw.
    *
-   * There is no way to page past it yet. The store caps `limit` at 2 000, so a repository
-   * with more than 2 000 indexed commits reports `truncated` for every plan and its
-   * candidates stop at position 2 000 — a known ceiling, not a claim of completeness.
+   * There is no way to page past it yet. `limit` defaults to `keep` (bounded by
+   * `MAX_RETENTION_KEEP`, 1 000) and the store refuses anything above `MAX_READ_LIMIT`
+   * (2 000), so a plan inspects at most 2 000 generations and `candidates` is
+   * `page.slice(keep)` — at most `limit - keep` of them, which is 1 999 when `keep` is 1. A
+   * repository with more indexed commits therefore reports `truncated` on every plan without
+   * ever naming every candidate: a known ceiling, not a claim of completeness.
    */
   readonly truncated: boolean;
 }

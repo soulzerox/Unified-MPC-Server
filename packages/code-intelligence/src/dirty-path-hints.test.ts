@@ -226,7 +226,12 @@ describe('dirty path hints', () => {
   });
 
   it('reads the lookup method once, so a getter cannot answer twice', async () => {
-    const map = new Map([['src/a.ts', `sha256:${hashA}`]]);
+    // Two hinted paths: with one, a per-hint read would still read once and the test could not
+    // tell a hoisted read from the hazard it exists to prevent.
+    const map = new Map([
+      ['src/a.ts', `sha256:${hashA}`],
+      ['src/b.ts', `sha256:${hashB}`],
+    ]);
     let reads = 0;
     const lookup = {
       get get(): (key: string) => string | undefined {
@@ -235,7 +240,10 @@ describe('dirty path hints', () => {
         throw new Error('the second read must not happen');
       },
     };
-    const result = reconcile({ currentFingerprints: lookup as unknown as ReadonlyMap<string, string> });
+    const result = reconcile({
+      hints: { paths: ['src/a.ts', 'src/b.ts'] },
+      currentFingerprints: lookup as unknown as ReadonlyMap<string, string>,
+    });
     expect(result.ok, result.ok ? '' : result.error.message).toBe(true);
     expect(reads).toBe(1);
   });

@@ -195,11 +195,26 @@ describe('index handoff request bounds', () => {
   });
 
   it('refuses a list above the reported-path ceiling instead of truncating it', async () => {
-    const long = { length: 10_001 } as unknown as unknown[];
-    expect(buildIndexHandoffRequest({ identity, deletedPaths: long as string[] }))
-      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
-    expect(buildIndexHandoffRequest({ identity, fingerprints: long as never }))
-      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    // A real array whose `length` lies: a plain `{ length }` object would be refused earlier by
+    // the array check, and would never reach the ceiling guard this test is about.
+    const aboveCeiling = <T>(items: T[]): T[] =>
+      new Proxy(items, {
+        get(target, property, receiver): unknown {
+          if (property === 'length') return 10_001;
+          return Reflect.get(target, property, receiver);
+        },
+      });
+    // The message is the assertion: without the ceiling guard these lists would be refused
+    // later for a different reason (a missing entry), so a bare code check would stay green.
+    const deleted = buildIndexHandoffRequest({ identity, deletedPaths: aboveCeiling(['src/old.ts']) });
+    expect(deleted.ok).toBe(false);
+    expect(deleted.ok ? '' : deleted.error.message).toMatch(/deleted_paths reports more than 10000 paths/);
+    const fenced = buildIndexHandoffRequest({
+      identity,
+      fingerprints: aboveCeiling([{ path: 'src/a.ts', fingerprint: `sha256:${hashA}` }]),
+    });
+    expect(fenced.ok).toBe(false);
+    expect(fenced.ok ? '' : fenced.error.message).toMatch(/fingerprints reports more than 10000 paths/);
   });
 
   it('does not honour a custom iterator on either request list', async () => {

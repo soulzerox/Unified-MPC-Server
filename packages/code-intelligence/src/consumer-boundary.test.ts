@@ -15,10 +15,14 @@ import { describe, expect, it } from 'vitest';
  */
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 
+// Every source extension the package can ship, not just `.ts`: a `.tsx` or `.mjs` consumer is
+// still a consumer.
+const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.js', '.mjs', '.cjs'];
+
 function sourcesOf(pkg: string): string[] {
   const root = path.join(repoRoot, 'packages', pkg, 'src');
   return (readdirSync(root, { recursive: true }) as string[])
-    .filter((entry) => entry.endsWith('.ts'))
+    .filter((entry) => SOURCE_EXTENSIONS.some((extension) => entry.endsWith(extension)))
     .map((entry) => path.join(root, entry))
     // This file names both packages on purpose; it is the guard, not a consumer.
     .filter((file) => !file.endsWith('consumer-boundary.test.ts'));
@@ -47,6 +51,9 @@ describe('consumer boundary', () => {
     // Any spelling — bare, relative, `dist`, template literal, concatenation, even a comment —
     // counts, because matching the name at all is what a violation needs. A regex over quoted
     // specifiers would miss `import(`@unified-mpc/${name}`)`.
+    //
+    // A literal split across two expressions (`'thai' + '-rag'`) is not detected; a text scan
+    // cannot see through that, and the boundary is enforced by the dependency direction anyway.
     for (const file of sourcesOf('code-intelligence')) {
       expect(readFileSync(file, 'utf8'), file).not.toContain('thai-rag');
     }

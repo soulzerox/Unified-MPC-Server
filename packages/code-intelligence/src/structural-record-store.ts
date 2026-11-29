@@ -81,6 +81,16 @@ export interface ReadStructuralRecordsInput {
   readonly limit: number;
 }
 
+/** One page of a repository's generations, newest first. */
+export interface ListStructuralGenerationsInput {
+  readonly repositoryId: string;
+  /**
+   * Required, and bounded: a repository gains one generation per commit, so a caller pages
+   * instead of pulling every generation it ever indexed.
+   */
+  readonly limit: number;
+}
+
 export interface StructuralRecordStore {
   // ponytail: no deletion method at all until #131's reference-aware cleanup
   // exists. `ON DELETE CASCADE` in the migration is for the slice that can check
@@ -98,6 +108,15 @@ export interface StructuralRecordStore {
 
   /** The same page as `readRecords`, without payloads. */
   readFingerprints(input: ReadStructuralRecordsInput): Promise<Result<readonly StructuralFingerprint[]>>;
+
+  /**
+   * This repository's generations, newest `writtenAt` first, `generationId` breaking ties.
+   *
+   * Ordered by when they were written rather than by commit, because "newest" for retention
+   * means "most recently indexed": a caller that checks out an old commit today still owns
+   * the freshest generation for it.
+   */
+  listGenerations(input: ListStructuralGenerationsInput): Promise<Result<readonly StructuralGeneration[]>>;
 }
 
 /** The identity fields, in the one order the id is derived from. */

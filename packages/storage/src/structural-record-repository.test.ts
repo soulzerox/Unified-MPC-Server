@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 import {
   MAX_STORED_SKIPPED_PATHS,
+  structuralGenerationId,
   STRUCTURAL_RECORD_SCHEMA_VERSION,
   buildStructuralGeneration,
   type SourceStructuralRecord,
@@ -213,6 +214,71 @@ describe('SqliteStructuralRecordStore', () => {
       const legacy = await records.readGeneration(identity);
       if (!legacy.ok) throw new Error(legacy.error.message);
       expect(legacy.value?.skippedPaths).toEqual(['a.md', 'b.md']);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('lists a repository newest first and never another repository\'s generations', async () => {
+    const database = new SqliteDatabase(':memory:');
+    let clock = NOW;
+    const records = new SqliteStructuralRecordStore(database, { now: (): Date => clock });
+    try {
+      const older = { ...identity, ref: 'refs/heads/older' };
+      const newer = { ...identity, ref: 'refs/heads/newer' };
+      const foreign = { ...identity, repository_id: 'other-repo' };
+      for (const entry of [older, newer, foreign]) {
+        const written = await records.writeGeneration({ identity: entry, records: [record({ identity: entry })] });
+        if (!written.ok) throw new Error(written.error.message);
+        clock = new Date(clock.getTime() + 1_000);
+      }
+
+      const listed = await records.listGenerations({ repositoryId: 'repo', limit: 10 });
+      if (!listed.ok) throw new Error(listed.error.message);
+      expect(listed.value.map((entry) => entry.identity.ref)).toEqual(['refs/heads/newer', 'refs/heads/older']);
+      expect(listed.value.every((entry) => entry.identity.repository_id === 'repo')).toBe(true);
+
+      const bounded = await records.listGenerations({ repositoryId: 'repo', limit: 1 });
+      if (!bounded.ok) throw new Error(bounded.error.message);
+      expect(bounded.value.map((entry) => entry.identity.ref)).toEqual(['refs/heads/newer']);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('breaks a same-instant tie by generation id so the order is deterministic', async () => {
+    const { database, store: records } = store();
+    try {
+      const first = { ...identity, ref: 'refs/heads/a' };
+      const second = { ...identity, ref: 'refs/heads/b' };
+      for (const entry of [first, second]) {
+        const written = await records.writeGeneration({ identity: entry, records: [record({ identity: entry })] });
+        if (!written.ok) throw new Error(written.error.message);
+      }
+
+      const listed = await records.listGenerations({ repositoryId: 'repo', limit: 10 });
+      if (!listed.ok) throw new Error(listed.error.message);
+      const expected = [structuralGenerationId(first), structuralGenerationId(second)].sort().reverse();
+      expect(listed.value.map((entry) => entry.generationId)).toEqual(expected);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses to list with a bad limit or no repository, and refuses an unreadable row instead of skipping it', async () => {
+    const { database, store: records } = store();
+    try {
+      expect(await records.listGenerations({ repositoryId: 'repo', limit: 0 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+      expect(await records.listGenerations({ repositoryId: '', limit: 10 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+      const written = await records.writeGeneration({ identity, records: [record()] });
+      if (!written.ok) throw new Error(written.error.message);
+      database.connection
+        .prepare('UPDATE structural_record_generations SET schema_version = ? WHERE generation_id = ?')
+        .run(STRUCTURAL_RECORD_SCHEMA_VERSION + 1, written.value.generationId);
+
+      // Skipping it would leave the row in storage forever, invisible to any retention plan.
+      expect(await records.listGenerations({ repositoryId: 'repo', limit: 10 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     } finally {
       database.close();
     }

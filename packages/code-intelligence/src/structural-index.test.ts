@@ -81,6 +81,9 @@ function fakeStore(): { store: StructuralRecordStore; writes: WriteStructuralGen
     async readFingerprints(_input: ReadStructuralRecordsInput): Promise<ReturnType<typeof ok<readonly StructuralFingerprint[]>>> {
       return ok([]);
     },
+    async listGenerations(): Promise<ReturnType<typeof ok<readonly StructuralGeneration[]>>> {
+      return ok([]);
+    },
   };
   return { store, writes };
 }

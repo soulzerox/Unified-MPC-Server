@@ -145,6 +145,11 @@ function validateSkippedReasons(
   if (typeof reasons !== 'object' || reasons === null || Array.isArray(reasons)) {
     return invalid('structural skipped reasons must be an object keyed by skipped path');
   }
+  // Reasons annotate a skip list, so a map without one would be stored as a row the reader
+  // refuses — an immutable generation nobody can read. Refuse it at the door instead.
+  if (skippedPaths === undefined) {
+    return invalid('structural skipped reasons need the skipped-path list they explain');
+  }
   const skipped = new Set(skippedPaths ?? []);
   const entries: [string, StructuralSkipReason][] = [];
   for (const [path, reason] of Object.entries(reasons)) {

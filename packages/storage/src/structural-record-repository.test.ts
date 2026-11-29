@@ -177,6 +177,24 @@ describe('SqliteStructuralRecordStore', () => {
     }
   });
 
+  it('refuses reasons with no skip list to explain', async () => {
+    const { database, store: records } = store();
+    try {
+      // The reader refuses a row that stores reasons without a skipped-path list, so accepting
+      // this write would create an immutable generation nobody could ever read.
+      const written = await records.writeGeneration({
+        identity,
+        records: [record()],
+        skippedReasons: {},
+      });
+      expect(written).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+      if (written.ok) throw new Error('unreachable');
+      expect(written.error.message).toContain('skipped-path list');
+    } finally {
+      database.close();
+    }
+  });
+
   it('refuses a reason for a path the same write does not skip', async () => {
     const { database, store: records } = store();
     try {

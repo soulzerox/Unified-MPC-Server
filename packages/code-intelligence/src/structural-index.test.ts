@@ -204,6 +204,22 @@ describe('structural size gate', () => {
     });
   });
 
+  it('pairs a recorded empty reason map with an empty skip list', async () => {
+    const root = await repo({ 'src/a.ts': 'export const a = 1;\n' });
+    const { store, writes } = fakeStore();
+    const built = await buildStructuralGeneration({
+      store,
+      identity,
+      repositoryRoot: root,
+      files: ['src/a.ts'],
+      skippedReasons: {},
+    });
+    if (!built.ok) throw new Error(built.error.message);
+    // The store refuses reasons without a list, so recording `{}` must record `[]` beside it.
+    expect(writes[0]?.skippedPaths).toEqual([]);
+    expect(writes[0]?.skippedReasons).toEqual({});
+  });
+
   it('drops a caller reason for a path that was not skipped', async () => {
     const root = await repo({ 'src/a.ts': 'export const a = 1;\n' });
     const { store, writes } = fakeStore();

@@ -194,7 +194,9 @@ export async function buildStructuralGeneration(
   const reasons = input.skippedReasons === undefined && reasonEntries.length === 0
     ? undefined
     : Object.fromEntries(reasonEntries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)));
-  const coverage = skipped.length === 0 && input.skippedPaths === undefined
+  // A recorded reason map needs a recorded skip list, even an empty one: the store refuses
+  // reasons that explain nothing it can point at, so `{}` is paired with `[]` here.
+  const coverage = skipped.length === 0 && input.skippedPaths === undefined && reasons === undefined
     ? {}
     : {
       skippedPaths: skipped,

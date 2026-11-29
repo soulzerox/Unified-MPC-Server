@@ -25,13 +25,17 @@ WriteStructuralGenerationInput.skippedReasons?: Record<path, reason>
   drops.
 - **`undefined` ≠ `{}`.** Absent means "not recorded", the same convention `skippedPaths` uses:
   a generation written before the column has no answer. An empty object is the recorded answer
-  that the skipped paths carry no reason this build can name.
+  that the skipped paths carry no reason this build can name. Because reasons annotate a list,
+  `{}` is always stored beside a `skippedPaths` — an empty list when nothing was skipped —
+  and the store refuses reasons with no list to explain.
 - **Truncation follows the path.** The stored list is capped at `MAX_STORED_SKIPPED_PATHS`
   (2 000), so a reason for a path the cap dropped is dropped with it — a reason that outlived
   its path would explain nothing.
-- **Not stored: parse failure, unreadable file, containment escape.** Those are still
-  whole-generation refusals, because the extractor cannot produce a record for them. Turning
-  them into skips is a later slice that changes extraction, not storage.
+- **Not stored: unreadable, not a regular file, not UTF-8, containment escape.** Those are
+  still whole-generation refusals, because the extractor cannot produce a record for them.
+  A *parse* failure is different: the extractor does produce a record and marks it with
+  `parseError`, so it is neither a skip nor a reason yet — naming it is a later slice that
+  changes extraction, not storage.
 
 ## Where the reasons come from
 

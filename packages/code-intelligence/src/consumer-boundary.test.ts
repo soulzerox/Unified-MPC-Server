@@ -43,24 +43,28 @@ describe('consumer boundary', () => {
     }
   });
 
-  it('does not import the other consumer from either source tree', async () => {
-    // Any specifier — bare, relative or `dist` — counts: the boundary is the import, not its
-    // spelling.
-    const importer = /(?:from|import|require)\s*\(?\s*['"]([^'"]*thai-rag[^'"]*)['"]/;
-    const reverse = /(?:from|import|require)\s*\(?\s*['"]([^'"]*code-intelligence[^'"]*)['"]/;
+  it('does not name the other consumer anywhere in either source tree', async () => {
+    // Any spelling — bare, relative, `dist`, template literal, concatenation, even a comment —
+    // counts, because matching the name at all is what a violation needs. A regex over quoted
+    // specifiers would miss `import(`@unified-mpc/${name}`)`.
     for (const file of sourcesOf('code-intelligence')) {
-      expect(readFileSync(file, 'utf8'), file).not.toMatch(importer);
+      expect(readFileSync(file, 'utf8'), file).not.toContain('thai-rag');
     }
     for (const file of sourcesOf('thai-rag')) {
-      expect(readFileSync(file, 'utf8'), file).not.toMatch(reverse);
+      expect(readFileSync(file, 'utf8'), file).not.toContain('code-intelligence');
     }
   });
 
   it('derives the evidence identity in one place only', async () => {
     // A second derivation on the semantic side is exactly the competing identity graph the issue
-    // forbids: the two ids would look alike and mean different things. The material prefix is the
-    // thing a faithful copy would have to contain, and the id builders are the identifiers it
-    // would have to name.
+    // forbids: the two ids would look alike and mean different things.
+    //
+    // A text scan catches the copies that keep a name or the material: `sourceEvidenceId` hashes
+    // the literal prefix `source-evidence`, so a faithful copy carries it. `structuralGenerationId`
+    // hashes the six identity fields with no prefix at all, so a copy that is also renamed (say
+    // `generationIdOf`) is invisible here. That is a limit of scanning text, not a hole to close
+    // with a cleverer regex: the real defence is the boundary above — neither package may name or
+    // depend on the other, so there is no shared type for a second derivation to agree with.
     for (const file of sourcesOf('thai-rag')) {
       const source = readFileSync(file, 'utf8');
       expect(source, file).not.toMatch(/\b(sourceEvidenceId|structuralGenerationId)\b/);

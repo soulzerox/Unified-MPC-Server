@@ -98,7 +98,7 @@ property, so that root file would vanish from the fence while the request still 
 | request `expectedPaths` is not an object | there is no fence to check the publication against |
 | `generation_id` absent, empty or non-string | the publication named no index generation |
 | `generation_id: null` without `cancelled: true` | a run that published nothing must say so |
-| `source_identity` absent, `null`, or disagreeing on any field | this build cannot tie the bytes to a tree |
+| `source_identity` absent, `null`, or disagreeing on any field | this build cannot tie the bytes to a tree (a cancelled run may omit it) |
 | `unfenced_paths` names a path this request never fenced | that byte is not tied to the identity at all |
 | `deleted_paths` containing a fenced path | the provider hid a path it was told to read |
 
@@ -135,7 +135,8 @@ and neither is a failure.
 
 Both sides are untyped input. The builder refuses a `null` fingerprints list, a non-object entry and
 a string `deletedPaths` (which would otherwise iterate into one tombstone per character) instead of
-throwing; the verifier refuses a `null` request and a missing fence the same way.
+throwing, and a refusal names a refused value by type rather than serializing it, because
+`JSON.stringify` throws on a BigInt or a circular object; the verifier refuses a `null` request and a missing fence the same way.
 
 The receipt carries the **validated snapshot** of the returned identity, not the caller's object —
 the same rule slice 19 applies, for the same reason: a reference whose identity re-reads as

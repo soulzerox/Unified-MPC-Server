@@ -137,6 +137,14 @@ function bareFingerprint(value: unknown): string | undefined {
 }
 
 /**
+ * Name a refused value without serializing it: `JSON.stringify` throws on a BigInt or a circular
+ * object, and a refusal must come back as a `Result`, not as an exception.
+ */
+function describe(value: unknown): string {
+  return typeof value === 'string' ? JSON.stringify(value) : `a ${typeof value} value`;
+}
+
+/**
  * Build the handoff request for one structural generation.
  *
  * Refused rather than repaired: a fingerprint that is not `sha256:<hex>`, a duplicate path, a
@@ -165,7 +173,7 @@ export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<
   const deleted = new Set<string>();
   for (const removal of declaredRemovals) {
     if (!isProviderRelativePath(removal)) {
-      return invalid(`handoff deleted path is not a provider relative_path: ${JSON.stringify(removal)}`);
+      return invalid(`handoff deleted path is not a provider relative_path: ${describe(removal)}`);
     }
     deleted.add(removal);
   }
@@ -189,10 +197,10 @@ export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<
     const entryPath = entry.path;
     const hash = bareFingerprint(entry.fingerprint);
     if (hash === undefined) {
-      return invalid(`handoff fingerprint for ${String(entryPath)} is not sha256:<64 hex>`);
+      return invalid(`handoff fingerprint for ${describe(entryPath)} is not sha256:<64 hex>`);
     }
     if (!isProviderRelativePath(entryPath)) {
-      return invalid(`handoff path is not a provider relative_path: ${JSON.stringify(entryPath)}`);
+      return invalid(`handoff path is not a provider relative_path: ${describe(entryPath)}`);
     }
     if (deleted.has(entryPath)) {
       return invalid(`handoff path ${entryPath} is both fenced and deleted`);
@@ -218,10 +226,17 @@ export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<
 }
 
 function stringArray(value: unknown, field: string): Result<readonly string[]> {
-  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
+  if (!Array.isArray(value)) {
     return invalid(`publication ${field} must be an array of strings`);
   }
-  return ok(value as readonly string[]);
+  // Snapshot before validating: the caller iterates what this returns, and an index accessor that
+  // answered the check with a string must not be able to answer the loop with something else.
+  const items: unknown[] = [];
+  for (const item of value) items.push(item);
+  if (items.some((item) => typeof item !== 'string')) {
+    return invalid(`publication ${field} must be an array of strings`);
+  }
+  return ok(items as readonly string[]);
 }
 
 /**
@@ -238,7 +253,7 @@ function stringArray(value: unknown, field: string): Result<readonly string[]> {
  * |---|---|
  * | `generation_id` absent, empty or non-string | the publication named no index generation |
  * | `generation_id: null` without `cancelled: true` | a run that published nothing must say so |
- * | `source_identity` absent, `null` or different | the bytes are not claimed under this tree |
+ * | `source_identity` absent, `null` or different | this build cannot tie the bytes to a tree |
  * | request `generationId`/`manifestId` disagree with its identity | a hand-built request asserted a tie that does not exist |
  * | `expectedPaths` is not an object | there is no fence to check the publication against |
  * | `unfenced_paths` names a path this request never fenced | a published path outside the fence |

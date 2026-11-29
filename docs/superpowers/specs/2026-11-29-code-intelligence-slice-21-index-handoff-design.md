@@ -81,6 +81,7 @@ under-fenced request would let the provider publish under this identity without 
 
 | input | why |
 |---|---|
+| more than `MAX_REPORTED_PATHS` declared removals or fingerprints | a truncated fence would let the provider publish without a hash to check |
 | identity it cannot snapshot (missing/empty/NUL field) | the id would not be the one the store wrote |
 | `generationId` that the identity does not produce | the caller is handing off a name nothing stored |
 | fingerprint that is not `sha256:<64 hex>` | unverifiable content claim |

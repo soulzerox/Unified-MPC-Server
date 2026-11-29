@@ -59,7 +59,8 @@ deduplicated. No locale, no map iteration order, no score.
 ## Refusals
 
 Untyped `input`, `graph`, `nodes` or `edges`; invalid identity; empty, above-cap, malformed or
-duplicate-path `records`; non-object node; non-string or duplicate node id; non-repo-relative node
+duplicate-path `records`; a malformed nested `identity`; a `generation_id` that is not this
+identity's; non-object node; non-string or duplicate node id; non-repo-relative node
 path; node path absent from the generation; node fingerprint absent, malformed, or different from
 the generation's; path whose evidence id cannot be computed; node path claimed twice; edge without
 string endpoints or a non-empty kind; edge endpoint that names no admitted node; above-cap edges;
@@ -69,5 +70,5 @@ declared identity field that disagrees.
 
 Each guard is exercised by a test that fails when the guard is removed: fingerprint disagreement,
 unknown path, duplicate path, duplicate node id, unknown edge endpoint, absent edges, empty nodes,
-cap, competing `revision_id`, competing `source_identity`, non-repo-relative path, and a path the
-evidence-id rule refuses.
+cap, competing `revision_id`, competing `source_identity`, competing nested `identity`, competing
+`generation_id`, non-repo-relative path, and a path the evidence-id rule refuses.

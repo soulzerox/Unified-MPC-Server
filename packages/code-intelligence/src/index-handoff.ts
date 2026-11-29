@@ -241,10 +241,12 @@ export function buildIndexHandoffRequest(input: BuildIndexHandoffInput): Result<
 }
 
 /**
- * The most paths one publication may report.
+ * The most paths one publication may report, and the most a build request may fence or delete.
  *
  * A list is untrusted input, and a huge or growing `length` would allocate before anything is
- * validated; the ceiling is generous for a real publication and fails closed above it.
+ * validated; the ceiling is generous and fails closed above it, with no override. A generation
+ * larger than this cannot be handed off in one request — the same fail-closed choice an evidence
+ * read makes above `MAX_EVIDENCE_FILES`.
  */
 export const MAX_REPORTED_PATHS = 10_000;
 

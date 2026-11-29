@@ -185,8 +185,15 @@ describe('index handoff request bounds', () => {
             return Reflect.get(target, property, receiver);
           },
         });
-      expect(buildIndexHandoffRequest({ identity, deletedPaths: broken([]) as string[] }))
-        .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+      // `fingerprints: []` so the request is otherwise well formed: without the length guard this
+      // call would succeed with an empty removal list, under-declaring what the provider keeps.
+      const removals = buildIndexHandoffRequest({
+        identity,
+        deletedPaths: broken(['src/old.ts']) as string[],
+        fingerprints: [],
+      });
+      expect(removals.ok).toBe(false);
+      expect(removals.ok ? '' : removals.error.message).toMatch(/deleted_paths must have a valid length/);
       expect(buildIndexHandoffRequest({
         identity,
         fingerprints: broken([{ path: 'src/a.ts', fingerprint: `sha256:${hashA}` }]) as { path: string; fingerprint: string }[],

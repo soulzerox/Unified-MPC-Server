@@ -1,0 +1,83 @@
+# Slice 19 — one name for one piece of source evidence
+
+Issue: #131 §7 (Thai-RAG stays the semantic memory owner and reuses evidence ids) and §17
+item 10. Parent: `docs/superpowers/specs/2026-11-29-code-intelligence-issue-131-design.md`.
+
+## The hole this closes
+
+Structural records already carry a canonical identity, a repo-relative path and a content
+fingerprint, but there was no *name* for one piece of evidence. A semantic memory that wanted to
+point at the same file had to repeat a path string, and two path strings that look alike are not
+the same file: `src/a.ts` at `refs/heads/main` and `src/a.ts` at a feature revision are different
+evidence, and nothing in the subsystem could say so.
+
+§7 is explicit that Code Intelligence must not become a second semantic database. The sharing
+that makes that safe is an identity, not a copy of the graph — so this slice adds the identity
+and nothing else.
+
+## Contract
+
+```text
+SOURCE_EVIDENCE_ID_VERSION = 1
+
+sourceEvidenceId(identity, path)             -> Result<`sha256:<hex>`>
+sourceEvidenceRef(identity, path, fingerprint) -> Result<SourceEvidenceRef>
+sourceEvidenceRefOfRecord(record)            -> Result<SourceEvidenceRef>
+isSourceEvidenceId(value)                    -> boolean
+isCanonicalSourcePath(value)                 -> boolean
+
+SourceEvidenceRef = { evidenceId, identity, path, fingerprint }
+```
+
+## What the id covers
+
+`(canonical source identity, repo-relative path)` — the **file evidence item**, not the bytes.
+
+The identity already pins the tree, so two different contents cannot share an id. The
+fingerprint travels *beside* the id as the proof of which bytes were read: a consumer that only
+has a hit from an older read can compare fingerprints without recomputing an id it may not have
+the identity for.
+
+## Encoding, fixed so another language can compute the same value
+
+```text
+sha256:<hex> of
+  "source-evidence\0v1\0" + repository_id \0 manifest_id \0 revision_id \0
+  commit_sha \0 tree_oid \0 ref \0 path
+```
+
+`\0` cannot appear in a canonical path or in any identity field, so the concatenation is
+unambiguous. The test recomputes this material by hand rather than calling the module, so the
+documented format is what is verified — and it pins the collision that a separator-free join
+would allow (`manifest_id: 'ab', revision_id: 'c'` versus `manifest_id: 'a', revision_id: 'bc'`).
+
+## Refusals
+
+| input | why refused |
+|---|---|
+| an identity field that is absent or empty | the id must mean the same thing to every producer; `''` standing in for "unknown" would collide two trees |
+| a path that is absolute, has a `\`, a NUL, an empty, `.` or `..` segment | the encoding would be ambiguous, or the path would name a file outside the tree the identity describes |
+| a fingerprint that is not `sha256:<64 hex>` | a reference carrying an unverifiable content claim is worse than one carrying none — a consumer would treat it as proof |
+
+## How a consumer uses it
+
+```text
+stored structural record ──► sourceEvidenceRefOfRecord ──► evidenceId
+Thai-RAG hit (path + revision) ──► sourceEvidenceRef ──► evidenceId
+                                        │
+                                        └─ equal ⇒ the same file at the same revision
+```
+
+No path-string guessing, no second copy of the graph. A semantic record stores the id; a
+structural reader derives the same id; the comparison is an equality.
+
+## Not in this slice
+
+- Changing the Thai-RAG provider contract. `code_search_item` allows additive fields
+  (`additionalProperties: true`), and carrying the id on a hit is the next slice, which edits
+  `packages/thai-rag/contract/provider-contract.v1.schema.json` and regenerates the bindings
+  rather than hand-editing the generated file.
+- Persisting an id anywhere. This is a derivation, so there is nothing to migrate and nothing
+  to keep in sync.
+- Symbol-level ids. A symbol is addressed inside a file (`path` + container + name), and naming
+  that needs a decision about whether a renamed symbol is the same evidence — a later slice.

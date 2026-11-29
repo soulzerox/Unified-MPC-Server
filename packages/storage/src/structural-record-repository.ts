@@ -7,6 +7,7 @@ import {
   isStructuralFingerprint,
   sameStructuralIdentity,
   structuralGenerationId,
+  type ListStructuralGenerationsInput,
   type ReadStructuralRecordsInput,
   type StructuralFingerprint,
   type StructuralGeneration,
@@ -187,6 +188,41 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
       return Promise.resolve(ok(rows.map((row) => ({ path: row.path, fingerprint: row.fingerprint }))));
     } catch (error) {
       return Promise.resolve(err(appError('INTERNAL_ERROR', `structural fingerprint read failed: ${describe(error)}`)));
+    }
+  }
+
+  public listGenerations(input: ListStructuralGenerationsInput): Promise<Result<readonly StructuralGeneration[]>> {
+    try {
+      if (typeof input.repositoryId !== 'string' || input.repositoryId.length === 0) {
+        return Promise.resolve(invalid('listing structural generations needs a repository id'));
+      }
+      const limit = validateLimit(input.limit);
+      if (!limit.ok) return Promise.resolve(limit);
+
+      const rows = this.database.connection
+        .prepare(
+          `SELECT * FROM structural_record_generations
+           WHERE repository_id = ?
+           ORDER BY written_at DESC, generation_id DESC
+           LIMIT ?`,
+        )
+        .all(input.repositoryId, limit.value);
+
+      const generations: StructuralGeneration[] = [];
+      for (const row of rows) {
+        const version = (row as { readonly schema_version?: unknown }).schema_version;
+        // A row this build cannot read is not skipped over: a retention plan that silently
+        // drops an unreadable generation would leave it in storage forever, uncounted.
+        if (version !== STRUCTURAL_RECORD_SCHEMA_VERSION) {
+          return Promise.resolve(invalid(`structural generation was stored with schema version ${String(version)}; this build reads version ${STRUCTURAL_RECORD_SCHEMA_VERSION}`));
+        }
+        const skipped = parseStoredSkipped(row as unknown as GenerationRow);
+        if (!skipped.ok) return Promise.resolve(skipped);
+        generations.push(toGeneration(row, skipped.value));
+      }
+      return Promise.resolve(ok(generations));
+    } catch (error) {
+      return Promise.resolve(err(appError('INTERNAL_ERROR', `structural generation list failed: ${describe(error)}`)));
     }
   }
 

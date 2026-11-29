@@ -1,0 +1,67 @@
+# Code Intelligence slice 15 — plan retention, do not delete
+
+Status: implemented as `StructuralRecordStore.listGenerations` plus
+`planStructuralGenerationRetention`.
+Issue: #131 §13 (reference-aware cleanup).
+
+## The problem
+
+A generation is written once per identity, an identity is one commit, and the port has no
+delete method — deliberately, because deleting evidence a Project or Goal may still be
+reading is the dangerous half. The consequence is that storage grows by one generation per
+commit that was ever indexed, forever, with no way to even ask which ones are stale.
+
+## The decision
+
+Answer the *question* before building the *capability*.
+
+```text
+planStructuralGenerationRetention({ store, repositoryId, keep, limit? })
+  -> { repositoryId, keep: [...], candidates: [...], truncated }
+```
+
+Nothing is deleted. There is still no delete method on the port, and this slice does not add
+one. What it adds is a bounded, deterministic statement of what a recency rule would drop,
+which a human can review before any code can act on it.
+
+**Recency is `writtenAt`, not commit age.** A caller that checks out an old commit today owns
+the freshest generation for it; ordering by commit date would put that evidence first in line
+for deletion while it is being read.
+
+**A full page is not a complete answer.** When the store returns exactly `limit` rows, more
+generations exist than the plan saw, so `truncated` is `true` and `candidates` is a prefix, not
+the whole set. The default `limit` is `keep`, which means the default plan names *nothing* to
+delete and says so — a caller has to ask for a wider page to see candidates.
+
+## Contract
+
+```text
+ListStructuralGenerationsInput { repositoryId, limit }        // limit bounded 1..2000
+  -> StructuralGeneration[]  ordered written_at DESC, generation_id DESC
+
+PlanStructuralGenerationRetentionInput { store, repositoryId, keep, limit? }
+  keep:  integer 1..1000
+  limit: integer >= keep, defaults to keep
+  -> { keep: page[0..keep), candidates: page[keep..], truncated: page.length === limit }
+```
+
+Refusals, all `INVALID_INPUT`:
+
+- empty `repositoryId`;
+- `keep` not an integer, `0`, negative, or above `MAX_RETENTION_KEEP` (1 000);
+- `limit` not an integer, or smaller than `keep` — a page that cannot even name what it keeps
+  is refused rather than answered with a plan that keeps fewer generations than asked for;
+- a stored row whose `schema_version` this build cannot read: refused, not skipped. A
+  retention plan that silently skipped an unreadable generation would leave it in storage
+  forever while reporting that it had counted everything.
+
+## Non-goals and known edges
+
+- **No deletion.** The port still exposes no delete method; `ON DELETE CASCADE` remains
+  unused. This slice only produces a list.
+- **No reference graph.** The plan does not know which generation a Project, Goal or receipt
+  is still reading. That is what makes deletion unsafe today, and the plan says nothing about
+  it; a caller must not treat `candidates` as "safe to delete".
+- **No scheduling.** Nothing runs this on a timer; it is a function a caller invokes.
+- **No cross-repository plan.** One repository per call, so a caller cannot accidentally
+  retire another repository's evidence.

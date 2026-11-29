@@ -72,6 +72,9 @@ function fakeStore(
     async readFingerprints() {
       return ok([]);
     },
+    async listGenerations() {
+      return ok([]);
+    },
   };
   return { store, reads };
 }

@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest';
+
+import { searchHitEvidenceId } from './search-hit-evidence.js';
+import { sourceEvidenceId } from './source-evidence.js';
+
+const identity = {
+  repository_id: 'repo',
+  manifest_id: 'manifest',
+  revision_id: 'revision',
+  commit_sha: 'a'.repeat(40),
+  tree_oid: 'b'.repeat(40),
+  ref: 'refs/heads/main',
+} as const;
+
+const evidenceId = `sha256:${'1'.repeat(64)}`;
+
+function idOf(path: string): string {
+  const computed = sourceEvidenceId(identity, path);
+  if (!computed.ok) throw new Error(computed.error.message);
+  return computed.value;
+}
+
+describe('search hit evidence id', () => {
+  it('reports nothing recorded when the provider sent neither field', async () => {
+    // Not a failure: an older provider has no evidence to report, and the consumer must be able
+    // to tell that apart from a broken id.
+    const result = searchHitEvidenceId({ file_path: 'src/a.ts' });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toBeUndefined();
+  });
+
+  it('reads a declared id after validating its shape', async () => {
+    const result = searchHitEvidenceId({ file_path: 'src/a.ts', evidence_id: evidenceId });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toBe(evidenceId);
+  });
+
+  it('derives the id from the identity the hit was indexed under', async () => {
+    const result = searchHitEvidenceId({ file_path: 'src/a.ts', source_identity: identity });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toBe(idOf('src/a.ts'));
+  });
+
+  it('accepts a declared id that agrees with the identity it came with', async () => {
+    const result = searchHitEvidenceId({
+      file_path: 'src/a.ts',
+      evidence_id: idOf('src/a.ts'),
+      source_identity: identity,
+    });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toBe(idOf('src/a.ts'));
+  });
+
+  it('refuses a declared id that disagrees with its own identity and path', async () => {
+    // Two answers for one file is the ambiguity the id exists to remove; picking one would make
+    // the join unsound.
+    expect(searchHitEvidenceId({
+      file_path: 'src/a.ts',
+      evidence_id: evidenceId,
+      source_identity: identity,
+    })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('refuses an id or an identity the consumer cannot verify', async () => {
+    for (const hit of [
+      { file_path: 'src/a.ts', evidence_id: 'sha1:abc' },
+      { file_path: 'src/a.ts', evidence_id: '' },
+      { file_path: 'src/a.ts', evidence_id: 42 },
+      { file_path: 'src/a.ts', source_identity: 'repo@main' },
+      { file_path: 'src/a.ts', source_identity: { repository_id: 'repo' } },
+    ]) {
+      expect(searchHitEvidenceId(hit)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
+  it('refuses a path it cannot name', async () => {
+    for (const file_path of ['', '/src/a.ts', 'src\\a.ts', 'src/../a.ts', 'C:/repo/a.ts']) {
+      expect(searchHitEvidenceId({ file_path, evidence_id: evidenceId }))
+        .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
+  it('treats null as not recorded, the contract spelling for an absent optional field', async () => {
+    const result = searchHitEvidenceId({ file_path: 'src/a.ts', evidence_id: null, source_identity: null });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toBeUndefined();
+  });
+});

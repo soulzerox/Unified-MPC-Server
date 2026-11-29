@@ -33,9 +33,10 @@ answer. NULL means "not recorded"; `[]` means "recorded: nothing was skipped". C
 those two would make an old generation look fully covered, which is the failure this slice
 exists to remove.
 
-The list is bounded by `MAX_STORED_SKIPPED_PATHS` (2 000), the same ceiling a read uses.
-Past it the generation stores the first 2 000 paths and sets `skipped_truncated`, so the
-list is never presented as complete when it is not.
+The list is bounded by `MAX_STORED_SKIPPED_PATHS` (2 000). Past it the generation stores the
+first 2 000 paths and sets `skipped_truncated`, so the list is never presented as complete
+when it is not. Reads enforce the same ceiling and refuse a longer stored list: this writer
+cannot produce one, so it is not a row this code wrote.
 
 The stored list is **code-unit sorted by the store**, not by the caller. Sorting there is
 what makes the cap well-defined: the kept prefix must not depend on the order discovery
@@ -59,8 +60,8 @@ Refusals, all `INVALID_INPUT`:
   a record path;
 - the same skipped path twice;
 - a path that is both a record and a skipped file in one generation;
-- a stored list that is not JSON or not an array of strings — refused on read, never
-  repaired, because the row is immutable.
+- a stored list that is not JSON, not an array of strings, or longer than
+  `MAX_STORED_SKIPPED_PATHS` — refused on read, never repaired, because the row is immutable.
 
 `loadStructuralEvidence` carries the stored pair on every answer, including a scoped
 `paths` read: a caller asking about one file still learns whether the generation as a

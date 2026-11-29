@@ -105,8 +105,12 @@ function validateSkippedPaths(
   // Absent is not empty: a caller that never discovered the tree has no answer to store,
   // and writing `[]` there would claim the tree was fully covered.
   if (skippedPaths === undefined) return ok(undefined);
+  // A generation is immutable, so a caller that hands over a bare string (or a list holding
+  // a non-string) is refused here: iterating it would store one path per character.
+  if (!Array.isArray(skippedPaths)) return invalid('structural skipped paths must be an array of strings');
   const seen = new Set<string>();
   for (const skippedPath of skippedPaths) {
+    if (typeof skippedPath !== 'string') return invalid('structural skipped paths must be an array of strings');
     const valid = validateRecordPath(skippedPath);
     if (!valid.ok) return err(appError('INVALID_INPUT', valid.error.message.replace('structural record', 'skipped file')));
     if (recordPaths.has(valid.value)) {
@@ -389,6 +393,11 @@ function parseStoredSkipped(row: GenerationRow): Result<readonly string[] | unde
   }
   if (!Array.isArray(parsed) || parsed.some((entry) => typeof entry !== 'string')) {
     return invalid(`structural generation ${row.generation_id} has a skipped-path list that is not an array of strings`);
+  }
+  // This writer never stores more than the cap, so a longer list is not a row this code
+  // produced. Refuse it rather than serve a report that claims more than any write may hold.
+  if (parsed.length > MAX_STORED_SKIPPED_PATHS) {
+    return invalid(`structural generation ${row.generation_id} stores ${parsed.length} skipped paths, above the ${MAX_STORED_SKIPPED_PATHS} ceiling`);
   }
   return ok(parsed as readonly string[]);
 }

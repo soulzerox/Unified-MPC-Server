@@ -152,6 +152,62 @@ describe('SqliteStructuralRecordStore', () => {
     }
   });
 
+  it('refuses a skipped report that is not a list of strings', async () => {
+    const { database, store: records } = store();
+    try {
+      // A bare string is iterable, so an unguarded store would write one path per character
+      // into a generation that can never be rewritten.
+      const bare = await records.writeGeneration({
+        identity,
+        records: [record()],
+        skippedPaths: 'notes.md' as unknown as readonly string[],
+      });
+      expect(bare).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+      const nonString = await records.writeGeneration({
+        identity,
+        records: [record()],
+        skippedPaths: [42 as unknown as string],
+      });
+      expect(nonString).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+      const read = await records.readGeneration(identity);
+      expect(read).toMatchObject({ ok: true, value: undefined });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses a stored skipped report it cannot read instead of repairing it', async () => {
+    const { database, store: records } = store();
+    try {
+      const written = await records.writeGeneration({ identity, records: [record()], skippedPaths: ['LICENSE'] });
+      if (!written.ok) throw new Error(written.error.message);
+      const generationId = written.value.generationId;
+
+      const setStored = (value: string): void => {
+        database.connection
+          .prepare('UPDATE structural_record_generations SET skipped_paths = ? WHERE generation_id = ?')
+          .run(value, generationId);
+      };
+
+      setStored('not json');
+      expect(await records.readGeneration(identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+      setStored('"LICENSE"');
+      expect(await records.readGeneration(identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+      setStored('[1,2]');
+      expect(await records.readGeneration(identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+      const aboveCap = JSON.stringify(Array.from({ length: MAX_STORED_SKIPPED_PATHS + 1 }, (_, index) => `docs/${index}.md`));
+      setStored(aboveCap);
+      expect(await records.readGeneration(identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    } finally {
+      database.close();
+    }
+  });
+
   it('does not resolve a neighbouring identity as the stored generation', async () => {
     const { database, store: records } = store();
     try {

@@ -58,7 +58,11 @@ by path. `STRUCTURAL_RECORD_SCHEMA_VERSION` stays `1`: the field is additive, an
 predates it ignores the column the same way it ignores any column it does not select.
 
 Reads refuse a malformed row instead of repairing it: not JSON, not an object, reasons with no
-skipped-path list beside them, a reason for a path the row does not list as skipped, a reason
-this build does not understand, or more entries than the cap. The row is immutable, so a reader
-that "fixed" it would answer from evidence nobody wrote. Each of those refusals is pinned by a
-test that writes the row directly, since the write path refuses to create them.
+skipped-path list beside them, a reason for a path the row does not list as skipped, or a reason
+this build does not understand. The row is immutable, so a reader that "fixed" it would answer
+from evidence nobody wrote. Each of those refusals is pinned by a test that writes the row
+directly, since the write path refuses to create them.
+
+The reader has no separate count ceiling for reasons, because it cannot need one: every key must
+be in the stored skip list, and that list is already refused above
+`MAX_STORED_SKIPPED_PATHS`.

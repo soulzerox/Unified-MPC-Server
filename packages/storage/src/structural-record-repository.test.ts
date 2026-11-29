@@ -406,13 +406,6 @@ describe('SqliteStructuralRecordStore', () => {
         .run(generationId);
       expect(await expectRefused()).toContain('without a skipped-path list');
 
-      const aboveCap = Array.from({ length: MAX_STORED_SKIPPED_PATHS + 1 }, (_, index) => `docs/${index}.md`);
-      database.connection
-        .prepare('UPDATE structural_record_generations SET skipped_paths = ? WHERE generation_id = ?')
-        .run(JSON.stringify(aboveCap), generationId);
-      setReasons(JSON.stringify(Object.fromEntries(aboveCap.map((path) => [path, 'unsupported-extension']))));
-      expect(await expectRefused()).toContain(`above the ${MAX_STORED_SKIPPED_PATHS} ceiling`);
-
       // A row written before the read path sorted still reads back in the documented order.
       database.connection
         .prepare('UPDATE structural_record_generations SET skipped_paths = ? WHERE generation_id = ?')

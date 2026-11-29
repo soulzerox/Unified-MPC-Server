@@ -37,6 +37,13 @@ export interface BuildStructuralGenerationInput {
   readonly repositoryRoot: string;
   /** Repo-relative paths; the caller owns discovery and ordering. */
   readonly files: readonly string[];
+  /**
+   * The files discovery left out, so the stored generation can report coverage.
+   *
+   * Omitted means "not discovered here" — the store keeps that distinct from `[]`,
+   * which is the recorded answer that nothing was skipped.
+   */
+  readonly skippedPaths?: readonly string[];
 }
 
 export async function buildStructuralGeneration(
@@ -62,7 +69,11 @@ export async function buildStructuralGeneration(
     files: input.files,
   });
   if (!records.ok) return records;
-  return input.store.writeGeneration({ identity: input.identity, records: records.value });
+  return input.store.writeGeneration({
+    identity: input.identity,
+    records: records.value,
+    ...(input.skippedPaths === undefined ? {} : { skippedPaths: input.skippedPaths }),
+  });
 }
 
 /** Lists repository files; injected so discovery is testable without a Git binary. */
@@ -216,7 +227,11 @@ export async function indexStructuralWorkspace(
       { files: [], skippedPaths: discovered.value.skippedPaths },
     ));
   }
-  const built = await buildStructuralGeneration({ ...input, files: discovered.value.files });
+  const built = await buildStructuralGeneration({
+    ...input,
+    files: discovered.value.files,
+    skippedPaths: discovered.value.skippedPaths,
+  });
   if (!built.ok) return built;
   return ok({ generation: built.value, discovery: discovered.value });
 }

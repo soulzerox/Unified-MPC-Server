@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 import {
+  MAX_STORED_SKIPPED_PATHS,
   STRUCTURAL_RECORD_SCHEMA_VERSION,
   buildStructuralGeneration,
   type SourceStructuralRecord,
@@ -62,6 +63,81 @@ describe('SqliteStructuralRecordStore', () => {
       const page = await records.readRecords({ generationId: written.value.generationId, limit: 10 });
       if (!page.ok) throw new Error(page.error.message);
       expect(page.value).toEqual([record(), records2[0]]);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('stores the skipped half so a reader can tell full coverage from a language it cannot read', async () => {
+    const { database, store: records } = store();
+    try {
+      const written = await records.writeGeneration({
+        identity,
+        records: [record()],
+        skippedPaths: ['docs/guide.md', 'LICENSE'],
+      });
+      if (!written.ok) throw new Error(written.error.message);
+      expect(written.value).toMatchObject({ skippedPaths: ['docs/guide.md', 'LICENSE'], skippedTruncated: false });
+
+      const read = await records.readGeneration(identity);
+      if (!read.ok) throw new Error(read.error.message);
+      expect(read.value).toMatchObject({ skippedPaths: ['docs/guide.md', 'LICENSE'], skippedTruncated: false });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('keeps "not reported" distinct from "nothing was skipped"', async () => {
+    const { database, store: records } = store();
+    try {
+      const silent = await records.writeGeneration({ identity, records: [record()] });
+      if (!silent.ok) throw new Error(silent.error.message);
+      expect(silent.value.skippedPaths).toBeUndefined();
+
+      const silentRead = await records.readGeneration(identity);
+      if (!silentRead.ok) throw new Error(silentRead.error.message);
+      expect(silentRead.value?.skippedPaths).toBeUndefined();
+
+      const emptyIdentity = { ...identity, ref: 'refs/heads/empty' };
+      const covered = await records.writeGeneration({ identity: emptyIdentity, records: [record({ identity: emptyIdentity })], skippedPaths: [] });
+      if (!covered.ok) throw new Error(covered.error.message);
+      const coveredRead = await records.readGeneration(emptyIdentity);
+      if (!coveredRead.ok) throw new Error(coveredRead.error.message);
+      expect(coveredRead.value).toMatchObject({ skippedPaths: [], skippedTruncated: false });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('bounds the stored skipped list and says it is truncated', async () => {
+    const { database, store: records } = store();
+    try {
+      const skippedPaths = Array.from({ length: MAX_STORED_SKIPPED_PATHS + 1 }, (_, index) => `docs/${index}.md`);
+      const written = await records.writeGeneration({ identity, records: [record()], skippedPaths });
+      if (!written.ok) throw new Error(written.error.message);
+      expect(written.value.skippedPaths).toHaveLength(MAX_STORED_SKIPPED_PATHS);
+      expect(written.value.skippedTruncated).toBe(true);
+
+      const read = await records.readGeneration(identity);
+      if (!read.ok) throw new Error(read.error.message);
+      expect(read.value?.skippedPaths).toHaveLength(MAX_STORED_SKIPPED_PATHS);
+      expect(read.value?.skippedTruncated).toBe(true);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses a skipped path that is absolute, duplicated or also indexed', async () => {
+    const { database, store: records } = store();
+    try {
+      const absolute = await records.writeGeneration({ identity, records: [record()], skippedPaths: ['/etc/passwd'] });
+      expect(absolute).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+      const duplicate = await records.writeGeneration({ identity, records: [record()], skippedPaths: ['a.md', 'a.md'] });
+      expect(duplicate).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+      const both = await records.writeGeneration({ identity, records: [record()], skippedPaths: ['src/a.ts'] });
+      expect(both).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     } finally {
       database.close();
     }

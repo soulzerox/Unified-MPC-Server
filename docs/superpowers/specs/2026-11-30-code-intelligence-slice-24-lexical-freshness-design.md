@@ -38,7 +38,7 @@ is now the conjunction of the two.
 | rule | why |
 |---|---|
 | embedding fields are both present or both absent | a model without a dimension (or the reverse) cannot describe a vector channel; refusing is safer than guessing |
-| a present `embeddingModel` is non-empty and `embeddingDimension` is a positive integer | an empty name or a zero dimension is not a vector identity |
+| a present `embeddingModel` is non-blank and `embeddingDimension` is a positive integer | an empty or whitespace-only name, or a zero dimension, is not a vector identity |
 | a change in the vector channel sets `vectorsNeedRebuild`, never `reindexRequired` | the issue line: optional vectors must not own freshness |
 | a change in the lexical channel sets `reindexRequired` | the lexical index cannot serve a generation it was not built for |
 | a stored manifest without `vectorsNeedRebuild` reads as `false` | pre-slice-24 manifests were written when vectors could not be rebuilt independently; absence is “not recorded”, not “rebuild” |
@@ -57,15 +57,24 @@ is now the conjunction of the two.
 
 ## Refusals
 
-A generation with only one of `embeddingModel`/`embeddingDimension`; an empty `embeddingModel`; a
+A generation with only one of `embeddingModel`/`embeddingDimension`; a blank `embeddingModel`; a
 non-integer or non-positive `embeddingDimension`; a non-integer lexical field. A manifest carrying
 any of these is refused as `CONFLICT` rather than repaired, because repairing it would invent an
 identity the provider never reported.
+
+The same validation runs on the **write** path. Embedding fields are optional as a pair, so a
+half-specified generation type-checks; `ensure`/`restore` refuse it with `INVALID_INPUT` before any
+bytes are written. Without that check the write would succeed and every later `get` would return
+`CONFLICT` — and `ensure` reads before it writes, so it could not repair the namespace.
+
+A non-boolean `vectorsNeedRebuild` on disk is refused as `CONFLICT` like every other malformed
+field; it is not coerced by the `?? false` default.
 
 ## Tests
 
 Each guard fails when removed: vector-only change leaves `reindexRequired` false and sets
 `vectorsNeedRebuild`; a lexical-only generation round-trips through `ensure`/`get`/`restore` with
 no rebuild; dropping the vector channel sets `vectorsNeedRebuild` without reindex; a lexical change
-still reindexes; a half-specified vector channel is refused; a manifest without
-`vectorsNeedRebuild` reads as `false`; `classifyGenerationDrift` splits the two channels.
+still reindexes; a half-specified vector channel is refused **on read and on write**; a blank
+embedding model is refused; a manifest without `vectorsNeedRebuild` reads as `false`; a non-boolean
+`vectorsNeedRebuild` is refused; `classifyGenerationDrift` splits the two channels.

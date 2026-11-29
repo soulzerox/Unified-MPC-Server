@@ -2,6 +2,7 @@ import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { resolveThaiRagWorkspaceNamespace } from './canonical-workspace.js';
 import {
   classifyGenerationDrift,
   ThaiRagWorkspaceManifestStore,
@@ -195,6 +196,7 @@ describe('ThaiRagWorkspaceManifestStore', () => {
       { providerSchemaVersion: 1, embeddingModel: 'x', chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
       { providerSchemaVersion: 1, embeddingDimension: 768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
       { providerSchemaVersion: 1, embeddingModel: '', embeddingDimension: 768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, embeddingModel: '   ', embeddingDimension: 768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
       { providerSchemaVersion: 1, embeddingModel: 'x', embeddingDimension: 0, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
     ]) {
       const manifest = {
@@ -209,6 +211,59 @@ describe('ThaiRagWorkspaceManifestStore', () => {
       };
       await mkdir(path.dirname(ensured.value.namespace.manifest), { recursive: true });
       await writeFile(ensured.value.namespace.manifest, JSON.stringify(manifest), 'utf8');
+      expect(await store.get(WORKSPACE)).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
+    }
+  });
+
+  it('refuses a half-specified generation before writing it', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    const halfPair = {
+      providerSchemaVersion: 1,
+      embeddingDimension: 768,
+      chunkingVersion: 2,
+      indexGeneration: 3,
+      migrationGeneration: 1,
+    } as unknown as ThaiRagIndexGeneration;
+
+    // A write-path refusal: without it the manifest is written and every later get() returns
+    // CONFLICT, which ensure() cannot repair because it reads first.
+    expect(await store.ensure(WORKSPACE, halfPair))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    const namespace = resolveThaiRagWorkspaceNamespace(dataRoot, WORKSPACE);
+    if (!namespace.ok) throw new Error(namespace.error.message);
+    await expect(access(namespace.value.manifest)).rejects.toThrow();
+    expect((await store.get(WORKSPACE)).ok).toBe(true);
+
+    // restore() must not overwrite a valid manifest with an unreadable one either.
+    expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
+    expect(await store.restore(WORKSPACE, halfPair))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    const after = await store.get(WORKSPACE);
+    expect(after.ok).toBe(true);
+    if (!after.ok || after.value === null) return;
+    expect(after.value.generation).toEqual(generation);
+  });
+
+  it('refuses a non-boolean vectorsNeedRebuild on disk', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    const ensured = await store.ensure(WORKSPACE, generation);
+    expect(ensured.ok).toBe(true);
+    if (!ensured.ok) return;
+
+    for (const broken of ['true', null]) {
+      await writeFile(ensured.value.namespace.manifest, JSON.stringify({
+        workspaceId: WORKSPACE,
+        lifecycle: 'active',
+        generation,
+        reindexRequired: false,
+        vectorsNeedRebuild: broken,
+        purgeEligible: false,
+        temporary: false,
+        createdAt: '2026-11-30T00:00:00.000Z',
+        updatedAt: '2026-11-30T00:00:00.000Z',
+      }), 'utf8');
       expect(await store.get(WORKSPACE)).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
     }
   });

@@ -194,6 +194,12 @@ export class ThaiRagWorkspaceManifestStore {
     namespace: ThaiRagWorkspaceNamespace,
     stored: StoredManifest,
   ): Promise<Result<ThaiRagWorkspaceManifest>> {
+    // Validated on the write path too. Embedding fields are optional as a pair, so a half-specified
+    // generation type-checks; writing it would produce a manifest that every later `get` refuses,
+    // and `ensure` cannot repair it because it reads first. Refuse before the bytes exist.
+    if (!isGeneration(stored.generation)) {
+      return err(appError('INVALID_INPUT', 'Thai-RAG index generation must specify both embedding fields or neither'));
+    }
     try {
       await mkdir(namespace.root, { recursive: true });
       const temporaryPath = `${namespace.manifest}.tmp-${process.pid}-${randomUUID()}`;
@@ -303,7 +309,7 @@ function isGeneration(value: unknown): value is ThaiRagIndexGeneration {
 function isVectorChannel(model: unknown, dimension: unknown): boolean {
   if (model === undefined && dimension === undefined) return true;
   return typeof model === 'string'
-    && model.length > 0
+    && model.trim().length > 0
     && Number.isInteger(dimension)
     && (dimension as number) > 0;
 }

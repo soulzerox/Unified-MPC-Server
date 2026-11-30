@@ -284,9 +284,13 @@ Each guard fails when removed:
 - deleting the referenced generation through the adapter (not the guarded function) also fails, and
   answers `CONFLICT` — not `INTERNAL_ERROR` — because the foreign key is the enforcement and the
   adapter translates its violation;
-- `isReferenced`, `acquire` and `release` are answered from the primary key (`EXPLAIN QUERY PLAN` names
-  `sqlite_autoindex_structural_generation_references_1`, not a scan), so the table has no query the
-  registry cannot serve without a secondary index.
+- `isReferenced` and both `release` statements are answered from the primary key (`EXPLAIN QUERY PLAN`
+  names `sqlite_autoindex_structural_generation_references_1`, not a scan), so the table has no query
+  the registry cannot serve without a secondary index;
+- `acquire` is covered by the upsert test rather than a plan: SQLite emits no `EXPLAIN QUERY PLAN` rows
+  for a single-row `INSERT ... VALUES`, upsert included, so a plan assertion there can only fail or be
+  quietly dropped. Its key usage is the primary-key conflict target, which the `pins: 2` case already
+  proves.
 
 The last two are the ones that make this slice more than bookkeeping: they pin that the database,
 not only the application, stands between a pinned generation and its deletion.

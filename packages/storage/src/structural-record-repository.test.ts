@@ -5,12 +5,14 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
+import { ok, type Result } from '@unified-mpc/domain';
 import {
   MAX_STORED_SKIPPED_PATHS,
   structuralGenerationId,
   STRUCTURAL_RECORD_SCHEMA_VERSION,
   buildStructuralGeneration,
   type SourceStructuralRecord,
+  type StructuralGeneration,
 } from '@unified-mpc/code-intelligence';
 import { SqliteDatabase } from './database.js';
 import { SqliteStructuralRecordStore } from './structural-record-repository.js';
@@ -45,6 +47,21 @@ function store(): { database: SqliteDatabase; store: SqliteStructuralRecordStore
   return { database, store: new SqliteStructuralRecordStore(database, { now: (): Date => NOW }) };
 }
 
+/**
+ * The generation row on its own: `paths: []` reads the row and no records.
+ *
+ * Most of this suite is about what the row says, and the row is also what refuses an identity
+ * nobody indexed. The page has its own tests; this helper only keeps them from having to say so.
+ */
+async function readGeneration(
+  records: SqliteStructuralRecordStore,
+  who: CanonicalSourceIdentity,
+): Promise<Result<StructuralGeneration>> {
+  const slice = await records.readEvidence({ identity: who, paths: [] });
+  if (!slice.ok) return slice;
+  return ok(slice.value.generation);
+}
+
 describe('SqliteStructuralRecordStore', () => {
   it('round-trips a generation and reads it back by exact identity', async () => {
     const { database, store: records } = store();
@@ -59,12 +76,15 @@ describe('SqliteStructuralRecordStore', () => {
         writtenAt: NOW.toISOString(),
       });
 
-      const read = await records.readGeneration(identity);
-      expect(read).toMatchObject({ ok: true, value: { fileCount: 2, writtenAt: NOW.toISOString() } });
-
-      const page = await records.readRecords({ generationId: written.value.generationId, limit: 10 });
-      if (!page.ok) throw new Error(page.error.message);
-      expect(page.value).toEqual([record(), records2[0]]);
+      const slice = await records.readEvidence({ identity, limit: 10 });
+      if (!slice.ok) throw new Error(slice.error.message);
+      // One call answers both halves, and they belong to the same row: that is the slice.
+      expect(slice.value.generation).toMatchObject({
+        generationId: written.value.generationId,
+        fileCount: 2,
+        writtenAt: NOW.toISOString(),
+      });
+      expect(slice.value.records).toEqual([record(), records2[0]]);
     } finally {
       database.close();
     }
@@ -83,7 +103,7 @@ describe('SqliteStructuralRecordStore', () => {
       if (!written.ok) throw new Error(written.error.message);
       expect(written.value).toMatchObject({ skippedPaths: ['LICENSE', 'docs/guide.md'], skippedTruncated: false });
 
-      const read = await records.readGeneration(identity);
+      const read = await readGeneration(records, identity);
       if (!read.ok) throw new Error(read.error.message);
       expect(read.value).toMatchObject({ skippedPaths: ['LICENSE', 'docs/guide.md'], skippedTruncated: false });
     } finally {
@@ -98,14 +118,14 @@ describe('SqliteStructuralRecordStore', () => {
       if (!silent.ok) throw new Error(silent.error.message);
       expect(silent.value.skippedPaths).toBeUndefined();
 
-      const silentRead = await records.readGeneration(identity);
+      const silentRead = await readGeneration(records, identity);
       if (!silentRead.ok) throw new Error(silentRead.error.message);
       expect(silentRead.value?.skippedPaths).toBeUndefined();
 
       const emptyIdentity = { ...identity, ref: 'refs/heads/empty' };
       const covered = await records.writeGeneration({ identity: emptyIdentity, records: [record({ identity: emptyIdentity })], skippedPaths: [] });
       if (!covered.ok) throw new Error(covered.error.message);
-      const coveredRead = await records.readGeneration(emptyIdentity);
+      const coveredRead = await readGeneration(records, emptyIdentity);
       if (!coveredRead.ok) throw new Error(coveredRead.error.message);
       expect(coveredRead.value).toMatchObject({ skippedPaths: [], skippedTruncated: false });
     } finally {
@@ -128,7 +148,7 @@ describe('SqliteStructuralRecordStore', () => {
         'src/generated.ts': 'oversize',
       });
 
-      const read = await records.readGeneration(identity);
+      const read = await readGeneration(records, identity);
       if (!read.ok) throw new Error(read.error.message);
       expect(read.value?.skippedReasons).toEqual({
         LICENSE: 'unsupported-extension',
@@ -146,14 +166,14 @@ describe('SqliteStructuralRecordStore', () => {
       if (!recorded.ok) throw new Error(recorded.error.message);
       expect(recorded.value.skippedReasons).toEqual({});
 
-      const read = await records.readGeneration(identity);
+      const read = await readGeneration(records, identity);
       if (!read.ok) throw new Error(read.error.message);
       expect(read.value?.skippedReasons).toEqual({});
 
       const silentIdentity = { ...identity, ref: 'refs/heads/silent' };
       const silent = await records.writeGeneration({ identity: silentIdentity, records: [record({ identity: silentIdentity })] });
       if (!silent.ok) throw new Error(silent.error.message);
-      const silentRead = await records.readGeneration(silentIdentity);
+      const silentRead = await readGeneration(records, silentIdentity);
       if (!silentRead.ok) throw new Error(silentRead.error.message);
       expect(silentRead.value?.skippedReasons).toBeUndefined();
     } finally {
@@ -271,7 +291,7 @@ describe('SqliteStructuralRecordStore', () => {
       expect(written.value.skippedPaths).not.toContain(dropped);
       expect(written.value.skippedTruncated).toBe(true);
 
-      const read = await records.readGeneration(identity);
+      const read = await readGeneration(records, identity);
       if (!read.ok) throw new Error(read.error.message);
       expect(read.value?.skippedPaths).toEqual(kept);
       expect(read.value?.skippedTruncated).toBe(true);
@@ -319,8 +339,10 @@ describe('SqliteStructuralRecordStore', () => {
       });
       expect(nonString).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
 
-      const read = await records.readGeneration(identity);
-      expect(read).toMatchObject({ ok: true, value: undefined });
+      const read = await records.readEvidence({ identity, paths: [] });
+      // Nothing was written, so the row is missing and the read refuses rather than answering
+      // an empty generation: "not indexed" and "indexed to nothing" must not look alike.
+      expect(read).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     } finally {
       database.close();
     }
@@ -340,21 +362,21 @@ describe('SqliteStructuralRecordStore', () => {
       };
 
       setStored('not json');
-      expect(await records.readGeneration(identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+      expect(await readGeneration(records, identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
 
       setStored('"LICENSE"');
-      expect(await records.readGeneration(identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+      expect(await readGeneration(records, identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
 
       setStored('[1,2]');
-      expect(await records.readGeneration(identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+      expect(await readGeneration(records, identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
 
       const aboveCap = JSON.stringify(Array.from({ length: MAX_STORED_SKIPPED_PATHS + 1 }, (_, index) => `docs/${index}.md`));
       setStored(aboveCap);
-      expect(await records.readGeneration(identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+      expect(await readGeneration(records, identity)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
 
       // A row written before the write path sorted still reads back in the documented order.
       setStored('["b.md","a.md"]');
-      const legacy = await records.readGeneration(identity);
+      const legacy = await readGeneration(records, identity);
       if (!legacy.ok) throw new Error(legacy.error.message);
       expect(legacy.value?.skippedPaths).toEqual(['a.md', 'b.md']);
     } finally {
@@ -380,7 +402,7 @@ describe('SqliteStructuralRecordStore', () => {
           .run(value, generationId);
       };
       const expectRefused = async (): Promise<string> => {
-        const read = await records.readGeneration(identity);
+        const read = await readGeneration(records, identity);
         expect(read).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
         if (read.ok) throw new Error('unreachable');
         return read.error.message;
@@ -418,7 +440,7 @@ describe('SqliteStructuralRecordStore', () => {
         .prepare('UPDATE structural_record_generations SET skipped_paths = ? WHERE generation_id = ?')
         .run(JSON.stringify(['b.md', 'a.md']), generationId);
       setReasons('{"b.md":"oversize","a.md":"unsupported-extension"}');
-      const legacy = await records.readGeneration(identity);
+      const legacy = await readGeneration(records, identity);
       if (!legacy.ok) throw new Error(legacy.error.message);
       expect(Object.keys(legacy.value?.skippedReasons ?? {})).toEqual(['a.md', 'b.md']);
     } finally {
@@ -440,7 +462,7 @@ describe('SqliteStructuralRecordStore', () => {
       if (!written.ok) throw new Error(written.error.message);
       expect(Object.keys(written.value.skippedReasons ?? {})).toEqual(['__proto__']);
 
-      const read = await records.readGeneration(identity);
+      const read = await readGeneration(records, identity);
       if (!read.ok) throw new Error(read.error.message);
       expect(Object.keys(read.value?.skippedReasons ?? {})).toEqual(['__proto__']);
     } finally {
@@ -538,8 +560,8 @@ describe('SqliteStructuralRecordStore', () => {
       const written = await records.writeGeneration({ identity, records: [record()] });
       if (!written.ok) throw new Error(written.error.message);
 
-      const other = await records.readGeneration({ ...identity, commit_sha: 'c'.repeat(40) });
-      expect(other).toEqual({ ok: true, value: undefined });
+      const other = await records.readEvidence({ identity: { ...identity, commit_sha: 'c'.repeat(40) }, paths: [] });
+      expect(other).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     } finally {
       database.close();
     }
@@ -557,9 +579,9 @@ describe('SqliteStructuralRecordStore', () => {
       });
       expect(second).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
 
-      const page = await records.readRecords({ generationId: first.value.generationId, limit: 10 });
+      const page = await records.readEvidence({ identity, limit: 10 });
       if (!page.ok) throw new Error(page.error.message);
-      expect(page.value).toEqual([record()]);
+      expect(page.value.records).toEqual([record()]);
     } finally {
       database.close();
     }
@@ -605,7 +627,7 @@ describe('SqliteStructuralRecordStore', () => {
     }
   });
 
-  it('pages records and fingerprints identically, and filters by path', async () => {
+  it('filters by path, and a limited page never passes off a prefix as the whole generation', async () => {
     const { database, store: records } = store();
     try {
       const written = await records.writeGeneration({
@@ -618,21 +640,28 @@ describe('SqliteStructuralRecordStore', () => {
       });
       if (!written.ok) throw new Error(written.error.message);
 
-      const page = await records.readRecords({ generationId: written.value.generationId, limit: 2, paths: ['a.ts', 'c.ts'] });
-      const fingerprints = await records.readFingerprints({ generationId: written.value.generationId, limit: 2, paths: ['a.ts', 'c.ts'] });
-      if (!page.ok || !fingerprints.ok) throw new Error('expected both reads to succeed');
+      const filtered = await records.readEvidence({ identity, paths: ['a.ts', 'c.ts'] });
+      if (!filtered.ok) throw new Error(filtered.error.message);
+      expect(filtered.value.records.map((entry) => entry.path)).toEqual(['a.ts', 'c.ts']);
+      // The fingerprint travels with the record: there is no payload-less route to ask for it
+      // separately, and a caller fencing paths must see the same hashes the evidence carries.
+      expect(filtered.value.records.map((entry) => entry.fingerprint)).toEqual([
+        `sha256:${'1'.repeat(64)}`,
+        `sha256:${'3'.repeat(64)}`,
+      ]);
+      // `limit` is not consulted for a path read: the caller already bounded the question.
+      const ignoredLimit = await records.readEvidence({ identity, paths: ['a.ts', 'c.ts'], limit: 1 });
+      if (!ignoredLimit.ok) throw new Error(ignoredLimit.error.message);
+      expect(ignoredLimit.value.records.map((entry) => entry.path)).toEqual(['a.ts', 'c.ts']);
 
-      expect(page.value.map((entry) => entry.path)).toEqual(['a.ts', 'c.ts']);
-      expect(fingerprints.value).toEqual(page.value.map((entry) => ({ path: entry.path, fingerprint: entry.fingerprint })));
-
-      const unbounded = await records.readRecords({ generationId: written.value.generationId, limit: 0 });
+      const unbounded = await records.readEvidence({ identity, limit: 0 });
       expect(unbounded).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     } finally {
       database.close();
     }
   });
 
-  it('truncates to the limit and refuses an empty generation', async () => {
+  it('answers a page that ends the generation and refuses one with a row past it', async () => {
     const { database, store: records } = store();
     try {
       const empty = await records.writeGeneration({ identity, records: [] });
@@ -652,16 +681,19 @@ describe('SqliteStructuralRecordStore', () => {
       });
       if (!one.ok) throw new Error(one.error.message);
 
-      const page = await records.readRecords({ generationId: one.value.generationId, limit: 1 });
-      const fingerprints = await records.readFingerprints({ generationId: one.value.generationId, limit: 1 });
-      if (!page.ok || !fingerprints.ok) throw new Error('expected both reads to succeed');
-      // Limit 1 of 3, in path order: a regression that ignored LIMIT returns 3.
-      expect(page.value.map((entry) => entry.path)).toEqual(['a.ts']);
-      expect(fingerprints.value.map((entry) => entry.path)).toEqual(['a.ts']);
+      // A full page with a row past it is a refusal, not a truncation: the caller cannot tell
+      // a prefix from the whole answer, and a short answer must not be able to claim it is whole.
+      const prefix = await records.readEvidence({ identity: next, limit: 2 });
+      expect(prefix).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+      if (!prefix.ok) expect(prefix.error.message).toContain('holds more than 2 files');
 
-      const tooManyPaths = await records.readRecords({
-        generationId: one.value.generationId,
-        limit: 1,
+      // Exactly the ceiling with nothing past it answers, in path order.
+      const whole = await records.readEvidence({ identity: next, limit: 3 });
+      if (!whole.ok) throw new Error(whole.error.message);
+      expect(whole.value.records.map((entry) => entry.path)).toEqual(['a.ts', 'b.ts', 'c.ts']);
+
+      const tooManyPaths = await records.readEvidence({
+        identity: next,
         paths: Array.from({ length: 2_001 }, (_, index) => `p${index}.ts`),
       });
       expect(tooManyPaths).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
@@ -688,9 +720,10 @@ describe('SqliteStructuralRecordStore', () => {
         .prepare('UPDATE structural_records SET payload = ? WHERE generation_id = ?')
         .run('not json', written.value.generationId);
 
-      const broken = await records.readRecords({ generationId: written.value.generationId, limit: 10 });
+      const broken = await records.readEvidence({ identity, limit: 10 });
       expect(broken).toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
-      expect((await records.readFingerprints({ generationId: written.value.generationId, limit: 10 })).ok).toBe(true);
+      // A second read on the same connection: a snapshot left open would fail as a nested one.
+      expect((await records.readEvidence({ identity, limit: 10 })).ok).toBe(false);
 
       const nextIdentity = { ...identity, commit_sha: 'c'.repeat(40) };
       const second = await records.writeGeneration({ identity: nextIdentity, records: [record({ identity: nextIdentity })] });
@@ -701,64 +734,33 @@ describe('SqliteStructuralRecordStore', () => {
     }
   });
 
-  it('fails closed on an unknown generation, an empty filter, a bad filter path and an out-of-range limit', async () => {
+  it('fails closed on an unknown identity, an empty filter, a bad filter path and an out-of-range limit', async () => {
     const { database, store: records } = store();
     try {
       const written = await records.writeGeneration({ identity, records: [record()] });
       if (!written.ok) throw new Error(written.error.message);
       const generationId = written.value.generationId;
 
-      const unknown = await records.readRecords({ generationId: 'sha256:' + '0'.repeat(64), limit: 10 });
+      const unknown = await records.readEvidence({ identity: { ...identity, ref: 'refs/heads/nope' }, limit: 10 });
       expect(unknown).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
 
-      // `paths: []` must not reach SQL as `IN ()`.
-      const empty = await records.readRecords({ generationId, limit: 10, paths: [] });
+      // `paths: []` must not reach SQL as `IN ()`, and it still has to read the row: that row
+      // is what the coverage comes from and what refuses an identity nobody indexed.
+      const empty = await records.readEvidence({ identity, paths: [] });
       if (!empty.ok) throw new Error(empty.error.message);
-      expect(empty.value).toEqual([]);
+      expect(empty.value.records).toEqual([]);
+      expect(empty.value.generation.generationId).toBe(generationId);
 
       for (const bad of [
         { limit: 2_001 },
         { limit: 1.5 },
         { limit: Number.NaN },
-        { limit: 10, paths: ['../x.ts'] },
-        { limit: 10, paths: ['a/./b.ts'] },
+        { paths: ['../x.ts'] },
+        { paths: ['a/./b.ts'] },
       ]) {
-        const refused = await records.readRecords({ generationId, limit: bad.limit, ...(bad.paths === undefined ? {} : { paths: bad.paths }) });
+        const refused = await records.readEvidence({ identity, ...bad });
         expect(refused, JSON.stringify(bad)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
       }
-    } finally {
-      database.close();
-    }
-  });
-
-  it('pages past a cursor so a generation larger than one limit is still fully readable', async () => {
-    const { database, store: records } = store();
-    try {
-      const written = await records.writeGeneration({
-        identity,
-        records: [
-          record({ path: 'a.ts' }),
-          record({ path: 'b.ts' }),
-          record({ path: 'c.ts' }),
-        ],
-      });
-      if (!written.ok) throw new Error(written.error.message);
-      const generationId = written.value.generationId;
-
-      const first = await records.readRecords({ generationId, limit: 2 });
-      if (!first.ok) throw new Error(first.error.message);
-      expect(first.value.map((entry) => entry.path)).toEqual(['a.ts', 'b.ts']);
-
-      const second = await records.readFingerprints({ generationId, limit: 2, afterPath: 'b.ts' });
-      if (!second.ok) throw new Error(second.error.message);
-      expect(second.value.map((entry) => entry.path)).toEqual(['c.ts']);
-
-      const beyond = await records.readRecords({ generationId, limit: 2, afterPath: 'c.ts' });
-      if (!beyond.ok) throw new Error(beyond.error.message);
-      expect(beyond.value).toEqual([]);
-
-      const badCursor = await records.readRecords({ generationId, limit: 2, afterPath: '../x.ts' });
-      expect(badCursor).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     } finally {
       database.close();
     }
@@ -773,9 +775,9 @@ describe('SqliteStructuralRecordStore', () => {
         .prepare('UPDATE structural_record_generations SET schema_version = ? WHERE generation_id = ?')
         .run(STRUCTURAL_RECORD_SCHEMA_VERSION + 1, written.value.generationId);
 
-      const read = await records.readRecords({ generationId: written.value.generationId, limit: 10 });
+      const read = await records.readEvidence({ identity, limit: 10 });
       expect(read).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
-      const generation = await records.readGeneration(identity);
+      const generation = await readGeneration(records, identity);
       expect(generation).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     } finally {
       database.close();
@@ -790,9 +792,9 @@ describe('SqliteStructuralRecordStore', () => {
       const written = await records.writeGeneration({ identity, records: [record({ path: 'a\\b.ts' })] });
       if (!written.ok) throw new Error(written.error.message);
 
-      const page = await records.readRecords({ generationId: written.value.generationId, limit: 10 });
+      const page = await records.readEvidence({ identity, limit: 10 });
       if (!page.ok) throw new Error(page.error.message);
-      expect(page.value.map((entry) => entry.path)).toEqual(['a\\b.ts']);
+      expect(page.value.records.map((entry) => entry.path)).toEqual(['a\\b.ts']);
     } finally {
       database.close();
     }
@@ -805,9 +807,9 @@ describe('SqliteStructuralRecordStore', () => {
       const written = await records.writeGeneration({ identity, records: [broken] });
       if (!written.ok) throw new Error(written.error.message);
 
-      const page = await records.readRecords({ generationId: written.value.generationId, limit: 10 });
+      const page = await records.readEvidence({ identity, limit: 10 });
       if (!page.ok) throw new Error(page.error.message);
-      expect(page.value).toEqual([broken]);
+      expect(page.value.records).toEqual([broken]);
     } finally {
       database.close();
     }
@@ -833,10 +835,10 @@ describe('SqliteStructuralRecordStore', () => {
       const deleted = await records.deleteGeneration({ repositoryId: identity.repository_id, generationId });
       expect(deleted).toEqual({ ok: true, value: { deleted: true } });
 
-      expect(await records.readGeneration(identity)).toEqual({ ok: true, value: undefined });
-      // `ON DELETE CASCADE` is the mechanism: the records go with the row, so a read of the id
-      // reports "not stored" rather than an empty generation.
-      expect(await records.readRecords({ generationId, limit: 10 })).toMatchObject({
+      // `ON DELETE CASCADE` is the mechanism: the records go with the row, so the single
+      // identity-addressed read refuses as "nothing indexed" rather than answering an empty
+      // generation, and it cannot answer rows without a row to belong to.
+      expect(await readGeneration(records, identity)).toMatchObject({
         ok: false,
         error: { code: 'INVALID_INPUT' },
       });
@@ -846,6 +848,35 @@ describe('SqliteStructuralRecordStore', () => {
       const again = await records.writeGeneration({ identity, records: [record()] });
       if (!again.ok) throw new Error(again.error.message);
       expect(again.value.generationId).toBe(generationId);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('answers each read from one extraction, and the id cannot say the extraction changed', async () => {
+    const { database, store: records } = store();
+    try {
+      const firstWrite = await records.writeGeneration({ identity, records: [record()] });
+      if (!firstWrite.ok) throw new Error(firstWrite.error.message);
+      const first = await records.readEvidence({ identity, limit: 10 });
+      if (!first.ok) throw new Error(first.error.message);
+
+      // The delete plus rewrite is the case the single snapshot exists for: between two calls
+      // the rows are replaced, and only the snapshot keeps one answer from spanning both.
+      expect(await records.deleteGeneration({ repositoryId: identity.repository_id, generationId: firstWrite.value.generationId }))
+        .toEqual({ ok: true, value: { deleted: true } });
+      const replacement = record({ fingerprint: `sha256:${'7'.repeat(64)}` });
+      const secondWrite = await records.writeGeneration({ identity, records: [replacement] });
+      if (!secondWrite.ok) throw new Error(secondWrite.error.message);
+
+      const second = await records.readEvidence({ identity, limit: 10 });
+      if (!second.ok) throw new Error(second.error.message);
+
+      expect(first.value.records).toEqual([record()]);
+      expect(second.value.records).toEqual([replacement]);
+      // Identity-derived, so the replacement answers under the same id: a caller that needs to
+      // know its two answers came from one extraction has to compare their contents.
+      expect(second.value.generation.generationId).toBe(first.value.generation.generationId);
     } finally {
       database.close();
     }
@@ -863,7 +894,7 @@ describe('SqliteStructuralRecordStore', () => {
       });
       expect(wrongRepository).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
 
-      const still = await records.readGeneration(identity);
+      const still = await readGeneration(records, identity);
       if (!still.ok) throw new Error(still.error.message);
       expect(still.value?.fileCount).toBe(1);
     } finally {
@@ -929,14 +960,11 @@ describe('structural generation composition', () => {
       });
       if (!built.ok) throw new Error(built.error.message);
 
-      const reread = await records.readGeneration(identity);
-      if (!reread.ok) throw new Error(reread.error.message);
-      expect(reread.value).toMatchObject({ generationId: built.value.generationId, fileCount: 2 });
-
-      const stored = await records.readRecords({ generationId: built.value.generationId, limit: 10 });
+      const stored = await records.readEvidence({ identity, limit: 10 });
       if (!stored.ok) throw new Error(stored.error.message);
-      expect(stored.value.map((record) => record.path)).toEqual(['a.ts', 'b.ts']);
-      expect(stored.value[1]?.imports[0]?.specifier).toBe('./a.js');
+      expect(stored.value.generation).toMatchObject({ generationId: built.value.generationId, fileCount: 2 });
+      expect(stored.value.records.map((record) => record.path)).toEqual(['a.ts', 'b.ts']);
+      expect(stored.value.records[1]?.imports[0]?.specifier).toBe('./a.js');
     } finally {
       database.close();
     }

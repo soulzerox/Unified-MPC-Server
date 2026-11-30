@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
-import { appError, ok } from '@unified-mpc/domain';
+import { appError, err, ok } from '@unified-mpc/domain';
 
 import { extractStructuralRecords } from './structural-extractor.js';
 import {
@@ -18,14 +18,11 @@ import {
   indexStructuralWorkspace,
 } from './structural-index.js';
 import type {
-  ReadStructuralRecordsInput,
-  StructuralFingerprint,
+  ReadStructuralEvidenceInput,
   StructuralGeneration,
   StructuralRecordStore,
   WriteStructuralGenerationInput,
 } from './structural-record-store.js';
-import type { SourceStructuralRecord } from './structural-extractor.js';
-
 const identity: CanonicalSourceIdentity = {
   repository_id: 'repo',
   manifest_id: 'manifest',
@@ -78,14 +75,8 @@ function fakeStore(): { store: StructuralRecordStore; writes: WriteStructuralGen
         fileCount: input.records.length,
       });
     },
-    async readGeneration(): Promise<ReturnType<typeof ok<StructuralGeneration | undefined>>> {
-      return ok(undefined);
-    },
-    async readRecords(_input: ReadStructuralRecordsInput): Promise<ReturnType<typeof ok<readonly SourceStructuralRecord[]>>> {
-      return ok([]);
-    },
-    async readFingerprints(_input: ReadStructuralRecordsInput): Promise<ReturnType<typeof ok<readonly StructuralFingerprint[]>>> {
-      return ok([]);
+    async readEvidence(_input: ReadStructuralEvidenceInput): Promise<ReturnType<typeof err<never>>> {
+      return err(appError('INVALID_INPUT', 'no stored structural generation for this identity: index the workspace before querying it'));
     },
     async listGenerations(): Promise<ReturnType<typeof ok<readonly StructuralGeneration[]>>> {
       return ok([]);

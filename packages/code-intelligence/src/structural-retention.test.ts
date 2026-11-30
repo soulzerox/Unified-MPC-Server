@@ -47,14 +47,8 @@ function fakeStore(generations: readonly StructuralGeneration[]): {
     async writeGeneration() {
       return err(appError('INVALID_INPUT', 'unused'));
     },
-    async readGeneration() {
-      return ok(undefined);
-    },
-    async readRecords() {
-      return ok([]);
-    },
-    async readFingerprints() {
-      return ok([]);
+    async readEvidence() {
+      return err(appError('INVALID_INPUT', 'unused'));
     },
     async listGenerations(input) {
       calls.push(input);

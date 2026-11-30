@@ -10,8 +10,8 @@ import {
   sameStructuralIdentity,
   structuralGenerationId,
   type ListStructuralGenerationsInput,
-  type ReadStructuralRecordsInput,
-  type StructuralFingerprint,
+  type ReadStructuralEvidenceInput,
+  type StructuralEvidenceSlice,
   type StructuralGeneration,
   type SourceStructuralRecord,
   type StructuralRecordStore,
@@ -30,6 +30,9 @@ import type { SqliteDatabase } from './database.js';
  * of an identity that already has a generation.
  */
 const MAX_READ_LIMIT = 2_000;
+
+/** The six identity fields, in the order `structuralGenerationId` derives from. */
+const EVIDENCE_IDENTITY_FIELDS = ['repository_id', 'manifest_id', 'revision_id', 'commit_sha', 'tree_oid', 'ref'] as const;
 
 export interface SqliteStructuralRecordStoreOptions {
   /** Injected so a test can pin `written_at`; defaults to the wall clock. */
@@ -52,24 +55,12 @@ interface GenerationRow {
   readonly skipped_reasons: string | null;
 }
 
-interface FingerprintRow {
-  readonly path: string;
-  readonly fingerprint: string;
-}
-
 function invalid(message: string): Result<never> {
   return err(appError('INVALID_INPUT', message));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
-}
-
-function validateGenerationId(generationId: unknown): Result<string> {
-  if (typeof generationId !== 'string' || generationId.length === 0) {
-    return invalid('structural generation id is required');
-  }
-  return ok(generationId);
 }
 
 function validateLimit(limit: unknown): Result<number> {
@@ -231,58 +222,117 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore, Struc
     }
   }
 
-  public readGeneration(identity: WriteStructuralGenerationInput['identity']): Promise<Result<StructuralGeneration | undefined>> {
+  /**
+   * The generation's coverage and one page of its records, from one snapshot.
+   *
+   * The identity resolution, the generation row, the page and the completeness probe are all
+   * statements inside one `BEGIN DEFERRED`, so a delete plus re-index cannot make them describe
+   * two extractions: the metadata belongs to the rows that come back, and the probe asks about
+   * the same tree the page came from. A page at the ceiling with a row past it refuses rather
+   * than returning a prefix the caller cannot distinguish from a whole answer.
+   *
+   * The request is checked before the snapshot opens: a bad path or an unbounded limit is a bad
+   * question, and answering "nothing indexed here" would hide it behind the wrong refusal.
+   */
+  public readEvidence(input: ReadStructuralEvidenceInput): Promise<Result<StructuralEvidenceSlice>> {
     try {
-      const row = this.database.connection
-        .prepare('SELECT * FROM structural_record_generations WHERE generation_id = ?')
-        .get(structuralGenerationId(identity));
-      if (row === undefined) return Promise.resolve(ok(undefined));
-      const version = (row as { readonly schema_version?: unknown }).schema_version;
-      if (version !== STRUCTURAL_RECORD_SCHEMA_VERSION) {
-        return Promise.resolve(invalid(`structural generation was stored with schema version ${String(version)}; this build reads version ${STRUCTURAL_RECORD_SCHEMA_VERSION}`));
-      }
-      const skipped = parseStoredSkipped(row as unknown as GenerationRow);
-      if (!skipped.ok) return Promise.resolve(skipped);
-      const reasons = parseStoredReasons(row as unknown as GenerationRow, skipped.value);
-      if (!reasons.ok) return Promise.resolve(reasons);
-      return Promise.resolve(ok(toGeneration(row, skipped.value, reasons.value)));
-    } catch (error) {
-      return Promise.resolve(err(appError('INTERNAL_ERROR', `structural generation read failed: ${describe(error)}`)));
-    }
-  }
+      const requested = this.evidenceRequest(input);
+      if (!requested.ok) return Promise.resolve(requested);
 
-  public readRecords(input: ReadStructuralRecordsInput): Promise<Result<readonly SourceStructuralRecord[]>> {
-    try {
       return Promise.resolve(this.inReadSnapshot(() => {
-        const bounded = this.bound(input);
-        if (!bounded.ok) return bounded;
+        const generation = this.evidenceGeneration(input.identity);
+        if (!generation.ok) return generation;
+        const generationId = generation.value.generationId;
 
-        const rows = this.rows(bounded.value, 'payload');
-        const records: SourceStructuralRecord[] = [];
-        for (const row of rows) {
-          const parsed = parseRecord((row as unknown as { readonly payload: string }).payload);
-          if (!parsed.ok) return parsed;
-          records.push(parsed.value);
+        if ('paths' in requested.value) {
+          const { paths } = requested.value;
+          if (paths.length === 0) return ok({ generation: generation.value, records: [] });
+          const filtered = this.rows({ generationId, limit: paths.length, paths }, 'payload');
+          return this.toRecords(generation.value, filtered);
         }
-        return ok(records);
+
+        const { limit } = requested.value;
+        const page = this.toRecords(generation.value, this.rows({ generationId, limit }, 'payload'));
+        if (!page.ok) return page;
+        if (page.value.records.length < limit) return page;
+
+        // A full page means the generation may hold more: one keyset probe answers that without
+        // reading the rest, so the ceiling is `limit + 1` rows regardless of repository size.
+        // The probe shares this snapshot, so it asks about the page's own extraction.
+        const cursor = page.value.records.at(-1)?.path;
+        if (cursor === undefined) return page;
+        const beyond = this.rows({ generationId, limit: 1, afterPath: cursor }, 'path');
+        if (beyond.length > 0) {
+          return invalid(`structural generation ${generationId} holds more than ${limit} files: pass the paths you need`);
+        }
+        return page;
       }));
     } catch (error) {
-      return Promise.resolve(err(appError('INTERNAL_ERROR', `structural record read failed: ${describe(error)}`)));
+      return Promise.resolve(err(appError('INTERNAL_ERROR', `structural evidence read failed: ${describe(error)}`)));
     }
   }
 
-  public readFingerprints(input: ReadStructuralRecordsInput): Promise<Result<readonly StructuralFingerprint[]>> {
-    try {
-      return Promise.resolve(this.inReadSnapshot(() => {
-        const bounded = this.bound(input);
-        if (!bounded.ok) return bounded;
-
-        const rows = this.rows(bounded.value, 'path, fingerprint') as unknown as readonly FingerprintRow[];
-        return ok(rows.map((row) => ({ path: row.path, fingerprint: row.fingerprint })));
-      }));
-    } catch (error) {
-      return Promise.resolve(err(appError('INTERNAL_ERROR', `structural fingerprint read failed: ${describe(error)}`)));
+  /** The bounded request, validated before any statement runs. */
+  private evidenceRequest(
+    input: ReadStructuralEvidenceInput,
+  ): Result<{ readonly paths: readonly string[] } | { readonly limit: number }> {
+    if (input.paths !== undefined) {
+      // Bounded by the same ceiling as a page: one placeholder per path, so an unbounded filter
+      // would turn into SQLITE_TOOMANYVARIABLES instead of a refusal.
+      if (!Array.isArray(input.paths) || input.paths.length > MAX_READ_LIMIT) {
+        return invalid(`structural evidence read accepts at most ${MAX_READ_LIMIT} paths`);
+      }
+      for (const recordPath of input.paths) {
+        const valid = validateRecordPath(recordPath);
+        if (!valid.ok) return valid;
+      }
+      return ok({ paths: input.paths });
     }
+    const limit = validateLimit(input.limit);
+    if (!limit.ok) return limit;
+    return ok({ limit: limit.value });
+  }
+
+  /** The generation for this identity, or the one refusal that covers "nothing indexed here". */
+  private evidenceGeneration(identity: ReadStructuralEvidenceInput['identity']): Result<StructuralGeneration> {
+    if (typeof identity !== 'object' || identity === null) {
+      return invalid('structural evidence read needs an identity');
+    }
+    for (const field of EVIDENCE_IDENTITY_FIELDS) {
+      const value = (identity as unknown as Record<string, unknown>)[field];
+      if (typeof value !== 'string' || value.length === 0) {
+        return invalid(`structural evidence read needs a ${field}`);
+      }
+    }
+    const generationId = structuralGenerationId(identity);
+    const row = this.database.connection
+      .prepare('SELECT * FROM structural_record_generations WHERE generation_id = ?')
+      .get(generationId);
+    if (row === undefined) {
+      return invalid('no stored structural generation for this identity: index the workspace before querying it');
+    }
+    const version = (row as { readonly schema_version?: unknown }).schema_version;
+    if (version !== STRUCTURAL_RECORD_SCHEMA_VERSION) {
+      return invalid(`structural generation was stored with schema version ${String(version)}; this build reads version ${STRUCTURAL_RECORD_SCHEMA_VERSION}`);
+    }
+    const skipped = parseStoredSkipped(row as unknown as GenerationRow);
+    if (!skipped.ok) return skipped;
+    const reasons = parseStoredReasons(row as unknown as GenerationRow, skipped.value);
+    if (!reasons.ok) return reasons;
+    return ok(toGeneration(row, skipped.value, reasons.value));
+  }
+
+  private toRecords(
+    generation: StructuralGeneration,
+    rows: readonly Record<string, unknown>[],
+  ): Result<StructuralEvidenceSlice> {
+    const records: SourceStructuralRecord[] = [];
+    for (const row of rows) {
+      const parsed = parseRecord((row as unknown as { readonly payload: string }).payload);
+      if (!parsed.ok) return parsed;
+      records.push(parsed.value);
+    }
+    return ok({ generation, records });
   }
 
   public listGenerations(input: ListStructuralGenerationsInput): Promise<Result<readonly StructuralGeneration[]>> {
@@ -449,59 +499,6 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore, Struc
     } finally {
       connection.exec('ROLLBACK;');
     }
-  }
-
-  private bound(input: ReadStructuralRecordsInput): Result<{
-    generationId: string;
-    limit: number;
-    paths?: readonly string[];
-    afterPath?: string;
-  }> {
-    const generationId = validateGenerationId(input.generationId);
-    if (!generationId.ok) return generationId;
-    const limit = validateLimit(input.limit);
-    if (!limit.ok) return limit;
-    // The write path refuses an empty generation, so every stored row has at least one record.
-    // That is not the same as "a page with no rows means the id is wrong": `paths` and
-    // `afterPath` narrow the page, and `paths: []` short-circuits, so an empty page for a
-    // correct id is a real outcome. This probe answers only whether the id is stored — a
-    // deleted generation refuses the whole read here instead of answering an empty page.
-    const known = this.database.connection
-      .prepare('SELECT schema_version FROM structural_record_generations WHERE generation_id = ?')
-      .get(generationId.value);
-    if (known === undefined) {
-      return invalid(`structural generation ${generationId.value} is not stored`);
-    }
-    // The version must describe the rows that come back, so it is read here and the payload
-    // read runs in the same snapshot (`inReadSnapshot`). It is not immutable: deleting and
-    // reindexing under the same identity rewrites this row, so a version checked in one
-    // statement and used to parse rows read in another would be a silent misread.
-    const storedVersion = (known as { readonly schema_version?: unknown }).schema_version;
-    if (storedVersion !== STRUCTURAL_RECORD_SCHEMA_VERSION) {
-      return invalid(`structural generation ${generationId.value} was stored with schema version ${String(storedVersion)}; this build reads version ${STRUCTURAL_RECORD_SCHEMA_VERSION}`);
-    }
-    if (input.afterPath !== undefined) {
-      const cursor = validateRecordPath(input.afterPath);
-      if (!cursor.ok) return cursor;
-    }
-    if (input.paths !== undefined) {
-      // Bounded by the same ceiling as `limit`: one placeholder per path, so an
-      // unbounded filter would turn into SQLITE_TOOMANYVARIABLES (an internal
-      // error) instead of a refusal.
-      if (input.paths.length > MAX_READ_LIMIT) {
-        return invalid(`structural record read accepts at most ${MAX_READ_LIMIT} paths`);
-      }
-      for (const recordPath of input.paths) {
-        const valid = validateRecordPath(recordPath);
-        if (!valid.ok) return valid;
-      }
-    }
-    return ok({
-      generationId: generationId.value,
-      limit: limit.value,
-      ...(input.paths === undefined ? {} : { paths: input.paths }),
-      ...(input.afterPath === undefined ? {} : { afterPath: input.afterPath }),
-    });
   }
 
   private rows(

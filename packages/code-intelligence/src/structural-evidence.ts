@@ -59,59 +59,33 @@ export interface StructuralEvidence {
  * There is no "latest generation" fallback: a query answered from a newer tree would be
  * evidence about code the caller is not looking at. Missing evidence is an error, not an
  * empty list, so a consumer cannot report "no symbols" for a repository nobody indexed.
+ *
+ * One `readEvidence` call, not a generation read plus a page plus a probe: the coverage, the
+ * records and the completeness refusal have to describe one extraction, and only the store can
+ * hold them in one snapshot.
  */
 export async function loadStructuralEvidence(
   input: LoadStructuralEvidenceInput,
 ): Promise<Result<StructuralEvidence>> {
-  const generation = await input.store.readGeneration(input.identity);
-  if (!generation.ok) return generation;
-  if (generation.value === undefined) {
+  // Refused before the store is touched: a caller with more paths than the ceiling is asking
+  // for a whole repository by name, which the bounded shape does not offer.
+  if (input.paths !== undefined && input.paths.length > MAX_EVIDENCE_FILES) {
     return err(appError(
       'INVALID_INPUT',
-      'no stored structural generation for this identity: index the workspace before querying it',
+      `a structural evidence read accepts at most ${MAX_EVIDENCE_FILES} paths`,
     ));
   }
-  const generationId = generation.value.generationId;
+
+  const slice = await input.store.readEvidence({
+    identity: input.identity,
+    ...(input.paths === undefined ? { limit: MAX_EVIDENCE_FILES } : { paths: input.paths }),
+  });
+  if (!slice.ok) return slice;
+  const { generation } = slice.value;
   const coverage = {
-    ...(generation.value.skippedPaths === undefined
+    ...(generation.skippedPaths === undefined
       ? {}
-      : { skippedPaths: generation.value.skippedPaths, skippedTruncated: generation.value.skippedTruncated === true }),
+      : { skippedPaths: generation.skippedPaths, skippedTruncated: generation.skippedTruncated === true }),
   };
-
-  if (input.paths !== undefined) {
-    if (input.paths.length > MAX_EVIDENCE_FILES) {
-      return err(appError(
-        'INVALID_INPUT',
-        `a structural evidence read accepts at most ${MAX_EVIDENCE_FILES} paths`,
-      ));
-    }
-    if (input.paths.length === 0) return ok({ generationId, records: [], ...coverage });
-    const page = await input.store.readRecords({
-      generationId,
-      paths: input.paths,
-      limit: input.paths.length,
-    });
-    if (!page.ok) return page;
-    return ok({ generationId, records: page.value, ...coverage });
-  }
-
-  const first = await input.store.readRecords({ generationId, limit: MAX_EVIDENCE_FILES });
-  if (!first.ok) return first;
-  if (first.value.length < MAX_EVIDENCE_FILES) {
-    return ok({ generationId, records: first.value, ...coverage });
-  }
-
-  // A full page means the generation may hold more. One keyset probe answers that
-  // without reading the rest, so the ceiling is 2001 rows regardless of repository size.
-  const cursor = first.value.at(-1)?.path;
-  if (cursor === undefined) return ok({ generationId, records: first.value, ...coverage });
-  const probe = await input.store.readRecords({ generationId, afterPath: cursor, limit: 1 });
-  if (!probe.ok) return probe;
-  if (probe.value.length > 0) {
-    return err(appError(
-      'INVALID_INPUT',
-      `structural generation ${generationId} holds more than ${MAX_EVIDENCE_FILES} files: pass the paths you need`,
-    ));
-  }
-  return ok({ generationId, records: first.value, ...coverage });
+  return ok({ generationId: generation.generationId, records: slice.value.records, ...coverage });
 }

@@ -75,7 +75,13 @@ export interface IndexHandoffRequest {
 
 export interface BuildIndexHandoffInput {
   readonly identity: CanonicalSourceIdentity;
-  /** The generation's fingerprints, as `readFingerprints` returns them. */
+  /**
+   * The generation's fingerprints.
+   *
+   * The store no longer answers fingerprints on their own: a caller reads records through
+   * `readEvidence` and takes `path` and `fingerprint` from each one, so the paths fenced here
+   * are the paths that evidence read returned.
+   */
   readonly fingerprints: readonly StructuralFingerprint[];
   readonly deletedPaths?: readonly string[];
   /**

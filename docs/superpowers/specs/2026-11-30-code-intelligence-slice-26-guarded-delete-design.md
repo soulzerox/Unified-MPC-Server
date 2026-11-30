@@ -22,8 +22,9 @@ re-index C        -> probe finds nothing -> INSERT succeeds
 ```
 
 - **A delete needs no rule change.** “One generation per identity” is already enforced only against
-  a live row, so it becomes “one generation per identity at a time” the moment a delete exists. The
-  docstring and refusal message are the only things that read as if deletion were impossible.
+  a live row, so it becomes “one generation per identity at a time” the moment a delete exists. What
+  is left is prose that reads as if deletion were impossible — two docstrings, two refusal/absence
+  messages and two “could never be corrected” notes elsewhere; they are enumerated below.
 - **The duplicate-write refusal must survive the slice.** It is the only thing stopping a
   disagreeing re-extraction from overwriting evidence that a Project or Goal is currently reading.
   Relaxing it, or replacing the probe with `INSERT OR REPLACE`, would turn a deletion feature into a
@@ -68,6 +69,20 @@ export interface StructuralGenerationDeletion {
 
 `StructuralRecordStore` keeps its current surface, and its `ponytail:` note is replaced by a sentence
 saying why the delete is deliberately not part of it.
+
+This is a type-surface narrowing, not an enforcement boundary, and the design says so rather than
+claiming more:
+
+- the guarded function receives the deletion port as an argument, so its caller necessarily holds a
+  reference to that port and can call it directly. What the split buys is that the port is not handed
+  to every consumer of the store, and that it is not reachable from `StructuralRecordStore`.
+- `packages/storage/src/index.ts:49` wildcard-exports `structural-record-repository.ts`, whose
+  adapter class is exported at line 171, so anything added to that file is public `@unified-mpc/storage`
+  API. The implementation must therefore either keep the delete method off the exported adapter
+  (a separate, unexported class wired at the composition root) or accept that the port is public.
+
+The honest statement is “there is no delete on the port every consumer already holds”, not “there is
+no public delete”.
 
 - Scoped to `repositoryId`: `WHERE generation_id = ? AND repository_id = ?`. The only producer of
   delete candidates, `planStructuralGenerationRetention`, is repository-scoped, so a transposed or
@@ -157,10 +172,18 @@ refusal.
   substrate, not here.
 - **`truncated` plans remain possible**, so a caller that deletes everything a truncated plan lists
   still misses generations past the page. Deletion does not fix that ceiling.
+- **Reads are not atomic with a delete, and their fail-closed comments stop being true.** Two windows
+  exist. `loadStructuralEvidence` calls `readGeneration` and then `readRecords`, so a delete plus
+  reindex between the two awaits yields one extraction's metadata with another extraction's records
+  under one id. Across connections, `readRecords`/`readFingerprints` probe existence in `bound()` and
+  read rows in a separate statement, so a delete committing between them returns `ok([])` for a
+  generation that existed at the probe — precisely the empty-list-means-missing case
+  `structural-evidence.ts` documents as an error. The slice does not close either window; it records
+  them so an empty page is not read as proof.
 
 ## Docblocks this slice obliges the implementation to update
 
-Six places assert the invariant that deletion changes, not one:
+Eight places assert the invariant that deletion changes, not one:
 
 - `packages/code-intelligence/src/structural-record-store.ts:17-19` — “an identity has exactly one
   stored generation — a second write is refused rather than merged”, and the pinning promise above.
@@ -174,6 +197,11 @@ Six places assert the invariant that deletion changes, not one:
   generation and there is no delete”.
 - `packages/storage/src/structural-record-repository.ts:326` — the refusal message “a generation is
   never rewritten”.
+- `packages/code-intelligence/src/structural-index.ts:175-176` — an empty generation “could never” be
+  corrected because “the identity is immutable and a rewrite is refused”; a deleted identity is
+  writable again.
+- `packages/storage/src/structural-record-repository.ts:391-392` — “an empty generation cannot exist …
+  a page with no rows means the id is wrong”, which the delete-enabled read race above invalidates.
 
 ## Tests
 
@@ -187,6 +215,10 @@ Each guard fails when removed:
 - a failed reference read deletes nothing;
 - a non-boolean `value` and a bare boolean are refused;
 - the duplicate-write refusal still holds for a generation that is stored.
+
+Not covered by a test, because closing it needs a shared transaction the ports do not offer: a delete
+committing between a read's existence probe and its row read. The slice records it as a limit instead
+of pretending a test can pin it.
 
 The one test that does not guard a branch, and is included as a statement of the contract rather
 than as a mutation target, is the round trip: delete, then write the same identity again and read it

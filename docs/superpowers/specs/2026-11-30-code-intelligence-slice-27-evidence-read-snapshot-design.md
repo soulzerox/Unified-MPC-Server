@@ -32,31 +32,36 @@ inside `readRecords` can close.
 **One port method answers the whole bounded evidence read, from one snapshot.**
 
 ```ts
-/** The bounded read the subsystem actually makes: coverage, a page, and whether it was cut. */
+/** The bounded read the subsystem actually makes: coverage plus at most `limit` records. */
 readEvidence(input: ReadStructuralEvidenceInput): Promise<Result<StructuralEvidenceSlice>>;
 
 export interface ReadStructuralEvidenceInput {
   readonly identity: CanonicalSourceIdentity;
   /** Exactly these paths, or a keyed page when omitted. */
   readonly paths?: readonly string[];
-  /** The page ceiling. Bounded by MAX_EVIDENCE_FILES at the caller. */
-  readonly limit: number;
+  /**
+   * The page ceiling. Required when `paths` is omitted and not consulted when it is present:
+   * a `paths` request is bounded by `MAX_EVIDENCE_FILES` instead, at the caller.
+   */
+  readonly limit?: number;
 }
 
 export interface StructuralEvidenceSlice {
   readonly generation: StructuralGeneration;
   readonly records: readonly SourceStructuralRecord[];
-  /**
-   * True when rows exist past what was returned: a full page with at least one more row, or a
-   * `paths` request that could not be answered in full. False only when the answer is whole.
-   */
-  readonly more: boolean;
 }
 ```
 
-The adapter answers all of it inside one `BEGIN DEFERRED`: identity → id, the generation row, the
-page, and — only when the page is full — the keyset probe. One snapshot means the metadata, the page
-and the probe are the same extraction, so `more` is a statement about the rows that came back.
+There is no `more` flag and no partial answer. The adapter answers all of it inside one
+`BEGIN DEFERRED`: identity → id, the generation row, the page, and — only when the page is full —
+the keyset probe. If the probe finds a row past the ceiling the call refuses, exactly as the
+consumer refuses today, so a short answer still cannot pass as a complete generation. A
+`paths` request returns the stored subset and never refuses for size: a named path that is not
+stored is simply absent, and the caller already bounds the request.
+
+The alternative — return 2000 rows plus `more: true` — was rejected: it moves the completeness
+decision to the caller, which is the shape that produced the failure this slice exists to close, and
+the subsystem's rule is to refuse a short answer rather than flag it.
 
 Identity-scoped, not id-scoped, on purpose. The consumer starts from an identity and today resolves
 it with a separate `readGeneration` call; keeping that split would preserve a window between the
@@ -96,9 +101,14 @@ page, a cursor and a `paths` filter is unchanged; only the interface that reache
 
 - unknown identity → `INVALID_INPUT`, "index the workspace before querying it" (as today);
 - `paths` longer than `MAX_EVIDENCE_FILES` → `INVALID_INPUT`, before the store is touched;
-- `paths: []` → an empty answer with coverage, no store call (as today);
-- a page at the ceiling with a row past it → `more: true` (`limit: 0` and any non-positive or
-  non-integer limit refuse as `INVALID_INPUT`, as `readRecords` already does);
+- `paths: []` → an empty answer with the coverage read from the generation row. It still resolves the
+  identity, because coverage comes from that row and an unindexed identity must refuse — today's
+  function does the same, its short-circuit comes after `readGeneration`;
+- a page at the ceiling with a row past it → `INVALID_INPUT`, "holds more than 2000 files: pass the
+  paths you need" — the same refusal and the same message the consumer issues today, so the meaning
+  is preserved and no partial page escapes as complete;
+- `limit` that is absent when `paths` is absent, `0`, negative, or non-integer →
+  `INVALID_INPUT`, before the store is touched (today's `validateLimit` range, 1..2000);
 - an id that is not stored → `INVALID_INPUT`; a deleted generation refuses the whole read instead of
   answering an empty page.
 
@@ -110,19 +120,23 @@ promise across two calls.
 
 ```text
 1. `paths` shape and ceiling   -> INVALID_INPUT   (no store call)
-2. identity shape              -> INVALID_INPUT   (no store call)
+2. identity shape, and `limit` when `paths` is absent -> INVALID_INPUT (no store call)
 3. generation row for identity -> INVALID_INPUT   (nothing indexed / deleted)
 4. records (paths or page)     -> the read's own error
-5. page at ceiling             -> probe for `more`, same snapshot
+5. page at ceiling             -> probe in the same snapshot; a row past it -> INVALID_INPUT
 ```
+
+Step 3 runs for every shape, `paths: []` and `paths` alike: the coverage in the answer comes from
+that row, and it is also what refuses an identity nobody indexed.
 
 ## Honest limits
 
 - **Two calls can still disagree.** A delete plus re-index between two `readEvidence` calls serves two
   extractions under one id. Closing that needs a caller-held transaction or a pinned lease, which the
   port does not offer, and a consumer that needs it must re-read and compare ids itself.
-- **`more` is about the page, not discovery.** A `paths` request that names 2000 paths gets `more:
-  false` even if the generation holds 50 000 files; the ceiling is the caller's.
+- **Completeness is a refusal, not a flag.** A repository above the ceiling is unreadable as a whole
+  generation and must be read by path, exactly as today. The ceiling is a property of the read, not
+  a truncation the caller has to notice.
 - **One extra query per read at the ceiling.** The probe still runs only when the page is full.
 - **The reader still cannot see a concurrent writer's intent**, only its effect: SQLite's snapshot
   isolation gives a consistent view, not a lock.
@@ -144,6 +158,9 @@ Coordinates are base `f48d2011`; locate by the quoted sentence.
   and `inReadSnapshot` prose now describe the implementation of `readEvidence`.
 - `packages/code-intelligence/src/structural-query.ts` and `structural-diff.ts` — any sentence that
   says a consumer reads "a page and a probe" or that a read is "one snapshot per call".
+- `packages/code-intelligence/src/index-handoff.ts:78` — "The generation's fingerprints, as
+  `readFingerprints` returns them" names a method this slice removes; it must say where callers get
+  fingerprints instead.
 
 ## Tests
 
@@ -153,9 +170,10 @@ Each fails when the behaviour is removed:
   between calls cannot make `readEvidence` answer mixed metadata and rows (integration test against
   the SQLite adapter: delete + re-index from another connection between two `readEvidence` calls
   yields two different ids-or-extractions, never a mixed answer within one);
-- a full page with one more row → `more: true`; a short page → `more: false`;
-- a `paths` request filters, refuses over the ceiling, and `paths: []` answers nothing without a
-  store call;
+- a full page with one more row refuses with `INVALID_INPUT` and does not read the rest; a page
+  exactly at the ceiling with no row past it answers; a short page answers;
+- a `paths` request filters, refuses over the ceiling, and `paths: []` answers nothing while still
+  resolving the identity;
 - an unknown identity and a deleted generation both refuse with `INVALID_INPUT`, and neither answers
   an empty page;
 - the adapter still refuses a malformed stored row (bad schema version, non-JSON skipped list) rather

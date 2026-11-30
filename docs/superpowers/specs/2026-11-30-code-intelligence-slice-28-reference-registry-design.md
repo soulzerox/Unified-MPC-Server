@@ -208,6 +208,16 @@ Locate by the quoted sentence; coordinates move as the file grows.
 - `packages/code-intelligence/src/structural-retention.ts` — “This is a type-surface narrowing, not
   an enforcement boundary” now has a second line of defence: the foreign key refuses the delete in
   SQL as well, so the narrowing is no longer the only thing between a caller and shared evidence.
+- `packages/code-intelligence/src/structural-record-store.ts` — “the store itself cannot tell a safe
+  delete from an unsafe one … the storage adapter's `deleteGeneration` is public and asks nothing”
+  is the sentence this slice falsifies: the adapter's delete now asks the database, which refuses a
+  pinned generation. It must say what remains true — nothing in production calls the guarded
+  function yet — without claiming the bypass.
+- `packages/code-intelligence/src/structural-record-store.ts` — “That is a type-surface narrowing,
+  not an enforcement boundary: the storage adapter class is exported and its delete is public, so
+  anything holding the adapter can still delete without the reference check” stops holding once the
+  foreign key is in place: holding the adapter still bypasses the *application* check, and no longer
+  bypasses the *database* one.
 - `packages/storage/src/structural-record-repository.ts` — the class docblock (if it lists the ports
   the adapter implements) gains the reference registry; the deletion method's docblock says the
   foreign key also refuses a referenced generation.

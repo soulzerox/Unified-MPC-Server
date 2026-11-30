@@ -31,7 +31,9 @@ export interface ThaiRagIndexGeneration {
   readonly migrationGeneration: number;
 }
 
-const INVALID_GENERATION_MESSAGE = 'Thai-RAG index generation is invalid: lexical fields must be integers, and embedding fields must be absent or a non-blank model with a positive integer dimension';
+const INVALID_GENERATION_SHAPE_MESSAGE = 'Thai-RAG index generation must be a plain object';
+const INVALID_GENERATION_LEXICAL_MESSAGE = 'Thai-RAG index generation lexical fields must be integers';
+const INVALID_GENERATION_VECTOR_MESSAGE = 'Thai-RAG index generation embedding fields must be absent, or a non-blank string model with a positive integer dimension';
 
 /**
  * A generation change split into the channel that owns freshness and the
@@ -148,9 +150,8 @@ export class ThaiRagWorkspaceManifestStore {
   ): Promise<Result<ThaiRagWorkspaceManifest>> {
     // Before the transform reads it: an untyped caller can pass null, and `classifyGenerationDrift`
     // would dereference it and throw out of a `Result`-returning method.
-    if (!isGeneration(generation)) {
-      return err(appError('INVALID_INPUT', INVALID_GENERATION_MESSAGE));
-    }
+    const refusal = generationRefusal(generation);
+    if (refusal !== null) return err(appError('INVALID_INPUT', refusal));
     return this.update(workspaceId, (stored) => {
       const drift = classifyGenerationDrift(stored.generation, generation);
       return {
@@ -219,9 +220,8 @@ export class ThaiRagWorkspaceManifestStore {
     // Validated on the write path too. Embedding fields are optional as a pair, so a half-specified
     // generation type-checks; writing it would produce a manifest that every later `get` refuses,
     // and `ensure` cannot repair it because it reads first. Refuse before the bytes exist.
-    if (!isGeneration(stored.generation)) {
-      return err(appError('INVALID_INPUT', INVALID_GENERATION_MESSAGE));
-    }
+    const refusal = generationRefusal(stored.generation);
+    if (refusal !== null) return err(appError('INVALID_INPUT', refusal));
     try {
       await mkdir(namespace.root, { recursive: true });
       const temporaryPath = `${namespace.manifest}.tmp-${process.pid}-${randomUUID()}`;
@@ -320,13 +320,26 @@ function parseStoredManifest(value: unknown, workspaceId: CanonicalWorkspaceId):
 }
 
 function isGeneration(value: unknown): value is ThaiRagIndexGeneration {
-  if (!isRecord(value)) return false;
-  const vectorChannel = isVectorChannel(value.embeddingModel, value.embeddingDimension);
-  return Number.isInteger(value.providerSchemaVersion)
-    && vectorChannel
-    && Number.isInteger(value.chunkingVersion)
-    && Number.isInteger(value.indexGeneration)
-    && Number.isInteger(value.migrationGeneration);
+  return generationRefusal(value) === null;
+}
+
+/**
+ * Why this value is not a generation, or `null` when it is one.
+ *
+ * Three causes, three messages: a non-record, a non-integer lexical field, and a malformed
+ * embedding pair are different mistakes, and the `Result` carries no other diagnostic.
+ */
+function generationRefusal(value: unknown): string | null {
+  if (!isRecord(value)) return INVALID_GENERATION_SHAPE_MESSAGE;
+  if (!Number.isInteger(value.providerSchemaVersion)
+    || !Number.isInteger(value.chunkingVersion)
+    || !Number.isInteger(value.indexGeneration)
+    || !Number.isInteger(value.migrationGeneration)) {
+    return INVALID_GENERATION_LEXICAL_MESSAGE;
+  }
+  return isVectorChannel(value.embeddingModel, value.embeddingDimension)
+    ? null
+    : INVALID_GENERATION_VECTOR_MESSAGE;
 }
 
 /** Both absent (lexical-only) or both well formed; a half-specified pair is neither. */

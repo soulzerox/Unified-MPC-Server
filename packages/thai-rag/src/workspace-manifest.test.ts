@@ -146,8 +146,9 @@ describe('ThaiRagWorkspaceManifestStore', () => {
     const dataRoot = await root();
     const store = new ThaiRagWorkspaceManifestStore(dataRoot);
     expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
-    expect(await store.restore(WORKSPACE, null as unknown as ThaiRagIndexGeneration))
-      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    const refused = await store.restore(WORKSPACE, null as unknown as ThaiRagIndexGeneration);
+    // The restore pre-check shares the classification with the write path, so it names the same cause.
+    expect(refused.ok ? '' : refused.error.message).toBe('Thai-RAG index generation must be a plain object');
   });
 
   it('keeps isGenerationCompatible as the conjunction of both channels', () => {
@@ -230,7 +231,10 @@ describe('ThaiRagWorkspaceManifestStore', () => {
     // The premise of the stored-side check below: restore persists the caller's generation
     // verbatim, whitespace included. If a later change normalises on write, this fails and the
     // second restore no longer proves anything.
-    expect(padded.value.generation.embeddingModel).toBe('  embeddinggemma-2-Q8_0  ');
+    // Read back through the store, not the returned object: only the bytes on disk prove the
+    // stored side of the comparison is exercised.
+    const onDisk = await store.get(WORKSPACE);
+    expect(onDisk.ok && onDisk.value?.generation.embeddingModel).toBe('  embeddinggemma-2-Q8_0  ');
 
     // The padded name is now on disk: the stored side must be trimmed too, or every later
     // unpadded restore would claim a rebuild for the same embedding.
@@ -363,20 +367,28 @@ describe('ThaiRagWorkspaceManifestStore', () => {
     }
   });
 
-  it('names the real cause when a write-path generation is malformed', async () => {
+  it('names which part of a write-path generation is malformed', async () => {
     const dataRoot = await root();
     const store = new ThaiRagWorkspaceManifestStore(dataRoot);
-    const refused = await store.ensure(WORKSPACE, {
-      providerSchemaVersion: 1,
-      embeddingModel: 'x',
-      embeddingDimension: 0,
-      chunkingVersion: 2,
-      indexGeneration: 3,
-      migrationGeneration: 1,
-    });
-    expect(refused.ok).toBe(false);
-    expect(refused.ok ? '' : refused.error.message)
-      .toBe('Thai-RAG index generation is invalid: lexical fields must be integers, and embedding fields must be absent or a non-blank model with a positive integer dimension');
+    const lexical = { providerSchemaVersion: 1, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 };
+
+    // A non-record has no fields to describe, so it must not be told about field rules.
+    // An array is an object in JS but not a record, so the message says *plain* object.
+    for (const notARecord of [null, [], 'generation', 7]) {
+      const refused = await store.ensure(WORKSPACE, notARecord as unknown as ThaiRagIndexGeneration);
+      expect(refused.ok ? '' : refused.error.message).toBe('Thai-RAG index generation must be a plain object');
+    }
+
+    // A zero dimension and a non-string model are the same cause: a malformed pair.
+    const zeroDimension = await store.ensure(WORKSPACE, { ...lexical, embeddingModel: 'x', embeddingDimension: 0 });
+    expect(zeroDimension.ok ? '' : zeroDimension.error.message)
+      .toBe('Thai-RAG index generation embedding fields must be absent, or a non-blank string model with a positive integer dimension');
+    const numericModel = await store.ensure(WORKSPACE, { ...lexical, embeddingModel: 7, embeddingDimension: 768 } as unknown as ThaiRagIndexGeneration);
+    expect(numericModel.ok ? '' : numericModel.error.message)
+      .toBe('Thai-RAG index generation embedding fields must be absent, or a non-blank string model with a positive integer dimension');
+
+    const fractional = await store.ensure(WORKSPACE, { ...lexical, indexGeneration: 3.5 });
+    expect(fractional.ok ? '' : fractional.error.message).toBe('Thai-RAG index generation lexical fields must be integers');
   });
 
   it('refuses a half-specified generation before writing it', async () => {

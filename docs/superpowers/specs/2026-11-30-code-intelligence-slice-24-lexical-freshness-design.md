@@ -74,6 +74,12 @@ field. A manifest carrying
 any of these is refused as `CONFLICT` rather than repaired, because repairing it would invent an
 identity the provider never reported.
 
+The write path names the cause, in three messages rather than one: a non-record (including an
+array, which is an object in JS but not a record) is told it must be a **plain object** and is
+not told about field rules, a non-integer lexical field is not told about the embedding pair, and a
+malformed pair says the model must be a **string**. The read path stays deliberately generic —
+it cannot distinguish a malformed manifest from a foreign one without leaking stored contents.
+
 The same validation runs on the **write** path. Embedding fields are optional as a pair, so a
 half-specified generation type-checks; `ensure`/`restore` refuse it with `INVALID_INPUT` before any
 bytes are written. `restore` validates before it computes drift, so an untyped `null` generation is
@@ -93,4 +99,6 @@ embedding model is refused; a manifest without `vectorsNeedRebuild` reads as `fa
 `vectorsNeedRebuild` is refused; `classifyGenerationDrift` splits the two channels; each pending flag survives a restore that cannot
 prove its work was done and clears only when the caller asserts completion (`reindexCompleted`,
 `vectorsRebuilt`); a numeric model, a negative and a fractional dimension, and a fractional lexical
-field are all refused.
+field are all refused; each of the three write-path messages is pinned by its own cause, and the
+padded-model test reads the stored manifest back through `get` so a serialisation-time normalise
+fails instead of silently unpinning the stored-side trim.

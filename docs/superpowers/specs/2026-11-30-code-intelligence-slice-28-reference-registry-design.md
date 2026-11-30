@@ -153,8 +153,10 @@ The recording points therefore ship with the slices that create holders:
 3. INSERT ... ON CONFLICT DO NOTHING        -> acquired: false when it already existed
 ```
 
-Release skips step 2: a pin whose generation was deleted is already gone through the foreign key,
-and a release that first checked existence would refuse the retry it is supposed to answer.
+Release skips step 2 because the check would buy nothing. Under `ON DELETE RESTRICT` a referenced
+generation cannot be deleted, so a reference row cannot outlive its generation; and a release for a
+pin that is absent is the retry state it is supposed to answer, not an error. A release that first
+read the generation row would spend a lookup to reach the same `released: false`.
 
 ## Honest limits
 

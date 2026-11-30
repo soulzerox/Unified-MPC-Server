@@ -293,7 +293,14 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore, Struc
     return ok({ limit: limit.value });
   }
 
-  /** The generation for this identity, or the one refusal that covers "nothing indexed here". */
+  /**
+   * The generation for this identity, or the one refusal that covers "nothing indexed here".
+   *
+   * The existence probe: the write path refuses an empty generation, so every stored row has at
+   * least one record. That is not the same as "an empty page means the id is wrong" — a `paths`
+   * filter can legitimately match nothing, and `paths: []` asks for no records at all — so only
+   * a missing row, never an empty page, refuses the read.
+   */
   private evidenceGeneration(identity: ReadStructuralEvidenceInput['identity']): Result<StructuralGeneration> {
     if (typeof identity !== 'object' || identity === null) {
       return invalid('structural evidence read needs an identity');
@@ -480,13 +487,14 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore, Struc
   }
 
   /**
-   * Runs one read and the row query it validates against in the same snapshot.
+   * Runs a whole answer in one snapshot.
    *
-   * `bound` checks existence and schema version, then `rows` reads the payloads as a
-   * second statement. Without a transaction a writer between the two makes the check
-   * describe a different row than the one read — the version that was validated stops
-   * belonging to the rows that come back. WAL keeps readers from blocking writers, so
-   * the cost is a snapshot, not a lock.
+   * `readEvidence` is several statements — the identity's generation row, then the payloads,
+   * then possibly the probe — and without a transaction a writer between them makes the row
+   * describe a different extraction than the records that come back, or leaves the probe
+   * asking about a page that no longer exists. `BEGIN DEFERRED` takes the snapshot at the
+   * first read rather than at the call, so the cost is a snapshot, not a lock: WAL keeps the
+   * writer running while this reads.
    */
   private inReadSnapshot<T>(read: () => Result<T>): Result<T> {
     const connection = this.database.connection;

@@ -861,8 +861,8 @@ describe('SqliteStructuralRecordStore', () => {
       const first = await records.readEvidence({ identity, limit: 10 });
       if (!first.ok) throw new Error(first.error.message);
 
-      // The delete plus rewrite is the case the single snapshot exists for: between two calls
-      // the rows are replaced, and only the snapshot keeps one answer from spanning both.
+      // Two calls, so nothing joins them: the snapshot is per call, and these reads really are
+      // two extractions. What this pins is that the replacement answers under the same id.
       expect(await records.deleteGeneration({ repositoryId: identity.repository_id, generationId: firstWrite.value.generationId }))
         .toEqual({ ok: true, value: { deleted: true } });
       const replacement = record({ fingerprint: `sha256:${'7'.repeat(64)}` });
@@ -879,6 +879,86 @@ describe('SqliteStructuralRecordStore', () => {
       expect(second.value.generation.generationId).toBe(first.value.generation.generationId);
     } finally {
       database.close();
+    }
+  });
+
+  it('reads the row and the payloads from one snapshot, not one per statement', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'structural-snapshot-'));
+    const filename = join(root, 'records.sqlite');
+    // Two connections on one file: WAL lets the writer commit while the reader holds its
+    // snapshot, which is exactly the window a read without a transaction cannot survive.
+    const reader = new SqliteDatabase(filename);
+    const writer = new SqliteDatabase(filename);
+    try {
+      const readerStore = new SqliteStructuralRecordStore(reader, { now: (): Date => NOW });
+      const writerStore = new SqliteStructuralRecordStore(writer, { now: (): Date => NOW });
+
+      const original = record();
+      const written = await readerStore.writeGeneration({ identity, records: [original] });
+      if (!written.ok) throw new Error(written.error.message);
+
+      const replacement = [
+        record({ path: 'src/b.ts', fingerprint: `sha256:${'8'.repeat(64)}` }),
+        record({ path: 'src/c.ts', fingerprint: `sha256:${'9'.repeat(64)}` }),
+        record({ path: 'src/d.ts', fingerprint: `sha256:${'a'.repeat(64)}` }),
+      ];
+      let swapped = false;
+      // Both calls run their SQL synchronously, so the replacement is committed the moment
+      // this returns; only the promises settle later.
+      const swap = (): void => {
+        swapped = true;
+        void writerStore.deleteGeneration({ repositoryId: identity.repository_id, generationId: written.value.generationId });
+        void writerStore.writeGeneration({ identity, records: replacement });
+      };
+
+      const connection = new Proxy(reader.connection, {
+        get(target, property): unknown {
+          if (property !== 'prepare') {
+            const member = Reflect.get(target, property) as unknown;
+            return typeof member === 'function' ? member.bind(target) : member;
+          }
+          return (sql: string): unknown => {
+            const statement = target.prepare(sql);
+            if (!sql.includes('FROM structural_record_generations')) return statement;
+            // The identity row is the first read, so it is what anchors the snapshot. Swap the
+            // extraction after that row is answered and before the payloads are read: without
+            // the transaction the page would belong to the replacement while the row belongs
+            // to the original, which is the mixed answer a caller cannot detect.
+            return new Proxy(statement, {
+              get(statementTarget, statementProperty): unknown {
+                const member = Reflect.get(statementTarget, statementProperty) as unknown;
+                if (typeof member !== 'function') return member;
+                const bound = member.bind(statementTarget);
+                if (statementProperty !== 'get') return bound;
+                return (...args: unknown[]): unknown => {
+                  const row = bound(...args);
+                  if (!swapped) swap();
+                  return row;
+                };
+              },
+            });
+          };
+        },
+      });
+      const hooked = { get connection() { return connection; } } as unknown as SqliteDatabase;
+      const snapshotted = new SqliteStructuralRecordStore(hooked, { now: (): Date => NOW });
+
+      const slice = await snapshotted.readEvidence({ identity, limit: 10 });
+      if (!slice.ok) throw new Error(slice.error.message);
+
+      expect(swapped).toBe(true);
+      // The row says one file and the records are that one file's: the answer is one extraction.
+      expect(slice.value.generation.fileCount).toBe(1);
+      expect(slice.value.records).toEqual([original]);
+
+      // A later call sees the replacement, so the snapshot belonged to the call, not the handle.
+      const after = await readerStore.readEvidence({ identity, limit: 10 });
+      if (!after.ok) throw new Error(after.error.message);
+      expect(after.value.records.map((entry) => entry.path)).toEqual(['src/b.ts', 'src/c.ts', 'src/d.ts']);
+    } finally {
+      reader.close();
+      writer.close();
+      await rm(root, { recursive: true, force: true });
     }
   });
 

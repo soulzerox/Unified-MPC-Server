@@ -107,8 +107,10 @@ page, a cursor and a `paths` filter is unchanged; only the interface that reache
 - a page at the ceiling with a row past it → `INVALID_INPUT`, "holds more than 2000 files: pass the
   paths you need" — the same refusal and the same message the consumer issues today, so the meaning
   is preserved and no partial page escapes as complete;
-- `limit` that is absent when `paths` is absent, `0`, negative, or non-integer →
-  `INVALID_INPUT`, before the store is touched (today's `validateLimit` range, 1..2000);
+- `limit` that is absent when `paths` is absent, `0`, negative, non-integer, or above
+  `MAX_EVIDENCE_FILES` → `INVALID_INPUT`, before the store is touched. The adapter keeps its own
+  1..2000 range as well, so a caller that reaches `readEvidence` without the ceiling check still
+  cannot ask for more than the subsystem's maximum;
 - an id that is not stored → `INVALID_INPUT`; a deleted generation refuses the whole read instead of
   answering an empty page.
 
@@ -131,9 +133,12 @@ that row, and it is also what refuses an identity nobody indexed.
 
 ## Honest limits
 
-- **Two calls can still disagree.** A delete plus re-index between two `readEvidence` calls serves two
-  extractions under one id. Closing that needs a caller-held transaction or a pinned lease, which the
-  port does not offer, and a consumer that needs it must re-read and compare ids itself.
+- **Two calls can still disagree, and the id cannot tell you.** A delete plus re-index between two
+  `readEvidence` calls serves two extractions under *one id*, because the id is derived from the
+  identity and comes back the same. Closing that needs a caller-held transaction or a pinned lease,
+  which the port does not offer. A consumer that needs to know whether its two answers came from one
+  extraction must compare something inside them — `writtenAt`, or the records and fingerprints — and
+  even that is a heuristic, not a guarantee.
 - **Completeness is a refusal, not a flag.** A repository above the ceiling is unreadable as a whole
   generation and must be read by path, exactly as today. The ceiling is a property of the read, not
   a truncation the caller has to notice.

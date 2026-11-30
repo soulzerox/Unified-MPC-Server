@@ -22,10 +22,18 @@ import type { SourceStructuralRecord } from './structural-extractor.js';
  *
  * An identity has at most one *stored* generation — a second write is refused rather
  * than merged, because the store cannot tell a retry from a disagreeing re-extraction.
- * A deleted identity can be written again, and the id comes back the same, because the
- * id is the identity. That refusal is what keeps a disagreeing re-extraction from
- * overwriting evidence a Project or Goal is currently reading; the delete is the only
- * operation that removes it, and it asks who still holds it first.
+ * That refusal is what keeps a disagreeing re-extraction from overwriting evidence a
+ * Project or Goal is currently reading. A deleted identity can be written again, and the
+ * id comes back the same, because the id is the identity.
+ *
+ * A generation leaves the store only by an explicit delete, and the store itself cannot
+ * tell a safe delete from an unsafe one. `deleteStructuralGeneration` in
+ * `structural-retention.ts` asks a reference source before removing anything, but the
+ * storage adapter's `deleteGeneration` is public and asks nothing, and nothing in
+ * production calls the guarded function at this head — the wiring is a later slice. What
+ * exists is the mechanism, not an enforced guarantee: a holder that needs the bytes to
+ * survive has to be visible to the reference source, and the delete has to go through the
+ * guarded function to consult it.
  */
 
 export type { SourceStructuralRecord } from './structural-extractor.js';

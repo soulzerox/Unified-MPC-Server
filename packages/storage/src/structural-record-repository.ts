@@ -462,9 +462,9 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore, Struc
     if (!limit.ok) return limit;
     // The write path refuses an empty generation, so every stored row has at least one record.
     // That is not the same as "a page with no rows means the id is wrong": `paths` and
-    // `afterPath` narrow the page, and a generation can now be deleted, so an empty page for an
-    // id a caller read earlier is a real outcome. This probe answers whether the id is stored,
-    // and nothing about how many rows will come back.
+    // `afterPath` narrow the page, and `paths: []` short-circuits, so an empty page for a
+    // correct id is a real outcome. This probe answers only whether the id is stored — a
+    // deleted generation refuses the whole read here instead of answering an empty page.
     const known = this.database.connection
       .prepare('SELECT schema_version FROM structural_record_generations WHERE generation_id = ?')
       .get(generationId.value);

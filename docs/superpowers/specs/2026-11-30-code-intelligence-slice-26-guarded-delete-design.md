@@ -32,10 +32,15 @@ re-index C        -> probe finds nothing -> INSERT succeeds
 ## The guarantee deletion withdraws
 
 `structural-record-store.ts` promises that “a consumer that pins a generation keeps reading the same
-bytes”. Consumers pin **by `generationId`** — the code graph and the index handoff both hold ids, not
-rows. After a delete and a re-index, the same id serves a *different* extraction (`writtenAt` differs,
-and the records differ whenever the extractor changed). A pinned graph or handoff therefore silently
-becomes evidence about records it was never checked against.
+bytes”. Consumers pin **by `generationId`**, never by row. Known holders are the code graph
+(`code-graph-evidence.ts`), the index handoff (`index-handoff.ts`), `loadStructuralEvidence`
+(`StructuralEvidence.generationId`) and `reconcileDirtyPathHints`
+(`DirtyPathReconciliation.generationId`) — and that list is examples, not a registry, because any
+caller that stores a returned id is a holder the reference source must be able to report.
+
+After a delete and a re-index, the same id serves a *different* extraction (`writtenAt` differs, and
+the records differ whenever the extractor changed). A pinned graph, handoff or reconciliation
+therefore silently becomes evidence about records it was never checked against.
 
 That is accepted here, but it is the reason a delete must be guarded by a live reference check rather
 than offered as a plain store operation: a pin is exactly the state the reference source is supposed
@@ -43,16 +48,26 @@ to report.
 
 ## The decision
 
-One port method and one guarded function.
+One new port with a single method, and one guarded function.
 
-### Store port
+### Delete port
+
+The delete is **not** added to `StructuralRecordStore`. That port is handed to every consumer, so a
+delete method there would be a public way to remove evidence while bypassing the reference check —
+exactly what this slice exists to prevent. Instead the delete lives on one narrow port that only the
+guarded function receives:
 
 ```ts
-deleteGeneration(input: {
-  repositoryId: string;
-  generationId: string;
-}): Promise<Result<{ deleted: true }>>;
+export interface StructuralGenerationDeletion {
+  deleteGeneration(input: {
+    repositoryId: string;
+    generationId: string;
+  }): Promise<Result<{ deleted: true }>>;
+}
 ```
+
+`StructuralRecordStore` keeps its current surface, and its `ponytail:` note is replaced by a sentence
+saying why the delete is deliberately not part of it.
 
 - Scoped to `repositoryId`: `WHERE generation_id = ? AND repository_id = ?`. The only producer of
   delete candidates, `planStructuralGenerationRetention`, is repository-scoped, so a transposed or
@@ -63,14 +78,14 @@ deleteGeneration(input: {
   anything, and silence would hide a wrong id.
 - Deletes the generation row and its records in one transaction; `ON DELETE CASCADE` in the
   migration becomes the mechanism instead of an unused clause.
-- The `ponytail:` note on the port is replaced by a sentence stating that the duplicate-write refusal
-  applies to a stored generation, and that a deleted identity may be written again.
+- The `writeGeneration` refusal keeps applying to a stored generation, and the port docstring says so
+  alongside the new fact that a deleted identity may be written again.
 
 ### Guarded delete
 
 ```ts
 deleteStructuralGeneration(input: {
-  store: StructuralRecordStore;
+  deletion: StructuralGenerationDeletion;
   references: StructuralReferenceSource;
   repositoryId: string;
   generationId: string;
@@ -97,10 +112,12 @@ Fixed, and stated because the outcomes differ:
 4. store delete        -> INVALID_INPUT        (unknown id in this repository)
 ```
 
-The reference ask comes before the delete because the store offers no id-scoped existence read that
-could short-circuit it (`readGeneration` takes an identity; `readRecords` on an unknown id returns
-`INVALID_INPUT`, not a hit or miss). The cost is recorded below: for an id the source cannot resolve,
-the caller sees the source's error rather than the unknown-id refusal.
+The reference ask comes before the delete because the store offers no **repository-scoped** existence
+read that could short-circuit it. `readRecords` and `readFingerprints` are id-scoped — an unknown id
+returns `INVALID_INPUT` — but neither filters `repository_id`, so an id stored in a different
+repository reads as present while the scoped delete would refuse it. The order still costs something
+for an id the source cannot resolve: the caller sees the source's error rather than the unknown-id
+refusal.
 
 ## Refusals
 
@@ -120,16 +137,19 @@ the caller sees the source's error rather than the unknown-id refusal.
 - **The guard is only as good as the source.** A source that answers `false` for everything lets
   every delete through, and nothing here can tell that apart from a genuinely unreferenced
   repository.
-- **Check-then-delete is not atomic.** `isReferenced` and the store delete are two ports with no
+- **Check-then-delete is not atomic.** `isReferenced` and `deleteGeneration` are two ports with no
   shared transaction, so a Project or Goal that registers a reference between the answer and the row
   removal still loses the generation it just claimed. Re-asking narrows the window against a stale
   plan; it does not close it. Closing it needs a reference source that can pin or lease across the
   store call, which the port does not offer.
 - **A reader holding a generation id in memory is not visible** to the source unless it declares
   itself. Deleting under a live reader is detectable only if that reader is a declared holder.
-- **A retry after a successful delete reports the unknown-id refusal.** The delete is therefore not
-  idempotent, and a caller acting on a snapshot plan (or one whose response was lost) must read that
-  refusal as “already deleted” rather than as a failure.
+- **The delete is not idempotent, and the refusal does not say why.** A retry after a successful
+  delete reports the same unknown-id refusal as a transposed, stale or cross-repository id, so a
+  caller must not treat that refusal as “already deleted” on its own: doing so turns the wrong-id
+  guard into a success. Retrying safely needs positive evidence the caller already holds — its own
+  record that this id was deleted — or an outcome that distinguishes the two, which this port does
+  not offer.
 - **Deletion is permanent for the *evidence*, not for the commit.** The generation can be rebuilt by
   re-indexing, but a rebuild costs a full extraction, and anything that pinned the old id now reads a
   different extraction under the same id.
@@ -140,16 +160,20 @@ the caller sees the source's error rather than the unknown-id refusal.
 
 ## Docblocks this slice obliges the implementation to update
 
-Four places assert the invariant that deletion changes, not one:
+Six places assert the invariant that deletion changes, not one:
 
 - `packages/code-intelligence/src/structural-record-store.ts:17-19` — “an identity has exactly one
   stored generation — a second write is refused rather than merged”, and the pinning promise above.
 - `packages/code-intelligence/src/structural-record-store.ts:124-127` — the `ponytail:` note saying
   the port has no delete method.
+- `packages/code-intelligence/src/structural-record-store.ts:129` — “a re-write of the same identity
+  is refused”, which is true only for a generation that is still stored.
 - `packages/code-intelligence/src/structural-retention.ts:7-14` — “written once per identity and
   never deleted … the port still has no delete method”.
 - `packages/storage/src/structural-record-repository.ts:277-282` — “an identity has exactly one
   generation and there is no delete”.
+- `packages/storage/src/structural-record-repository.ts:326` — the refusal message “a generation is
+  never rewritten”.
 
 ## Tests
 

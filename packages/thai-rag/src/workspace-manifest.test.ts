@@ -198,6 +198,19 @@ describe('ThaiRagWorkspaceManifestStore', () => {
     expect(completed.value.reindexRequired).toBe(false);
   });
 
+  it('treats surrounding whitespace in the embedding model as insignificant', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    const base = { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0' };
+    expect((await store.ensure(WORKSPACE, base)).ok).toBe(true);
+
+    const padded = await store.restore(WORKSPACE, { ...base, embeddingModel: '  embeddinggemma-2-Q8_0  ' });
+    expect(padded.ok).toBe(true);
+    if (!padded.ok) return;
+    expect(padded.value.vectorsNeedRebuild).toBe(false);
+    expect(padded.value.reindexRequired).toBe(false);
+  });
+
   it('keeps a pending vector rebuild until the caller asserts it was rebuilt', async () => {
     const dataRoot = await root();
     const store = new ThaiRagWorkspaceManifestStore(dataRoot);
@@ -297,6 +310,9 @@ describe('ThaiRagWorkspaceManifestStore', () => {
       { providerSchemaVersion: 1, embeddingModel: 'x', embeddingDimension: -768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
       { providerSchemaVersion: 1, embeddingModel: 7, embeddingDimension: 768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
       { providerSchemaVersion: 1.5, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, chunkingVersion: 2.5, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, chunkingVersion: 2, indexGeneration: 3.5, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1.5 },
     ]) {
       const manifest = {
         workspaceId: WORKSPACE,

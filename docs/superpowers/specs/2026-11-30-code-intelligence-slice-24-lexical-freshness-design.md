@@ -39,6 +39,7 @@ is now the conjunction of the two.
 |---|---|
 | embedding fields are both present or both absent | a model without a dimension (or the reverse) cannot describe a vector channel; refusing is safer than guessing |
 | a present `embeddingModel` is non-blank and `embeddingDimension` is a positive integer | an empty or whitespace-only name, or a zero dimension, is not a vector identity |
+| vector compatibility compares the model name trimmed | surrounding whitespace is not a different embedding, and must not claim a rebuild |
 | a change in the vector channel sets `vectorsNeedRebuild`, never `reindexRequired` | the issue line: optional vectors must not own freshness |
 | a change in the lexical channel sets `reindexRequired` | the lexical index cannot serve a generation it was not built for |
 | a pending `reindexRequired` survives a restore that only changes the vector channel | a vector change cannot prove the FTS5 index was rebuilt, so clearing it would serve a stale index |

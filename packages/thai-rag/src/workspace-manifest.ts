@@ -35,6 +35,8 @@ export interface ThaiRagIndexGeneration {
  * A generation change split into the channel that owns freshness and the
  * optional one that must not own it.
  */
+const INVALID_GENERATION_MESSAGE = 'Thai-RAG index generation is invalid: lexical fields must be integers and embedding fields are optional as a pair';
+
 export interface ThaiRagGenerationDrift {
   readonly lexicalReindexRequired: boolean;
   readonly vectorRebuildRequired: boolean;
@@ -147,7 +149,7 @@ export class ThaiRagWorkspaceManifestStore {
     // Before the transform reads it: an untyped caller can pass null, and `classifyGenerationDrift`
     // would dereference it and throw out of a `Result`-returning method.
     if (!isGeneration(generation)) {
-      return err(appError('INVALID_INPUT', 'Thai-RAG index generation must specify both embedding fields or neither'));
+      return err(appError('INVALID_INPUT', INVALID_GENERATION_MESSAGE));
     }
     return this.update(workspaceId, (stored) => {
       const drift = classifyGenerationDrift(stored.generation, generation);
@@ -218,7 +220,7 @@ export class ThaiRagWorkspaceManifestStore {
     // generation type-checks; writing it would produce a manifest that every later `get` refuses,
     // and `ensure` cannot repair it because it reads first. Refuse before the bytes exist.
     if (!isGeneration(stored.generation)) {
-      return err(appError('INVALID_INPUT', 'Thai-RAG index generation must specify both embedding fields or neither'));
+      return err(appError('INVALID_INPUT', INVALID_GENERATION_MESSAGE));
     }
     try {
       await mkdir(namespace.root, { recursive: true });
@@ -250,7 +252,9 @@ export function isLexicalGenerationCompatible(a: ThaiRagIndexGeneration, b: Thai
  * reindex.
  */
 export function isVectorGenerationCompatible(a: ThaiRagIndexGeneration, b: ThaiRagIndexGeneration): boolean {
-  return a.embeddingModel === b.embeddingModel
+  // Trimmed on both sides: the validator already treats surrounding whitespace as insignificant,
+  // so a padded and an unpadded name are the same identity and must not claim a rebuild.
+  return (a.embeddingModel ?? '').trim() === (b.embeddingModel ?? '').trim()
     && a.embeddingDimension === b.embeddingDimension;
 }
 

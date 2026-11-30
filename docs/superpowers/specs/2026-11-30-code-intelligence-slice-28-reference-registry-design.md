@@ -57,6 +57,7 @@ CREATE TABLE structural_generation_references (
   repository_id TEXT NOT NULL,
   holder_kind   TEXT NOT NULL,
   holder_id     TEXT NOT NULL,
+  pin_count     INTEGER NOT NULL CHECK (pin_count >= 1),
   acquired_at   TEXT NOT NULL,
   PRIMARY KEY (generation_id, holder_kind, holder_id)
 );
@@ -66,8 +67,11 @@ CREATE TABLE structural_generation_references (
   database must refuse it when a reference exists. The application guard produces the readable
   `CONFLICT`; the foreign key makes a bypass impossible even for a caller holding the deletion port
   directly, which slice 26 recorded as the honest limit of a type-surface narrowing.
-- `(generation_id, holder_kind, holder_id)` is the primary key: one holder pinning one generation
-  twice is one row, so an acquire/release pair cannot leak a reference by being called twice.
+- `(generation_id, holder_kind, holder_id)` is the primary key, and `pin_count` is a count rather
+  than a row per pin. Two readers of the same holder — two concurrent queries in one capability,
+  say — share a kind and an id, so a row per pin would let the first `release` unpin the generation
+  while the second is still reading it. The count makes the first release decrement and only the
+  last remove the row, so the guard cannot be switched off by one of two overlapping holders.
 - `repository_id` is stored rather than joined: it makes a cross-repository pin a refused write
   instead of a silent row, and it answers “what does this Goal pin” without reading generations.
 - No secondary index. Every query this slice ships is keyed by `generation_id` — `isReferenced`,
@@ -80,16 +84,18 @@ CREATE TABLE structural_generation_references (
 ```ts
 /** The write half. Held by whoever pins evidence, never by the delete path. */
 export interface StructuralReferenceRegistry {
+  /** `pins` is this holder's count after the call; 1 means it was not pinned before. */
   acquire(input: {
     readonly repositoryId: string;
     readonly generationId: string;
     readonly holder: StructuralReferenceHolder;
-  }): Promise<Result<{ readonly acquired: boolean }>>;
+  }): Promise<Result<{ readonly pins: number }>>;
+  /** `pins` is the count left for this holder; 0 means the row is gone. */
   release(input: {
     readonly repositoryId: string;
     readonly generationId: string;
     readonly holder: StructuralReferenceHolder;
-  }): Promise<Result<{ readonly released: boolean }>>;
+  }): Promise<Result<{ readonly pins: number }>>;
 }
 
 export interface StructuralReferenceHolder {
@@ -102,16 +108,16 @@ export interface StructuralReferenceHolder {
 The read half is the existing `StructuralReferenceSource`, implemented by the same SQLite class:
 `isReferenced(generationId)` is one indexed lookup on the primary key.
 
-`acquired: false` and `released: false` are answers, not errors. Acquiring twice is the retry of a
-caller that already holds the pin, and releasing a pin that is gone is the retry of a caller that
-already released it; both are the state the caller asked for. `acquire` refuses a malformed request,
-an unknown generation, or a generation its repository does not own.
+`pins` is a count, not a verdict: acquiring twice answers `pins: 2` because two pins really are
+outstanding, and releasing a pin that is gone answers `pins: 0` because the caller asked for a state
+it is already in. Neither is an error. `acquire` refuses a malformed request, an unknown generation,
+or a generation its repository does not own.
 
-`release` carries `repositoryId` for the same reason `deleteGeneration` does: it is a delete, and a
-delete that names no repository can drop another repository's pin when an id is transposed. The
-`DELETE` is scoped by `(generation_id, repository_id, holder_kind, holder_id)`, so a wrong
-repository removes nothing and answers `released: false` — it does not need the step-2 lookup,
-because the scoping is the check.
+`release` carries `repositoryId` for the same reason `deleteGeneration` does: it is a write against
+a row, and a write that names no repository can decrement another repository's pin when an id is
+transposed. Both statements are scoped by
+`(generation_id, repository_id, holder_kind, holder_id)`, so a wrong repository changes nothing and
+answers `pins: 0` — it does not need the step-2 lookup, because the scoping is the check.
 
 ### Recording, and why this slice has no production writer yet
 
@@ -149,7 +155,7 @@ The recording points therefore ship with the slices that create holders:
 | `holder.kind` outside the closed set, or `holder.id` empty | `INVALID_INPUT` | the kind is a closed set in the type, so a free-text kind is an untyped caller |
 | the generation is not stored | `INVALID_INPUT` from the foreign key, translated | a pin on evidence nobody wrote would block a delete forever |
 | `acquire` of a generation that belongs to another repository | `INVALID_INPUT` | a Project pinning another repository's generation is a transposed id, not a reference |
-| `release` for a pin that is absent, or for a generation this repository does not own | `ok({ released: false })` | retrying a release is the state the caller asked for, and the scoped `DELETE` already removed nothing; refusing would make a retry loop |
+| `release` for a pin that is absent, or for a generation this repository does not own | `ok({ pins: 0 })` | retrying a release is the state the caller asked for, and the scoped statements already changed nothing; refusing would make a retry loop |
 | the source answers something that is not a boolean | refused by the consumer (`plan`, `delete`) | unchanged from slice 25/26 |
 
 ## Order of checks
@@ -157,17 +163,24 @@ The recording points therefore ship with the slices that create holders:
 ```text
 1. request shape (ids, holder kind)        -> INVALID_INPUT   (no statement)
 2. generation exists and is this repository -> INVALID_INPUT   (one lookup, acquire only)
-3. INSERT ... ON CONFLICT DO NOTHING        -> acquired: false when it already existed
+3. INSERT ... ON CONFLICT DO UPDATE SET pin_count = pin_count + 1 RETURNING pin_count
 ```
 
-`release` is steps 1 and then one scoped `DELETE ... WHERE generation_id = ? AND repository_id = ?
-AND holder_kind = ? AND holder_id = ?`; `released: false` means the row was not there for *this*
-repository and holder, which covers both "already released" and "not yours".
+`release` is steps 1 and then, in one `BEGIN IMMEDIATE`:
+
+```text
+UPDATE ... SET pin_count = pin_count - 1 WHERE (scoped tuple) AND pin_count > 1 RETURNING pin_count
+DELETE FROM ... WHERE (scoped tuple) AND pin_count = 1
+```
+
+The count column plus the CHECK is what makes a release under the last pin a delete and every
+earlier release a decrement. `pins: 0` means this repository's holder no longer pins the generation,
+which covers both "already released" and "not yours".
 
 Release skips step 2 because the check would buy nothing. Under `ON DELETE RESTRICT` a referenced
 generation cannot be deleted, so a reference row cannot outlive its generation; and a release for a
 pin that is absent is the retry state it is supposed to answer, not an error. A release that first
-read the generation row would spend a lookup to reach the same `released: false`.
+read the generation row would spend a lookup to reach the same `pins: 0`.
 
 ## Honest limits
 
@@ -176,17 +189,18 @@ read the generation row would spend a lookup to reach the same `released: false`
   therefore ships a table, a port and an adapter with no production writer and no production
   caller for `acquire`, exactly as slice 26 shipped a delete with no caller. The next slice that
   creates a holder adds its recording; a cleanup entry point waits until at least one exists.
-- **`released: false` cannot say why.** A release that removed nothing may be a retry, a
-  transposed id, or a holder that never pinned; the answer is the same because none of those
-  outcomes removed evidence, and telling them apart would need a read this call does not do.
+- **`pins: 0` cannot say why.** A release that changed nothing may be a retry, a transposed id, or
+  a holder that never pinned; the answer is the same because none of those outcomes removed
+  evidence, and telling them apart would need a read this call does not do.
 - **A crashed holder leaks a pin.** References are not leased: there is no expiry and no
   heartbeat, because expiring a pin that a live reader still holds is exactly how evidence
   disappears underneath it. The failure mode is a generation that is never collected, which is
   blocked cleanup, not lost evidence. `acquired_at` exists so an operator can find those rows;
   nothing deletes them automatically.
-- **One row per holder, not per read.** A query that pins for its duration adds and removes a row
-  per call; that is one indexed insert and one indexed delete on a small table, not a row per
-  record. A caller that pins in a loop should hold the pin across the loop.
+- **One row per holder, not per read.** A query that pins for its duration increments a count and
+  decrements it again; the row appears on the first pin and disappears under the last, so
+  overlapping readers of the same holder cannot unpin each other. A caller that pins in a loop
+  should still hold the pin across the loop rather than pay two statements per iteration.
 - **`repository_id` is duplicated, not derived.** It is written by the caller and checked against
   the generation row, so a wrong repository is refused rather than stored; a denormalised column
   that is validated is cheaper than a join on every delete.
@@ -233,10 +247,12 @@ Each guard fails when removed:
 - a pin blocks the plan (`blocked`) and the guarded delete (`CONFLICT`), and the generation is still
   readable afterwards;
 - a release makes the same generation `droppable` and deletable;
-- a release scoped to another repository removes nothing, answers `released: false`, and the pin
-  still blocks the plan and the delete — a transposed id must not silently unpin evidence;
-- acquiring twice answers `acquired: false` and leaves one row; releasing twice answers
-  `released: false`;
+- a release scoped to another repository decrements nothing, answers `pins: 0`, and the pin still
+  blocks the plan and the delete — a transposed id must not silently unpin evidence;
+- acquiring twice answers `pins: 2` and leaves one row; releasing once answers `pins: 1` and the
+  generation is still blocked for the plan and the delete; the second release answers `pins: 0` and
+  only then is it droppable — two overlapping readers must not unpin each other;
+- releasing twice more answers `pins: 0` and changes nothing;
 - a pin on an unknown generation is refused and writes no row;
 - a pin whose `repositoryId` does not own the generation is refused and writes no row;
 - a malformed id or holder is refused **before any statement**: a database spy stays untouched;
@@ -244,7 +260,7 @@ Each guard fails when removed:
   key, proving the database refuses a bypass the application guard never sees;
 - deleting the referenced generation through the adapter (not the guarded function) also fails,
   because the foreign key is the enforcement, not the wrapper;
-- `isReferenced` and `release` are answered from the primary key (`EXPLAIN QUERY PLAN` names
+- `isReferenced`, `acquire` and `release` are answered from the primary key (`EXPLAIN QUERY PLAN` names
   `sqlite_autoindex_structural_generation_references_1`, not a scan), so the table has no query the
   registry cannot serve without a secondary index.
 

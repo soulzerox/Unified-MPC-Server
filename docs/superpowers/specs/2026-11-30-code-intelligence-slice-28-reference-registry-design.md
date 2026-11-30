@@ -86,6 +86,7 @@ export interface StructuralReferenceRegistry {
     readonly holder: StructuralReferenceHolder;
   }): Promise<Result<{ readonly acquired: boolean }>>;
   release(input: {
+    readonly repositoryId: string;
     readonly generationId: string;
     readonly holder: StructuralReferenceHolder;
   }): Promise<Result<{ readonly released: boolean }>>;
@@ -103,8 +104,14 @@ The read half is the existing `StructuralReferenceSource`, implemented by the sa
 
 `acquired: false` and `released: false` are answers, not errors. Acquiring twice is the retry of a
 caller that already holds the pin, and releasing a pin that is gone is the retry of a caller that
-already released it; both are the state the caller asked for. Only a malformed request, an unknown
-generation, or a repository that does not own the generation refuse.
+already released it; both are the state the caller asked for. `acquire` refuses a malformed request,
+an unknown generation, or a generation its repository does not own.
+
+`release` carries `repositoryId` for the same reason `deleteGeneration` does: it is a delete, and a
+delete that names no repository can drop another repository's pin when an id is transposed. The
+`DELETE` is scoped by `(generation_id, repository_id, holder_kind, holder_id)`, so a wrong
+repository removes nothing and answers `released: false` — it does not need the step-2 lookup,
+because the scoping is the check.
 
 ### Recording, and why this slice has no production writer yet
 
@@ -141,17 +148,21 @@ The recording points therefore ship with the slices that create holders:
 | `generationId` empty or not a string | `INVALID_INPUT`, before any statement | an id-addressed write must not become a table scan or a silent no-op |
 | `holder.kind` outside the closed set, or `holder.id` empty | `INVALID_INPUT` | the kind is a closed set in the type, so a free-text kind is an untyped caller |
 | the generation is not stored | `INVALID_INPUT` from the foreign key, translated | a pin on evidence nobody wrote would block a delete forever |
-| the generation belongs to another repository | `INVALID_INPUT` | a Project pinning another repository's generation is a transposed id, not a reference |
-| `release` for a pin that is absent | `ok({ released: false })` | retrying a release is the state the caller asked for; refusing would make a retry loop |
+| `acquire` of a generation that belongs to another repository | `INVALID_INPUT` | a Project pinning another repository's generation is a transposed id, not a reference |
+| `release` for a pin that is absent, or for a generation this repository does not own | `ok({ released: false })` | retrying a release is the state the caller asked for, and the scoped `DELETE` already removed nothing; refusing would make a retry loop |
 | the source answers something that is not a boolean | refused by the consumer (`plan`, `delete`) | unchanged from slice 25/26 |
 
 ## Order of checks
 
 ```text
 1. request shape (ids, holder kind)        -> INVALID_INPUT   (no statement)
-2. generation exists and is this repository -> INVALID_INPUT   (one lookup)
+2. generation exists and is this repository -> INVALID_INPUT   (one lookup, acquire only)
 3. INSERT ... ON CONFLICT DO NOTHING        -> acquired: false when it already existed
 ```
+
+`release` is steps 1 and then one scoped `DELETE ... WHERE generation_id = ? AND repository_id = ?
+AND holder_kind = ? AND holder_id = ?`; `released: false` means the row was not there for *this*
+repository and holder, which covers both "already released" and "not yours".
 
 Release skips step 2 because the check would buy nothing. Under `ON DELETE RESTRICT` a referenced
 generation cannot be deleted, so a reference row cannot outlive its generation; and a release for a
@@ -165,6 +176,9 @@ read the generation row would spend a lookup to reach the same `released: false`
   therefore ships a table, a port and an adapter with no production writer and no production
   caller for `acquire`, exactly as slice 26 shipped a delete with no caller. The next slice that
   creates a holder adds its recording; a cleanup entry point waits until at least one exists.
+- **`released: false` cannot say why.** A release that removed nothing may be a retry, a
+  transposed id, or a holder that never pinned; the answer is the same because none of those
+  outcomes removed evidence, and telling them apart would need a read this call does not do.
 - **A crashed holder leaks a pin.** References are not leased: there is no expiry and no
   heartbeat, because expiring a pin that a live reader still holds is exactly how evidence
   disappears underneath it. The failure mode is a generation that is never collected, which is
@@ -209,6 +223,8 @@ Each guard fails when removed:
 - a pin blocks the plan (`blocked`) and the guarded delete (`CONFLICT`), and the generation is still
   readable afterwards;
 - a release makes the same generation `droppable` and deletable;
+- a release scoped to another repository removes nothing, answers `released: false`, and the pin
+  still blocks the plan and the delete — a transposed id must not silently unpin evidence;
 - acquiring twice answers `acquired: false` and leaves one row; releasing twice answers
   `released: false`;
 - a pin on an unknown generation is refused and writes no row;

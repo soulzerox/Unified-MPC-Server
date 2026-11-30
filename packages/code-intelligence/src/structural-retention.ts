@@ -218,7 +218,8 @@ export interface DeleteStructuralGenerationInput {
  * The delete itself is repository-scoped, so a transposed or stale id from another repository
  * is refused rather than removed, and an unknown id is refused rather than reported as deleted:
  * a caller that removed nothing has not cleaned anything, and a caller must not read the
- * refusal as "already deleted".
+ * refusal as "already deleted". A port that throws is answered as an unknown outcome rather
+ * than as a failure, because it may have removed the row before throwing.
  */
 export async function deleteStructuralGeneration(
   input: DeleteStructuralGenerationInput,
@@ -242,10 +243,21 @@ export async function deleteStructuralGeneration(
     return err(appError('CONFLICT', `structural generation ${input.generationId} is still referenced`));
   }
 
-  const deleted = await deletion.deleteGeneration({
-    repositoryId: input.repositoryId,
-    generationId: input.generationId,
-  });
+  let deleted: unknown;
+  try {
+    deleted = await deletion.deleteGeneration({
+      repositoryId: input.repositoryId,
+      generationId: input.generationId,
+    });
+  } catch {
+    // The port is only TypeScript-typed, and it may have committed before throwing, so this is
+    // not "nothing was deleted": the outcome is genuinely unknown and the message says so.
+    return err(appError(
+      'INTERNAL_ERROR',
+      `structural generation ${input.generationId} deletion outcome is unknown: the deletion port threw`,
+      true,
+    ));
+  }
   if (typeof deleted !== 'object' || deleted === null || typeof (deleted as { ok?: unknown }).ok !== 'boolean') {
     return invalid('structural deletion must answer a Result');
   }

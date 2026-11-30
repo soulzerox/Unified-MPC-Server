@@ -400,6 +400,30 @@ describe('deleteStructuralGeneration', () => {
     if (!refusing.ok) expect(refusing.error).toBe(failure);
   });
 
+  it('answers an unknown outcome when the deletion port throws, instead of rejecting', async () => {
+    const generationId = generation(1).generationId;
+    const { references } = fakeReferences();
+
+    for (const thrower of [
+      async (): Promise<Result<{ deleted: true }>> => { throw new Error('connection reset after commit'); },
+      async (): Promise<Result<{ deleted: true }>> => Promise.reject(new Error('statement timeout')),
+    ]) {
+      const result = await deleteStructuralGeneration({
+        deletion: { deleteGeneration: thrower },
+        references,
+        repositoryId: 'repo',
+        generationId,
+      });
+      // The port may have removed the row before throwing, so this must not read as "nothing
+      // happened" — and it must be a `Result`, not a rejection the caller has to guess about.
+      expect(result).toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
+      if (!result.ok) {
+        expect(result.error.message).toContain('outcome is unknown');
+        expect(result.error.message).toContain(generationId);
+      }
+    }
+  });
+
   it('passes a deletion failure through and refuses a malformed answer', async () => {
     const generationId = generation(1).generationId;
     const { references } = fakeReferences();

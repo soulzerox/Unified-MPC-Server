@@ -324,9 +324,10 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore, Struc
 
   /** Validates every refusal the contract names, so a write is all-or-nothing. */
   private write(input: WriteStructuralGenerationInput): Result<StructuralGeneration> {
-    // A generation is corrected by deleting and re-indexing, not by an overwrite, and an empty
-    // extraction is evidence of nothing: storing one would make a live-but-empty generation
-    // indistinguishable from a deleted one in the read path.
+    // A generation is corrected by deleting and re-indexing, not by an overwrite. An empty
+    // extraction would state "this tree has no code" as evidence under an identity a real
+    // extraction should own, and the duplicate-write refusal means the claim could then only be
+    // corrected by a delete plus a re-index under an id that already answered.
     if (input.records.length === 0) {
       return invalid('a structural generation needs at least one record; an empty extraction cannot claim an identity');
     }

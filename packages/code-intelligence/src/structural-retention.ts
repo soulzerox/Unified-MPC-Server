@@ -13,8 +13,9 @@ import type { StructuralGeneration, StructuralRecordStore } from './structural-r
  * the same identity can be indexed again. An identity is one commit, so storage still grows by
  * one generation per commit ever indexed, and something has to drop the old ones. Deleting
  * evidence a Project or Goal may still be reading is the dangerous half, which is why the
- * delete is not a method on `StructuralRecordStore`: it lives on a port that only the guarded
- * function receives.
+ * delete is not a method on `StructuralRecordStore`: it lives on a separate port that
+ * `deleteStructuralGeneration` takes as an input, so a consumer handed only the store reads
+ * evidence without also being handed a way to remove it.
  *
  * Recency is `writtenAt`, not commit age: a caller that checks out an old commit today owns
  * the freshest generation for it, and dropping it would delete the evidence it is reading.
@@ -194,8 +195,9 @@ export async function planStructuralGenerationRetention(
 
 export interface DeleteStructuralGenerationInput {
   /**
-   * The delete. Separate from `StructuralRecordStore` so nothing that merely reads evidence
-   * also holds the ability to remove it.
+   * The delete, on its own port so a consumer handed only `StructuralRecordStore` reads without
+   * also being handed a way to remove. The caller of this function necessarily holds it, so the
+   * narrowing is on the type surface, not an enforcement boundary.
    */
   readonly deletion: StructuralGenerationDeletion;
   /** Asked again here, never taken from a plan: a plan is a snapshot taken earlier. */

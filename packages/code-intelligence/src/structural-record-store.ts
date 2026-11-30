@@ -13,10 +13,27 @@ import type { SourceStructuralRecord } from './structural-extractor.js';
  * function. See `docs/superpowers/specs/2026-11-28-code-intelligence-slice-2-store-design.md`.
  *
  * The durable unit is the **generation**: one canonical identity, one extraction.
- * Its id is derived from the six identity fields, so a consumer that pins a
- * generation keeps reading the same bytes after the ref moves, and an identity
- * has exactly one stored generation — a second write is refused rather than
- * merged, because the store cannot tell a retry from a disagreeing re-extraction.
+ * Its id is derived from the six identity fields, so a consumer that pins an id keeps
+ * reading the same bytes after the ref moves — **while that generation is stored**.
+ * A guarded delete can remove it, and a re-index after that delete puts a different
+ * extraction under the same id, so a pin is a claim about the store's state and not
+ * about the id alone. A holder that needs the bytes to survive has to be visible to
+ * the reference source the delete asks; nothing here can see an id held in memory.
+ *
+ * An identity has at most one *stored* generation — a second write is refused rather
+ * than merged, because the store cannot tell a retry from a disagreeing re-extraction.
+ * That refusal is what keeps a disagreeing re-extraction from overwriting evidence a
+ * Project or Goal is currently reading. A deleted identity can be written again, and the
+ * id comes back the same, because the id is the identity.
+ *
+ * A generation leaves the store only by an explicit delete, and the store itself cannot
+ * tell a safe delete from an unsafe one. `deleteStructuralGeneration` in
+ * `structural-retention.ts` asks a reference source before removing anything, but the
+ * storage adapter's `deleteGeneration` is public and asks nothing, and nothing in
+ * production calls the guarded function at this head — the wiring is a later slice. What
+ * exists is the mechanism, not an enforced guarantee: a holder that needs the bytes to
+ * survive has to be visible to the reference source, and the delete has to go through the
+ * guarded function to consult it.
  */
 
 export type { SourceStructuralRecord } from './structural-extractor.js';
@@ -102,8 +119,10 @@ export interface ReadStructuralRecordsInput {
    * Exclusive keyset cursor: only records whose path sorts after this one.
    *
    * A generation may hold more records than one `limit` allows, so paging is how a
-   * caller reads all of them — an offset would re-read shifting rows, and the order
-   * is immutable here, so "after this path" is the whole cursor.
+   * caller reads all of them — an offset would re-read shifting rows, and a stored
+   * generation's rows are ordered by path and not rearranged, so "after this path" is
+   * the whole cursor. It is a cursor over one extraction: a delete and re-index under
+   * the same id replaces the rows, and paging across that is not a cursor over either.
    */
   readonly afterPath?: string;
   /** Required, and bounded: a caller pages instead of pulling a whole repository. */
@@ -121,12 +140,19 @@ export interface ListStructuralGenerationsInput {
 }
 
 export interface StructuralRecordStore {
-  // ponytail: no deletion method at all until #131's reference-aware cleanup
-  // exists. `ON DELETE CASCADE` in the migration is for the slice that can check
-  // the reference graph, not a capability this port exposes; adding one here
-  // would ship a way to delete evidence a Project or Goal may still be reading.
+  // No delete method, deliberately: this port is handed to every consumer, so a delete here
+  // would be a way to remove evidence a Project or Goal may still be reading. The guarded
+  // delete lives on `StructuralGenerationDeletion` in `structural-retention.ts`, which only
+  // `deleteStructuralGeneration` receives. That is a type-surface narrowing, not an enforcement
+  // boundary: the storage adapter class is exported and its delete is public, so anything
+  // holding the adapter can still delete without the reference check.
 
-  /** Writes a whole generation in one transaction; a re-write of the same identity is refused. */
+  /**
+   * Writes a whole generation in one transaction.
+   *
+   * A re-write of an identity that is *still stored* is refused; an identity whose generation
+   * was deleted may be written again, and its id comes back the same.
+   */
   writeGeneration(input: WriteStructuralGenerationInput): Promise<Result<StructuralGeneration>>;
 
   /** The generation for this exact identity, or `undefined`. Never "the latest". */

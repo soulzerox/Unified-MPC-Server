@@ -18,6 +18,13 @@
         "default": "./dist/structural-record-store.js"
       }
     },
+    "./structural-retention": {
+      "types": "./src/structural-retention.ts",
+      "import": {
+        "development": "./src/structural-retention.ts",
+        "default": "./dist/structural-retention.js"
+      }
+    },
     "./structural-index": {
       "types": "./src/structural-index.ts",
       "import": {

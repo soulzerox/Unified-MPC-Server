@@ -12,8 +12,8 @@ import type {
  * Slice 3 of the Code Intelligence subsystem (#131): the query surface.
  *
  * A projection, not a second system. These functions take records the caller
- * already read from one stored generation, so every answer is attributable to one
- * immutable extraction and nothing here opens a database, reads a file, resolves an
+ * already read from one stored generation, so every answer is attributable to the
+ * extraction those records came from, and nothing here opens a database, reads a file, resolves an
  * edge or ranks a result. See
  * `docs/superpowers/specs/2026-11-28-code-intelligence-slice-3-query-design.md`.
  *

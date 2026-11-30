@@ -62,8 +62,11 @@ export const CODE_INTELLIGENCE_MANIFEST: CapabilityManifestInput = {
   costClass: 'small',
   idleTtlMs: 120_000,
   recyclable: true,
-  // A query pins an immutable generation, so there is no worker generation to
-  // fence and no stale worker that could answer for an older tree.
+  // A query pins a stored generation and answers from the records it was handed, so there is
+  // no second worker generation to fence: a recyclable worker that answered for an older tree
+  // would have to be handed that tree's records, and a stale answer is not cached here. The
+  // thing that can change under a pinned id is the store (delete plus re-index), which is a
+  // guard on the delete, not a fence on this lane.
   generationFenced: false,
 };
 

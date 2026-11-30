@@ -4,14 +4,18 @@ import { appError, err, isAppErrorCode, ok } from '@unified-mpc/domain';
 import type { StructuralGeneration, StructuralRecordStore } from './structural-record-store.js';
 
 /**
- * Slice 15 of the Code Intelligence subsystem (#131 §13): the retention question, without
- * the deletion answer. Slice 25 adds the reference half of the answer.
+ * Slice 15 of the Code Intelligence subsystem (#131 §13): the retention question.
+ * Slice 25 makes the plan reference-aware; slice 26 adds the deletion answer, guarded by a
+ * reference check taken at delete time rather than inherited from a plan.
  *
- * A generation is written once per identity and never deleted, and an identity is one commit,
- * so storage grows by one generation per commit that was ever indexed. Deleting evidence a
- * Project or Goal may still be reading is the dangerous half, so this module only *plans*:
- * it says which generations a recency rule would drop, and it deletes nothing. The port still
- * has no delete method.
+ * A generation is stored once per identity *while it is stored*: the write path refuses a
+ * second generation for an identity that has one, and a delete removes the row, after which
+ * the same identity can be indexed again. An identity is one commit, so storage still grows by
+ * one generation per commit ever indexed, and something has to drop the old ones. Deleting
+ * evidence a Project or Goal may still be reading is the dangerous half, which is why the
+ * delete is not a method on `StructuralRecordStore`: it lives on a separate port that
+ * `deleteStructuralGeneration` takes as an input, so a consumer handed only the store reads
+ * evidence without also being handed a way to remove it.
  *
  * Recency is `writtenAt`, not commit age: a caller that checks out an old commit today owns
  * the freshest generation for it, and dropping it would delete the evidence it is reading.
@@ -31,6 +35,22 @@ export const MAX_RETENTION_KEEP = 1_000;
 export interface StructuralReferenceSource {
   /** True when a Project, Goal, or consumer still holds this generation. */
   isReferenced(generationId: string): Promise<Result<boolean>>;
+}
+
+/**
+ * The delete half of the cleanup, on a port of its own.
+ *
+ * Deliberately not a method on `StructuralRecordStore`: that port is handed to every consumer,
+ * so a delete there would be a way to remove evidence without asking who still reads it. This is
+ * a type-surface narrowing, not an enforcement boundary — the caller of
+ * `deleteStructuralGeneration` necessarily holds this port and can call it directly.
+ */
+export interface StructuralGenerationDeletion {
+  /** Removes one generation and its records, if it belongs to this repository. */
+  deleteGeneration(input: {
+    readonly repositoryId: string;
+    readonly generationId: string;
+  }): Promise<Result<{ readonly deleted: true }>>;
 }
 
 export interface StructuralRetentionPlan {
@@ -86,6 +106,45 @@ function isAppError(value: unknown): value is AppError {
     && typeof error.recoverable === 'boolean';
 }
 
+function isReferenceSource(value: unknown): value is StructuralReferenceSource {
+  return typeof value === 'object'
+    && value !== null
+    && typeof (value as { isReferenced?: unknown }).isReferenced === 'function';
+}
+
+/**
+ * One `isReferenced` answer, under the shape rules both callers apply.
+ *
+ * The port is only TypeScript-typed, so an untyped caller can answer a bare boolean, nothing at
+ * all, or a broken `ok:false` without an `AppError`. Handing any of those back would break this
+ * module's own `Result` contract, and reading a failed lookup as "unreferenced" would delete
+ * evidence whose reader could not be asked.
+ */
+async function readReferenceAnswer(
+  references: StructuralReferenceSource,
+  generationId: string,
+): Promise<Result<boolean>> {
+  let answer: unknown;
+  try {
+    answer = await references.isReferenced(generationId);
+  } catch {
+    // A port that throws is the same class of untyped caller as one that answers junk.
+    return err(appError('INTERNAL_ERROR', 'structural reference check failed', true));
+  }
+  if (typeof answer !== 'object' || answer === null || typeof (answer as { ok?: unknown }).ok !== 'boolean') {
+    return invalid('structural reference check must answer a Result');
+  }
+  const shape = answer as { ok: boolean; value?: unknown; error?: unknown };
+  if (!shape.ok) {
+    if (!isAppError(shape.error)) return invalid('structural reference check must answer a Result');
+    return err(shape.error);
+  }
+  if (typeof shape.value !== 'boolean') {
+    return invalid('structural reference check must answer a boolean');
+  }
+  return ok(shape.value);
+}
+
 function validateKeep(keep: number): Result<number> {
   if (typeof keep !== 'number' || !Number.isInteger(keep) || keep < 1 || keep > MAX_RETENTION_KEEP) {
     return invalid(`structural retention needs an integer keep between 1 and ${MAX_RETENTION_KEEP}`);
@@ -110,9 +169,7 @@ export async function planStructuralGenerationRetention(
   }
 
   const references = input.references;
-  if (typeof references !== 'object' || references === null || typeof references.isReferenced !== 'function') {
-    return invalid('structural retention needs a reference source');
-  }
+  if (!isReferenceSource(references)) return invalid('structural retention needs a reference source');
 
   const page = await input.store.listGenerations({ repositoryId: input.repositoryId, limit });
   if (!page.ok) return page;
@@ -121,29 +178,10 @@ export async function planStructuralGenerationRetention(
   const blocked: StructuralGeneration[] = [];
   // Only past the keep window: a generation the plan keeps is never asked about.
   for (const candidate of page.value.slice(keep.value)) {
-    let answer: unknown;
-    try {
-      answer = await references.isReferenced(candidate.generationId);
-    } catch {
-      // A port that throws is the same class of untyped caller as one that answers junk.
-      return err(appError('INTERNAL_ERROR', 'structural retention reference check failed', true));
-    }
-    // The port is only TypeScript-typed, so an untyped caller can answer a bare boolean,
-    // nothing at all, or a broken `ok:false` without an `AppError`. Passing any of those back
-    // would break this function's own `Result` contract.
-    if (typeof answer !== 'object' || answer === null || typeof (answer as { ok?: unknown }).ok !== 'boolean') {
-      return invalid('structural retention reference check must answer a Result');
-    }
-    const shape = answer as { ok: boolean; value?: unknown; error?: unknown };
     // A failed reference read is not "unreferenced": fail closed with the source's own error.
-    if (!shape.ok) {
-      if (!isAppError(shape.error)) return invalid('structural retention reference check must answer a Result');
-      return { ok: false, error: shape.error };
-    }
-    if (typeof shape.value !== 'boolean') {
-      return invalid('structural retention reference check must answer a boolean');
-    }
-    (shape.value ? blocked : droppable).push(candidate);
+    const answer = await readReferenceAnswer(references, candidate.generationId);
+    if (!answer.ok) return answer;
+    (answer.value ? blocked : droppable).push(candidate);
   }
 
   return ok({
@@ -153,4 +191,80 @@ export async function planStructuralGenerationRetention(
     blocked,
     truncated: page.value.length === limit,
   });
+}
+
+export interface DeleteStructuralGenerationInput {
+  /**
+   * The delete, on its own port so a consumer handed only `StructuralRecordStore` reads without
+   * also being handed a way to remove. The caller of this function necessarily holds it, so the
+   * narrowing is on the type surface, not an enforcement boundary.
+   */
+  readonly deletion: StructuralGenerationDeletion;
+  /** Asked again here, never taken from a plan: a plan is a snapshot taken earlier. */
+  readonly references: StructuralReferenceSource;
+  readonly repositoryId: string;
+  readonly generationId: string;
+}
+
+/**
+ * Removes one generation, if nothing still references it.
+ *
+ * The reference check is re-asked at delete time. A `StructuralRetentionPlan` named this
+ * generation as droppable, but the plan is a snapshot: a Project or Goal that pinned the
+ * generation after the plan was taken would lose evidence it had already claimed. Re-asking
+ * narrows that window; it does not close it, because the answer and the delete are two ports
+ * with no shared transaction.
+ *
+ * The delete itself is repository-scoped, so a transposed or stale id from another repository
+ * is refused rather than removed, and an unknown id is refused rather than reported as deleted:
+ * a caller that removed nothing has not cleaned anything, and a caller must not read the
+ * refusal as "already deleted". A port that throws is answered as an unknown outcome rather
+ * than as a failure, because it may have removed the row before throwing.
+ */
+export async function deleteStructuralGeneration(
+  input: DeleteStructuralGenerationInput,
+): Promise<Result<{ generationId: string }>> {
+  if (typeof input.generationId !== 'string' || input.generationId.length === 0) {
+    return invalid('structural deletion needs a generation id');
+  }
+  if (typeof input.repositoryId !== 'string' || input.repositoryId.length === 0) {
+    return invalid('structural deletion needs a repository id');
+  }
+  const deletion = input.deletion;
+  if (typeof deletion !== 'object' || deletion === null || typeof deletion.deleteGeneration !== 'function') {
+    return invalid('structural deletion needs a deletion port');
+  }
+  const references = input.references;
+  if (!isReferenceSource(references)) return invalid('structural deletion needs a reference source');
+
+  const referenced = await readReferenceAnswer(references, input.generationId);
+  if (!referenced.ok) return referenced;
+  if (referenced.value) {
+    return err(appError('CONFLICT', `structural generation ${input.generationId} is still referenced`));
+  }
+
+  let deleted: unknown;
+  try {
+    deleted = await deletion.deleteGeneration({
+      repositoryId: input.repositoryId,
+      generationId: input.generationId,
+    });
+  } catch {
+    // The port is only TypeScript-typed, and it may have committed before throwing, so this is
+    // not "nothing was deleted": the outcome is genuinely unknown and the message says so.
+    return err(appError(
+      'INTERNAL_ERROR',
+      `structural generation ${input.generationId} deletion outcome is unknown: the deletion port threw`,
+      true,
+    ));
+  }
+  if (typeof deleted !== 'object' || deleted === null || typeof (deleted as { ok?: unknown }).ok !== 'boolean') {
+    return invalid('structural deletion must answer a Result');
+  }
+  const shape = deleted as { ok: boolean; error?: unknown };
+  if (!shape.ok) {
+    if (!isAppError(shape.error)) return invalid('structural deletion must answer a Result');
+    return err(shape.error);
+  }
+  return ok({ generationId: input.generationId });
 }

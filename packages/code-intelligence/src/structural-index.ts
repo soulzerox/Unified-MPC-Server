@@ -26,9 +26,9 @@ import type {
  * discovery result, so that function stays free of ignore rules and worktree policy. The
  * worktree policy lives in `indexStructuralWorkspace` below, which is the composite that
  * discovers files from Git and refuses a checkout that is not the identity it would be
- * stored under. Neither is incremental — the store is identity-addressed and immutable,
- * so one generation is one full extraction, and a partial update would need a new
- * identity, not a merge.
+ * stored under. Neither is incremental — a generation is one full extraction addressed by
+ * identity, and a partial update would need a new identity, not a merge into a stored
+ * generation (the store refuses that).
  *
  * Paths are not deduplicated here. The extractor admits a path by its repo-relative
  * form, so `./a.ts` and `a.ts` are one file and contribute one record; a raw-string
@@ -172,8 +172,9 @@ export async function buildStructuralGeneration(
   if (!Array.isArray(input.files)) {
     return err(appError('INVALID_INPUT', 'a structural generation needs a list of files'));
   }
-  // An empty generation would state "this tree has no code" as evidence, and the store
-  // could never correct it: the identity is immutable and a rewrite is refused.
+  // An empty generation would state "this tree has no code" as evidence, and a stored
+  // generation cannot be corrected in place: the store refuses a re-write, so the only fix
+  // would be delete-and-reindex, under an id that already answered.
   if (input.files.length === 0) {
     return err(appError('INVALID_INPUT', 'a structural generation needs at least one file'));
   }
@@ -274,7 +275,7 @@ export interface DiscoverStructuralFilesInput {
  *
  * Uncommitted files are deliberately not evidence. A record written for a file that only
  * exists in one developer's worktree would be attributed to a commit that never carried
- * it, and the store cannot correct an immutable generation. Commit the file, then index.
+ * it, and a stored generation cannot be corrected in place. Commit the file, then index.
  *
  * An empty `files` list is an answer, not an error: a tree with no source files has no
  * structural evidence, and the composite `indexStructuralWorkspace` refuses to store
@@ -335,7 +336,7 @@ export interface IndexedStructuralWorkspace {
  * - the worktree must be clean, because extraction fingerprints bytes on disk and
  *   uncommitted content would be evidence for a tree that never existed;
  * - `HEAD` must be the identity's commit, because a clean checkout of a different
- *   commit would store those bytes under the wrong immutable id;
+ *   commit would store those bytes under the wrong id;
  * - the root must be the worktree toplevel, because indexing a subdirectory would
  *   record subdirectory-relative paths as if they were repository-relative.
  *

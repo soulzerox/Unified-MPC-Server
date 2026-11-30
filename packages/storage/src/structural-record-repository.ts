@@ -18,6 +18,7 @@ import {
   type StructuralSkipReason,
   type WriteStructuralGenerationInput,
 } from '@unified-mpc/code-intelligence/structural-record-store';
+import type { StructuralGenerationDeletion } from '@unified-mpc/code-intelligence/structural-retention';
 import type { SqliteDatabase } from './database.js';
 
 /**
@@ -87,7 +88,7 @@ function validateRecordPath(recordPath: unknown): Result<string> {
   }
   // Segment-wise: `..foo.ts` is a legal name, but `.`, `..` and an empty segment
   // are not, so `../x`, `src/../../x`, `a/./b` and `a//b` are refused here rather
-  // than stored in an immutable generation.
+  // than stored in a generation, where a reader would resolve it somewhere else.
   const segments = recordPath.split('/');
   if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
     return invalid(`structural record path ${recordPath} is not repo-relative`);
@@ -110,7 +111,7 @@ function validateSkippedPaths(
   // Absent is not empty: a caller that never discovered the tree has no answer to store,
   // and writing `[]` there would claim the tree was fully covered.
   if (skippedPaths === undefined) return ok(undefined);
-  // A generation is immutable, so a caller that hands over a bare string is refused here:
+  // A generation is written once, so a caller that hands over a bare string is refused here:
   // iterating it would store one path per character. A non-string entry needs no guard of
   // its own — `validateRecordPath` takes `unknown` and refuses it.
   if (!Array.isArray(skippedPaths)) return invalid('structural skipped paths must be an array of strings');
@@ -133,9 +134,8 @@ function validateSkippedPaths(
  * Why each skipped path was skipped, held to the paths it explains.
  *
  * A reason for a file that was not skipped, or one this build does not understand, is a
- * contradiction: the generation is immutable, so the store refuses instead of dropping the
- * entry and serving a report nobody wrote. Absent stays absent — "not recorded" is not
- * "skipped for no reason".
+ * contradiction: the store refuses instead of dropping the entry and serving a report
+ * nobody wrote. Absent stays absent — "not recorded" is not "skipped for no reason".
  */
 function validateSkippedReasons(
   reasons: Readonly<Record<string, StructuralSkipReason>> | undefined,
@@ -146,7 +146,7 @@ function validateSkippedReasons(
     return invalid('structural skipped reasons must be an object keyed by skipped path');
   }
   // Reasons annotate a skip list, so a map without one would be stored as a row the reader
-  // refuses — an immutable generation nobody can read. Refuse it at the door instead.
+  // refuses — a stored generation nobody can read. Refuse it at the door instead.
   if (skippedPaths === undefined) {
     return invalid('structural skipped reasons need the skipped-path list they explain');
   }
@@ -168,7 +168,14 @@ function validateSkippedReasons(
   return ok(Object.fromEntries(entries));
 }
 
-export class SqliteStructuralRecordStore implements StructuralRecordStore {
+/**
+ * `StructuralGenerationDeletion` as well as the read/write store.
+ *
+ * The two ports stay separate: a consumer that is handed `StructuralRecordStore` cannot delete
+ * evidence through it. The class is exported, so this split is a type-surface narrowing and not
+ * an enforcement boundary — anything holding the adapter can still call the delete.
+ */
+export class SqliteStructuralRecordStore implements StructuralRecordStore, StructuralGenerationDeletion {
   private readonly now: () => Date;
 
   constructor(
@@ -183,6 +190,44 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
       return Promise.resolve(this.write(input));
     } catch (error) {
       return Promise.resolve(err(appError('INTERNAL_ERROR', `structural generation write failed: ${describe(error)}`)));
+    }
+  }
+
+  /**
+   * Removes one generation and, through `ON DELETE CASCADE`, its records.
+   *
+   * Scoped to the repository as well as the id: the only producer of delete candidates is a
+   * repository-scoped retention plan, so an id that belongs to another repository is a stale or
+   * transposed one and must not be deletable. The pair matches a row only when the id and the
+   * repository agree, so another repository's row can never be the one this deletes — and a
+   * caller that passes the wrong repository gets the unknown-id refusal, not a delete.
+   *
+   * An unknown id is refused rather than reported as deleted: a caller that removed nothing has
+   * cleaned nothing, and a caller must not read this refusal as "already deleted".
+   */
+  public deleteGeneration(input: {
+    readonly repositoryId: string;
+    readonly generationId: string;
+  }): Promise<Result<{ readonly deleted: true }>> {
+    try {
+      const connection = this.database.connection;
+      connection.exec('BEGIN IMMEDIATE;');
+      try {
+        const removed = connection
+          .prepare('DELETE FROM structural_record_generations WHERE generation_id = ? AND repository_id = ?')
+          .run(input.generationId, input.repositoryId);
+        if (Number(removed.changes) === 0) {
+          connection.exec('ROLLBACK;');
+          return Promise.resolve(invalid(`structural generation ${input.generationId} is not stored in this repository`));
+        }
+        connection.exec('COMMIT;');
+        return Promise.resolve(ok({ deleted: true as const }));
+      } catch (error) {
+        connection.exec('ROLLBACK;');
+        throw error;
+      }
+    } catch (error) {
+      return Promise.resolve(err(appError('INTERNAL_ERROR', `structural generation delete failed: ${describe(error)}`)));
     }
   }
 
@@ -279,8 +324,10 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
 
   /** Validates every refusal the contract names, so a write is all-or-nothing. */
   private write(input: WriteStructuralGenerationInput): Result<StructuralGeneration> {
-    // An identity has exactly one generation and there is no delete, so accepting
-    // an empty extraction would forbid the real one forever.
+    // A generation is corrected by deleting and re-indexing, not by an overwrite. An empty
+    // extraction would state "this tree has no code" as evidence under an identity a real
+    // extraction should own, and the duplicate-write refusal means the claim could then only be
+    // corrected by a delete plus a re-index under an id that already answered.
     if (input.records.length === 0) {
       return invalid('a structural generation needs at least one record; an empty extraction cannot claim an identity');
     }
@@ -327,7 +374,7 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
         .get(generationId);
       if (existing !== undefined) {
         connection.exec('ROLLBACK;');
-        return invalid(`structural generation ${generationId} is already stored; a generation is never rewritten`);
+        return invalid(`structural generation ${generationId} is already stored; a stored generation is not overwritten`);
       }
 
       connection.prepare(`
@@ -414,8 +461,11 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
     if (!generationId.ok) return generationId;
     const limit = validateLimit(input.limit);
     if (!limit.ok) return limit;
-    // Fail closed: an empty generation cannot exist (the write path refuses one),
-    // so a page with no rows means the id is wrong, not that the tree is empty.
+    // The write path refuses an empty generation, so every stored row has at least one record.
+    // That is not the same as "a page with no rows means the id is wrong": `paths` and
+    // `afterPath` narrow the page, and `paths: []` short-circuits, so an empty page for a
+    // correct id is a real outcome. This probe answers only whether the id is stored — a
+    // deleted generation refuses the whole read here instead of answering an empty page.
     const known = this.database.connection
       .prepare('SELECT schema_version FROM structural_record_generations WHERE generation_id = ?')
       .get(generationId.value);
@@ -500,8 +550,8 @@ function parseRecord(payload: string): Result<SourceStructuralRecord> {
 /**
  * The stored skipped half, or `undefined` when the generation predates the column.
  *
- * A malformed list is refused rather than repaired: the row is immutable, so a reader
- * that "fixes" it would answer from evidence nobody wrote.
+ * A malformed list is refused rather than repaired: the stored row is what the writer
+ * produced, so a reader that "fixes" it would answer from evidence nobody wrote.
  */
 function parseStoredSkipped(row: GenerationRow): Result<readonly string[] | undefined> {
   if (row.skipped_paths === null || row.skipped_paths === undefined) return ok(undefined);
@@ -521,7 +571,7 @@ function parseStoredSkipped(row: GenerationRow): Result<readonly string[] | unde
   }
   // Order carries no information here, only the set does, so normalizing on read is not a
   // repair of the row: it makes the documented order true for generations written before
-  // the write path sorted, which are immutable and could never be re-sorted in place.
+  // the write path sorted, which cannot be re-sorted in place without rewriting evidence.
   return ok([...(parsed as readonly string[])].sort());
 }
 

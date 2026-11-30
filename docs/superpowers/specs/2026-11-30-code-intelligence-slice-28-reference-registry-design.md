@@ -1,0 +1,220 @@
+# Slice 28 — a reference registry the delete guard can actually see
+
+**Criterion:** “Cleanup is reference-aware and cannot remove shared evidence still used by another
+Project/Goal.”
+
+Slice 25 made the retention *plan* reference-aware. Slice 26 added a guarded *delete* that asks the
+reference question again at delete time. Both take a `StructuralReferenceSource` — and nothing in
+this repository implements one. This slice is that implementation, and the recording half without
+which any implementation is a source that answers `false` for everything.
+
+## The problem
+
+The two guards are correct and inert:
+
+```text
+planStructuralGenerationRetention({ references })  -> droppable | blocked
+deleteStructuralGeneration({ references, ... })    -> CONFLICT when referenced
+```
+
+`StructuralReferenceSource` is caller-supplied on purpose: “Projects, Goals and consumers already
+know what they pin, and this module must not invent a reference graph”. But in this tree nothing
+persists a generation id at all. `loadStructuralEvidence`, `code-graph-evidence`,
+`index-handoff` and `reconcileDirtyPathHints` all return an id to their caller, and every one of
+them is a potential holder the moment a caller stores it. Wire a source over an empty table today
+and every generation is “unreferenced”, so the guarded delete is guarded by a source that cannot
+see a single holder.
+
+Two consequences:
+
+- **A registry is not enough; recording has to be part of the read path.** A holder that stores an
+  id it never registered is invisible, and invisible is exactly what the delete treats as safe.
+- **The delete stays unwired in this slice.** Until recording exists at the points that persist an
+  id, connecting plan → delete would remove evidence that Projects and Goals are still reading.
+
+## What exists, and what it does not
+
+| Piece | State after slice 27 |
+|---|---|
+| `planStructuralGenerationRetention` | splits `droppable` / `blocked` through the port |
+| `deleteStructuralGeneration` | refuses `CONFLICT` when the port says referenced; re-asks at delete time |
+| `StructuralReferenceSource` | interface only; no implementation, no caller |
+| `StructuralGenerationDeletion` | implemented by the SQLite adapter; no production caller |
+| a stored generation id anywhere outside the store | none — grep finds no consumer that persists one |
+| a scheduled or on-demand cleanup entry point | none |
+
+## The decision
+
+One durable table, one port with two write methods, and a SQLite source that reads it. No cleanup
+entry point: the registry is the missing half of a guard, and it ships before the guard is used.
+
+### Table
+
+```sql
+CREATE TABLE structural_generation_references (
+  generation_id TEXT NOT NULL
+    REFERENCES structural_record_generations(generation_id) ON DELETE RESTRICT,
+  repository_id TEXT NOT NULL,
+  holder_kind   TEXT NOT NULL,
+  holder_id     TEXT NOT NULL,
+  acquired_at   TEXT NOT NULL,
+  PRIMARY KEY (generation_id, holder_kind, holder_id)
+);
+CREATE INDEX idx_structural_generation_references_holder
+  ON structural_generation_references(holder_kind, holder_id);
+```
+
+- `ON DELETE RESTRICT`, not `CASCADE`. The store's own delete is the thing being guarded, so the
+  database must refuse it when a reference exists. The application guard produces the readable
+  `CONFLICT`; the foreign key makes a bypass impossible even for a caller holding the deletion port
+  directly, which slice 26 recorded as the honest limit of a type-surface narrowing.
+- `(generation_id, holder_kind, holder_id)` is the primary key: one holder pinning one generation
+  twice is one row, so an acquire/release pair cannot leak a reference by being called twice.
+- `repository_id` is stored rather than joined: it makes a cross-repository pin a refused write
+  instead of a silent row, and it keeps the holder index useful for “what does this Goal pin”
+  without reading generations.
+- `acquired_at` is diagnostic, never a policy input. There is no expiry (see honest limits).
+
+### Ports
+
+```ts
+/** The write half. Held by whoever pins evidence, never by the delete path. */
+export interface StructuralReferenceRegistry {
+  acquire(input: {
+    readonly repositoryId: string;
+    readonly generationId: string;
+    readonly holder: StructuralReferenceHolder;
+  }): Promise<Result<{ readonly acquired: boolean }>>;
+  release(input: {
+    readonly generationId: string;
+    readonly holder: StructuralReferenceHolder;
+  }): Promise<Result<{ readonly released: boolean }>>;
+}
+
+export interface StructuralReferenceHolder {
+  /** A closed set: the kinds that can outlive one call. */
+  readonly kind: 'project' | 'goal' | 'capability';
+  readonly id: string;
+}
+```
+
+The read half is the existing `StructuralReferenceSource`, implemented by the same SQLite class:
+`isReferenced(generationId)` is one indexed lookup on the primary key.
+
+`acquired: false` and `released: false` are answers, not errors. Acquiring twice is the retry of a
+caller that already holds the pin, and releasing a pin that is gone is the retry of a caller that
+already released it; both are the state the caller asked for. Only a malformed request, an unknown
+generation, or a repository that does not own the generation refuse.
+
+### Recording, and why this slice has no production writer yet
+
+Recording belongs to whoever *keeps* the id, not to the reader that hands it out. The honest
+position of this tree is that there is nothing to wire:
+
+- `registerCodeIntelligenceCapability` is the capability's whole surface: it registers two
+  manifests and nothing executes a query, so there is no call to wrap a pin around. The
+  “a query pins a stored generation” comment describes the lane, not code that exists.
+- No consumer persists a generation id. `loadStructuralEvidence`, `code-graph-evidence`,
+  `index-handoff` and `reconcileDirtyPathHints` return ids to callers that do not store them.
+
+So this slice is substrate, and it is deliberate that it is: the registry must exist before the
+first holder can record anything, and the foreign key must exist before any delete entry point can
+be written. Shipping a cleanup entry point over an empty registry would be a delete that answers
+“unreferenced” for everything, which is precisely the failure this criterion names.
+
+The recording points therefore ship with the slices that create holders:
+
+- **the capability execution slice** acquires a `capability` reference for the duration of a query
+  and releases it in `finally` — not a Project or Goal pin, but the statement “this generation is
+  being read right now”;
+- **a Project or Goal that persists an id** acquires a `project`/`goal` reference and releases it
+  when the row that stored the id goes away;
+- **the delete entry point** plans, then deletes each `droppable` generation through
+  `deleteStructuralGeneration`, which re-asks the source. It does not trust the plan: a pin taken
+  between planning and deleting still wins, and the foreign key refuses the row even if it does
+  not.
+
+## Refusals
+
+| case | verdict | why |
+|---|---|---|
+| `generationId` empty or not a string | `INVALID_INPUT`, before any statement | an id-addressed write must not become a table scan or a silent no-op |
+| `holder.kind` outside the closed set, or `holder.id` empty | `INVALID_INPUT` | the kind is a closed set in the type, so a free-text kind is an untyped caller |
+| the generation is not stored | `INVALID_INPUT` from the foreign key, translated | a pin on evidence nobody wrote would block a delete forever |
+| the generation belongs to another repository | `INVALID_INPUT` | a Project pinning another repository's generation is a transposed id, not a reference |
+| `release` for a pin that is absent | `ok({ released: false })` | retrying a release is the state the caller asked for; refusing would make a retry loop |
+| the source answers something that is not a boolean | refused by the consumer (`plan`, `delete`) | unchanged from slice 25/26 |
+
+## Order of checks
+
+```text
+1. request shape (ids, holder kind)        -> INVALID_INPUT   (no statement)
+2. generation exists and is this repository -> INVALID_INPUT   (one lookup)
+3. INSERT ... ON CONFLICT DO NOTHING        -> acquired: false when it already existed
+```
+
+Release skips step 2: a pin whose generation was deleted is already gone through the foreign key,
+and a release that first checked existence would refuse the retry it is supposed to answer.
+
+## Honest limits
+
+- **The registry only sees callers that use it, and today none does.** A holder that stores an id
+  without acquiring is invisible, and the delete treats invisible as unreferenced. This slice
+  therefore ships a table, a port and an adapter with no production writer and no production
+  caller for `acquire`, exactly as slice 26 shipped a delete with no caller. The next slice that
+  creates a holder adds its recording; a cleanup entry point waits until at least one exists.
+- **A crashed holder leaks a pin.** References are not leased: there is no expiry and no
+  heartbeat, because expiring a pin that a live reader still holds is exactly how evidence
+  disappears underneath it. The failure mode is a generation that is never collected, which is
+  blocked cleanup, not lost evidence. `acquired_at` exists so an operator can find those rows;
+  nothing deletes them automatically.
+- **One row per holder, not per read.** A query that pins for its duration adds and removes a row
+  per call; that is one indexed insert and one indexed delete on a small table, not a row per
+  record. A caller that pins in a loop should hold the pin across the loop.
+- **`repository_id` is duplicated, not derived.** It is written by the caller and checked against
+  the generation row, so a wrong repository is refused rather than stored; a denormalised column
+  that is validated is cheaper than a join on every delete.
+- **No batch reference answer yet.** The plan still asks one generation at a time (slice 25), and a
+  source over this table could answer a batch with one `IN (...)` query. That waits until the plan
+  itself stops being per-candidate.
+
+## Docblocks this slice obliges the implementation to update
+
+Locate by the quoted sentence; coordinates move as the file grows.
+
+- `packages/code-intelligence/src/structural-retention.ts` — “A caller-supplied port on purpose:
+  Projects, Goals and consumers already know what they pin, and this module must not invent a
+  reference graph.” gains where the wired source comes from: the reference registry, and that a
+  holder that never registers is invisible.
+- `packages/code-intelligence/src/structural-retention.ts` — “This is a type-surface narrowing, not
+  an enforcement boundary” now has a second line of defence: the foreign key refuses the delete in
+  SQL as well, so the narrowing is no longer the only thing between a caller and shared evidence.
+- `packages/storage/src/structural-record-repository.ts` — the class docblock (if it lists the ports
+  the adapter implements) gains the reference registry; the deletion method's docblock says the
+  foreign key also refuses a referenced generation.
+- `packages/capabilities/src/code-intelligence-capability.ts` — “A query pins a stored generation and
+  answers from the records it was handed” is left alone here: the execution path it describes does
+  not exist yet, and the slice that adds it is the one that records the pin. Naming it in this list
+  would be an obligation this slice cannot keep.
+
+## Tests
+
+Each guard fails when removed:
+
+- a pin blocks the plan (`blocked`) and the guarded delete (`CONFLICT`), and the generation is still
+  readable afterwards;
+- a release makes the same generation `droppable` and deletable;
+- acquiring twice answers `acquired: false` and leaves one row; releasing twice answers
+  `released: false`;
+- a pin on an unknown generation is refused and writes no row;
+- a pin whose `repositoryId` does not own the generation is refused and writes no row;
+- a malformed id or holder is refused **before any statement**: a database spy stays untouched;
+- a raw `DELETE FROM structural_record_generations` for a pinned generation fails at the foreign
+  key, proving the database refuses a bypass the application guard never sees;
+- deleting the referenced generation through the adapter (not the guarded function) also fails,
+  because the foreign key is the enforcement, not the wrapper;
+- the holder index is used for the release lookup (drop it and the release still works, but the
+  query plan names a scan — asserted through `EXPLAIN QUERY PLAN`, not timing).
+
+The last two are the ones that make this slice more than bookkeeping: they pin that the database,
+not only the application, stands between a pinned generation and its deletion.

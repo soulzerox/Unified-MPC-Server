@@ -156,6 +156,7 @@ The recording points therefore ship with the slices that create holders:
 | the generation is not stored | `INVALID_INPUT` from the foreign key, translated | a pin on evidence nobody wrote would block a delete forever |
 | `acquire` of a generation that belongs to another repository | `INVALID_INPUT` | a Project pinning another repository's generation is a transposed id, not a reference |
 | `release` for a pin that is absent, or for a generation this repository does not own | `ok({ pins: 0 })` | retrying a release is the state the caller asked for, and the scoped statements already changed nothing; refusing would make a retry loop |
+| deleting a generation a pin was taken on after the guarded check | `CONFLICT`, translated from the foreign-key violation | a pin that appears between `isReferenced` and the `DELETE` is exactly what the FK is for; the adapter must not report it as `INTERNAL_ERROR`, or an operator cannot tell blocked cleanup from a broken store |
 | the source answers something that is not a boolean | refused by the consumer (`plan`, `delete`) | unchanged from slice 25/26 |
 
 ## Order of checks
@@ -166,16 +167,22 @@ The recording points therefore ship with the slices that create holders:
 3. INSERT ... ON CONFLICT DO UPDATE SET pin_count = pin_count + 1 RETURNING pin_count
 ```
 
-`release` is steps 1 and then, in one `BEGIN IMMEDIATE`:
+`release` is steps 1 and then, in one `BEGIN IMMEDIATE`, **delete first and decrement second**:
 
 ```text
-UPDATE ... SET pin_count = pin_count - 1 WHERE (scoped tuple) AND pin_count > 1 RETURNING pin_count
-DELETE FROM ... WHERE (scoped tuple) AND pin_count = 1
+DELETE FROM ... WHERE (scoped tuple) AND pin_count = 1        -- last pin: row goes
+UPDATE ... SET pin_count = pin_count - 1
+  WHERE (scoped tuple) AND pin_count > 1 RETURNING pin_count  -- earlier pin: count drops
 ```
 
-The count column plus the CHECK is what makes a release under the last pin a delete and every
-earlier release a decrement. `pins: 0` means this repository's holder no longer pins the generation,
-which covers both "already released" and "not yours".
+The order is the whole point. A decrement-then-delete pair evaluates the delete's `pin_count = 1`
+predicate against the **post-update** value, so releasing once from two pins decrements to 1 and then
+deletes the row — one of two live holders unpins the generation, which is the failure the count
+exists to prevent. Deleting first means the row only goes when its last pin is released, and the
+decrement can never see the value its own statement produced.
+
+`pins: 0` means this repository's holder no longer pins the generation, which covers both "already
+released" and "not yours".
 
 Release skips step 2 because the check would buy nothing. Under `ON DELETE RESTRICT` a referenced
 generation cannot be deleted, so a reference row cannot outlive its generation; and a release for a
@@ -234,7 +241,8 @@ Locate by the quoted sentence; coordinates move as the file grows.
   bypasses the *database* one.
 - `packages/storage/src/structural-record-repository.ts` — the class docblock (if it lists the ports
   the adapter implements) gains the reference registry; the deletion method's docblock says the
-  foreign key also refuses a referenced generation.
+  foreign key also refuses a referenced generation, and its catch translates the constraint failure
+  into `CONFLICT` rather than the generic `INTERNAL_ERROR`.
 - `packages/capabilities/src/code-intelligence-capability.ts` — “A query pins a stored generation and
   answers from the records it was handed” is left alone here: the execution path it describes does
   not exist yet, and the slice that adds it is the one that records the pin. Naming it in this list
@@ -249,17 +257,19 @@ Each guard fails when removed:
 - a release makes the same generation `droppable` and deletable;
 - a release scoped to another repository decrements nothing, answers `pins: 0`, and the pin still
   blocks the plan and the delete — a transposed id must not silently unpin evidence;
-- acquiring twice answers `pins: 2` and leaves one row; releasing once answers `pins: 1` and the
-  generation is still blocked for the plan and the delete; the second release answers `pins: 0` and
-  only then is it droppable — two overlapping readers must not unpin each other;
+- acquiring twice answers `pins: 2` and leaves one row; releasing once answers `pins: 1` and leaves
+  the row in place, so the generation is still blocked for the plan and the delete; the second
+  release answers `pins: 0` and only then is it droppable — two overlapping readers must not unpin
+  each other, and the delete-before-decrement order is what this pins;
 - releasing twice more answers `pins: 0` and changes nothing;
 - a pin on an unknown generation is refused and writes no row;
 - a pin whose `repositoryId` does not own the generation is refused and writes no row;
 - a malformed id or holder is refused **before any statement**: a database spy stays untouched;
 - a raw `DELETE FROM structural_record_generations` for a pinned generation fails at the foreign
   key, proving the database refuses a bypass the application guard never sees;
-- deleting the referenced generation through the adapter (not the guarded function) also fails,
-  because the foreign key is the enforcement, not the wrapper;
+- deleting the referenced generation through the adapter (not the guarded function) also fails, and
+  answers `CONFLICT` — not `INTERNAL_ERROR` — because the foreign key is the enforcement and the
+  adapter translates its violation;
 - `isReferenced`, `acquire` and `release` are answered from the primary key (`EXPLAIN QUERY PLAN` names
   `sqlite_autoindex_structural_generation_references_1`, not a scan), so the table has no query the
   registry cannot serve without a secondary index.

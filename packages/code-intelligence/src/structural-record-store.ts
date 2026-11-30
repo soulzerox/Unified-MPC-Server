@@ -13,15 +13,19 @@ import type { SourceStructuralRecord } from './structural-extractor.js';
  * function. See `docs/superpowers/specs/2026-11-28-code-intelligence-slice-2-store-design.md`.
  *
  * The durable unit is the **generation**: one canonical identity, one extraction.
- * Its id is derived from the six identity fields, so a consumer that pins a
- * generation keeps reading the same bytes after the ref moves, and an identity has
- * at most one *stored* generation — a second write is refused rather than merged,
- * because the store cannot tell a retry from a disagreeing re-extraction.
+ * Its id is derived from the six identity fields, so a consumer that pins an id keeps
+ * reading the same bytes after the ref moves — **while that generation is stored**.
+ * A guarded delete can remove it, and a re-index after that delete puts a different
+ * extraction under the same id, so a pin is a claim about the store's state and not
+ * about the id alone. A holder that needs the bytes to survive has to be visible to
+ * the reference source the delete asks; nothing here can see an id held in memory.
  *
- * That refusal is why a delete has to be explicit and guarded: it is the only thing
- * standing between a disagreeing re-extraction and evidence a Project or Goal is
- * currently reading. A deleted identity can be written again, and the id comes back
- * the same, because the id is the identity.
+ * An identity has at most one *stored* generation — a second write is refused rather
+ * than merged, because the store cannot tell a retry from a disagreeing re-extraction.
+ * A deleted identity can be written again, and the id comes back the same, because the
+ * id is the identity. That refusal is what keeps a disagreeing re-extraction from
+ * overwriting evidence a Project or Goal is currently reading; the delete is the only
+ * operation that removes it, and it asks who still holds it first.
  */
 
 export type { SourceStructuralRecord } from './structural-extractor.js';
@@ -131,7 +135,9 @@ export interface StructuralRecordStore {
   // No delete method, deliberately: this port is handed to every consumer, so a delete here
   // would be a way to remove evidence a Project or Goal may still be reading. The guarded
   // delete lives on `StructuralGenerationDeletion` in `structural-retention.ts`, which only
-  // `deleteStructuralGeneration` receives, and `ON DELETE CASCADE` is reachable only through it.
+  // `deleteStructuralGeneration` receives. That is a type-surface narrowing, not an enforcement
+  // boundary: the storage adapter class is exported and its delete is public, so anything
+  // holding the adapter can still delete without the reference check.
 
   /**
    * Writes a whole generation in one transaction.

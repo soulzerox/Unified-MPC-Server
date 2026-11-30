@@ -198,9 +198,9 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore, Struc
    *
    * Scoped to the repository as well as the id: the only producer of delete candidates is a
    * repository-scoped retention plan, so an id that belongs to another repository is a stale or
-   * transposed one and must not be deletable. `repository_id` is part of the identity hash, so a
-   * correct caller never sees a row for the pair it asked to delete and another repository's
-   * row can never match.
+   * transposed one and must not be deletable. The pair matches a row only when the id and the
+   * repository agree, so another repository's row can never be the one this deletes — and a
+   * caller that passes the wrong repository gets the unknown-id refusal, not a delete.
    *
    * An unknown id is refused rather than reported as deleted: a caller that removed nothing has
    * cleaned nothing, and a caller must not read this refusal as "already deleted".
@@ -460,8 +460,11 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore, Struc
     if (!generationId.ok) return generationId;
     const limit = validateLimit(input.limit);
     if (!limit.ok) return limit;
-    // Fail closed: an empty generation cannot exist (the write path refuses one),
-    // so a page with no rows means the id is wrong, not that the tree is empty.
+    // The write path refuses an empty generation, so every stored row has at least one record.
+    // That is not the same as "a page with no rows means the id is wrong": `paths` and
+    // `afterPath` narrow the page, and a generation can now be deleted, so an empty page for an
+    // id a caller read earlier is a real outcome. This probe answers whether the id is stored,
+    // and nothing about how many rows will come back.
     const known = this.database.connection
       .prepare('SELECT schema_version FROM structural_record_generations WHERE generation_id = ?')
       .get(generationId.value);

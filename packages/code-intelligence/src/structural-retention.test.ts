@@ -341,7 +341,7 @@ describe('deleteStructuralGeneration', () => {
 
   it('fails closed when the source cannot answer, and deletes nothing', async () => {
     const generationId = generation(1).generationId;
-    const { deletion } = fakeDeletion();
+    const { deletion, calls } = fakeDeletion();
 
     const throwing = await deleteStructuralGeneration({
       deletion,
@@ -368,6 +368,8 @@ describe('deleteStructuralGeneration', () => {
       });
       expect(refused).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }
+    // No answer is not "unreferenced": every one of those paths must leave the generation alone.
+    expect(calls).toEqual([]);
   });
 
   it('returns the reference source error unchanged rather than reading it as unreferenced', async () => {
@@ -384,6 +386,18 @@ describe('deleteStructuralGeneration', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toBe(failure);
     expect(calls).toEqual([]);
+
+    // The source error beats the unknown-id refusal. This deletion fake refuses every id, so an
+    // implementation that probed existence before asking the source would answer the store's
+    // `INVALID_INPUT` instead of the error the caller needs to see.
+    const refusing = await deleteStructuralGeneration({
+      deletion: fakeDeletion(err(appError('INVALID_INPUT', 'structural generation is not stored in this repository'))).deletion,
+      references: { async isReferenced() { return err(failure); } },
+      repositoryId: 'repo',
+      generationId,
+    });
+    expect(refusing.ok).toBe(false);
+    if (!refusing.ok) expect(refusing.error).toBe(failure);
   });
 
   it('passes a deletion failure through and refuses a malformed answer', async () => {

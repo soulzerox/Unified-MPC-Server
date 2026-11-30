@@ -394,13 +394,13 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
   private inReadSnapshot<T>(read: () => Result<T>): Result<T> {
     const connection = this.database.connection;
     connection.exec('BEGIN DEFERRED;');
+    // ROLLBACK rather than COMMIT, in `finally` rather than on each path: a read-only
+    // snapshot ends the same either way, and `finally` is the only form that cannot be
+    // skipped by a `return` from inside `read`.
     try {
-      const result = read();
-      connection.exec('COMMIT;');
-      return result;
-    } catch (error) {
+      return read();
+    } finally {
       connection.exec('ROLLBACK;');
-      throw error;
     }
   }
 
@@ -422,8 +422,10 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
     if (known === undefined) {
       return invalid(`structural generation ${generationId.value} is not stored`);
     }
-    // A generation is immutable, so its schema version is too: reading it with a
-    // build that does not know that version would be a silent misread.
+    // The version must describe the rows that come back, so it is read here and the payload
+    // read runs in the same snapshot (`inReadSnapshot`). It is not immutable: deleting and
+    // reindexing under the same identity rewrites this row, so a version checked in one
+    // statement and used to parse rows read in another would be a silent misread.
     const storedVersion = (known as { readonly schema_version?: unknown }).schema_version;
     if (storedVersion !== STRUCTURAL_RECORD_SCHEMA_VERSION) {
       return invalid(`structural generation ${generationId.value} was stored with schema version ${String(storedVersion)}; this build reads version ${STRUCTURAL_RECORD_SCHEMA_VERSION}`);

@@ -194,7 +194,9 @@ source's error rather than the unknown-id refusal.
     the caller receives the old 2000 rows as a complete generation with no truncation warning —
     precisely the short-answer-mistaken-for-complete failure the module refuses elsewhere;
   - across connections, `readRecords`/`readFingerprints` probe existence and schema version in
-    `bound()` and read rows in a separate statement. A delete plus reindex of the same identity
+    `bound()` and read rows in a separate statement. **This one is now closed** — both statements
+    run inside one `BEGIN DEFERRED` (`inReadSnapshot`), so the version that was validated belongs
+    to the rows that come back. A delete plus reindex of the same identity
     committing between them can fail three ways, one of them **open**:
     - `rows()` returns `ok([])` for a generation that existed at the probe;
     - `rows()` returns the *replacement* extraction's rows while the schema version validated against
@@ -203,8 +205,10 @@ source's error rather than the unknown-id refusal.
     - the keyset probe in `loadStructuralEvidence` sees a replacement row past the cursor and the
       caller is told the generation holds more than 2000 files when the replacement fits.
 
-  The slice closes none of these. It records them so an empty page is not read as proof of absence,
-  and so nobody assumes the version check validates the rows it is later paired with.
+  The slice closes the adapter-level window and neither consumer-level one: `loadStructuralEvidence`
+  still reads metadata, a page and a probe in three separate snapshots, so the page and the probe can
+  come from different extractions. These are recorded so an empty page is not read as proof of
+  absence, and so nobody assumes a version check made in one read validates rows read in another.
 
 ## Docblocks this slice obliges the implementation to update
 

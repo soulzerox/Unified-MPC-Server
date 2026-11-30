@@ -670,15 +670,19 @@ describe('SqliteStructuralRecordStore', () => {
     }
   });
 
-  it('leaves no open transaction when a read fails after the existence check', async () => {
+  it('ends the read snapshot even when the read returns an error', async () => {
     const { database, store: records } = store();
     try {
       const written = await records.writeGeneration({ identity, records: [record()] });
       if (!written.ok) throw new Error(written.error.message);
 
       // The existence check passes and the payload parse fails, so the read returns from
-      // inside the snapshot. A COMMIT that only runs on the success path would strand the
+      // inside the snapshot; a close that only ran on the success path would strand the
       // connection in BEGIN DEFERRED and every later write would fail as a nested one.
+      //
+      // What this does not pin: that the check and the row read share one snapshot. That
+      // needs a writer between the two statements, which this synchronous connection cannot
+      // schedule, so the transaction is the guard and this test is about it being closed.
       database.connection
         .prepare('UPDATE structural_records SET payload = ? WHERE generation_id = ?')
         .run('not json', written.value.generationId);

@@ -23,8 +23,8 @@ re-index C        -> probe finds nothing -> INSERT succeeds
 
 - **A delete needs no rule change.** “One generation per identity” is already enforced only against
   a live row, so it becomes “one generation per identity at a time” the moment a delete exists. What
-  is left is prose that reads as if deletion were impossible — two docstrings, two refusal/absence
-  messages and two “could never be corrected” notes elsewhere; they are enumerated below.
+  is left is prose that reads as if deletion were impossible, spread across `code-intelligence`,
+  `storage` and `capabilities`; the section below turns finding it into a command instead of a list.
 - **The duplicate-write refusal must survive the slice.** It is the only thing stopping a
   disagreeing re-extraction from overwriting evidence that a Project or Goal is currently reading.
   Relaxing it, or replacing the probe with `INSERT OR REPLACE`, would turn a deletion feature into a
@@ -39,8 +39,11 @@ bytes”. Consumers pin **by `generationId`**, never by row. Known holders are t
 (`DirtyPathReconciliation.generationId`) — and that list is examples, not a registry, because any
 caller that stores a returned id is a holder the reference source must be able to report.
 
-After a delete and a re-index, the same id serves a *different* extraction (`writtenAt` differs, and
-the records differ whenever the extractor changed). A pinned graph, handoff or reconciliation
+After a delete and a re-index, the same id serves a *different* extraction (`writtenAt` differs, the
+records differ whenever the extractor changed, and `schema_version` differs whenever the rebuild ran
+on a newer build, which makes “a generation is immutable, so its schema version is too” false and
+lets the version check and the row read disagree). A consumer pinned to the id on the older build
+gets a hard `INVALID_INPUT` instead of the bytes it pinned — fail closed, but new behaviour. A pinned graph, handoff or reconciliation
 therefore silently becomes evidence about records it was never checked against.
 
 That is accepted here, but it is the reason a delete must be guarded by a live reference check rather
@@ -145,7 +148,7 @@ refusal.
 | the source answers a non-boolean `value` | `INVALID_INPUT` | a failed read is not “unreferenced” |
 | the source returns a well-formed error | that error, unchanged | a failed read is not “unreferenced” |
 | the generation is referenced | `CONFLICT` | the shared evidence is still in use |
-| the generation is unknown in this repository | `INVALID_INPUT` | matches `readRecords`/`readFingerprints`/`validateGenerationId`; one code for “this id is not stored here” across read and delete |
+| the generation is unknown in this repository | `INVALID_INPUT` | matches the existence probe `bound()` already runs in `readRecords`/`readFingerprints` (“is not stored”), so read and delete agree on one code. `validateGenerationId` is *not* the source of this verdict: it only rejects a missing, empty or non-string id, with its own message |
 
 ## Honest limits
 
@@ -172,18 +175,40 @@ refusal.
   substrate, not here.
 - **`truncated` plans remain possible**, so a caller that deletes everything a truncated plan lists
   still misses generations past the page. Deletion does not fix that ceiling.
-- **Reads are not atomic with a delete, and their fail-closed comments stop being true.** Two windows
-  exist. `loadStructuralEvidence` calls `readGeneration` and then `readRecords`, so a delete plus
-  reindex between the two awaits yields one extraction's metadata with another extraction's records
-  under one id. Across connections, `readRecords`/`readFingerprints` probe existence in `bound()` and
-  read rows in a separate statement, so a delete committing between them returns `ok([])` for a
-  generation that existed at the probe — precisely the empty-list-means-missing case
-  `structural-evidence.ts` documents as an error. The slice does not close either window; it records
-  them so an empty page is not read as proof.
+- **Reads are not atomic with a delete, and their fail-closed comments stop being true.** Three
+  windows exist inside `loadStructuralEvidence`, which makes up to three store reads —
+  `readGeneration`, the 2000-file page, and a keyset probe
+  (`readRecords({ generationId, afterPath: cursor, limit: 1 })`):
+  - between `readGeneration` and the page read, the metadata and the records can come from different
+    extractions under one id;
+  - between the page read and the probe, the probe can read the *replacement* extraction's rows past
+    the old cursor. If the replacement has no path after the cursor the probe answers `ok([])`, and
+    the caller receives the old 2000 rows as a complete generation with no truncation warning —
+    precisely the short-answer-mistaken-for-complete failure the module refuses elsewhere;
+  - across connections, `readRecords`/`readFingerprints` probe existence in `bound()` and read rows
+    in a separate statement, so a delete committing between them returns `ok([])` for a generation
+    that existed at the probe.
+
+  The slice closes none of these. It records them so an empty page is not read as proof of absence.
 
 ## Docblocks this slice obliges the implementation to update
 
-Eight places assert the invariant that deletion changes, not one:
+The obligation is a procedure, not a count: **every comment that calls a generation immutable,
+never rewritten, never deleted, or says a mistake “could never” be corrected is wrong after this
+slice and must be re-read and rewritten.** A closed list is the wrong shape for that, because the
+words are spread across the packages and a number invites exactly the omission three review rounds
+found. The implementation should run, and the review should re-run:
+
+```sh
+grep -rnE 'immutable|never rewritten|no delete|could never|cannot correct|one generation' \
+  packages/code-intelligence/src packages/storage/src packages/capabilities/src \
+  | grep -v '\.test\.'
+```
+
+That returns more hits than there are obligations — several are about manifests, merge
+reconciliation or path cursors and are untouched by this slice. The test is whether the sentence
+would become false if a pinned id could be replaced; only those need rewriting. The hits that fail
+that test when this doc was written were:
 
 - `packages/code-intelligence/src/structural-record-store.ts:17-19` — “an identity has exactly one
   stored generation — a second write is refused rather than merged”, and the pinning promise above.
@@ -194,7 +219,10 @@ Eight places assert the invariant that deletion changes, not one:
 - `packages/code-intelligence/src/structural-retention.ts:7-14` — “written once per identity and
   never deleted … the port still has no delete method”.
 - `packages/storage/src/structural-record-repository.ts:277-282` — “an identity has exactly one
-  generation and there is no delete”.
+  generation and there is no delete, so accepting an empty extraction would forbid the real one
+  forever”. The refusal **stays**; its stated reason does not. The replacement reason is that a
+  zero-record generation is evidence of nothing, and storing one would also make a live-but-empty
+  generation indistinguishable from a deleted one in the read path above.
 - `packages/storage/src/structural-record-repository.ts:326` — the refusal message “a generation is
   never rewritten”.
 - `packages/code-intelligence/src/structural-index.ts:175-176` — an empty generation “could never” be
@@ -202,6 +230,21 @@ Eight places assert the invariant that deletion changes, not one:
   writable again.
 - `packages/storage/src/structural-record-repository.ts:391-392` — “an empty generation cannot exist …
   a page with no rows means the id is wrong”, which the delete-enabled read race above invalidates.
+- `packages/code-intelligence/src/structural-diff.ts:10` — “identity-addressed and immutable, so
+  ‘what changed’ is a comparison of two stored answers”; after a delete and reindex the same id can
+  be two different answers.
+- `packages/code-intelligence/src/structural-index.ts:29` and `:277` — “the store is
+  identity-addressed and immutable” and “the store cannot correct an immutable generation”;
+  delete plus reindex is exactly that correction.
+- `packages/storage/src/structural-record-repository.ts:399-400` — “a generation is immutable, so its
+  schema version is too”; a reindex by a newer build rewrites the version under the same id.
+- `packages/code-intelligence/src/structural-query.ts:16` — “one immutable extraction”.
+- `packages/capabilities/src/code-intelligence-capability.ts:65-67` — “a query pins an immutable
+  generation, so there is no worker generation to fence”, which is the whole justification for
+  `generationFenced: false` in a `recyclable: true` lane and is the most load-bearing of these.
+
+The last one is why the procedure matters more than the list: that comment justifies a fencing
+decision, and it stops holding the moment a pinned id can be replaced.
 
 ## Tests
 
@@ -212,7 +255,10 @@ Each guard fails when removed:
 - an unknown id is refused with `INVALID_INPUT`, not reported as deleted;
 - a missing or malformed source refuses before the store is called;
 - a throwing source refuses and deletes nothing;
-- a failed reference read deletes nothing;
+- a failed reference read deletes nothing **and returns that exact `AppError`** (`toBe`, not
+  `toMatchObject`), including when the id is unknown or belongs to another repository — otherwise an
+  implementation that swapped in a fresh `INTERNAL_ERROR` would pass every other listed test and the
+  “source error beats the unknown-id refusal” order would be unpinned;
 - a non-boolean `value` and a bare boolean are refused;
 - the duplicate-write refusal still holds for a generation that is stored.
 

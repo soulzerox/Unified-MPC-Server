@@ -156,6 +156,22 @@ describe('ThaiRagWorkspaceManifestStore', () => {
     expect(isGenerationCompatible(generation, { ...generation, embeddingModel: 'other' })).toBe(false);
   });
 
+  it('persists a pending vector rebuild across store instances', async () => {
+    const dataRoot = await root();
+    expect((await new ThaiRagWorkspaceManifestStore(dataRoot).ensure(WORKSPACE, generation)).ok).toBe(true);
+    const restored = await new ThaiRagWorkspaceManifestStore(dataRoot)
+      .restore(WORKSPACE, { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0' });
+    expect(restored.ok && restored.value.vectorsNeedRebuild).toBe(true);
+
+    // A fresh store must read the flag back: a dropped write would lose the pending rebuild on
+    // restart, which is the state this slice exists to record.
+    const reread = await new ThaiRagWorkspaceManifestStore(dataRoot).get(WORKSPACE);
+    expect(reread.ok).toBe(true);
+    if (!reread.ok || reread.value === null) return;
+    expect(reread.value.vectorsNeedRebuild).toBe(true);
+    expect(reread.value.generation.embeddingModel).toBe('embeddinggemma-2-Q8_0');
+  });
+
   it('clears vectorsNeedRebuild once the vector channel is compatible again', async () => {
     const dataRoot = await root();
     const store = new ThaiRagWorkspaceManifestStore(dataRoot);
@@ -242,6 +258,7 @@ describe('ThaiRagWorkspaceManifestStore', () => {
       { providerSchemaVersion: 1, embeddingModel: '', embeddingDimension: 768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
       { providerSchemaVersion: 1, embeddingModel: '   ', embeddingDimension: 768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
       { providerSchemaVersion: 1, embeddingModel: 'x', embeddingDimension: 0, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, embeddingModel: 'x', embeddingDimension: 768.5, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
     ]) {
       const manifest = {
         workspaceId: WORKSPACE,

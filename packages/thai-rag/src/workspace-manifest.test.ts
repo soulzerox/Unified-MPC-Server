@@ -198,7 +198,7 @@ describe('ThaiRagWorkspaceManifestStore', () => {
     expect(completed.value.reindexRequired).toBe(false);
   });
 
-  it('clears vectorsNeedRebuild once the vector channel is compatible again', async () => {
+  it('keeps a pending vector rebuild until the caller asserts it was rebuilt', async () => {
     const dataRoot = await root();
     const store = new ThaiRagWorkspaceManifestStore(dataRoot);
     expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
@@ -206,8 +206,17 @@ describe('ThaiRagWorkspaceManifestStore', () => {
     const rebuilt = await store.restore(WORKSPACE, { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0' });
     expect(rebuilt.ok && rebuilt.value.vectorsNeedRebuild).toBe(true);
 
-    // A sticky flag would re-embed on every later restore, forever.
-    const settled = await store.restore(WORKSPACE, { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0' });
+    // Neither an identical restore nor a lexical-only one proves the vectors were rebuilt.
+    const again = await store.restore(WORKSPACE, { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0' });
+    expect(again.ok && again.value.vectorsNeedRebuild).toBe(true);
+    const lexical = await store.restore(WORKSPACE, { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0', indexGeneration: 4 });
+    expect(lexical.ok && lexical.value.vectorsNeedRebuild).toBe(true);
+
+    const settled = await store.restore(
+      WORKSPACE,
+      { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0', indexGeneration: 4 },
+      { vectorsRebuilt: true, reindexCompleted: true },
+    );
     expect(settled.ok).toBe(true);
     if (!settled.ok) return;
     expect(settled.value.reindexRequired).toBe(false);

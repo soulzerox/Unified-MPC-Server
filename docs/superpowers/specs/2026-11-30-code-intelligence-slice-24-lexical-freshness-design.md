@@ -43,8 +43,9 @@ is now the conjunction of the two.
 | a change in the lexical channel sets `reindexRequired` | the lexical index cannot serve a generation it was not built for |
 | a pending `reindexRequired` survives a restore that only changes the vector channel | a vector change cannot prove the FTS5 index was rebuilt, so clearing it would serve a stale index |
 | only `restore(…, { reindexCompleted: true })` clears a pending `reindexRequired` | the caller must assert the reindex finished; nothing else can prove it |
+| a pending `vectorsNeedRebuild` survives any restore; only `vectorsRebuilt: true` clears it | symmetric with the lexical flag: a compatible generation does not prove the vectors were rebuilt |
 | a stored manifest without `vectorsNeedRebuild` reads as `false` | pre-slice-24 manifests were written when vectors could not be rebuilt independently; absence is “not recorded”, not “rebuild” |
-| `vectorsNeedRebuild` is reset on a successful restore that is vector-compatible | a stale flag would make every restore re-embed |
+| `vectorsNeedRebuild` is cleared only when the caller asserts `vectorsRebuilt: true` | an identical or lexical-only restore cannot prove the vectors were rebuilt |
 
 ## Honest limits
 
@@ -54,6 +55,8 @@ is now the conjunction of the two.
   says what the generation *is*, not that every channel was materialized.
 - A vector-only change cannot be detected from the source identity, and is not meant to be: source
   freshness is deliberately blind to embeddings.
+- Both pending flags are only cleared by an explicit caller assertion. A provider that never calls
+  `restore` with that assertion keeps the flag, which is the fail-closed direction.
 - A provider that never has vectors can drop the fields permanently; there is no separate
   “vectors disabled” flag, because absence is already that statement.
 - The stored manifest carries no schema version, so a vector-less manifest is not readable by a
@@ -86,6 +89,7 @@ Each guard fails when removed: vector-only change leaves `reindexRequired` false
 no rebuild; dropping the vector channel sets `vectorsNeedRebuild` without reindex; a lexical change
 still reindexes; a half-specified vector channel is refused **on read and on write**; a blank
 embedding model is refused; a manifest without `vectorsNeedRebuild` reads as `false`; a non-boolean
-`vectorsNeedRebuild` is refused; `classifyGenerationDrift` splits the two channels; a pending reindex survives a vector-only restore
-and clears only when the caller asserts completion; a numeric model, a negative and a fractional
-dimension, and a fractional lexical field are all refused.
+`vectorsNeedRebuild` is refused; `classifyGenerationDrift` splits the two channels; each pending flag survives a restore that cannot
+prove its work was done and clears only when the caller asserts completion (`reindexCompleted`,
+`vectorsRebuilt`); a numeric model, a negative and a fractional dimension, and a fractional lexical
+field are all refused.

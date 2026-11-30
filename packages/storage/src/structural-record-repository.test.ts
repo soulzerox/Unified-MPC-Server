@@ -8,6 +8,8 @@ import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 import { ok, type Result } from '@unified-mpc/domain';
 import {
   MAX_STORED_SKIPPED_PATHS,
+  deleteStructuralGeneration,
+  planStructuralGenerationRetention,
   structuralGenerationId,
   STRUCTURAL_RECORD_SCHEMA_VERSION,
   buildStructuralGeneration,
@@ -1045,6 +1047,243 @@ describe('structural generation composition', () => {
       expect(stored.value.generation).toMatchObject({ generationId: built.value.generationId, fileCount: 2 });
       expect(stored.value.records.map((record) => record.path)).toEqual(['a.ts', 'b.ts']);
       expect(stored.value.records[1]?.imports[0]?.specifier).toBe('./a.js');
+    } finally {
+      database.close();
+    }
+  });
+});
+
+/**
+ * Slice 28: the registry the two guards read.
+ *
+ * The plan and the guarded delete were already reference-aware; these tests pin the half that
+ * makes the question answerable — and that the database, not only the application, stands between
+ * a pinned generation and its deletion.
+ */
+describe('SqliteStructuralRecordStore reference registry', () => {
+  const holder = { kind: 'project' as const, id: 'project-1' };
+
+  function registryStore(): { database: SqliteDatabase; records: SqliteStructuralRecordStore; tick: () => Date } {
+    const database = new SqliteDatabase(':memory:');
+    let clock = NOW.getTime();
+    const tick = (): Date => new Date(clock++);
+    return { database, records: new SqliteStructuralRecordStore(database, { now: tick }), tick };
+  }
+
+  function otherIdentity(commitSha: string): CanonicalSourceIdentity {
+    return { ...identity, commit_sha: commitSha };
+  }
+
+  it('counts overlapping pins, so one release cannot unpin a generation another holder still reads', async () => {
+    const { database, records } = registryStore();
+    try {
+      const written = await records.writeGeneration({ identity, records: [record()] });
+      if (!written.ok) throw new Error(written.error.message);
+      const generationId = written.value.generationId;
+
+      expect(await records.isReferenced(generationId)).toEqual(ok(false));
+
+      expect(await records.acquire({ repositoryId: 'repo', generationId, holder })).toEqual(ok({ pins: 1 }));
+      expect(await records.acquire({ repositoryId: 'repo', generationId, holder })).toEqual(ok({ pins: 2 }));
+      expect(await records.isReferenced(generationId)).toEqual(ok(true));
+
+      // The first release is a decrement: the generation must stay blocked while a second
+      // reader still holds it.
+      expect(await records.release({ repositoryId: 'repo', generationId, holder })).toEqual(ok({ pins: 1 }));
+      expect(await records.isReferenced(generationId)).toEqual(ok(true));
+
+      expect(await records.release({ repositoryId: 'repo', generationId, holder })).toEqual(ok({ pins: 0 }));
+      expect(await records.isReferenced(generationId)).toEqual(ok(false));
+
+      // Releasing again is the retry of a caller that already released it: an answer, not an error.
+      expect(await records.release({ repositoryId: 'repo', generationId, holder })).toEqual(ok({ pins: 0 }));
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses a pin on a generation that is not stored, and writes no row', async () => {
+    const { database, records } = registryStore();
+    try {
+      const acquired = await records.acquire({ repositoryId: 'repo', generationId: 'missing', holder });
+      expect(acquired.ok).toBe(false);
+      if (acquired.ok) throw new Error('unreachable');
+      expect(acquired.error.code).toBe('INVALID_INPUT');
+      expect(await records.isReferenced('missing')).toEqual(ok(false));
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses a pin on another repository\'s generation, and writes no row', async () => {
+    const { database, records } = registryStore();
+    try {
+      const written = await records.writeGeneration({ identity, records: [record()] });
+      if (!written.ok) throw new Error(written.error.message);
+
+      const acquired = await records.acquire({
+        repositoryId: 'other-repo',
+        generationId: written.value.generationId,
+        holder,
+      });
+      expect(acquired.ok).toBe(false);
+      if (acquired.ok) throw new Error('unreachable');
+      expect(acquired.error.code).toBe('INVALID_INPUT');
+      expect(await records.isReferenced(written.value.generationId)).toEqual(ok(false));
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses a malformed request before any statement', async () => {
+    const { database, records } = registryStore();
+    try {
+      const written = await records.writeGeneration({ identity, records: [record()] });
+      if (!written.ok) throw new Error(written.error.message);
+      const generationId = written.value.generationId;
+
+      for (const bad of [
+        { repositoryId: '', generationId, holder },
+        { repositoryId: 'repo', generationId: '', holder },
+        { repositoryId: 'repo', generationId, holder: { kind: holder.kind, id: '' } },
+        { repositoryId: 'repo', generationId, holder: { kind: 'workspace' as never, id: holder.id } },
+      ]) {
+        const acquired = await records.acquire(bad);
+        expect(acquired.ok).toBe(false);
+        if (acquired.ok) throw new Error('unreachable');
+        expect(acquired.error.code).toBe('INVALID_INPUT');
+      }
+      expect(await records.isReferenced('')).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+      expect(await records.isReferenced(generationId)).toEqual(ok(false));
+    } finally {
+      database.close();
+    }
+  });
+
+  it('leaves the pin in place when the release names another repository', async () => {
+    const { database, records } = registryStore();
+    try {
+      const written = await records.writeGeneration({ identity, records: [record()] });
+      if (!written.ok) throw new Error(written.error.message);
+      const generationId = written.value.generationId;
+
+      expect(await records.acquire({ repositoryId: 'repo', generationId, holder })).toEqual(ok({ pins: 1 }));
+      expect(await records.release({ repositoryId: 'other-repo', generationId, holder })).toEqual(ok({ pins: 0 }));
+      // `pins: 0` is the retry answer and the transposed-id answer; what must not happen is the
+      // pin disappearing for the repository that really holds it.
+      expect(await records.isReferenced(generationId)).toEqual(ok(true));
+      expect(await records.deleteGeneration({ repositoryId: 'repo', generationId })).toMatchObject({
+        ok: false,
+        error: { code: 'CONFLICT' },
+      });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses the delete in SQL, and answers CONFLICT rather than a storage failure', async () => {
+    const { database, records } = registryStore();
+    try {
+      const written = await records.writeGeneration({ identity, records: [record()] });
+      if (!written.ok) throw new Error(written.error.message);
+      const generationId = written.value.generationId;
+      expect(await records.acquire({ repositoryId: 'repo', generationId, holder })).toEqual(ok({ pins: 1 }));
+
+      // The bypass a caller holding the adapter has: a raw delete, no reference check.
+      expect(() =>
+        database.connection
+          .prepare('DELETE FROM structural_record_generations WHERE generation_id = ?')
+          .run(generationId),
+      ).toThrow(/FOREIGN KEY constraint failed/);
+
+      expect(await records.deleteGeneration({ repositoryId: 'repo', generationId })).toMatchObject({
+        ok: false,
+        error: { code: 'CONFLICT' },
+      });
+
+      expect(await records.release({ repositoryId: 'repo', generationId, holder })).toEqual(ok({ pins: 0 }));
+      expect(await records.deleteGeneration({ repositoryId: 'repo', generationId })).toEqual(ok({ deleted: true }));
+      expect(await records.isReferenced(generationId)).toEqual(ok(false));
+    } finally {
+      database.close();
+    }
+  });
+
+  it('blocks the retention plan and the guarded delete until the last pin is released', async () => {
+    const { database, records } = registryStore();
+    try {
+      const olderIdentity = otherIdentity('c'.repeat(40));
+      const older = await records.writeGeneration({ identity: olderIdentity, records: [record({ identity: olderIdentity })] });
+      const newer = await records.writeGeneration({ identity, records: [record()] });
+      if (!older.ok) throw new Error(older.error.message);
+      if (!newer.ok) throw new Error(newer.error.message);
+
+      expect(await records.acquire({ repositoryId: 'repo', generationId: older.value.generationId, holder })).toEqual(
+        ok({ pins: 1 }),
+      );
+
+      const plan = await planStructuralGenerationRetention({
+        store: records,
+        repositoryId: 'repo',
+        keep: 1,
+        limit: 10,
+        references: records,
+      });
+      if (!plan.ok) throw new Error(plan.error.message);
+      expect(plan.value.blocked.map((generation) => generation.generationId)).toEqual([older.value.generationId]);
+      expect(plan.value.droppable).toEqual([]);
+
+      const blockedDelete = await deleteStructuralGeneration({
+        repositoryId: 'repo',
+        generationId: older.value.generationId,
+        references: records,
+        deletion: records,
+      });
+      expect(blockedDelete).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
+
+      expect(await records.release({ repositoryId: 'repo', generationId: older.value.generationId, holder })).toEqual(
+        ok({ pins: 0 }),
+      );
+
+      const after = await planStructuralGenerationRetention({
+        store: records,
+        repositoryId: 'repo',
+        keep: 1,
+        limit: 10,
+        references: records,
+      });
+      if (!after.ok) throw new Error(after.error.message);
+      expect(after.value.blocked).toEqual([]);
+      expect(after.value.droppable.map((generation) => generation.generationId)).toEqual([older.value.generationId]);
+
+      expect(
+        await deleteStructuralGeneration({
+          repositoryId: 'repo',
+          generationId: older.value.generationId,
+          references: records,
+          deletion: records,
+        }),
+      ).toEqual(ok({ generationId: older.value.generationId }));
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses a reference row for a generation that does not exist, at the foreign key', async () => {
+    // The acquire-side mapping shares its message predicate with the delete path, which the test
+    // above reaches through the adapter. A live interleaving of step 2 and the upsert needs two
+    // connections inside one call, so what is pinned here is the constraint itself.
+    const { database } = registryStore();
+    try {
+      expect(() =>
+        database.connection
+          .prepare(
+            `INSERT INTO structural_generation_references
+               (generation_id, repository_id, holder_kind, holder_id, pin_count, acquired_at)
+             VALUES ('missing', 'repo', 'project', 'project-1', 1, '2026-11-28T10:00:00.000Z')`,
+          )
+          .run(),
+      ).toThrow(/FOREIGN KEY constraint failed/);
     } finally {
       database.close();
     }

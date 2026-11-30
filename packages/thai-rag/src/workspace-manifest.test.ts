@@ -172,6 +172,32 @@ describe('ThaiRagWorkspaceManifestStore', () => {
     expect(reread.value.generation.embeddingModel).toBe('embeddinggemma-2-Q8_0');
   });
 
+  it('keeps a pending lexical reindex through a vector-only restore', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
+
+    const pending = await store.restore(WORKSPACE, { ...generation, indexGeneration: 4 });
+    expect(pending.ok && pending.value.reindexRequired).toBe(true);
+
+    // The vector channel changed, but nothing proved the FTS5 index was rebuilt: the pending
+    // reindex must survive instead of being silently cleared.
+    const reembedded = await store.restore(WORKSPACE, { ...generation, indexGeneration: 4, embeddingModel: 'embeddinggemma-2-Q8_0' });
+    expect(reembedded.ok).toBe(true);
+    if (!reembedded.ok) return;
+    expect(reembedded.value.reindexRequired).toBe(true);
+    expect(reembedded.value.vectorsNeedRebuild).toBe(true);
+
+    const completed = await store.restore(
+      WORKSPACE,
+      { ...generation, indexGeneration: 4, embeddingModel: 'embeddinggemma-2-Q8_0' },
+      { reindexCompleted: true },
+    );
+    expect(completed.ok).toBe(true);
+    if (!completed.ok) return;
+    expect(completed.value.reindexRequired).toBe(false);
+  });
+
   it('clears vectorsNeedRebuild once the vector channel is compatible again', async () => {
     const dataRoot = await root();
     const store = new ThaiRagWorkspaceManifestStore(dataRoot);
@@ -259,6 +285,9 @@ describe('ThaiRagWorkspaceManifestStore', () => {
       { providerSchemaVersion: 1, embeddingModel: '   ', embeddingDimension: 768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
       { providerSchemaVersion: 1, embeddingModel: 'x', embeddingDimension: 0, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
       { providerSchemaVersion: 1, embeddingModel: 'x', embeddingDimension: 768.5, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, embeddingModel: 'x', embeddingDimension: -768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, embeddingModel: 7, embeddingDimension: 768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1.5, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
     ]) {
       const manifest = {
         workspaceId: WORKSPACE,

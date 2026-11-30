@@ -132,7 +132,18 @@ export class ThaiRagWorkspaceManifestStore {
     }));
   }
 
-  public async restore(workspaceId: string, generation: ThaiRagIndexGeneration): Promise<Result<ThaiRagWorkspaceManifest>> {
+  /**
+   * Re-activate an archived workspace at `generation`.
+   *
+   * A pending lexical reindex is **preserved**: a restore that only changes the vector channel
+   * cannot prove the FTS5 index was rebuilt, so it must not clear the flag. Only
+   * `reindexCompleted: true` — the caller asserting the reindex actually finished — clears it.
+   */
+  public async restore(
+    workspaceId: string,
+    generation: ThaiRagIndexGeneration,
+    options: { readonly reindexCompleted?: boolean } = {},
+  ): Promise<Result<ThaiRagWorkspaceManifest>> {
     // Before the transform reads it: an untyped caller can pass null, and `classifyGenerationDrift`
     // would dereference it and throw out of a `Result`-returning method.
     if (!isGeneration(generation)) {
@@ -144,7 +155,9 @@ export class ThaiRagWorkspaceManifestStore {
         ...stored,
         lifecycle: 'active',
         generation,
-        reindexRequired: drift.lexicalReindexRequired,
+        reindexRequired: options.reindexCompleted === true
+          ? false
+          : stored.reindexRequired || drift.lexicalReindexRequired,
         vectorsNeedRebuild: drift.vectorRebuildRequired,
         purgeEligible: false,
       };

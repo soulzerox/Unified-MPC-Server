@@ -14,9 +14,14 @@ import type { SourceStructuralRecord } from './structural-extractor.js';
  *
  * The durable unit is the **generation**: one canonical identity, one extraction.
  * Its id is derived from the six identity fields, so a consumer that pins a
- * generation keeps reading the same bytes after the ref moves, and an identity
- * has exactly one stored generation — a second write is refused rather than
- * merged, because the store cannot tell a retry from a disagreeing re-extraction.
+ * generation keeps reading the same bytes after the ref moves, and an identity has
+ * at most one *stored* generation — a second write is refused rather than merged,
+ * because the store cannot tell a retry from a disagreeing re-extraction.
+ *
+ * That refusal is why a delete has to be explicit and guarded: it is the only thing
+ * standing between a disagreeing re-extraction and evidence a Project or Goal is
+ * currently reading. A deleted identity can be written again, and the id comes back
+ * the same, because the id is the identity.
  */
 
 export type { SourceStructuralRecord } from './structural-extractor.js';
@@ -102,8 +107,10 @@ export interface ReadStructuralRecordsInput {
    * Exclusive keyset cursor: only records whose path sorts after this one.
    *
    * A generation may hold more records than one `limit` allows, so paging is how a
-   * caller reads all of them — an offset would re-read shifting rows, and the order
-   * is immutable here, so "after this path" is the whole cursor.
+   * caller reads all of them — an offset would re-read shifting rows, and a stored
+   * generation's rows are ordered by path and not rearranged, so "after this path" is
+   * the whole cursor. It is a cursor over one extraction: a delete and re-index under
+   * the same id replaces the rows, and paging across that is not a cursor over either.
    */
   readonly afterPath?: string;
   /** Required, and bounded: a caller pages instead of pulling a whole repository. */
@@ -121,12 +128,17 @@ export interface ListStructuralGenerationsInput {
 }
 
 export interface StructuralRecordStore {
-  // ponytail: no deletion method at all until #131's reference-aware cleanup
-  // exists. `ON DELETE CASCADE` in the migration is for the slice that can check
-  // the reference graph, not a capability this port exposes; adding one here
-  // would ship a way to delete evidence a Project or Goal may still be reading.
+  // No delete method, deliberately: this port is handed to every consumer, so a delete here
+  // would be a way to remove evidence a Project or Goal may still be reading. The guarded
+  // delete lives on `StructuralGenerationDeletion` in `structural-retention.ts`, which only
+  // `deleteStructuralGeneration` receives, and `ON DELETE CASCADE` is reachable only through it.
 
-  /** Writes a whole generation in one transaction; a re-write of the same identity is refused. */
+  /**
+   * Writes a whole generation in one transaction.
+   *
+   * A re-write of an identity that is *still stored* is refused; an identity whose generation
+   * was deleted may be written again, and its id comes back the same.
+   */
   writeGeneration(input: WriteStructuralGenerationInput): Promise<Result<StructuralGeneration>>;
 
   /** The generation for this exact identity, or `undefined`. Never "the latest". */

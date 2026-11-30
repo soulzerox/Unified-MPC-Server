@@ -823,6 +823,89 @@ describe('SqliteStructuralRecordStore', () => {
   });
 });
 
+  it('deletes a generation and its records, and lets the identity be written again', async () => {
+    const { database, store: records } = store();
+    try {
+      const written = await records.writeGeneration({ identity, records: [record()] });
+      if (!written.ok) throw new Error(written.error.message);
+      const generationId = written.value.generationId;
+
+      const deleted = await records.deleteGeneration({ repositoryId: identity.repository_id, generationId });
+      expect(deleted).toEqual({ ok: true, value: { deleted: true } });
+
+      expect(await records.readGeneration(identity)).toEqual({ ok: true, value: undefined });
+      // `ON DELETE CASCADE` is the mechanism: the records go with the row, so a read of the id
+      // reports "not stored" rather than an empty generation.
+      expect(await records.readRecords({ generationId, limit: 10 })).toMatchObject({
+        ok: false,
+        error: { code: 'INVALID_INPUT' },
+      });
+
+      // A deleted identity is writable again: the duplicate-write refusal is about a stored row,
+      // and the id is derived from the identity, so the same generation id comes back.
+      const again = await records.writeGeneration({ identity, records: [record()] });
+      if (!again.ok) throw new Error(again.error.message);
+      expect(again.value.generationId).toBe(generationId);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses a delete scoped to another repository and keeps the generation', async () => {
+    const { database, store: records } = store();
+    try {
+      const written = await records.writeGeneration({ identity, records: [record()] });
+      if (!written.ok) throw new Error(written.error.message);
+
+      const wrongRepository = await records.deleteGeneration({
+        repositoryId: 'another-repository',
+        generationId: written.value.generationId,
+      });
+      expect(wrongRepository).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+      const still = await records.readGeneration(identity);
+      if (!still.ok) throw new Error(still.error.message);
+      expect(still.value?.fileCount).toBe(1);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses a delete of an unknown generation instead of reporting success', async () => {
+    const { database, store: records } = store();
+    try {
+      const unknown = await records.deleteGeneration({
+        repositoryId: identity.repository_id,
+        generationId: 'sha256:' + '0'.repeat(64),
+      });
+      // A retry after a successful delete lands here too, so the refusal is not evidence that
+      // this id was already deleted — that distinction is not something the port offers.
+      expect(unknown).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('keeps the duplicate-write refusal for a generation that is still stored', async () => {
+    const { database, store: records } = store();
+    try {
+      const written = await records.writeGeneration({ identity, records: [record()] });
+      if (!written.ok) throw new Error(written.error.message);
+
+      expect(await records.writeGeneration({ identity, records: [record()] })).toMatchObject({
+        ok: false,
+        error: { code: 'INVALID_INPUT' },
+      });
+
+      // Only the delete makes the identity writable again, and only for this repository.
+      expect(await records.deleteGeneration({ repositoryId: identity.repository_id, generationId: written.value.generationId }))
+        .toEqual({ ok: true, value: { deleted: true } });
+      expect(await records.writeGeneration({ identity, records: [record()] }).then((result) => result.ok)).toBe(true);
+    } finally {
+      database.close();
+    }
+  });
+
 describe('structural generation composition', () => {
   const roots: string[] = [];
 

@@ -7,8 +7,10 @@ import { isStructuralFingerprint } from './structural-record-store.js';
  * Slice 18 of the Code Intelligence subsystem (#131): the changed set between two
  * generations, so a caller can hand it to `impactOf` without re-reading either tree.
  *
- * A generation is identity-addressed and immutable, so "what changed" is a comparison of two
- * stored answers, not a diff of the working tree. The comparison is by path and fingerprint:
+ * A generation is identity-addressed and stored once, so "what changed" is a comparison of two
+ * stored answers, not a diff of the working tree. Those two answers are the same id only while
+ * it is stored: a delete and re-index under one identity replaces the extraction, so a
+ * comparison across that delete is a comparison of two different extractions under one id. The comparison is by path and fingerprint:
  * a path present in both with the same fingerprint was not touched, and anything else is one
  * of `added`, `removed` or `modified`. Nothing is inferred from file contents, so the answer is
  * exactly as trustworthy as the fingerprints it compares.

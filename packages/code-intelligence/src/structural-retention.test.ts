@@ -9,8 +9,12 @@ import type {
   StructuralGeneration,
   StructuralRecordStore,
 } from './structural-record-store.js';
-import type { StructuralReferenceSource } from './structural-retention.js';
-import { MAX_RETENTION_KEEP, planStructuralGenerationRetention } from './structural-retention.js';
+import type { StructuralGenerationDeletion, StructuralReferenceSource } from './structural-retention.js';
+import {
+  MAX_RETENTION_KEEP,
+  deleteStructuralGeneration,
+  planStructuralGenerationRetention,
+} from './structural-retention.js';
 
 function identity(commit: string): CanonicalSourceIdentity {
   return {
@@ -249,5 +253,163 @@ describe('planStructuralGenerationRetention', () => {
       ok: false,
       error: { code: 'INTERNAL_ERROR' },
     });
+  });
+});
+
+describe('deleteStructuralGeneration', () => {
+  function fakeDeletion(answer?: Result<{ deleted: true }>): {
+    deletion: StructuralGenerationDeletion;
+    calls: { repositoryId: string; generationId: string }[];
+  } {
+    const calls: { repositoryId: string; generationId: string }[] = [];
+    return {
+      calls,
+      deletion: {
+        async deleteGeneration(input): Promise<Result<{ deleted: true }>> {
+          calls.push({ repositoryId: input.repositoryId, generationId: input.generationId });
+          return answer ?? ok({ deleted: true as const });
+        },
+      },
+    };
+  }
+
+  it('deletes an unreferenced generation and reports which one', async () => {
+    const generationId = generation(1).generationId;
+    const { references } = fakeReferences();
+    const { deletion, calls } = fakeDeletion();
+
+    const result = await deleteStructuralGeneration({ deletion, references, repositoryId: 'repo', generationId });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toEqual({ generationId });
+    expect(calls).toEqual([{ repositoryId: 'repo', generationId }]);
+  });
+
+  it('refuses a referenced generation with CONFLICT and deletes nothing', async () => {
+    const generationId = generation(1).generationId;
+    const { references } = fakeReferences([generationId]);
+    const { deletion, calls } = fakeDeletion();
+
+    const result = await deleteStructuralGeneration({ deletion, references, repositoryId: 'repo', generationId });
+    expect(result).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
+    if (!result.ok) expect(result.error.message).toContain(generationId);
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses a missing id or repository id before either port is called', async () => {
+    const { references, asked } = fakeReferences();
+    const { deletion, calls } = fakeDeletion();
+    for (const input of [
+      { repositoryId: 'repo', generationId: '' },
+      { repositoryId: '', generationId: generation(1).generationId },
+      { repositoryId: 'repo', generationId: undefined as unknown as string },
+      { repositoryId: undefined as unknown as string, generationId: generation(1).generationId },
+    ]) {
+      const refused = await deleteStructuralGeneration({ deletion, references, ...input });
+      expect(refused, JSON.stringify(input)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+    // Both ids are validated before the reference question is asked, so a scope bug refuses
+    // instead of reaching `WHERE ... repository_id = ?` and reporting "not stored".
+    expect(asked).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses a missing or malformed source or deletion port', async () => {
+    const { references } = fakeReferences();
+    const { deletion } = fakeDeletion();
+    const generationId = generation(1).generationId;
+
+    for (const broken of [undefined, null, {}, { isReferenced: 'yes' }]) {
+      const refused = await deleteStructuralGeneration({
+        deletion,
+        references: broken as unknown as StructuralReferenceSource,
+        repositoryId: 'repo',
+        generationId,
+      });
+      expect(refused).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+
+    for (const broken of [undefined, null, {}, { deleteGeneration: 'yes' }]) {
+      const refused = await deleteStructuralGeneration({
+        deletion: broken as unknown as StructuralGenerationDeletion,
+        references,
+        repositoryId: 'repo',
+        generationId,
+      });
+      expect(refused).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
+  it('fails closed when the source cannot answer, and deletes nothing', async () => {
+    const generationId = generation(1).generationId;
+    const { deletion } = fakeDeletion();
+
+    const throwing = await deleteStructuralGeneration({
+      deletion,
+      references: { async isReferenced() { throw new Error('index handle closed'); } },
+      repositoryId: 'repo',
+      generationId,
+    });
+    expect(throwing).toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
+
+    const nonBoolean = await deleteStructuralGeneration({
+      deletion,
+      references: { async isReferenced() { return ok('yes' as unknown as boolean); } },
+      repositoryId: 'repo',
+      generationId,
+    });
+    expect(nonBoolean).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+    for (const notAResult of [false, undefined, { value: false }, { ok: false }, { ok: false, error: null }]) {
+      const refused = await deleteStructuralGeneration({
+        deletion,
+        references: { async isReferenced() { return notAResult as unknown as Result<boolean>; } },
+        repositoryId: 'repo',
+        generationId,
+      });
+      expect(refused).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
+  it('returns the reference source error unchanged rather than reading it as unreferenced', async () => {
+    const generationId = generation(1).generationId;
+    const { deletion, calls } = fakeDeletion();
+    const failure = appError('INTERNAL_ERROR', 'reference index gone');
+
+    const result = await deleteStructuralGeneration({
+      deletion,
+      references: { async isReferenced() { return err(failure); } },
+      repositoryId: 'repo',
+      generationId,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toBe(failure);
+    expect(calls).toEqual([]);
+  });
+
+  it('passes a deletion failure through and refuses a malformed answer', async () => {
+    const generationId = generation(1).generationId;
+    const { references } = fakeReferences();
+
+    const unknown = await deleteStructuralGeneration({
+      deletion: fakeDeletion(err(appError('INVALID_INPUT', 'structural generation is not stored in this repository'))).deletion,
+      references,
+      repositoryId: 'repo',
+      generationId,
+    });
+    expect(unknown).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+    for (const notAResult of [false, undefined, { deleted: true }, { ok: false }, { ok: false, error: 'boom' }]) {
+      const refused = await deleteStructuralGeneration({
+        deletion: {
+          async deleteGeneration(): Promise<Result<{ deleted: true }>> {
+            return notAResult as unknown as Result<{ deleted: true }>;
+          },
+        },
+        references,
+        repositoryId: 'repo',
+        generationId,
+      });
+      expect(refused, JSON.stringify(notAResult)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
   });
 });

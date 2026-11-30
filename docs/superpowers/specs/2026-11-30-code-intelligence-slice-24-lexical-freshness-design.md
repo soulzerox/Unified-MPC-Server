@@ -77,8 +77,10 @@ identity the provider never reported.
 The write path names the cause, in three messages rather than one: a non-record (including an
 array, which is an object in JS but not a record) is told it must be a **plain object** and is
 not told about field rules, a non-integer lexical field is not told about the embedding pair, and a
-malformed pair says the model must be a **string**. The read path stays deliberately generic —
-it cannot distinguish a malformed manifest from a foreign one without leaking stored contents.
+malformed pair says the model must be a **string**. The read path stays deliberately generic: `parseStoredManifest` returns `null` both for a
+manifest that belongs to another workspace and for one that fails validation, and `get` maps
+that single `null` to one `CONFLICT` message, so the two causes are indistinguishable there by
+construction.
 
 The same validation runs on the **write** path. Embedding fields are optional as a pair, so a
 half-specified generation type-checks; `ensure`/`restore` refuse it with `INVALID_INPUT` before any

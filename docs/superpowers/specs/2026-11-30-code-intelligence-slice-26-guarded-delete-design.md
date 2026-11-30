@@ -117,7 +117,8 @@ deleteStructuralGeneration(input: {
   `INTERNAL_ERROR`, and an `ok:true` answer must carry a boolean `value`. A bare `true`/`false` is
   refused, not read as a truthy primitive.
 - Refuses when the generation is referenced (`CONFLICT`, with the generation id in the message).
-- Refuses an empty or non-string id before touching the store.
+- Refuses an empty or non-string `generationId` **or** `repositoryId` before touching the store or the
+  reference source.
 
 ### Order of checks
 
@@ -125,23 +126,30 @@ Fixed, and stated because the outcomes differ:
 
 ```text
 1. id shape            -> INVALID_INPUT        (no store call, no reference call)
+   (both `generationId` and `repositoryId`)
 2. reference source    -> INVALID_INPUT / INTERNAL_ERROR / the source's own error
 3. reference answer    -> CONFLICT             (still referenced)
 4. store delete        -> INVALID_INPUT        (unknown id in this repository)
 ```
 
-The reference ask comes before the delete because the store offers no **repository-scoped** existence
-read that could short-circuit it. `readRecords` and `readFingerprints` are id-scoped — an unknown id
-returns `INVALID_INPUT` — but neither filters `repository_id`, so an id stored in a different
-repository reads as present while the scoped delete would refuse it. The order still costs something
-for an id the source cannot resolve: the caller sees the source's error rather than the unknown-id
-refusal.
+The reference ask comes before the delete even though an existence read exists. `readGeneration`
+*is* repository-scoped in effect — it looks up `structuralGenerationId(identity)`, and that hash
+covers `repository_id`, so it can only find a row in the caller's repository — and `listGenerations`
+is repository-scoped too. What does not exist is a read keyed by `(repositoryId, generationId)`
+alone, because the identity-to-id mapping is a one-way hash, so short-circuiting would mean taking
+the six-field identity instead of the pair.
+
+That is a real alternative, and this design does not take it: the delete stays keyed by
+`(repositoryId, generationId)` because those are what the retention plan and its `droppable` rows
+carry. The price is the one already stated — for an id the source cannot resolve, the caller sees the
+source's error rather than the unknown-id refusal.
 
 ## Refusals
 
 | case | verdict | why |
 |---|---|---|
 | `generationId` missing, empty, or not a string | `INVALID_INPUT` | the id is the whole target |
+| `repositoryId` missing, empty, or not a string | `INVALID_INPUT`, before any store or reference call | slice 25 refuses an empty `repositoryId` the same way. Without it, a scope bug reaches `WHERE … repository_id = ?`, where it reports as “not stored” (a wrong-id verdict) or surfaces as `INTERNAL_ERROR` from the driver |
 | the reference source is missing or malformed | `INVALID_INPUT`, before any store call | fail closed |
 | the source throws | `INTERNAL_ERROR` | a throw is not an answer |
 | the source answers a non-`Result`, or `ok:false` without a real `AppError` | `INVALID_INPUT` | a caller could not read `error.message` |
@@ -185,11 +193,18 @@ refusal.
     the old cursor. If the replacement has no path after the cursor the probe answers `ok([])`, and
     the caller receives the old 2000 rows as a complete generation with no truncation warning —
     precisely the short-answer-mistaken-for-complete failure the module refuses elsewhere;
-  - across connections, `readRecords`/`readFingerprints` probe existence in `bound()` and read rows
-    in a separate statement, so a delete committing between them returns `ok([])` for a generation
-    that existed at the probe.
+  - across connections, `readRecords`/`readFingerprints` probe existence and schema version in
+    `bound()` and read rows in a separate statement. A delete plus reindex of the same identity
+    committing between them can fail three ways, one of them **open**:
+    - `rows()` returns `ok([])` for a generation that existed at the probe;
+    - `rows()` returns the *replacement* extraction's rows while the schema version validated against
+      the old row, and `parseRecord` checks only that `path` and `fingerprint` are strings, so a
+      build reads another build's payload under the pinned id — a silent misread, not a refusal;
+    - the keyset probe in `loadStructuralEvidence` sees a replacement row past the cursor and the
+      caller is told the generation holds more than 2000 files when the replacement fits.
 
-  The slice closes none of these. It records them so an empty page is not read as proof of absence.
+  The slice closes none of these. It records them so an empty page is not read as proof of absence,
+  and so nobody assumes the version check validates the rows it is later paired with.
 
 ## Docblocks this slice obliges the implementation to update
 
@@ -200,7 +215,8 @@ words are spread across the packages and a number invites exactly the omission t
 found. The implementation should run, and the review should re-run:
 
 ```sh
-grep -rnE 'immutable|never rewritten|no delete|could never|cannot correct|one generation' \
+grep -rnE 'immutable|never rewritten|never deleted|no delete|could never|'\
+'cannot correct|one generation|second write|exactly one|empty generation' \
   packages/code-intelligence/src packages/storage/src packages/capabilities/src \
   | grep -v '\.test\.'
 ```
@@ -208,7 +224,7 @@ grep -rnE 'immutable|never rewritten|no delete|could never|cannot correct|one ge
 That returns more hits than there are obligations — several are about manifests, merge
 reconciliation or path cursors and are untouched by this slice. The test is whether the sentence
 would become false if a pinned id could be replaced; only those need rewriting. The hits that fail
-that test when this doc was written were:
+that test are:
 
 - `packages/code-intelligence/src/structural-record-store.ts:17-19` — “an identity has exactly one
   stored generation — a second write is refused rather than merged”, and the pinning promise above.

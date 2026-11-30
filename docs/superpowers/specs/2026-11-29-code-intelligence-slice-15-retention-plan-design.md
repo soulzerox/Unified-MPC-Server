@@ -2,6 +2,11 @@
 
 Status: implemented as `StructuralRecordStore.listGenerations` plus
 `planStructuralGenerationRetention`.
+
+> Superseded in part by slice 25
+> (`2026-11-30-code-intelligence-slice-25-reference-aware-retention-design.md`): the plan now
+> takes a required `StructuralReferenceSource` and reports `droppable`/`blocked` instead of
+> `candidates`. The rest of this record still describes why deletion is unimplemented.
 Issue: #131 §13 (reference-aware cleanup).
 
 ## The problem
@@ -69,9 +74,11 @@ Refusals, all `INVALID_INPUT`:
 
 - **No deletion.** The port still exposes no delete method; `ON DELETE CASCADE` remains
   unused. This slice only produces a list.
-- **No reference graph.** The plan does not know which generation a Project, Goal or receipt
-  is still reading. That is what makes deletion unsafe today, and the plan says nothing about
-  it; a caller must not treat `candidates` as "safe to delete".
+- **No reference graph *in this slice*.** Slice 25 (`2026-11-30-code-intelligence-slice-25-reference-aware-retention-design.md`)
+  adds a required `StructuralReferenceSource` and splits the candidates into `droppable` and
+  `blocked`; the input and output described above are the slice-15 shape and no longer match
+  the code. Deletion is still unimplemented, so a caller must not treat `droppable` as "safe to
+  delete" either — it is permission to consider it.
 - **No scheduling.** Nothing runs this on a timer; it is a function a caller invokes.
 - **No cross-repository plan.** One repository per call, so a caller cannot accidentally
   retire another repository's evidence.

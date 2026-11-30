@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 import { ok, type Result } from '@unified-mpc/domain';
@@ -17,7 +17,12 @@ import {
   type StructuralGeneration,
 } from '@unified-mpc/code-intelligence';
 import { SqliteDatabase } from './database.js';
-import { SqliteStructuralRecordStore } from './structural-record-repository.js';
+import {
+  SqliteStructuralRecordStore,
+  STRUCTURAL_REFERENCE_LOOKUP_SQL,
+  STRUCTURAL_REFERENCE_RELEASE_DECREMENT_SQL,
+  STRUCTURAL_REFERENCE_RELEASE_DELETE_SQL,
+} from './structural-record-repository.js';
 import { STRUCTURAL_RECORD_MIGRATION_SQL } from './migrations/structural-record-migration.js';
 import { STRUCTURAL_GENERATION_RETENTION_INDEX_NAME } from './migrations/structural-generation-retention-index-migration.js';
 
@@ -1142,6 +1147,9 @@ describe('SqliteStructuralRecordStore reference registry', () => {
       if (!written.ok) throw new Error(written.error.message);
       const generationId = written.value.generationId;
 
+      // The shape guard's own claim: no statement runs. Without this the empty-id cases would
+      // still pass, because the ownership lookup refuses them a statement later.
+      const connectionReads = vi.spyOn(database, 'connection', 'get');
       for (const bad of [
         { repositoryId: '', generationId, holder },
         { repositoryId: 'repo', generationId: '', holder },
@@ -1154,6 +1162,8 @@ describe('SqliteStructuralRecordStore reference registry', () => {
         expect(acquired.error.code).toBe('INVALID_INPUT');
       }
       expect(await records.isReferenced('')).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+      expect(connectionReads).not.toHaveBeenCalled();
+      connectionReads.mockRestore();
       expect(await records.isReferenced(generationId)).toEqual(ok(false));
     } finally {
       database.close();
@@ -1272,15 +1282,11 @@ describe('SqliteStructuralRecordStore reference registry', () => {
   it('serves every registry statement from the primary key, so the table needs no secondary index', async () => {
     const { database } = registryStore();
     try {
+      // The SQL the adapter prepares, not a copy: a plan over a literal proves the planner.
       const statements = [
-        'SELECT EXISTS(SELECT 1 FROM structural_generation_references WHERE generation_id = ?)',
-        `DELETE FROM structural_generation_references
-          WHERE generation_id = ? AND repository_id = ? AND holder_kind = ? AND holder_id = ?
-            AND pin_count = 1`,
-        `UPDATE structural_generation_references
-            SET pin_count = pin_count - 1
-          WHERE generation_id = ? AND repository_id = ? AND holder_kind = ? AND holder_id = ?
-            AND pin_count > 1`,
+        STRUCTURAL_REFERENCE_LOOKUP_SQL,
+        STRUCTURAL_REFERENCE_RELEASE_DELETE_SQL,
+        STRUCTURAL_REFERENCE_RELEASE_DECREMENT_SQL,
       ];
       for (const statement of statements) {
         const rows = database.connection.prepare(`EXPLAIN QUERY PLAN ${statement}`).all() as unknown as {

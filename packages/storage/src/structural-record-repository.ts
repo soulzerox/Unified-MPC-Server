@@ -52,6 +52,23 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
+/**
+ * The registry's three statements, exported so a test can plan the SQL this adapter prepares
+ * rather than a copy of it. A plan assertion over a literal proves the planner, not the code.
+ */
+export const STRUCTURAL_REFERENCE_LOOKUP_SQL =
+  'SELECT EXISTS(SELECT 1 FROM structural_generation_references WHERE generation_id = ?) AS present';
+
+export const STRUCTURAL_REFERENCE_RELEASE_DELETE_SQL = `DELETE FROM structural_generation_references
+              WHERE generation_id = ? AND repository_id = ? AND holder_kind = ? AND holder_id = ?
+                AND pin_count = 1`;
+
+export const STRUCTURAL_REFERENCE_RELEASE_DECREMENT_SQL = `UPDATE structural_generation_references
+                SET pin_count = pin_count - 1
+              WHERE generation_id = ? AND repository_id = ? AND holder_kind = ? AND holder_id = ?
+                AND pin_count > 1
+              RETURNING pin_count`;
+
 /** The six identity fields, in the order `structuralGenerationId` derives from. */
 const EVIDENCE_IDENTITY_FIELDS = ['repository_id', 'manifest_id', 'revision_id', 'commit_sha', 'tree_oid', 'ref'] as const;
 
@@ -258,9 +275,9 @@ export class SqliteStructuralRecordStore
   public isReferenced(generationId: string): Promise<Result<boolean>> {
     try {
       if (!isNonEmptyString(generationId)) return Promise.resolve(invalid('structural reference lookup needs a generation id'));
-      const row = this.database.connection
-        .prepare('SELECT EXISTS(SELECT 1 FROM structural_generation_references WHERE generation_id = ?) AS present')
-        .get(generationId) as { readonly present: number };
+      const row = this.database.connection.prepare(STRUCTURAL_REFERENCE_LOOKUP_SQL).get(generationId) as {
+        readonly present: number;
+      };
       return Promise.resolve(ok(Number(row.present) === 1));
     } catch (error) {
       return Promise.resolve(err(appError('INTERNAL_ERROR', `structural reference lookup failed: ${describe(error)}`)));
@@ -342,26 +359,14 @@ export class SqliteStructuralRecordStore
       const tuple = [input.generationId, input.repositoryId, input.holder.kind, input.holder.id] as const;
       connection.exec('BEGIN IMMEDIATE;');
       try {
-        const removed = connection
-          .prepare(
-            `DELETE FROM structural_generation_references
-              WHERE generation_id = ? AND repository_id = ? AND holder_kind = ? AND holder_id = ?
-                AND pin_count = 1`,
-          )
-          .run(...tuple);
+        const removed = connection.prepare(STRUCTURAL_REFERENCE_RELEASE_DELETE_SQL).run(...tuple);
         if (Number(removed.changes) > 0) {
           connection.exec('COMMIT;');
           return Promise.resolve(ok({ pins: 0 }));
         }
-        const row = connection
-          .prepare(
-            `UPDATE structural_generation_references
-                SET pin_count = pin_count - 1
-              WHERE generation_id = ? AND repository_id = ? AND holder_kind = ? AND holder_id = ?
-                AND pin_count > 1
-              RETURNING pin_count`,
-          )
-          .get(...tuple) as { readonly pin_count: number } | undefined;
+        const row = connection.prepare(STRUCTURAL_REFERENCE_RELEASE_DECREMENT_SQL).get(...tuple) as
+          | { readonly pin_count: number }
+          | undefined;
         connection.exec('COMMIT;');
         return Promise.resolve(ok({ pins: row?.pin_count ?? 0 }));
       } catch (error) {

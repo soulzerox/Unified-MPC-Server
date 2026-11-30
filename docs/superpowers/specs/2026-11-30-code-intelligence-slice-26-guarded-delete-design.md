@@ -215,14 +215,14 @@ words are spread across the packages and a number invites exactly the omission t
 found. The implementation should run, and the review should re-run:
 
 ```sh
-grep -rnE 'immutable|never rewritten|never deleted|no delete|could never|'\
-'cannot correct|one generation|second write|exactly one|empty generation' \
+grep -rnE 'immutable|never rewritten|never deleted|no delete|deletion method|re-write|'\
+'could never|cannot correct|one generation|second write|exactly one|empty generation' \
   packages/code-intelligence/src packages/storage/src packages/capabilities/src \
   | grep -v '\.test\.'
 ```
 
-That returns more hits than there are obligations — several are about manifests, merge
-reconciliation or path cursors and are untouched by this slice. The test is whether the sentence
+That returns more hits than there are obligations — several are about manifests and merge
+reconciliation and are untouched by this slice. The test is whether the sentence
 would become false if a pinned id could be replaced; only those need rewriting. The hits that fail
 that test are:
 
@@ -232,6 +232,10 @@ that test are:
   the port has no delete method.
 - `packages/code-intelligence/src/structural-record-store.ts:129` — “a re-write of the same identity
   is refused”, which is true only for a generation that is still stored.
+- `packages/code-intelligence/src/structural-record-store.ts:106` — “the order is immutable here, so
+  ‘after this path’ is the whole cursor”. Easy to miss because it is about paging, not deletion: a
+  keyset cursor is stable only while the rows under an id are stable, and the second read window
+  above is exactly where they are not.
 - `packages/code-intelligence/src/structural-retention.ts:7-14` — “written once per identity and
   never deleted … the port still has no delete method”.
 - `packages/storage/src/structural-record-repository.ts:277-282` — “an identity has exactly one
@@ -276,7 +280,11 @@ Each guard fails when removed:
   implementation that swapped in a fresh `INTERNAL_ERROR` would pass every other listed test and the
   “source error beats the unknown-id refusal” order would be unpinned;
 - a non-boolean `value` and a bare boolean are refused;
-- the duplicate-write refusal still holds for a generation that is stored.
+- the duplicate-write refusal still holds for a generation that is stored;
+- a malformed or empty `generationId`/`repositoryId` is refused **before either port is called**:
+  the reference source must not be asked, so a fake that records its calls stays empty. Without this,
+  an implementation that asks `isReferenced` first and validates afterwards passes every other test
+  while answering the source's `CONFLICT` or error for an id it should have refused.
 
 Not covered by a test, because closing it needs a shared transaction the ports do not offer: a delete
 committing between a read's existence probe and its row read. The slice records it as a limit instead

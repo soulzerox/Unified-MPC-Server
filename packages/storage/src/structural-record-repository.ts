@@ -208,17 +208,19 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
 
   public readRecords(input: ReadStructuralRecordsInput): Promise<Result<readonly SourceStructuralRecord[]>> {
     try {
-      const bounded = this.bound(input);
-      if (!bounded.ok) return Promise.resolve(bounded);
+      return Promise.resolve(this.inReadSnapshot(() => {
+        const bounded = this.bound(input);
+        if (!bounded.ok) return bounded;
 
-      const rows = this.rows(bounded.value, 'payload');
-      const records: SourceStructuralRecord[] = [];
-      for (const row of rows) {
-        const parsed = parseRecord((row as unknown as { readonly payload: string }).payload);
-        if (!parsed.ok) return Promise.resolve(parsed);
-        records.push(parsed.value);
-      }
-      return Promise.resolve(ok(records));
+        const rows = this.rows(bounded.value, 'payload');
+        const records: SourceStructuralRecord[] = [];
+        for (const row of rows) {
+          const parsed = parseRecord((row as unknown as { readonly payload: string }).payload);
+          if (!parsed.ok) return parsed;
+          records.push(parsed.value);
+        }
+        return ok(records);
+      }));
     } catch (error) {
       return Promise.resolve(err(appError('INTERNAL_ERROR', `structural record read failed: ${describe(error)}`)));
     }
@@ -226,11 +228,13 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
 
   public readFingerprints(input: ReadStructuralRecordsInput): Promise<Result<readonly StructuralFingerprint[]>> {
     try {
-      const bounded = this.bound(input);
-      if (!bounded.ok) return Promise.resolve(bounded);
+      return Promise.resolve(this.inReadSnapshot(() => {
+        const bounded = this.bound(input);
+        if (!bounded.ok) return bounded;
 
-      const rows = this.rows(bounded.value, 'path, fingerprint') as unknown as readonly FingerprintRow[];
-      return Promise.resolve(ok(rows.map((row) => ({ path: row.path, fingerprint: row.fingerprint }))));
+        const rows = this.rows(bounded.value, 'path, fingerprint') as unknown as readonly FingerprintRow[];
+        return ok(rows.map((row) => ({ path: row.path, fingerprint: row.fingerprint })));
+      }));
     } catch (error) {
       return Promise.resolve(err(appError('INTERNAL_ERROR', `structural fingerprint read failed: ${describe(error)}`)));
     }
@@ -378,6 +382,28 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
     });
   }
 
+  /**
+   * Runs one read and the row query it validates against in the same snapshot.
+   *
+   * `bound` checks existence and schema version, then `rows` reads the payloads as a
+   * second statement. Without a transaction a writer between the two makes the check
+   * describe a different row than the one read — the version that was validated stops
+   * belonging to the rows that come back. WAL keeps readers from blocking writers, so
+   * the cost is a snapshot, not a lock.
+   */
+  private inReadSnapshot<T>(read: () => Result<T>): Result<T> {
+    const connection = this.database.connection;
+    connection.exec('BEGIN DEFERRED;');
+    // ROLLBACK rather than COMMIT, in `finally` rather than on each path: a read-only
+    // snapshot ends the same either way, and `finally` is the only form that cannot be
+    // skipped by a `return` from inside `read`.
+    try {
+      return read();
+    } finally {
+      connection.exec('ROLLBACK;');
+    }
+  }
+
   private bound(input: ReadStructuralRecordsInput): Result<{
     generationId: string;
     limit: number;
@@ -396,8 +422,10 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore {
     if (known === undefined) {
       return invalid(`structural generation ${generationId.value} is not stored`);
     }
-    // A generation is immutable, so its schema version is too: reading it with a
-    // build that does not know that version would be a silent misread.
+    // The version must describe the rows that come back, so it is read here and the payload
+    // read runs in the same snapshot (`inReadSnapshot`). It is not immutable: deleting and
+    // reindexing under the same identity rewrites this row, so a version checked in one
+    // statement and used to parse rows read in another would be a silent misread.
     const storedVersion = (known as { readonly schema_version?: unknown }).schema_version;
     if (storedVersion !== STRUCTURAL_RECORD_SCHEMA_VERSION) {
       return invalid(`structural generation ${generationId.value} was stored with schema version ${String(storedVersion)}; this build reads version ${STRUCTURAL_RECORD_SCHEMA_VERSION}`);

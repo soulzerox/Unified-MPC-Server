@@ -670,6 +670,37 @@ describe('SqliteStructuralRecordStore', () => {
     }
   });
 
+  it('ends the read snapshot even when the read returns an error', async () => {
+    const { database, store: records } = store();
+    try {
+      const written = await records.writeGeneration({ identity, records: [record()] });
+      if (!written.ok) throw new Error(written.error.message);
+
+      // The existence check passes and the payload parse fails, so the read returns from
+      // inside the snapshot; a close that only ran on the success path would strand the
+      // connection in BEGIN DEFERRED and every later write would fail as a nested one.
+      //
+      // What this does not pin: that the check and the row read share one snapshot. Nothing
+      // here writes between the two statements, so this exercises the close, not the
+      // isolation; pinning that needs a second process on the same file plus a hook between
+      // them.
+      database.connection
+        .prepare('UPDATE structural_records SET payload = ? WHERE generation_id = ?')
+        .run('not json', written.value.generationId);
+
+      const broken = await records.readRecords({ generationId: written.value.generationId, limit: 10 });
+      expect(broken).toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
+      expect((await records.readFingerprints({ generationId: written.value.generationId, limit: 10 })).ok).toBe(true);
+
+      const nextIdentity = { ...identity, commit_sha: 'c'.repeat(40) };
+      const second = await records.writeGeneration({ identity: nextIdentity, records: [record({ identity: nextIdentity })] });
+      if (!second.ok) throw new Error(second.error.message);
+      expect(second.value.fileCount).toBe(1);
+    } finally {
+      database.close();
+    }
+  });
+
   it('fails closed on an unknown generation, an empty filter, a bad filter path and an out-of-range limit', async () => {
     const { database, store: records } = store();
     try {

@@ -680,9 +680,10 @@ describe('SqliteStructuralRecordStore', () => {
       // inside the snapshot; a close that only ran on the success path would strand the
       // connection in BEGIN DEFERRED and every later write would fail as a nested one.
       //
-      // What this does not pin: that the check and the row read share one snapshot. That
-      // needs a writer between the two statements, which this synchronous connection cannot
-      // schedule, so the transaction is the guard and this test is about it being closed.
+      // What this does not pin: that the check and the row read share one snapshot. Nothing
+      // here writes between the two statements, so this exercises the close, not the
+      // isolation; pinning that needs a second process on the same file plus a hook between
+      // them.
       database.connection
         .prepare('UPDATE structural_records SET payload = ? WHERE generation_id = ?')
         .run('not json', written.value.generationId);

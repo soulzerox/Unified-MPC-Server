@@ -41,8 +41,10 @@ caller that stores a returned id is a holder the reference source must be able t
 
 After a delete and a re-index, the same id serves a *different* extraction (`writtenAt` differs, the
 records differ whenever the extractor changed, and `schema_version` differs whenever the rebuild ran
-on a newer build, which makes “a generation is immutable, so its schema version is too” false and
-lets the version check and the row read disagree). A consumer pinned to the id on the older build
+on a newer build, which makes “a generation is immutable, so its schema version is too” false). One
+read is now consistent with itself — the version check and the row read share one snapshot — but two
+reads of the same id can still straddle the delete, which is the consumer-level window recorded under
+honest limits below. A consumer pinned to the id on the older build
 gets a hard `INVALID_INPUT` instead of the bytes it pinned — fail closed, but new behaviour. A pinned graph, handoff or reconciliation
 therefore silently becomes evidence about records it was never checked against.
 
@@ -253,7 +255,7 @@ that test are:
 - `packages/code-intelligence/src/structural-index.ts:175-176` — an empty generation “could never” be
   corrected because “the identity is immutable and a rewrite is refused”; a deleted identity is
   writable again.
-- `packages/storage/src/structural-record-repository.ts:391-392` — “an empty generation cannot exist …
+- `packages/storage/src/structural-record-repository.ts:417-418` — “an empty generation cannot exist …
   a page with no rows means the id is wrong”, which the delete-enabled read race above invalidates.
 - `packages/code-intelligence/src/structural-diff.ts:10` — “identity-addressed and immutable, so
   ‘what changed’ is a comparison of two stored answers”; after a delete and reindex the same id can
@@ -294,9 +296,11 @@ Each guard fails when removed:
 
 A delete committing between a read's existence probe and its row read is closed by the adapter's
 snapshot, and the test pins that the snapshot is always closed — a read that returns early must not
-strand the shared connection. It cannot pin atomicity itself: the store runs on one synchronous
-connection, so no writer can be scheduled between the two statements. The remaining two windows are
-consumer-level and need a savepoint-capable read the ports do not offer.
+strand the shared connection. It cannot pin atomicity itself: nothing in the test writes between the
+two statements, so it exercises the close and not the isolation. Pinning the isolation needs a second
+process holding the same file open and a hook between the statements, which is a different test than
+this one. The remaining two windows are consumer-level and need a savepoint-capable read the ports do
+not offer.
 
 The one test that does not guard a branch, and is included as a statement of the contract rather
 than as a mutation target, is the round trip: delete, then write the same identity again and read it

@@ -183,32 +183,33 @@ source's error rather than the unknown-id refusal.
   substrate, not here.
 - **`truncated` plans remain possible**, so a caller that deletes everything a truncated plan lists
   still misses generations past the page. Deletion does not fix that ceiling.
-- **Reads are not atomic with a delete, and their fail-closed comments stop being true.** Three
-  windows exist inside `loadStructuralEvidence`, which makes up to three store reads —
-  `readGeneration`, the 2000-file page, and a keyset probe
+- **Reads are not atomic with a delete, and their fail-closed comments stop being true.** Two windows
+  remain inside `loadStructuralEvidence`, which makes up to three store reads — `readGeneration`, the
+  2000-file page, and a keyset probe
   (`readRecords({ generationId, afterPath: cursor, limit: 1 })`):
   - between `readGeneration` and the page read, the metadata and the records can come from different
     extractions under one id;
   - between the page read and the probe, the probe can read the *replacement* extraction's rows past
     the old cursor. If the replacement has no path after the cursor the probe answers `ok([])`, and
     the caller receives the old 2000 rows as a complete generation with no truncation warning —
-    precisely the short-answer-mistaken-for-complete failure the module refuses elsewhere;
-  - across connections, `readRecords`/`readFingerprints` probe existence and schema version in
-    `bound()` and read rows in a separate statement. **This one is now closed** — both statements
-    run inside one `BEGIN DEFERRED` (`inReadSnapshot`), so the version that was validated belongs
-    to the rows that come back. A delete plus reindex of the same identity
-    committing between them can fail three ways, one of them **open**:
-    - `rows()` returns `ok([])` for a generation that existed at the probe;
-    - `rows()` returns the *replacement* extraction's rows while the schema version validated against
-      the old row, and `parseRecord` checks only that `path` and `fingerprint` are strings, so a
-      build reads another build's payload under the pinned id — a silent misread, not a refusal;
-    - the keyset probe in `loadStructuralEvidence` sees a replacement row past the cursor and the
-      caller is told the generation holds more than 2000 files when the replacement fits.
+    precisely the short-answer-mistaken-for-complete failure the module refuses elsewhere.
 
-  The slice closes the adapter-level window and neither consumer-level one: `loadStructuralEvidence`
+  A third window lived in the adapter: `readRecords`/`readFingerprints` probed existence and schema
+  version in `bound()` and read rows in a separate statement. It is **closed** — both statements run
+  inside one `BEGIN DEFERRED` (`inReadSnapshot`), so the version that was validated belongs to the
+  rows that come back. While it was open, a delete plus reindex of the same identity committing
+  between the two could answer `ok([])` for a generation that existed at the probe, or return the
+  *replacement* extraction's rows while the schema version was validated against the old row
+  (`parseRecord` checks only that `path` and `fingerprint` are strings, so a build read another
+  build's payload under the pinned id — a silent misread, not a refusal).
+
+  The adapter-level window is closed and neither consumer-level one is: `loadStructuralEvidence`
   still reads metadata, a page and a probe in three separate snapshots, so the page and the probe can
-  come from different extractions. These are recorded so an empty page is not read as proof of
-  absence, and so nobody assumes a version check made in one read validates rows read in another.
+  come from different extractions. The adapter owns its snapshot and the port offers no way to join a
+  caller-owned transaction, so closing these two needs a savepoint-capable read (or a port that
+  accepts one) rather than wrapping three reads in one outer `BEGIN`. They are recorded so an empty
+  page is not read as proof of absence, and so nobody assumes a version check made in one read
+  validates rows read in another.
 
 ## Docblocks this slice obliges the implementation to update
 
@@ -260,8 +261,9 @@ that test are:
 - `packages/code-intelligence/src/structural-index.ts:29` and `:277` — “the store is
   identity-addressed and immutable” and “the store cannot correct an immutable generation”;
   delete plus reindex is exactly that correction.
-- `packages/storage/src/structural-record-repository.ts:399-400` — “a generation is immutable, so its
-  schema version is too”; a reindex by a newer build rewrites the version under the same id.
+- ~~`packages/storage/src/structural-record-repository.ts:399-400` — “a generation is immutable, so
+  its schema version is too”~~ — **done**: a reindex by a newer build rewrites the version under the
+  same id, and the comment now says the version is sampled inside the read snapshot.
 - `packages/code-intelligence/src/structural-query.ts:16` — “one immutable extraction”.
 - `packages/capabilities/src/code-intelligence-capability.ts:65-67` — “a query pins an immutable
   generation, so there is no worker generation to fence”, which is the whole justification for
@@ -290,9 +292,11 @@ Each guard fails when removed:
   an implementation that asks `isReferenced` first and validates afterwards passes every other test
   while answering the source's `CONFLICT` or error for an id it should have refused.
 
-Not covered by a test, because closing it needs a shared transaction the ports do not offer: a delete
-committing between a read's existence probe and its row read. The slice records it as a limit instead
-of pretending a test can pin it.
+A delete committing between a read's existence probe and its row read is closed by the adapter's
+snapshot, and the test pins that the snapshot is always closed — a read that returns early must not
+strand the shared connection. It cannot pin atomicity itself: the store runs on one synchronous
+connection, so no writer can be scheduled between the two statements. The remaining two windows are
+consumer-level and need a savepoint-capable read the ports do not offer.
 
 The one test that does not guard a branch, and is included as a statement of the contract rather
 than as a mutation target, is the round trip: delete, then write the same identity again and read it

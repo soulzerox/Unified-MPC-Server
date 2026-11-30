@@ -31,12 +31,12 @@ export interface ThaiRagIndexGeneration {
   readonly migrationGeneration: number;
 }
 
+const INVALID_GENERATION_MESSAGE = 'Thai-RAG index generation is invalid: lexical fields must be integers, and embedding fields must be absent or a non-blank model with a positive integer dimension';
+
 /**
  * A generation change split into the channel that owns freshness and the
  * optional one that must not own it.
  */
-const INVALID_GENERATION_MESSAGE = 'Thai-RAG index generation is invalid: lexical fields must be integers and embedding fields are optional as a pair';
-
 export interface ThaiRagGenerationDrift {
   readonly lexicalReindexRequired: boolean;
   readonly vectorRebuildRequired: boolean;

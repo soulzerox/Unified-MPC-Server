@@ -196,6 +196,19 @@ describe('ThaiRagWorkspaceManifestStore', () => {
     expect(completed.ok).toBe(true);
     if (!completed.ok) return;
     expect(completed.value.reindexRequired).toBe(false);
+    // Completing the reindex must not clear the vector rebuild that is still owed.
+    expect(completed.value.vectorsNeedRebuild).toBe(true);
+
+    // And the reverse: asserting the vectors were rebuilt must not clear a pending reindex.
+    const vectorOnly = await store.restore(
+      WORKSPACE,
+      { ...generation, indexGeneration: 5 },
+      { vectorsRebuilt: true },
+    );
+    expect(vectorOnly.ok).toBe(true);
+    if (!vectorOnly.ok) return;
+    expect(vectorOnly.value.reindexRequired).toBe(true);
+    expect(vectorOnly.value.vectorsNeedRebuild).toBe(false);
   });
 
   it('treats surrounding whitespace in the embedding model as insignificant', async () => {
@@ -209,6 +222,13 @@ describe('ThaiRagWorkspaceManifestStore', () => {
     if (!padded.ok) return;
     expect(padded.value.vectorsNeedRebuild).toBe(false);
     expect(padded.value.reindexRequired).toBe(false);
+
+    // The padded name is now on disk: the stored side must be trimmed too, or every later
+    // unpadded restore would claim a rebuild for the same embedding.
+    const unpadded = await store.restore(WORKSPACE, base);
+    expect(unpadded.ok).toBe(true);
+    if (!unpadded.ok) return;
+    expect(unpadded.value.vectorsNeedRebuild).toBe(false);
   });
 
   it('keeps a pending vector rebuild until the caller asserts it was rebuilt', async () => {
@@ -326,8 +346,27 @@ describe('ThaiRagWorkspaceManifestStore', () => {
       };
       await mkdir(path.dirname(ensured.value.namespace.manifest), { recursive: true });
       await writeFile(ensured.value.namespace.manifest, JSON.stringify(manifest), 'utf8');
-      expect(await store.get(WORKSPACE)).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
+      const refused = await store.get(WORKSPACE);
+      expect(refused).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
+      // The message must name a malformed pair, not only that the pair is optional.
+      expect(refused.ok ? '' : refused.error.message).toBe('Thai-RAG workspace manifest is invalid or belongs to another workspace');
     }
+  });
+
+  it('names the real cause when a write-path generation is malformed', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    const refused = await store.ensure(WORKSPACE, {
+      providerSchemaVersion: 1,
+      embeddingModel: 'x',
+      embeddingDimension: 0,
+      chunkingVersion: 2,
+      indexGeneration: 3,
+      migrationGeneration: 1,
+    });
+    expect(refused.ok).toBe(false);
+    expect(refused.ok ? '' : refused.error.message)
+      .toBe('Thai-RAG index generation is invalid: lexical fields must be integers, and embedding fields must be absent or a non-blank model with a positive integer dimension');
   });
 
   it('refuses a half-specified generation before writing it', async () => {

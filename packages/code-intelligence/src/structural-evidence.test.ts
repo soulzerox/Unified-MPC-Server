@@ -5,7 +5,7 @@ import { appError, err, ok } from '@unified-mpc/domain';
 
 import { MAX_EVIDENCE_FILES, loadStructuralEvidence } from './structural-evidence.js';
 import type {
-  ReadStructuralRecordsInput,
+  ReadStructuralEvidenceInput,
   SourceStructuralRecord,
   StructuralGeneration,
   StructuralRecordStore,
@@ -45,32 +45,33 @@ function fakeStore(
   options: { readonly missing?: boolean; readonly generation?: StructuralGeneration } = {},
 ): {
   store: StructuralRecordStore;
-  reads: ReadStructuralRecordsInput[];
+  reads: ReadStructuralEvidenceInput[];
 } {
-  const reads: ReadStructuralRecordsInput[] = [];
+  const reads: ReadStructuralEvidenceInput[] = [];
   const ordered = [...records].sort((left, right) => (left.path < right.path ? -1 : 1));
+  // The fake stands in for the adapter's snapshot, so it has to refuse an over-ceiling page
+  // itself: the ceiling moved into the store with the probe that enforces it.
   const store: StructuralRecordStore = {
     async writeGeneration() {
       return err(appError('INVALID_INPUT', 'unused'));
     },
-    async readGeneration() {
-      return ok(options.missing === true ? undefined : options.generation ?? generation);
-    },
-    async readRecords(input) {
+    async readEvidence(input) {
       reads.push(input);
-      let page = ordered;
+      if (options.missing === true) {
+        return err(appError('INVALID_INPUT', 'no stored structural generation for this identity: index the workspace before querying it'));
+      }
+      const resolved = options.generation ?? generation;
       if (input.paths !== undefined) {
         const wanted = new Set(input.paths);
-        page = page.filter((entry) => wanted.has(entry.path));
+        return ok({ generation: resolved, records: ordered.filter((entry) => wanted.has(entry.path)) });
       }
-      if (input.afterPath !== undefined) {
-        const after = input.afterPath;
-        page = page.filter((entry) => entry.path > after);
+      const limit = input.limit ?? 0;
+      const page = ordered.slice(0, limit);
+      const cursor = page.length < limit ? undefined : page.at(-1)?.path;
+      if (cursor !== undefined && ordered.some((entry) => entry.path > cursor)) {
+        return err(appError('INVALID_INPUT', `structural generation ${resolved.generationId} holds more than ${limit} files: pass the paths you need`));
       }
-      return ok(page.slice(0, input.limit));
-    },
-    async readFingerprints() {
-      return ok([]);
+      return ok({ generation: resolved, records: page });
     },
     async listGenerations() {
       return ok([]);
@@ -115,18 +116,21 @@ describe('loadStructuralEvidence', () => {
     if (!evidence.ok) throw new Error(evidence.error.message);
     expect(evidence.value.records.map((entry) => entry.path)).toEqual(['b.ts']);
     expect(reads).toHaveLength(1);
-    expect(reads[0]?.paths).toEqual(['b.ts']);
-    expect(reads[0]?.afterPath).toBeUndefined();
+    expect(reads[0]).toMatchObject({ identity, paths: ['b.ts'] });
+    expect(reads[0]?.limit).toBeUndefined();
   });
 
-  it('answers an empty path list without reading', async () => {
+  it('answers an empty path list from the generation row alone', async () => {
     const { store, reads } = fakeStore([record('a.ts')]);
 
     const evidence = await loadStructuralEvidence({ store, identity, paths: [] });
 
     if (!evidence.ok) throw new Error(evidence.error.message);
     expect(evidence.value.records).toEqual([]);
-    expect(reads).toHaveLength(0);
+    // The row is still read: it is what refuses an identity nobody indexed and what carries
+    // the coverage, so `paths: []` is a short answer, not a skipped call.
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.paths).toEqual([]);
   });
 
   it('reads a whole generation when it fits the ceiling', async () => {
@@ -157,7 +161,9 @@ describe('loadStructuralEvidence', () => {
     const evidence = await loadStructuralEvidence({ store, identity });
 
     expect(evidence).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
-    expect(reads.map((read) => read.limit)).toEqual([MAX_EVIDENCE_FILES, 1]);
+    // One call: the page and the probe share the store's snapshot, so the consumer cannot
+    // see the probe or sit between the two.
+    expect(reads.map((read) => read.limit)).toEqual([MAX_EVIDENCE_FILES]);
   });
 
   it('refuses more paths than the ceiling allows without reading them', async () => {

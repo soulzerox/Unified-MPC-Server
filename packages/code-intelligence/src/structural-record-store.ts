@@ -112,21 +112,33 @@ export interface WriteStructuralGenerationInput {
   readonly skippedReasons?: Readonly<Record<string, StructuralSkipReason>>;
 }
 
-export interface ReadStructuralRecordsInput {
-  readonly generationId: string;
+/** The bounded evidence read, as one request. */
+export interface ReadStructuralEvidenceInput {
+  readonly identity: CanonicalSourceIdentity;
+  /**
+   * Exactly these paths, or the first page when omitted.
+   *
+   * A named path that is not stored is simply absent from the answer: the caller already
+   * bounds the request, so there is nothing to page and nothing to refuse.
+   */
   readonly paths?: readonly string[];
   /**
-   * Exclusive keyset cursor: only records whose path sorts after this one.
+   * The page ceiling, required when `paths` is omitted and not consulted when it is present.
    *
-   * A generation may hold more records than one `limit` allows, so paging is how a
-   * caller reads all of them — an offset would re-read shifting rows, and a stored
-   * generation's rows are ordered by path and not rearranged, so "after this path" is
-   * the whole cursor. It is a cursor over one extraction: a delete and re-index under
-   * the same id replaces the rows, and paging across that is not a cursor over either.
+   * Bounded: a caller reads a page or names paths, never a whole repository.
    */
-  readonly afterPath?: string;
-  /** Required, and bounded: a caller pages instead of pulling a whole repository. */
-  readonly limit: number;
+  readonly limit?: number;
+}
+
+/**
+ * One generation's coverage and at most one page of its records, from one snapshot.
+ *
+ * There is no "there is more" flag: a page that is not whole refuses instead of returning a
+ * short answer, because a caller that receives 2000 rows cannot tell how many it missed.
+ */
+export interface StructuralEvidenceSlice {
+  readonly generation: StructuralGeneration;
+  readonly records: readonly SourceStructuralRecord[];
 }
 
 /** One page of a repository's generations, newest first. */
@@ -155,14 +167,18 @@ export interface StructuralRecordStore {
    */
   writeGeneration(input: WriteStructuralGenerationInput): Promise<Result<StructuralGeneration>>;
 
-  /** The generation for this exact identity, or `undefined`. Never "the latest". */
-  readGeneration(identity: CanonicalSourceIdentity): Promise<Result<StructuralGeneration | undefined>>;
-
-  /** Records of one generation, ordered by path. */
-  readRecords(input: ReadStructuralRecordsInput): Promise<Result<readonly SourceStructuralRecord[]>>;
-
-  /** The same page as `readRecords`, without payloads. */
-  readFingerprints(input: ReadStructuralRecordsInput): Promise<Result<readonly StructuralFingerprint[]>>;
+  /**
+   * The coverage and records of the generation for exactly this identity, from one snapshot.
+   *
+   * One call, one snapshot, on purpose: the metadata, the page and the completeness probe are
+   * three statements, and a delete plus re-index between them would let a caller receive the
+   * *replacement* extraction's rows under the id it resolved, or a page it believes is whole
+   * when the replacement has no path past its cursor. There is no "the latest generation"
+   * fallback — a newer tree would be evidence about code the caller is not looking at — and
+   * there is no separate id-addressed read, because resolving the identity is part of the
+   * snapshot rather than a call of its own.
+   */
+  readEvidence(input: ReadStructuralEvidenceInput): Promise<Result<StructuralEvidenceSlice>>;
 
   /**
    * This repository's generations, newest `writtenAt` first, `generationId` breaking ties.

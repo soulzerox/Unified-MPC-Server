@@ -24,8 +24,8 @@ design records what that costs:
   complete failure this subsystem refuses everywhere else.
 
 A delete is what makes the two snapshots disagree. `readRecords`/`readFingerprints` already share
-one snapshot internally (slice 24/`#1083`); the windows are *between* calls, which no amount of work
-inside `readRecords` can close.
+one snapshot internally (`#1083`); the windows are *between* calls, which no amount of work inside
+`readRecords` can close.
 
 ## The decision
 
@@ -91,9 +91,14 @@ to reintroduce the bug:
 | `readEvidence({ identity, paths?, limit })` | — | the whole read |
 
 The adapter class mirrors the port: its public `readGeneration`, `readRecords` and `readFingerprints`
-go too, so there is no second route to the racing read. The paging, cursor, `paths`-filter,
-schema-version and skipped-path behaviour those methods are tested for does not disappear — the same
-SQL is now reached through `readEvidence` and must be re-tested there.
+go too, so there is no second route to the racing read.
+
+Most of what those methods are tested for survives as behaviour and moves with the SQL: the page, the
+`paths` filter, schema-version validation, skipped-path parsing, and the ceiling probe. One thing does
+not survive, and the tests for it are removed rather than relocated: **a caller-supplied cursor**. A
+`readEvidence` caller names no `afterPath`, so the arbitrary-cursor page and the malformed-cursor
+`INVALID_INPUT` have no reachable entry point; the only cursor left is the probe's, and that one is
+always the last row of the page the adapter just read.
 
 `listGenerations` and the write path are untouched: retention plans page generations, and the write
 is already one transaction.
@@ -166,8 +171,12 @@ Coordinates are base `f48d2011`; locate by the quoted sentence.
   `readFingerprints` docblocks go with the methods; the `paths`/`afterPath` cursor prose on
   `ReadStructuralRecordsInput` moves to `ReadStructuralEvidenceInput` in the reduced form the
   evidence read actually offers.
+- `packages/storage/src/structural-record-repository.ts:432-440` — the `inReadSnapshot` docblock
+  ("Runs one read and the row query it validates against in the same snapshot") now describes the
+  implementation of `readEvidence`, where it wraps the whole answer rather than a single read.
 - `packages/storage/src/structural-record-repository.ts:455-476` — the `bound()` fail-closed comment
-  and `inReadSnapshot` prose now describe the implementation of `readEvidence`.
+  ("The write path refuses an empty generation…") stays, and the existence probe it belongs to is
+  now the first statement of `readEvidence`.
 - `packages/code-intelligence/src/structural-query.ts` and `structural-diff.ts` — any sentence that
   says a consumer reads "a page and a probe" or that a read is "one snapshot per call".
 - `packages/code-intelligence/src/index-handoff.ts:78` — "The generation's fingerprints, as

@@ -228,7 +228,10 @@ grep -rnE 'immutable|never rewritten|never deleted|no delete|deletion method|re-
   | grep -v '\.test\.'
 ```
 
-That returns more hits than there are obligations — several are about manifests and merge
+The line numbers in the list below cite the slice's base commit (`febc432e`), not whatever head the
+implementation runs on: the same anchor points move every time this slice's own changes land, so an
+entry is located by its quoted sentence. That returns more hits than there are obligations — several
+are about manifests and merge
 reconciliation and are untouched by this slice. The test is whether the sentence
 would become false if a pinned id could be replaced; only those need rewriting. The hits that fail
 that test are:
@@ -255,7 +258,7 @@ that test are:
 - `packages/code-intelligence/src/structural-index.ts:175-176` — an empty generation “could never” be
   corrected because “the identity is immutable and a rewrite is refused”; a deleted identity is
   writable again.
-- `packages/storage/src/structural-record-repository.ts:417-418` — “an empty generation cannot exist …
+- `packages/storage/src/structural-record-repository.ts:391-392` — “an empty generation cannot exist …
   a page with no rows means the id is wrong”, which the delete-enabled read race above invalidates.
 - `packages/code-intelligence/src/structural-diff.ts:10` — “identity-addressed and immutable, so
   ‘what changed’ is a comparison of two stored answers”; after a delete and reindex the same id can

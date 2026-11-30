@@ -16,11 +16,30 @@ export type ThaiRagWorkspaceLifecycle =
 
 export interface ThaiRagIndexGeneration {
   readonly providerSchemaVersion: number;
-  readonly embeddingModel: string;
-  readonly embeddingDimension: number;
+  /**
+   * The embedding identity, when the provider has a vector channel at all.
+   *
+   * Both fields are absent for a lexical-only provider: FTS5 plus the source
+   * manifest is the whole index and no embedding backend is required. Source
+   * and lexical freshness never read these fields; only the optional vector
+   * channel does. A half-specified pair is refused rather than guessed.
+   */
+  readonly embeddingModel?: string;
+  readonly embeddingDimension?: number;
   readonly chunkingVersion: number;
   readonly indexGeneration: number;
   readonly migrationGeneration: number;
+}
+
+/**
+ * A generation change split into the channel that owns freshness and the
+ * optional one that must not own it.
+ */
+const INVALID_GENERATION_MESSAGE = 'Thai-RAG index generation is invalid: lexical fields must be integers and embedding fields are optional as a pair';
+
+export interface ThaiRagGenerationDrift {
+  readonly lexicalReindexRequired: boolean;
+  readonly vectorRebuildRequired: boolean;
 }
 
 export interface ThaiRagWorkspaceManifest {
@@ -29,6 +48,8 @@ export interface ThaiRagWorkspaceManifest {
   readonly lifecycle: ThaiRagWorkspaceLifecycle;
   readonly generation: ThaiRagIndexGeneration;
   readonly reindexRequired: boolean;
+  /** True when only the optional vector channel changed; source freshness is unaffected. */
+  readonly vectorsNeedRebuild: boolean;
   readonly purgeEligible: boolean;
   readonly temporary: boolean;
   readonly expiresAt?: string;
@@ -46,6 +67,7 @@ interface StoredManifest {
   readonly lifecycle: ThaiRagWorkspaceLifecycle;
   readonly generation: ThaiRagIndexGeneration;
   readonly reindexRequired: boolean;
+  readonly vectorsNeedRebuild: boolean;
   readonly purgeEligible: boolean;
   readonly temporary: boolean;
   readonly expiresAt?: string;
@@ -80,6 +102,7 @@ export class ThaiRagWorkspaceManifestStore {
       lifecycle: 'active',
       generation,
       reindexRequired: false,
+      vectorsNeedRebuild: false,
       purgeEligible: false,
       temporary: options.temporary === true,
       ...(options.expiresAt === undefined ? {} : { expiresAt: options.expiresAt }),
@@ -111,14 +134,38 @@ export class ThaiRagWorkspaceManifestStore {
     }));
   }
 
-  public async restore(workspaceId: string, generation: ThaiRagIndexGeneration): Promise<Result<ThaiRagWorkspaceManifest>> {
-    return this.update(workspaceId, (stored) => ({
-      ...stored,
-      lifecycle: 'active',
-      generation,
-      reindexRequired: !isGenerationCompatible(stored.generation, generation),
-      purgeEligible: false,
-    }));
+  /**
+   * Re-activate an archived workspace at `generation`.
+   *
+   * A pending flag is **preserved** unless the caller asserts the work happened: a restore that
+   * only changes one channel cannot prove the other was rebuilt. `reindexCompleted: true` clears
+   * `reindexRequired`; `vectorsRebuilt: true` clears `vectorsNeedRebuild`.
+   */
+  public async restore(
+    workspaceId: string,
+    generation: ThaiRagIndexGeneration,
+    options: { readonly reindexCompleted?: boolean; readonly vectorsRebuilt?: boolean } = {},
+  ): Promise<Result<ThaiRagWorkspaceManifest>> {
+    // Before the transform reads it: an untyped caller can pass null, and `classifyGenerationDrift`
+    // would dereference it and throw out of a `Result`-returning method.
+    if (!isGeneration(generation)) {
+      return err(appError('INVALID_INPUT', INVALID_GENERATION_MESSAGE));
+    }
+    return this.update(workspaceId, (stored) => {
+      const drift = classifyGenerationDrift(stored.generation, generation);
+      return {
+        ...stored,
+        lifecycle: 'active',
+        generation,
+        reindexRequired: options.reindexCompleted === true
+          ? false
+          : stored.reindexRequired || drift.lexicalReindexRequired,
+        vectorsNeedRebuild: options.vectorsRebuilt === true
+          ? false
+          : stored.vectorsNeedRebuild || drift.vectorRebuildRequired,
+        purgeEligible: false,
+      };
+    });
   }
 
   public async reconcile(
@@ -169,6 +216,12 @@ export class ThaiRagWorkspaceManifestStore {
     namespace: ThaiRagWorkspaceNamespace,
     stored: StoredManifest,
   ): Promise<Result<ThaiRagWorkspaceManifest>> {
+    // Validated on the write path too. Embedding fields are optional as a pair, so a half-specified
+    // generation type-checks; writing it would produce a manifest that every later `get` refuses,
+    // and `ensure` cannot repair it because it reads first. Refuse before the bytes exist.
+    if (!isGeneration(stored.generation)) {
+      return err(appError('INVALID_INPUT', INVALID_GENERATION_MESSAGE));
+    }
     try {
       await mkdir(namespace.root, { recursive: true });
       const temporaryPath = `${namespace.manifest}.tmp-${process.pid}-${randomUUID()}`;
@@ -181,13 +234,43 @@ export class ThaiRagWorkspaceManifestStore {
   }
 }
 
-export function isGenerationCompatible(a: ThaiRagIndexGeneration, b: ThaiRagIndexGeneration): boolean {
+/**
+ * The lexical channel owns freshness: these fields decide whether the stored
+ * FTS5 index and source manifest can serve the incoming generation. Embedding
+ * identity is deliberately absent — a vector change must not reindex sources.
+ */
+export function isLexicalGenerationCompatible(a: ThaiRagIndexGeneration, b: ThaiRagIndexGeneration): boolean {
   return a.providerSchemaVersion === b.providerSchemaVersion
-    && a.embeddingModel === b.embeddingModel
-    && a.embeddingDimension === b.embeddingDimension
     && a.chunkingVersion === b.chunkingVersion
     && a.indexGeneration === b.indexGeneration
     && a.migrationGeneration === b.migrationGeneration;
+}
+
+/**
+ * The optional vector channel. Absent on both sides is compatible (a
+ * lexical-only provider); present on one side only is a rebuild, never a
+ * reindex.
+ */
+export function isVectorGenerationCompatible(a: ThaiRagIndexGeneration, b: ThaiRagIndexGeneration): boolean {
+  // Trimmed on both sides: the validator already treats surrounding whitespace as insignificant,
+  // so a padded and an unpadded name are the same identity and must not claim a rebuild.
+  return (a.embeddingModel ?? '').trim() === (b.embeddingModel ?? '').trim()
+    && a.embeddingDimension === b.embeddingDimension;
+}
+
+/** Identical in every channel. Callers that need both verdicts use `classifyGenerationDrift`. */
+export function isGenerationCompatible(a: ThaiRagIndexGeneration, b: ThaiRagIndexGeneration): boolean {
+  return isLexicalGenerationCompatible(a, b) && isVectorGenerationCompatible(a, b);
+}
+
+export function classifyGenerationDrift(
+  stored: ThaiRagIndexGeneration,
+  incoming: ThaiRagIndexGeneration,
+): ThaiRagGenerationDrift {
+  return {
+    lexicalReindexRequired: !isLexicalGenerationCompatible(stored, incoming),
+    vectorRebuildRequired: !isVectorGenerationCompatible(stored, incoming),
+  };
 }
 
 function withNamespace(stored: StoredManifest, namespace: ThaiRagWorkspaceNamespace): ThaiRagWorkspaceManifest {
@@ -200,6 +283,7 @@ function toStored(manifest: ThaiRagWorkspaceManifest): StoredManifest {
     lifecycle: manifest.lifecycle,
     generation: manifest.generation,
     reindexRequired: manifest.reindexRequired,
+    vectorsNeedRebuild: manifest.vectorsNeedRebuild,
     purgeEligible: manifest.purgeEligible,
     temporary: manifest.temporary,
     ...(manifest.expiresAt === undefined ? {} : { expiresAt: manifest.expiresAt }),
@@ -214,6 +298,7 @@ function parseStoredManifest(value: unknown, workspaceId: CanonicalWorkspaceId):
     || !isLifecycle(value.lifecycle)
     || !isGeneration(value.generation)
     || typeof value.reindexRequired !== 'boolean'
+    || (value.vectorsNeedRebuild !== undefined && typeof value.vectorsNeedRebuild !== 'boolean')
     || typeof value.purgeEligible !== 'boolean'
     || typeof value.temporary !== 'boolean'
     || typeof value.createdAt !== 'string'
@@ -224,6 +309,8 @@ function parseStoredManifest(value: unknown, workspaceId: CanonicalWorkspaceId):
     lifecycle: value.lifecycle,
     generation: value.generation,
     reindexRequired: value.reindexRequired,
+    // Pre-slice-24 manifests have no flag; absence is "not recorded", not "rebuild".
+    vectorsNeedRebuild: value.vectorsNeedRebuild ?? false,
     purgeEligible: value.purgeEligible,
     temporary: value.temporary,
     ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt }),
@@ -234,12 +321,21 @@ function parseStoredManifest(value: unknown, workspaceId: CanonicalWorkspaceId):
 
 function isGeneration(value: unknown): value is ThaiRagIndexGeneration {
   if (!isRecord(value)) return false;
+  const vectorChannel = isVectorChannel(value.embeddingModel, value.embeddingDimension);
   return Number.isInteger(value.providerSchemaVersion)
-    && typeof value.embeddingModel === 'string'
-    && Number.isInteger(value.embeddingDimension)
+    && vectorChannel
     && Number.isInteger(value.chunkingVersion)
     && Number.isInteger(value.indexGeneration)
     && Number.isInteger(value.migrationGeneration);
+}
+
+/** Both absent (lexical-only) or both well formed; a half-specified pair is neither. */
+function isVectorChannel(model: unknown, dimension: unknown): boolean {
+  if (model === undefined && dimension === undefined) return true;
+  return typeof model === 'string'
+    && model.trim().length > 0
+    && Number.isInteger(dimension)
+    && (dimension as number) > 0;
 }
 
 function isLifecycle(value: unknown): value is ThaiRagWorkspaceLifecycle {

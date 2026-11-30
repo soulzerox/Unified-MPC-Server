@@ -1,8 +1,11 @@
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { resolveThaiRagWorkspaceNamespace } from './canonical-workspace.js';
 import {
+  classifyGenerationDrift,
+  isGenerationCompatible,
   ThaiRagWorkspaceManifestStore,
   type ThaiRagIndexGeneration,
 } from './workspace-manifest.js';
@@ -110,5 +113,319 @@ describe('ThaiRagWorkspaceManifestStore', () => {
       expect(eligible.value.lifecycle).toBe('purge-eligible');
       expect(eligible.value.purgeEligible).toBe(true);
     }
+  });
+
+  it('keeps lexical freshness independent of the optional vector channel', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
+
+    const reembedded = await store.restore(WORKSPACE, { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0' });
+    expect(reembedded.ok).toBe(true);
+    if (!reembedded.ok) return;
+    // A vector change is a rebuild, never a reindex: sources did not change.
+    expect(reembedded.value.reindexRequired).toBe(false);
+    expect(reembedded.value.vectorsNeedRebuild).toBe(true);
+    expect(reembedded.value.lifecycle).toBe('active');
+  });
+
+  it('applies a lexical-only change to reindexRequired alone', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
+
+    // Both verdicts are applied to their own field: a lexical change must not claim a vector rebuild.
+    const restored = await store.restore(WORKSPACE, { ...generation, indexGeneration: 4 });
+    expect(restored.ok).toBe(true);
+    if (!restored.ok) return;
+    expect(restored.value.reindexRequired).toBe(true);
+    expect(restored.value.vectorsNeedRebuild).toBe(false);
+  });
+
+  it('refuses a null generation before the transform dereferences it', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
+    expect(await store.restore(WORKSPACE, null as unknown as ThaiRagIndexGeneration))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('keeps isGenerationCompatible as the conjunction of both channels', () => {
+    expect(isGenerationCompatible(generation, generation)).toBe(true);
+    expect(isGenerationCompatible(generation, { ...generation, chunkingVersion: 3 })).toBe(false);
+    expect(isGenerationCompatible(generation, { ...generation, embeddingModel: 'other' })).toBe(false);
+  });
+
+  it('persists a pending vector rebuild across store instances', async () => {
+    const dataRoot = await root();
+    expect((await new ThaiRagWorkspaceManifestStore(dataRoot).ensure(WORKSPACE, generation)).ok).toBe(true);
+    const restored = await new ThaiRagWorkspaceManifestStore(dataRoot)
+      .restore(WORKSPACE, { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0' });
+    expect(restored.ok && restored.value.vectorsNeedRebuild).toBe(true);
+
+    // A fresh store must read the flag back: a dropped write would lose the pending rebuild on
+    // restart, which is the state this slice exists to record.
+    const reread = await new ThaiRagWorkspaceManifestStore(dataRoot).get(WORKSPACE);
+    expect(reread.ok).toBe(true);
+    if (!reread.ok || reread.value === null) return;
+    expect(reread.value.vectorsNeedRebuild).toBe(true);
+    expect(reread.value.generation.embeddingModel).toBe('embeddinggemma-2-Q8_0');
+  });
+
+  it('keeps a pending lexical reindex through a vector-only restore', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
+
+    const pending = await store.restore(WORKSPACE, { ...generation, indexGeneration: 4 });
+    expect(pending.ok && pending.value.reindexRequired).toBe(true);
+
+    // The vector channel changed, but nothing proved the FTS5 index was rebuilt: the pending
+    // reindex must survive instead of being silently cleared.
+    const reembedded = await store.restore(WORKSPACE, { ...generation, indexGeneration: 4, embeddingModel: 'embeddinggemma-2-Q8_0' });
+    expect(reembedded.ok).toBe(true);
+    if (!reembedded.ok) return;
+    expect(reembedded.value.reindexRequired).toBe(true);
+    expect(reembedded.value.vectorsNeedRebuild).toBe(true);
+
+    const completed = await store.restore(
+      WORKSPACE,
+      { ...generation, indexGeneration: 4, embeddingModel: 'embeddinggemma-2-Q8_0' },
+      { reindexCompleted: true },
+    );
+    expect(completed.ok).toBe(true);
+    if (!completed.ok) return;
+    expect(completed.value.reindexRequired).toBe(false);
+  });
+
+  it('treats surrounding whitespace in the embedding model as insignificant', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    const base = { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0' };
+    expect((await store.ensure(WORKSPACE, base)).ok).toBe(true);
+
+    const padded = await store.restore(WORKSPACE, { ...base, embeddingModel: '  embeddinggemma-2-Q8_0  ' });
+    expect(padded.ok).toBe(true);
+    if (!padded.ok) return;
+    expect(padded.value.vectorsNeedRebuild).toBe(false);
+    expect(padded.value.reindexRequired).toBe(false);
+  });
+
+  it('keeps a pending vector rebuild until the caller asserts it was rebuilt', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
+
+    const rebuilt = await store.restore(WORKSPACE, { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0' });
+    expect(rebuilt.ok && rebuilt.value.vectorsNeedRebuild).toBe(true);
+
+    // Neither an identical restore nor a lexical-only one proves the vectors were rebuilt.
+    const again = await store.restore(WORKSPACE, { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0' });
+    expect(again.ok && again.value.vectorsNeedRebuild).toBe(true);
+    const lexical = await store.restore(WORKSPACE, { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0', indexGeneration: 4 });
+    expect(lexical.ok && lexical.value.vectorsNeedRebuild).toBe(true);
+
+    const settled = await store.restore(
+      WORKSPACE,
+      { ...generation, embeddingModel: 'embeddinggemma-2-Q8_0', indexGeneration: 4 },
+      { vectorsRebuilt: true, reindexCompleted: true },
+    );
+    expect(settled.ok).toBe(true);
+    if (!settled.ok) return;
+    expect(settled.value.reindexRequired).toBe(false);
+    expect(settled.value.vectorsNeedRebuild).toBe(false);
+  });
+
+  it('persists and restores a lexical-only generation with no embedding backend', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    const lexicalOnly: ThaiRagIndexGeneration = {
+      providerSchemaVersion: 1,
+      chunkingVersion: 2,
+      indexGeneration: 3,
+      migrationGeneration: 1,
+    };
+    const ensured = await store.ensure(WORKSPACE, lexicalOnly);
+    expect(ensured.ok).toBe(true);
+    if (!ensured.ok) return;
+    expect(ensured.value.generation).toEqual(lexicalOnly);
+    expect(ensured.value.vectorsNeedRebuild).toBe(false);
+    expect((await store.get(WORKSPACE))).toEqual(ensured);
+
+    const restored = await store.restore(WORKSPACE, lexicalOnly);
+    expect(restored.ok).toBe(true);
+    if (!restored.ok) return;
+    expect(restored.value.reindexRequired).toBe(false);
+    expect(restored.value.vectorsNeedRebuild).toBe(false);
+  });
+
+  it('drops the vector channel without claiming the source went stale', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
+
+    const dropped = await store.restore(WORKSPACE, {
+      providerSchemaVersion: generation.providerSchemaVersion,
+      chunkingVersion: generation.chunkingVersion,
+      indexGeneration: generation.indexGeneration,
+      migrationGeneration: generation.migrationGeneration,
+    });
+    expect(dropped.ok).toBe(true);
+    if (!dropped.ok) return;
+    expect(dropped.value.reindexRequired).toBe(false);
+    expect(dropped.value.vectorsNeedRebuild).toBe(true);
+    expect(dropped.value.generation.embeddingModel).toBeUndefined();
+  });
+
+  it('still reindexes when the lexical identity changes', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
+
+    const restored = await store.restore(WORKSPACE, {
+      ...generation,
+      indexGeneration: 4,
+      embeddingModel: 'embeddinggemma-2-Q8_0',
+    });
+    expect(restored.ok).toBe(true);
+    if (!restored.ok) return;
+    expect(restored.value.reindexRequired).toBe(true);
+    expect(restored.value.vectorsNeedRebuild).toBe(true);
+  });
+
+  it('refuses a half-specified vector channel instead of guessing one', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    const ensured = await store.ensure(WORKSPACE, generation);
+    expect(ensured.ok).toBe(true);
+    if (!ensured.ok) return;
+
+    for (const broken of [
+      { providerSchemaVersion: 1, embeddingModel: 'x', chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, embeddingDimension: 768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, embeddingModel: '', embeddingDimension: 768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, embeddingModel: '   ', embeddingDimension: 768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, embeddingModel: 'x', embeddingDimension: 0, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, embeddingModel: 'x', embeddingDimension: 768.5, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, embeddingModel: 'x', embeddingDimension: -768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, embeddingModel: 7, embeddingDimension: 768, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1.5, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, chunkingVersion: 2.5, indexGeneration: 3, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, chunkingVersion: 2, indexGeneration: 3.5, migrationGeneration: 1 },
+      { providerSchemaVersion: 1, chunkingVersion: 2, indexGeneration: 3, migrationGeneration: 1.5 },
+    ]) {
+      const manifest = {
+        workspaceId: WORKSPACE,
+        lifecycle: 'active',
+        generation: broken,
+        reindexRequired: false,
+        purgeEligible: false,
+        temporary: false,
+        createdAt: '2026-11-30T00:00:00.000Z',
+        updatedAt: '2026-11-30T00:00:00.000Z',
+      };
+      await mkdir(path.dirname(ensured.value.namespace.manifest), { recursive: true });
+      await writeFile(ensured.value.namespace.manifest, JSON.stringify(manifest), 'utf8');
+      expect(await store.get(WORKSPACE)).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
+    }
+  });
+
+  it('refuses a half-specified generation before writing it', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    const halfPair = {
+      providerSchemaVersion: 1,
+      embeddingDimension: 768,
+      chunkingVersion: 2,
+      indexGeneration: 3,
+      migrationGeneration: 1,
+    } as unknown as ThaiRagIndexGeneration;
+
+    // A write-path refusal: without it the manifest is written and every later get() returns
+    // CONFLICT, which ensure() cannot repair because it reads first.
+    expect(await store.ensure(WORKSPACE, halfPair))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    const namespace = resolveThaiRagWorkspaceNamespace(dataRoot, WORKSPACE);
+    if (!namespace.ok) throw new Error(namespace.error.message);
+    await expect(access(namespace.value.manifest)).rejects.toThrow();
+    expect((await store.get(WORKSPACE)).ok).toBe(true);
+
+    // restore() must not overwrite a valid manifest with an unreadable one either.
+    expect((await store.ensure(WORKSPACE, generation)).ok).toBe(true);
+    expect(await store.restore(WORKSPACE, halfPair))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    const after = await store.get(WORKSPACE);
+    expect(after.ok).toBe(true);
+    if (!after.ok || after.value === null) return;
+    expect(after.value.generation).toEqual(generation);
+  });
+
+  it('refuses a non-boolean vectorsNeedRebuild on disk', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    const ensured = await store.ensure(WORKSPACE, generation);
+    expect(ensured.ok).toBe(true);
+    if (!ensured.ok) return;
+
+    for (const broken of ['true', null]) {
+      await writeFile(ensured.value.namespace.manifest, JSON.stringify({
+        workspaceId: WORKSPACE,
+        lifecycle: 'active',
+        generation,
+        reindexRequired: false,
+        vectorsNeedRebuild: broken,
+        purgeEligible: false,
+        temporary: false,
+        createdAt: '2026-11-30T00:00:00.000Z',
+        updatedAt: '2026-11-30T00:00:00.000Z',
+      }), 'utf8');
+      expect(await store.get(WORKSPACE)).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
+    }
+  });
+
+  it('reads a pre-slice-24 manifest without vectorsNeedRebuild as not recorded', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    const ensured = await store.ensure(WORKSPACE, generation);
+    expect(ensured.ok).toBe(true);
+    if (!ensured.ok) return;
+
+    const legacy = {
+      workspaceId: WORKSPACE,
+      lifecycle: 'active',
+      generation,
+      reindexRequired: false,
+      purgeEligible: false,
+      temporary: false,
+      createdAt: '2026-11-30T00:00:00.000Z',
+      updatedAt: '2026-11-30T00:00:00.000Z',
+    };
+    await writeFile(ensured.value.namespace.manifest, JSON.stringify(legacy), 'utf8');
+    const read = await store.get(WORKSPACE);
+    expect(read.ok).toBe(true);
+    if (!read.ok || read.value === null) return;
+    expect(read.value.vectorsNeedRebuild).toBe(false);
+  });
+
+  it('splits a generation change into its two channels', () => {
+    expect(classifyGenerationDrift(generation, generation))
+      .toEqual({ lexicalReindexRequired: false, vectorRebuildRequired: false });
+    expect(classifyGenerationDrift(generation, { ...generation, embeddingDimension: 1024 }))
+      .toEqual({ lexicalReindexRequired: false, vectorRebuildRequired: true });
+    expect(classifyGenerationDrift(generation, { ...generation, chunkingVersion: 3 }))
+      .toEqual({ lexicalReindexRequired: true, vectorRebuildRequired: false });
+    // Every lexical field owns freshness: dropping any comparison would serve an old FTS5 index.
+    expect(classifyGenerationDrift(generation, { ...generation, indexGeneration: 4 }))
+      .toEqual({ lexicalReindexRequired: true, vectorRebuildRequired: false });
+    expect(classifyGenerationDrift(generation, { ...generation, providerSchemaVersion: 2 }))
+      .toEqual({ lexicalReindexRequired: true, vectorRebuildRequired: false });
+    expect(classifyGenerationDrift(generation, { ...generation, migrationGeneration: 2 }))
+      .toEqual({ lexicalReindexRequired: true, vectorRebuildRequired: false });
+    expect(classifyGenerationDrift(generation, {
+      providerSchemaVersion: 1,
+      chunkingVersion: 2,
+      indexGeneration: 3,
+      migrationGeneration: 1,
+    })).toEqual({ lexicalReindexRequired: false, vectorRebuildRequired: true });
   });
 });

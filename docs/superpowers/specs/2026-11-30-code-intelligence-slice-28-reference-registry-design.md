@@ -60,8 +60,6 @@ CREATE TABLE structural_generation_references (
   acquired_at   TEXT NOT NULL,
   PRIMARY KEY (generation_id, holder_kind, holder_id)
 );
-CREATE INDEX idx_structural_generation_references_holder
-  ON structural_generation_references(holder_kind, holder_id);
 ```
 
 - `ON DELETE RESTRICT`, not `CASCADE`. The store's own delete is the thing being guarded, so the
@@ -71,8 +69,10 @@ CREATE INDEX idx_structural_generation_references_holder
 - `(generation_id, holder_kind, holder_id)` is the primary key: one holder pinning one generation
   twice is one row, so an acquire/release pair cannot leak a reference by being called twice.
 - `repository_id` is stored rather than joined: it makes a cross-repository pin a refused write
-  instead of a silent row, and it keeps the holder index useful for “what does this Goal pin”
-  without reading generations.
+  instead of a silent row, and it answers “what does this Goal pin” without reading generations.
+- No secondary index. Every query this slice ships is keyed by `generation_id` — `isReferenced`,
+  `acquire`'s existence check and `release` — and the primary key covers all three. A reverse index
+  for “what does this holder pin” would be speculative until a caller asks that question.
 - `acquired_at` is diagnostic, never a policy input. There is no expiry (see honest limits).
 
 ### Ports
@@ -177,6 +177,9 @@ and a release that first checked existence would refuse the retry it is supposed
 - **No batch reference answer yet.** The plan still asks one generation at a time (slice 25), and a
   source over this table could answer a batch with one `IN (...)` query. That waits until the plan
   itself stops being per-candidate.
+- **No reverse lookup, and no index for one.** “What does this Goal pin” is answered by scanning the
+  table today; it is a small table and no caller asks it yet, so it gets an index when it gets a
+  caller.
 
 ## Docblocks this slice obliges the implementation to update
 
@@ -213,8 +216,9 @@ Each guard fails when removed:
   key, proving the database refuses a bypass the application guard never sees;
 - deleting the referenced generation through the adapter (not the guarded function) also fails,
   because the foreign key is the enforcement, not the wrapper;
-- the holder index is used for the release lookup (drop it and the release still works, but the
-  query plan names a scan — asserted through `EXPLAIN QUERY PLAN`, not timing).
+- `isReferenced` and `release` are answered from the primary key (`EXPLAIN QUERY PLAN` names
+  `sqlite_autoindex_structural_generation_references_1`, not a scan), so the table has no query the
+  registry cannot serve without a secondary index.
 
 The last two are the ones that make this slice more than bookkeeping: they pin that the database,
 not only the application, stands between a pinned generation and its deletion.

@@ -188,14 +188,32 @@ describe('ThaiRagWorkspaceManifestStore', () => {
     expect(reembedded.value.reindexRequired).toBe(true);
     expect(reembedded.value.vectorsNeedRebuild).toBe(true);
 
-    const completed = await store.restore(
+    // Reverse direction, with no lexical drift in play: the same generation is restored, so
+    // `reindexRequired` can only come from the stored pending flag.
+    const vectorOnly = await store.restore(
       WORKSPACE,
       { ...generation, indexGeneration: 4, embeddingModel: 'embeddinggemma-2-Q8_0' },
+      { vectorsRebuilt: true },
+    );
+    expect(vectorOnly.ok).toBe(true);
+    if (!vectorOnly.ok) return;
+    expect(vectorOnly.value.reindexRequired).toBe(true);
+    expect(vectorOnly.value.vectorsNeedRebuild).toBe(false);
+
+    // Owe a vector rebuild again, then assert a completed reindex leaves it owed.
+    const reowed = await store.restore(WORKSPACE, { ...generation, indexGeneration: 4, embeddingModel: 'other-model' });
+    expect(reowed.ok && reowed.value.vectorsNeedRebuild).toBe(true);
+
+    const completed = await store.restore(
+      WORKSPACE,
+      { ...generation, indexGeneration: 4, embeddingModel: 'other-model' },
       { reindexCompleted: true },
     );
     expect(completed.ok).toBe(true);
     if (!completed.ok) return;
     expect(completed.value.reindexRequired).toBe(false);
+    // Completing the reindex must not clear the vector rebuild that is still owed.
+    expect(completed.value.vectorsNeedRebuild).toBe(true);
   });
 
   it('treats surrounding whitespace in the embedding model as insignificant', async () => {
@@ -209,6 +227,17 @@ describe('ThaiRagWorkspaceManifestStore', () => {
     if (!padded.ok) return;
     expect(padded.value.vectorsNeedRebuild).toBe(false);
     expect(padded.value.reindexRequired).toBe(false);
+    // The premise of the stored-side check below: restore persists the caller's generation
+    // verbatim, whitespace included. If a later change normalises on write, this fails and the
+    // second restore no longer proves anything.
+    expect(padded.value.generation.embeddingModel).toBe('  embeddinggemma-2-Q8_0  ');
+
+    // The padded name is now on disk: the stored side must be trimmed too, or every later
+    // unpadded restore would claim a rebuild for the same embedding.
+    const unpadded = await store.restore(WORKSPACE, base);
+    expect(unpadded.ok).toBe(true);
+    if (!unpadded.ok) return;
+    expect(unpadded.value.vectorsNeedRebuild).toBe(false);
   });
 
   it('keeps a pending vector rebuild until the caller asserts it was rebuilt', async () => {
@@ -326,8 +355,28 @@ describe('ThaiRagWorkspaceManifestStore', () => {
       };
       await mkdir(path.dirname(ensured.value.namespace.manifest), { recursive: true });
       await writeFile(ensured.value.namespace.manifest, JSON.stringify(manifest), 'utf8');
-      expect(await store.get(WORKSPACE)).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
+      const refused = await store.get(WORKSPACE);
+      expect(refused).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
+      // The read path stays deliberately generic: it cannot tell a malformed manifest from a
+      // foreign one without leaking the stored contents, so only the write path names the cause.
+      expect(refused.ok ? '' : refused.error.message).toBe('Thai-RAG workspace manifest is invalid or belongs to another workspace');
     }
+  });
+
+  it('names the real cause when a write-path generation is malformed', async () => {
+    const dataRoot = await root();
+    const store = new ThaiRagWorkspaceManifestStore(dataRoot);
+    const refused = await store.ensure(WORKSPACE, {
+      providerSchemaVersion: 1,
+      embeddingModel: 'x',
+      embeddingDimension: 0,
+      chunkingVersion: 2,
+      indexGeneration: 3,
+      migrationGeneration: 1,
+    });
+    expect(refused.ok).toBe(false);
+    expect(refused.ok ? '' : refused.error.message)
+      .toBe('Thai-RAG index generation is invalid: lexical fields must be integers, and embedding fields must be absent or a non-blank model with a positive integer dimension');
   });
 
   it('refuses a half-specified generation before writing it', async () => {

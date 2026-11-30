@@ -156,8 +156,19 @@ The recording points therefore ship with the slices that create holders:
 | the generation is not stored | `INVALID_INPUT` from the foreign key, translated | a pin on evidence nobody wrote would block a delete forever |
 | `acquire` of a generation that belongs to another repository | `INVALID_INPUT` | a Project pinning another repository's generation is a transposed id, not a reference |
 | `release` for a pin that is absent, or for a generation this repository does not own | `ok({ pins: 0 })` | retrying a release is the state the caller asked for, and the scoped statements already changed nothing; refusing would make a retry loop |
-| deleting a generation a pin was taken on after the guarded check | `CONFLICT`, translated from the foreign-key violation | a pin that appears between `isReferenced` and the `DELETE` is exactly what the FK is for; the adapter must not report it as `INTERNAL_ERROR`, or an operator cannot tell blocked cleanup from a broken store |
+| deleting a generation a pin was taken on after the guarded check | `CONFLICT`, translated from the `FOREIGN KEY constraint failed` message | a pin that appears between `isReferenced` and the `DELETE` is exactly what the FK is for; the adapter must not report it as `INTERNAL_ERROR`, or an operator cannot tell blocked cleanup from a broken store |
 | the source answers something that is not a boolean | refused by the consumer (`plan`, `delete`) | unchanged from slice 25/26 |
+
+The two foreign-key refusals do **not** share an error code, and the adapter must not assume they
+do. `ON DELETE RESTRICT` is enforced as an internal trigger, so the parent `DELETE` under a pin
+raises `SQLITE_CONSTRAINT_TRIGGER` (1811) with `errstr` `constraint failed`; the child `INSERT` of a
+missing parent raises `SQLITE_CONSTRAINT_FOREIGNKEY` (787). Keying the mapping on 787 — the natural
+reading of "the foreign-key violation" — would answer `INTERNAL_ERROR` for exactly the
+blocked-cleanup case this table exists to distinguish. The shared discriminator is the message
+`FOREIGN KEY constraint failed`, so both mappings match on it; 1811 is also the code a genuine
+trigger failure carries, which is why the code alone is not enough either. Each mapping stays at its
+own call site, so the same message yields `INVALID_INPUT` from the acquire and `CONFLICT` from the
+delete.
 
 ## Order of checks
 
@@ -263,6 +274,9 @@ Each guard fails when removed:
   each other, and the delete-before-decrement order is what this pins;
 - releasing twice more answers `pins: 0` and changes nothing;
 - a pin on an unknown generation is refused and writes no row;
+- an acquire whose generation is deleted between the ownership lookup and the upsert is refused with
+  `INVALID_INPUT`, not `INTERNAL_ERROR` — the acquire-side constraint mapping is pinned by a test,
+  not only by the lookup that normally short-circuits it;
 - a pin whose `repositoryId` does not own the generation is refused and writes no row;
 - a malformed id or holder is refused **before any statement**: a database spy stays untouched;
 - a raw `DELETE FROM structural_record_generations` for a pinned generation fails at the foreign

@@ -219,6 +219,11 @@ export class SqliteStructuralRecordStore
    *
    * An unknown id is refused rather than reported as deleted: a caller that removed nothing has
    * cleaned nothing, and a caller must not read this refusal as "already deleted".
+   *
+   * A pinned generation is refused by the registry's foreign key as `CONFLICT`, not as a storage
+   * failure. That is the refusal a caller can act on: something still holds the evidence, so it
+   * stays. `ON DELETE RESTRICT` is an internal trigger, so the violation arrives as
+   * `SQLITE_CONSTRAINT_TRIGGER` and is recognised by its message, not its code.
    */
   public deleteGeneration(input: {
     readonly repositoryId: string;
@@ -310,9 +315,9 @@ export class SqliteStructuralRecordStore
         throw error;
       }
     } catch (error) {
-      if (isForeignKeyViolation(error)) {
-        return Promise.resolve(invalid(`structural generation ${input.generationId} is not stored`));
-      }
+      // No FK mapping here on purpose: the write lock taken above holds the generation row for
+      // the whole lookup-and-upsert, so the only missing-generation refusal this can reach is the
+      // ownership lookup's. The constraint would otherwise be reported as a storage failure.
       return Promise.resolve(err(appError('INTERNAL_ERROR', `structural reference acquire failed: ${describe(error)}`)));
     }
   }

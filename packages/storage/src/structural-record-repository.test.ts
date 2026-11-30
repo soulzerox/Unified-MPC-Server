@@ -1269,10 +1269,37 @@ describe('SqliteStructuralRecordStore reference registry', () => {
     }
   });
 
+  it('serves every registry statement from the primary key, so the table needs no secondary index', async () => {
+    const { database } = registryStore();
+    try {
+      const statements = [
+        'SELECT EXISTS(SELECT 1 FROM structural_generation_references WHERE generation_id = ?)',
+        `DELETE FROM structural_generation_references
+          WHERE generation_id = ? AND repository_id = ? AND holder_kind = ? AND holder_id = ?
+            AND pin_count = 1`,
+        `UPDATE structural_generation_references
+            SET pin_count = pin_count - 1
+          WHERE generation_id = ? AND repository_id = ? AND holder_kind = ? AND holder_id = ?
+            AND pin_count > 1`,
+      ];
+      for (const statement of statements) {
+        const rows = database.connection.prepare(`EXPLAIN QUERY PLAN ${statement}`).all() as unknown as {
+          readonly detail: string;
+        }[];
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows.map((row) => row.detail).join(' ')).toContain(
+          'sqlite_autoindex_structural_generation_references_1',
+        );
+      }
+    } finally {
+      database.close();
+    }
+  });
+
   it('refuses a reference row for a generation that does not exist, at the foreign key', async () => {
-    // The acquire-side mapping shares its message predicate with the delete path, which the test
-    // above reaches through the adapter. A live interleaving of step 2 and the upsert needs two
-    // connections inside one call, so what is pinned here is the constraint itself.
+    // `acquire` cannot reach this: its write lock holds the generation row for the lookup and the
+    // upsert, so the ownership lookup is the whole check on that path. What is pinned here is the
+    // constraint the delete path depends on.
     const { database } = registryStore();
     try {
       expect(() =>

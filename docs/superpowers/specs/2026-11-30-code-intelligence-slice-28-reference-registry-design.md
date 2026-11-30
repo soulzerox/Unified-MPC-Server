@@ -153,22 +153,24 @@ The recording points therefore ship with the slices that create holders:
 |---|---|---|
 | `generationId` empty or not a string | `INVALID_INPUT`, before any statement | an id-addressed write must not become a table scan or a silent no-op |
 | `holder.kind` outside the closed set, or `holder.id` empty | `INVALID_INPUT` | the kind is a closed set in the type, so a free-text kind is an untyped caller |
-| the generation is not stored | `INVALID_INPUT` from the foreign key, translated | a pin on evidence nobody wrote would block a delete forever |
+| the generation is not stored | `INVALID_INPUT` from the ownership lookup | a pin on evidence nobody wrote would block a delete forever |
 | `acquire` of a generation that belongs to another repository | `INVALID_INPUT` | a Project pinning another repository's generation is a transposed id, not a reference |
 | `release` for a pin that is absent, or for a generation this repository does not own | `ok({ pins: 0 })` | retrying a release is the state the caller asked for, and the scoped statements already changed nothing; refusing would make a retry loop |
 | deleting a generation a pin was taken on after the guarded check | `CONFLICT`, translated from the `FOREIGN KEY constraint failed` message | a pin that appears between `isReferenced` and the `DELETE` is exactly what the FK is for; the adapter must not report it as `INTERNAL_ERROR`, or an operator cannot tell blocked cleanup from a broken store |
 | the source answers something that is not a boolean | refused by the consumer (`plan`, `delete`) | unchanged from slice 25/26 |
 
-The two foreign-key refusals do **not** share an error code, and the adapter must not assume they
-do. `ON DELETE RESTRICT` is enforced as an internal trigger, so the parent `DELETE` under a pin
-raises `SQLITE_CONSTRAINT_TRIGGER` (1811) with `errstr` `constraint failed`; the child `INSERT` of a
-missing parent raises `SQLITE_CONSTRAINT_FOREIGNKEY` (787). Keying the mapping on 787 — the natural
-reading of "the foreign-key violation" — would answer `INTERNAL_ERROR` for exactly the
-blocked-cleanup case this table exists to distinguish. The shared discriminator is the message
-`FOREIGN KEY constraint failed`, so both mappings match on it; 1811 is also the code a genuine
-trigger failure carries, which is why the code alone is not enough either. Each mapping stays at its
-own call site, so the same message yields `INVALID_INPUT` from the acquire and `CONFLICT` from the
-delete.
+Only the delete path needs a foreign-key mapping, and it must not key on the error code.
+`ON DELETE RESTRICT` is enforced as an internal trigger, so the parent `DELETE` under a pin raises
+`SQLITE_CONSTRAINT_TRIGGER` (1811) with `errstr` `constraint failed`, while a child `INSERT` of a
+missing parent raises `SQLITE_CONSTRAINT_FOREIGNKEY` (787). Keying on 787 — the natural reading of
+"the foreign-key violation" — would answer `INTERNAL_ERROR` for exactly the blocked-cleanup case
+this table exists to distinguish, and 1811 is also the code a genuine trigger failure carries. The
+discriminator is the message `FOREIGN KEY constraint failed`.
+
+`acquire` has no such mapping because it cannot reach the constraint: its `BEGIN IMMEDIATE` holds
+the generation row across both the ownership lookup and the upsert, so a generation that existed at
+step 2 is still there at step 3. The lookup is the whole check on that path, and a mapping there
+would be a branch no test could reach.
 
 ## Order of checks
 
@@ -274,9 +276,10 @@ Each guard fails when removed:
   each other, and the delete-before-decrement order is what this pins;
 - releasing twice more answers `pins: 0` and changes nothing;
 - a pin on an unknown generation is refused and writes no row;
-- an acquire whose generation is deleted between the ownership lookup and the upsert is refused with
-  `INVALID_INPUT`, not `INTERNAL_ERROR` — the acquire-side constraint mapping is pinned by a test,
-  not only by the lookup that normally short-circuits it;
+- an `EXPLAIN QUERY PLAN` for `isReferenced` and both `release` statements names
+  `sqlite_autoindex_structural_generation_references_1`, so no statement scans the table and no
+  secondary index is needed — `acquire` is covered by the upsert test instead, because SQLite emits
+  no plan rows for a single-row `INSERT ... VALUES`;
 - a pin whose `repositoryId` does not own the generation is refused and writes no row;
 - a malformed id or holder is refused **before any statement**: a database spy stays untouched;
 - a raw `DELETE FROM structural_record_generations` for a pinned generation fails at the foreign
@@ -284,9 +287,6 @@ Each guard fails when removed:
 - deleting the referenced generation through the adapter (not the guarded function) also fails, and
   answers `CONFLICT` — not `INTERNAL_ERROR` — because the foreign key is the enforcement and the
   adapter translates its violation;
-- `isReferenced` and both `release` statements are answered from the primary key (`EXPLAIN QUERY PLAN`
-  names `sqlite_autoindex_structural_generation_references_1`, not a scan), so the table has no query
-  the registry cannot serve without a secondary index;
 - `acquire` is covered by the upsert test rather than a plan: SQLite emits no `EXPLAIN QUERY PLAN` rows
   for a single-row `INSERT ... VALUES`, upsert included, so a plan assertion there can only fail or be
   quietly dropped. Its key usage is the primary-key conflict target, which the `pins: 2` case already

@@ -90,6 +90,11 @@ to reintroduce the bug:
 | `readFingerprints({ generationId, … })` | no production caller | removed |
 | `readEvidence({ identity, paths?, limit })` | — | the whole read |
 
+The adapter class mirrors the port: its public `readGeneration`, `readRecords` and `readFingerprints`
+go too, so there is no second route to the racing read. The paging, cursor, `paths`-filter,
+schema-version and skipped-path behaviour those methods are tested for does not disappear — the same
+SQL is now reached through `readEvidence` and must be re-tested there.
+
 `listGenerations` and the write path are untouched: retention plans page generations, and the write
 is already one transaction.
 
@@ -111,10 +116,12 @@ page, a cursor and a `paths` filter is unchanged; only the interface that reache
   `MAX_EVIDENCE_FILES` → `INVALID_INPUT`, before the store is touched. The adapter keeps its own
   1..2000 range as well, so a caller that reaches `readEvidence` without the ceiling check still
   cannot ask for more than the subsystem's maximum;
-- an id that is not stored → `INVALID_INPUT`; a deleted generation refuses the whole read instead of
-  answering an empty page.
+- a generation that is not stored refuses the whole read instead of answering an empty page. There is
+  no separate "this id is unknown" refusal: the input carries no id, and the resolution and the row
+  read happen in the same transaction, so a deleted generation and a never-indexed identity are the
+  one refusal in step 3.
 
-The last two matter because a delete now exists: after a delete and a re-index, the same id serves a
+That last one matters because a delete now exists: after a delete and a re-index, the same id serves a
 different extraction. One snapshot makes a *single* `readEvidence` call consistent; it makes no
 promise across two calls.
 
@@ -150,7 +157,7 @@ that row, and it is also what refuses an identity nobody indexed.
 
 Coordinates are base `f48d2011`; locate by the quoted sentence.
 
-- `packages/code-intelligence/src/structural-evidence.ts:8-10` — "Missing evidence is an error, not
+- `packages/code-intelligence/src/structural-evidence.ts:56-62` — "Missing evidence is an error, not
   an empty list" stays true; the function body changes shape entirely.
 - `packages/code-intelligence/src/structural-evidence.ts:104-106` — "One keyset probe answers that
   without reading the rest, so the ceiling is 2001 rows" moves into the adapter and must say the
@@ -168,6 +175,11 @@ Coordinates are base `f48d2011`; locate by the quoted sentence.
   fingerprints instead.
 
 ## Tests
+
+Three in-repo `StructuralRecordStore` fakes must gain `readEvidence` and drop the removed methods —
+`structural-evidence.test.ts`, `structural-index.test.ts`, `structural-retention.test.ts` — and the
+storage adapter suite's paging, cursor, `paths`-filter and schema-validation tests move to
+`readEvidence` rather than being deleted with the methods they call.
 
 Each fails when the behaviour is removed:
 

@@ -10,6 +10,7 @@ import {
   MAX_STORED_SKIPPED_PATHS,
   deleteStructuralGeneration,
   planStructuralGenerationRetention,
+  runPinnedStructuralQuery,
   structuralGenerationId,
   STRUCTURAL_RECORD_SCHEMA_VERSION,
   buildStructuralGeneration,
@@ -1317,6 +1318,64 @@ describe('SqliteStructuralRecordStore reference registry', () => {
           )
           .run(),
       ).toThrow(/FOREIGN KEY constraint failed/);
+    } finally {
+      database.close();
+    }
+  });
+});
+
+/**
+ * Slice 29: the first production writer.
+ *
+ * The registry the guards read now sees a live read, so the guarded delete is no longer guarded by
+ * a source that answers `false` for everything. This is the end-to-end shape the capability
+ * execution path has: pin, read, answer, release.
+ */
+describe('runPinnedStructuralQuery against the reference registry', () => {
+  it('makes isReferenced true for a live read and blocks the guarded delete until it ends', async () => {
+    const database = new SqliteDatabase(':memory:');
+    try {
+      const records = new SqliteStructuralRecordStore(database, { now: (): Date => NOW });
+      const written = await records.writeGeneration({ identity, records: [record()] });
+      if (!written.ok) throw new Error(written.error.message);
+      const generationId = written.value.generationId;
+
+      let referencedDuring: boolean | undefined;
+      let deleteDuring: unknown;
+
+      const query = await runPinnedStructuralQuery({
+        store: records,
+        references: records,
+        identity,
+        holder: { kind: 'capability', id: 'code-intelligence' },
+        run: async (evidence) => {
+          const referenced = await records.isReferenced(evidence.generationId);
+          referencedDuring = referenced.ok ? referenced.value : undefined;
+          deleteDuring = await deleteStructuralGeneration({
+            repositoryId: identity.repository_id,
+            generationId: evidence.generationId,
+            references: records,
+            deletion: records,
+          });
+          return ok(evidence.records.length);
+        },
+      });
+
+      expect(query).toEqual(ok(1));
+      expect(referencedDuring).toBe(true);
+      // The guard is non-vacuous: it sees the live read and refuses to remove the evidence.
+      expect(deleteDuring).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
+
+      // The release ran in `finally`, so the same generation is now unreferenced and deletable.
+      expect(await records.isReferenced(generationId)).toEqual(ok(false));
+      expect(
+        await deleteStructuralGeneration({
+          repositoryId: identity.repository_id,
+          generationId,
+          references: records,
+          deletion: records,
+        }),
+      ).toEqual(ok({ generationId }));
     } finally {
       database.close();
     }

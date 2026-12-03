@@ -65,6 +65,8 @@ export const CODE_INTELLIGENCE_MANIFEST: CapabilityManifestInput = {
   // A query pins a stored generation and answers from the records it was handed, so there is
   // no second worker generation to fence: a recyclable worker that answered for an older tree
   // would have to be handed that tree's records, and a stale answer is not cached here. The
+  // pin is `runPinnedStructuralQuery` in `@unified-mpc/code-intelligence` — this lane must not
+  // import it, so the caller composes the holder `{ kind: 'capability', id: this id }` — and the
   // thing that can change under a pinned id is the store (delete plus re-index), which is a
   // guard on the delete, not a fence on this lane.
   generationFenced: false,

@@ -52,6 +52,11 @@ export interface StructuralReferenceHolder {
  * Both writes are repository-scoped like `deleteGeneration`, because a transposed id must not
  * unpin another repository's evidence. `pins` is a count, not a verdict: two concurrent readers
  * of one holder share a row, so a release decrements and only the last one removes it.
+ *
+ * The first production writer is `runPinnedStructuralQuery` (slice 29): it acquires a `capability`
+ * holder for the duration of a read and releases it in `finally`, so the source the delete asks is
+ * no longer structurally `false` for a live read. It is still not a Project or Goal pin: nothing
+ * that outlives one call records an id yet.
  */
 export interface StructuralReferenceRegistry {
   /** Answers this holder's pin count after the call; `1` means it was not pinned before. */

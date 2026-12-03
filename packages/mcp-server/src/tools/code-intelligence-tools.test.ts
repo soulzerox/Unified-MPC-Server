@@ -142,6 +142,11 @@ describe('code_query tool', () => {
       ok: false,
       error: { code: 'PATH_OUTSIDE_WORKSPACE' },
     });
+    // A foreign host syntax is not a host-absolute path, so it cannot select a workspace.
+    expect(await run({ query: 'summary', path: 'C:\\repos\\alpha\\src\\a.ts' })).toMatchObject({
+      ok: false,
+      error: { code: 'PATH_OUTSIDE_WORKSPACE' },
+    });
     // A relative path would resolve against the server cwd, so it is refused outright.
     const relative = await run({ workspaceId, query: 'summary', path: '../beta/src/a.ts' });
     expect(relative).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });

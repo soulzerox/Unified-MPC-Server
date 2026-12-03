@@ -38,6 +38,13 @@
         "development": "./src/structural-query.ts",
         "default": "./dist/structural-query.js"
       }
+    },
+    "./structural-query-report": {
+      "types": "./src/structural-query-report.ts",
+      "import": {
+        "development": "./src/structural-query-report.ts",
+        "default": "./dist/structural-query-report.js"
+      }
     }
   },
   "dependencies": {

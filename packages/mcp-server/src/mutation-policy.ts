@@ -109,6 +109,7 @@ export function inspectMutationOperation(
     case 'canonical_index_status':
     case 'canonical_gc_status':
     case 'canonical_revision_list':
+    case 'code_query':
       return read('structured read-only operation');
     case 'tool_batch':
       return read('batch dispatcher applies mutation policy independently to every child call');

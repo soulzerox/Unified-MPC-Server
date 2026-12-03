@@ -76,6 +76,9 @@ function fakeStore(
     async listGenerations() {
       return ok([]);
     },
+    async hasGeneration() {
+      return ok(false);
+    },
   };
   return { store, reads };
 }

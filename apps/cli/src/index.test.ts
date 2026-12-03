@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ok, err, type Result } from '@unified-mpc/domain';
 import { canonicalManifestId, canonicalRevisionId, computeTreeOid, fileArtifactId } from '@unified-mpc/domain';
 import type { ExtensionsService } from '@unified-mpc/extensions';
@@ -20,9 +20,10 @@ import {
   RevisionPinRegistry,
   type StoredManifest,
 } from '@unified-mpc/workspace';
-import { SqliteDatabase } from '@unified-mpc/storage';
+import { SqliteDatabase, SqliteStructuralRecordStore, SqliteWorkspaceRepository } from '@unified-mpc/storage';
 import { createDefaultCliDependencies, parseCliArgs, runCli, type CliDependencies } from './index.js';
 import { createCanonicalGitSource } from './runtime/canonical-git-source.js';
+import { createStdioMcpRuntime } from './runtime/stdio-mcp-runtime.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -379,6 +380,58 @@ describe('CLI default dependency lifecycle', () => {
         ref: 'refs/heads/main',
         generationId: indexed.generationId,
       })).rejects.toThrow(/structural generation/u);
+
+      // A query in flight through the MCP port pins the generation, so the guarded delete
+      // must refuse it with CONFLICT and succeed only after the read returns.
+      const pinned = await dependencies.structuralIndex!({ path: repo, ref: 'refs/heads/main' });
+      const workspaceRow = {
+        id: 'structural-workspace',
+        displayName: 'Structural workspace',
+        rootPath: repo,
+        realRootPath: repo,
+        createdAt: '2026-12-04T00:00:00.000Z',
+      };
+      const database = new SqliteDatabase(path.join(root, 'unified-mpc.sqlite'));
+      await new SqliteWorkspaceRepository(database).insert(workspaceRow);
+      database.close();
+
+      const runtime = createStdioMcpRuntime(root, workspaceRow);
+      const originalReadEvidence = SqliteStructuralRecordStore.prototype.readEvidence;
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => { markStarted = resolve; });
+      let releaseRead!: () => void;
+      const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+      const readSpy = vi.spyOn(SqliteStructuralRecordStore.prototype, 'readEvidence')
+        .mockImplementationOnce(async function (this: SqliteStructuralRecordStore, input) {
+          markStarted();
+          await readGate;
+          return originalReadEvidence.call(this, input);
+        });
+      try {
+        const query = runtime.services.codeIntelligence!.query({
+          workspaceId: workspaceRow.id,
+          ref: 'refs/heads/main',
+          query: 'summary',
+          limit: 10,
+        });
+        await started;
+        await expect(dependencies.structuralGenerationDelete!({
+          path: repo,
+          ref: 'refs/heads/main',
+          generationId: pinned.generationId,
+        })).rejects.toThrow(/still referenced/u);
+        releaseRead();
+        expect(await query).toMatchObject({ ok: true, report: { query: 'summary', fileCount: 2 } });
+        await expect(dependencies.structuralGenerationDelete!({
+          path: repo,
+          ref: 'refs/heads/main',
+          generationId: pinned.generationId,
+        })).resolves.toEqual({ generationId: pinned.generationId });
+      } finally {
+        readSpy.mockRestore();
+        releaseRead();
+        await runtime.close();
+      }
     } finally {
       if (previousDataPath === undefined) delete process.env.UNIFIED_MPC_DATA_PATH;
       else process.env.UNIFIED_MPC_DATA_PATH = previousDataPath;

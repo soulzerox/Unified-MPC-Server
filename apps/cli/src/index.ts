@@ -8,13 +8,12 @@ import { AuditService } from '@unified-mpc/audit';
 import { CODE_INTELLIGENCE_CAPABILITY_ID } from '@unified-mpc/capabilities';
 import {
   deleteStructuralGeneration,
+  composeStructuralQueryReport,
   indexStructuralWorkspace,
   planStructuralGenerationRetention,
   runStructuralQuery,
   structuralGenerationId,
-  type RepoSummary,
   type StructuralGeneration,
-  type SymbolReport,
 } from '@unified-mpc/code-intelligence';
 import { formatCodexDiscoveryError, type CodexDiscoveryResult } from '@unified-mpc/codex';
 import { DoctorService, WorkspaceSelectionService, createGoalWorktreeRemovalPreviewPort, goalCompletionWorktreeBlockers, type DoctorProbes, type DoctorReport, type WorkspaceSelectionSnapshot } from '@unified-mpc/application';
@@ -37,7 +36,6 @@ import {
   pinCanonicalRevision,
   pruneRevisionManifests,
   repairCanonicalStore,
-  resolveCanonicalSourceIdentity,
   RevisionPinRegistry,
   runGcCycle,
   runMaintenanceCycle,
@@ -49,7 +47,6 @@ import {
   type CanonicalStatusReport,
   type CanonicalRevisionListReport,
   type CanonicalRevisionPinReport,
-  type CanonicalSourceIdentity,
   type CanonicalStoreRepairReport,
   type GcCycleReport,
   type GcCycleHeldFence,
@@ -188,7 +185,8 @@ import {
   skillAuditExitCode,
   type SkillAuditCommand,
 } from './commands/skill-audit.js';
-import { createCanonicalGitSource, resolveGoalRepositoryIds } from './runtime/canonical-git-source.js';
+import { createCanonicalGitSource } from './runtime/canonical-git-source.js';
+import { resolveStructuralIdentity } from './runtime/structural-identity.js';
 import { parseGateArgs, type GateCheckCommand } from './commands/gate.js';
 import { runCloseGate, type CloseGatePorts } from './commands/gate-command.js';
 import {
@@ -232,44 +230,6 @@ export * from './commands/index-gc.js';
 export * from './commands/index-gc-expire.js';
 export * from './commands/skill-audit.js';
 export * from './commands/publish-credential.js';
-
-/**
- * Slice 30: the identity a structural generation is addressed by.
- *
- * Resolved from the promoted canonical ref, never guessed from `HEAD`: the store refuses a
- * generation for an identity the canonical stores do not describe, and `indexStructuralWorkspace`
- * refuses a checkout whose `HEAD` is not that commit. An unpromoted checkout is a refusal naming
- * the reason, not an empty generation.
- */
-async function resolveStructuralIdentity(root: string, ref: string): Promise<Result<CanonicalSourceIdentity>> {
-  const dataPath = resolveDataPathFromShared();
-  assertStorageIdentitySafe(dataPath);
-  const storeRoot = path.join(dataPath, 'canonical');
-  try {
-    const resolution = await resolveCanonicalSourceIdentity(
-      {
-        refs: new CanonicalRefStore(storeRoot),
-        manifests: new CanonicalManifestStore(storeRoot),
-        overlays: new GoalOverlayStore(storeRoot),
-      },
-      {
-        canonicalRef: ref,
-        expectedRepositoryIds: await resolveGoalRepositoryIds(root),
-        goal: null,
-      },
-    );
-    if (resolution.status === 'bound') return ok(resolution.identity);
-    if (resolution.status === 'absent') {
-      return err(appError(
-        'INVALID_INPUT',
-        `no canonical ref ${ref} for this checkout (${resolution.reason}); promote it with \`unified-mpc index revision advance\``,
-      ));
-    }
-    return err(appError('INVALID_INPUT', `this Goal workspace is not admitted to ${ref}: ${resolution.reason}`));
-  } catch (error) {
-    return err(appError('INVALID_INPUT', error instanceof Error ? error.message : String(error)));
-  }
-}
 
 export type CliCommand =
   | { readonly kind: 'help' }
@@ -1489,40 +1449,16 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       });
       if (!answer.ok) throw new Error(answer.error.message);
       const generationId = structuralGenerationId(identity.value);
-      if (input.request.query === 'summary') {
-        const summary = answer.value as RepoSummary;
-        return {
-          query: 'summary',
-          generationId,
-          symbols: [],
-          truncated: summary.truncated,
-          unparsedPaths: [],
-          // The summary counts every stored record, so its unparsed count is never capped.
-          unparsedTruncated: false,
-          fileCount: summary.fileCount,
-          symbolCount: summary.symbolCount,
-          unparsedCount: summary.unparsedCount,
-          languages: summary.languages.map((entry) => ({ language: entry.language, fileCount: entry.fileCount })),
-        };
-      }
-      const symbols = answer.value as SymbolReport;
-      return {
-        query: 'symbols',
+      return composeStructuralQueryReport({
+        request: {
+          query: input.request.query,
+          limit: input.request.limit,
+          ...(input.request.name === undefined ? {} : { name: input.request.name }),
+          ...(input.request.pathPrefix === undefined ? {} : { pathPrefix: input.request.pathPrefix }),
+        },
         generationId,
-        symbols: symbols.items.map((hit) => ({
-          path: hit.path,
-          name: hit.name,
-          kind: hit.kind,
-          startLine: hit.startLine,
-        })),
-        truncated: symbols.truncated,
-        unparsedPaths: symbols.unparsedPaths,
-        unparsedTruncated: symbols.unparsedTruncated,
-        fileCount: 0,
-        symbolCount: symbols.items.length,
-        unparsedCount: symbols.unparsedPaths.length,
-        languages: [],
-      };
+        answer: answer.value,
+      });
     },
     structuralRetentionPlan: async (input): Promise<StructuralRetentionReport> => {
       const root = path.resolve(input.path);

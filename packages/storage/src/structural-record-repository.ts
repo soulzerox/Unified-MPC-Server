@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 import {
   MAX_STORED_SKIPPED_PATHS,
   STRUCTURAL_RECORD_SCHEMA_VERSION,
@@ -514,8 +515,31 @@ export class SqliteStructuralRecordStore
     return ok({ generation, records });
   }
 
-  public listGenerations(input: ListStructuralGenerationsInput): Promise<Result<readonly StructuralGeneration[]>> {
+  /**
+   * Whether the generation for exactly this identity is stored. One existence
+   * lookup on the identity-derived id, never a page over the repository.
+   */
+  public hasGeneration(input: { readonly identity: CanonicalSourceIdentity }): Promise<Result<boolean>> {
     try {
+      if (typeof input?.identity !== 'object' || input.identity === null) {
+        return Promise.resolve(invalid('structural generation presence needs an identity'));
+      }
+      for (const field of EVIDENCE_IDENTITY_FIELDS) {
+        const value = (input.identity as unknown as Record<string, unknown>)[field];
+        if (typeof value !== 'string' || value.length === 0) {
+          return Promise.resolve(invalid(`structural generation presence needs a ${field}`));
+        }
+      }
+      const row = this.database.connection
+        .prepare('SELECT EXISTS(SELECT 1 FROM structural_record_generations WHERE generation_id = ?) AS present')
+        .get(structuralGenerationId(input.identity)) as { readonly present: number };
+      return Promise.resolve(ok(Number(row.present) === 1));
+    } catch (error) {
+      return Promise.resolve(err(appError('INTERNAL_ERROR', `structural generation presence lookup failed: ${describe(error)}`)));
+    }
+  }
+
+  public listGenerations(input: ListStructuralGenerationsInput): Promise<Result<readonly StructuralGeneration[]>> {    try {
       if (typeof input.repositoryId !== 'string' || input.repositoryId.length === 0) {
         return Promise.resolve(invalid('listing structural generations needs a repository id'));
       }

@@ -16,6 +16,7 @@
     "@unified-mpc/application": "workspace:*",
     "@unified-mpc/audit": "workspace:*",
     "@unified-mpc/capabilities": "workspace:*",
+    "@unified-mpc/code-intelligence": "workspace:*",
     "@unified-mpc/domain": "workspace:*",
     "@unified-mpc/extensions": "workspace:*",
     "@unified-mpc/permissions": "workspace:*",

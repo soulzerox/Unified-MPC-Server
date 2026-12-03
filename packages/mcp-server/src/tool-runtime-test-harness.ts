@@ -292,6 +292,26 @@ export function createRuntimeSuccessServices(calls: string[]): McpApplicationSer
       calls.push('ragIndexJobList');
       return { jobs: [], totalRowCount: 0, matchingRowCount: 0, legacyRowCount: 0 };
     },
+    codeIntelligence: {
+      async query() {
+        calls.push('codeIntelligence.query');
+        return {
+          ok: true as const,
+          report: {
+            query: 'summary' as const,
+            generationId: `sha256:${'0'.repeat(64)}`,
+            symbols: [],
+            truncated: false,
+            unparsedPaths: [],
+            unparsedTruncated: false,
+            fileCount: 0,
+            symbolCount: 0,
+            unparsedCount: 0,
+            languages: [],
+          },
+        };
+      },
+    },
     mergePolicy: {
       async getByRepository() {
         calls.push('mergePolicy.getByRepository');

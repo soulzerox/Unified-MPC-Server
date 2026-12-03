@@ -191,6 +191,15 @@ export interface StructuralRecordStore {
    * the freshest generation for it.
    */
   listGenerations(input: ListStructuralGenerationsInput): Promise<Result<readonly StructuralGeneration[]>>;
+
+  /**
+   * Whether the generation for exactly this identity is stored. One row, no page.
+   *
+   * Identity-addressed on purpose: `listGenerations` is a bounded page keyed by
+   * `repositoryId`, so a generation older than the page would look absent while it
+   * is stored. `ok(false)` is a miss; an error is a store failure.
+   */
+  hasGeneration(input: { readonly identity: CanonicalSourceIdentity }): Promise<Result<boolean>>;
 }
 
 /** The identity fields, in the one order the id is derived from. */

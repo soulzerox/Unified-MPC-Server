@@ -54,6 +54,9 @@ function fakeStore(generations: readonly StructuralGeneration[]): {
       calls.push(input);
       return ok(generations.slice(0, input.limit));
     },
+    async hasGeneration() {
+      return ok(false);
+    },
   };
   return { store, calls };
 }

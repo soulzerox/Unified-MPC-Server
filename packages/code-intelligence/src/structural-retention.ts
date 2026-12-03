@@ -30,11 +30,42 @@ export const MAX_RETENTION_KEEP = 1_000;
  * A caller-supplied port on purpose: Projects, Goals and consumers already know what they pin,
  * and this module must not invent a reference graph. Answering `false` for everything is
  * indistinguishable from a genuinely unreferenced repository, so the guard is only as good as
- * the source wired in.
+ * the source wired in. The wired source is the reference registry
+ * (`structural_generation_references`), and it has the same ceiling from the other side: a holder
+ * that stores an id without registering it is invisible, and invisible is what the delete treats
+ * as safe.
  */
 export interface StructuralReferenceSource {
   /** True when a Project, Goal, or consumer still holds this generation. */
   isReferenced(generationId: string): Promise<Result<boolean>>;
+}
+
+/** A holder of one generation: the closed set of things that can outlive a single call. */
+export interface StructuralReferenceHolder {
+  readonly kind: 'project' | 'goal' | 'capability';
+  readonly id: string;
+}
+
+/**
+ * The recording half: pins a generation to a holder, and unpins it.
+ *
+ * Both writes are repository-scoped like `deleteGeneration`, because a transposed id must not
+ * unpin another repository's evidence. `pins` is a count, not a verdict: two concurrent readers
+ * of one holder share a row, so a release decrements and only the last one removes it.
+ */
+export interface StructuralReferenceRegistry {
+  /** Answers this holder's pin count after the call; `1` means it was not pinned before. */
+  acquire(input: {
+    readonly repositoryId: string;
+    readonly generationId: string;
+    readonly holder: StructuralReferenceHolder;
+  }): Promise<Result<{ readonly pins: number }>>;
+  /** Answers the count left for this holder; `0` means the row is gone. */
+  release(input: {
+    readonly repositoryId: string;
+    readonly generationId: string;
+    readonly holder: StructuralReferenceHolder;
+  }): Promise<Result<{ readonly pins: number }>>;
 }
 
 /**
@@ -42,8 +73,9 @@ export interface StructuralReferenceSource {
  *
  * Deliberately not a method on `StructuralRecordStore`: that port is handed to every consumer,
  * so a delete there would be a way to remove evidence without asking who still reads it. This is
- * a type-surface narrowing, not an enforcement boundary — the caller of
- * `deleteStructuralGeneration` necessarily holds this port and can call it directly.
+ * a type-surface narrowing, and no longer the only boundary: the registry's foreign key refuses
+ * the delete in SQL as well, so a caller that holds this port directly and skips the reference
+ * check is still stopped by the database.
  */
 export interface StructuralGenerationDeletion {
   /** Removes one generation and its records, if it belongs to this repository. */

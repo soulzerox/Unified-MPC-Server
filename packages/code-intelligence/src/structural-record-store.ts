@@ -28,12 +28,13 @@ import type { SourceStructuralRecord } from './structural-extractor.js';
  *
  * A generation leaves the store only by an explicit delete, and the store itself cannot
  * tell a safe delete from an unsafe one. `deleteStructuralGeneration` in
- * `structural-retention.ts` asks a reference source before removing anything, but the
- * storage adapter's `deleteGeneration` is public and asks nothing, and nothing in
- * production calls the guarded function at this head — the wiring is a later slice. What
- * exists is the mechanism, not an enforced guarantee: a holder that needs the bytes to
- * survive has to be visible to the reference source, and the delete has to go through the
- * guarded function to consult it.
+ * `structural-retention.ts` asks a reference source before removing anything; the storage
+ * adapter's `deleteGeneration` is public and asks the source nothing, but the database does:
+ * the reference registry's foreign key refuses the row while a pin exists, so a direct
+ * adapter delete is stopped in SQL rather than left to a convention. Nothing in production
+ * calls the guarded function at this head — the wiring is a later slice. What remains true:
+ * a holder that needs the bytes to survive has to be visible to the registry, and a holder
+ * that stores an id without registering it is invisible to both checks.
  */
 
 export type { SourceStructuralRecord } from './structural-extractor.js';
@@ -155,9 +156,9 @@ export interface StructuralRecordStore {
   // No delete method, deliberately: this port is handed to every consumer, so a delete here
   // would be a way to remove evidence a Project or Goal may still be reading. The guarded
   // delete lives on `StructuralGenerationDeletion` in `structural-retention.ts`, which only
-  // `deleteStructuralGeneration` receives. That is a type-surface narrowing, not an enforcement
-  // boundary: the storage adapter class is exported and its delete is public, so anything
-  // holding the adapter can still delete without the reference check.
+  // `deleteStructuralGeneration` receives. That is a type-surface narrowing, and the database
+  // is the second boundary: holding the adapter still skips the reference *check*, and no
+  // longer skips the registry's foreign key, which refuses a pinned generation.
 
   /**
    * Writes a whole generation in one transaction.

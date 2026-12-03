@@ -18,7 +18,12 @@ import {
   type StructuralSkipReason,
   type WriteStructuralGenerationInput,
 } from '@unified-mpc/code-intelligence/structural-record-store';
-import type { StructuralGenerationDeletion } from '@unified-mpc/code-intelligence/structural-retention';
+import type {
+  StructuralGenerationDeletion,
+  StructuralReferenceHolder,
+  StructuralReferenceRegistry,
+  StructuralReferenceSource,
+} from '@unified-mpc/code-intelligence/structural-retention';
 import type { SqliteDatabase } from './database.js';
 
 /**
@@ -30,6 +35,39 @@ import type { SqliteDatabase } from './database.js';
  * of an identity that already has a generation.
  */
 const MAX_READ_LIMIT = 2_000;
+
+const HOLDER_KINDS: readonly StructuralReferenceHolder['kind'][] = ['project', 'goal', 'capability'];
+
+/**
+ * `ON DELETE RESTRICT` is enforced as an internal trigger, so a blocked parent delete raises
+ * `SQLITE_CONSTRAINT_TRIGGER` (1811) while a child insert of a missing parent raises
+ * `SQLITE_CONSTRAINT_FOREIGNKEY` (787). The codes differ by direction, the message does not.
+ */
+function isForeignKeyViolation(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return message.includes('FOREIGN KEY constraint failed');
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+/**
+ * The registry's three statements, exported so a test can plan the SQL this adapter prepares
+ * rather than a copy of it. A plan assertion over a literal proves the planner, not the code.
+ */
+export const STRUCTURAL_REFERENCE_LOOKUP_SQL =
+  'SELECT EXISTS(SELECT 1 FROM structural_generation_references WHERE generation_id = ?) AS present';
+
+export const STRUCTURAL_REFERENCE_RELEASE_DELETE_SQL = `DELETE FROM structural_generation_references
+              WHERE generation_id = ? AND repository_id = ? AND holder_kind = ? AND holder_id = ?
+                AND pin_count = 1`;
+
+export const STRUCTURAL_REFERENCE_RELEASE_DECREMENT_SQL = `UPDATE structural_generation_references
+                SET pin_count = pin_count - 1
+              WHERE generation_id = ? AND repository_id = ? AND holder_kind = ? AND holder_id = ?
+                AND pin_count > 1
+              RETURNING pin_count`;
 
 /** The six identity fields, in the order `structuralGenerationId` derives from. */
 const EVIDENCE_IDENTITY_FIELDS = ['repository_id', 'manifest_id', 'revision_id', 'commit_sha', 'tree_oid', 'ref'] as const;
@@ -160,13 +198,16 @@ function validateSkippedReasons(
 }
 
 /**
- * `StructuralGenerationDeletion` as well as the read/write store.
+ * `StructuralGenerationDeletion` and the reference registry as well as the read/write store.
  *
- * The two ports stay separate: a consumer that is handed `StructuralRecordStore` cannot delete
- * evidence through it. The class is exported, so this split is a type-surface narrowing and not
- * an enforcement boundary — anything holding the adapter can still call the delete.
+ * The ports stay separate: a consumer that is handed `StructuralRecordStore` cannot delete
+ * evidence through it. The class is exported, so the split is a type-surface narrowing, and the
+ * database is the boundary behind it: the registry's foreign key refuses a pinned generation even
+ * for a caller that holds the delete and never asks the source.
  */
-export class SqliteStructuralRecordStore implements StructuralRecordStore, StructuralGenerationDeletion {
+export class SqliteStructuralRecordStore
+  implements StructuralRecordStore, StructuralGenerationDeletion, StructuralReferenceSource, StructuralReferenceRegistry
+{
   private readonly now: () => Date;
 
   constructor(
@@ -195,6 +236,11 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore, Struc
    *
    * An unknown id is refused rather than reported as deleted: a caller that removed nothing has
    * cleaned nothing, and a caller must not read this refusal as "already deleted".
+   *
+   * A pinned generation is refused by the registry's foreign key as `CONFLICT`, not as a storage
+   * failure. That is the refusal a caller can act on: something still holds the evidence, so it
+   * stays. `ON DELETE RESTRICT` is an internal trigger, so the violation arrives as
+   * `SQLITE_CONSTRAINT_TRIGGER` and is recognised by its message, not its code.
    */
   public deleteGeneration(input: {
     readonly repositoryId: string;
@@ -218,8 +264,133 @@ export class SqliteStructuralRecordStore implements StructuralRecordStore, Struc
         throw error;
       }
     } catch (error) {
+      if (isForeignKeyViolation(error)) {
+        return Promise.resolve(err(appError('CONFLICT', `structural generation ${input.generationId} is still referenced`)));
+      }
       return Promise.resolve(err(appError('INTERNAL_ERROR', `structural generation delete failed: ${describe(error)}`)));
     }
+  }
+
+  /** True when any holder still pins this generation: one indexed lookup on the primary key. */
+  public isReferenced(generationId: string): Promise<Result<boolean>> {
+    try {
+      if (!isNonEmptyString(generationId)) return Promise.resolve(invalid('structural reference lookup needs a generation id'));
+      const row = this.database.connection.prepare(STRUCTURAL_REFERENCE_LOOKUP_SQL).get(generationId) as {
+        readonly present: number;
+      };
+      return Promise.resolve(ok(Number(row.present) === 1));
+    } catch (error) {
+      return Promise.resolve(err(appError('INTERNAL_ERROR', `structural reference lookup failed: ${describe(error)}`)));
+    }
+  }
+
+  /**
+   * Pins a generation to a holder, or adds one to a pin the holder already has.
+   *
+   * The generation must exist and belong to the repository, so a transposed id is refused instead
+   * of writing a row that would block a delete forever. The upsert's conflict target is the
+   * primary key, which is what makes two readers of one holder share a count rather than a row.
+   */
+  public acquire(input: {
+    readonly repositoryId: string;
+    readonly generationId: string;
+    readonly holder: StructuralReferenceHolder;
+  }): Promise<Result<{ readonly pins: number }>> {
+    try {
+      const shape = this.referenceRequest(input);
+      if (!shape.ok) return Promise.resolve(shape);
+      const connection = this.database.connection;
+      connection.exec('BEGIN IMMEDIATE;');
+      try {
+        const owner = connection
+          .prepare('SELECT repository_id FROM structural_record_generations WHERE generation_id = ?')
+          .get(input.generationId) as { readonly repository_id: string } | undefined;
+        if (owner === undefined) {
+          connection.exec('ROLLBACK;');
+          return Promise.resolve(invalid(`structural generation ${input.generationId} is not stored`));
+        }
+        if (owner.repository_id !== input.repositoryId) {
+          connection.exec('ROLLBACK;');
+          return Promise.resolve(invalid(`structural generation ${input.generationId} belongs to another repository`));
+        }
+        const row = connection
+          .prepare(
+            `INSERT INTO structural_generation_references
+               (generation_id, repository_id, holder_kind, holder_id, pin_count, acquired_at)
+             VALUES (?, ?, ?, ?, 1, ?)
+             ON CONFLICT(generation_id, holder_kind, holder_id)
+               DO UPDATE SET pin_count = pin_count + 1
+             RETURNING pin_count`,
+          )
+          .get(input.generationId, input.repositoryId, input.holder.kind, input.holder.id, this.now().toISOString()) as
+          | { readonly pin_count: number }
+          | undefined;
+        connection.exec('COMMIT;');
+        return Promise.resolve(ok({ pins: row?.pin_count ?? 0 }));
+      } catch (error) {
+        connection.exec('ROLLBACK;');
+        throw error;
+      }
+    } catch (error) {
+      // No FK mapping here on purpose: the write lock taken above holds the generation row for
+      // the whole lookup-and-upsert, so the only missing-generation refusal this can reach is the
+      // ownership lookup's. The constraint would otherwise be reported as a storage failure.
+      return Promise.resolve(err(appError('INTERNAL_ERROR', `structural reference acquire failed: ${describe(error)}`)));
+    }
+  }
+
+  /**
+   * Releases one pin of a holder, removing the row only under its last pin.
+   *
+   * The delete runs before the decrement: a decrement-first pair would let one call drop
+   * `pin_count` to 1 and then delete the row in the same call, unpinning a generation a second
+   * holder is still reading. A wrong repository matches neither statement and answers `pins: 0`,
+   * which is also the retry answer, and neither case removed evidence.
+   */
+  public release(input: {
+    readonly repositoryId: string;
+    readonly generationId: string;
+    readonly holder: StructuralReferenceHolder;
+  }): Promise<Result<{ readonly pins: number }>> {
+    try {
+      const shape = this.referenceRequest(input);
+      if (!shape.ok) return Promise.resolve(shape);
+      const connection = this.database.connection;
+      const tuple = [input.generationId, input.repositoryId, input.holder.kind, input.holder.id] as const;
+      connection.exec('BEGIN IMMEDIATE;');
+      try {
+        const removed = connection.prepare(STRUCTURAL_REFERENCE_RELEASE_DELETE_SQL).run(...tuple);
+        if (Number(removed.changes) > 0) {
+          connection.exec('COMMIT;');
+          return Promise.resolve(ok({ pins: 0 }));
+        }
+        const row = connection.prepare(STRUCTURAL_REFERENCE_RELEASE_DECREMENT_SQL).get(...tuple) as
+          | { readonly pin_count: number }
+          | undefined;
+        connection.exec('COMMIT;');
+        return Promise.resolve(ok({ pins: row?.pin_count ?? 0 }));
+      } catch (error) {
+        connection.exec('ROLLBACK;');
+        throw error;
+      }
+    } catch (error) {
+      return Promise.resolve(err(appError('INTERNAL_ERROR', `structural reference release failed: ${describe(error)}`)));
+    }
+  }
+
+  /** The shared shape check: an id-addressed write must not become a table scan or a silent no-op. */
+  private referenceRequest(input: {
+    readonly repositoryId: unknown;
+    readonly generationId: unknown;
+    readonly holder: { readonly kind: unknown; readonly id: unknown };
+  }): Result<void> {
+    if (!isNonEmptyString(input.repositoryId)) return invalid('structural reference write needs a repository id');
+    if (!isNonEmptyString(input.generationId)) return invalid('structural reference write needs a generation id');
+    if (!isNonEmptyString(input.holder?.id)) return invalid('structural reference write needs a holder id');
+    if (!HOLDER_KINDS.includes(input.holder.kind as StructuralReferenceHolder['kind'])) {
+      return invalid(`structural reference holder kind must be one of ${HOLDER_KINDS.join(', ')}`);
+    }
+    return ok(undefined);
   }
 
   /**

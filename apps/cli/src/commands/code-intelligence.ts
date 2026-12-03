@@ -221,6 +221,8 @@ export function formatStructuralQuery(report: StructuralQueryReport): string {
       `  files ${report.fileCount} symbols ${report.symbolCount} unparsed ${report.unparsedCount}${unparsedCap}`,
     ];
     for (const language of report.languages) lines.push(`  ${language.language} ${language.fileCount}`);
+    // The counts above are totals; only the language breakdown is bounded by --limit.
+    if (report.truncated) lines.push('truncated: raise --limit for more languages');
     return lines.join('\n');
   }
   const lines = report.symbols.map((symbol) => `${symbol.path}:${symbol.startLine} ${symbol.name} (${symbol.kind})`);

@@ -992,11 +992,12 @@ $ unified-mpc code index
 structural generation sha256:…
   ref refs/remotes/origin/main commit …
   repository <id> files 412
-  skipped 2 (truncated): docs/a.md, docs/b.md
+  skipped 2: docs/a.md, docs/b.md
 ```
 
-A `skipped` line is the list the generation stored, capped at 2 000 paths;
-`(truncated)` means more files were skipped than the stored list holds.
+A `skipped` line lists at most the first 10 stored paths, with ` …` when more
+were stored. The stored list is capped at 2 000 paths; `(truncated)` marks that
+cap, meaning more files were skipped than the list holds.
 
 ### `unified-mpc code query symbols|summary [options]`
 
@@ -1009,17 +1010,16 @@ A `skipped` line is the list the generation stored, capped at 2 000 paths;
 - `--path` and `--ref` behave as they do for `code index`, and the same identity
   rules apply.
 - A capped answer is never presented as complete: `truncated` says the symbol
-  list was cut, and `(truncated)` on an `unparsed` line says the unparsed list
-  was capped too.
+  list was cut, or for a summary that the language breakdown was cut, and
+  `(truncated)` on an `unparsed` line says the unparsed list was capped too.
 - Exit `0` on success, `1` when the query refuses or fails, `2` for argument
   errors.
 
 ```bash
 $ unified-mpc code query symbols --name parse --limit 20
-structural symbols for sha256:… (3)
+structural symbols for sha256:… (2)
 src/parser.ts:41 parse (function)
-src/lexer.ts:12 parseToken (function)
-truncated: raise --limit for the rest
+src/document.ts:88 parse (method)
 ```
 
 ---

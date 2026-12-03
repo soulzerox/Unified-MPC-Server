@@ -108,6 +108,18 @@ describe('code command output', () => {
     })).toContain('skipped 1 (truncated)');
 
     expect(formatStructuralQuery({ ...report, unparsedTruncated: true })).toContain('unparsed 1 (truncated)');
+    expect(formatStructuralQuery({
+      query: 'summary',
+      generationId: report.generationId,
+      symbols: [],
+      truncated: true,
+      unparsedPaths: [],
+      unparsedTruncated: false,
+      fileCount: 4,
+      symbolCount: 9,
+      unparsedCount: 0,
+      languages: [{ language: 'typescript', fileCount: 4 }],
+    })).toContain('truncated: raise --limit for more languages');
   });
 
   it('answers 0 on success and 1 when the service is missing', async () => {

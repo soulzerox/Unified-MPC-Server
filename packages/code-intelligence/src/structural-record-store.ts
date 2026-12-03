@@ -31,9 +31,10 @@ import type { SourceStructuralRecord } from './structural-extractor.js';
  * `structural-retention.ts` asks a reference source before removing anything; the storage
  * adapter's `deleteGeneration` is public and asks the source nothing, but the database does:
  * the reference registry's foreign key refuses the row while a pin exists, so a direct
- * adapter delete is stopped in SQL rather than left to a convention. Nothing in production
- * calls the guarded function at this head — the delete wiring is a later slice. The registry does
- * have a production writer: `runPinnedStructuralQuery` in `structural-pin.ts` acquires a
+ * adapter delete is stopped in SQL rather than left to a convention. The guarded function does have
+ * a production caller: `code retention delete` in the CLI composes it with this adapter as the
+ * deletion port and as the reference source. The registry also
+ * has a production writer: `runPinnedStructuralQuery` in `structural-pin.ts` acquires a
  * `capability` reference for the duration of a read and releases it in `finally`. What remains
  * true: a holder that stores an id without registering it is invisible to both checks.
  */

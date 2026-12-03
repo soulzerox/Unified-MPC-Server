@@ -1027,7 +1027,9 @@ src/parser.ts:41 parse (function)
 Reports which stored generations a reference check would allow to be dropped, and which are held.
 
 - `--keep <n>` is required and bounded to 1–1 000. `--limit <n>` bounds how many generations the plan
-  inspects; it defaults to `keep`, must be at least `keep`, and is capped at 2 000.
+  inspects, must be at least `keep`, and is capped at 2 000. It defaults to `keep`, which inspects
+  exactly the window being kept and therefore reports nothing droppable, so pass a larger `--limit`
+  to see candidates.
 - `droppable` lists generations past the keep window that no Project, Goal or consumer still holds.
   `blocked` lists generations past the window that a holder pins. A generation inside the keep window
   is never listed in either.
@@ -1037,10 +1039,11 @@ Reports which stored generations a reference check would allow to be dropped, an
 - This command removes nothing.
 
 ```bash
-$ unified-mpc code retention plan --keep 2
+$ unified-mpc code retention plan --keep 2 --limit 10
 structural retention for repo:v1:…
-  keep 2 · droppable 1 · blocked 1 · truncated no
+  keep 2 · droppable 2 · blocked 1 · truncated no
   droppable sha256:… refs/remotes/origin/main 4f2a…
+  droppable sha256:… refs/remotes/origin/feature 1c07…
   blocked sha256:… refs/remotes/origin/main 9c81…
 ```
 

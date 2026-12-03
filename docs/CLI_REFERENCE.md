@@ -1018,8 +1018,8 @@ cap, meaning more files were skipped than the list holds.
 ```bash
 $ unified-mpc code query symbols --name parse --limit 20
 structural symbols for sha256:… (2)
-src/parser.ts:41 parse (function)
 src/document.ts:88 parse (method)
+src/parser.ts:41 parse (function)
 ```
 
 ---

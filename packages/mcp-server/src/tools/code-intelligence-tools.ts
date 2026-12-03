@@ -22,16 +22,43 @@ function isWorkspaceRoot(value: unknown): value is WorkspaceRoot {
     && typeof record.realRootPath === 'string';
 }
 
+function workspaceContains(workspace: WorkspaceRoot, absolute: string): boolean {
+  return isHostPathWithin(workspace.rootPath, absolute) || isHostPathWithin(workspace.realRootPath, absolute);
+}
+
 /**
  * Resolves the workspace the port is addressed by. An explicit `workspaceId`
- * is used as given; otherwise an absolute `path` selects the longest matching
+ * is used as given, but an absolute `path` alongside it must stay inside that
+ * workspace; otherwise an absolute `path` alone selects the longest matching
  * registered workspace, matching `resolveWorkspaceForPath`.
  */
 async function resolveWorkspaceId(
   context: McpToolContext,
   input: { readonly workspaceId?: string | undefined; readonly path?: string | undefined },
 ): Promise<Result<string>> {
-  if (input.workspaceId !== undefined && input.workspaceId.trim().length > 0) return ok(input.workspaceId);
+  const named = input.workspaceId?.trim();
+  if (named !== undefined && named.length > 0) {
+    if (input.path === undefined || !isAbsoluteHostPath(input.path)) return ok(named);
+    const info = context.services.workspaceInfo;
+    if (info === undefined) {
+      return err(appError('INTERNAL_ERROR', 'code_query cannot resolve a workspace without the workspace service', true));
+    }
+    let answered: Result<unknown>;
+    try {
+      answered = await info.info(context.actor, named);
+    } catch (error) {
+      return err(appError('INTERNAL_ERROR', error instanceof Error ? error.message : String(error)));
+    }
+    if (!answered.ok) return err(answered.error);
+    if (!isWorkspaceRoot(answered.value)) {
+      return err(appError('INTERNAL_ERROR', 'workspace service did not answer a workspace', true));
+    }
+    const absolute = resolveHostPath(input.path);
+    if (absolute === null || !workspaceContains(answered.value, absolute)) {
+      return err(appError('PATH_OUTSIDE_WORKSPACE', 'Path is outside the workspace'));
+    }
+    return ok(named);
+  }
   if (input.path === undefined || !isAbsoluteHostPath(input.path)) {
     return err(appError('INVALID_INPUT', 'code_query requires workspaceId unless path is an absolute host path'));
   }
@@ -53,7 +80,7 @@ async function resolveWorkspaceId(
   if (absolute === null) return err(appError('PATH_OUTSIDE_WORKSPACE', 'Path is not inside a registered workspace'));
   const matches = listed.value
     .filter(isWorkspaceRoot)
-    .filter((workspace) => isHostPathWithin(workspace.rootPath, absolute) || isHostPathWithin(workspace.realRootPath, absolute))
+    .filter((workspace) => workspaceContains(workspace, absolute))
     .sort((left, right) => {
       const length = (workspace: WorkspaceRoot): number =>
         Math.max(workspace.rootPath.length, workspace.realRootPath.length);

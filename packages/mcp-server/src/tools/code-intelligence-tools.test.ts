@@ -98,4 +98,43 @@ describe('code_query tool', () => {
     };
     expect(await execute({ workspaceId, query: 'symbols', name: 'parse' }, { ok: true, report })).toEqual(ok(report));
   });
+
+  it('refuses a path that leaves the named workspace and accepts one inside it', async () => {
+    const root = '/srv/repos/alpha';
+    const other = '/srv/repos/beta';
+    const services: McpApplicationServices = {
+      codeIntelligence: { async query(): Promise<CodeQueryOutcome> { return { ok: false, reason: 'no-generation', message: 'x' }; } },
+      workspaceInfo: {
+        info: async (_actor, id) => ok({ id, rootPath: id === 'workspace-1' ? root : other, realRootPath: id === 'workspace-1' ? root : other }),
+        list: async () => ok([
+          { id: 'workspace-1', rootPath: root, realRootPath: root },
+          { id: 'workspace-2', rootPath: other, realRootPath: other },
+        ]),
+      },
+    } as unknown as McpApplicationServices;
+    const tool = codeIntelligenceTools(context(services))[0]!;
+
+    async function run(input: unknown): Promise<Result<unknown>> {
+      const parsed = tool.parse(input);
+      if (!parsed.ok) return parsed;
+      return tool.execute(parsed.value, new AbortController().signal);
+    }
+
+    expect(await run({ workspaceId, query: 'summary', path: `${other}/src/a.ts` })).toMatchObject({
+      ok: false,
+      error: { code: 'PATH_OUTSIDE_WORKSPACE' },
+    });
+    expect(await run({ workspaceId, query: 'summary', path: `${root}/src/a.ts` })).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_INPUT' },
+    });
+    expect(await run({ query: 'summary', path: `${other}/src/a.ts` })).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_INPUT' },
+    });
+    expect(await run({ query: 'summary', path: '/elsewhere/a.ts' })).toMatchObject({
+      ok: false,
+      error: { code: 'PATH_OUTSIDE_WORKSPACE' },
+    });
+  });
 });

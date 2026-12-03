@@ -51,8 +51,16 @@ describe('parseCodeQueryArgs', () => {
     expect(parseCodeQueryArgs(['summary', '--path-prefix', 'src/'])).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 
-  it('refuses an unknown kind, a non-numeric limit and a zero limit', () => {
-    for (const args of [['everything'], [], ['summary', '--limit', 'ten'], ['summary', '--limit', '0'], ['summary', '--limit']]) {
+  it('refuses an unknown kind, a non-numeric limit, a zero limit, a repeated limit and an over-limit', () => {
+    for (const args of [
+      ['everything'],
+      [],
+      ['summary', '--limit', 'ten'],
+      ['summary', '--limit', '0'],
+      ['summary', '--limit'],
+      ['summary', '--limit', '5', '--limit', '6'],
+      ['summary', '--limit', '2001'],
+    ]) {
       expect(parseCodeQueryArgs(args)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }
   });
@@ -64,6 +72,7 @@ const report: StructuralQueryReport = {
   symbols: [{ path: 'src/a.ts', name: 'alpha', kind: 'function', startLine: 3 }],
   truncated: true,
   unparsedPaths: ['src/broken.ts'],
+  unparsedTruncated: false,
   fileCount: 0,
   symbolCount: 1,
   unparsedCount: 1,
@@ -85,6 +94,20 @@ describe('code command output', () => {
     expect(printed).toContain('src/a.ts:3 alpha (function)');
     expect(printed).toContain('truncated');
     expect(printed).toContain('src/broken.ts');
+  });
+
+  it('marks a capped skipped or unparsed list as truncated', () => {
+    expect(formatStructuralIndex({
+      generationId: 'sha256:' + '1'.repeat(64),
+      ref: DEFAULT_STRUCTURAL_REF,
+      commitSha: 'a'.repeat(40),
+      repositoryId: 'repo',
+      fileCount: 4,
+      skippedPaths: ['docs/x.md'],
+      skippedTruncated: true,
+    })).toContain('skipped 1 (truncated)');
+
+    expect(formatStructuralQuery({ ...report, unparsedTruncated: true })).toContain('unparsed 1 (truncated)');
   });
 
   it('answers 0 on success and 1 when the service is missing', async () => {

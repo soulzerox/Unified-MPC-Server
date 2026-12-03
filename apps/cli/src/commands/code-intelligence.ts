@@ -1,3 +1,4 @@
+import { MAX_QUERY_LIMIT } from '@unified-mpc/code-intelligence';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 
 /**
@@ -46,6 +47,8 @@ export interface StructuralIndexReport {
   readonly repositoryId: string;
   readonly fileCount: number;
   readonly skippedPaths?: readonly string[];
+  /** The stored list was capped, so `skippedPaths.length` is not the whole set. */
+  readonly skippedTruncated?: boolean;
 }
 
 export interface StructuralSymbolLine {
@@ -63,6 +66,8 @@ export interface StructuralQueryReport {
   readonly truncated: boolean;
   /** Symbols only: files whose parse failed, so the list may be short. */
   readonly unparsedPaths: readonly string[];
+  /** The unparsed list was capped, so `unparsedCount` is not the whole set. */
+  readonly unparsedTruncated: boolean;
   /** Summary only; zero for a symbols answer. */
   readonly fileCount: number;
   readonly symbolCount: number;
@@ -135,7 +140,7 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
   let ref: string | undefined;
   let name: string | undefined;
   let pathPrefix: string | undefined;
-  let limit = DEFAULT_STRUCTURAL_QUERY_LIMIT;
+  let limit: number | undefined;
   let json = false;
   let index = 1;
   while (index < args.length) {
@@ -151,9 +156,15 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
       if (!read.ok) return read;
       const value = read.value.value;
       if (argument === '--limit') {
+        // Bound at parse time: an over-limit query must refuse before the pin is taken and the
+        // generation is read, not after.
+        if (limit !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
         if (!/^\d+$/.test(value)) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
-        limit = Number(value);
-        if (limit <= 0) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
+        const parsed = Number(value);
+        if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_QUERY_LIMIT) {
+          return err(appError('INVALID_INPUT', `--limit must be an integer between 1 and ${MAX_QUERY_LIMIT}`));
+        }
+        limit = parsed;
       } else if (argument === '--path') {
         if (path !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
         path = value;
@@ -179,7 +190,7 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
   return ok({
     kind: 'code-query',
     query: kind,
-    limit,
+    limit: limit ?? DEFAULT_STRUCTURAL_QUERY_LIMIT,
     json,
     ...(path === undefined ? {} : { path }),
     ...(ref === undefined ? {} : { ref }),
@@ -195,15 +206,19 @@ export function formatStructuralIndex(report: StructuralIndexReport): string {
     `  repository ${report.repositoryId} files ${report.fileCount}`,
   ];
   const skipped = report.skippedPaths ?? [];
-  if (skipped.length > 0) lines.push(`  skipped ${skipped.length}: ${skipped.slice(0, 10).join(', ')}${skipped.length > 10 ? ' …' : ''}`);
+  if (skipped.length > 0) {
+    const cap = report.skippedTruncated === true ? ' (truncated)' : '';
+    lines.push(`  skipped ${skipped.length}${cap}: ${skipped.slice(0, 10).join(', ')}${skipped.length > 10 ? ' …' : ''}`);
+  }
   return lines.join('\n');
 }
 
 export function formatStructuralQuery(report: StructuralQueryReport): string {
+  const unparsedCap = report.unparsedTruncated ? ' (truncated)' : '';
   if (report.query === 'summary') {
     const lines = [
       `structural summary for ${report.generationId}`,
-      `  files ${report.fileCount} symbols ${report.symbolCount} unparsed ${report.unparsedCount}`,
+      `  files ${report.fileCount} symbols ${report.symbolCount} unparsed ${report.unparsedCount}${unparsedCap}`,
     ];
     for (const language of report.languages) lines.push(`  ${language.language} ${language.fileCount}`);
     return lines.join('\n');
@@ -211,7 +226,9 @@ export function formatStructuralQuery(report: StructuralQueryReport): string {
   const lines = report.symbols.map((symbol) => `${symbol.path}:${symbol.startLine} ${symbol.name} (${symbol.kind})`);
   lines.unshift(`structural symbols for ${report.generationId} (${report.symbols.length})`);
   if (report.truncated) lines.push('truncated: raise --limit for the rest');
-  if (report.unparsedPaths.length > 0) lines.push(`unparsed ${report.unparsedPaths.length}: ${report.unparsedPaths.slice(0, 10).join(', ')}`);
+  if (report.unparsedPaths.length > 0) {
+    lines.push(`unparsed ${report.unparsedPaths.length}${unparsedCap}: ${report.unparsedPaths.slice(0, 10).join(', ')}`);
+  }
   return lines.join('\n');
 }
 

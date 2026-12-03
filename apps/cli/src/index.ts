@@ -1436,6 +1436,9 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
         ...(indexed.value.generation.skippedPaths === undefined
           ? {}
           : { skippedPaths: indexed.value.generation.skippedPaths }),
+        ...(indexed.value.generation.skippedTruncated === undefined
+          ? {}
+          : { skippedTruncated: indexed.value.generation.skippedTruncated }),
       };
     },
     structuralQuery: async (input): Promise<StructuralQueryReport> => {
@@ -1466,6 +1469,8 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
           symbols: [],
           truncated: summary.truncated,
           unparsedPaths: [],
+          // The summary counts every stored record, so its unparsed count is never capped.
+          unparsedTruncated: false,
           fileCount: summary.fileCount,
           symbolCount: summary.symbolCount,
           unparsedCount: summary.unparsedCount,
@@ -1484,6 +1489,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
         })),
         truncated: symbols.truncated,
         unparsedPaths: symbols.unparsedPaths,
+        unparsedTruncated: symbols.unparsedTruncated,
         fileCount: 0,
         symbolCount: symbols.items.length,
         unparsedCount: symbols.unparsedPaths.length,

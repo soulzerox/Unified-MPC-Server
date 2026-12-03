@@ -51,7 +51,10 @@ function record(path: string, names: readonly string[]): SourceStructuralRecord 
   };
 }
 
-function fakeStore(records: readonly SourceStructuralRecord[]): { store: StructuralRecordStore; reads: ReadStructuralEvidenceInput[] } {
+function fakeStore(
+  records: readonly SourceStructuralRecord[],
+  log: string[] = [],
+): { store: StructuralRecordStore; reads: ReadStructuralEvidenceInput[] } {
   const reads: ReadStructuralEvidenceInput[] = [];
   return {
     reads,
@@ -60,6 +63,7 @@ function fakeStore(records: readonly SourceStructuralRecord[]): { store: Structu
         return err(appError('INVALID_INPUT', 'unused'));
       },
       async readEvidence(input: ReadStructuralEvidenceInput): Promise<Result<{ generation: StructuralGeneration; records: readonly SourceStructuralRecord[] }>> {
+        log.push('read');
         reads.push(input);
         return ok({ generation, records });
       },
@@ -106,8 +110,8 @@ function fakeRegistry(): {
 
 describe('runStructuralQuery', () => {
   it('answers symbols from the stored generation, pinned for the whole call', async () => {
-    const { store, reads } = fakeStore([record('src/a.ts', ['alpha', 'beta'])]);
     const { registry, isReferenced, log } = fakeRegistry();
+    const { store, reads } = fakeStore([record('src/a.ts', ['alpha', 'beta'])], log);
 
     const result = await runStructuralQuery({
       store,
@@ -120,8 +124,8 @@ describe('runStructuralQuery', () => {
     if (!result.ok) throw new Error(result.error.message);
     expect(result.value).toMatchObject({ items: [{ name: 'beta', path: 'src/a.ts' }], truncated: false });
     expect(reads).toHaveLength(1);
-    // One pin around the read, released before the answer is returned.
-    expect(log).toEqual(['acquire', 'release']);
+    // One pin around the read: acquired before the read, released after it, before the answer.
+    expect(log).toEqual(['acquire', 'read', 'release']);
     expect(isReferenced(generation.generationId)).toBe(false);
   });
 

@@ -16,7 +16,12 @@ import {
   type WebRunResult,
 } from './index.js';
 import type { ToolSummary } from './commands/tools.js';
-import type { StructuralIndexReport, StructuralQueryReport } from './commands/code-intelligence.js';
+import type {
+  StructuralDeletionReport,
+  StructuralIndexReport,
+  StructuralQueryReport,
+  StructuralRetentionReport,
+} from './commands/code-intelligence.js';
 
 const repoRoot = path.join(import.meta.dirname, '..', '..', '..');
 
@@ -91,6 +96,8 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc skill audit(?:\s|$)/, kind: 'skill-audit', dispatch: 'skillAudit' },
   { pattern: /^unified-mpc code index(?:\s|$)/, kind: 'code-index', dispatch: 'structuralIndex' },
   { pattern: /^unified-mpc code query(?:\s|$)/, kind: 'code-query', dispatch: 'structuralQuery' },
+  { pattern: /^unified-mpc code retention plan(?:\s|$)/, kind: 'code-retention-plan', dispatch: 'structuralRetentionPlan' },
+  { pattern: /^unified-mpc code retention delete(?:\s|$)/, kind: 'code-retention-delete', dispatch: 'structuralGenerationDelete' },
 ];
 
 /**
@@ -316,6 +323,20 @@ function replayDependencies(calls: string[]): CliDependencies {
         unparsedCount: 0,
         languages: [],
       };
+    },
+    structuralRetentionPlan: async (): Promise<StructuralRetentionReport> => {
+      calls.push('structuralRetentionPlan');
+      return {
+        repositoryId: 'repo:v1:documented',
+        keep: 2,
+        droppable: [],
+        blocked: [],
+        truncated: false,
+      };
+    },
+    structuralGenerationDelete: async (input): Promise<StructuralDeletionReport> => {
+      calls.push('structuralGenerationDelete');
+      return { generationId: input.generationId };
     },
     canonicalRevisionList: async (): Promise<CanonicalRevisionListReport> => {
       calls.push('canonicalRevisionList');

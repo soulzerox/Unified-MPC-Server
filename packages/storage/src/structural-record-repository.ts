@@ -34,7 +34,8 @@ import type { SqliteDatabase } from './database.js';
  * fingerprint that is not `sha256:<hex>`, an unbounded read, and a second write
  * of an identity that already has a generation.
  */
-const MAX_READ_LIMIT = 2_000;
+/** The most rows one structural read may ask for. Exported so a caller can refuse at parse time. */
+export const MAX_READ_LIMIT = 2_000;
 
 const HOLDER_KINDS: readonly StructuralReferenceHolder['kind'][] = ['project', 'goal', 'capability'];
 

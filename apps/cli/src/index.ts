@@ -7,10 +7,13 @@ import { appError, err, ok, type GoalRuntimeProjection, type Result } from '@uni
 import { AuditService } from '@unified-mpc/audit';
 import { CODE_INTELLIGENCE_CAPABILITY_ID } from '@unified-mpc/capabilities';
 import {
+  deleteStructuralGeneration,
   indexStructuralWorkspace,
+  planStructuralGenerationRetention,
   runStructuralQuery,
   structuralGenerationId,
   type RepoSummary,
+  type StructuralGeneration,
   type SymbolReport,
 } from '@unified-mpc/code-intelligence';
 import { formatCodexDiscoveryError, type CodexDiscoveryResult } from '@unified-mpc/codex';
@@ -201,10 +204,13 @@ import { unexpectedOption } from './commands/options.js';
 import {
   parseCodeIndexArgs,
   parseCodeQueryArgs,
+  parseCodeRetentionArgs,
   runCodeCommand,
   type CodeCommand,
+  type StructuralDeletionReport,
   type StructuralIndexReport,
   type StructuralQueryReport,
+  type StructuralRetentionReport,
 } from './commands/code-intelligence.js';
 
 export { formatDoctorReport } from './commands/doctor.js';
@@ -346,6 +352,17 @@ export interface CliDependencies {
       readonly limit: number;
     };
   }): Promise<StructuralQueryReport>;
+  structuralRetentionPlan?(input: {
+    readonly path: string;
+    readonly ref: string;
+    readonly keep: number;
+    readonly limit?: number;
+  }): Promise<StructuralRetentionReport>;
+  structuralGenerationDelete?(input: {
+    readonly path: string;
+    readonly ref: string;
+    readonly generationId: string;
+  }): Promise<StructuralDeletionReport>;
   indexJobList?(input: {
     readonly workspaceId?: string;
     readonly limit?: number;
@@ -411,7 +428,8 @@ export function parseCliArgs(args: readonly string[]): Result<CliCommand> {
   if (args[0] === 'code') {
     if (args[1] === 'index') return parseCodeIndexArgs(args.slice(2));
     if (args[1] === 'query') return parseCodeQueryArgs(args.slice(2));
-    return err(appError('INVALID_INPUT', 'Usage: unified-mpc code index|query ...'));
+    if (args[1] === 'retention') return parseCodeRetentionArgs(args.slice(2));
+    return err(appError('INVALID_INPUT', 'Usage: unified-mpc code index|query|retention ...'));
   }
   if (args[0] === 'index') {
     if (args[1] === 'status') return parseIndexStatusArgs(args.slice(1));
@@ -483,6 +501,8 @@ Commands:
   index space [--json]                   Report logical canonical-space counts, never physical bytes
   code index [--path <root>] [--ref <ref>] Store one structural generation for a promoted canonical ref
   code query symbols|summary [--path <root>] Answer a structural query from a stored generation, pinned
+  code retention plan --keep <n>        Plan which stored generations a reference check allows to go
+  code retention delete <generation-id> Delete one unreferenced generation, refusing while it is pinned
   skill audit [--json]                   Inventory every discoverable Skill copy and its canonical match
   publish-credential grant <remote>      Grant a publish credential lease from stdin
   publish-credential revoke <lease>      Revoke a publish credential lease
@@ -712,12 +732,20 @@ Commands:
       }
     }
     case 'code-index':
-    case 'code-query': {
+    case 'code-query':
+    case 'code-retention-plan':
+    case 'code-retention-delete': {
       return runCodeCommand(
         parsed.value,
         {
           ...(dependencies.structuralIndex === undefined ? {} : { index: dependencies.structuralIndex }),
           ...(dependencies.structuralQuery === undefined ? {} : { query: dependencies.structuralQuery }),
+          ...(dependencies.structuralRetentionPlan === undefined
+            ? {}
+            : { retentionPlan: dependencies.structuralRetentionPlan }),
+          ...(dependencies.structuralGenerationDelete === undefined
+            ? {}
+            : { retentionDelete: dependencies.structuralGenerationDelete }),
         },
         write,
         writeError,
@@ -1495,6 +1523,48 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
         unparsedCount: symbols.unparsedPaths.length,
         languages: [],
       };
+    },
+    structuralRetentionPlan: async (input): Promise<StructuralRetentionReport> => {
+      const root = path.resolve(input.path);
+      const identity = await resolveStructuralIdentity(root, input.ref);
+      if (!identity.ok) throw new Error(identity.error.message);
+      const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
+      const plan = await planStructuralGenerationRetention({
+        store,
+        references: store,
+        repositoryId: identity.value.repository_id,
+        keep: input.keep,
+        ...(input.limit === undefined ? {} : { limit: input.limit }),
+      });
+      if (!plan.ok) throw new Error(plan.error.message);
+      const entry = (generation: StructuralGeneration): { generationId: string; ref: string; commitSha: string } => ({
+        generationId: generation.generationId,
+        ref: generation.identity.ref,
+        commitSha: generation.identity.commit_sha,
+      });
+      // The plan is a candidate list, never a delete instruction: nothing here removes anything.
+      return {
+        repositoryId: plan.value.repositoryId,
+        keep: plan.value.keep.length,
+        droppable: plan.value.droppable.map(entry),
+        blocked: plan.value.blocked.map(entry),
+        truncated: plan.value.truncated,
+      };
+    },
+    structuralGenerationDelete: async (input): Promise<StructuralDeletionReport> => {
+      const root = path.resolve(input.path);
+      const identity = await resolveStructuralIdentity(root, input.ref);
+      if (!identity.ok) throw new Error(identity.error.message);
+      const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
+      // The reference check is re-asked inside the delete, never inherited from a plan.
+      const deleted = await deleteStructuralGeneration({
+        deletion: store,
+        references: store,
+        repositoryId: identity.value.repository_id,
+        generationId: input.generationId,
+      });
+      if (!deleted.ok) throw new Error(deleted.error.message);
+      return { generationId: deleted.value.generationId };
     },
     indexJobList: async (input): Promise<ThaiRagIndexJobListing> => {
       const dataPath = resolveDataPathFromShared();

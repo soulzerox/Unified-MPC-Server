@@ -346,6 +346,39 @@ describe('CLI default dependency lifecycle', () => {
       // An unpromoted ref refuses instead of guessing an identity.
       await expect(dependencies.structuralIndex!({ path: repo, ref: 'refs/heads/absent' }))
         .rejects.toThrow(/no canonical ref refs\/heads\/absent/u);
+
+      // One generation, kept: the plan names nothing to drop and nothing is hidden by a page.
+      const plan = await dependencies.structuralRetentionPlan!({ path: repo, ref: 'refs/heads/main', keep: 1 });
+      expect(plan.repositoryId).toBe(indexed.repositoryId);
+      expect(plan.keep).toBe(1);
+      expect(plan.droppable).toEqual([]);
+      expect(plan.blocked).toEqual([]);
+      // One generation with `limit` 1 fills the page, so the plan honestly cannot claim completeness.
+      expect(plan.truncated).toBe(true);
+
+      expect(await dependencies.structuralGenerationDelete!({
+        path: repo,
+        ref: 'refs/heads/main',
+        generationId: indexed.generationId,
+      })).toEqual({ generationId: indexed.generationId });
+
+      // The row is gone: indexing the same identity writes a new generation instead of refusing.
+      // The id is identity-addressed, so it is the same id for the same commit.
+      const reindexed = await dependencies.structuralIndex!({ path: repo, ref: 'refs/heads/main' });
+      expect(reindexed.generationId).toBe(indexed.generationId);
+
+      expect(await dependencies.structuralGenerationDelete!({
+        path: repo,
+        ref: 'refs/heads/main',
+        generationId: indexed.generationId,
+      })).toEqual({ generationId: indexed.generationId });
+
+      // Now the row is gone for good: a third delete removes nothing and must not read as success.
+      await expect(dependencies.structuralGenerationDelete!({
+        path: repo,
+        ref: 'refs/heads/main',
+        generationId: indexed.generationId,
+      })).rejects.toThrow(/structural generation/u);
     } finally {
       if (previousDataPath === undefined) delete process.env.UNIFIED_MPC_DATA_PATH;
       else process.env.UNIFIED_MPC_DATA_PATH = previousDataPath;

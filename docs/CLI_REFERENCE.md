@@ -1022,6 +1022,47 @@ src/document.ts:88 parse (method)
 src/parser.ts:41 parse (function)
 ```
 
+### `unified-mpc code retention plan --keep <n> [options]`
+
+Reports which stored generations a reference check would allow to be dropped, and which are held.
+
+- `--keep <n>` is required and bounded to 1–1 000. `--limit <n>` bounds how many generations the plan
+  inspects; it defaults to `keep`, must be at least `keep`, and is capped at 2 000.
+- `droppable` lists generations past the keep window that no Project, Goal or consumer still holds.
+  `blocked` lists generations past the window that a holder pins. A generation inside the keep window
+  is never listed in either.
+- `truncated yes` means the store returned a full page, so more generations may exist beyond what the
+  plan inspected. It is a ceiling, never a count of what remains.
+- A failed reference lookup is surfaced as an error, never read as "nothing is holding it".
+- This command removes nothing.
+
+```bash
+$ unified-mpc code retention plan --keep 2
+structural retention for repo:v1:…
+  keep 2 · droppable 1 · blocked 1 · truncated no
+  droppable sha256:… refs/remotes/origin/main 4f2a…
+  blocked sha256:… refs/remotes/origin/main 9c81…
+```
+
+### `unified-mpc code retention delete <generation-id>`
+
+Removes one generation after asking the reference registry again, at delete time:
+
+- The id must be spelled out in full (`sha256:` and 64 hex digits). There is no default, no prefix
+  match and no "newest release".
+- The reference check is re-asked, never inherited from a plan: a generation that a reader pinned
+  after the plan was taken is still refused with `CONFLICT`.
+- The delete is repository-scoped against the identity of `--ref`, so an id from another repository
+  is refused rather than removed, and an unknown or already-deleted id is a refusal, never `deleted`.
+- The answer is best-effort against a concurrent pin: the reference check and the delete are two
+  statements with no shared transaction, so a pin taken between them still loses the evidence.
+- `--json` prints `{ "generationId": "…" }`.
+
+```bash
+$ unified-mpc code retention delete sha256:3f2a7c1d9e4b8a6f0c5d2e1b7a9f3c8d6e0b4a2f1c7d9e3b5a8f0c2d4e6b1a7f
+deleted sha256:3f2a7c1d9e4b8a6f0c5d2e1b7a9f3c8d6e0b4a2f1c7d9e3b5a8f0c2d4e6b1a7f
+```
+
 ---
 
 ## 13. Exit Code Contract

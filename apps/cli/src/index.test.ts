@@ -284,9 +284,10 @@ describe('CLI default dependency lifecycle', () => {
   it('indexes and queries a promoted ref through the default dependencies', async () => {
     let root: string | undefined;
     let repo = '';
-    let previousDataPath: string | undefined;
-    let previousHome: string | undefined;
-    let previousXdgDataHome: string | undefined;
+    // Captured before anything can throw, so a fixture failure cannot delete ambient env vars.
+    const previousDataPath = process.env.UNIFIED_MPC_DATA_PATH;
+    const previousHome = process.env.HOME;
+    const previousXdgDataHome = process.env.XDG_DATA_HOME;
     try {
       root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-structural-'));
       repo = path.join(root, 'repo');
@@ -298,6 +299,7 @@ describe('CLI default dependency lifecycle', () => {
       await git('config', 'commit.gpgsign', 'false');
       await git('remote', 'add', 'origin', 'git@github.com:Example/Repo.git');
       await writeFile(path.join(repo, 'a.ts'), 'export function parse(input: string): string { return input; }\n');
+      await writeFile(path.join(repo, 'b.ts'), 'export function emit(): void {}\nexport function flush(): void {}\n');
       await git('add', '.');
       await git('commit', '-m', 'first');
 
@@ -309,9 +311,6 @@ describe('CLI default dependency lifecycle', () => {
       });
       expect(promoted.status).toBe('promoted');
 
-      previousDataPath = process.env.UNIFIED_MPC_DATA_PATH;
-      previousHome = process.env.HOME;
-      previousXdgDataHome = process.env.XDG_DATA_HOME;
       process.env.UNIFIED_MPC_DATA_PATH = root;
       process.env.HOME = path.join(root, 'home');
       process.env.XDG_DATA_HOME = path.join(root, 'xdg');
@@ -319,7 +318,7 @@ describe('CLI default dependency lifecycle', () => {
       const dependencies = createDefaultCliDependencies();
       const indexed = await dependencies.structuralIndex!({ path: repo, ref: 'refs/heads/main' });
       expect(indexed.ref).toBe('refs/heads/main');
-      expect(indexed.fileCount).toBe(1);
+      expect(indexed.fileCount).toBe(2);
 
       const symbols = await dependencies.structuralQuery!({
         path: repo,
@@ -337,10 +336,11 @@ describe('CLI default dependency lifecycle', () => {
         request: { query: 'summary', limit: 10 },
       });
       expect(summary.generationId).toBe(indexed.generationId);
-      expect(summary.fileCount).toBe(1);
-      expect(summary.symbolCount).toBe(1);
+      // Two files and three symbols: a swapped or hardcoded count fails here.
+      expect(summary.fileCount).toBe(2);
+      expect(summary.symbolCount).toBe(3);
       expect(summary.unparsedCount).toBe(0);
-      expect(summary.languages).toEqual([{ language: 'typescript', fileCount: 1 }]);
+      expect(summary.languages).toEqual([{ language: 'typescript', fileCount: 2 }]);
       expect(summary.unparsedTruncated).toBe(false);
 
       // An unpromoted ref refuses instead of guessing an identity.

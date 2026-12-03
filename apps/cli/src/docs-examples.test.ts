@@ -16,6 +16,7 @@ import {
   type WebRunResult,
 } from './index.js';
 import type { ToolSummary } from './commands/tools.js';
+import type { StructuralIndexReport, StructuralQueryReport } from './commands/code-intelligence.js';
 
 const repoRoot = path.join(import.meta.dirname, '..', '..', '..');
 
@@ -88,6 +89,8 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc index job list(?:\s|$)/, kind: 'index-job-list', dispatch: 'indexJobList' },
   { pattern: /^unified-mpc index space(?:\s|$)/, kind: 'index-space', dispatch: 'canonicalLogicalSpace' },
   { pattern: /^unified-mpc skill audit(?:\s|$)/, kind: 'skill-audit', dispatch: 'skillAudit' },
+  { pattern: /^unified-mpc code index(?:\s|$)/, kind: 'code-index', dispatch: 'structuralIndex' },
+  { pattern: /^unified-mpc code query(?:\s|$)/, kind: 'code-query', dispatch: 'structuralQuery' },
 ];
 
 /**
@@ -287,6 +290,31 @@ function replayDependencies(calls: string[]): CliDependencies {
           reachableBytes: null,
           unreferencedBytes: null,
         },
+      };
+    },
+    structuralIndex: async (): Promise<StructuralIndexReport> => {
+      calls.push('structuralIndex');
+      return {
+        generationId: `sha256:${'0'.repeat(64)}`,
+        ref: 'refs/remotes/origin/main',
+        commitSha: '0'.repeat(40),
+        repositoryId: 'repo:v1:documented',
+        fileCount: 1,
+      };
+    },
+    structuralQuery: async (input): Promise<StructuralQueryReport> => {
+      calls.push('structuralQuery');
+      return {
+        query: input.request.query,
+        generationId: `sha256:${'0'.repeat(64)}`,
+        symbols: [],
+        truncated: false,
+        unparsedPaths: [],
+        unparsedTruncated: false,
+        fileCount: 1,
+        symbolCount: 0,
+        unparsedCount: 0,
+        languages: [],
       };
     },
     canonicalRevisionList: async (): Promise<CanonicalRevisionListReport> => {

@@ -969,7 +969,62 @@ registered root path.
 
 ---
 
-## 12. Exit Code Contract
+## 12. Code Intelligence Commands
+
+The structural registry answers symbol and summary queries from one stored
+generation. `code index` stores that generation for a promoted canonical ref;
+`code query` reads it through the pinned wrapper, so a guarded delete observes
+the read for as long as it lasts.
+
+### `unified-mpc code index [--path <root>] [--ref <ref>] [--json]`
+
+- `--ref` names the promoted canonical ref the generation is addressed by, and
+  defaults to `refs/remotes/origin/main`. The identity is never guessed from
+  `HEAD`: a checkout that was never promoted, or whose `HEAD` is not that commit,
+  refuses with the reason instead of storing evidence nobody addresses.
+- The worktree must be clean; a dirty tree refuses.
+- `--json` prints the full `StructuralIndexReport`.
+- Exit `0` on success, `1` when indexing refuses or fails, `2` for argument
+  errors.
+
+```bash
+$ unified-mpc code index
+structural generation sha256:…
+  ref refs/remotes/origin/main commit …
+  repository <id> files 412
+  skipped 2: docs/a.md, docs/b.md
+```
+
+A `skipped` line lists at most the first 10 stored paths, with ` …` when more
+were stored. The stored list is capped at 2 000 paths; `(truncated)` marks that
+cap, meaning more files were skipped than the list holds.
+
+### `unified-mpc code query symbols|summary [options]`
+
+- `symbols` answers symbol hits; `--name <name>` and `--path-prefix <prefix>`
+  narrow them. `summary` answers file, symbol, unparsed and language counts, and
+  refuses `--name` or `--path-prefix` as a misunderstanding of the query.
+- `--limit <n>` bounds a `symbols` answer (default 50, accepted range 1–2 000).
+  An out-of-range or repeated `--limit` is refused at parse time, before the pin
+  is taken and the generation is read.
+- `--path` and `--ref` behave as they do for `code index`, and the same identity
+  rules apply.
+- A capped answer is never presented as complete: `truncated` says the symbol
+  list was cut, or for a summary that the language breakdown was cut, and
+  `(truncated)` on an `unparsed` line says the unparsed list was capped too.
+- Exit `0` on success, `1` when the query refuses or fails, `2` for argument
+  errors.
+
+```bash
+$ unified-mpc code query symbols --name parse --limit 20
+structural symbols for sha256:… (2)
+src/parser.ts:41 parse (function)
+src/document.ts:88 parse (method)
+```
+
+---
+
+## 13. Exit Code Contract
 
 The `unified-mpc` CLI adheres to a deterministic exit code contract:
 - `0`: Success / normal termination.

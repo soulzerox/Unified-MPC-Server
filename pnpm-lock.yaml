@@ -77,6 +77,9 @@ importers:
       '@unified-mpc/capabilities':
         specifier: workspace:*
         version: link:../../packages/capabilities
+      '@unified-mpc/code-intelligence':
+        specifier: workspace:*
+        version: link:../../packages/code-intelligence
       '@unified-mpc/codex':
         specifier: workspace:*
         version: link:../../packages/codex

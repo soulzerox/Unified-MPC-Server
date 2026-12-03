@@ -1,0 +1,201 @@
+import { describe, expect, it } from 'vitest';
+
+import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
+import { appError, err, ok, type Result } from '@unified-mpc/domain';
+
+import type { SourceStructuralRecord } from './structural-extractor.js';
+import {
+  structuralGenerationId,
+  type ReadStructuralEvidenceInput,
+  type StructuralGeneration,
+  type StructuralRecordStore,
+} from './structural-record-store.js';
+import type { StructuralReferenceHolder, StructuralReferenceRegistry } from './structural-retention.js';
+import { runStructuralQuery } from './structural-query-service.js';
+
+const identity: CanonicalSourceIdentity = {
+  repository_id: 'repo',
+  manifest_id: 'manifest',
+  revision_id: 'revision',
+  commit_sha: 'a'.repeat(40),
+  tree_oid: 'b'.repeat(40),
+  ref: 'refs/remotes/origin/main',
+};
+
+const holder: StructuralReferenceHolder = { kind: 'capability', id: 'code-intelligence' };
+
+const generation: StructuralGeneration = {
+  identity,
+  generationId: structuralGenerationId(identity),
+  schemaVersion: 1,
+  writtenAt: '2026-12-03T00:00:00.000Z',
+  fileCount: 2,
+};
+
+function record(path: string, names: readonly string[]): SourceStructuralRecord {
+  return {
+    path,
+    identity,
+    fingerprint: `sha256:${'2'.repeat(64)}`,
+    language: 'typescript',
+    symbols: names.map((name, index) => ({
+      name,
+      kind: 'function' as const,
+      container: '',
+      exported: true,
+      startLine: index + 1,
+      endLine: index + 2,
+    })),
+    imports: [],
+    calls: [],
+  };
+}
+
+function fakeStore(
+  records: readonly SourceStructuralRecord[],
+  log: string[] = [],
+): { store: StructuralRecordStore; reads: ReadStructuralEvidenceInput[] } {
+  const reads: ReadStructuralEvidenceInput[] = [];
+  return {
+    reads,
+    store: {
+      async writeGeneration(): Promise<Result<never>> {
+        return err(appError('INVALID_INPUT', 'unused'));
+      },
+      async readEvidence(input: ReadStructuralEvidenceInput): Promise<Result<{ generation: StructuralGeneration; records: readonly SourceStructuralRecord[] }>> {
+        log.push('read');
+        reads.push(input);
+        return ok({ generation, records });
+      },
+      async listGenerations(): Promise<Result<readonly StructuralGeneration[]>> {
+        return ok([]);
+      },
+    },
+  };
+}
+
+/** Counts pins per generation like the table's primary key, and exposes what a delete would see. */
+function fakeRegistry(): {
+  registry: StructuralReferenceRegistry;
+  isReferenced(generationId: string): boolean;
+  log: string[];
+} {
+  const counts = new Map<string, number>();
+  const log: string[] = [];
+  const key = (input: { generationId: string; holder: StructuralReferenceHolder }): string =>
+    `${input.generationId}\u0000${input.holder.kind}\u0000${input.holder.id}`;
+  return {
+    log,
+    registry: {
+      async acquire(input: { generationId: string; holder: StructuralReferenceHolder }): Promise<Result<{ readonly pins: number }>> {
+        log.push('acquire');
+        const next = (counts.get(key(input)) ?? 0) + 1;
+        counts.set(key(input), next);
+        return ok({ pins: next });
+      },
+      async release(input: { generationId: string; holder: StructuralReferenceHolder }): Promise<Result<{ readonly pins: number }>> {
+        log.push('release');
+        const current = counts.get(key(input)) ?? 0;
+        if (current <= 1) {
+          counts.delete(key(input));
+          return ok({ pins: 0 });
+        }
+        counts.set(key(input), current - 1);
+        return ok({ pins: current - 1 });
+      },
+    },
+    isReferenced: (id): boolean => [...counts.keys()].some((entry) => entry.startsWith(`${id}\u0000`)),
+  };
+}
+
+describe('runStructuralQuery', () => {
+  it('answers symbols from the stored generation, pinned for the whole call', async () => {
+    const { registry, isReferenced, log } = fakeRegistry();
+    const { store, reads } = fakeStore([record('src/a.ts', ['alpha', 'beta'])], log);
+
+    const result = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'symbols', name: 'beta', limit: 10 },
+    });
+
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toMatchObject({ items: [{ name: 'beta', path: 'src/a.ts' }], truncated: false });
+    expect(reads).toHaveLength(1);
+    // One pin around the read: acquired before the read, released after it, before the answer.
+    expect(log).toEqual(['acquire', 'read', 'release']);
+    expect(isReferenced(generation.generationId)).toBe(false);
+  });
+
+  it('answers a repo summary from the same records', async () => {
+    const { store } = fakeStore([record('src/a.ts', ['alpha']), record('src/b.ts', ['beta'])]);
+    const { registry } = fakeRegistry();
+
+    const result = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'summary', limit: 10 },
+    });
+
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toMatchObject({ fileCount: 2 });
+  });
+
+  it('releases the pin even when the read refuses', async () => {
+    const { store } = fakeStore([record('src/a.ts', ['alpha'])]);
+    const failing: StructuralRecordStore = {
+      ...store,
+      async readEvidence() {
+        return err(appError('INVALID_INPUT', 'no stored structural generation for this identity'));
+      },
+    };
+    const { registry, isReferenced } = fakeRegistry();
+
+    const result = await runStructuralQuery({
+      store: failing,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'symbols', name: 'alpha', limit: 10 },
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    expect(isReferenced(generation.generationId)).toBe(false);
+  });
+
+  it('refuses a request with no positive limit before taking a pin', async () => {
+    const { store, reads } = fakeStore([record('src/a.ts', ['alpha'])]);
+    const { registry, log } = fakeRegistry();
+
+    const result = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'summary', limit: 0 },
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    expect(log).toEqual([]);
+    expect(reads).toHaveLength(0);
+  });
+
+  it('refuses an unknown query kind from an untyped caller', async () => {
+    const { store } = fakeStore([record('src/a.ts', ['alpha'])]);
+    const { registry } = fakeRegistry();
+
+    const result: Result<unknown> = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'everything', limit: 1 } as never,
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+});

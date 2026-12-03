@@ -1,14 +1,17 @@
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { mkdtemp, chmod, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { ok, err, type Result } from '@unified-mpc/domain';
 import { canonicalManifestId, canonicalRevisionId, computeTreeOid, fileArtifactId } from '@unified-mpc/domain';
 import type { ExtensionsService } from '@unified-mpc/extensions';
 import {
+  advanceRevisionFromGit,
   ArtifactQuarantineStore,
   CanonicalArtifactStore,
   CanonicalManifestStore,
@@ -19,6 +22,9 @@ import {
 } from '@unified-mpc/workspace';
 import { SqliteDatabase } from '@unified-mpc/storage';
 import { createDefaultCliDependencies, parseCliArgs, runCli, type CliDependencies } from './index.js';
+import { createCanonicalGitSource } from './runtime/canonical-git-source.js';
+
+const execFileAsync = promisify(execFile);
 
 const sourceRuntimeAdmissionIdentity = {
   runtimeDeploymentId: 'cli-test-deployment',
@@ -271,6 +277,72 @@ describe('CLI default dependency lifecycle', () => {
     } finally {
       if (previous === undefined) delete process.env.UNIFIED_MPC_DATA_PATH;
       else process.env.UNIFIED_MPC_DATA_PATH = previous;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('indexes and queries a promoted ref through the default dependencies', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-structural-'));
+    const repo = path.join(root, 'repo');
+    await mkdir(repo, { recursive: true });
+    const git = async (...args: string[]): Promise<string> => (await execFileAsync('git', args, { cwd: repo })).stdout;
+    await git('init', '-b', 'main');
+    await git('config', 'user.email', 'test@example.com');
+    await git('config', 'user.name', 'Test');
+    await git('config', 'commit.gpgsign', 'false');
+    await git('remote', 'add', 'origin', 'git@github.com:Example/Repo.git');
+    await writeFile(path.join(repo, 'a.ts'), 'export function parse(input: string): string { return input; }\n');
+    await git('add', '.');
+    await git('commit', '-m', 'first');
+
+    const promoted = await advanceRevisionFromGit({
+      root: path.join(root, 'canonical'),
+      source: createCanonicalGitSource(repo),
+      targetRef: 'refs/heads/main',
+      now: new Date(),
+    });
+    expect(promoted.status).toBe('promoted');
+
+    const previousDataPath = process.env.UNIFIED_MPC_DATA_PATH;
+    const previousHome = process.env.HOME;
+    const previousXdgDataHome = process.env.XDG_DATA_HOME;
+    process.env.UNIFIED_MPC_DATA_PATH = root;
+    process.env.HOME = path.join(root, 'home');
+    process.env.XDG_DATA_HOME = path.join(root, 'xdg');
+
+    try {
+      const dependencies = createDefaultCliDependencies();
+      const indexed = await dependencies.structuralIndex!({ path: repo, ref: 'refs/heads/main' });
+      expect(indexed.ref).toBe('refs/heads/main');
+      expect(indexed.fileCount).toBe(1);
+
+      const symbols = await dependencies.structuralQuery!({
+        path: repo,
+        ref: 'refs/heads/main',
+        request: { query: 'symbols', name: 'parse', limit: 10 },
+      });
+      expect(symbols.symbols).toEqual([{ path: 'a.ts', name: 'parse', kind: 'function', startLine: 1 }]);
+      expect(symbols.unparsedTruncated).toBe(false);
+
+      const summary = await dependencies.structuralQuery!({
+        path: repo,
+        ref: 'refs/heads/main',
+        request: { query: 'summary', limit: 10 },
+      });
+      expect(summary.fileCount).toBe(1);
+      expect(summary.symbolCount).toBe(1);
+      expect(summary.unparsedTruncated).toBe(false);
+
+      // An unpromoted ref refuses instead of guessing an identity.
+      await expect(dependencies.structuralIndex!({ path: repo, ref: 'refs/heads/absent' }))
+        .rejects.toThrow(/no canonical ref refs\/heads\/absent/u);
+    } finally {
+      if (previousDataPath === undefined) delete process.env.UNIFIED_MPC_DATA_PATH;
+      else process.env.UNIFIED_MPC_DATA_PATH = previousDataPath;
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousXdgDataHome;
       await rm(root, { recursive: true, force: true });
     }
   });

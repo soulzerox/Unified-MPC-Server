@@ -7,17 +7,20 @@ was indexed into.
 ## Relation to the tools that already answer symbol questions
 
 `symbol_search`, `find_definition`, `find_references`, `find_implementations`, `call_hierarchy`,
-`import_graph`, `dependency_graph`, `module_graph`, `type_search`, `trace_symbol` and `symbol_context`
-are already advertised as READ tools. They answer from `workspaceIndex`, which is derived from the
-working tree of the runtime's own workspace, in memory, with no persisted generation and no ref.
+`import_graph`, `dependency_graph`, `module_graph`, `type_search` and `trace_symbol` are already advertised
+as READ tools. They answer from `workspaceIndex`, an index built from the working tree of the runtime's own
+workspace and cached as a JSON snapshot under `dataPath/workspace-index`. (`symbol_context` is not in that
+group: it is a compound context answer over the search, file and Git services, and it does not consult the
+workspace index.)
 
-`code_query` answers a different question: what a named ref's indexed evidence says. The differences
-are the substrate, not the wording:
+`code_query` answers a different question: what a named ref's indexed evidence says. The differences are
+the substrate, not the wording:
 
 | | `workspaceIndex` tools | `code_query` |
 |---|---|---|
-| Source | live working tree of this workspace | a stored generation for an explicit ref/commit |
-| Persistence | rebuilt per runtime | indexed by an operator, survives restarts |
+| Source | working tree of this workspace, cached as a JSON snapshot | a stored generation for an explicit ref/commit |
+| Identity | keyed by workspace path; a file edit invalidates it | keyed by the six-field canonical identity; a checkout does not move it |
+| Rebuild | re-scanned when the workspace changes | written once by `code index`, immutable after |
 | Scope | this workspace | any repository identity the store knows |
 | Pin | none; nothing can delete the index under it | read pin; a guarded delete is refused mid-read |
 
@@ -112,12 +115,25 @@ type CodeQueryOutcome =
 ```
 
 `no-generation` exists because the pin path cannot express it: `acquire` reports a missing generation and
-every other acquire failure as `INVALID_INPUT`, and only the message distinguishes them, which this
-design refuses to parse. The port owner — the composition root, which has the store — answers the question
-with an existing store port instead: `listGenerations` for that identity is the presence probe. Absent
-from the list is `no-generation`; a failure of the probe itself, of identity resolution or of `acquire`
-while the generation is listed is `error`, with the store's message. Absence is therefore a fact read from
-the store, not a wording match.
+every other acquire failure as `INVALID_INPUT`, and only the message distinguishes them, which this design
+refuses to parse. `readEvidence` cannot serve as the probe either — it folds a missing generation, a
+malformed identity and an unsupported schema version into the same refusal — and `listGenerations` cannot
+either, because it is a bounded page keyed by `repositoryId`: a generation older than the page would look
+absent while it is stored, which is the false-empty answer this slice exists to prevent.
+
+So this slice widens `StructuralRecordStore` with one identity-addressed presence call:
+
+```ts
+/** Whether the generation for exactly this identity is stored. One row, no page. */
+hasGeneration(input: { readonly identity: CanonicalSourceIdentity }): Promise<Result<boolean>>;
+```
+
+`SqliteStructuralRecordStore` implements it as a single existence lookup on `generation_id` in
+`structural_record_generations` (derived from the identity by `structuralGenerationId`); `ok(false)` is a
+miss, an error is a store failure. The
+composition root calls it once before pinning: `ok(false)` is `no-generation`, an error is `error`, and any
+`acquire` failure after a `true` is `error`. Absence is therefore a fact read from the store, not a wording
+match and not an inference from a page.
 
 Optional, like `canonicalIndexStatus`: a runtime with no structural store still advertises the tool and
 refuses the call with a message saying the service is unavailable. Advertising a tool that answers
@@ -126,8 +142,12 @@ refuses the call with a message saying the service is unavailable. Advertising a
 `workspaceId` is required on the port even though the tool schema makes it optional: the handler resolves
 it before the call. An explicit `workspaceId` is used as given; otherwise an absolute `path` selects its
 workspace, and neither usable is a refusal. `limit` is likewise resolved by the handler — the schema
-default is 50, the same `DEFAULT_STRUCTURAL_QUERY_LIMIT` `code query` uses — so the port never sees an
-omitted limit.
+default is `DEFAULT_STRUCTURAL_QUERY_LIMIT` (50) — so the port never sees an omitted limit.
+
+That constant moves into `@unified-mpc/code-intelligence` with the report shapes, re-exported from the CLI
+command module, because it is the only way the tool schema and `code query` can share one default instead
+of two literals kept equal by hope: `@unified-mpc/mcp-server` gains a dependency on the library, not on
+`apps/cli`.
 
 The composition root builds the port from the same `SqliteStructuralRecordStore` the CLI uses, and resolves
 the repository identity from the workspace root and ref exactly as `code query` does. One identity
@@ -144,7 +164,7 @@ helper from `index.ts` would be a cycle.
   `finally`. `readOnlyHint` is claimed on that narrower basis — no durable evidence or user state changes,
   a transient reference row that is removed again — and a failed release would leave a row behind, which
   the pin port already reports rather than swallowing.
-- Bounded: `limit` is an integer 1..500 defaulting to 50, the CLI's `DEFAULT_STRUCTURAL_QUERY_LIMIT`.
+- Bounded: `limit` is an integer 1..500 defaulting to the shared `DEFAULT_STRUCTURAL_QUERY_LIMIT` (50).
   The cap is the MCP response budget, matching the other MCP list tools; `MAX_QUERY_LIMIT` (2000) stays the
   store's internal ceiling. The two bounds are therefore deliberately not the same, and the difference is
   a refusal on the wire, not a different answer: `code_query` rejects 501..2000 that `code query` would
@@ -175,7 +195,9 @@ An empty `symbols` array is reserved for a generation that exists and holds no m
 1. **The read is pinned.** A query in flight holds a `capability` reference; a delete of that generation
    during the read is refused with `CONFLICT`, and succeeds after the read returns.
 2. **No generation reads as an error, not as empty.** Both at the service port (`reason: 'no-generation'`)
-   and at the tool boundary, and a store failure is `reason: 'error'` with the store's message.
+   and at the tool boundary, and a store failure is `reason: 'error'` with the store's message. The probe is
+   identity-addressed: a stored generation older than any page `listGenerations` would return is still a
+   hit, and proves the answer is not an inference from a bounded list.
 3. **Bounds hold at the schema.** `limit` 0, 501, a float, an unknown `query` value, `summary` with a
    `name`, and an extra key are all refused before any store work.
 4. **Defaults match the CLI inside the wire bound.** `ref` defaults to the promoted

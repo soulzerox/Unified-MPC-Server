@@ -1,5 +1,5 @@
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
-import { isAbsoluteHostPath, isHostPathWithin, resolveHostPath } from '@unified-mpc/workspace';
+import { isAbsoluteHostPath, isForeignAbsolutePath, isHostPathWithin, resolveHostPath } from '@unified-mpc/workspace';
 import { codeQuerySchema } from './schemas.js';
 import { defineTool, missingService, type CodeQueryInput, type CodeQueryOutcome, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 
@@ -65,6 +65,9 @@ async function resolveWorkspaceId(
     return ok(named);
   }
   if (input.path === undefined || !isAbsoluteHostPath(input.path)) {
+    if (input.path !== undefined && isForeignAbsolutePath(input.path)) {
+      return err(appError('PATH_OUTSIDE_WORKSPACE', 'Path uses a foreign host syntax and is outside the workspace'));
+    }
     return err(appError('INVALID_INPUT', 'code_query requires workspaceId unless path is an absolute host path'));
   }
   const info = context.services.workspaceInfo;
@@ -106,7 +109,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
         + 'The generation is addressed by the six-field canonical identity of the promoted ref, so a checkout does '
         + 'not move the answer and a read is pinned against a concurrent guarded delete. Bounded: `limit` is an '
         + 'integer 1..500 defaulting to 50. `workspaceId` may be omitted only when `path` is an absolute path inside '
-        + 'a registered workspace. A missing generation is an error telling the caller to run `unified-mpc code '
+        + 'a registered workspace; when `workspaceId` is given, `path` must be absolute and inside that workspace. A missing generation is an error telling the caller to run `unified-mpc code '
         + 'index`; an empty `symbols` list is reserved for a stored generation with no match. Never indexes.',
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },

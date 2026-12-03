@@ -102,8 +102,20 @@ describe('code_query tool', () => {
   it.runIf(process.platform !== 'win32')('refuses a path that leaves the named workspace and accepts one inside it', async () => {
     const root = '/srv/repos/alpha';
     const other = '/srv/repos/beta';
+    const report = {
+      query: 'summary' as const,
+      generationId: `sha256:${'b'.repeat(64)}`,
+      symbols: [],
+      truncated: false,
+      unparsedPaths: [],
+      unparsedTruncated: false,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: 0,
+      languages: [],
+    };
     const services: McpApplicationServices = {
-      codeIntelligence: { async query(): Promise<CodeQueryOutcome> { return { ok: false, reason: 'no-generation', message: 'x' }; } },
+      codeIntelligence: { async query(): Promise<CodeQueryOutcome> { return { ok: true, report }; } },
       workspaceInfo: {
         info: async (_actor, id) => ok({ id, rootPath: id === 'workspace-1' ? root : other, realRootPath: id === 'workspace-1' ? root : other }),
         list: async () => ok([
@@ -124,22 +136,16 @@ describe('code_query tool', () => {
       ok: false,
       error: { code: 'PATH_OUTSIDE_WORKSPACE' },
     });
-    expect(await run({ workspaceId, query: 'summary', path: `${root}/src/a.ts` })).toMatchObject({
-      ok: false,
-      error: { code: 'INVALID_INPUT' },
-    });
-    expect(await run({ query: 'summary', path: `${other}/src/a.ts` })).toMatchObject({
-      ok: false,
-      error: { code: 'INVALID_INPUT' },
-    });
+    expect(await run({ workspaceId, query: 'summary', path: `${root}/src/a.ts` })).toMatchObject({ ok: true });
+    expect(await run({ query: 'summary', path: `${other}/src/a.ts` })).toMatchObject({ ok: true });
     expect(await run({ query: 'summary', path: '/elsewhere/a.ts' })).toMatchObject({
       ok: false,
       error: { code: 'PATH_OUTSIDE_WORKSPACE' },
     });
     // A relative path would resolve against the server cwd, so it is refused outright.
-    expect(await run({ workspaceId, query: 'summary', path: '../beta/src/a.ts' })).toMatchObject({
-      ok: false,
-      error: { code: 'INVALID_INPUT' },
-    });
+    const relative = await run({ workspaceId, query: 'summary', path: '../beta/src/a.ts' });
+    expect(relative).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    if (relative.ok) throw new Error('unreachable');
+    expect(relative.error.message).toContain('absolute host path');
   });
 });

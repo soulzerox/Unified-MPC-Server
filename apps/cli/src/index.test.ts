@@ -282,35 +282,40 @@ describe('CLI default dependency lifecycle', () => {
   });
 
   it('indexes and queries a promoted ref through the default dependencies', async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-structural-'));
-    const repo = path.join(root, 'repo');
-    await mkdir(repo, { recursive: true });
-    const git = async (...args: string[]): Promise<string> => (await execFileAsync('git', args, { cwd: repo })).stdout;
-    await git('init', '-b', 'main');
-    await git('config', 'user.email', 'test@example.com');
-    await git('config', 'user.name', 'Test');
-    await git('config', 'commit.gpgsign', 'false');
-    await git('remote', 'add', 'origin', 'git@github.com:Example/Repo.git');
-    await writeFile(path.join(repo, 'a.ts'), 'export function parse(input: string): string { return input; }\n');
-    await git('add', '.');
-    await git('commit', '-m', 'first');
-
-    const promoted = await advanceRevisionFromGit({
-      root: path.join(root, 'canonical'),
-      source: createCanonicalGitSource(repo),
-      targetRef: 'refs/heads/main',
-      now: new Date(),
-    });
-    expect(promoted.status).toBe('promoted');
-
-    const previousDataPath = process.env.UNIFIED_MPC_DATA_PATH;
-    const previousHome = process.env.HOME;
-    const previousXdgDataHome = process.env.XDG_DATA_HOME;
-    process.env.UNIFIED_MPC_DATA_PATH = root;
-    process.env.HOME = path.join(root, 'home');
-    process.env.XDG_DATA_HOME = path.join(root, 'xdg');
-
+    let root: string | undefined;
+    let repo = '';
+    let previousDataPath: string | undefined;
+    let previousHome: string | undefined;
+    let previousXdgDataHome: string | undefined;
     try {
+      root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-structural-'));
+      repo = path.join(root, 'repo');
+      await mkdir(repo, { recursive: true });
+      const git = async (...args: string[]): Promise<string> => (await execFileAsync('git', args, { cwd: repo })).stdout;
+      await git('init', '-b', 'main');
+      await git('config', 'user.email', 'test@example.com');
+      await git('config', 'user.name', 'Test');
+      await git('config', 'commit.gpgsign', 'false');
+      await git('remote', 'add', 'origin', 'git@github.com:Example/Repo.git');
+      await writeFile(path.join(repo, 'a.ts'), 'export function parse(input: string): string { return input; }\n');
+      await git('add', '.');
+      await git('commit', '-m', 'first');
+
+      const promoted = await advanceRevisionFromGit({
+        root: path.join(root, 'canonical'),
+        source: createCanonicalGitSource(repo),
+        targetRef: 'refs/heads/main',
+        now: new Date(),
+      });
+      expect(promoted.status).toBe('promoted');
+
+      previousDataPath = process.env.UNIFIED_MPC_DATA_PATH;
+      previousHome = process.env.HOME;
+      previousXdgDataHome = process.env.XDG_DATA_HOME;
+      process.env.UNIFIED_MPC_DATA_PATH = root;
+      process.env.HOME = path.join(root, 'home');
+      process.env.XDG_DATA_HOME = path.join(root, 'xdg');
+
       const dependencies = createDefaultCliDependencies();
       const indexed = await dependencies.structuralIndex!({ path: repo, ref: 'refs/heads/main' });
       expect(indexed.ref).toBe('refs/heads/main');
@@ -321,7 +326,9 @@ describe('CLI default dependency lifecycle', () => {
         ref: 'refs/heads/main',
         request: { query: 'symbols', name: 'parse', limit: 10 },
       });
+      // Exact projection: a wrong field, kind or line fails here.
       expect(symbols.symbols).toEqual([{ path: 'a.ts', name: 'parse', kind: 'function', startLine: 1 }]);
+      expect(symbols.generationId).toBe(indexed.generationId);
       expect(symbols.unparsedTruncated).toBe(false);
 
       const summary = await dependencies.structuralQuery!({
@@ -329,8 +336,11 @@ describe('CLI default dependency lifecycle', () => {
         ref: 'refs/heads/main',
         request: { query: 'summary', limit: 10 },
       });
+      expect(summary.generationId).toBe(indexed.generationId);
       expect(summary.fileCount).toBe(1);
       expect(summary.symbolCount).toBe(1);
+      expect(summary.unparsedCount).toBe(0);
+      expect(summary.languages).toEqual([{ language: 'typescript', fileCount: 1 }]);
       expect(summary.unparsedTruncated).toBe(false);
 
       // An unpromoted ref refuses instead of guessing an identity.
@@ -343,7 +353,7 @@ describe('CLI default dependency lifecycle', () => {
       else process.env.HOME = previousHome;
       if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
       else process.env.XDG_DATA_HOME = previousXdgDataHome;
-      await rm(root, { recursive: true, force: true });
+      if (root !== undefined) await rm(root, { recursive: true, force: true });
     }
   });
 

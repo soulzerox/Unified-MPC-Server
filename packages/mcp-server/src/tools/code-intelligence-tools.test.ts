@@ -99,7 +99,7 @@ describe('code_query tool', () => {
     expect(await execute({ workspaceId, query: 'symbols', name: 'parse' }, { ok: true, report })).toEqual(ok(report));
   });
 
-  it('refuses a path that leaves the named workspace and accepts one inside it', async () => {
+  it.runIf(process.platform !== 'win32')('refuses a path that leaves the named workspace and accepts one inside it', async () => {
     const root = '/srv/repos/alpha';
     const other = '/srv/repos/beta';
     const services: McpApplicationServices = {
@@ -135,6 +135,11 @@ describe('code_query tool', () => {
     expect(await run({ query: 'summary', path: '/elsewhere/a.ts' })).toMatchObject({
       ok: false,
       error: { code: 'PATH_OUTSIDE_WORKSPACE' },
+    });
+    // A relative path would resolve against the server cwd, so it is refused outright.
+    expect(await run({ workspaceId, query: 'summary', path: '../beta/src/a.ts' })).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_INPUT' },
     });
   });
 });

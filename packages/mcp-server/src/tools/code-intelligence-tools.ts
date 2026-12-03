@@ -38,7 +38,12 @@ async function resolveWorkspaceId(
 ): Promise<Result<string>> {
   const named = input.workspaceId?.trim();
   if (named !== undefined && named.length > 0) {
-    if (input.path === undefined || !isAbsoluteHostPath(input.path)) return ok(named);
+    if (input.path === undefined) return ok(named);
+    // A relative path would be resolved against the server's working directory, not the
+    // named workspace, so it cannot be contained and is refused instead of guessed at.
+    if (!isAbsoluteHostPath(input.path)) {
+      return err(appError('INVALID_INPUT', 'code_query requires path to be an absolute host path when workspaceId is given'));
+    }
     const info = context.services.workspaceInfo;
     if (info === undefined) {
       return err(appError('INTERNAL_ERROR', 'code_query cannot resolve a workspace without the workspace service', true));

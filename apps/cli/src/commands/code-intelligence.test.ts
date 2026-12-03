@@ -3,10 +3,13 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_STRUCTURAL_QUERY_LIMIT,
   DEFAULT_STRUCTURAL_REF,
+  formatStructuralDeletion,
   formatStructuralIndex,
   formatStructuralQuery,
+  formatStructuralRetention,
   parseCodeIndexArgs,
   parseCodeQueryArgs,
+  parseCodeRetentionArgs,
   runCodeCommand,
   type StructuralQueryReport,
 } from './code-intelligence.js';
@@ -63,6 +66,96 @@ describe('parseCodeQueryArgs', () => {
     ]) {
       expect(parseCodeQueryArgs(args)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }
+  });
+});
+
+const GENERATION = 'sha256:' + 'a'.repeat(64);
+
+describe('parseCodeRetentionArgs', () => {
+  it('requires --keep and bounds both counts', () => {
+    expect(parseCodeRetentionArgs(['plan', '--keep', '2'])).toEqual({
+      ok: true,
+      value: { kind: 'code-retention-plan', keep: 2, json: false },
+    });
+    expect(parseCodeRetentionArgs(['plan', '--keep', '2', '--limit', '10', '--json'])).toEqual({
+      ok: true,
+      value: { kind: 'code-retention-plan', keep: 2, limit: 10, json: true },
+    });
+    for (const args of [
+      ['plan'],
+      ['plan', '--keep', '0'],
+      ['plan', '--keep', '1001'],
+      ['plan', '--keep', '5', '--limit', '4'],
+      ['plan', '--keep', '5', '--limit', '2001'],
+      ['plan', '--keep', '5', '--keep', '6'],
+      ['plan', '--keep'],
+      ['plan', '--unknown'],
+      ['prune'],
+    ]) {
+      expect(parseCodeRetentionArgs(args)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
+  it('accepts one full generation id and refuses anything else', () => {
+    expect(parseCodeRetentionArgs(['delete', GENERATION])).toEqual({
+      ok: true,
+      value: { kind: 'code-retention-delete', generationId: GENERATION, json: false },
+    });
+    for (const args of [
+      ['delete'],
+      ['delete', 'sha256:' + 'A'.repeat(64)],
+      ['delete', 'sha256:abc'],
+      ['delete', GENERATION.slice(0, 20)],
+      ['delete', GENERATION, '--keep', '2'],
+    ]) {
+      expect(parseCodeRetentionArgs(args)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+});
+
+describe('code retention output', () => {
+  const plan = {
+    repositoryId: 'repo:v1:test',
+    keep: 2,
+    droppable: [{ generationId: GENERATION, ref: 'refs/remotes/origin/main', commitSha: 'b'.repeat(40) }],
+    blocked: [{ generationId: 'sha256:' + 'c'.repeat(64), ref: 'refs/remotes/origin/main', commitSha: 'd'.repeat(40) }],
+    truncated: false,
+  } as const;
+
+  it('prints the plan and warns when the page was full', () => {
+    const printed = formatStructuralRetention(plan);
+    expect(printed).toContain('keep 2 · droppable 1 · blocked 1 · truncated no');
+    expect(printed).toContain(`droppable ${GENERATION}`);
+    expect(printed).not.toContain('more generations may exist');
+
+    expect(formatStructuralRetention({ ...plan, truncated: true })).toContain('more generations may exist');
+    expect(formatStructuralDeletion({ generationId: GENERATION })).toBe(`deleted ${GENERATION}`);
+  });
+
+  it('answers 0 on success and 1 when a delete is refused', async () => {
+    const lines: string[] = [];
+    const write = (line: string): void => void lines.push(line);
+
+    expect(await runCodeCommand({ kind: 'code-retention-plan', keep: 2, json: false }, {}, write, write)).toBe(1);
+    expect(lines.at(-1)).toContain('not available');
+
+    const exit = await runCodeCommand(
+      { kind: 'code-retention-delete', generationId: GENERATION, json: false },
+      { retentionDelete: async () => { throw new Error('structural generation ' + GENERATION + ' is still referenced'); } },
+      write,
+      write,
+    );
+    expect(exit).toBe(1);
+    expect(lines.at(-1)).toContain('still referenced');
+
+    const ok = await runCodeCommand(
+      { kind: 'code-retention-delete', generationId: GENERATION, json: false },
+      { retentionDelete: async () => ({ generationId: GENERATION }) },
+      write,
+      write,
+    );
+    expect(ok).toBe(0);
+    expect(lines.at(-1)).toBe(`deleted ${GENERATION}`);
   });
 });
 

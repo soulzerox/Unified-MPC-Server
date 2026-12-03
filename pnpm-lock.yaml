@@ -254,6 +254,9 @@ importers:
       '@unified-mpc/capabilities':
         specifier: workspace:*
         version: link:../capabilities
+      '@unified-mpc/code-intelligence':
+        specifier: workspace:*
+        version: link:../code-intelligence
       '@unified-mpc/domain':
         specifier: workspace:*
         version: link:../domain

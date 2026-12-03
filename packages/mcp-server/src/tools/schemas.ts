@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MAX_SEARCH_RESULTS, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_MULTI_FILE_BYTES } from '@unified-mpc/domain';
 import { SHELL_HEAVY_ADMISSION_CLASSES } from '@unified-mpc/capabilities';
+import { DEFAULT_STRUCTURAL_QUERY_LIMIT } from '@unified-mpc/code-intelligence/structural-query-report';
 
 const MAX_PATH_LENGTH = 4096;
 const MAX_WORKSPACE_ID_LENGTH = 128;
@@ -137,6 +138,24 @@ export const canonicalGcStatusSchema = z.object({
 export const canonicalRevisionListSchema = z.object({
   limit: z.number().int().min(1).max(200).optional(),
 }).strict();
+const structuralQueryLocationSchema = {
+  workspaceId: optionalWorkspaceIdSchema,
+  path: pathSchema.optional(),
+  ref: z.string().trim().min(1).max(1024).optional(),
+  limit: z.number().int().min(1).max(500).default(DEFAULT_STRUCTURAL_QUERY_LIMIT),
+} as const;
+export const codeQuerySchema = z.union([
+  z.object({
+    ...structuralQueryLocationSchema,
+    query: z.literal('symbols'),
+    name: z.string().trim().min(1).max(1024).optional(),
+    pathPrefix: pathSchema.optional(),
+  }).strict(),
+  z.object({
+    ...structuralQueryLocationSchema,
+    query: z.literal('summary'),
+  }).strict(),
+]);
 export const workspaceActiveListSchema = z.object({}).strict();
 export const workspaceSelectionSchema = z.object({ workspaceId: workspaceIdSchema }).strict();
 export const workspaceRegisterSchema = z.object({

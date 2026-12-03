@@ -1,0 +1,122 @@
+import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { isAbsoluteHostPath, isHostPathWithin, resolveHostPath } from '@unified-mpc/workspace';
+import { codeQuerySchema } from './schemas.js';
+import { defineTool, missingService, type CodeQueryInput, type CodeQueryOutcome, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+
+const SELECTION_RULE = 'Use symbol_search or find_definition for a quick lookup in the current working tree; '
+  + 'use code_query when the answer must come from a specific indexed ref, when a `summary` of the generation is '
+  + 'wanted, or when the read must be guarded against a concurrent delete. code_query does not replace the '
+  + 'workspace-index tools and never reads them.';
+
+interface WorkspaceRoot {
+  readonly id: string;
+  readonly rootPath: string;
+  readonly realRootPath: string;
+}
+
+function isWorkspaceRoot(value: unknown): value is WorkspaceRoot {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.id === 'string'
+    && typeof record.rootPath === 'string'
+    && typeof record.realRootPath === 'string';
+}
+
+/**
+ * Resolves the workspace the port is addressed by. An explicit `workspaceId`
+ * is used as given; otherwise an absolute `path` selects the longest matching
+ * registered workspace, matching `resolveWorkspaceForPath`.
+ */
+async function resolveWorkspaceId(
+  context: McpToolContext,
+  input: { readonly workspaceId?: string | undefined; readonly path?: string | undefined },
+): Promise<Result<string>> {
+  if (input.workspaceId !== undefined && input.workspaceId.trim().length > 0) return ok(input.workspaceId);
+  if (input.path === undefined || !isAbsoluteHostPath(input.path)) {
+    return err(appError('INVALID_INPUT', 'code_query requires workspaceId unless path is an absolute host path'));
+  }
+  const info = context.services.workspaceInfo;
+  if (info === undefined || info.list === undefined) {
+    return err(appError('INTERNAL_ERROR', 'code_query cannot resolve a workspace without the workspace service', true));
+  }
+  let listed: Result<unknown>;
+  try {
+    listed = await info.list(context.actor);
+  } catch (error) {
+    return err(appError('INTERNAL_ERROR', error instanceof Error ? error.message : String(error)));
+  }
+  if (!listed.ok) return err(listed.error);
+  if (!Array.isArray(listed.value)) {
+    return err(appError('INTERNAL_ERROR', 'workspace service did not answer a workspace list', true));
+  }
+  const absolute = resolveHostPath(input.path);
+  if (absolute === null) return err(appError('PATH_OUTSIDE_WORKSPACE', 'Path is not inside a registered workspace'));
+  const matches = listed.value
+    .filter(isWorkspaceRoot)
+    .filter((workspace) => isHostPathWithin(workspace.rootPath, absolute) || isHostPathWithin(workspace.realRootPath, absolute))
+    .sort((left, right) => {
+      const length = (workspace: WorkspaceRoot): number =>
+        Math.max(workspace.rootPath.length, workspace.realRootPath.length);
+      return length(right) - length(left);
+    });
+  if (matches.length === 0) {
+    return err(appError('PATH_OUTSIDE_WORKSPACE', 'Path is not inside a registered workspace'));
+  }
+  return ok(matches[0]!.id);
+}
+
+export function codeIntelligenceTools(context: McpToolContext): McpToolDefinition[] {
+  return [
+    defineTool({
+      name: 'code_query',
+      description: `Answer a symbols or summary query from a stored structural generation for an explicit ref. `
+        + `${SELECTION_RULE} `
+        + 'The generation is addressed by the six-field canonical identity of the promoted ref, so a checkout does '
+        + 'not move the answer and a read is pinned against a concurrent guarded delete. Bounded: `limit` is an '
+        + 'integer 1..500 defaulting to 50. `workspaceId` may be omitted only when `path` is an absolute path inside '
+        + 'a registered workspace. A missing generation is an error telling the caller to run `unified-mpc code '
+        + 'index`; an empty `symbols` list is reserved for a stored generation with no match. Never indexes.',
+      permission: 'READ',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: codeQuerySchema,
+      handler: async (input) => {
+        const service = context.services.codeIntelligence;
+        if (service === undefined) return missingService();
+        const workspaceId = await resolveWorkspaceId(context, input);
+        if (!workspaceId.ok) return workspaceId;
+        const request: CodeQueryInput = input.query === 'symbols'
+          ? {
+              workspaceId: workspaceId.value,
+              query: 'symbols' as const,
+              limit: input.limit,
+              ...(input.path === undefined ? {} : { path: input.path }),
+              ...(input.ref === undefined ? {} : { ref: input.ref }),
+              ...(input.name === undefined ? {} : { name: input.name }),
+              ...(input.pathPrefix === undefined ? {} : { pathPrefix: input.pathPrefix }),
+            }
+          : {
+              workspaceId: workspaceId.value,
+              query: 'summary' as const,
+              limit: input.limit,
+              ...(input.path === undefined ? {} : { path: input.path }),
+              ...(input.ref === undefined ? {} : { ref: input.ref }),
+            };
+        let outcome: CodeQueryOutcome;
+        try {
+          outcome = await service.query(request);
+        } catch (error) {
+          return err(appError('INTERNAL_ERROR', error instanceof Error ? error.message : String(error)));
+        }
+        if (outcome.ok) return ok(outcome.report);
+        // Absence is a fact from the store, never an empty symbol list or a wording match.
+        if (outcome.reason === 'no-generation') {
+          return err(appError(
+            'INVALID_INPUT',
+            'no structural generation is stored for this identity: run `unified-mpc code index` for this ref before querying it',
+          ));
+        }
+        return err(appError('INTERNAL_ERROR', outcome.message));
+      },
+    }),
+  ];
+}

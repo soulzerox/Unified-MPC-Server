@@ -98,6 +98,32 @@ describe('SqliteStructuralRecordStore', () => {
     }
   });
 
+  it('answers generation presence by identity without reading a page', async () => {
+    const { database, store: records } = store();
+    try {
+      expect(await records.hasGeneration({ identity })).toEqual(ok(false));
+
+      const written = await records.writeGeneration({ identity, records: [record()] });
+      if (!written.ok) throw new Error(written.error.message);
+      expect(await records.hasGeneration({ identity })).toEqual(ok(true));
+      // A different identity is a miss even when the repository matches: presence is per generation.
+      expect(await records.hasGeneration({ identity: { ...identity, commit_sha: 'c'.repeat(40) } })).toEqual(ok(false));
+      expect(await records.hasGeneration({ identity: { ...identity, repository_id: '' } })).toMatchObject({
+        ok: false,
+        error: { code: 'INVALID_INPUT' },
+      });
+    } finally {
+      database.close();
+    }
+
+    const closed = store();
+    closed.database.close();
+    expect(await closed.store.hasGeneration({ identity })).toMatchObject({
+      ok: false,
+      error: { code: 'INTERNAL_ERROR' },
+    });
+  });
+
   it('stores the skipped half so a reader can tell full coverage from a language it cannot read', async () => {
     const { database, store: records } = store();
     try {

@@ -1,4 +1,11 @@
-import { MAX_QUERY_LIMIT, MAX_RETENTION_KEEP } from '@unified-mpc/code-intelligence';
+import {
+  DEFAULT_STRUCTURAL_QUERY_LIMIT,
+  MAX_QUERY_LIMIT,
+  MAX_RETENTION_KEEP,
+  type StructuralQueryKind,
+  type StructuralQueryReport,
+  type StructuralSymbolLine,
+} from '@unified-mpc/code-intelligence';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 import { MAX_READ_LIMIT } from '@unified-mpc/storage';
 
@@ -12,7 +19,9 @@ import { MAX_READ_LIMIT } from '@unified-mpc/storage';
  */
 
 export const DEFAULT_STRUCTURAL_REF = 'refs/remotes/origin/main';
-export const DEFAULT_STRUCTURAL_QUERY_LIMIT = 50;
+
+export type { StructuralQueryKind, StructuralQueryReport, StructuralSymbolLine };
+export { DEFAULT_STRUCTURAL_QUERY_LIMIT };
 
 const CODE_INDEX_USAGE = 'Usage: unified-mpc code index [--path <root>] [--ref <ref>] [--json]';
 const CODE_QUERY_USAGE = 'Usage: unified-mpc code query symbols|summary [--path <root>] [--ref <ref>]'
@@ -27,8 +36,6 @@ export interface CodeIndexCommand {
   readonly ref?: string;
   readonly json: boolean;
 }
-
-export type StructuralQueryKind = 'symbols' | 'summary';
 
 export interface CodeQueryCommand {
   readonly kind: 'code-query';
@@ -71,30 +78,6 @@ export interface StructuralIndexReport {
   readonly skippedPaths?: readonly string[];
   /** The stored list was capped, so `skippedPaths.length` is not the whole set. */
   readonly skippedTruncated?: boolean;
-}
-
-export interface StructuralSymbolLine {
-  readonly path: string;
-  readonly name: string;
-  readonly kind: string;
-  readonly startLine: number;
-}
-
-export interface StructuralQueryReport {
-  readonly query: StructuralQueryKind;
-  readonly generationId: string;
-  /** Symbols only; empty for a summary. */
-  readonly symbols: readonly StructuralSymbolLine[];
-  readonly truncated: boolean;
-  /** Symbols only: files whose parse failed, so the list may be short. */
-  readonly unparsedPaths: readonly string[];
-  /** The unparsed list was capped, so `unparsedCount` is not the whole set. */
-  readonly unparsedTruncated: boolean;
-  /** Summary only; zero for a symbols answer. */
-  readonly fileCount: number;
-  readonly symbolCount: number;
-  readonly unparsedCount: number;
-  readonly languages: readonly { readonly language: string; readonly fileCount: number }[];
 }
 
 export interface StructuralRetentionEntry {

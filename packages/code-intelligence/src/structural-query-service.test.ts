@@ -70,6 +70,9 @@ function fakeStore(
       async listGenerations(): Promise<Result<readonly StructuralGeneration[]>> {
         return ok([]);
       },
+      async hasGeneration(): Promise<Result<boolean>> {
+        return ok(false);
+      },
     },
   };
 }

@@ -42,6 +42,7 @@ import type {
   WriteFileRequest,
 } from '@unified-mpc/application';
 import { z } from 'zod';
+import type { StructuralQueryReport } from '@unified-mpc/code-intelligence/structural-query-report';
 import type { ContextEconomyRuntime } from '../context-economy.js';
 
 export interface WorkspaceInfoPort {
@@ -293,10 +294,28 @@ export interface RagIndexJobHistory {
   readonly legacyRowCount: number;
 }
 
+/**
+ * Slice 33 (#131): the structural query port, mirroring the CLI's
+ * `parseCodeQueryArgs` union so a request `code query` refuses is not accepted
+ * here either.
+ */
+export type CodeQueryInput = {
+  readonly workspaceId: string;
+  readonly path?: string;
+  readonly ref?: string;
+} & (
+  | { readonly query: 'symbols'; readonly name?: string; readonly pathPrefix?: string }
+  | { readonly query: 'summary' }
+) & { readonly limit: number };
+
+export type CodeQueryOutcome =
+  | { readonly ok: true; readonly report: StructuralQueryReport }
+  /** `reason` is what the tool turns into a message; `message` is the store's own words. */
+  | { readonly ok: false; readonly reason: 'no-generation' | 'error'; readonly message: string };
+
 export interface McpApplicationServices {
   /** Host platform selected by the composition root; tests may inject a deterministic profile. */
-  readonly platform?: NodeJS.Platform;
-  readonly runtimeStatePath?: string;
+  readonly platform?: NodeJS.Platform;  readonly runtimeStatePath?: string;
   /** Deterministic deployment-reference roots for cleanup fencing; production defaults to the #104 XDG/env paths. */
   readonly runtimeDeploymentReferenceOptions?: RuntimeDeploymentReferenceOptions;
   readonly runtimeTiming?: () => McpRuntimeTiming;
@@ -321,6 +340,10 @@ export interface McpApplicationServices {
   readonly canonicalRevisionList?: (options?: { readonly limit?: number }) => Promise<CanonicalRevisionListReport>;
   /** Read-only canonical GC lease/quarantine projection (#210 §7). */
   readonly canonicalGcStatus?: () => Promise<GcStatusReport>;
+  /** Read-only structural query over a stored generation (#131 slice 33); omitted when the runtime has no structural store. */
+  readonly codeIntelligence?: {
+    query(input: CodeQueryInput): Promise<CodeQueryOutcome>;
+  };
   /** Read-only durable Thai-RAG index-job history (#210 §11); the exposing tool bounds the response. */
   readonly ragIndexJobList?: (input: RagIndexJobHistoryQuery) => Promise<RagIndexJobHistory>;
   readonly mergePolicy?: {

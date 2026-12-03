@@ -81,6 +81,9 @@ function fakeStore(): { store: StructuralRecordStore; writes: WriteStructuralGen
     async listGenerations(): Promise<ReturnType<typeof ok<readonly StructuralGeneration[]>>> {
       return ok([]);
     },
+    async hasGeneration(): Promise<ReturnType<typeof ok<boolean>>> {
+      return ok(false);
+    },
   };
   return { store, writes };
 }

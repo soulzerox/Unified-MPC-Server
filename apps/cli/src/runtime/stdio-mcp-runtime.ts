@@ -47,10 +47,17 @@ import {
 import { GitAdapter, type GitPublishCredentialDeployment } from '@unified-mpc/git';
 import { AuditService, decodeActivityTargetReference } from '@unified-mpc/audit';
 import {
+  CODE_INTELLIGENCE_CAPABILITY_ID,
   createPlatformCapabilitySet,
   type LocalCapabilityService,
   type ShellCapabilityBackend,
 } from '@unified-mpc/capabilities';
+import {
+  composeStructuralQueryReport,
+  runStructuralQuery,
+  structuralGenerationId,
+  type StructuralQueryRequest,
+} from '@unified-mpc/code-intelligence';
 import { ALLOW_AI_DELETE_SETTING_KEY, DESTRUCTIVE_AUTO_APPROVAL_SETTING_KEY, DEFAULT_CODEX_TOOLS_ENABLED, DEFAULT_MCP_CALL_TIMEOUT_MS, DEFAULT_MCP_IDLE_TIMEOUT_MS, DEFAULT_PROCESS_TIMEOUT_MS, DEFAULT_MCP_POLL_WAIT_SECONDS, DEFAULT_PONYTAIL_MODE, DEFAULT_SHELL_SYNCHRONOUS_WAIT_SECONDS, MAX_CONFIGURABLE_WAIT_SECONDS, MIN_CONFIGURABLE_WAIT_SECONDS, USER_SETTING_KEYS, parseBooleanSetting, parseCustomPermissionSettings, parseDestructiveAutoApprovalPolicy, parseIntegerSetting, parsePathList, parsePonytailMode, parseStringRecordSetting, type DestructiveAutoApprovalPolicy, type PonytailMode } from '@unified-mpc/shared';
 import {
   EXTENSIONS_SETTINGS_KEY,
@@ -94,6 +101,7 @@ import {
   SqlitePublishCredentialRepository,
   SqliteDeferredHandleRepository,
   SqliteSettingsRepository,
+  SqliteStructuralRecordStore,
   SqliteWorkspaceJournalRepository,
   SqliteWorkspaceRepository,
   assertStorageIdentitySafe,
@@ -148,6 +156,8 @@ import {
 import { parseRepositoryMergePoliciesSetting, parseRepositoryMergePolicySetting } from './merge-policy-settings.js';
 import { startPublishCredentialSweep } from './publish-credential-sweep.js';
 import { resolvePublishCredentialDeployment } from '../commands/publish-credential.js';
+import { DEFAULT_STRUCTURAL_REF } from '../commands/code-intelligence.js';
+import { resolveStructuralIdentity } from './structural-identity.js';
 import type { AuthorizationMode, UnifiedRuntimeAdmissionIdentity, HostMutationApprovalRequest, DeferredHandleRecorder, DeferredSettlementRecorder } from '@unified-mpc/mcp-server';
 import { createTrustedGoalRelocationHostFence, type TrustedGoalRelocationHostActor } from './goal-relocation-host-fence.js';
 
@@ -1810,6 +1820,75 @@ export function createStdioMcpRuntime(
         { quarantine: new ArtifactQuarantineStore(canonicalRoot), lease: new GcLeaseStore(canonicalRoot) },
         { now: new Date() },
       );
+    },
+    codeIntelligence: {
+      // The same store the CLI uses, addressed by the same identity resolution.
+      // The pin is taken by `runStructuralQuery` for the whole read, so a guarded
+      // delete during this call sees the reference and answers CONFLICT.
+      query: async (input) => {
+        try {
+          const root = input.path === undefined
+            ? await (async (): Promise<string | undefined> => {
+                const workspaceRow = await workspaceRepository.get(input.workspaceId);
+                return workspaceRow === null ? undefined : workspaceRow.realRootPath || workspaceRow.rootPath;
+              })()
+            : path.resolve(input.path);
+          if (root === undefined) {
+            return { ok: false as const, reason: 'error' as const, message: `workspace ${input.workspaceId} was not found` };
+          }
+          const ref = input.ref ?? DEFAULT_STRUCTURAL_REF;
+          const identity = await resolveStructuralIdentity(root, ref);
+          if (!identity.ok) {
+            return { ok: false as const, reason: 'error' as const, message: identity.error.message };
+          }
+          const store = new SqliteStructuralRecordStore(database);
+          // Identity-addressed presence: a generation older than any `listGenerations`
+          // page is still a hit, so absence is a fact and never an inferred empty page.
+          const present = await store.hasGeneration({ identity: identity.value });
+          if (!present.ok) {
+            return { ok: false as const, reason: 'error' as const, message: present.error.message };
+          }
+          if (!present.value) {
+            return {
+              ok: false as const,
+              reason: 'no-generation' as const,
+              message: `no structural generation is stored for ${ref}`,
+            };
+          }
+          const request: StructuralQueryRequest = input.query === 'symbols'
+            ? {
+                query: 'symbols',
+                limit: input.limit,
+                ...(input.name === undefined ? {} : { name: input.name }),
+                ...(input.pathPrefix === undefined ? {} : { pathPrefix: input.pathPrefix }),
+              }
+            : { query: 'summary', limit: input.limit };
+          const answer = await runStructuralQuery({
+            store,
+            references: store,
+            identity: identity.value,
+            holder: { kind: 'capability', id: CODE_INTELLIGENCE_CAPABILITY_ID },
+            request,
+          });
+          if (!answer.ok) {
+            return { ok: false as const, reason: 'error' as const, message: answer.error.message };
+          }
+          return {
+            ok: true as const,
+            report: composeStructuralQueryReport({
+              request,
+              generationId: structuralGenerationId(identity.value),
+              answer: answer.value,
+            }),
+          };
+        } catch (error) {
+          return {
+            ok: false as const,
+            reason: 'error' as const,
+            message: error instanceof Error ? error.message : String(error),
+          };
+        }
+      },
     },
     ragIndexJobList: async (input) => {
       assertStorageIdentitySafe(dataPath);

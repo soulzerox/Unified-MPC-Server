@@ -5,6 +5,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appError, err, ok, type GoalRuntimeProjection, type Result } from '@unified-mpc/domain';
 import { AuditService } from '@unified-mpc/audit';
+import { CODE_INTELLIGENCE_CAPABILITY_ID } from '@unified-mpc/capabilities';
+import {
+  indexStructuralWorkspace,
+  runStructuralQuery,
+  structuralGenerationId,
+  type RepoSummary,
+  type SymbolReport,
+} from '@unified-mpc/code-intelligence';
 import { formatCodexDiscoveryError, type CodexDiscoveryResult } from '@unified-mpc/codex';
 import { DoctorService, WorkspaceSelectionService, createGoalWorktreeRemovalPreviewPort, goalCompletionWorktreeBlockers, type DoctorProbes, type DoctorReport, type WorkspaceSelectionSnapshot } from '@unified-mpc/application';
 import {
@@ -26,6 +34,7 @@ import {
   pinCanonicalRevision,
   pruneRevisionManifests,
   repairCanonicalStore,
+  resolveCanonicalSourceIdentity,
   RevisionPinRegistry,
   runGcCycle,
   runMaintenanceCycle,
@@ -37,6 +46,7 @@ import {
   type CanonicalStatusReport,
   type CanonicalRevisionListReport,
   type CanonicalRevisionPinReport,
+  type CanonicalSourceIdentity,
   type CanonicalStoreRepairReport,
   type GcCycleReport,
   type GcCycleHeldFence,
@@ -55,7 +65,7 @@ import { createGoalWorkspaceCleanupPort, goalWorkspaceCleanupInputs } from './co
 import { ThaiRagIndexJobStore, type ThaiRagIndexJobListing } from '@unified-mpc/thai-rag';
 import { recordPublishCredentialSweep } from './runtime/publish-credential-sweep.js';
 import { USER_SETTING_KEYS, resolveDataPath as resolveDataPathFromShared } from '@unified-mpc/shared';
-import { assertStorageIdentitySafe, recoverHistoricalStorageIdentity, SecretToolSecretStore, SqliteAuditRepository, SqliteDatabase, SqliteGoalRepository, SqliteGoalRuntimeSnapshotRepository, SqlitePublishCredentialRepository, SqliteSettingsRepository, SqliteWorkspaceJournalRepository, SqliteWorkspaceRepository, type SqlitePhysicalMetrics, type StorageRecoveryResult } from '@unified-mpc/storage';
+import { assertStorageIdentitySafe, recoverHistoricalStorageIdentity, SecretToolSecretStore, SqliteAuditRepository, SqliteDatabase, SqliteGoalRepository, SqliteGoalRuntimeSnapshotRepository, SqlitePublishCredentialRepository, SqliteSettingsRepository, SqliteStructuralRecordStore, SqliteWorkspaceJournalRepository, SqliteWorkspaceRepository, type SqlitePhysicalMetrics, type StorageRecoveryResult } from '@unified-mpc/storage';
 import { HarnessActivationLedger, ToolRegistry } from '@unified-mpc/mcp-server';
 import {
   createLocalExtensionsService,
@@ -175,7 +185,7 @@ import {
   skillAuditExitCode,
   type SkillAuditCommand,
 } from './commands/skill-audit.js';
-import { createCanonicalGitSource } from './runtime/canonical-git-source.js';
+import { createCanonicalGitSource, resolveGoalRepositoryIds } from './runtime/canonical-git-source.js';
 import { parseGateArgs, type GateCheckCommand } from './commands/gate.js';
 import { runCloseGate, type CloseGatePorts } from './commands/gate-command.js';
 import {
@@ -188,6 +198,14 @@ import {
 } from './commands/publish-credential.js';
 import { createRuntimeAdmissionIdentity, loadBuildProvenance } from './build-provenance.js';
 import { unexpectedOption } from './commands/options.js';
+import {
+  parseCodeIndexArgs,
+  parseCodeQueryArgs,
+  runCodeCommand,
+  type CodeCommand,
+  type StructuralIndexReport,
+  type StructuralQueryReport,
+} from './commands/code-intelligence.js';
 
 export { formatDoctorReport } from './commands/doctor.js';
 export { createStdioMcpRuntime, type StdioMcpRuntime } from './runtime/stdio-mcp-runtime.js';
@@ -208,6 +226,44 @@ export * from './commands/index-gc.js';
 export * from './commands/index-gc-expire.js';
 export * from './commands/skill-audit.js';
 export * from './commands/publish-credential.js';
+
+/**
+ * Slice 30: the identity a structural generation is addressed by.
+ *
+ * Resolved from the promoted canonical ref, never guessed from `HEAD`: the store refuses a
+ * generation for an identity the canonical stores do not describe, and `indexStructuralWorkspace`
+ * refuses a checkout whose `HEAD` is not that commit. An unpromoted checkout is a refusal naming
+ * the reason, not an empty generation.
+ */
+async function resolveStructuralIdentity(root: string, ref: string): Promise<Result<CanonicalSourceIdentity>> {
+  const dataPath = resolveDataPathFromShared();
+  assertStorageIdentitySafe(dataPath);
+  const storeRoot = path.join(dataPath, 'canonical');
+  try {
+    const resolution = await resolveCanonicalSourceIdentity(
+      {
+        refs: new CanonicalRefStore(storeRoot),
+        manifests: new CanonicalManifestStore(storeRoot),
+        overlays: new GoalOverlayStore(storeRoot),
+      },
+      {
+        canonicalRef: ref,
+        expectedRepositoryIds: await resolveGoalRepositoryIds(root),
+        goal: null,
+      },
+    );
+    if (resolution.status === 'bound') return ok(resolution.identity);
+    if (resolution.status === 'absent') {
+      return err(appError(
+        'INVALID_INPUT',
+        `no canonical ref ${ref} for this checkout (${resolution.reason}); promote it with \`unified-mpc index revision advance\``,
+      ));
+    }
+    return err(appError('INVALID_INPUT', `this Goal workspace is not admitted to ${ref}: ${resolution.reason}`));
+  } catch (error) {
+    return err(appError('INVALID_INPUT', error instanceof Error ? error.message : String(error)));
+  }
+}
 
 export type CliCommand =
   | { readonly kind: 'help' }
@@ -240,6 +296,7 @@ export type CliCommand =
   | IndexStatusCommand
   | IndexJobListCommand
   | IndexSpaceCommand
+  | CodeCommand
   | SkillAuditCommand
   | PublishCredentialCommand
   | WebCommand
@@ -278,6 +335,17 @@ export interface CliDependencies {
     readonly repositoryId?: string;
   }): Promise<GitRevisionAdvanceResult>;
   canonicalStatus?(): Promise<CanonicalStatusReport>;
+  structuralIndex?(input: { readonly path: string; readonly ref: string }): Promise<StructuralIndexReport>;
+  structuralQuery?(input: {
+    readonly path: string;
+    readonly ref: string;
+    readonly request: {
+      readonly query: 'symbols' | 'summary';
+      readonly name?: string;
+      readonly pathPrefix?: string;
+      readonly limit: number;
+    };
+  }): Promise<StructuralQueryReport>;
   indexJobList?(input: {
     readonly workspaceId?: string;
     readonly limit?: number;
@@ -340,6 +408,11 @@ export function parseCliArgs(args: readonly string[]): Result<CliCommand> {
   if (args[0] === 'prune') return parsePruneArgs(args.slice(1));
   if (args[0] === 'sync') return parseSyncArgs(args.slice(1));
   if (args[0] === 'storage') return parseStorageArgs(args.slice(1));
+  if (args[0] === 'code') {
+    if (args[1] === 'index') return parseCodeIndexArgs(args.slice(2));
+    if (args[1] === 'query') return parseCodeQueryArgs(args.slice(2));
+    return err(appError('INVALID_INPUT', 'Usage: unified-mpc code index|query ...'));
+  }
   if (args[0] === 'index') {
     if (args[1] === 'status') return parseIndexStatusArgs(args.slice(1));
     if (args[1] === 'job') {
@@ -408,6 +481,8 @@ Commands:
   index status [--json]                  Report canonical store health, refs and blocking state
   index job list [--json]                List durable index jobs with reuse, embedding and failure detail
   index space [--json]                   Report logical canonical-space counts, never physical bytes
+  code index [--path <root>] [--ref <ref>] Store one structural generation for a promoted canonical ref
+  code query symbols|summary [--path <root>] Answer a structural query from a stored generation, pinned
   skill audit [--json]                   Inventory every discoverable Skill copy and its canonical match
   publish-credential grant <remote>      Grant a publish credential lease from stdin
   publish-credential revoke <lease>      Revoke a publish credential lease
@@ -635,6 +710,18 @@ Commands:
         writeError(error instanceof Error ? error.message : String(error));
         return 1;
       }
+    }
+    case 'code-index':
+    case 'code-query': {
+      return runCodeCommand(
+        parsed.value,
+        {
+          ...(dependencies.structuralIndex === undefined ? {} : { index: dependencies.structuralIndex }),
+          ...(dependencies.structuralQuery === undefined ? {} : { query: dependencies.structuralQuery }),
+        },
+        write,
+        writeError,
+      );
     }
     case 'index-status': {
       if (dependencies.canonicalStatus === undefined) {
@@ -1332,6 +1419,76 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
         quarantine: new ArtifactQuarantineStore(root),
         jobs: new IndexJobLedger(root),
       });
+    },
+    structuralIndex: async (input): Promise<StructuralIndexReport> => {
+      const root = path.resolve(input.path);
+      const identity = await resolveStructuralIdentity(root, input.ref);
+      if (!identity.ok) throw new Error(identity.error.message);
+      const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
+      const indexed = await indexStructuralWorkspace({ repositoryRoot: root, identity: identity.value, store });
+      if (!indexed.ok) throw new Error(indexed.error.message);
+      return {
+        generationId: indexed.value.generation.generationId,
+        ref: identity.value.ref,
+        commitSha: identity.value.commit_sha,
+        repositoryId: identity.value.repository_id,
+        fileCount: indexed.value.generation.fileCount,
+        ...(indexed.value.generation.skippedPaths === undefined
+          ? {}
+          : { skippedPaths: indexed.value.generation.skippedPaths }),
+      };
+    },
+    structuralQuery: async (input): Promise<StructuralQueryReport> => {
+      const root = path.resolve(input.path);
+      const identity = await resolveStructuralIdentity(root, input.ref);
+      if (!identity.ok) throw new Error(identity.error.message);
+      // One adapter is both halves: the store the read uses and the registry the pin is written to.
+      const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
+      const answer = await runStructuralQuery({
+        store,
+        references: store,
+        identity: identity.value,
+        holder: { kind: 'capability', id: CODE_INTELLIGENCE_CAPABILITY_ID },
+        request: {
+          query: input.request.query,
+          limit: input.request.limit,
+          ...(input.request.name === undefined ? {} : { name: input.request.name }),
+          ...(input.request.pathPrefix === undefined ? {} : { pathPrefix: input.request.pathPrefix }),
+        },
+      });
+      if (!answer.ok) throw new Error(answer.error.message);
+      const generationId = structuralGenerationId(identity.value);
+      if (input.request.query === 'summary') {
+        const summary = answer.value as RepoSummary;
+        return {
+          query: 'summary',
+          generationId,
+          symbols: [],
+          truncated: summary.truncated,
+          unparsedPaths: [],
+          fileCount: summary.fileCount,
+          symbolCount: summary.symbolCount,
+          unparsedCount: summary.unparsedCount,
+          languages: summary.languages.map((entry) => ({ language: entry.language, fileCount: entry.fileCount })),
+        };
+      }
+      const symbols = answer.value as SymbolReport;
+      return {
+        query: 'symbols',
+        generationId,
+        symbols: symbols.items.map((hit) => ({
+          path: hit.path,
+          name: hit.name,
+          kind: hit.kind,
+          startLine: hit.startLine,
+        })),
+        truncated: symbols.truncated,
+        unparsedPaths: symbols.unparsedPaths,
+        fileCount: 0,
+        symbolCount: symbols.items.length,
+        unparsedCount: symbols.unparsedPaths.length,
+        languages: [],
+      };
     },
     indexJobList: async (input): Promise<ThaiRagIndexJobListing> => {
       const dataPath = resolveDataPathFromShared();

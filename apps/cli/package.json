@@ -12,6 +12,7 @@
     "@unified-mpc/application": "workspace:*",
     "@unified-mpc/audit": "workspace:*",
     "@unified-mpc/capabilities": "workspace:*",
+    "@unified-mpc/code-intelligence": "workspace:*",
     "@unified-mpc/codex": "workspace:*",
     "@unified-mpc/domain": "workspace:*",
     "@unified-mpc/extensions": "workspace:*",
@@ -21,8 +22,8 @@
     "@unified-mpc/shared": "workspace:*",
     "@unified-mpc/storage": "workspace:*",
     "@unified-mpc/thai-rag": "workspace:*",
-    "@unified-mpc/workspace": "workspace:*",
-    "@unified-mpc/web": "workspace:*"
+    "@unified-mpc/web": "workspace:*",
+    "@unified-mpc/workspace": "workspace:*"
   },
   "scripts": {
     "test": "vitest run",

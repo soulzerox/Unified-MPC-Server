@@ -39,8 +39,10 @@ The CLI requires exactly the scope a kind uses: `callers` needs `--name`,
 (for example `--target` on `symbols`, or `--name` on `dependents`) is refused at
 parse time. An absolute, `.`, `..` or empty-segment `--target` is refused because it can
 never name a stored path, and an empty scope is refused too, so a bad target cannot
-come back as a confident empty answer. A literal backslash stays legal, because a
-POSIX filename may contain one and the store keeps it verbatim.
+come back as a confident empty answer. A literal backslash or a top-level `C:`-named
+file stays legal, because a POSIX filename may contain either and the store keeps such
+a path verbatim. Both surfaces delegate the rule to the generation's own
+`isRepoRelativePath` instead of restating it.
 
 `codeQuerySchema` gains the same two union members, `callers` requiring `name` and
 `dependents` requiring `targetPath` under the same repo-relative rule. `limit` keeps

@@ -57,16 +57,15 @@ describe('code_query schema', () => {
     expect(parse({ workspaceId, query: 'dependents' }).ok).toBe(false);
     expect(parse({ workspaceId, query: 'callers', name: 'run', targetPath: 'src/b.ts' }).ok).toBe(false);
     expect(parse({ workspaceId, query: 'dependents', targetPath: 'src/b.ts', pathPrefix: 'src/' }).ok).toBe(false);
-    // A generation stores repo-relative paths only: anything else would answer a
-    // confident empty list instead of refusing a question that can never match.
+    // The rule is the store's own `isRepoRelativePath`: an absolute path or a `.`, `..` or
+    // empty segment names nothing a generation holds, so it refuses instead of answering
+    // empty. A literal backslash and a top-level `C:`-named file are legal on POSIX and the
+    // store keeps them verbatim, so refusing those would make a stored file unqueryable.
     expect(parse({ workspaceId, query: 'dependents', targetPath: '/abs/b.ts' }).ok).toBe(false);
-    expect(parse({ workspaceId, query: 'dependents', targetPath: 'C:\\\\repo\\\\b.ts' }).ok).toBe(false);
     expect(parse({ workspaceId, query: 'dependents', targetPath: 'a/../../b.ts' }).ok).toBe(false);
-    // A backslash is a legal POSIX filename character and the store keeps such a path
-    // verbatim, so refusing it would make a stored file unqueryable.
     expect(parse({ workspaceId, query: 'dependents', targetPath: 'a\\b.ts' })).toMatchObject({ ok: true });
-    // The store refuses `.`, `..` and empty segments, so a target carrying one names
-    // nothing a generation holds and must refuse instead of answering empty.
+    expect(parse({ workspaceId, query: 'dependents', targetPath: 'C:\\\\repo\\\\b.ts' })).toMatchObject({ ok: true });
+    expect(parse({ workspaceId, query: 'dependents', targetPath: 'C:/src/b.ts' })).toMatchObject({ ok: true });
     expect(parse({ workspaceId, query: 'dependents', targetPath: './src/b.ts' }).ok).toBe(false);
     expect(parse({ workspaceId, query: 'dependents', targetPath: 'src/./b.ts' }).ok).toBe(false);
     expect(parse({ workspaceId, query: 'dependents', targetPath: 'src//b.ts' }).ok).toBe(false);

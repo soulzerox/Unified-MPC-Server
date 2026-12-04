@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MAX_SEARCH_RESULTS, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_MULTI_FILE_BYTES } from '@unified-mpc/domain';
 import { SHELL_HEAVY_ADMISSION_CLASSES } from '@unified-mpc/capabilities';
+import { isRepoRelativePath } from '@unified-mpc/code-intelligence';
 import { DEFAULT_STRUCTURAL_QUERY_LIMIT } from '@unified-mpc/code-intelligence/structural-query-report';
 
 const MAX_PATH_LENGTH = 4096;
@@ -149,15 +150,12 @@ const structuralQueryLocationSchema = {
  * or a `..` segment can never name a stored file. Accepting one would answer a confident
  * empty list instead of refusing the question.
  */
-// Held to the store's own rule (`validateRecordPath`): an absolute path or a `.`, `..`
-// or empty segment names nothing a generation stores, so it is refused here instead of
-// being answered with a confident empty list. A backslash is *not* refused: on POSIX a
-// filename may contain one, and the store keeps such a path verbatim.
+// The store's own rule, borrowed rather than re-derived: `isRepoRelativePath` refuses an
+// absolute path and a `.`, `..` or empty segment, and admits a literal backslash or a
+// top-level `C:`-named file, because a generation is produced from one host's own names.
+// A rule that refused one of those would make a stored file unqueryable.
 const repoRelativePathSchema = pathSchema.refine(
-  (value) =>
-    value.trim().length > 0
-    && !/^(?:[A-Za-z]:[\\/]|\/)/u.test(value)
-    && !value.split('/').some((segment) => segment === '' || segment === '.' || segment === '..'),
+  (value) => value.trim().length > 0 && isRepoRelativePath(value),
   'Path must be repo-relative',
 );
 export const codeQuerySchema = z.union([

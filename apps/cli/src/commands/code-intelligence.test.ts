@@ -81,9 +81,11 @@ describe('parseCodeQueryArgs', () => {
     ]) {
       expect(parseCodeQueryArgs(args)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }
-    // A backslash is a legal POSIX filename character and the store keeps such a path
-    // verbatim, so refusing it would make a stored file unqueryable.
+    // The rule is the store's own `isRepoRelativePath`, so a literal backslash and a
+    // top-level `C:`-named file are accepted and an absolute path is not.
     expect(parseCodeQueryArgs(['dependents', '--target', 'a\\b.ts'])).toMatchObject({ ok: true });
+    expect(parseCodeQueryArgs(['dependents', '--target', 'C:\\repo\\b.ts'])).toMatchObject({ ok: true });
+    expect(parseCodeQueryArgs(['dependents', '--target', 'C:/src/b.ts'])).toMatchObject({ ok: true });
     // The MCP schema trims a name, so a padded one must answer the same here.
     expect(parseCodeQueryArgs(['callers', '--name', ' run '])).toMatchObject({
       ok: true,

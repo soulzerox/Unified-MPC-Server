@@ -124,6 +124,39 @@ describe('SqliteStructuralRecordStore', () => {
     });
   });
 
+  it('answers presence for a generation older than any page the list would return', async () => {
+    // Design guarantee 2: presence must be identity-addressed, not an inference from a bounded list.
+    const database = new SqliteDatabase(':memory:');
+    let tick = 0;
+    const records = new SqliteStructuralRecordStore(database, {
+      now: (): Date => new Date(NOW.getTime() + tick++ * 1_000),
+    });
+    try {
+      const commits = ['1', '2', '3', '4', '5'].map((digit) => digit.repeat(40));
+      for (const commit_sha of commits) {
+        const target = { ...identity, commit_sha };
+        const written = await records.writeGeneration({ identity: target, records: [record({ identity: target })] });
+        if (!written.ok) throw new Error(written.error.message);
+      }
+
+      const page = await records.listGenerations({ repositoryId: identity.repository_id, limit: 1 });
+      if (!page.ok) throw new Error(page.error.message);
+      expect(page.value).toHaveLength(1);
+      // The page holds only the newest write, so the excluded generations are genuinely older.
+      expect(page.value[0]!.generationId).toBe(structuralGenerationId({ ...identity, commit_sha: commits.at(-1)! }));
+      const listed = new Set(page.value.map((generation) => generation.generationId));
+      const hidden = commits
+        .map((commit_sha) => ({ commit_sha, id: structuralGenerationId({ ...identity, commit_sha }) }))
+        .filter((entry) => !listed.has(entry.id));
+      expect(hidden.length).toBeGreaterThan(0);
+      for (const entry of hidden) {
+        expect(await records.hasGeneration({ identity: { ...identity, commit_sha: entry.commit_sha } })).toEqual(ok(true));
+      }
+    } finally {
+      database.close();
+    }
+  });
+
   it('stores the skipped half so a reader can tell full coverage from a language it cannot read', async () => {
     const { database, store: records } = store();
     try {

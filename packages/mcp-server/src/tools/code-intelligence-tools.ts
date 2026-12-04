@@ -113,7 +113,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
   return [
     defineTool({
       name: 'code_query',
-      description: `Answer a symbols, summary, callers, dependents or imports query from a stored structural generation for `
+      description: `Answer a symbols, summary, callers, dependents, imports or skeleton query from a stored structural generation for `
         + `an explicit ref. ${SELECTION_RULE} `
         + 'The generation is addressed by the six-field canonical identity of the promoted ref, so a checkout does '
         + 'not move the answer and a read is pinned against a concurrent guarded delete. Bounded: `limit` is an '
@@ -126,7 +126,9 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
         + '`unparsedPaths` / `unrecordedPaths` say when the answer may be short or was never recorded. '
         + '`imports` answers one file\'s stored imports, each `heuristic`, and a generation that holds no record '
         + 'for the path answers `importsPresent: false` with an empty list rather than claiming the file imports '
-        + 'nothing. Never indexes.',
+        + 'nothing. `skeleton` answers one file\'s bounded symbol list with the recorded `language`, and a '
+        + 'generation that holds no record for the path answers `skeletonPresent: false` rather than claiming the '
+        + 'file has no symbols. Never indexes.',
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: codeQuerySchema,
@@ -172,7 +174,16 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
                     ...(input.path === undefined ? {} : { path: input.path }),
                     ...(input.ref === undefined ? {} : { ref: input.ref }),
                   }
-                : {
+                : input.query === 'skeleton'
+                  ? {
+                      workspaceId: workspaceId.value,
+                      query: 'skeleton' as const,
+                      filePath: input.filePath,
+                      limit: input.limit,
+                      ...(input.path === undefined ? {} : { path: input.path }),
+                      ...(input.ref === undefined ? {} : { ref: input.ref }),
+                    }
+                  : {
                   workspaceId: workspaceId.value,
                   query: 'summary' as const,
                   limit: input.limit,

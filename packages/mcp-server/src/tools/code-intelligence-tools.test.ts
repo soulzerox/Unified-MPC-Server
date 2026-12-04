@@ -183,6 +183,44 @@ describe('code_query tool', () => {
     expect(parse({ workspaceId, query: 'symbols', filePath: 'src/a.ts' }).ok).toBe(false);
   });
 
+  it('forwards a skeleton request for one repo-relative file', async () => {
+    const requests: CodeQueryInput[] = [];
+    const report: StructuralQueryReport = {
+      query: 'skeleton',
+      generationId: `sha256:${'a'.repeat(64)}`,
+      symbols: [{ path: 'src/a.ts', name: 'parse', kind: 'function', startLine: 4 }],
+      truncated: false,
+      unparsedPaths: [],
+      unparsedTruncated: false,
+      fileCount: 0,
+      symbolCount: 1,
+      unparsedCount: 0,
+      languages: [],
+      language: 'typescript',
+      skeletonPresent: true,
+    };
+    const tool = codeIntelligenceTools(context({
+      codeIntelligence: {
+        async query(request): Promise<CodeQueryOutcome> {
+          requests.push(request);
+          return { ok: true, report };
+        },
+        async impact(): Promise<CodeImpactOutcome> { throw new Error('code_query test never asks for impact'); },
+      },
+    }))[0]!;
+    const parsed = tool.parse({ workspaceId, query: 'skeleton', filePath: 'src/a.ts', limit: 7 });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    expect(await tool.execute(parsed.value, new AbortController().signal)).toEqual(ok(report));
+    expect(requests).toEqual([
+      { workspaceId, query: 'skeleton', filePath: 'src/a.ts', limit: 7 },
+    ]);
+    // Same one-own-scope rule as imports: repo-relative file, nothing else.
+    expect(parse({ workspaceId, query: 'skeleton' }).ok).toBe(false);
+    expect(parse({ workspaceId, query: 'skeleton', filePath: '/abs/a.ts' }).ok).toBe(false);
+    expect(parse({ workspaceId, query: 'skeleton', filePath: 'src/a.ts', name: 'run' }).ok).toBe(false);
+    expect(parse({ workspaceId, query: 'symbols', filePath: 'src/a.ts' }).ok).toBe(false);
+  });
+
   it('returns the stored report as-is', async () => {
     const report = {
       query: 'symbols' as const,

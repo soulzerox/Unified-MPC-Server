@@ -10,10 +10,12 @@ import {
   findSymbols,
   importsOf,
   repoSummary,
+  skeletonOf,
   type CallersReport,
   type DependentsReport,
   type ImportsAnswer,
   type RepoSummary,
+  type SkeletonAnswer,
   type SymbolReport,
 } from './structural-query.js';
 import type { StructuralSymbolKind } from './structural-extractor.js';
@@ -27,8 +29,9 @@ import type { StructuralSymbolKind } from './structural-extractor.js';
  *
  * The request is a closed set on purpose. Every query in `structural-query.ts` is already pure and
  * already implemented; exposing all of them here would add argument surface, not evidence, so this
- * slice carries the two whole-generation reads and two path/symbol-scoped navigation reads:
- * callers of a symbol and dependents of a path. Both stay heuristic and bounded.
+ * slice carries the two whole-generation reads and the path/symbol-scoped navigation reads:
+ * callers of a symbol, dependents of a path, one file's imports and one file's skeleton. All stay
+ * heuristic where they read a stored name or specifier, and all are bounded.
  *
  * See `docs/superpowers/specs/2026-12-03-code-intelligence-slice-30-query-path-design.md`
  * and `docs/superpowers/specs/2026-12-04-code-intelligence-slice-38-query-navigation-design.md`.
@@ -57,14 +60,20 @@ export type StructuralQueryRequest =
    * path answers `present: false` rather than an empty list: absent, skipped and
    * "imports nothing" must not look alike.
    */
-  | { readonly query: 'imports'; readonly filePath: string; readonly limit: number };
+  | { readonly query: 'imports'; readonly filePath: string; readonly limit: number }
+  /**
+   * One file's symbol skeleton, bounded. `outlineOf` stays unexposed because it returns every
+   * symbol with no bound; this answers the same file-shaped question through `limit`.
+   */
+  | { readonly query: 'skeleton'; readonly filePath: string; readonly limit: number };
 
 export type StructuralQueryAnswer =
   | SymbolReport
   | RepoSummary
   | CallersReport
   | DependentsReport
-  | ImportsAnswer;
+  | ImportsAnswer
+  | SkeletonAnswer;
 
 export interface RunStructuralQueryInput {
   readonly store: StructuralRecordStore;
@@ -108,11 +117,19 @@ function project(
       if (!found.ok) return found;
       return ok(found.value ?? { present: false });
     }
+    case 'skeleton': {
+      if (typeof request.filePath !== 'string' || request.filePath.length === 0) {
+        return err(appError('INVALID_INPUT', 'a skeleton lookup needs a non-empty file path'));
+      }
+      const found = skeletonOf(records, { path: request.filePath, limit: request.limit });
+      if (!found.ok) return found;
+      return ok(found.value ?? { present: false });
+    }
     default:
       // Unreachable through the type; a JavaScript caller can still send it.
       return err(appError(
         'INVALID_INPUT',
-        'a structural query must be symbols, summary, callers, dependents or imports',
+        'a structural query must be symbols, summary, callers, dependents, imports or skeleton',
       ));
   }
 }

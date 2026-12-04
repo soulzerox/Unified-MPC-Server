@@ -13,6 +13,7 @@ import {
   outlineOf,
   repoSummary,
   referencesOf,
+  skeletonOf,
 } from './structural-query.js';
 
 function symbol(overrides: Partial<StructuralSymbol> = {}): StructuralSymbol {
@@ -214,6 +215,31 @@ describe('structural query', () => {
     expect(first.value?.truncated).toBe(true);
 
     const missing = importsOf(records, { path: 'nope.ts', limit: 1 });
+    if (!missing.ok) throw new Error(missing.error.message);
+    expect(missing.value).toBeUndefined();
+  });
+
+  it('answers one file skeleton bounded, with its language and parse failure, and undefined for no record', () => {
+    const whole = skeletonOf(records, { path: 'a.ts', limit: 10 });
+    if (!whole.ok) throw new Error(whole.error.message);
+    expect(whole.value?.language).toBe('typescript');
+    expect(whole.value?.items.map((hit) => hit.startLine)).toEqual([1, 9]);
+    expect(whole.value?.truncated).toBe(false);
+    expect(whole.value?.parseError).toBeUndefined();
+
+    const bounded = skeletonOf(records, { path: 'a.ts', limit: 1 });
+    if (!bounded.ok) throw new Error(bounded.error.message);
+    expect(bounded.value?.items.map((hit) => hit.startLine)).toEqual([1]);
+    expect(bounded.value?.truncated).toBe(true);
+
+    // A file that failed to parse keeps its language and names the failure, so a
+    // short skeleton is never read as "this file has two symbols".
+    const broken = skeletonOf(records, { path: 'src/c.ts', limit: 10 });
+    if (!broken.ok) throw new Error(broken.error.message);
+    expect(broken.value).toMatchObject({ path: 'src/c.ts', language: 'typescript', parseError: 'line 1: } expected.' });
+    expect(broken.value?.items).toEqual([]);
+
+    const missing = skeletonOf(records, { path: 'nope.ts', limit: 10 });
     if (!missing.ok) throw new Error(missing.error.message);
     expect(missing.value).toBeUndefined();
   });

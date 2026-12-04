@@ -184,6 +184,11 @@ export const codeQuerySchema = z.union([
     query: z.literal('imports'),
     filePath: repoRelativePathSchema,
   }).strict(),
+  z.object({
+    ...structuralQueryLocationSchema,
+    query: z.literal('skeleton'),
+    filePath: repoRelativePathSchema,
+  }).strict(),
 ]);
 export const codeImpactSchema = z.object({
   ...structuralQueryLocationSchema,

@@ -93,10 +93,14 @@ describe('parseCodeQueryArgs', () => {
     });
   });
 
-  it('requires a repo-relative --file for imports and refuses it on every other kind', () => {
+  it('requires a repo-relative --file for imports and skeleton, and refuses it on every other kind', () => {
     expect(parseCodeQueryArgs(['imports', '--file', 'src/a.ts'])).toMatchObject({
       ok: true,
       value: { kind: 'code-query', query: 'imports', filePath: 'src/a.ts', limit: DEFAULT_STRUCTURAL_QUERY_LIMIT },
+    });
+    expect(parseCodeQueryArgs(['skeleton', '--file', 'src/a.ts'])).toMatchObject({
+      ok: true,
+      value: { kind: 'code-query', query: 'skeleton', filePath: 'src/a.ts', limit: DEFAULT_STRUCTURAL_QUERY_LIMIT },
     });
     for (const args of [
       ['imports'],
@@ -105,6 +109,13 @@ describe('parseCodeQueryArgs', () => {
       ['imports', '--file', './src/a.ts'],
       ['imports', '--file', 'src/a.ts', '--name', 'run'],
       ['imports', '--file', 'src/a.ts', '--target', 'src/a.ts'],
+      ['skeleton'],
+      ['skeleton', '--file', ''],
+      ['skeleton', '--file', '/abs/a.ts'],
+      ['skeleton', '--file', './src/a.ts'],
+      ['skeleton', '--file', 'src/a.ts', '--name', 'run'],
+      ['skeleton', '--file', 'src/a.ts', '--path-prefix', 'src/'],
+      ['skeleton', '--file', 'src/a.ts', '--target', 'src/a.ts'],
       ['symbols', '--file', 'src/a.ts'],
       ['summary', '--file', 'src/a.ts'],
       ['callers', '--name', 'run', '--file', 'src/a.ts'],
@@ -291,6 +302,26 @@ describe('code command output', () => {
 
     // An empty list from a path the generation never stored must not read as "no imports".
     const absent = formatStructuralQuery({ ...imports, imports: [], importsPresent: false });
+    expect(absent).toContain('no record for this path in the generation');
+  });
+
+  it('prints one file skeleton with its language and says when the record is absent', () => {
+    const skeleton: StructuralQueryReport = {
+      ...report,
+      query: 'skeleton',
+      symbols: [{ path: 'src/a.ts', name: 'alpha', kind: 'function', startLine: 3 }],
+      truncated: false,
+      language: 'typescript',
+      skeletonPresent: true,
+    };
+    const printed = formatStructuralQuery(skeleton);
+    expect(printed).toContain('structural skeleton for ');
+    expect(printed).toContain('(typescript)');
+    expect(printed).toContain('3 alpha (function)');
+
+    // An empty list from a path the generation never stored must not read as "no symbols".
+    const { language: _language, ...withoutLanguage } = skeleton;
+    const absent = formatStructuralQuery({ ...withoutLanguage, symbols: [], skeletonPresent: false });
     expect(absent).toContain('no record for this path in the generation');
   });
 

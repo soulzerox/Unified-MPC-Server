@@ -230,6 +230,52 @@ describe('runStructuralQuery', () => {
     expect(absent.value).toEqual({ present: false });
   });
 
+  it('answers one file skeleton bounded, and says when the generation holds no record', async () => {
+    const { store } = fakeStore([record('src/a.ts', ['alpha', 'beta', 'gamma'])]);
+    const { registry } = fakeRegistry();
+
+    const present = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'skeleton', filePath: 'src/a.ts', limit: 2 },
+    });
+    if (!present.ok) throw new Error(present.error.message);
+    expect(present.value).toMatchObject({
+      path: 'src/a.ts',
+      language: 'typescript',
+      items: [{ name: 'alpha' }, { name: 'beta' }],
+      truncated: true,
+    });
+
+    const absent = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'skeleton', filePath: 'src/missing.ts', limit: 10 },
+    });
+    if (!absent.ok) throw new Error(absent.error.message);
+    // No record is not the same answer as a record with no symbols.
+    expect(absent.value).toEqual({ present: false });
+  });
+
+  it('refuses a skeleton request with an empty file path', async () => {
+    const { store } = fakeStore([record('src/a.ts', ['alpha'])]);
+    const { registry } = fakeRegistry();
+
+    const result = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'skeleton', filePath: '', limit: 10 },
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
   it('releases the pin even when the read refuses', async () => {
     const { store } = fakeStore([record('src/a.ts', ['alpha'])]);
     const failing: StructuralRecordStore = {

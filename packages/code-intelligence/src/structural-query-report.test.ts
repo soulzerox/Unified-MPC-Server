@@ -4,6 +4,7 @@ import type {
   DependentsReport,
   ImportsAnswer,
   RepoSummary,
+  SkeletonAnswer,
   SymbolReport,
 } from './structural-query.js';
 import {
@@ -156,5 +157,50 @@ describe('composeStructuralQueryReport', () => {
       generationId,
       answer: { present: false },
     })).toMatchObject({ imports: [], importsPresent: false });
+  });
+
+  it('projects one file\'s skeleton, its language, and keeps a missing record distinct', () => {
+    const present: SkeletonAnswer = {
+      path: 'a.ts',
+      language: 'typescript',
+      items: [{ path: 'a.ts', name: 'parse', kind: 'function', startLine: 4 }],
+      truncated: true,
+    };
+    expect(composeStructuralQueryReport({
+      request: { query: 'skeleton', filePath: 'a.ts', limit: 10 },
+      generationId,
+      answer: present,
+    })).toEqual({
+      query: 'skeleton',
+      generationId,
+      symbols: [{ path: 'a.ts', name: 'parse', kind: 'function', startLine: 4 }],
+      truncated: true,
+      unparsedPaths: [],
+      unparsedTruncated: false,
+      fileCount: 0,
+      symbolCount: 1,
+      unparsedCount: 0,
+      languages: [],
+      language: 'typescript',
+      skeletonPresent: true,
+    });
+
+    // A parse failure is that one file's own and cannot be a capped list.
+    expect(composeStructuralQueryReport({
+      request: { query: 'skeleton', filePath: 'broken.ts', limit: 10 },
+      generationId,
+      answer: { path: 'broken.ts', language: 'typescript', items: [], truncated: false, parseError: 'line 1' },
+    })).toMatchObject({
+      unparsedPaths: ['broken.ts'],
+      unparsedCount: 1,
+      unparsedTruncated: false,
+      skeletonPresent: true,
+    });
+
+    expect(composeStructuralQueryReport({
+      request: { query: 'skeleton', filePath: 'missing.ts', limit: 10 },
+      generationId,
+      answer: { present: false },
+    })).toMatchObject({ symbols: [], symbolCount: 0, skeletonPresent: false });
   });
 });

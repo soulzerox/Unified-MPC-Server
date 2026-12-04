@@ -362,6 +362,25 @@ describe('code command output', () => {
     const absent = formatStructuralQuery({ ...callees, callees: [], calleesPresent: false });
     expect(absent).toContain('no record for this path in the generation');
     expect(absent).not.toContain('calls were not recorded');
+
+    // A present record that genuinely calls nothing is not absence and not "not recorded".
+    const noCalls = formatStructuralQuery({ ...callees, callees: [] });
+    expect(noCalls).toContain('(0)');
+    expect(noCalls).not.toContain('no record for this path');
+    expect(noCalls).not.toContain('calls were not recorded');
+
+    // A present record never prints either absence line, even when it does have hits.
+    expect(printed).not.toContain('no record for this path');
+    expect(printed).not.toContain('calls were not recorded');
+
+    const capped = formatStructuralQuery({
+      ...callees,
+      truncated: true,
+      unparsedPaths: ['src/broken.ts'],
+      unparsedTruncated: true,
+    });
+    expect(capped).toContain('truncated: raise --limit for the rest');
+    expect(capped).toContain('unparsed 1 (truncated): src/broken.ts');
   });
 
   it('marks a capped skipped or unparsed list as truncated', () => {

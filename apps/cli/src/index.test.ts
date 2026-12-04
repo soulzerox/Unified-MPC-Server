@@ -644,6 +644,25 @@ describe('CLI default dependency lifecycle', () => {
           report: { query: 'callees', calleesPresent: false, callees: [] },
         });
 
+        // One path end to end: argument parse, default dependency adapter, service, formatter.
+        const printed: string[] = [];
+        const printedErrors: string[] = [];
+        expect(await runCli(
+          ['code', 'query', 'callees', '--file', 'b.ts', '--path', repo],
+          {
+            ...dependencies,
+            write: (text) => printed.push(text),
+            writeError: (text) => printedErrors.push(text),
+          },
+        )).toBe(0);
+        expect(printedErrors).toEqual([]);
+        const output = printed.join('\n');
+        expect(output).toContain('structural callees for ');
+        expect(output).toContain('2 parse');
+        expect(output).toContain('basis heuristic');
+        expect(output).not.toContain('no record for this path');
+        expect(output).not.toContain('calls were not recorded');
+
         // The local branch ref is not promoted, so an explicit heads/main query refuses.
         const localBranch = await runtime.services.codeIntelligence!.query({
           workspaceId: workspaceRow.id,

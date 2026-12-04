@@ -1033,9 +1033,10 @@ cap, meaning more files were skipped than the list holds.
 - `callers`, `dependents`, `imports` and `callees` are `heuristic`. A stored callee name or
   unresolved specifier is a lead, not a resolved edge: `callers` prints a `basis heuristic`
   line, and `dependents`, `imports` and `callees` also do. A generation that predates call
-  recording names itself on an `unrecorded calls in …` line, which means "not looked at",
-  never "not called". `unparsed` lists files whose parse failed, so their answer may be
-  short.
+  recording names itself on an `unrecorded calls in …` line for `callers`, and on a
+  `calls were not recorded in this generation …` line for `callees`; both mean "not looked
+  at", never "not called". `unparsed` lists files whose parse failed, so their answer may
+  be short.
 - `--limit <n>` bounds a `symbols`, `callers`, `dependents`, `imports`, `callees` or
   `skeleton` answer (default 50, accepted range 1–2 000). An out-of-range or
   repeated `--limit` is refused at parse time, before the pin is taken and the

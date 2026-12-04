@@ -1,6 +1,7 @@
 import type {
   CallersReport,
   DependentsReport,
+  ImportsAnswer,
   RepoSummary,
   SymbolReport,
 } from './structural-query.js';
@@ -20,7 +21,7 @@ import type { StructuralQueryRequest } from './structural-query-service.js';
 /** The translator between a query request and its answer; shared so both callers agree. */
 export const DEFAULT_STRUCTURAL_QUERY_LIMIT = 50;
 
-export type StructuralQueryKind = 'symbols' | 'summary' | 'callers' | 'dependents';
+export type StructuralQueryKind = 'symbols' | 'summary' | 'callers' | 'dependents' | 'imports';
 
 export interface StructuralSymbolLine {
   readonly path: string;
@@ -39,6 +40,14 @@ export interface StructuralCallLine {
 export interface StructuralDependentLine {
   readonly path: string;
   readonly specifier: string;
+  /** Always `heuristic`: a stored specifier is not a resolved import edge. */
+  readonly resolution: 'heuristic';
+}
+
+export interface StructuralImportLine {
+  readonly specifier: string;
+  readonly kind: 'static' | 'dynamic' | 'require' | 're-export';
+  readonly startLine: number;
   /** Always `heuristic`: a stored specifier is not a resolved import edge. */
   readonly resolution: 'heuristic';
 }
@@ -65,6 +74,14 @@ export interface StructuralQueryReport {
   readonly unrecordedTruncated?: boolean;
   /** Dependents only: the import hits whose stored specifier names the queried path, one per specifier. */
   readonly dependents?: readonly StructuralDependentLine[];
+  /** Imports only: the imports stored for one file, in line order. */
+  readonly imports?: readonly StructuralImportLine[];
+  /**
+   * Imports only. False when the generation holds no record for the queried path, so the
+   * empty `imports` list means "nothing was stored for this file" (absent, skipped, or
+   * generated before it existed), never "the file has no imports".
+   */
+  readonly importsPresent?: boolean;
 }
 
 /**
@@ -76,7 +93,7 @@ export interface StructuralQueryReport {
 export function composeStructuralQueryReport(input: {
   readonly request: StructuralQueryRequest;
   readonly generationId: string;
-  readonly answer: SymbolReport | RepoSummary | CallersReport | DependentsReport;
+  readonly answer: SymbolReport | RepoSummary | CallersReport | DependentsReport | ImportsAnswer;
 }): StructuralQueryReport {
   if (input.request.query === 'summary') {
     const summary = input.answer as RepoSummary;
@@ -130,6 +147,46 @@ export function composeStructuralQueryReport(input: {
         specifier: hit.specifier,
         resolution: hit.resolution,
       })),
+    };
+  }
+  if (input.request.query === 'imports') {
+    const imports = input.answer as ImportsAnswer;
+    if ('present' in imports) {
+      return {
+        query: 'imports',
+        generationId: input.generationId,
+        symbols: [],
+        truncated: false,
+        unparsedPaths: [],
+        unparsedTruncated: false,
+        fileCount: 0,
+        symbolCount: 0,
+        unparsedCount: 0,
+        languages: [],
+        imports: [],
+        importsPresent: false,
+      };
+    }
+    return {
+      query: 'imports',
+      generationId: input.generationId,
+      symbols: [],
+      truncated: imports.truncated,
+      // A single file, so a parse failure is that file's own: naming it keeps the list
+      // honest without pretending it was a bounded page of skipped files.
+      unparsedPaths: imports.parseError === undefined ? [] : [input.request.filePath],
+      unparsedTruncated: false,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: imports.parseError === undefined ? 0 : 1,
+      languages: [],
+      imports: imports.items.map((entry) => ({
+        specifier: entry.specifier,
+        kind: entry.kind,
+        startLine: entry.startLine,
+        resolution: 'heuristic',
+      })),
+      importsPresent: true,
     };
   }
   const symbols = input.answer as SymbolReport;

@@ -113,7 +113,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
   return [
     defineTool({
       name: 'code_query',
-      description: `Answer a symbols, summary, callers or dependents query from a stored structural generation for `
+      description: `Answer a symbols, summary, callers, dependents or imports query from a stored structural generation for `
         + `an explicit ref. ${SELECTION_RULE} `
         + 'The generation is addressed by the six-field canonical identity of the promoted ref, so a checkout does '
         + 'not move the answer and a read is pinned against a concurrent guarded delete. Bounded: `limit` is an '
@@ -123,7 +123,10 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
         + 'a `callers` generation that predates call recording answers empty and names the files in '
         + '`unrecordedPaths`. `callers` and `dependents` are '
         + '`heuristic`: a stored callee name or un-resolved import specifier is a lead, not a resolved edge, and '
-        + '`unparsedPaths` / `unrecordedPaths` say when the answer may be short or was never recorded. Never indexes.',
+        + '`unparsedPaths` / `unrecordedPaths` say when the answer may be short or was never recorded. '
+        + '`imports` answers one file\'s stored imports, each `heuristic`, and a generation that holds no record '
+        + 'for the path answers `importsPresent: false` with an empty list rather than claiming the file imports '
+        + 'nothing. Never indexes.',
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: codeQuerySchema,
@@ -160,7 +163,16 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
                   ...(input.path === undefined ? {} : { path: input.path }),
                   ...(input.ref === undefined ? {} : { ref: input.ref }),
                 }
-              : {
+              : input.query === 'imports'
+                ? {
+                    workspaceId: workspaceId.value,
+                    query: 'imports' as const,
+                    filePath: input.filePath,
+                    limit: input.limit,
+                    ...(input.path === undefined ? {} : { path: input.path }),
+                    ...(input.ref === undefined ? {} : { ref: input.ref }),
+                  }
+                : {
                   workspaceId: workspaceId.value,
                   query: 'summary' as const,
                   limit: input.limit,

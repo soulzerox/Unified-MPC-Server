@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type {
   CallersReport,
   DependentsReport,
+  ImportsAnswer,
   RepoSummary,
   SymbolReport,
 } from './structural-query.js';
@@ -124,5 +125,36 @@ describe('composeStructuralQueryReport', () => {
       languages: [],
       dependents: [{ path: 'a.ts', specifier: './b.js', resolution: 'heuristic' }],
     });
+  });
+
+  it('projects one file\'s imports and keeps a missing record distinct from no imports', () => {
+    const present: ImportsAnswer = {
+      items: [{ specifier: './b.js', kind: 'static', startLine: 1 }],
+      truncated: false,
+    };
+    expect(composeStructuralQueryReport({
+      request: { query: 'imports', filePath: 'a.ts', limit: 10 },
+      generationId,
+      answer: present,
+    })).toEqual({
+      query: 'imports',
+      generationId,
+      symbols: [],
+      truncated: false,
+      unparsedPaths: [],
+      unparsedTruncated: false,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: 0,
+      languages: [],
+      imports: [{ specifier: './b.js', kind: 'static', startLine: 1, resolution: 'heuristic' }],
+      importsPresent: true,
+    });
+
+    expect(composeStructuralQueryReport({
+      request: { query: 'imports', filePath: 'missing.ts', limit: 10 },
+      generationId,
+      answer: { present: false },
+    })).toMatchObject({ imports: [], importsPresent: false });
   });
 });

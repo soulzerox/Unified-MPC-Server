@@ -561,6 +561,33 @@ describe('CLI default dependency lifecycle', () => {
           report: { query: 'callers', calls: [{ path: 'b.ts', startLine: 2 }] },
         });
 
+        const imports = await runtime.services.codeIntelligence!.query({
+          workspaceId: workspaceRow.id,
+          query: 'imports',
+          filePath: 'b.ts',
+          limit: 10,
+        });
+        expect(imports).toMatchObject({
+          ok: true,
+          report: {
+            query: 'imports',
+            importsPresent: true,
+            imports: [{ specifier: './a.js' }],
+          },
+        });
+
+        // A file the generation never stored is not the same answer as a file with no imports.
+        const absentImports = await runtime.services.codeIntelligence!.query({
+          workspaceId: workspaceRow.id,
+          query: 'imports',
+          filePath: 'missing.ts',
+          limit: 10,
+        });
+        expect(absentImports).toMatchObject({
+          ok: true,
+          report: { query: 'imports', importsPresent: false, imports: [] },
+        });
+
         // The local branch ref is not promoted, so an explicit heads/main query refuses.
         const localBranch = await runtime.services.codeIntelligence!.query({
           workspaceId: workspaceRow.id,

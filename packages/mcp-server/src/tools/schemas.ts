@@ -179,6 +179,11 @@ export const codeQuerySchema = z.union([
     query: z.literal('dependents'),
     targetPath: repoRelativePathSchema,
   }).strict(),
+  z.object({
+    ...structuralQueryLocationSchema,
+    query: z.literal('imports'),
+    filePath: repoRelativePathSchema,
+  }).strict(),
 ]);
 export const codeImpactSchema = z.object({
   ...structuralQueryLocationSchema,

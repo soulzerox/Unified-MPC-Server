@@ -37,12 +37,17 @@ result type.
 The CLI requires exactly the scope a kind uses: `callers` needs `--name`,
 `dependents` needs `--target <repo-relative path>`, and a scope a kind would ignore
 (for example `--target` on `symbols`, or `--name` on `dependents`) is refused at
-parse time. An absolute `--target` is refused because it names nothing a generation
-stores.
+parse time. An absolute, `..` or backslash `--target` is refused because it can
+never name a stored path, and an empty scope is refused too, so a bad target cannot
+come back as a confident empty answer.
 
 `codeQuerySchema` gains the same two union members, `callers` requiring `name` and
-`dependents` requiring `targetPath`. `limit` keeps the 1..500 bound and the default
-of 50. The tool stays `READ` and never indexes.
+`dependents` requiring `targetPath` under the same repo-relative rule. `limit` keeps
+the 1..500 bound and the default of 50. The tool stays `READ` and never indexes. Two
+small honesty fixes ride along: the top-level `code query` help line names all four
+kinds, and each projected call and dependent hit carries
+`resolution: 'heuristic'`, so `--json` and MCP payloads say the basis in data
+instead of only in prose.
 
 ## Honest limits
 

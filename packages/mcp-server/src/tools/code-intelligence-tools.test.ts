@@ -57,6 +57,12 @@ describe('code_query schema', () => {
     expect(parse({ workspaceId, query: 'dependents' }).ok).toBe(false);
     expect(parse({ workspaceId, query: 'callers', name: 'run', targetPath: 'src/b.ts' }).ok).toBe(false);
     expect(parse({ workspaceId, query: 'dependents', targetPath: 'src/b.ts', pathPrefix: 'src/' }).ok).toBe(false);
+    // A generation stores repo-relative paths only: anything else would answer a
+    // confident empty list instead of refusing a question that can never match.
+    expect(parse({ workspaceId, query: 'dependents', targetPath: '/abs/b.ts' }).ok).toBe(false);
+    expect(parse({ workspaceId, query: 'dependents', targetPath: 'C:\\\\repo\\\\b.ts' }).ok).toBe(false);
+    expect(parse({ workspaceId, query: 'dependents', targetPath: 'a/../../b.ts' }).ok).toBe(false);
+    expect(parse({ workspaceId, query: 'dependents', targetPath: 'a\\\\b.ts' }).ok).toBe(false);
   });
 
   it('refuses every bound and mismatch before store work', () => {
@@ -112,7 +118,7 @@ describe('code_query tool', () => {
       symbolCount: 0,
       unparsedCount: 0,
       languages: [],
-      dependents: [{ path: 'src/a.ts', specifier: './b.js' }],
+      dependents: [{ path: 'src/a.ts', specifier: './b.js', resolution: 'heuristic' }],
     };
     const tool = codeIntelligenceTools(context({
       codeIntelligence: {

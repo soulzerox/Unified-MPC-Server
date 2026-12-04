@@ -259,8 +259,14 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
   if (kind === 'dependents' && (targetPath === undefined || name !== undefined || pathPrefix !== undefined)) {
     return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
   }
-  // A repo-relative target: an absolute host path names nothing the generation stores.
-  if (targetPath !== undefined && /^(?:[A-Za-z]:[\\/]|\/)/u.test(targetPath)) {
+  if (name !== undefined && name.length === 0) return err(appError('INVALID_INPUT', '--name must be non-empty'));
+  // A repo-relative target: an absolute host path, a backslash path or a `..` segment
+  // names nothing the generation stores, so it refuses instead of answering nothing.
+  if (targetPath !== undefined
+    && (targetPath.length === 0
+      || /^(?:[A-Za-z]:[\\/]|\/)/u.test(targetPath)
+      || targetPath.includes('\\')
+      || targetPath.split('/').includes('..'))) {
     return err(appError('INVALID_INPUT', '--target must be a repo-relative path'));
   }
   return ok({

@@ -32,11 +32,15 @@ export interface StructuralSymbolLine {
 export interface StructuralCallLine {
   readonly path: string;
   readonly startLine: number;
+  /** Always `heuristic`: a stored callee name is not a resolved declaration. */
+  readonly resolution: 'heuristic';
 }
 
 export interface StructuralDependentLine {
   readonly path: string;
   readonly specifier: string;
+  /** Always `heuristic`: a stored specifier is not a resolved import edge. */
+  readonly resolution: 'heuristic';
 }
 
 export interface StructuralQueryReport {
@@ -103,7 +107,7 @@ export function composeStructuralQueryReport(input: {
       symbolCount: 0,
       unparsedCount: callers.unparsedPaths.length,
       languages: [],
-      calls: callers.items.map((hit) => ({ path: hit.path, startLine: hit.startLine })),
+      calls: callers.items.map((hit) => ({ path: hit.path, startLine: hit.startLine, resolution: hit.resolution })),
       unrecordedPaths: callers.unrecordedPaths,
       unrecordedTruncated: callers.unrecordedTruncated,
     };
@@ -121,7 +125,11 @@ export function composeStructuralQueryReport(input: {
       symbolCount: 0,
       unparsedCount: dependents.unparsedPaths.length,
       languages: [],
-      dependents: dependents.items.map((hit) => ({ path: hit.path, specifier: hit.specifier })),
+      dependents: dependents.items.map((hit) => ({
+        path: hit.path,
+        specifier: hit.specifier,
+        resolution: hit.resolution,
+      })),
     };
   }
   const symbols = input.answer as SymbolReport;

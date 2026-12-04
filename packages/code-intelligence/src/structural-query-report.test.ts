@@ -94,7 +94,7 @@ describe('composeStructuralQueryReport', () => {
       symbolCount: 0,
       unparsedCount: 1,
       languages: [],
-      calls: [{ path: 'a.ts', startLine: 7 }],
+      calls: [{ path: 'a.ts', startLine: 7, resolution: 'heuristic' }],
       unrecordedPaths: ['c.ts'],
       unrecordedTruncated: true,
     });
@@ -122,7 +122,7 @@ describe('composeStructuralQueryReport', () => {
       symbolCount: 0,
       unparsedCount: 0,
       languages: [],
-      dependents: [{ path: 'a.ts', specifier: './b.js' }],
+      dependents: [{ path: 'a.ts', specifier: './b.js', resolution: 'heuristic' }],
     });
   });
 });

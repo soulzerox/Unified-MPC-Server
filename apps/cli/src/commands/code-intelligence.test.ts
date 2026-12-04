@@ -62,11 +62,15 @@ describe('parseCodeQueryArgs', () => {
     });
     for (const args of [
       ['callers'],
+      ['callers', '--name', ''],
       ['callers', '--name', 'run', '--target', 'src/b.ts'],
       ['callers', '--name', 'run', '--path-prefix', 'src/'],
       ['dependents'],
+      ['dependents', '--target', ''],
       ['dependents', '--target', 'src/b.ts', '--name', 'run'],
       ['dependents', '--target', '/abs/b.ts'],
+      ['dependents', '--target', 'a/../../b.ts'],
+      ['dependents', '--target', 'a\\\\b.ts'],
     ]) {
       expect(parseCodeQueryArgs(args)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }
@@ -217,7 +221,7 @@ describe('code command output', () => {
       ...report,
       query: 'callers',
       symbols: [],
-      calls: [{ path: 'src/a.ts', startLine: 9 }],
+      calls: [{ path: 'src/a.ts', startLine: 9, resolution: 'heuristic' }],
       unrecordedPaths: ['src/old.ts'],
       unrecordedTruncated: true,
     };
@@ -230,7 +234,7 @@ describe('code command output', () => {
       ...report,
       query: 'dependents',
       symbols: [],
-      dependents: [{ path: 'src/a.ts', specifier: './b.js' }],
+      dependents: [{ path: 'src/a.ts', specifier: './b.js', resolution: 'heuristic' }],
     };
     const printedDependents = formatStructuralQuery(dependents);
     expect(printedDependents).toContain('src/a.ts -> ./b.js');

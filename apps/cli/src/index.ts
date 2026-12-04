@@ -472,7 +472,7 @@ Commands:
   index job list [--json]                List durable index jobs with reuse, embedding and failure detail
   index space [--json]                   Report logical canonical-space counts, never physical bytes
   code index [--path <root>] [--ref <ref>] Store one structural generation for a promoted canonical ref
-  code query symbols|summary [--path <root>] Answer a structural query from a stored generation, pinned
+  code query symbols|summary|callers|dependents [--path <root>] Answer a structural query from a stored generation, pinned
   code impact --base <ref>               Compare two stored generations and report what the change touches
   code retention plan --keep <n>        Plan which stored generations a reference check allows to go
   code retention delete <generation-id> Delete one unreferenced generation, refusing while it is pinned

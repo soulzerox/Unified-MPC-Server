@@ -144,6 +144,15 @@ const structuralQueryLocationSchema = {
   ref: z.string().trim().min(1).max(1024).optional(),
   limit: z.number().int().min(1).max(500).default(DEFAULT_STRUCTURAL_QUERY_LIMIT),
 } as const;
+/**
+ * A generation stores `/`-separated repo-relative paths only, so an absolute host path
+ * or a `..` segment can never name a stored file. Accepting one would answer a confident
+ * empty list instead of refusing the question.
+ */
+const repoRelativePathSchema = pathSchema.refine(
+  (value) => !/^(?:[A-Za-z]:[\\/]|\/)/u.test(value) && !value.includes('\\') && !value.split('/').includes('..'),
+  'Path must be repo-relative',
+);
 export const codeQuerySchema = z.union([
   z.object({
     ...structuralQueryLocationSchema,
@@ -163,7 +172,7 @@ export const codeQuerySchema = z.union([
   z.object({
     ...structuralQueryLocationSchema,
     query: z.literal('dependents'),
-    targetPath: pathSchema,
+    targetPath: repoRelativePathSchema,
   }).strict(),
 ]);
 export const codeImpactSchema = z.object({

@@ -1105,6 +1105,39 @@ structural impact refs/heads/base..refs/remotes/origin/main
   missing from the head generation 1: src/parser.ts
 ```
 
+### `unified-mpc code review --base <ref> [options]`
+
+Compares the same two stored generations as `code impact` and answers what a review
+should inspect: the symbols that appeared, vanished, moved range or changed export,
+then one bounded list of leads per changed path.
+
+- `--base <ref>` is required and `--ref` names the head; both must be promoted
+  canonical refs with a stored generation, exactly as `code impact`.
+- `--limit <n>` bounds changed paths, each target's symbol changes and each
+  target's leads (default 50, accepted range 1–500).
+- Leads are labelled `imports`, `calls`, `same-name-definition` or `likely-test`.
+  Every one is one hop and heuristic: stored records carry names and ranges, not
+  bodies, so a symbol with an unchanged identity is never claimed as a body edit.
+- A removed file stays a target with its base symbols and its still-live importers.
+- `calls unrecorded in` names files whose generation predates call-site recording,
+  so an empty caller list is not proof that nothing calls the symbol.
+- Exit `0` on success, `1` when either identity refuses or a read fails, `2` for
+  argument errors.
+
+```bash
+$ unified-mpc code review --base refs/heads/base --limit 20
+structural review refs/heads/base..refs/remotes/origin/main
+  changes 2
+  modified src/document.ts
+    moved parse 40-58 to 42-60
+    added formatDocument
+    likely-test src/document.test.ts imports
+    calls src/parser.ts:12 parse
+  removed src/parser.ts
+  missing from the head generation 1: src/parser.ts
+  basis stored symbols, imports and calls; every relation is one hop and heuristic
+```
+
 ### `unified-mpc code status [options]`
 
 Lists the structural generations this repository has stored, newest write first. Read-only: it is

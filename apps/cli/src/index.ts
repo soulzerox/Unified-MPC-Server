@@ -189,6 +189,7 @@ import {
 import { createCanonicalGitSource } from './runtime/canonical-git-source.js';
 import { resolveStructuralIdentity } from './runtime/structural-identity.js';
 import { runStructuralImpact } from './runtime/structural-impact.js';
+import { runStructuralReview } from './runtime/structural-review.js';
 import { parseGateArgs, type GateCheckCommand } from './commands/gate.js';
 import { runCloseGate, type CloseGatePorts } from './commands/gate-command.js';
 import {
@@ -206,6 +207,7 @@ import {
   parseCodeIndexArgs,
   parseCodeQueryArgs,
   parseCodeRetentionArgs,
+  parseCodeReviewArgs,
   parseCodeStatusArgs,
   runCodeCommand,
   type CodeCommand,
@@ -214,6 +216,7 @@ import {
   type StructuralIndexReport,
   type StructuralQueryReport,
   type StructuralRetentionReport,
+  type StructuralReviewReport,
   type StructuralStatusReport,
 } from './commands/code-intelligence.js';
 
@@ -342,6 +345,12 @@ export interface CliDependencies {
     readonly headRef: string;
     readonly limit: number;
   }): Promise<StructuralImpactReport>;
+  structuralReview?(input: {
+    readonly path: string;
+    readonly baseRef: string;
+    readonly headRef: string;
+    readonly limit: number;
+  }): Promise<StructuralReviewReport>;
   indexJobList?(input: {
     readonly workspaceId?: string;
     readonly limit?: number;
@@ -408,9 +417,10 @@ export function parseCliArgs(args: readonly string[]): Result<CliCommand> {
     if (args[1] === 'index') return parseCodeIndexArgs(args.slice(2));
     if (args[1] === 'query') return parseCodeQueryArgs(args.slice(2));
     if (args[1] === 'impact') return parseCodeImpactArgs(args.slice(2));
+    if (args[1] === 'review') return parseCodeReviewArgs(args.slice(2));
     if (args[1] === 'status') return parseCodeStatusArgs(args.slice(2));
     if (args[1] === 'retention') return parseCodeRetentionArgs(args.slice(2));
-    return err(appError('INVALID_INPUT', 'Usage: unified-mpc code index|query|impact|status|retention ...'));
+    return err(appError('INVALID_INPUT', 'Usage: unified-mpc code index|query|impact|review|status|retention ...'));
   }
   if (args[0] === 'index') {
     if (args[1] === 'status') return parseIndexStatusArgs(args.slice(1));
@@ -717,6 +727,7 @@ Commands:
     case 'code-index':
     case 'code-query':
     case 'code-impact':
+    case 'code-review':
     case 'code-status':
     case 'code-retention-plan':
     case 'code-retention-delete': {
@@ -726,6 +737,7 @@ Commands:
           ...(dependencies.structuralIndex === undefined ? {} : { index: dependencies.structuralIndex }),
           ...(dependencies.structuralQuery === undefined ? {} : { query: dependencies.structuralQuery }),
           ...(dependencies.structuralImpact === undefined ? {} : { impact: dependencies.structuralImpact }),
+          ...(dependencies.structuralReview === undefined ? {} : { review: dependencies.structuralReview }),
           ...(dependencies.structuralStatus === undefined ? {} : { status: dependencies.structuralStatus }),
           ...(dependencies.structuralRetentionPlan === undefined
             ? {}
@@ -1537,6 +1549,24 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       const headIdentity = await resolveStructuralIdentity(root, input.headRef, dataPath);
       if (!headIdentity.ok) throw new Error(headIdentity.error.message);
       const answer = await runStructuralImpact({
+        store: new SqliteStructuralRecordStore(getWorkspaceState().database),
+        base: baseIdentity.value,
+        head: headIdentity.value,
+        limit: input.limit,
+      });
+      if (!answer.ok) throw new Error(answer.error.message);
+      return answer.value;
+    },
+    structuralReview: async (input): Promise<StructuralReviewReport> => {
+      const dataPath = resolveDataPathFromShared();
+      const root = path.resolve(input.path);
+      // The same identity rules as impact, for the same reason: a change set is only
+      // meaningful between two generations the canonical stores describe.
+      const baseIdentity = await resolveStructuralIdentity(root, input.baseRef, dataPath);
+      if (!baseIdentity.ok) throw new Error(baseIdentity.error.message);
+      const headIdentity = await resolveStructuralIdentity(root, input.headRef, dataPath);
+      if (!headIdentity.ok) throw new Error(headIdentity.error.message);
+      const answer = await runStructuralReview({
         store: new SqliteStructuralRecordStore(getWorkspaceState().database),
         base: baseIdentity.value,
         head: headIdentity.value,

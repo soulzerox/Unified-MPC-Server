@@ -43,7 +43,7 @@ import type {
 } from '@unified-mpc/application';
 import { z } from 'zod';
 import type { StructuralQueryReport } from '@unified-mpc/code-intelligence/structural-query-report';
-import type { ImpactReport, StructuralChangeSet } from '@unified-mpc/code-intelligence';
+import type { ImpactReport, ReviewEvidenceReport, StructuralChangeSet } from '@unified-mpc/code-intelligence';
 import type { ContextEconomyRuntime } from '../context-economy.js';
 
 export interface WorkspaceInfoPort {
@@ -376,6 +376,29 @@ export type CodeImpactOutcome =
   | { readonly ok: true; readonly report: CodeImpactReport }
   | { readonly ok: false; readonly reason: 'error'; readonly message: string };
 
+/**
+ * The review port: the same two stored generations `impact` compares, asked a different
+ * question. Both refs are promoted canonical refs; there is no newest-generation fallback.
+ */
+export type CodeReviewInput = {
+  readonly workspaceId: string;
+  /** The base ref to compare against; the head is `ref`. */
+  readonly baseRef: string;
+  readonly ref?: string;
+  readonly limit: number;
+};
+
+export type CodeReviewReport = {
+  readonly baseRef: string;
+  readonly headRef: string;
+  readonly changeSet: StructuralChangeSet;
+  readonly evidence: ReviewEvidenceReport;
+};
+
+export type CodeReviewOutcome =
+  | { readonly ok: true; readonly report: CodeReviewReport }
+  | { readonly ok: false; readonly reason: 'error'; readonly message: string };
+
 export interface McpApplicationServices {
   /** Host platform selected by the composition root; tests may inject a deterministic profile. */
   readonly platform?: NodeJS.Platform;  readonly runtimeStatePath?: string;
@@ -409,6 +432,8 @@ export interface McpApplicationServices {
     impact(input: CodeImpactInput): Promise<CodeImpactOutcome>;
     /** Optional: a runtime without the structural store leaves pre-edit evidence unavailable. */
     fileEvidence?(input: CodeFileEvidenceInput): Promise<CodeFileEvidenceOutcome>;
+    /** Optional: a runtime without the structural store leaves review evidence unavailable. */
+    review?(input: CodeReviewInput): Promise<CodeReviewOutcome>;
   };
   /** Read-only durable Thai-RAG index-job history (#210 §11); the exposing tool bounds the response. */
   readonly ragIndexJobList?: (input: RagIndexJobHistoryQuery) => Promise<RagIndexJobHistory>;

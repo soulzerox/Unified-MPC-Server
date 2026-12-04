@@ -4,6 +4,7 @@ import {
   MAX_RETENTION_KEEP,
   isRepoRelativePath,
   type ImpactReport,
+  type ReviewEvidenceReport,
   type StructuralChangeSet,
   type StructuralQueryKind,
   type StructuralQueryReport,
@@ -35,6 +36,8 @@ const CODE_RETENTION_USAGE = 'Usage: unified-mpc code retention plan --keep <n> 
   + ' | code retention delete <generation-id> [--path <root>] [--ref <ref>] [--json]';
 const CODE_IMPACT_USAGE = 'Usage: unified-mpc code impact --base <ref> [--path <root>] [--ref <ref>]'
   + ' [--limit <n>] [--json]';
+const CODE_REVIEW_USAGE = 'Usage: unified-mpc code review --base <ref> [--path <root>] [--ref <ref>]'
+  + ' [--limit <n>] [--json]';
 const CODE_STATUS_USAGE = 'Usage: unified-mpc code status [--limit <n>] [--path <root>] [--ref <ref>] [--json]';
 
 export interface CodeIndexCommand {
@@ -60,7 +63,7 @@ export interface CodeQueryCommand {
 }
 
 export type CodeCommand = CodeIndexCommand | CodeQueryCommand | CodeImpactCommand
-  | CodeRetentionPlanCommand | CodeRetentionDeleteCommand | CodeStatusCommand;
+  | CodeReviewCommand | CodeRetentionPlanCommand | CodeRetentionDeleteCommand | CodeStatusCommand;
 
 /**
  * `code status`: which structural generations this repository has stored.
@@ -81,6 +84,16 @@ export interface CodeStatusCommand {
 export interface CodeImpactCommand {
   readonly kind: 'code-impact';
   /** The generation the caller compares against; the head is `ref`. */
+  readonly baseRef: string;
+  readonly path?: string;
+  readonly ref?: string;
+  readonly limit: number;
+  readonly json: boolean;
+}
+
+/** Same two refs as `impact`, asked what a review of the change should look at. */
+export interface CodeReviewCommand {
+  readonly kind: 'code-review';
   readonly baseRef: string;
   readonly path?: string;
   readonly ref?: string;
@@ -172,6 +185,14 @@ export interface StructuralImpactReport {
   readonly headRef: string;
   readonly changeSet: StructuralChangeSet;
   readonly impact: ImpactReport;
+}
+
+/** The review answer: the same change set, plus what the stored evidence says about it. */
+export interface StructuralReviewReport {
+  readonly baseRef: string;
+  readonly headRef: string;
+  readonly changeSet: StructuralChangeSet;
+  readonly evidence: ReviewEvidenceReport;
 }
 
 function readValue(args: readonly string[], index: number, usage: string): Result<{ value: string; next: number }> {
@@ -391,8 +412,14 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
 
 const GENERATION_ID = /^sha256:[0-9a-f]{64}$/u;
 
-/** `code impact --base <ref>`: diff two stored generations, then ask what changed. */
-export function parseCodeImpactArgs(args: readonly string[]): Result<CodeImpactCommand> {
+/** The parser `code impact` and `code review` share: same refs, same bounds, one shape. */
+function parseChangeArgs(args: readonly string[], usage: string): Result<{
+  readonly baseRef: string;
+  readonly path?: string;
+  readonly ref?: string;
+  readonly limit: number;
+  readonly json: boolean;
+}> {
   let baseRef: string | undefined;
   let root: string | undefined;
   let ref: string | undefined;
@@ -402,48 +429,59 @@ export function parseCodeImpactArgs(args: readonly string[]): Result<CodeImpactC
   while (index < args.length) {
     const argument = args[index]!;
     if (argument === '--json') {
-      if (json) return err(appError('INVALID_INPUT', CODE_IMPACT_USAGE));
+      if (json) return err(appError('INVALID_INPUT', usage));
       json = true;
       index += 1;
       continue;
     }
     if (argument === '--base' || argument === '--path' || argument === '--ref' || argument === '--limit') {
-      const read = readValue(args, index, CODE_IMPACT_USAGE);
+      const read = readValue(args, index, usage);
       if (!read.ok) return read;
       const value = read.value.value;
       if (argument === '--limit') {
-        if (limit !== undefined) return err(appError('INVALID_INPUT', CODE_IMPACT_USAGE));
-        if (!/^\d+$/.test(value)) return err(appError('INVALID_INPUT', CODE_IMPACT_USAGE));
+        if (limit !== undefined) return err(appError('INVALID_INPUT', usage));
+        if (!/^\d+$/.test(value)) return err(appError('INVALID_INPUT', usage));
         const parsed = Number(value);
         if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_QUERY_LIMIT) {
           return err(appError('INVALID_INPUT', `--limit must be an integer between 1 and ${MAX_QUERY_LIMIT}`));
         }
         limit = parsed;
       } else if (argument === '--base') {
-        if (baseRef !== undefined) return err(appError('INVALID_INPUT', CODE_IMPACT_USAGE));
+        if (baseRef !== undefined) return err(appError('INVALID_INPUT', usage));
         baseRef = value;
       } else if (argument === '--path') {
-        if (root !== undefined) return err(appError('INVALID_INPUT', CODE_IMPACT_USAGE));
+        if (root !== undefined) return err(appError('INVALID_INPUT', usage));
         root = value;
       } else {
-        if (ref !== undefined) return err(appError('INVALID_INPUT', CODE_IMPACT_USAGE));
+        if (ref !== undefined) return err(appError('INVALID_INPUT', usage));
         ref = value;
       }
       index = read.value.next;
       continue;
     }
-    return err(appError('INVALID_INPUT', CODE_IMPACT_USAGE));
+    return err(appError('INVALID_INPUT', usage));
   }
   // A diff against nothing is not a default: the base generation must be named.
-  if (baseRef === undefined) return err(appError('INVALID_INPUT', CODE_IMPACT_USAGE));
+  if (baseRef === undefined) return err(appError('INVALID_INPUT', usage));
   return ok({
-    kind: 'code-impact',
     baseRef,
     limit: limit ?? DEFAULT_STRUCTURAL_QUERY_LIMIT,
     json,
     ...(root === undefined ? {} : { path: root }),
     ...(ref === undefined ? {} : { ref }),
   });
+}
+
+/** `code impact --base <ref>`: diff two stored generations, then ask what changed. */
+export function parseCodeImpactArgs(args: readonly string[]): Result<CodeImpactCommand> {
+  const parsed = parseChangeArgs(args, CODE_IMPACT_USAGE);
+  return parsed.ok ? ok({ kind: 'code-impact', ...parsed.value }) : parsed;
+}
+
+/** `code review --base <ref>`: the same change set, asked what a review should look at. */
+export function parseCodeReviewArgs(args: readonly string[]): Result<CodeReviewCommand> {
+  const parsed = parseChangeArgs(args, CODE_REVIEW_USAGE);
+  return parsed.ok ? ok({ kind: 'code-review', ...parsed.value }) : parsed;
 }
 
 /** `code retention plan --keep <n>`: the reference-aware plan, not a deletion. */
@@ -737,6 +775,46 @@ export function formatStructuralImpact(report: StructuralImpactReport): string {
   return lines.join('\n');
 }
 
+/** `code review`: the change set, then the symbols and leads a reviewer should inspect. */
+export function formatStructuralReview(report: StructuralReviewReport): string {
+  const { changeSet, evidence } = report;
+  const lines = [`structural review ${report.baseRef}..${report.headRef}`];
+  lines.push(`  changes ${changeSet.changes.length}${changeSet.truncated ? ' (truncated)' : ''}`);
+  for (const target of evidence.targets) {
+    lines.push(`  ${target.change} ${target.path}`);
+    for (const change of target.symbolChanges) {
+      if (change.change === 'moved') {
+        lines.push(`    moved ${change.name} ${change.from!.startLine}-${change.from!.endLine} to ${change.to!.startLine}-${change.to!.endLine}`);
+      } else if (change.change === 'export-changed') {
+        lines.push(`    export-changed ${change.name} exported=${change.exported}`);
+      } else {
+        lines.push(`    ${change.change} ${change.name}`);
+      }
+    }
+    if (target.symbolChangesTruncated) lines.push('    symbol changes truncated');
+    for (const hit of target.related) {
+      lines.push(`    ${hit.relation} ${hit.path}${hit.line === undefined ? '' : `:${hit.line}`} ${hit.detail}`);
+    }
+    if (target.relatedTruncated) lines.push('    leads truncated');
+    if (target.parseError !== undefined) lines.push(`    unparsed: ${target.parseError}`);
+  }
+  if (evidence.missingPaths.length > 0) {
+    lines.push(`  missing from the head generation ${evidence.missingPaths.length}${evidence.missingTruncated ? '+' : ''}`
+      + `: ${evidence.missingPaths.slice(0, 10).join(', ')}`);
+  }
+  if (evidence.unparsedPaths.length > 0) {
+    lines.push(`  unparsed while scanning leads ${evidence.unparsedPaths.length}${evidence.unparsedTruncated ? '+' : ''}`
+      + `: ${evidence.unparsedPaths.slice(0, 10).join(', ')}`);
+  }
+  if (evidence.callsUnrecordedPaths.length > 0) {
+    lines.push(`  calls unrecorded in ${evidence.callsUnrecordedPaths.length}${evidence.callsUnrecordedTruncated ? '+' : ''}`
+      + `: ${evidence.callsUnrecordedPaths.slice(0, 10).join(', ')}`);
+  }
+  lines.push('  basis stored symbols, imports and calls; every relation is one hop and heuristic');
+  if (evidence.truncated) lines.push('truncated: raise --limit for the rest');
+  return lines.join('\n');
+}
+
 export interface CodeCommandDependencies {
   index?(input: { readonly path: string; readonly ref: string }): Promise<StructuralIndexReport>;
   status?(input: {
@@ -773,6 +851,12 @@ export interface CodeCommandDependencies {
     readonly headRef: string;
     readonly limit: number;
   }): Promise<StructuralImpactReport>;
+  review?(input: {
+    readonly path: string;
+    readonly baseRef: string;
+    readonly headRef: string;
+    readonly limit: number;
+  }): Promise<StructuralReviewReport>;
 }
 
 export async function runCodeCommand(
@@ -857,6 +941,25 @@ export async function runCodeCommand(
         limit: command.limit,
       });
       write(command.json ? JSON.stringify(report, null, 2) : formatStructuralImpact(report));
+      return 0;
+    } catch (error) {
+      writeError(error instanceof Error ? error.message : String(error));
+      return 1;
+    }
+  }
+  if (command.kind === 'code-review') {
+    if (dependencies.review === undefined) {
+      writeError('Structural review service is not available');
+      return 1;
+    }
+    try {
+      const report = await dependencies.review({
+        path,
+        baseRef: command.baseRef,
+        headRef: ref,
+        limit: command.limit,
+      });
+      write(command.json ? JSON.stringify(report, null, 2) : formatStructuralReview(report));
       return 0;
     } catch (error) {
       writeError(error instanceof Error ? error.message : String(error));

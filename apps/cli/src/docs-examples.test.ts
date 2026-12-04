@@ -22,6 +22,7 @@ import type {
   StructuralIndexReport,
   StructuralQueryReport,
   StructuralRetentionReport,
+  StructuralReviewReport,
   StructuralStatusReport,
 } from './commands/code-intelligence.js';
 
@@ -99,6 +100,7 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc code index(?:\s|$)/, kind: 'code-index', dispatch: 'structuralIndex' },
   { pattern: /^unified-mpc code query(?:\s|$)/, kind: 'code-query', dispatch: 'structuralQuery' },
   { pattern: /^unified-mpc code impact(?:\s|$)/, kind: 'code-impact', dispatch: 'structuralImpact' },
+  { pattern: /^unified-mpc code review(?:\s|$)/, kind: 'code-review', dispatch: 'structuralReview' },
   { pattern: /^unified-mpc code status(?:\s|$)/, kind: 'code-status', dispatch: 'structuralStatus' },
   { pattern: /^unified-mpc code retention plan(?:\s|$)/, kind: 'code-retention-plan', dispatch: 'structuralRetentionPlan' },
   { pattern: /^unified-mpc code retention delete(?:\s|$)/, kind: 'code-retention-delete', dispatch: 'structuralGenerationDelete' },
@@ -363,6 +365,24 @@ function replayDependencies(calls: string[]): CliDependencies {
           truncated: false,
           unparsedPaths: [],
           unparsedTruncated: false,
+        },
+      };
+    },
+    structuralReview: async (): Promise<StructuralReviewReport> => {
+      calls.push('structuralReview');
+      return {
+        baseRef: 'refs/heads/base',
+        headRef: 'refs/remotes/origin/main',
+        changeSet: { changes: [], truncated: false },
+        evidence: {
+          targets: [],
+          truncated: false,
+          missingPaths: [],
+          missingTruncated: false,
+          unparsedPaths: [],
+          unparsedTruncated: false,
+          callsUnrecordedPaths: [],
+          callsUnrecordedTruncated: false,
         },
       };
     },

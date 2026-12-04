@@ -330,6 +330,27 @@ export function createRuntimeSuccessServices(calls: string[]): McpApplicationSer
           },
         };
       },
+      async review() {
+        calls.push('codeIntelligence.review');
+        return {
+          ok: true as const,
+          report: {
+            baseRef: 'refs/heads/main',
+            headRef: 'refs/heads/main',
+            changeSet: { changes: [], truncated: false },
+            evidence: {
+              targets: [],
+              truncated: false,
+              missingPaths: [],
+              missingTruncated: false,
+              unparsedPaths: [],
+              unparsedTruncated: false,
+              callsUnrecordedPaths: [],
+              callsUnrecordedTruncated: false,
+            },
+          },
+        };
+      },
     },
     mergePolicy: {
       async getByRepository() {

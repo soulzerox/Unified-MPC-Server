@@ -1105,6 +1105,28 @@ structural impact refs/heads/base..refs/remotes/origin/main
   missing from the head generation 1: src/parser.ts
 ```
 
+### `unified-mpc code status [options]`
+
+Lists the structural generations this repository has stored, newest write first. Read-only: it is
+the operator's answer to "what can a query still read here?", which a query refusal alone cannot give.
+
+- `--limit <n>` bounds the page (1–2 000, default 50). `--path` and `--ref` resolve the checkout and
+  the promoted ref, exactly as for `code index`; the ref only selects the repository, it never
+  filters a generation.
+- Each line names the generation id, ref, commit, write time, file count, skipped count when the
+  generation recorded coverage (marked `(truncated)` when the stored list was capped), and schema
+  version.
+- `truncated` means the store returned a full page, so more generations may exist. An empty store
+  says so instead of printing an empty list.
+- This command removes nothing and indexes nothing.
+
+```bash
+$ unified-mpc code status --limit 5
+structural generations for repo:v1:… (2)
+  sha256:… refs/remotes/origin/main 4f2a… written 2026-12-04T10:00:00.000Z files 42 skipped 3 schema 1
+  sha256:… refs/remotes/origin/feature 1c07… written 2026-12-03T18:20:00.000Z files 40 schema 1
+```
+
 ### `unified-mpc code retention plan --keep <n> [options]`
 
 Reports which stored generations a reference check would allow to be dropped, and which are held.

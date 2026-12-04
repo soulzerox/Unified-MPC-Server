@@ -35,6 +35,7 @@ const CODE_RETENTION_USAGE = 'Usage: unified-mpc code retention plan --keep <n> 
   + ' | code retention delete <generation-id> [--path <root>] [--ref <ref>] [--json]';
 const CODE_IMPACT_USAGE = 'Usage: unified-mpc code impact --base <ref> [--path <root>] [--ref <ref>]'
   + ' [--limit <n>] [--json]';
+const CODE_STATUS_USAGE = 'Usage: unified-mpc code status [--limit <n>] [--path <root>] [--ref <ref>] [--json]';
 
 export interface CodeIndexCommand {
   readonly kind: 'code-index';
@@ -59,7 +60,23 @@ export interface CodeQueryCommand {
 }
 
 export type CodeCommand = CodeIndexCommand | CodeQueryCommand | CodeImpactCommand
-  | CodeRetentionPlanCommand | CodeRetentionDeleteCommand;
+  | CodeRetentionPlanCommand | CodeRetentionDeleteCommand | CodeStatusCommand;
+
+/**
+ * `code status`: which structural generations this repository has stored.
+ *
+ * Read-only and bounded, and the ref only resolves the repository the generations
+ * belong to — it never selects or filters a generation. A generation is stored once per
+ * identity and stays until a guarded delete, so this is the operator's view of what a
+ * query can still answer.
+ */
+export interface CodeStatusCommand {
+  readonly kind: 'code-status';
+  readonly path?: string;
+  readonly ref?: string;
+  readonly limit: number;
+  readonly json: boolean;
+}
 
 export interface CodeImpactCommand {
   readonly kind: 'code-impact';
@@ -119,6 +136,28 @@ export interface StructuralRetentionReport {
 
 export interface StructuralDeletionReport {
   readonly generationId: string;
+}
+
+/** One stored generation, as `code status` lists it. */
+export interface StructuralStatusEntry {
+  readonly generationId: string;
+  readonly ref: string;
+  readonly commitSha: string;
+  readonly writtenAt: string;
+  readonly schemaVersion: number;
+  readonly fileCount: number;
+  /** Absent when the generation predates coverage recording, never "nothing was skipped". */
+  readonly skippedCount?: number;
+  /** The stored skipped list was capped, so `skippedCount` is not the whole set. */
+  readonly skippedTruncated?: boolean;
+}
+
+export interface StructuralStatusReport {
+  readonly repositoryId: string;
+  /** Newest `writtenAt` first, at most `limit` entries. */
+  readonly generations: readonly StructuralStatusEntry[];
+  /** The store returned a full page, so more generations may exist beyond it. */
+  readonly truncated: boolean;
 }
 
 /**
@@ -189,6 +228,53 @@ export function parseCodeIndexArgs(args: readonly string[]): Result<CodeIndexCom
     json: shared.value.json,
     ...(shared.value.path === undefined ? {} : { path: shared.value.path }),
     ...(shared.value.ref === undefined ? {} : { ref: shared.value.ref }),
+  });
+}
+
+export function parseCodeStatusArgs(args: readonly string[]): Result<CodeStatusCommand> {
+  let limit: number | undefined;
+  let root: string | undefined;
+  let ref: string | undefined;
+  let json = false;
+  let index = 0;
+  while (index < args.length) {
+    const argument = args[index]!;
+    if (argument === '--json') {
+      if (json) return err(appError('INVALID_INPUT', CODE_STATUS_USAGE));
+      json = true;
+      index += 1;
+      continue;
+    }
+    if (argument === '--limit' || argument === '--path' || argument === '--ref') {
+      const read = readValue(args, index, CODE_STATUS_USAGE);
+      if (!read.ok) return read;
+      const value = read.value.value;
+      if (argument === '--limit') {
+        if (limit !== undefined) return err(appError('INVALID_INPUT', CODE_STATUS_USAGE));
+        if (!/^\d+$/.test(value)) return err(appError('INVALID_INPUT', CODE_STATUS_USAGE));
+        const parsed = Number(value);
+        if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_READ_LIMIT) {
+          return err(appError('INVALID_INPUT', `--limit must be an integer between 1 and ${MAX_READ_LIMIT}`));
+        }
+        limit = parsed;
+      } else if (argument === '--path') {
+        if (root !== undefined) return err(appError('INVALID_INPUT', CODE_STATUS_USAGE));
+        root = value;
+      } else {
+        if (ref !== undefined) return err(appError('INVALID_INPUT', CODE_STATUS_USAGE));
+        ref = value;
+      }
+      index = read.value.next;
+      continue;
+    }
+    return err(appError('INVALID_INPUT', CODE_STATUS_USAGE));
+  }
+  return ok({
+    kind: 'code-status',
+    limit: limit ?? DEFAULT_STRUCTURAL_QUERY_LIMIT,
+    json,
+    ...(root === undefined ? {} : { path: root }),
+    ...(ref === undefined ? {} : { ref }),
   });
 }
 
@@ -592,6 +678,22 @@ export function formatStructuralQuery(report: StructuralQueryReport): string {
   return lines.join('\n');
 }
 
+export function formatStructuralStatus(report: StructuralStatusReport): string {
+  const lines = [`structural generations for ${report.repositoryId} (${report.generations.length})`];
+  if (report.generations.length === 0) {
+    lines.push('no structural generation is stored for this repository: run `unified-mpc code index` for a promoted ref');
+  }
+  for (const entry of report.generations) {
+    const skippedCap = entry.skippedTruncated === true ? ' (truncated)' : '';
+    const skipped = entry.skippedCount === undefined ? '' : ` skipped ${entry.skippedCount}${skippedCap}`;
+    lines.push(`  ${entry.generationId} ${entry.ref} ${entry.commitSha} written ${entry.writtenAt}`
+      + ` files ${entry.fileCount}${skipped} schema ${entry.schemaVersion}`);
+  }
+  // A page that filled up cannot name everything, so the list must not read as complete.
+  if (report.truncated) lines.push('truncated: more generations may exist beyond the page this listing inspected');
+  return lines.join('\n');
+}
+
 export function formatStructuralRetention(report: StructuralRetentionReport): string {
   const lines = [
     `structural retention for ${report.repositoryId}`,
@@ -637,6 +739,11 @@ export function formatStructuralImpact(report: StructuralImpactReport): string {
 
 export interface CodeCommandDependencies {
   index?(input: { readonly path: string; readonly ref: string }): Promise<StructuralIndexReport>;
+  status?(input: {
+    readonly path: string;
+    readonly ref: string;
+    readonly limit: number;
+  }): Promise<StructuralStatusReport>;
   query?(input: {
     readonly path: string;
     readonly ref: string;
@@ -684,6 +791,20 @@ export async function runCodeCommand(
     try {
       const report = await dependencies.index({ path, ref });
       write(command.json ? JSON.stringify(report, null, 2) : formatStructuralIndex(report));
+      return 0;
+    } catch (error) {
+      writeError(error instanceof Error ? error.message : String(error));
+      return 1;
+    }
+  }
+  if (command.kind === 'code-status') {
+    if (dependencies.status === undefined) {
+      writeError('Structural status service is not available');
+      return 1;
+    }
+    try {
+      const report = await dependencies.status({ path, ref, limit: command.limit });
+      write(command.json ? JSON.stringify(report, null, 2) : formatStructuralStatus(report));
       return 0;
     } catch (error) {
       writeError(error instanceof Error ? error.message : String(error));

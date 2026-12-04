@@ -70,7 +70,6 @@ describe('parseCodeQueryArgs', () => {
       ['dependents', '--target', 'src/b.ts', '--name', 'run'],
       ['dependents', '--target', '/abs/b.ts'],
       ['dependents', '--target', 'a/../../b.ts'],
-      ['dependents', '--target', 'a\\\\b.ts'],
       ['callers', '--name', '   '],
       ['dependents', '--target', '   '],
       // The store refuses `.`, `..` and empty segments; a target with one names
@@ -82,6 +81,14 @@ describe('parseCodeQueryArgs', () => {
     ]) {
       expect(parseCodeQueryArgs(args)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }
+    // A backslash is a legal POSIX filename character and the store keeps such a path
+    // verbatim, so refusing it would make a stored file unqueryable.
+    expect(parseCodeQueryArgs(['dependents', '--target', 'a\\b.ts'])).toMatchObject({ ok: true });
+    // The MCP schema trims a name, so a padded one must answer the same here.
+    expect(parseCodeQueryArgs(['callers', '--name', ' run '])).toMatchObject({
+      ok: true,
+      value: { name: 'run' },
+    });
   });
 
   it('refuses a summary carrying a symbol filter', () => {

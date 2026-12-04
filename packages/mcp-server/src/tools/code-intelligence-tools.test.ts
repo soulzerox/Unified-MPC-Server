@@ -62,7 +62,9 @@ describe('code_query schema', () => {
     expect(parse({ workspaceId, query: 'dependents', targetPath: '/abs/b.ts' }).ok).toBe(false);
     expect(parse({ workspaceId, query: 'dependents', targetPath: 'C:\\\\repo\\\\b.ts' }).ok).toBe(false);
     expect(parse({ workspaceId, query: 'dependents', targetPath: 'a/../../b.ts' }).ok).toBe(false);
-    expect(parse({ workspaceId, query: 'dependents', targetPath: 'a\\\\b.ts' }).ok).toBe(false);
+    // A backslash is a legal POSIX filename character and the store keeps such a path
+    // verbatim, so refusing it would make a stored file unqueryable.
+    expect(parse({ workspaceId, query: 'dependents', targetPath: 'a\\b.ts' })).toMatchObject({ ok: true });
     // The store refuses `.`, `..` and empty segments, so a target carrying one names
     // nothing a generation holds and must refuse instead of answering empty.
     expect(parse({ workspaceId, query: 'dependents', targetPath: './src/b.ts' }).ok).toBe(false);

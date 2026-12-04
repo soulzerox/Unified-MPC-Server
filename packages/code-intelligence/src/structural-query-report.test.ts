@@ -4,6 +4,7 @@ import type {
   CallersReport,
   DependentsReport,
   ImportsAnswer,
+  ReferencesReport,
   RepoSummary,
   SkeletonAnswer,
   SymbolReport,
@@ -100,6 +101,36 @@ describe('composeStructuralQueryReport', () => {
       calls: [{ path: 'a.ts', startLine: 7, resolution: 'heuristic' }],
       unrecordedPaths: ['c.ts'],
       unrecordedTruncated: true,
+    });
+  });
+
+  it('projects a reference answer as one hit per file plus unrecorded files', () => {
+    const references: ReferencesReport = {
+      items: [{ path: 'a.ts', startLine: 3, resolution: 'heuristic' }],
+      truncated: true,
+      unparsedPaths: ['b.ts'],
+      unparsedTruncated: false,
+      unrecordedPaths: ['c.ts'],
+      unrecordedTruncated: false,
+    };
+    expect(composeStructuralQueryReport({
+      request: { query: 'references', name: 'Base', limit: 10 },
+      generationId,
+      answer: references,
+    })).toEqual({
+      query: 'references',
+      generationId,
+      symbols: [],
+      truncated: true,
+      unparsedPaths: ['b.ts'],
+      unparsedTruncated: false,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: 1,
+      languages: [],
+      references: [{ path: 'a.ts', startLine: 3, resolution: 'heuristic' }],
+      unrecordedPaths: ['c.ts'],
+      unrecordedTruncated: false,
     });
   });
 

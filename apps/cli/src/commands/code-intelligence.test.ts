@@ -56,6 +56,10 @@ describe('parseCodeQueryArgs', () => {
       ok: true,
       value: { kind: 'code-query', query: 'callers', name: 'run', limit: DEFAULT_STRUCTURAL_QUERY_LIMIT, json: false },
     });
+    expect(parseCodeQueryArgs(['references', '--name', 'Base'])).toEqual({
+      ok: true,
+      value: { kind: 'code-query', query: 'references', name: 'Base', limit: DEFAULT_STRUCTURAL_QUERY_LIMIT, json: false },
+    });
     expect(parseCodeQueryArgs(['dependents', '--target', 'src/b.ts', '--limit', '5'])).toEqual({
       ok: true,
       value: { kind: 'code-query', query: 'dependents', targetPath: 'src/b.ts', limit: 5, json: false },
@@ -65,6 +69,12 @@ describe('parseCodeQueryArgs', () => {
       ['callers', '--name', ''],
       ['callers', '--name', 'run', '--target', 'src/b.ts'],
       ['callers', '--name', 'run', '--path-prefix', 'src/'],
+      ['references'],
+      ['references', '--name', ''],
+      ['references', '--name', 'Base', '--target', 'src/b.ts'],
+      ['references', '--name', 'Base', '--path-prefix', 'src/'],
+      ['references', '--name', 'Base', '--file', 'src/a.ts'],
+      ['references', '--name', '   '],
       ['dependents'],
       ['dependents', '--target', ''],
       ['dependents', '--target', 'src/b.ts', '--name', 'run'],
@@ -289,6 +299,21 @@ describe('code command output', () => {
     expect(printedCallers).toContain('src/a.ts:9');
     expect(printedCallers).toContain('unrecorded calls in 1 (truncated): src/old.ts');
     expect(printedCallers).toContain('basis heuristic');
+
+    const references: StructuralQueryReport = {
+      ...report,
+      query: 'references',
+      symbols: [],
+      references: [{ path: 'src/a.ts', startLine: 12, resolution: 'heuristic' }],
+      unrecordedPaths: ['src/old.ts'],
+      unrecordedTruncated: false,
+    };
+    const printedReferences = formatStructuralQuery(references);
+    expect(printedReferences).toContain('structural references for ');
+    expect(printedReferences).toContain('src/a.ts:12');
+    expect(printedReferences).toContain('unrecorded references in 1: src/old.ts');
+    expect(printedReferences).toContain('basis heuristic');
+    expect(printedReferences).not.toContain('unrecorded calls in');
 
     const dependents: StructuralQueryReport = {
       ...report,

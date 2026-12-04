@@ -27,7 +27,7 @@ export type { StructuralQueryKind, StructuralQueryReport, StructuralSymbolLine }
 export { DEFAULT_STRUCTURAL_QUERY_LIMIT };
 
 const CODE_INDEX_USAGE = 'Usage: unified-mpc code index [--path <root>] [--ref <ref>] [--json]';
-const CODE_QUERY_USAGE = 'Usage: unified-mpc code query symbols|summary|callers|dependents|imports|callees|skeleton [--path <root>] [--ref <ref>]'
+const CODE_QUERY_USAGE = 'Usage: unified-mpc code query symbols|summary|callers|references|dependents|imports|callees|skeleton [--path <root>] [--ref <ref>]'
   + ' [--name <name>] [--path-prefix <prefix>] [--target <repo-relative path>] [--file <repo-relative path>]'
   + ' [--limit <n>] [--json]';
 const CODE_RETENTION_USAGE = 'Usage: unified-mpc code retention plan --keep <n> [--limit <n>]'
@@ -194,7 +194,7 @@ export function parseCodeIndexArgs(args: readonly string[]): Result<CodeIndexCom
 
 export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCommand> {
   const kind = args[0];
-  if (kind !== 'symbols' && kind !== 'summary' && kind !== 'callers' && kind !== 'dependents'
+  if (kind !== 'symbols' && kind !== 'summary' && kind !== 'callers' && kind !== 'references' && kind !== 'dependents'
     && kind !== 'imports' && kind !== 'callees' && kind !== 'skeleton') {
     return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
   }
@@ -266,7 +266,8 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
   const fileKinds = kind === 'imports' || kind === 'callees' || kind === 'skeleton';
   if (!fileKinds && filePath !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
   if (kind === 'symbols' && targetPath !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
-  if (kind === 'callers' && (name === undefined || pathPrefix !== undefined || targetPath !== undefined)) {
+  if ((kind === 'callers' || kind === 'references')
+    && (name === undefined || pathPrefix !== undefined || targetPath !== undefined)) {
     return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
   }
   if (kind === 'dependents' && (targetPath === undefined || name !== undefined || pathPrefix !== undefined)) {
@@ -482,6 +483,23 @@ export function formatStructuralQuery(report: StructuralQueryReport): string {
       lines.push(`unrecorded calls in ${unrecorded.length}${cap}: ${unrecorded.slice(0, 10).join(', ')}`);
     }
     lines.push('basis heuristic: a stored callee name is not a resolved declaration');
+    return lines.join('\n');
+  }
+  if (report.query === 'references') {
+    const references = report.references ?? [];
+    const lines = references.map((hit) => `${hit.path}:${hit.startLine}`);
+    lines.unshift(`structural references for ${report.generationId} (${references.length})`);
+    if (report.truncated) lines.push('truncated: raise --limit for the rest');
+    if (report.unparsedPaths.length > 0) {
+      lines.push(`unparsed ${report.unparsedPaths.length}${unparsedCap}: ${report.unparsedPaths.slice(0, 10).join(', ')}`);
+    }
+    const unrecorded = report.unrecordedPaths ?? [];
+    if (unrecorded.length > 0) {
+      const cap = report.unrecordedTruncated === true ? ' (truncated)' : '';
+      // Not looked at is a different statement from not mentioned.
+      lines.push(`unrecorded references in ${unrecorded.length}${cap}: ${unrecorded.slice(0, 10).join(', ')}`);
+    }
+    lines.push('basis heuristic: a stored name is not a resolved declaration');
     return lines.join('\n');
   }
   if (report.query === 'dependents') {

@@ -663,6 +663,22 @@ describe('CLI default dependency lifecycle', () => {
         expect(output).not.toContain('no record for this path');
         expect(output).not.toContain('calls were not recorded');
 
+        // A declaration is not a use, so only the calling file mentions `parse`.
+        const references = await runtime.services.codeIntelligence!.query({
+          workspaceId: workspaceRow.id,
+          query: 'references',
+          name: 'parse',
+          limit: 10,
+        });
+        expect(references).toMatchObject({
+          ok: true,
+          report: {
+            query: 'references',
+            references: [{ path: 'b.ts', startLine: 2, resolution: 'heuristic' }],
+            unrecordedPaths: [],
+          },
+        });
+
         // The local branch ref is not promoted, so an explicit heads/main query refuses.
         const localBranch = await runtime.services.codeIntelligence!.query({
           workspaceId: workspaceRow.id,

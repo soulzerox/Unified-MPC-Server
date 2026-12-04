@@ -999,15 +999,17 @@ A `skipped` line lists at most the first 10 stored paths, with ` …` when more
 were stored. The stored list is capped at 2 000 paths; `(truncated)` marks that
 cap, meaning more files were skipped than the list holds.
 
-### `unified-mpc code query symbols|summary|callers|dependents|imports|callees|skeleton [options]`
+### `unified-mpc code query symbols|summary|callers|references|dependents|imports|callees|skeleton [options]`
 
 - `symbols` answers symbol hits; `--name <name>` and `--path-prefix <prefix>`
   narrow them. `summary` answers file, symbol, unparsed and language counts, and
   refuses `--name` or `--path-prefix` as a misunderstanding of the query.
 - `callers --name <name>` answers the stored call sites of one callee name.
-  `dependents --target <repo-relative path>` answers the files whose stored import
-  specifier names that path. Both are scope-checked: a missing or empty scope, or a
-  scope the kind does not use, is refused instead of dropped. An absolute, `.`, `..`
+  `references --name <name>` answers the files that mention one identifier, one hit per
+  file at the first line it mentions it. `dependents --target <repo-relative path>`
+  answers the files whose stored import specifier names that path. All are scope-checked:
+  a missing or empty scope, or a scope the kind does not use, is refused instead of
+  dropped. An absolute, `.`, `..`
   or empty-segment `--target` is refused, because such a target could only match
   nothing. A literal backslash or a top-level `C:`-named file is allowed: a POSIX
   filename may contain either and the store keeps such a path verbatim. `imports`,
@@ -1030,22 +1032,24 @@ cap, meaning more files were skipped than the list holds.
   stored before call recording (`calls were not recorded …`, meaning "not looked at"),
   and a file that genuinely calls nothing. A file whose parse failed names itself on
   an `unparsed` line, so its list may be short.
-- `callers`, `dependents`, `imports` and `callees` are `heuristic`. A stored callee name or
-  unresolved specifier is a lead, not a resolved edge: `callers` prints a `basis heuristic`
-  line, and `dependents`, `imports` and `callees` also do. A generation that predates call
-  recording names itself on an `unrecorded calls in …` line for `callers`, and on a
-  `calls were not recorded in this generation …` line for `callees`; both mean "not looked
-  at", never "not called". `unparsed` lists files whose parse failed, so their answer may
+- `callers`, `references`, `dependents`, `imports` and `callees` are `heuristic`. A stored callee name,
+  identifier or unresolved specifier is a lead, not a resolved edge: `callers` prints a
+  `basis heuristic` line, and `references`, `dependents`, `imports` and `callees` also do.
+  A generation that predates call recording names itself on an `unrecorded calls in …` line
+  for `callers`, and on a `calls were not recorded in this generation …` line for `callees`;
+  both mean "not looked at", never "not called". A generation that predates reference
+  recording names itself on an `unrecorded references in …` line, which means "not looked
+  at", never "not mentioned". `unparsed` lists files whose parse failed, so their answer may
   be short.
-- `--limit <n>` bounds a `symbols`, `callers`, `dependents`, `imports`, `callees` or
-  `skeleton` answer (default 50, accepted range 1–2 000). An out-of-range or
+- `--limit <n>` bounds a `symbols`, `callers`, `references`, `dependents`, `imports`,
+  `callees` or `skeleton` answer (default 50, accepted range 1–2 000). An out-of-range or
   repeated `--limit` is refused at parse time, before the pin is taken and the
   generation is read.
 - `--path` and `--ref` behave as they do for `code index`, and the same identity
   rules apply.
 - A capped answer is never presented as complete: `truncated` says the symbol,
-  call, dependent, import, callee or skeleton list was cut, or for a summary that the
-  language breakdown was cut, and `(truncated)` on an `unparsed` or `unrecorded`
+  call, reference, dependent, import, callee or skeleton list was cut, or for a summary
+  that the language breakdown was cut, and `(truncated)` on an `unparsed` or `unrecorded`
   line says that list was capped too.
 - Exit `0` on success, `1` when the query refuses or fails, `2` for argument
   errors.

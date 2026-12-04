@@ -174,6 +174,33 @@ describe('runStructuralQuery', () => {
     });
   });
 
+  it('answers references for an identifier and says when references were never recorded', async () => {
+    const mentioning: SourceStructuralRecord = {
+      ...record('src/a.ts', ['alpha']),
+      references: [{ name: 'Base', startLine: 4 }],
+    };
+    const old: SourceStructuralRecord = record('src/b.ts', ['beta']);
+    delete (old as { references?: unknown }).references;
+    const { store } = fakeStore([mentioning, old]);
+    const { registry } = fakeRegistry();
+
+    const result = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'references', name: 'Base', limit: 10 },
+    });
+
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toMatchObject({
+      items: [{ path: 'src/a.ts', startLine: 4, resolution: 'heuristic' }],
+      truncated: false,
+      unrecordedPaths: ['src/b.ts'],
+      unrecordedTruncated: false,
+    });
+  });
+
   it('answers dependents for a repo-relative path', async () => {
     const importing: SourceStructuralRecord = {
       ...record('src/a.ts', ['alpha']),

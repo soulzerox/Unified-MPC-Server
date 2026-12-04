@@ -171,6 +171,13 @@ export interface ImportsReport extends QueryPage<StructuralImport> {
   readonly parseError?: string;
 }
 
+/**
+ * What a stored generation can say about one file's imports. `undefined` from `importsOf`
+ * means the generation holds no record for that path at all, so the caller must not present
+ * an empty list as "this file imports nothing".
+ */
+export type ImportsAnswer = ImportsReport | { readonly present: false };
+
 export interface SymbolQuery {
   readonly name?: string;
   readonly kind?: StructuralSymbolKind;

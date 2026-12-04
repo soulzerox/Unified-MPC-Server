@@ -8,9 +8,11 @@ import {
   callersOf,
   dependentsOf,
   findSymbols,
+  importsOf,
   repoSummary,
   type CallersReport,
   type DependentsReport,
+  type ImportsAnswer,
   type RepoSummary,
   type SymbolReport,
 } from './structural-query.js';
@@ -49,9 +51,20 @@ export type StructuralQueryRequest =
    */
   | { readonly query: 'callers'; readonly name: string; readonly limit: number }
   /** Files whose stored, un-resolved specifier names one repo-relative path. */
-  | { readonly query: 'dependents'; readonly targetPath: string; readonly limit: number };
+  | { readonly query: 'dependents'; readonly targetPath: string; readonly limit: number }
+  /**
+   * One file's stored imports, in line order. A generation that holds no record for the
+   * path answers `present: false` rather than an empty list: absent, skipped and
+   * "imports nothing" must not look alike.
+   */
+  | { readonly query: 'imports'; readonly filePath: string; readonly limit: number };
 
-export type StructuralQueryAnswer = SymbolReport | RepoSummary | CallersReport | DependentsReport;
+export type StructuralQueryAnswer =
+  | SymbolReport
+  | RepoSummary
+  | CallersReport
+  | DependentsReport
+  | ImportsAnswer;
 
 export interface RunStructuralQueryInput {
   readonly store: StructuralRecordStore;
@@ -87,9 +100,20 @@ function project(
         return err(appError('INVALID_INPUT', 'a dependent lookup needs a non-empty target path'));
       }
       return dependentsOf(records, { path: request.targetPath, limit: request.limit });
+    case 'imports': {
+      if (typeof request.filePath !== 'string' || request.filePath.length === 0) {
+        return err(appError('INVALID_INPUT', 'an import lookup needs a non-empty file path'));
+      }
+      const found = importsOf(records, { path: request.filePath, limit: request.limit });
+      if (!found.ok) return found;
+      return ok(found.value ?? { present: false });
+    }
     default:
       // Unreachable through the type; a JavaScript caller can still send it.
-      return err(appError('INVALID_INPUT', 'a structural query must be symbols, summary, callers or dependents'));
+      return err(appError(
+        'INVALID_INPUT',
+        'a structural query must be symbols, summary, callers, dependents or imports',
+      ));
   }
 }
 

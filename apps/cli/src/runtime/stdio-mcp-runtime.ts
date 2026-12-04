@@ -1878,7 +1878,9 @@ export function createStdioMcpRuntime(
               ? { query: 'callers', name: input.name, limit: input.limit }
               : input.query === 'dependents'
                 ? { query: 'dependents', targetPath: input.targetPath, limit: input.limit }
-                : { query: 'summary', limit: input.limit };
+                : input.query === 'imports'
+                  ? { query: 'imports', filePath: input.filePath, limit: input.limit }
+                  : { query: 'summary', limit: input.limit };
           const answer = await runStructuralQuery({
             store,
             references: store,

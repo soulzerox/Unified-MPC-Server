@@ -93,6 +93,27 @@ describe('parseCodeQueryArgs', () => {
     });
   });
 
+  it('requires a repo-relative --file for imports and refuses it on every other kind', () => {
+    expect(parseCodeQueryArgs(['imports', '--file', 'src/a.ts'])).toMatchObject({
+      ok: true,
+      value: { kind: 'code-query', query: 'imports', filePath: 'src/a.ts', limit: DEFAULT_STRUCTURAL_QUERY_LIMIT },
+    });
+    for (const args of [
+      ['imports'],
+      ['imports', '--file', ''],
+      ['imports', '--file', '/abs/a.ts'],
+      ['imports', '--file', './src/a.ts'],
+      ['imports', '--file', 'src/a.ts', '--name', 'run'],
+      ['imports', '--file', 'src/a.ts', '--target', 'src/a.ts'],
+      ['symbols', '--file', 'src/a.ts'],
+      ['summary', '--file', 'src/a.ts'],
+      ['callers', '--name', 'run', '--file', 'src/a.ts'],
+      ['dependents', '--target', 'src/a.ts', '--file', 'src/a.ts'],
+    ]) {
+      expect(parseCodeQueryArgs(args)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
   it('refuses a summary carrying a symbol filter', () => {
     expect(parseCodeQueryArgs(['summary', '--name', 'parse'])).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     expect(parseCodeQueryArgs(['summary', '--path-prefix', 'src/'])).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
@@ -256,6 +277,21 @@ describe('code command output', () => {
     const printedDependents = formatStructuralQuery(dependents);
     expect(printedDependents).toContain('src/a.ts -> ./b.js');
     expect(printedDependents).toContain('basis heuristic');
+
+    const imports: StructuralQueryReport = {
+      ...report,
+      query: 'imports',
+      symbols: [],
+      imports: [{ specifier: './b.js', kind: 'static', startLine: 3, resolution: 'heuristic' }],
+      importsPresent: true,
+    };
+    const printedImports = formatStructuralQuery(imports);
+    expect(printedImports).toContain('3 static ./b.js');
+    expect(printedImports).toContain('basis heuristic');
+
+    // An empty list from a path the generation never stored must not read as "no imports".
+    const absent = formatStructuralQuery({ ...imports, imports: [], importsPresent: false });
+    expect(absent).toContain('no record for this path in the generation');
   });
 
   it('marks a capped skipped or unparsed list as truncated', () => {

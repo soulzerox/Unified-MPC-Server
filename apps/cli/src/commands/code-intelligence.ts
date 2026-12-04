@@ -27,8 +27,9 @@ export type { StructuralQueryKind, StructuralQueryReport, StructuralSymbolLine }
 export { DEFAULT_STRUCTURAL_QUERY_LIMIT };
 
 const CODE_INDEX_USAGE = 'Usage: unified-mpc code index [--path <root>] [--ref <ref>] [--json]';
-const CODE_QUERY_USAGE = 'Usage: unified-mpc code query symbols|summary|callers|dependents [--path <root>] [--ref <ref>]'
-  + ' [--name <name>] [--path-prefix <prefix>] [--target <repo-relative path>] [--limit <n>] [--json]';
+const CODE_QUERY_USAGE = 'Usage: unified-mpc code query symbols|summary|callers|dependents|imports [--path <root>] [--ref <ref>]'
+  + ' [--name <name>] [--path-prefix <prefix>] [--target <repo-relative path>] [--file <repo-relative path>]'
+  + ' [--limit <n>] [--json]';
 const CODE_RETENTION_USAGE = 'Usage: unified-mpc code retention plan --keep <n> [--limit <n>]'
   + ' [--path <root>] [--ref <ref>] [--json]'
   + ' | code retention delete <generation-id> [--path <root>] [--ref <ref>] [--json]';
@@ -51,6 +52,8 @@ export interface CodeQueryCommand {
   readonly pathPrefix?: string;
   /** Repo-relative path a `dependents` query asks about. */
   readonly targetPath?: string;
+  /** Repo-relative path an `imports` query asks about. */
+  readonly filePath?: string;
   readonly limit: number;
   readonly json: boolean;
 }
@@ -191,7 +194,8 @@ export function parseCodeIndexArgs(args: readonly string[]): Result<CodeIndexCom
 
 export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCommand> {
   const kind = args[0];
-  if (kind !== 'symbols' && kind !== 'summary' && kind !== 'callers' && kind !== 'dependents') {
+  if (kind !== 'symbols' && kind !== 'summary' && kind !== 'callers' && kind !== 'dependents'
+    && kind !== 'imports') {
     return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
   }
 
@@ -200,6 +204,7 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
   let name: string | undefined;
   let pathPrefix: string | undefined;
   let targetPath: string | undefined;
+  let filePath: string | undefined;
   let limit: number | undefined;
   let json = false;
   let index = 1;
@@ -212,7 +217,7 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
       continue;
     }
     if (argument === '--path' || argument === '--ref' || argument === '--name' || argument === '--path-prefix'
-      || argument === '--target' || argument === '--limit') {
+      || argument === '--target' || argument === '--file' || argument === '--limit') {
       const read = readValue(args, index, CODE_QUERY_USAGE);
       if (!read.ok) return read;
       const value = read.value.value;
@@ -240,6 +245,9 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
       } else if (argument === '--target') {
         if (targetPath !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
         targetPath = value;
+      } else if (argument === '--file') {
+        if (filePath !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
+        filePath = value;
       } else {
         if (pathPrefix !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
         pathPrefix = value;
@@ -255,11 +263,16 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
   }
   // Each navigation kind needs exactly its own scope, so a scope the package would
   // otherwise ignore is refused instead of silently widening the answer.
+  if (kind !== 'imports' && filePath !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
   if (kind === 'symbols' && targetPath !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
   if (kind === 'callers' && (name === undefined || pathPrefix !== undefined || targetPath !== undefined)) {
     return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
   }
   if (kind === 'dependents' && (targetPath === undefined || name !== undefined || pathPrefix !== undefined)) {
+    return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
+  }
+  if (kind === 'imports'
+    && (filePath === undefined || name !== undefined || pathPrefix !== undefined || targetPath !== undefined)) {
     return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
   }
   if (name !== undefined && name.trim().length === 0) return err(appError('INVALID_INPUT', '--name must be non-empty'));
@@ -269,6 +282,9 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
   if (targetPath !== undefined
     && (targetPath.trim().length === 0 || !isRepoRelativePath(targetPath))) {
     return err(appError('INVALID_INPUT', '--target must be a repo-relative path'));
+  }
+  if (filePath !== undefined && (filePath.trim().length === 0 || !isRepoRelativePath(filePath))) {
+    return err(appError('INVALID_INPUT', '--file must be a repo-relative path'));
   }
   return ok({
     kind: 'code-query',
@@ -280,6 +296,7 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
     ...(name === undefined ? {} : { name }),
     ...(pathPrefix === undefined ? {} : { pathPrefix }),
     ...(targetPath === undefined ? {} : { targetPath }),
+    ...(filePath === undefined ? {} : { filePath }),
   });
 }
 
@@ -477,6 +494,21 @@ export function formatStructuralQuery(report: StructuralQueryReport): string {
     lines.push('basis heuristic: a stored specifier is not a resolved import edge');
     return lines.join('\n');
   }
+  if (report.query === 'imports') {
+    const imports = report.imports ?? [];
+    const lines = imports.map((hit) => `${hit.startLine} ${hit.kind} ${hit.specifier}`);
+    lines.unshift(`structural imports for ${report.generationId} (${imports.length})`);
+    if (report.importsPresent === false) {
+      // An empty list here is "nothing stored for this path", never "this file imports nothing".
+      lines.push('no record for this path in the generation: absent, skipped, or indexed before it existed');
+    }
+    if (report.truncated) lines.push('truncated: raise --limit for the rest');
+    if (report.unparsedPaths.length > 0) {
+      lines.push(`unparsed ${report.unparsedPaths.length}${unparsedCap}: ${report.unparsedPaths.slice(0, 10).join(', ')}`);
+    }
+    lines.push('basis heuristic: a stored specifier is not a resolved import edge');
+    return lines.join('\n');
+  }
   const lines = report.symbols.map((symbol) => `${symbol.path}:${symbol.startLine} ${symbol.name} (${symbol.kind})`);
   lines.unshift(`structural symbols for ${report.generationId} (${report.symbols.length})`);
   if (report.truncated) lines.push('truncated: raise --limit for the rest');
@@ -539,6 +571,7 @@ export interface CodeCommandDependencies {
       readonly name?: string;
       readonly pathPrefix?: string;
       readonly targetPath?: string;
+      readonly filePath?: string;
       readonly limit: number;
     };
   }): Promise<StructuralQueryReport>;
@@ -649,6 +682,7 @@ export async function runCodeCommand(
         ...(command.name === undefined ? {} : { name: command.name }),
         ...(command.pathPrefix === undefined ? {} : { pathPrefix: command.pathPrefix }),
         ...(command.targetPath === undefined ? {} : { targetPath: command.targetPath }),
+        ...(command.filePath === undefined ? {} : { filePath: command.filePath }),
       },
     });
     write(command.json ? JSON.stringify(report, null, 2) : formatStructuralQuery(report));

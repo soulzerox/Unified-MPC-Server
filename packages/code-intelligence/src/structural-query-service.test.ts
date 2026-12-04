@@ -197,6 +197,39 @@ describe('runStructuralQuery', () => {
     });
   });
 
+  it('answers imports for one file and says when the generation holds no record', async () => {
+    const importing: SourceStructuralRecord = {
+      ...record('src/a.ts', ['alpha']),
+      imports: [{ specifier: './b.js', kind: 'static', startLine: 1 }],
+    };
+    const { store } = fakeStore([importing]);
+    const { registry } = fakeRegistry();
+
+    const present = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'imports', filePath: 'src/a.ts', limit: 10 },
+    });
+    if (!present.ok) throw new Error(present.error.message);
+    expect(present.value).toMatchObject({
+      items: [{ specifier: './b.js', kind: 'static', startLine: 1 }],
+      truncated: false,
+    });
+
+    const absent = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'imports', filePath: 'src/missing.ts', limit: 10 },
+    });
+    if (!absent.ok) throw new Error(absent.error.message);
+    // No record is not the same answer as a record with no imports.
+    expect(absent.value).toEqual({ present: false });
+  });
+
   it('releases the pin even when the read refuses', async () => {
     const { store } = fakeStore([record('src/a.ts', ['alpha'])]);
     const failing: StructuralRecordStore = {

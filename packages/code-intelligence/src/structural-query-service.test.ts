@@ -276,6 +276,68 @@ describe('runStructuralQuery', () => {
     expect(result).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 
+  it('answers one file callees, and keeps absent and unrecorded apart', async () => {
+    const calling: SourceStructuralRecord = {
+      ...record('src/a.ts', ['alpha']),
+      calls: [{ callee: 'run', startLine: 4 }],
+    };
+    const { store } = fakeStore([calling]);
+    const { registry } = fakeRegistry();
+
+    const present = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'callees', filePath: 'src/a.ts', limit: 10 },
+    });
+    if (!present.ok) throw new Error(present.error.message);
+    expect(present.value).toMatchObject({
+      path: 'src/a.ts',
+      items: [{ callee: 'run', startLine: 4 }],
+      truncated: false,
+      callsRecorded: true,
+    });
+
+    const absent = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'callees', filePath: 'src/missing.ts', limit: 10 },
+    });
+    if (!absent.ok) throw new Error(absent.error.message);
+    expect(absent.value).toEqual({ present: false });
+
+    const older: SourceStructuralRecord = { ...record('src/old.ts', ['alpha']) };
+    delete (older as { calls?: unknown }).calls;
+    const unrecorded = await runStructuralQuery({
+      store: fakeStore([older]).store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'callees', filePath: 'src/old.ts', limit: 10 },
+    });
+    if (!unrecorded.ok) throw new Error(unrecorded.error.message);
+    // Not looked at is a different statement from not called.
+    expect(unrecorded.value).toMatchObject({ items: [], callsRecorded: false });
+  });
+
+  it('refuses a callees request with an empty file path', async () => {
+    const { store } = fakeStore([record('src/a.ts', ['alpha'])]);
+    const { registry } = fakeRegistry();
+
+    const result = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'callees', filePath: '', limit: 10 },
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
   it('releases the pin even when the read refuses', async () => {
     const { store } = fakeStore([record('src/a.ts', ['alpha'])]);
     const failing: StructuralRecordStore = {

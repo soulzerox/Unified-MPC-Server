@@ -186,6 +186,11 @@ export const codeQuerySchema = z.union([
   }).strict(),
   z.object({
     ...structuralQueryLocationSchema,
+    query: z.literal('callees'),
+    filePath: repoRelativePathSchema,
+  }).strict(),
+  z.object({
+    ...structuralQueryLocationSchema,
     query: z.literal('skeleton'),
     filePath: repoRelativePathSchema,
   }).strict(),

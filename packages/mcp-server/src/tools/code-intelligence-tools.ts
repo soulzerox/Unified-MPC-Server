@@ -113,7 +113,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
   return [
     defineTool({
       name: 'code_query',
-      description: `Answer a symbols, summary, callers, dependents, imports or skeleton query from a stored structural generation for `
+      description: `Answer a symbols, summary, callers, dependents, imports, callees or skeleton query from a stored structural generation for `
         + `an explicit ref. ${SELECTION_RULE} `
         + 'The generation is addressed by the six-field canonical identity of the promoted ref, so a checkout does '
         + 'not move the answer and a read is pinned against a concurrent guarded delete. Bounded: `limit` is an '
@@ -128,7 +128,9 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
         + 'for the path answers `importsPresent: false` with an empty list rather than claiming the file imports '
         + 'nothing. `skeleton` answers one file\'s bounded symbol list with the recorded `language`, and a '
         + 'generation that holds no record for the path answers `skeletonPresent: false` rather than claiming the '
-        + 'file has no symbols. Never indexes.',
+        + 'file has no symbols. `callees` answers one file\'s stored call sites, each `heuristic`, and distinguishes '
+        + 'no record (`calleesPresent: false`) from a generation stored before call recording (`callsRecorded: false`). '
+        + 'Never indexes.',
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: codeQuerySchema,
@@ -174,22 +176,31 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
                     ...(input.path === undefined ? {} : { path: input.path }),
                     ...(input.ref === undefined ? {} : { ref: input.ref }),
                   }
-                : input.query === 'skeleton'
+                : input.query === 'callees'
                   ? {
                       workspaceId: workspaceId.value,
-                      query: 'skeleton' as const,
+                      query: 'callees' as const,
                       filePath: input.filePath,
                       limit: input.limit,
                       ...(input.path === undefined ? {} : { path: input.path }),
                       ...(input.ref === undefined ? {} : { ref: input.ref }),
                     }
-                  : {
-                  workspaceId: workspaceId.value,
-                  query: 'summary' as const,
-                  limit: input.limit,
-                  ...(input.path === undefined ? {} : { path: input.path }),
-                  ...(input.ref === undefined ? {} : { ref: input.ref }),
-                };
+                  : input.query === 'skeleton'
+                    ? {
+                        workspaceId: workspaceId.value,
+                        query: 'skeleton' as const,
+                        filePath: input.filePath,
+                        limit: input.limit,
+                        ...(input.path === undefined ? {} : { path: input.path }),
+                        ...(input.ref === undefined ? {} : { ref: input.ref }),
+                      }
+                    : {
+                        workspaceId: workspaceId.value,
+                        query: 'summary' as const,
+                        limit: input.limit,
+                        ...(input.path === undefined ? {} : { path: input.path }),
+                        ...(input.ref === undefined ? {} : { ref: input.ref }),
+                      };
         let outcome: CodeQueryOutcome;
         try {
           outcome = await service.query(request);

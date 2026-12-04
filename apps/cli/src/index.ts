@@ -310,7 +310,7 @@ export interface CliDependencies {
     readonly path: string;
     readonly ref: string;
     readonly request: {
-      readonly query: 'symbols' | 'summary' | 'callers' | 'dependents' | 'imports' | 'skeleton';
+      readonly query: 'symbols' | 'summary' | 'callers' | 'dependents' | 'imports' | 'callees' | 'skeleton';
       readonly name?: string;
       readonly pathPrefix?: string;
       readonly targetPath?: string;
@@ -473,7 +473,7 @@ Commands:
   index job list [--json]                List durable index jobs with reuse, embedding and failure detail
   index space [--json]                   Report logical canonical-space counts, never physical bytes
   code index [--path <root>] [--ref <ref>] Store one structural generation for a promoted canonical ref
-  code query symbols|summary|callers|dependents|imports|skeleton Answer a structural query from a stored generation, pinned
+  code query symbols|summary|callers|dependents|imports|callees|skeleton Answer a structural query from a stored generation, pinned
   code impact --base <ref>               Compare two stored generations and report what the change touches
   code retention plan --keep <n>        Plan which stored generations a reference check allows to go
   code retention delete <generation-id> Delete one unreferenced generation, refusing while it is pinned
@@ -1471,6 +1471,11 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
           throw new Error('an import lookup needs a file path');
         }
         request = { query: 'imports', filePath: requested.filePath, limit: requested.limit };
+      } else if (requested.query === 'callees') {
+        if (requested.filePath === undefined || requested.filePath.length === 0) {
+          throw new Error('a callee lookup needs a file path');
+        }
+        request = { query: 'callees', filePath: requested.filePath, limit: requested.limit };
       } else if (requested.query === 'skeleton') {
         if (requested.filePath === undefined || requested.filePath.length === 0) {
           throw new Error('a skeleton lookup needs a file path');

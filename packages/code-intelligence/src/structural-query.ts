@@ -517,6 +517,12 @@ export interface CalleesReport {
 }
 
 /**
+ * What a stored generation can say about one file's calls. As with imports, `undefined`
+ * means no record for that path, not a file that calls nothing.
+ */
+export type CalleesAnswer = CalleesReport | { readonly present: false };
+
+/**
  * The call sites of one file, which is the other half of `callersOf`.
  *
  * `undefined` means the generation does not carry that path at all, so "no such file"

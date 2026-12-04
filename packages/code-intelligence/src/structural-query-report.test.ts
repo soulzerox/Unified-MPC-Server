@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type {
+  CalleesAnswer,
   CallersReport,
   DependentsReport,
   ImportsAnswer,
@@ -202,5 +203,69 @@ describe('composeStructuralQueryReport', () => {
       generationId,
       answer: { present: false },
     })).toMatchObject({ symbols: [], symbolCount: 0, skeletonPresent: false });
+
+    // A record that parsed cleanly and defines nothing is still present: that is the
+    // state the absence flag exists to separate from "no record".
+    expect(composeStructuralQueryReport({
+      request: { query: 'skeleton', filePath: 'empty.ts', limit: 10 },
+      generationId,
+      answer: { path: 'empty.ts', language: 'typescript', items: [], truncated: false },
+    })).toMatchObject({
+      symbols: [],
+      symbolCount: 0,
+      skeletonPresent: true,
+      language: 'typescript',
+      unparsedPaths: [],
+      unparsedCount: 0,
+    });
+  });
+
+  it('projects one file\'s callees and keeps absent, unrecorded and no-calls apart', () => {
+    const present: CalleesAnswer = {
+      path: 'a.ts',
+      items: [{ callee: 'run', startLine: 4 }],
+      truncated: false,
+      callsRecorded: true,
+    };
+    expect(composeStructuralQueryReport({
+      request: { query: 'callees', filePath: 'a.ts', limit: 10 },
+      generationId,
+      answer: present,
+    })).toEqual({
+      query: 'callees',
+      generationId,
+      symbols: [],
+      truncated: false,
+      unparsedPaths: [],
+      unparsedTruncated: false,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: 0,
+      languages: [],
+      callees: [{ path: 'a.ts', callee: 'run', startLine: 4, resolution: 'heuristic' }],
+      callsRecorded: true,
+      calleesPresent: true,
+    });
+
+    // Stored before call recording: empty because nothing was looked at.
+    expect(composeStructuralQueryReport({
+      request: { query: 'callees', filePath: 'old.ts', limit: 10 },
+      generationId,
+      answer: { path: 'old.ts', items: [], truncated: false, callsRecorded: false },
+    })).toMatchObject({ callees: [], callsRecorded: false, calleesPresent: true });
+
+    // No record for the path at all.
+    expect(composeStructuralQueryReport({
+      request: { query: 'callees', filePath: 'missing.ts', limit: 10 },
+      generationId,
+      answer: { present: false },
+    })).toMatchObject({ callees: [], calleesPresent: false });
+
+    // A parse failure is that one file's own and cannot be a capped list.
+    expect(composeStructuralQueryReport({
+      request: { query: 'callees', filePath: 'broken.ts', limit: 10 },
+      generationId,
+      answer: { path: 'broken.ts', items: [], truncated: false, callsRecorded: true, parseError: 'line 1' },
+    })).toMatchObject({ unparsedPaths: ['broken.ts'], unparsedCount: 1, unparsedTruncated: false });
   });
 });

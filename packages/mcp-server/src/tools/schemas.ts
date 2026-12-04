@@ -155,6 +155,16 @@ export const codeQuerySchema = z.union([
     ...structuralQueryLocationSchema,
     query: z.literal('summary'),
   }).strict(),
+  z.object({
+    ...structuralQueryLocationSchema,
+    query: z.literal('callers'),
+    name: z.string().trim().min(1).max(1024),
+  }).strict(),
+  z.object({
+    ...structuralQueryLocationSchema,
+    query: z.literal('dependents'),
+    targetPath: pathSchema,
+  }).strict(),
 ]);
 export const codeImpactSchema = z.object({
   ...structuralQueryLocationSchema,

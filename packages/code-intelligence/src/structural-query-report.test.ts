@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { RepoSummary, SymbolReport } from './structural-query.js';
+import type {
+  CallersReport,
+  DependentsReport,
+  RepoSummary,
+  SymbolReport,
+} from './structural-query.js';
 import {
   DEFAULT_STRUCTURAL_QUERY_LIMIT,
   composeStructuralQueryReport,
@@ -62,6 +67,62 @@ describe('composeStructuralQueryReport', () => {
       symbolCount: 3,
       unparsedCount: 1,
       languages: [{ language: 'typescript', fileCount: 2 }],
+    });
+  });
+
+  it('projects a caller answer as call sites, unparsed files and unrecorded files', () => {
+    const callers: CallersReport = {
+      items: [{ path: 'a.ts', startLine: 7, resolution: 'heuristic' }],
+      truncated: false,
+      unparsedPaths: ['b.ts'],
+      unparsedTruncated: false,
+      unrecordedPaths: ['c.ts'],
+      unrecordedTruncated: true,
+    };
+    expect(composeStructuralQueryReport({
+      request: { query: 'callers', name: 'run', limit: 10 },
+      generationId,
+      answer: callers,
+    })).toEqual({
+      query: 'callers',
+      generationId,
+      symbols: [],
+      truncated: false,
+      unparsedPaths: ['b.ts'],
+      unparsedTruncated: false,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: 1,
+      languages: [],
+      calls: [{ path: 'a.ts', startLine: 7 }],
+      unrecordedPaths: ['c.ts'],
+      unrecordedTruncated: true,
+    });
+  });
+
+  it('projects a dependent answer as path plus the specifier that names it', () => {
+    const dependents: DependentsReport = {
+      items: [{ path: 'a.ts', specifier: './b.js', resolution: 'heuristic' }],
+      truncated: true,
+      unparsedPaths: [],
+      unparsedTruncated: false,
+    };
+    expect(composeStructuralQueryReport({
+      request: { query: 'dependents', targetPath: 'b.ts', limit: 10 },
+      generationId,
+      answer: dependents,
+    })).toEqual({
+      query: 'dependents',
+      generationId,
+      symbols: [],
+      truncated: true,
+      unparsedPaths: [],
+      unparsedTruncated: false,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: 0,
+      languages: [],
+      dependents: [{ path: 'a.ts', specifier: './b.js' }],
     });
   });
 });

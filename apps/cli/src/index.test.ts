@@ -299,7 +299,7 @@ describe('CLI default dependency lifecycle', () => {
       await git('config', 'user.name', 'Test');
       await git('config', 'commit.gpgsign', 'false');
       await git('remote', 'add', 'origin', 'git@github.com:Example/Repo.git');
-      await writeFile(path.join(repo, 'a.ts'), 'export function parse(input: string): string { return input; }\n');
+      await writeFile(path.join(repo, 'a.ts'), 'import { emit } from \'./b.js\';\nexport function parse(input: string): string { emit(); return input; }\n');
       await writeFile(path.join(repo, 'b.ts'), 'export function emit(): void {}\nexport function flush(): void {}\n');
       await git('add', '.');
       await git('commit', '-m', 'first');
@@ -327,9 +327,25 @@ describe('CLI default dependency lifecycle', () => {
         request: { query: 'symbols', name: 'parse', limit: 10 },
       });
       // Exact projection: a wrong field, kind or line fails here.
-      expect(symbols.symbols).toEqual([{ path: 'a.ts', name: 'parse', kind: 'function', startLine: 1 }]);
+      expect(symbols.symbols).toEqual([{ path: 'a.ts', name: 'parse', kind: 'function', startLine: 2 }]);
       expect(symbols.generationId).toBe(indexed.generationId);
       expect(symbols.unparsedTruncated).toBe(false);
+
+      const dependents = await dependencies.structuralQuery!({
+        path: repo,
+        ref: 'refs/heads/main',
+        request: { query: 'dependents', targetPath: 'b.ts', limit: 10 },
+      });
+      expect(dependents.dependents).toEqual([{ path: 'a.ts', specifier: './b.js' }]);
+      expect(dependents.truncated).toBe(false);
+
+      const callers = await dependencies.structuralQuery!({
+        path: repo,
+        ref: 'refs/heads/main',
+        request: { query: 'callers', name: 'emit', limit: 10 },
+      });
+      expect(callers.calls).toEqual([{ path: 'a.ts', startLine: 2 }]);
+      expect(callers.unrecordedPaths).toEqual([]);
 
       const summary = await dependencies.structuralQuery!({
         path: repo,

@@ -5,8 +5,12 @@ import { runPinnedStructuralQuery } from './structural-pin.js';
 import type { StructuralRecordStore } from './structural-record-store.js';
 import type { StructuralReferenceHolder, StructuralReferenceRegistry } from './structural-retention.js';
 import {
+  callersOf,
+  dependentsOf,
   findSymbols,
   repoSummary,
+  type CallersReport,
+  type DependentsReport,
   type RepoSummary,
   type SymbolReport,
 } from './structural-query.js';
@@ -21,10 +25,11 @@ import type { StructuralSymbolKind } from './structural-extractor.js';
  *
  * The request is a closed set on purpose. Every query in `structural-query.ts` is already pure and
  * already implemented; exposing all of them here would add argument surface, not evidence, so this
- * slice carries the two whole-generation reads and leaves the path-scoped ones to the slice that
- * needs them.
+ * slice carries the two whole-generation reads and two path/symbol-scoped navigation reads:
+ * callers of a symbol and dependents of a path. Both stay heuristic and bounded.
  *
- * See `docs/superpowers/specs/2026-12-03-code-intelligence-slice-30-query-path-design.md`.
+ * See `docs/superpowers/specs/2026-12-03-code-intelligence-slice-30-query-path-design.md`
+ * and `docs/superpowers/specs/2026-12-04-code-intelligence-slice-38-query-navigation-design.md`.
  */
 
 export type StructuralQueryRequest =
@@ -36,9 +41,17 @@ export type StructuralQueryRequest =
     readonly pathPrefix?: string;
     readonly limit: number;
   }
-  | { readonly query: 'summary'; readonly limit: number };
+  | { readonly query: 'summary'; readonly limit: number }
+  /**
+   * Call sites of one symbol name, repo-relative. Every hit is `heuristic`: a stored
+   * callee name is not resolved to a declaration, and a generation that predates call
+   * recording names itself in `unrecordedPaths` rather than looking uncalled.
+   */
+  | { readonly query: 'callers'; readonly name: string; readonly limit: number }
+  /** Files whose stored, un-resolved specifier names one repo-relative path. */
+  | { readonly query: 'dependents'; readonly targetPath: string; readonly limit: number };
 
-export type StructuralQueryAnswer = SymbolReport | RepoSummary;
+export type StructuralQueryAnswer = SymbolReport | RepoSummary | CallersReport | DependentsReport;
 
 export interface RunStructuralQueryInput {
   readonly store: StructuralRecordStore;
@@ -64,9 +77,19 @@ function project(
     }
     case 'summary':
       return repoSummary(records, { limit: request.limit });
+    case 'callers':
+      if (typeof request.name !== 'string' || request.name.length === 0) {
+        return err(appError('INVALID_INPUT', 'a caller lookup needs a non-empty name'));
+      }
+      return callersOf(records, { name: request.name, limit: request.limit });
+    case 'dependents':
+      if (typeof request.targetPath !== 'string' || request.targetPath.length === 0) {
+        return err(appError('INVALID_INPUT', 'a dependent lookup needs a non-empty target path'));
+      }
+      return dependentsOf(records, { path: request.targetPath, limit: request.limit });
     default:
       // Unreachable through the type; a JavaScript caller can still send it.
-      return err(appError('INVALID_INPUT', 'a structural query must be symbols or summary'));
+      return err(appError('INVALID_INPUT', 'a structural query must be symbols, summary, callers or dependents'));
   }
 }
 

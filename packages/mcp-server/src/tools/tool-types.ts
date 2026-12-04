@@ -307,6 +307,8 @@ export type CodeQueryInput = {
 } & (
   | { readonly query: 'symbols'; readonly name?: string; readonly pathPrefix?: string }
   | { readonly query: 'summary' }
+  | { readonly query: 'callers'; readonly name: string }
+  | { readonly query: 'dependents'; readonly targetPath: string }
 ) & { readonly limit: number };
 
 export type CodeQueryOutcome =

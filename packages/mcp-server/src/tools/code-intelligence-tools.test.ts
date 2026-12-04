@@ -44,6 +44,21 @@ describe('code_query schema', () => {
     expect(parse({ workspaceId, query: 'symbols', name: 'parse' })).toMatchObject({ ok: true, value: { limit: 50 } });
   });
 
+  it('accepts the two navigation kinds only with their own scope', () => {
+    expect(parse({ workspaceId, query: 'callers', name: 'run' })).toMatchObject({
+      ok: true,
+      value: { query: 'callers', name: 'run', limit: 50 },
+    });
+    expect(parse({ workspaceId, query: 'dependents', targetPath: 'src/b.ts' })).toMatchObject({
+      ok: true,
+      value: { query: 'dependents', targetPath: 'src/b.ts', limit: 50 },
+    });
+    expect(parse({ workspaceId, query: 'callers' }).ok).toBe(false);
+    expect(parse({ workspaceId, query: 'dependents' }).ok).toBe(false);
+    expect(parse({ workspaceId, query: 'callers', name: 'run', targetPath: 'src/b.ts' }).ok).toBe(false);
+    expect(parse({ workspaceId, query: 'dependents', targetPath: 'src/b.ts', pathPrefix: 'src/' }).ok).toBe(false);
+  });
+
   it('refuses every bound and mismatch before store work', () => {
     expect(parse({ workspaceId, query: 'summary', limit: 0 }).ok).toBe(false);
     expect(parse({ workspaceId, query: 'summary', limit: 501 }).ok).toBe(false);
@@ -82,6 +97,38 @@ describe('code_query tool', () => {
       message: 'disk gone',
     });
     expect(failed).toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'disk gone' } });
+  });
+
+  it('forwards the navigation scope unchanged to the service', async () => {
+    const requests: CodeQueryInput[] = [];
+    const report = {
+      query: 'dependents' as const,
+      generationId: `sha256:${'c'.repeat(64)}`,
+      symbols: [],
+      truncated: false,
+      unparsedPaths: [],
+      unparsedTruncated: false,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: 0,
+      languages: [],
+      dependents: [{ path: 'src/a.ts', specifier: './b.js' }],
+    };
+    const tool = codeIntelligenceTools(context({
+      codeIntelligence: {
+        async query(request): Promise<CodeQueryOutcome> {
+          requests.push(request);
+          return { ok: true, report };
+        },
+        async impact(): Promise<CodeImpactOutcome> { throw new Error('code_query test never asks for impact'); },
+      },
+    }))[0]!;
+    const parsed = tool.parse({ workspaceId, query: 'dependents', targetPath: 'src/b.ts', limit: 7 });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    expect(await tool.execute(parsed.value, new AbortController().signal)).toEqual(ok(report));
+    expect(requests).toEqual([
+      { workspaceId, query: 'dependents', targetPath: 'src/b.ts', limit: 7 },
+    ]);
   });
 
   it('returns the stored report as-is', async () => {

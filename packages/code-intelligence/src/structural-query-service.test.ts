@@ -148,6 +148,55 @@ describe('runStructuralQuery', () => {
     expect(result.value).toMatchObject({ fileCount: 2 });
   });
 
+  it('answers callers for a symbol name and says when calls were never recorded', async () => {
+    const calling: SourceStructuralRecord = {
+      ...record('src/a.ts', ['alpha']),
+      calls: [{ callee: 'beta', startLine: 5 }],
+    };
+    const old: SourceStructuralRecord = record('src/b.ts', ['beta']);
+    delete (old as { calls?: unknown }).calls;
+    const { store } = fakeStore([calling, old]);
+    const { registry } = fakeRegistry();
+
+    const result = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'callers', name: 'beta', limit: 10 },
+    });
+
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toMatchObject({
+      items: [{ path: 'src/a.ts', startLine: 5, resolution: 'heuristic' }],
+      unrecordedPaths: ['src/b.ts'],
+      unrecordedTruncated: false,
+    });
+  });
+
+  it('answers dependents for a repo-relative path', async () => {
+    const importing: SourceStructuralRecord = {
+      ...record('src/a.ts', ['alpha']),
+      imports: [{ specifier: './b.js', kind: 'static', startLine: 1 }],
+    };
+    const { store } = fakeStore([importing, record('src/b.ts', ['beta'])]);
+    const { registry } = fakeRegistry();
+
+    const result = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'dependents', targetPath: 'src/b.ts', limit: 10 },
+    });
+
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toMatchObject({
+      items: [{ path: 'src/a.ts', specifier: './b.js', resolution: 'heuristic' }],
+      truncated: false,
+    });
+  });
+
   it('releases the pin even when the read refuses', async () => {
     const { store } = fakeStore([record('src/a.ts', ['alpha'])]);
     const failing: StructuralRecordStore = {

@@ -11,14 +11,15 @@ CLI test used a two-file generation, so deleting the forwarding line left the su
 
 `fakeStore` now honours `input.paths`, and a new case passes `paths: ['src/b.ts']` over a
 two-file generation and asserts both the single-record answer and that the filter reached
-`readEvidence`. Removing the forwarding from `runStructuralQuery` or the `paths: [normalized]`
-from the runtime now fails.
+`readEvidence`. Removing the forwarding from `runStructuralQuery` now fails. The runtime's own
+`paths: [normalized]` is pinned by the CLI test, which now asserts every `readEvidence` call the
+prepare makes names the one file.
 
 ## 2. The test seam's claim is honest
 
 The slice 51 note said the typed `arrange` parameter meant "the seam cannot drift again". It
-cannot: `packages/mcp-server/tsconfig.json` excludes `src/**/*.test.ts`, so a future TS2339 in
-that file is still invisible to `pnpm typecheck`. Enabling test files there is a broad change
+still can: `packages/mcp-server/tsconfig.json` excludes `src/**/*.test.ts`, so a future TS2339
+in that file is still invisible to `pnpm typecheck`. Enabling test files there is a broad change
 (many existing tests fail under `exactOptionalPropertyTypes` and the real port types), so the
 note now states the limit instead of overclaiming.
 

@@ -414,20 +414,27 @@ describe('CLI default dependency lifecycle', () => {
       const runtime = createStdioMcpRuntime(root, workspaceRow);
       // Slice 50: the pre-edit evidence port reads the same stored generation for one
       // file, and refuses a path that is not repository-relative.
-      expect(await runtime.services.codeIntelligence!.fileEvidence!({
-        workspaceId: workspaceRow.id,
-        filePath: 'a.ts',
-        ref: 'refs/heads/main',
-        limit: 10,
-      })).toMatchObject({
-        ok: true,
-        report: {
-          generationId: pinned.generationId,
-          imports: { query: 'imports', importsPresent: true, imports: [{ specifier: './b.js' }] },
-          callees: { query: 'callees', calleesPresent: true, callsRecorded: true, callees: [{ callee: 'emit' }] },
-          skeleton: { query: 'skeleton', skeletonPresent: true, language: 'typescript' },
-        },
-      });
+      const evidenceReads = vi.spyOn(SqliteStructuralRecordStore.prototype, 'readEvidence');
+      try {
+        expect(await runtime.services.codeIntelligence!.fileEvidence!({
+          workspaceId: workspaceRow.id,
+          filePath: 'a.ts',
+          ref: 'refs/heads/main',
+          limit: 10,
+        })).toMatchObject({
+          ok: true,
+          report: {
+            generationId: pinned.generationId,
+            imports: { query: 'imports', importsPresent: true, imports: [{ specifier: './b.js' }] },
+            callees: { query: 'callees', calleesPresent: true, callsRecorded: true, callees: [{ callee: 'emit' }] },
+            skeleton: { query: 'skeleton', skeletonPresent: true, language: 'typescript' },
+          },
+        });
+        // File-scoped: all three reads name the one file, never the whole generation.
+        expect(evidenceReads.mock.calls.map(([input]) => input.paths)).toEqual([['a.ts'], ['a.ts'], ['a.ts']]);
+      } finally {
+        evidenceReads.mockRestore();
+      }
       expect(await runtime.services.codeIntelligence!.fileEvidence!({
         workspaceId: workspaceRow.id,
         filePath: '../escape.ts',

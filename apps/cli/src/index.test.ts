@@ -588,6 +588,8 @@ describe('CLI default dependency lifecycle', () => {
       await dependencies.structuralIndex!({ path: repo, ref: 'refs/heads/base' });
 
       await writeFile(path.join(repo, 'a.ts'), 'export function parse(input: string): string { return input; }\nexport function emitAll(): void {}\n');
+      // A new file makes the orientation observable: a swapped diff would call it `removed`.
+      await writeFile(path.join(repo, 'c.ts'), 'export function later(): void {}\n');
       await git('add', '.');
       await git('commit', '-m', 'head');
       await promote('refs/heads/main', 'HEAD');
@@ -599,10 +601,16 @@ describe('CLI default dependency lifecycle', () => {
         headRef: 'refs/heads/main',
         limit: 10,
       });
-      // a.ts changed and nothing else; the added export is what the head generation carries.
-      expect(impact.changeSet).toEqual({ changes: [{ path: 'a.ts', change: 'modified' }], truncated: false });
+      // a.ts changed, c.ts is new, and nothing else moved.
+      expect(impact.changeSet).toEqual({
+        changes: [
+          { path: 'a.ts', change: 'modified' },
+          { path: 'c.ts', change: 'added' },
+        ],
+        truncated: false,
+      });
       expect(impact.impact.basis).toBe('imports-only');
-      expect(impact.impact.targets).toHaveLength(1);
+      expect(impact.impact.targets.map((target) => target.path)).toEqual(['a.ts', 'c.ts']);
       expect(impact.impact.targets[0]).toMatchObject({
         path: 'a.ts',
         dependents: [{ path: 'b.ts', specifier: './a.js', resolution: 'heuristic' }],
@@ -610,6 +618,17 @@ describe('CLI default dependency lifecycle', () => {
       });
       expect(impact.impact.targets[0]!.symbols.map((symbol) => symbol.name)).toEqual(['parse', 'emitAll']);
       expect(impact.impact.missingPaths).toEqual([]);
+
+      // One generation against itself is an empty answer, not a refusal.
+      const unchanged = await dependencies.structuralImpact!({
+        path: repo,
+        baseRef: 'refs/heads/main',
+        headRef: 'refs/heads/main',
+        limit: 10,
+      });
+      expect(unchanged.changeSet).toEqual({ changes: [], truncated: false });
+      expect(unchanged.impact.targets).toEqual([]);
+      expect(unchanged.impact.missingPaths).toEqual([]);
     } finally {
       if (previousDataPath === undefined) delete process.env.UNIFIED_MPC_DATA_PATH;
       else process.env.UNIFIED_MPC_DATA_PATH = previousDataPath;

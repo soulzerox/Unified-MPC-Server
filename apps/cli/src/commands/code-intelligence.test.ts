@@ -8,10 +8,12 @@ import {
   formatStructuralIndex,
   formatStructuralQuery,
   formatStructuralRetention,
+  formatStructuralStatus,
   parseCodeImpactArgs,
   parseCodeIndexArgs,
   parseCodeQueryArgs,
   parseCodeRetentionArgs,
+  parseCodeStatusArgs,
   runCodeCommand,
   type StructuralQueryReport,
 } from './code-intelligence.js';
@@ -278,6 +280,65 @@ const report: StructuralQueryReport = {
   unparsedCount: 1,
   languages: [],
 };
+
+describe('parseCodeStatusArgs', () => {
+  it('defaults the limit and accepts the shared location flags', () => {
+    expect(parseCodeStatusArgs([])).toEqual({
+      ok: true,
+      value: { kind: 'code-status', limit: DEFAULT_STRUCTURAL_QUERY_LIMIT, json: false },
+    });
+    expect(parseCodeStatusArgs(['--limit', '5', '--path', '/tmp/repo', '--ref', 'refs/heads/main', '--json'])).toEqual({
+      ok: true,
+      value: { kind: 'code-status', limit: 5, path: '/tmp/repo', ref: 'refs/heads/main', json: true },
+    });
+  });
+
+  it('refuses an unknown flag, a repeated flag, a flag with no value and a bad limit', () => {
+    for (const args of [
+      ['--unknown'],
+      ['--limit', '5', '--limit', '6'],
+      ['--path'],
+      ['--limit', '0'],
+      ['--limit', '2001'],
+      ['--limit', 'ten'],
+    ]) {
+      expect(parseCodeStatusArgs(args)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+});
+
+describe('code status output', () => {
+  const report = {
+    repositoryId: 'repo:v1:test',
+    generations: [
+      {
+        generationId: GENERATION,
+        ref: 'refs/remotes/origin/main',
+        commitSha: 'b'.repeat(40),
+        writtenAt: '2026-12-04T10:00:00.000Z',
+        schemaVersion: 1,
+        fileCount: 42,
+        skippedCount: 3,
+      },
+    ],
+    truncated: false,
+  } as const;
+
+  it('lists one generation with its write time, coverage and schema', () => {
+    const printed = formatStructuralStatus(report);
+    expect(printed).toContain('structural generations for repo:v1:test (1)');
+    expect(printed).toContain(GENERATION);
+    expect(printed).toContain('written 2026-12-04T10:00:00.000Z files 42 skipped 3 schema 1');
+    expect(printed).not.toContain('more generations may exist');
+  });
+
+  it('says nothing is stored instead of printing an empty list, and warns when the page was full', () => {
+    const empty = formatStructuralStatus({ repositoryId: 'repo:v1:test', generations: [], truncated: false });
+    expect(empty).toContain('(0)');
+    expect(empty).toContain('no structural generation is stored for this repository');
+    expect(formatStructuralStatus({ ...report, truncated: true })).toContain('more generations may exist');
+  });
+});
 
 describe('code command output', () => {
   it('prints the index generation and the query answer', () => {

@@ -206,6 +206,7 @@ import {
   parseCodeIndexArgs,
   parseCodeQueryArgs,
   parseCodeRetentionArgs,
+  parseCodeStatusArgs,
   runCodeCommand,
   type CodeCommand,
   type StructuralDeletionReport,
@@ -213,6 +214,7 @@ import {
   type StructuralIndexReport,
   type StructuralQueryReport,
   type StructuralRetentionReport,
+  type StructuralStatusReport,
 } from './commands/code-intelligence.js';
 
 export { formatDoctorReport } from './commands/doctor.js';
@@ -324,6 +326,11 @@ export interface CliDependencies {
     readonly keep: number;
     readonly limit?: number;
   }): Promise<StructuralRetentionReport>;
+  structuralStatus?(input: {
+    readonly path: string;
+    readonly ref: string;
+    readonly limit: number;
+  }): Promise<StructuralStatusReport>;
   structuralGenerationDelete?(input: {
     readonly path: string;
     readonly ref: string;
@@ -401,8 +408,9 @@ export function parseCliArgs(args: readonly string[]): Result<CliCommand> {
     if (args[1] === 'index') return parseCodeIndexArgs(args.slice(2));
     if (args[1] === 'query') return parseCodeQueryArgs(args.slice(2));
     if (args[1] === 'impact') return parseCodeImpactArgs(args.slice(2));
+    if (args[1] === 'status') return parseCodeStatusArgs(args.slice(2));
     if (args[1] === 'retention') return parseCodeRetentionArgs(args.slice(2));
-    return err(appError('INVALID_INPUT', 'Usage: unified-mpc code index|query|impact|retention ...'));
+    return err(appError('INVALID_INPUT', 'Usage: unified-mpc code index|query|impact|status|retention ...'));
   }
   if (args[0] === 'index') {
     if (args[1] === 'status') return parseIndexStatusArgs(args.slice(1));
@@ -475,6 +483,7 @@ Commands:
   code index [--path <root>] [--ref <ref>] Store one structural generation for a promoted canonical ref
   code query symbols|summary|callers|references|heritage|dependents|imports|callees|skeleton Answer a structural query from a stored generation, pinned
   code impact --base <ref>               Compare two stored generations and report what the change touches
+  code status                            List the structural generations this repository has stored
   code retention plan --keep <n>        Plan which stored generations a reference check allows to go
   code retention delete <generation-id> Delete one unreferenced generation, refusing while it is pinned
   skill audit [--json]                   Inventory every discoverable Skill copy and its canonical match
@@ -708,6 +717,7 @@ Commands:
     case 'code-index':
     case 'code-query':
     case 'code-impact':
+    case 'code-status':
     case 'code-retention-plan':
     case 'code-retention-delete': {
       return runCodeCommand(
@@ -716,6 +726,7 @@ Commands:
           ...(dependencies.structuralIndex === undefined ? {} : { index: dependencies.structuralIndex }),
           ...(dependencies.structuralQuery === undefined ? {} : { query: dependencies.structuralQuery }),
           ...(dependencies.structuralImpact === undefined ? {} : { impact: dependencies.structuralImpact }),
+          ...(dependencies.structuralStatus === undefined ? {} : { status: dependencies.structuralStatus }),
           ...(dependencies.structuralRetentionPlan === undefined
             ? {}
             : { retentionPlan: dependencies.structuralRetentionPlan }),
@@ -1533,6 +1544,34 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       });
       if (!answer.ok) throw new Error(answer.error.message);
       return answer.value;
+    },
+    structuralStatus: async (input): Promise<StructuralStatusReport> => {
+      const dataPath = resolveDataPathFromShared();
+      const root = path.resolve(input.path);
+      // The ref only resolves the repository the generations belong to: a status is about
+      // everything this repository stored, never about one ref's generation.
+      const identity = await resolveStructuralIdentity(root, input.ref, dataPath);
+      if (!identity.ok) throw new Error(identity.error.message);
+      const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
+      const listed = await store.listGenerations({
+        repositoryId: identity.value.repository_id,
+        limit: input.limit,
+      });
+      if (!listed.ok) throw new Error(listed.error.message);
+      return {
+        repositoryId: identity.value.repository_id,
+        generations: listed.value.map((generation) => ({
+          generationId: generation.generationId,
+          ref: generation.identity.ref,
+          commitSha: generation.identity.commit_sha,
+          writtenAt: generation.writtenAt,
+          schemaVersion: generation.schemaVersion,
+          fileCount: generation.fileCount,
+          ...(generation.skippedPaths === undefined ? {} : { skippedCount: generation.skippedPaths.length }),
+        })),
+        // The store has no total, so a full page is the only honest truncation signal.
+        truncated: listed.value.length === input.limit,
+      };
     },
     structuralRetentionPlan: async (input): Promise<StructuralRetentionReport> => {
       const dataPath = resolveDataPathFromShared();

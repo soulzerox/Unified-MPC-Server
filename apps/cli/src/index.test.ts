@@ -517,6 +517,30 @@ describe('CLI default dependency lifecycle', () => {
       const indexed = await dependencies.structuralIndex!({ path: repo, ref: 'refs/remotes/origin/main' });
       expect(indexed.fileCount).toBe(2);
 
+      // Status answers what a query can still read: the stored generation, not a new read.
+      const status = await dependencies.structuralStatus!({ path: repo, ref: 'refs/remotes/origin/main', limit: 10 });
+      expect(status.repositoryId).toBe(indexed.repositoryId);
+      expect(status.generations).toHaveLength(1);
+      expect(status.generations[0]).toMatchObject({
+        generationId: indexed.generationId,
+        ref: 'refs/remotes/origin/main',
+        commitSha: indexed.commitSha,
+        schemaVersion: 1,
+        fileCount: 2,
+      });
+      expect(status.truncated).toBe(false);
+
+      const statusOutput: string[] = [];
+      expect(await runCli(
+        ['code', 'status', '--path', repo],
+        { ...dependencies, write: (text) => statusOutput.push(text), writeError: (text) => statusOutput.push(text) },
+      )).toBe(0);
+      const statusText = statusOutput.join('\n');
+      expect(statusText).toContain('structural generations for ');
+      expect(statusText).toContain(indexed.generationId);
+      expect(statusText).toContain('files 2');
+      expect(statusText).not.toContain('more generations may exist');
+
       const workspaceRow = {
         id: 'default-ref-workspace',
         displayName: 'Default ref workspace',

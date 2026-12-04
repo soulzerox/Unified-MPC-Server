@@ -22,6 +22,7 @@ import type {
   StructuralIndexReport,
   StructuralQueryReport,
   StructuralRetentionReport,
+  StructuralStatusReport,
 } from './commands/code-intelligence.js';
 
 const repoRoot = path.join(import.meta.dirname, '..', '..', '..');
@@ -98,6 +99,7 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc code index(?:\s|$)/, kind: 'code-index', dispatch: 'structuralIndex' },
   { pattern: /^unified-mpc code query(?:\s|$)/, kind: 'code-query', dispatch: 'structuralQuery' },
   { pattern: /^unified-mpc code impact(?:\s|$)/, kind: 'code-impact', dispatch: 'structuralImpact' },
+  { pattern: /^unified-mpc code status(?:\s|$)/, kind: 'code-status', dispatch: 'structuralStatus' },
   { pattern: /^unified-mpc code retention plan(?:\s|$)/, kind: 'code-retention-plan', dispatch: 'structuralRetentionPlan' },
   { pattern: /^unified-mpc code retention delete(?:\s|$)/, kind: 'code-retention-delete', dispatch: 'structuralGenerationDelete' },
 ];
@@ -324,6 +326,14 @@ function replayDependencies(calls: string[]): CliDependencies {
         symbolCount: 0,
         unparsedCount: 0,
         languages: [],
+      };
+    },
+    structuralStatus: async (): Promise<StructuralStatusReport> => {
+      calls.push('structuralStatus');
+      return {
+        repositoryId: 'repo:v1:documented',
+        generations: [],
+        truncated: false,
       };
     },
     structuralRetentionPlan: async (): Promise<StructuralRetentionReport> => {

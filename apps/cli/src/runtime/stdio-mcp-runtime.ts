@@ -158,6 +158,7 @@ import { startPublishCredentialSweep } from './publish-credential-sweep.js';
 import { resolvePublishCredentialDeployment } from '../commands/publish-credential.js';
 import { DEFAULT_STRUCTURAL_REF } from '../commands/code-intelligence.js';
 import { resolveStructuralIdentity } from './structural-identity.js';
+import { runStructuralImpact } from './structural-impact.js';
 import type { AuthorizationMode, UnifiedRuntimeAdmissionIdentity, HostMutationApprovalRequest, DeferredHandleRecorder, DeferredSettlementRecorder } from '@unified-mpc/mcp-server';
 import { createTrustedGoalRelocationHostFence, type TrustedGoalRelocationHostActor } from './goal-relocation-host-fence.js';
 
@@ -308,6 +309,19 @@ export interface StdioMcpRuntimeOptions {
   readonly githubApi?: GitHubApiReader;
   /** Test seam for the built-in exact-head merge executor; production uses the authenticated `gh` CLI. */
   readonly githubMergeApi?: GitHubMergeApi;
+}
+
+/**
+ * The checkout a structural read addresses: an absolute `path` when the tool resolved
+ * one, otherwise the registered workspace's real root. `undefined` means the workspace
+ * row is gone, which each caller turns into its own refusal.
+ */
+async function resolveStructuralRoot(
+  input: { readonly workspaceId: string; readonly path?: string },
+  lookup: (workspaceId: string) => Promise<string | undefined>,
+): Promise<string | undefined> {
+  if (input.path !== undefined) return path.resolve(input.path);
+  return lookup(input.workspaceId);
 }
 
 export function createStdioMcpRuntime(
@@ -1827,12 +1841,10 @@ export function createStdioMcpRuntime(
       // delete during this call sees the reference and answers CONFLICT.
       query: async (input) => {
         try {
-          const root = input.path === undefined
-            ? await (async (): Promise<string | undefined> => {
-                const workspaceRow = await workspaceRepository.get(input.workspaceId);
-                return workspaceRow === null ? undefined : workspaceRow.realRootPath || workspaceRow.rootPath;
-              })()
-            : path.resolve(input.path);
+          const root = await resolveStructuralRoot(input, async (workspaceId) => {
+            const workspaceRow = await workspaceRepository.get(workspaceId);
+            return workspaceRow === null ? undefined : workspaceRow.realRootPath || workspaceRow.rootPath;
+          });
           if (root === undefined) {
             return { ok: false as const, reason: 'error' as const, message: `workspace ${input.workspaceId} was not found` };
           }
@@ -1881,6 +1893,44 @@ export function createStdioMcpRuntime(
               answer: answer.value,
             }),
           };
+        } catch (error) {
+          return {
+            ok: false as const,
+            reason: 'error' as const,
+            message: error instanceof Error ? error.message : String(error),
+          };
+        }
+      },
+      // The same identity rules as `query`, for both ends of the comparison: a ref that
+      // was never promoted refuses by name, and the store's absence refusal names the
+      // generation that still needs indexing.
+      impact: async (input) => {
+        try {
+          const root = await resolveStructuralRoot(input, async (workspaceId) => {
+            const workspaceRow = await workspaceRepository.get(workspaceId);
+            return workspaceRow === null ? undefined : workspaceRow.realRootPath || workspaceRow.rootPath;
+          });
+          if (root === undefined) {
+            return { ok: false as const, reason: 'error' as const, message: `workspace ${input.workspaceId} was not found` };
+          }
+          const baseIdentity = await resolveStructuralIdentity(root, input.baseRef, dataPath);
+          if (!baseIdentity.ok) {
+            return { ok: false as const, reason: 'error' as const, message: baseIdentity.error.message };
+          }
+          const headIdentity = await resolveStructuralIdentity(root, input.ref ?? DEFAULT_STRUCTURAL_REF, dataPath);
+          if (!headIdentity.ok) {
+            return { ok: false as const, reason: 'error' as const, message: headIdentity.error.message };
+          }
+          const answer = await runStructuralImpact({
+            store: new SqliteStructuralRecordStore(database),
+            base: baseIdentity.value,
+            head: headIdentity.value,
+            limit: input.limit,
+          });
+          if (!answer.ok) {
+            return { ok: false as const, reason: 'error' as const, message: answer.error.message };
+          }
+          return { ok: true as const, report: answer.value };
         } catch (error) {
           return {
             ok: false as const,

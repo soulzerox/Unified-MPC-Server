@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { err, ok, type Result } from '@unified-mpc/domain';
-import { codeQuerySchema } from './schemas.js';
+import { codeImpactSchema, codeQuerySchema } from './schemas.js';
 import { codeIntelligenceTools } from './code-intelligence-tools.js';
-import type { CodeQueryInput, CodeQueryOutcome, McpApplicationServices, McpToolContext } from './tool-types.js';
+import type { CodeImpactInput, CodeImpactOutcome, CodeQueryInput, CodeQueryOutcome, McpApplicationServices, McpToolContext } from './tool-types.js';
 
 const workspaceId = 'workspace-1';
 
@@ -28,6 +28,7 @@ async function execute(input: unknown, outcome: CodeQueryOutcome): Promise<Resul
         seen = request;
         return outcome;
       },
+      async impact(): Promise<CodeImpactOutcome> { throw new Error('code_query test never asks for impact'); },
     },
   }))[0]!;
   const parsed = service.parse(input);
@@ -115,7 +116,10 @@ describe('code_query tool', () => {
       languages: [],
     };
     const services: McpApplicationServices = {
-      codeIntelligence: { async query(): Promise<CodeQueryOutcome> { return { ok: true, report }; } },
+      codeIntelligence: {
+        async query(): Promise<CodeQueryOutcome> { return { ok: true, report }; },
+        async impact(): Promise<CodeImpactOutcome> { throw new Error('path test never asks for impact'); },
+      },
       workspaceInfo: {
         info: async (_actor, id) => ok({ id, rootPath: id === 'workspace-1' ? root : other, realRootPath: id === 'workspace-1' ? root : other }),
         list: async () => ok([
@@ -152,5 +156,89 @@ describe('code_query tool', () => {
     expect(relative).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     if (relative.ok) throw new Error('unreachable');
     expect(relative.error.message).toContain('absolute host path');
+  });
+});
+
+const emptyImpact: CodeImpactOutcome = {
+  ok: true,
+  report: {
+    baseRef: 'refs/heads/main',
+    headRef: 'refs/heads/main',
+    changeSet: { changes: [], truncated: false },
+    impact: {
+      basis: 'imports-only',
+      targets: [],
+      missingPaths: [],
+      truncated: false,
+      unparsedPaths: [],
+      unparsedTruncated: false,
+    },
+  },
+};
+
+function impactTool(outcome: CodeImpactOutcome): { tool: ReturnType<typeof codeIntelligenceTools>[number]; seen: () => CodeImpactInput | undefined } {
+  let captured: CodeImpactInput | undefined;
+  const tool = codeIntelligenceTools(context({
+    codeIntelligence: {
+      async query(): Promise<CodeQueryOutcome> { throw new Error('code_query is not this test'); },
+      async impact(request): Promise<CodeImpactOutcome> {
+        captured = request;
+        return outcome;
+      },
+    },
+  })).find((candidate) => candidate.name === 'code_impact')!;
+  return { tool, seen: () => captured };
+}
+
+describe('code_impact schema', () => {
+  it('requires a base ref and defaults the shared limit', () => {
+    const input = { workspaceId, baseRef: 'refs/heads/main' };
+    expect(codeImpactSchema.safeParse(input)).toMatchObject({ success: true, data: { limit: 50 } });
+    expect(codeImpactSchema.safeParse({ ...input, ref: 'refs/heads/feature', limit: 10 }).success).toBe(true);
+  });
+
+  it('refuses a missing base ref and every bound before store work', () => {
+    expect(codeImpactSchema.safeParse({ workspaceId }).success).toBe(false);
+    expect(codeImpactSchema.safeParse({ workspaceId, baseRef: '  ' }).success).toBe(false);
+    expect(codeImpactSchema.safeParse({ workspaceId, baseRef: 'refs/heads/main', limit: 0 }).success).toBe(false);
+    expect(codeImpactSchema.safeParse({ workspaceId, baseRef: 'refs/heads/main', limit: 501 }).success).toBe(false);
+    expect(codeImpactSchema.safeParse({ workspaceId, baseRef: 'refs/heads/main', surprise: true }).success).toBe(false);
+  });
+});
+
+describe('code_impact tool', () => {
+  it('refuses the call when the runtime has no structural service', async () => {
+    const tool = codeIntelligenceTools(context({}))[1]!;
+    expect(tool.name).toBe('code_impact');
+    const parsed = tool.parse({ workspaceId, baseRef: 'refs/heads/main' });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    expect(await tool.execute(parsed.value, new AbortController().signal)).toMatchObject({
+      ok: false,
+      error: { code: 'INTERNAL_ERROR' },
+    });
+  });
+
+  it('forwards the resolved request and returns the report as-is', async () => {
+    const { tool, seen } = impactTool(emptyImpact);
+    const parsed = tool.parse({ workspaceId, baseRef: 'refs/heads/base', ref: 'refs/heads/main' });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    expect(await tool.execute(parsed.value, new AbortController().signal)).toEqual(ok(emptyImpact.report));
+    expect(seen()).toEqual({
+      workspaceId,
+      baseRef: 'refs/heads/base',
+      ref: 'refs/heads/main',
+      limit: 50,
+    });
+  });
+
+  it('turns a store refusal into the caller-fixable input error', async () => {
+    const message = 'no stored structural generation for this identity: index the workspace before querying it';
+    const { tool } = impactTool({ ok: false, reason: 'error', message });
+    const parsed = tool.parse({ workspaceId, baseRef: 'refs/heads/base' });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    expect(await tool.execute(parsed.value, new AbortController().signal)).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message },
+    });
   });
 });

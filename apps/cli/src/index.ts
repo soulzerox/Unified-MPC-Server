@@ -7,11 +7,8 @@ import { appError, err, ok, type GoalRuntimeProjection, type Result } from '@uni
 import { AuditService } from '@unified-mpc/audit';
 import { CODE_INTELLIGENCE_CAPABILITY_ID } from '@unified-mpc/capabilities';
 import {
-  changedPathsOf,
   deleteStructuralGeneration,
   composeStructuralQueryReport,
-  diffStructuralGenerations,
-  impactOf,
   indexStructuralWorkspace,
   planStructuralGenerationRetention,
   runStructuralQuery,
@@ -68,7 +65,7 @@ import { createGoalWorkspaceCleanupPort, goalWorkspaceCleanupInputs } from './co
 import { ThaiRagIndexJobStore, type ThaiRagIndexJobListing } from '@unified-mpc/thai-rag';
 import { recordPublishCredentialSweep } from './runtime/publish-credential-sweep.js';
 import { USER_SETTING_KEYS, resolveDataPath as resolveDataPathFromShared } from '@unified-mpc/shared';
-import { assertStorageIdentitySafe, MAX_READ_LIMIT, recoverHistoricalStorageIdentity, SecretToolSecretStore, SqliteAuditRepository, SqliteDatabase, SqliteGoalRepository, SqliteGoalRuntimeSnapshotRepository, SqlitePublishCredentialRepository, SqliteSettingsRepository, SqliteStructuralRecordStore, SqliteWorkspaceJournalRepository, SqliteWorkspaceRepository, type SqlitePhysicalMetrics, type StorageRecoveryResult } from '@unified-mpc/storage';
+import { assertStorageIdentitySafe, recoverHistoricalStorageIdentity, SecretToolSecretStore, SqliteAuditRepository, SqliteDatabase, SqliteGoalRepository, SqliteGoalRuntimeSnapshotRepository, SqlitePublishCredentialRepository, SqliteSettingsRepository, SqliteStructuralRecordStore, SqliteWorkspaceJournalRepository, SqliteWorkspaceRepository, type SqlitePhysicalMetrics, type StorageRecoveryResult } from '@unified-mpc/storage';
 import { HarnessActivationLedger, ToolRegistry } from '@unified-mpc/mcp-server';
 import {
   createLocalExtensionsService,
@@ -190,6 +187,7 @@ import {
 } from './commands/skill-audit.js';
 import { createCanonicalGitSource } from './runtime/canonical-git-source.js';
 import { resolveStructuralIdentity } from './runtime/structural-identity.js';
+import { runStructuralImpact } from './runtime/structural-impact.js';
 import { parseGateArgs, type GateCheckCommand } from './commands/gate.js';
 import { runCloseGate, type CloseGatePorts } from './commands/gate-command.js';
 import {
@@ -1486,37 +1484,14 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       if (!baseIdentity.ok) throw new Error(baseIdentity.error.message);
       const headIdentity = await resolveStructuralIdentity(root, input.headRef, dataPath);
       if (!headIdentity.ok) throw new Error(headIdentity.error.message);
-      const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
-      // Both sides are read whole: an incomplete page would answer a change set for a tree
-      // neither generation claims, so the store's own page refusal is the ceiling here.
-      const base = await store.readEvidence({ identity: baseIdentity.value, limit: MAX_READ_LIMIT });
-      if (!base.ok) throw new Error(base.error.message);
-      const head = await store.readEvidence({ identity: headIdentity.value, limit: MAX_READ_LIMIT });
-      if (!head.ok) throw new Error(head.error.message);
-      const changeSet = diffStructuralGenerations(base.value.records, head.value.records, { limit: input.limit });
-      if (!changeSet.ok) throw new Error(changeSet.error.message);
-      const changedPaths = changedPathsOf(changeSet.value);
-      const baseRef = baseIdentity.value.ref;
-      const headRef = headIdentity.value.ref;
-      // No changed path is a valid answer, not a query `impactOf` can carry: it needs one.
-      if (changedPaths.length === 0) {
-        return {
-          baseRef,
-          headRef,
-          changeSet: changeSet.value,
-          impact: {
-            basis: 'imports-only',
-            targets: [],
-            missingPaths: [],
-            truncated: false,
-            unparsedPaths: [],
-            unparsedTruncated: false,
-          },
-        };
-      }
-      const impact = impactOf(head.value.records, { changedPaths, limit: input.limit });
-      if (!impact.ok) throw new Error(impact.error.message);
-      return { baseRef, headRef, changeSet: changeSet.value, impact: impact.value };
+      const answer = await runStructuralImpact({
+        store: new SqliteStructuralRecordStore(getWorkspaceState().database),
+        base: baseIdentity.value,
+        head: headIdentity.value,
+        limit: input.limit,
+      });
+      if (!answer.ok) throw new Error(answer.error.message);
+      return answer.value;
     },
     structuralRetentionPlan: async (input): Promise<StructuralRetentionReport> => {
       const dataPath = resolveDataPathFromShared();

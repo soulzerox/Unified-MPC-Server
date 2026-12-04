@@ -1038,8 +1038,10 @@ stored imports.
 - `basis` is always `imports-only`: stored evidence carries symbols and
   un-resolved import specifiers, not call or reference edges, so this is not a
   transitive blast radius.
-- `missing from the head generation` lists removed or unparsed changed paths, so a
-  partial target list never reads as complete.
+- `missing from the head generation` lists changed paths the head generation has no
+  record for, which in practice is removed files. A changed file that failed to
+  parse still has a head record, so it appears as a target with an `unparsed` line
+  rather than as a missing path.
 - Exit `0` on success, `1` when either identity refuses or a read fails, `2` for
   argument errors.
 

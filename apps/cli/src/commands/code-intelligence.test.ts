@@ -335,6 +335,18 @@ describe('code status output', () => {
       ...report,
       generations: [{ ...report.generations[0], skippedTruncated: true }],
     })).toContain('skipped 3 (truncated)');
+    // A generation written before coverage recording has no skipped answer at all.
+    expect(formatStructuralStatus({
+      ...report,
+      generations: [{
+        generationId: GENERATION,
+        ref: 'refs/remotes/origin/main',
+        commitSha: 'b'.repeat(40),
+        writtenAt: '2026-12-04T10:00:00.000Z',
+        schemaVersion: 1,
+        fileCount: 42,
+      }],
+    })).not.toContain('skipped');
   });
 
   it('says nothing is stored instead of printing an empty list, and warns when the page was full', () => {

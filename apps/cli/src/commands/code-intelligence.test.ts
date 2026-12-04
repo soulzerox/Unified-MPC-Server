@@ -336,7 +336,7 @@ describe('code status output', () => {
       generations: [{ ...report.generations[0], skippedTruncated: true }],
     })).toContain('skipped 3 (truncated)');
     // A generation written before coverage recording has no skipped answer at all.
-    expect(formatStructuralStatus({
+    const uncovered = formatStructuralStatus({
       ...report,
       generations: [{
         generationId: GENERATION,
@@ -346,7 +346,10 @@ describe('code status output', () => {
         schemaVersion: 1,
         fileCount: 42,
       }],
-    })).not.toContain('skipped');
+    });
+    // Pin the line itself: without this, a regression that printed no generation line would pass.
+    expect(uncovered).toContain('files 42 schema 1');
+    expect(uncovered).not.toContain('skipped');
   });
 
   it('says nothing is stored instead of printing an empty list, and warns when the page was full', () => {

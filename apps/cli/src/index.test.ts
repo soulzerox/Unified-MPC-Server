@@ -588,6 +588,34 @@ describe('CLI default dependency lifecycle', () => {
           report: { query: 'imports', importsPresent: false, imports: [] },
         });
 
+        const skeleton = await runtime.services.codeIntelligence!.query({
+          workspaceId: workspaceRow.id,
+          query: 'skeleton',
+          filePath: 'a.ts',
+          limit: 10,
+        });
+        expect(skeleton).toMatchObject({
+          ok: true,
+          report: {
+            query: 'skeleton',
+            skeletonPresent: true,
+            language: 'typescript',
+            symbols: [{ path: 'a.ts', name: 'parse', kind: 'function' }],
+          },
+        });
+
+        // Same distinction for a skeleton: no record is never "this file has no symbols".
+        const absentSkeleton = await runtime.services.codeIntelligence!.query({
+          workspaceId: workspaceRow.id,
+          query: 'skeleton',
+          filePath: 'missing.ts',
+          limit: 10,
+        });
+        expect(absentSkeleton).toMatchObject({
+          ok: true,
+          report: { query: 'skeleton', skeletonPresent: false, symbols: [] },
+        });
+
         // The local branch ref is not promoted, so an explicit heads/main query refuses.
         const localBranch = await runtime.services.codeIntelligence!.query({
           workspaceId: workspaceRow.id,

@@ -3,6 +3,7 @@ import type {
   DependentsReport,
   ImportsAnswer,
   RepoSummary,
+  SkeletonAnswer,
   SymbolReport,
 } from './structural-query.js';
 import type { StructuralQueryRequest } from './structural-query-service.js';
@@ -21,7 +22,7 @@ import type { StructuralQueryRequest } from './structural-query-service.js';
 /** The translator between a query request and its answer; shared so both callers agree. */
 export const DEFAULT_STRUCTURAL_QUERY_LIMIT = 50;
 
-export type StructuralQueryKind = 'symbols' | 'summary' | 'callers' | 'dependents' | 'imports';
+export type StructuralQueryKind = 'symbols' | 'summary' | 'callers' | 'dependents' | 'imports' | 'skeleton';
 
 export interface StructuralSymbolLine {
   readonly path: string;
@@ -55,18 +56,23 @@ export interface StructuralImportLine {
 export interface StructuralQueryReport {
   readonly query: StructuralQueryKind;
   readonly generationId: string;
-  /** Symbols only; empty for a summary, a caller lookup or a dependent lookup. */
+  /** Symbols and skeleton: the symbol hits. Empty for every other kind. */
   readonly symbols: readonly StructuralSymbolLine[];
   readonly truncated: boolean;
-  /** Symbols, callers and dependents: files whose parse failed, so the list may be short. */
+  /**
+   * Symbols, callers, dependents and skeleton: files whose parse failed, so the list may be
+   * short. An imports answer names its own file here when that file failed to parse.
+   */
   readonly unparsedPaths: readonly string[];
   /** The unparsed list was capped, so `unparsedCount` is not the whole set. */
   readonly unparsedTruncated: boolean;
-  /** Summary only; zero for a symbols answer. */
+  /** Summary only; zero for every other answer. */
   readonly fileCount: number;
   readonly symbolCount: number;
   readonly unparsedCount: number;
   readonly languages: readonly { readonly language: string; readonly fileCount: number }[];
+  /** Skeleton only: the language the extractor recorded for the queried file. */
+  readonly language?: string;
   /** Callers only: the call sites, one per file and line. */
   readonly calls?: readonly StructuralCallLine[];
   /** Callers only: files stored before call sites were recorded, so absence is "not looked at". */
@@ -82,6 +88,12 @@ export interface StructuralQueryReport {
    * generated before it existed), never "the file has no imports".
    */
   readonly importsPresent?: boolean;
+  /**
+   * Skeleton only. False when the generation holds no record for the queried path, so the
+   * empty `symbols` list means "nothing was stored for this file", never "the file has no
+   * symbols".
+   */
+  readonly skeletonPresent?: boolean;
 }
 
 /**
@@ -93,7 +105,7 @@ export interface StructuralQueryReport {
 export function composeStructuralQueryReport(input: {
   readonly request: StructuralQueryRequest;
   readonly generationId: string;
-  readonly answer: SymbolReport | RepoSummary | CallersReport | DependentsReport | ImportsAnswer;
+  readonly answer: SymbolReport | RepoSummary | CallersReport | DependentsReport | ImportsAnswer | SkeletonAnswer;
 }): StructuralQueryReport {
   if (input.request.query === 'summary') {
     const summary = input.answer as RepoSummary;
@@ -187,6 +199,44 @@ export function composeStructuralQueryReport(input: {
         resolution: 'heuristic',
       })),
       importsPresent: true,
+    };
+  }
+  if (input.request.query === 'skeleton') {
+    const skeleton = input.answer as SkeletonAnswer;
+    if ('present' in skeleton) {
+      return {
+        query: 'skeleton',
+        generationId: input.generationId,
+        symbols: [],
+        truncated: false,
+        unparsedPaths: [],
+        unparsedTruncated: false,
+        fileCount: 0,
+        symbolCount: 0,
+        unparsedCount: 0,
+        languages: [],
+        skeletonPresent: false,
+      };
+    }
+    return {
+      query: 'skeleton',
+      generationId: input.generationId,
+      symbols: skeleton.items.map((hit) => ({
+        path: hit.path,
+        name: hit.name,
+        kind: hit.kind,
+        startLine: hit.startLine,
+      })),
+      truncated: skeleton.truncated,
+      // One file, so a parse failure is that file's own and cannot be a capped list.
+      unparsedPaths: skeleton.parseError === undefined ? [] : [skeleton.path],
+      unparsedTruncated: false,
+      fileCount: 0,
+      symbolCount: skeleton.items.length,
+      unparsedCount: skeleton.parseError === undefined ? 0 : 1,
+      languages: [],
+      language: skeleton.language,
+      skeletonPresent: true,
     };
   }
   const symbols = input.answer as SymbolReport;

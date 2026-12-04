@@ -178,6 +178,20 @@ export interface ImportsReport extends QueryPage<StructuralImport> {
  */
 export type ImportsAnswer = ImportsReport | { readonly present: false };
 
+/** One file's bounded symbol skeleton, with the language the extractor recorded. */
+export interface SkeletonReport extends QueryPage<SymbolHit> {
+  readonly path: string;
+  readonly language: StructuralLanguage;
+  /** Present when the file could not be parsed; its symbol list may then be short. */
+  readonly parseError?: string;
+}
+
+/**
+ * What a stored generation can say about one file's skeleton. As with imports, `undefined`
+ * means no record for that path, not an empty file.
+ */
+export type SkeletonAnswer = SkeletonReport | { readonly present: false };
+
 export interface SymbolQuery {
   readonly name?: string;
   readonly kind?: StructuralSymbolKind;
@@ -407,6 +421,30 @@ export function outlineOf(records: readonly StructuralRecordView[], query: Outli
     symbols,
     imports,
     ...(record.parseError === undefined ? {} : { parseError: record.parseError }),
+  });
+}
+
+/**
+ * One file's symbol skeleton, bounded like every other answer.
+ *
+ * `outlineOf` returns every symbol of a file, so exposing it directly would let one large
+ * file answer unbounded. The skeleton keeps the outline's language and parse failure and
+ * pages the symbols instead.
+ */
+export function skeletonOf(
+  records: readonly StructuralRecordView[],
+  query: PathQuery,
+): Result<SkeletonReport | undefined> {
+  const limit = validateLimit(query.limit);
+  if (!limit.ok) return limit;
+  const outline = outlineOf(records, { path: query.path });
+  if (!outline.ok) return outline;
+  if (outline.value === undefined) return ok(undefined);
+  return ok({
+    path: outline.value.path,
+    language: outline.value.language,
+    ...paginate(outline.value.symbols, limit.value),
+    ...(outline.value.parseError === undefined ? {} : { parseError: outline.value.parseError }),
   });
 }
 

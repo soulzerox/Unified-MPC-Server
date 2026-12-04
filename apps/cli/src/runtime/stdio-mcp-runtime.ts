@@ -1837,7 +1837,7 @@ export function createStdioMcpRuntime(
             return { ok: false as const, reason: 'error' as const, message: `workspace ${input.workspaceId} was not found` };
           }
           const ref = input.ref ?? DEFAULT_STRUCTURAL_REF;
-          const identity = await resolveStructuralIdentity(root, ref);
+          const identity = await resolveStructuralIdentity(root, ref, dataPath);
           if (!identity.ok) {
             return { ok: false as const, reason: 'error' as const, message: identity.error.message };
           }

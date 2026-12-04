@@ -8,7 +8,6 @@ import {
   resolveCanonicalSourceIdentity,
 } from '@unified-mpc/workspace';
 import { assertStorageIdentitySafe } from '@unified-mpc/storage';
-import { resolveDataPath as resolveDataPathFromShared } from '@unified-mpc/shared';
 import { resolveGoalRepositoryIds } from './canonical-git-source.js';
 
 /**
@@ -24,8 +23,11 @@ import { resolveGoalRepositoryIds } from './canonical-git-source.js';
  * not that commit. An unpromoted checkout is a refusal naming the reason, not
  * an empty generation.
  */
-export async function resolveStructuralIdentity(root: string, ref: string): Promise<Result<CanonicalSourceIdentity>> {
-  const dataPath = resolveDataPathFromShared();
+export async function resolveStructuralIdentity(
+  root: string,
+  ref: string,
+  dataPath: string,
+): Promise<Result<CanonicalSourceIdentity>> {
   assertStorageIdentitySafe(dataPath);
   const storeRoot = path.join(dataPath, 'canonical');
   try {

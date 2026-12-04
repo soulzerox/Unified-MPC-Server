@@ -1409,8 +1409,9 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       });
     },
     structuralIndex: async (input): Promise<StructuralIndexReport> => {
+      const dataPath = resolveDataPathFromShared();
       const root = path.resolve(input.path);
-      const identity = await resolveStructuralIdentity(root, input.ref);
+      const identity = await resolveStructuralIdentity(root, input.ref, dataPath);
       if (!identity.ok) throw new Error(identity.error.message);
       const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
       const indexed = await indexStructuralWorkspace({ repositoryRoot: root, identity: identity.value, store });
@@ -1430,8 +1431,9 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       };
     },
     structuralQuery: async (input): Promise<StructuralQueryReport> => {
+      const dataPath = resolveDataPathFromShared();
       const root = path.resolve(input.path);
-      const identity = await resolveStructuralIdentity(root, input.ref);
+      const identity = await resolveStructuralIdentity(root, input.ref, dataPath);
       if (!identity.ok) throw new Error(identity.error.message);
       // One adapter is both halves: the store the read uses and the registry the pin is written to.
       const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
@@ -1461,8 +1463,9 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       });
     },
     structuralRetentionPlan: async (input): Promise<StructuralRetentionReport> => {
+      const dataPath = resolveDataPathFromShared();
       const root = path.resolve(input.path);
-      const identity = await resolveStructuralIdentity(root, input.ref);
+      const identity = await resolveStructuralIdentity(root, input.ref, dataPath);
       if (!identity.ok) throw new Error(identity.error.message);
       const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
       const plan = await planStructuralGenerationRetention({
@@ -1488,8 +1491,9 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       };
     },
     structuralGenerationDelete: async (input): Promise<StructuralDeletionReport> => {
+      const dataPath = resolveDataPathFromShared();
       const root = path.resolve(input.path);
-      const identity = await resolveStructuralIdentity(root, input.ref);
+      const identity = await resolveStructuralIdentity(root, input.ref, dataPath);
       if (!identity.ok) throw new Error(identity.error.message);
       const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
       // The reference check is re-asked inside the delete, never inherited from a plan.

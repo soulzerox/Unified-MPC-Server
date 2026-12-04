@@ -382,6 +382,7 @@ export type CodeImpactOutcome =
  */
 export type CodeReviewInput = {
   readonly workspaceId: string;
+  readonly path?: string;
   /** The base ref to compare against; the head is `ref`. */
   readonly baseRef: string;
   readonly ref?: string;

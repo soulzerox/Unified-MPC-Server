@@ -190,6 +190,31 @@ describe('review evidence', () => {
     expect(target.relatedTruncated).toBe(true);
   });
 
+  it('says an unparsed list is cut even when a sub-scan, not the page, cut it', () => {
+    const headRecords = [
+      record({ path: 'src/a.ts' }),
+      record({ path: 'src/one.ts', parseError: 'line 1: } expected.' }),
+      record({ path: 'src/two.ts', parseError: 'line 1: } expected.' }),
+    ];
+    const report = review({
+      base: [record({ path: 'src/a.ts' })],
+      head: headRecords,
+      changeSet: { changes: [{ path: 'src/a.ts', change: 'modified' }], truncated: false },
+      limit: 1,
+    });
+    expect(report.unparsedPaths).toHaveLength(1);
+    expect(report.unparsedTruncated).toBe(true);
+  });
+
+  it('keeps a removed file parse failure from its base record', () => {
+    const report = review({
+      base: [record({ path: 'src/gone.ts', parseError: 'line 2: boom.' })],
+      head: [],
+      changeSet: { changes: [{ path: 'src/gone.ts', change: 'removed' }], truncated: false },
+    });
+    expect(report.targets[0]!.parseError).toBe('line 2: boom.');
+  });
+
   it('does not drag in a caller of a symbol the change did not touch', () => {
     const headRecords = [
       record({ path: 'src/a.ts', symbols: [symbol({ name: 'alpha' })] }),

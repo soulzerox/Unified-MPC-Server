@@ -576,6 +576,25 @@ describe('code_review_evidence tool', () => {
     });
   });
 
+  it('forwards the checkout path when one was resolved', async () => {
+    const root = '/repo';
+    let captured: CodeReviewInput | undefined;
+    const tool = codeIntelligenceTools(context({
+      codeIntelligence: {
+        async query(): Promise<CodeQueryOutcome> { throw new Error('unused'); },
+        async impact(): Promise<CodeImpactOutcome> { throw new Error('unused'); },
+        async review(request): Promise<CodeReviewOutcome> { captured = request; return emptyReview; },
+      },
+      workspaceInfo: {
+        info: async (_actor, id) => ok({ id, rootPath: root, realRootPath: root }),
+      },
+    } as unknown as McpApplicationServices)).find((candidate) => candidate.name === 'code_review_evidence')!;
+    const parsed = tool.parse({ workspaceId, baseRef: 'refs/heads/base', path: root });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    await tool.execute(parsed.value, new AbortController().signal);
+    expect(captured).toMatchObject({ workspaceId, path: root });
+  });
+
   it('turns a store refusal into the caller-fixable input error', async () => {
     const message = 'no stored structural generation for this identity: index the workspace before querying it';
     const { tool } = reviewTool({ ok: false, reason: 'error', message });

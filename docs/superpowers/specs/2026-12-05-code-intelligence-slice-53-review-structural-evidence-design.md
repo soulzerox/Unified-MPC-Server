@@ -44,10 +44,11 @@ reviewEvidence({ base, head, changeSet, limit }): Result<ReviewEvidenceReport>
   `callersOf` labels them.
 - A generation written before call sites were recorded contributes
   `callsUnrecordedPaths`, so an empty caller list never reads as "nothing calls this".
-- A `removed` path has no head record, so it reports its base symbols as removed and no
-  relations, and it appears in `missingPaths` rather than looking like a file with no callers.
-- A changed file that failed to parse keeps its `parseError`, so its short symbol list is
-  visible as a short list.
+- A `removed` path has no head record, so it reports its base symbols as removed, appears in
+  `missingPaths`, and still names its still-live importers and call sites, because a file that
+  still imports or calls a symbol it no longer defines is exactly what a review wants to see.
+- A changed file that failed to parse keeps its `parseError` (from the head record, or the base
+  record when the path was removed), so its short symbol list is visible as a short list.
 
 ## Bounds
 

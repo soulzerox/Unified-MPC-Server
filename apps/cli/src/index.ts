@@ -493,6 +493,7 @@ Commands:
   code index [--path <root>] [--ref <ref>] Store one structural generation for a promoted canonical ref
   code query symbols|summary|callers|references|heritage|dependents|imports|callees|skeleton Answer a structural query from a stored generation, pinned
   code impact --base <ref>               Compare two stored generations and report what the change touches
+  code review --base <ref>               Report the symbols and leads a review of one change set should inspect
   code status                            List the structural generations this repository has stored
   code retention plan --keep <n>        Plan which stored generations a reference check allows to go
   code retention delete <generation-id> Delete one unreferenced generation, refusing while it is pinned

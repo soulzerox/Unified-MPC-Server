@@ -305,6 +305,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
           workspaceId: workspaceId.value,
           baseRef: input.baseRef,
           limit: input.limit,
+          ...(input.path === undefined ? {} : { path: input.path }),
           ...(input.ref === undefined ? {} : { ref: input.ref }),
         };
         let outcome: CodeReviewOutcome;

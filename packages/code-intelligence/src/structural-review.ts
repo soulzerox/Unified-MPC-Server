@@ -242,7 +242,9 @@ interface RelatedScan {
   readonly hits: readonly ReviewRelatedHit[];
   readonly truncated: boolean;
   readonly unparsed: ReadonlySet<string>;
+  readonly unparsedTruncated: boolean;
   readonly unrecorded: ReadonlySet<string>;
+  readonly unrecordedTruncated: boolean;
 }
 
 /**
@@ -263,6 +265,8 @@ function relatedOf(
   const unparsed = new Set<string>();
   const unrecorded = new Set<string>();
   let truncated = false;
+  let unparsedTruncated = false;
+  let unrecordedTruncated = false;
 
   const dependents = dependentsOf(head, { path, limit });
   if (!dependents.ok) return dependents;
@@ -271,6 +275,7 @@ function relatedOf(
   }
   truncated ||= dependents.value.truncated;
   for (const blindSpot of dependents.value.unparsedPaths) unparsed.add(blindSpot);
+  unparsedTruncated ||= dependents.value.unparsedTruncated;
 
   for (const name of [...new Set(names)].sort(compareCodeUnit)) {
     const callers = callersOf(head, { name, limit });
@@ -281,7 +286,9 @@ function relatedOf(
     }
     truncated ||= callers.value.truncated;
     for (const blindSpot of callers.value.unparsedPaths) unparsed.add(blindSpot);
+    unparsedTruncated ||= callers.value.unparsedTruncated;
     for (const blindSpot of callers.value.unrecordedPaths) unrecorded.add(blindSpot);
+    unrecordedTruncated ||= callers.value.unrecordedTruncated;
 
     const definitions = findSymbols(head, { name, limit });
     if (!definitions.ok) return definitions;
@@ -291,6 +298,7 @@ function relatedOf(
     }
     truncated ||= definitions.value.truncated;
     for (const blindSpot of definitions.value.unparsedPaths) unparsed.add(blindSpot);
+    unparsedTruncated ||= definitions.value.unparsedTruncated;
   }
 
   // A test is a lead, not a duplicate: reclassify its import/call hit so the reviewer sees
@@ -324,7 +332,7 @@ function relatedOf(
     related.push({ path: candidate, relation: 'likely-test', detail: 'path-convention' });
   }
 
-  return ok({ hits: sortRelated(related), truncated, unparsed, unrecorded });
+  return ok({ hits: sortRelated(related), truncated, unparsed, unparsedTruncated, unrecorded, unrecordedTruncated });
 }
 
 function uniqueSorted(values: Iterable<string>, limit: number): { readonly items: readonly string[]; readonly truncated: boolean } {
@@ -367,6 +375,8 @@ export function reviewEvidence(input: ReviewEvidenceInput): Result<ReviewEvidenc
   const head = byPath(input.head);
   const targets: ReviewTarget[] = [];
   const unparsed = new Set<string>();
+  let unparsedTruncated = false;
+  let unrecordedTruncated = false;
   // The extractor always writes `calls`; a record without it predates call recording, so
   // "nothing calls this" would be a claim the generation cannot support. This is a property
   // of the generation, not of the names a target happens to touch.
@@ -382,10 +392,17 @@ export function reviewEvidence(input: ReviewEvidenceInput): Result<ReviewEvidenc
     const related = relatedOf(entry.path, head, names, input.limit);
     if (!related.ok) return related;
     for (const blindSpot of related.value.unparsed) unparsed.add(blindSpot);
+    // A sub-scan capped at `limit` may contribute only part of its blind-spot list, and
+    // the union can then look complete, so its own cut has to survive here.
+    unparsedTruncated ||= related.value.unparsedTruncated;
     for (const blindSpot of related.value.unrecorded) unrecorded.add(blindSpot);
+    unrecordedTruncated ||= related.value.unrecordedTruncated;
 
     const boundedSymbols = paginate(symbols, input.limit);
     const boundedRelated = paginate(related.value.hits, input.limit);
+    // A removed path's symbols come from the base generation, so its parse failure is the
+    // only warning there is.
+    const parseError = headRecord?.parseError ?? baseRecord?.parseError;
     targets.push({
       path: entry.path,
       change: entry.change,
@@ -395,7 +412,7 @@ export function reviewEvidence(input: ReviewEvidenceInput): Result<ReviewEvidenc
       // A sub-scan can cut its own list below the page size, so the page alone cannot say
       // whether the leads are complete.
       relatedTruncated: boundedRelated.truncated || related.value.truncated,
-      ...(headRecord?.parseError === undefined ? {} : { parseError: headRecord.parseError }),
+      ...(parseError === undefined ? {} : { parseError }),
     });
   }
 
@@ -411,8 +428,8 @@ export function reviewEvidence(input: ReviewEvidenceInput): Result<ReviewEvidenc
     missingPaths: missing.items,
     missingTruncated: missing.truncated,
     unparsedPaths: boundedUnparsed.items,
-    unparsedTruncated: boundedUnparsed.truncated,
+    unparsedTruncated: boundedUnparsed.truncated || unparsedTruncated,
     callsUnrecordedPaths: boundedUnrecorded.items,
-    callsUnrecordedTruncated: boundedUnrecorded.truncated,
+    callsUnrecordedTruncated: boundedUnrecorded.truncated || unrecordedTruncated,
   });
 }

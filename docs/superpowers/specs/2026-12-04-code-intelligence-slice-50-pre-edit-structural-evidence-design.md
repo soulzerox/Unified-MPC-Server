@@ -47,12 +47,18 @@ The runtime resolves the workspace root and the default canonical ref **once**, 
 caller learns one thing per unit of interface, and the three answers cannot disagree about
 which generation they came from.
 
+Each read is file-scoped: it passes its one path to `loadStructuralEvidence`, so a large
+generation is never loaded for three one-file answers and the store's file cap is never
+tripped.
+
 ## What it refuses
 
 | input | answer |
 |---|---|
 | absolute path | `outside-workspace`, before any store read |
-| `..` or `../…` | `outside-workspace` |
+| empty string | `outside-workspace` |
+| any `..` or `.` segment, including an interior one (`src/../../escape.ts`) | `outside-workspace` |
+| a Windows drive prefix (`C:/x`) on any platform | `outside-workspace` |
 | no stored generation for the ref | `no-generation` |
 | unknown workspace or unpromoted ref | `error`, with the identity refusal text |
 

@@ -1960,7 +1960,15 @@ export function createStdioMcpRuntime(
       fileEvidence: async (input) => {
         try {
           const normalized = input.filePath.replaceAll('\\', '/');
-          if (path.isAbsolute(input.filePath) || normalized === '..' || normalized.startsWith('../')) {
+          // Repository-relative means exactly that: no empty segments, no `.`/`..`
+          // segment, no absolute path, and no Windows drive prefix on any platform.
+          const segments = normalized.split('/');
+          if (
+            normalized.length === 0
+            || path.isAbsolute(input.filePath)
+            || /^[A-Za-z]:/.test(normalized)
+            || segments.some((segment) => segment === '' || segment === '.' || segment === '..')
+          ) {
             return {
               ok: false as const,
               reason: 'outside-workspace' as const,
@@ -1995,6 +2003,9 @@ export function createStdioMcpRuntime(
               identity: identity.value,
               holder: { kind: 'capability', id: CODE_INTELLIGENCE_CAPABILITY_ID },
               request,
+              // File-scoped: never load a whole generation for three one-file answers,
+              // and never trip the store's file cap on a large repository.
+              paths: [normalized],
             });
             if (!answer.ok) throw new Error(answer.error.message);
             return composeStructuralQueryReport({ request, generationId, answer: answer.value });

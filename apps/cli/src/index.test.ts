@@ -433,6 +433,17 @@ describe('CLI default dependency lifecycle', () => {
         filePath: '../escape.ts',
         limit: 10,
       })).toMatchObject({ ok: false, reason: 'outside-workspace' });
+      // Interior traversal and an empty path are not repository-relative either.
+      expect(await runtime.services.codeIntelligence!.fileEvidence!({
+        workspaceId: workspaceRow.id,
+        filePath: 'src/../../escape.ts',
+        limit: 10,
+      })).toMatchObject({ ok: false, reason: 'outside-workspace' });
+      expect(await runtime.services.codeIntelligence!.fileEvidence!({
+        workspaceId: workspaceRow.id,
+        filePath: '',
+        limit: 10,
+      })).toMatchObject({ ok: false, reason: 'outside-workspace' });
       const originalReadEvidence = SqliteStructuralRecordStore.prototype.readEvidence;
       let markStarted!: () => void;
       const started = new Promise<void>((resolve) => { markStarted = resolve; });

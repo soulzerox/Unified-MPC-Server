@@ -110,6 +110,12 @@ export interface RunStructuralQueryInput {
   readonly identity: CanonicalSourceIdentity;
   readonly holder: StructuralReferenceHolder;
   readonly request: StructuralQueryRequest;
+  /**
+   * Bounded path filter, forwarded to `loadStructuralEvidence`. Omitted reads the
+   * whole generation; a file-scoped query passes its one path so a large
+   * generation is never loaded, and never trips the store's file cap.
+   */
+  readonly paths?: readonly string[];
 }
 
 function project(
@@ -202,6 +208,7 @@ export async function runStructuralQuery(
     references: input.references,
     identity: input.identity,
     holder: input.holder,
+    ...(input.paths === undefined ? {} : { paths: input.paths }),
     run: (evidence) => project(evidence.records, input.request),
   });
 }

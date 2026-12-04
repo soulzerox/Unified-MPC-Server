@@ -680,6 +680,12 @@ describe('parseCodeReviewArgs', () => {
       });
   });
 
+  it('refuses a limit above the review ceiling', () => {
+    expect(parseCodeReviewArgs(['--base', 'a', '--limit', '500'])).toMatchObject({ ok: true });
+    expect(parseCodeReviewArgs(['--base', 'a', '--limit', '501']))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
   it('refuses a missing base and an unknown flag', () => {
     for (const args of [[], ['--ref', 'refs/heads/main'], ['--base', 'a', '--unknown']]) {
       expect(parseCodeReviewArgs(args)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });

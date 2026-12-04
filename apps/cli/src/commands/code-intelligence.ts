@@ -36,6 +36,9 @@ const CODE_RETENTION_USAGE = 'Usage: unified-mpc code retention plan --keep <n> 
   + ' | code retention delete <generation-id> [--path <root>] [--ref <ref>] [--json]';
 const CODE_IMPACT_USAGE = 'Usage: unified-mpc code impact --base <ref> [--path <root>] [--ref <ref>]'
   + ' [--limit <n>] [--json]';
+// `code review` shares the parser with `code impact` but not its ceiling: the MCP tool and
+// the CLI reference bound review's limit at 500.
+const REVIEW_LIMIT_MAX = 500;
 const CODE_REVIEW_USAGE = 'Usage: unified-mpc code review --base <ref> [--path <root>] [--ref <ref>]'
   + ' [--limit <n>] [--json]';
 const CODE_STATUS_USAGE = 'Usage: unified-mpc code status [--limit <n>] [--path <root>] [--ref <ref>] [--json]';
@@ -481,7 +484,11 @@ export function parseCodeImpactArgs(args: readonly string[]): Result<CodeImpactC
 /** `code review --base <ref>`: the same change set, asked what a review should look at. */
 export function parseCodeReviewArgs(args: readonly string[]): Result<CodeReviewCommand> {
   const parsed = parseChangeArgs(args, CODE_REVIEW_USAGE);
-  return parsed.ok ? ok({ kind: 'code-review', ...parsed.value }) : parsed;
+  if (!parsed.ok) return parsed;
+  if (parsed.value.limit > REVIEW_LIMIT_MAX) {
+    return err(appError('INVALID_INPUT', `--limit must be an integer between 1 and ${REVIEW_LIMIT_MAX}`));
+  }
+  return ok({ kind: 'code-review', ...parsed.value });
 }
 
 /** `code retention plan --keep <n>`: the reference-aware plan, not a deletion. */

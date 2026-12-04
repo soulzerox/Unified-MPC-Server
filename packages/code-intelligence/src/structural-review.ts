@@ -378,7 +378,7 @@ export function reviewEvidence(input: ReviewEvidenceInput): Result<ReviewEvidenc
     const symbols = symbolChangesOf(entry.path, baseRecord, headRecord);
     // Relations are about the code that is here now: a removed file's symbols are still
     // scanned, so a live call site naming a symbol it no longer defines stays visible.
-    const names = [...new Set([...(baseRecord?.symbols ?? []), ...(headRecord?.symbols ?? [])].map((symbol) => symbol.name))];
+    const names = [...new Set(symbols.map((symbol) => symbol.name))];
     const related = relatedOf(entry.path, head, names, input.limit);
     if (!related.ok) return related;
     for (const blindSpot of related.value.unparsed) unparsed.add(blindSpot);
@@ -392,7 +392,9 @@ export function reviewEvidence(input: ReviewEvidenceInput): Result<ReviewEvidenc
       symbolChanges: boundedSymbols.items,
       symbolChangesTruncated: boundedSymbols.truncated,
       related: boundedRelated.items,
-      relatedTruncated: boundedRelated.truncated,
+      // A sub-scan can cut its own list below the page size, so the page alone cannot say
+      // whether the leads are complete.
+      relatedTruncated: boundedRelated.truncated || related.value.truncated,
       ...(headRecord?.parseError === undefined ? {} : { parseError: headRecord.parseError }),
     });
   }

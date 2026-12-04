@@ -173,6 +173,36 @@ describe('review evidence', () => {
     expect(target.relatedTruncated).toBe(true);
   });
 
+  it('says a bounded lead list is cut even when a sub-scan, not the page, cut it', () => {
+    const headRecords = [
+      record({ path: 'src/a.ts' }),
+      record({ path: 'src/one.ts', imports: [{ specifier: './a.js', kind: 'static', startLine: 1 }] }),
+      record({ path: 'src/two.ts', imports: [{ specifier: './a.js', kind: 'static', startLine: 1 }] }),
+    ];
+    const report = review({
+      base: [record({ path: 'src/a.ts' })],
+      head: headRecords,
+      changeSet: { changes: [{ path: 'src/a.ts', change: 'modified' }], truncated: false },
+      limit: 1,
+    });
+    const target = report.targets[0]!;
+    expect(target.related).toHaveLength(1);
+    expect(target.relatedTruncated).toBe(true);
+  });
+
+  it('does not drag in a caller of a symbol the change did not touch', () => {
+    const headRecords = [
+      record({ path: 'src/a.ts', symbols: [symbol({ name: 'alpha' })] }),
+      record({ path: 'src/caller.ts', calls: [{ callee: 'alpha', startLine: 2 }] }),
+    ];
+    const report = review({
+      base: [record({ path: 'src/a.ts', symbols: [symbol({ name: 'alpha' })] })],
+      head: headRecords,
+      changeSet: { changes: [{ path: 'src/a.ts', change: 'modified' }], truncated: false },
+    });
+    expect(report.targets[0]!.related).toEqual([]);
+  });
+
   it('reports a cut change set as cut', () => {
     expect(review({ changeSet: { changes: [], truncated: true } }).truncated).toBe(true);
   });

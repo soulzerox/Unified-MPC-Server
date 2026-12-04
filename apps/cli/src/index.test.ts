@@ -427,6 +427,25 @@ describe('CLI default dependency lifecycle', () => {
           ref: 'refs/heads/main',
           generationId: pinned.generationId,
         })).resolves.toEqual({ generationId: pinned.generationId });
+
+        // The runtime reads the data path it was composed with, not the environment's: this
+        // store has no canonical ref, so an env-derived identity would wrongly succeed.
+        const otherRoot = path.join(root, 'other-data');
+        await mkdir(otherRoot, { recursive: true });
+        const isolated = createStdioMcpRuntime(otherRoot, workspaceRow);
+        try {
+          const elsewhere = await isolated.services.codeIntelligence!.query({
+            path: repo,
+            ref: 'refs/heads/main',
+            query: 'summary',
+            limit: 10,
+          });
+          expect(elsewhere).toMatchObject({ ok: false, reason: 'error' });
+          if (elsewhere.ok || elsewhere.reason !== 'error') throw new Error('expected an identity refusal');
+          expect(elsewhere.message).toMatch(/no canonical ref/u);
+        } finally {
+          await isolated.close();
+        }
       } finally {
         readSpy.mockRestore();
         releaseRead();

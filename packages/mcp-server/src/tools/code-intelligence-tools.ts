@@ -119,7 +119,9 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
         + 'not move the answer and a read is pinned against a concurrent guarded delete. Bounded: `limit` is an '
         + 'integer 1..500 defaulting to 50. `workspaceId` may be omitted only when `path` is an absolute path inside '
         + 'a registered workspace; when `workspaceId` is given, `path` must be absolute and inside that workspace. A missing generation is an error telling the caller to run `unified-mpc code '
-        + 'index`; an empty list is reserved for a stored generation with no match. `callers` and `dependents` are '
+        + 'index`; an empty list means the stored generation held no match, never proof that nothing matches — '
+        + 'a `callers` generation that predates call recording answers empty and names the files in '
+        + '`unrecordedPaths`. `callers` and `dependents` are '
         + '`heuristic`: a stored callee name or un-resolved import specifier is a lead, not a resolved edge, and '
         + '`unparsedPaths` / `unrecordedPaths` say when the answer may be short or was never recorded. Never indexes.',
       permission: 'READ',

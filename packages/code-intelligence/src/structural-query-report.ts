@@ -63,7 +63,7 @@ export interface StructuralQueryReport {
   /** Callers only: files stored before call sites were recorded, so absence is "not looked at". */
   readonly unrecordedPaths?: readonly string[];
   readonly unrecordedTruncated?: boolean;
-  /** Dependents only: the files whose stored specifier names the queried path. */
+  /** Dependents only: the import hits whose stored specifier names the queried path, one per specifier. */
   readonly dependents?: readonly StructuralDependentLine[];
 }
 

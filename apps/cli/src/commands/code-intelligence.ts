@@ -259,14 +259,15 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
   if (kind === 'dependents' && (targetPath === undefined || name !== undefined || pathPrefix !== undefined)) {
     return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
   }
-  if (name !== undefined && name.length === 0) return err(appError('INVALID_INPUT', '--name must be non-empty'));
-  // A repo-relative target: an absolute host path, a backslash path or a `..` segment
-  // names nothing the generation stores, so it refuses instead of answering nothing.
+  if (name !== undefined && name.trim().length === 0) return err(appError('INVALID_INPUT', '--name must be non-empty'));
+  // A repo-relative target under the store's own rule: an absolute host path, a
+  // backslash path or a `.`, `..` or empty segment names nothing the generation
+  // stores, so it refuses instead of answering nothing.
   if (targetPath !== undefined
-    && (targetPath.length === 0
+    && (targetPath.trim().length === 0
       || /^(?:[A-Za-z]:[\\/]|\/)/u.test(targetPath)
       || targetPath.includes('\\')
-      || targetPath.split('/').includes('..'))) {
+      || targetPath.split('/').some((segment) => segment === '' || segment === '.' || segment === '..'))) {
     return err(appError('INVALID_INPUT', '--target must be a repo-relative path'));
   }
   return ok({
@@ -533,7 +534,13 @@ export interface CodeCommandDependencies {
   query?(input: {
     readonly path: string;
     readonly ref: string;
-    readonly request: { readonly query: StructuralQueryKind; readonly name?: string; readonly pathPrefix?: string; readonly limit: number };
+    readonly request: {
+      readonly query: StructuralQueryKind;
+      readonly name?: string;
+      readonly pathPrefix?: string;
+      readonly targetPath?: string;
+      readonly limit: number;
+    };
   }): Promise<StructuralQueryReport>;
   retentionPlan?(input: {
     readonly path: string;

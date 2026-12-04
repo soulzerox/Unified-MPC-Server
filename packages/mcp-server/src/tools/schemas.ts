@@ -149,8 +149,15 @@ const structuralQueryLocationSchema = {
  * or a `..` segment can never name a stored file. Accepting one would answer a confident
  * empty list instead of refusing the question.
  */
+// Held to the store's own rule (`validateRecordPath`): an absolute path, a backslash
+// or a `.`, `..` or empty segment names nothing a generation stores, so it is refused
+// here instead of being answered with a confident empty list.
 const repoRelativePathSchema = pathSchema.refine(
-  (value) => !/^(?:[A-Za-z]:[\\/]|\/)/u.test(value) && !value.includes('\\') && !value.split('/').includes('..'),
+  (value) =>
+    value.trim().length > 0
+    && !/^(?:[A-Za-z]:[\\/]|\/)/u.test(value)
+    && !value.includes('\\')
+    && !value.split('/').some((segment) => segment === '' || segment === '.' || segment === '..'),
   'Path must be repo-relative',
 );
 export const codeQuerySchema = z.union([

@@ -63,6 +63,13 @@ describe('code_query schema', () => {
     expect(parse({ workspaceId, query: 'dependents', targetPath: 'C:\\\\repo\\\\b.ts' }).ok).toBe(false);
     expect(parse({ workspaceId, query: 'dependents', targetPath: 'a/../../b.ts' }).ok).toBe(false);
     expect(parse({ workspaceId, query: 'dependents', targetPath: 'a\\\\b.ts' }).ok).toBe(false);
+    // The store refuses `.`, `..` and empty segments, so a target carrying one names
+    // nothing a generation holds and must refuse instead of answering empty.
+    expect(parse({ workspaceId, query: 'dependents', targetPath: './src/b.ts' }).ok).toBe(false);
+    expect(parse({ workspaceId, query: 'dependents', targetPath: 'src/./b.ts' }).ok).toBe(false);
+    expect(parse({ workspaceId, query: 'dependents', targetPath: 'src//b.ts' }).ok).toBe(false);
+    expect(parse({ workspaceId, query: 'dependents', targetPath: 'src/b.ts/' }).ok).toBe(false);
+    expect(parse({ workspaceId, query: 'dependents', targetPath: '   ' }).ok).toBe(false);
   });
 
   it('refuses every bound and mismatch before store work', () => {

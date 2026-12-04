@@ -71,6 +71,14 @@ describe('parseCodeQueryArgs', () => {
       ['dependents', '--target', '/abs/b.ts'],
       ['dependents', '--target', 'a/../../b.ts'],
       ['dependents', '--target', 'a\\\\b.ts'],
+      ['callers', '--name', '   '],
+      ['dependents', '--target', '   '],
+      // The store refuses `.`, `..` and empty segments; a target with one names
+      // nothing a generation holds, so it refuses instead of answering empty.
+      ['dependents', '--target', './src/b.ts'],
+      ['dependents', '--target', 'src/./b.ts'],
+      ['dependents', '--target', 'src//b.ts'],
+      ['dependents', '--target', 'src/b.ts/'],
     ]) {
       expect(parseCodeQueryArgs(args)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }

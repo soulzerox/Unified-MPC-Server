@@ -51,8 +51,9 @@ instead of only in prose.
 
 ## Honest limits
 
-- A callee name is matched as written; `a.b()` and `b()` are different strings, and a
-  hit is a lead, not a resolved declaration.
+- A callee name is the final identifier of the written callee expression, so `a.b()` and
+  `b()` store the same name and one lookup answers both; a hit is a lead, not a
+  resolved declaration, and the receiver is not recorded.
 - A specifier is matched without resolving extensions or path aliases, exactly as
   `dependentsOf` documents. `src/a.ts -> ./b.js` does not prove `src/b.ts`.
 - Both answers are bounded, and `truncated` is printed; `unparsed`/`unrecorded` lists

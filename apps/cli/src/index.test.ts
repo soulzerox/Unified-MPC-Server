@@ -530,6 +530,29 @@ describe('CLI default dependency lifecycle', () => {
         expect(localBranch).toMatchObject({ ok: false, reason: 'error' });
         if (localBranch.ok || localBranch.reason !== 'error') throw new Error('expected an identity refusal');
         expect(localBranch.message).toMatch(/no canonical ref refs\/heads\/main/u);
+
+        // The impact port shares the same identity rules; one generation against itself
+        // is the empty answer, and an unpromoted base ref refuses instead of guessing.
+        const sameGeneration = await runtime.services.codeIntelligence!.impact({
+          workspaceId: workspaceRow.id,
+          baseRef: 'refs/remotes/origin/main',
+          limit: 10,
+        });
+        expect(sameGeneration).toMatchObject({
+          ok: true,
+          report: { baseRef: 'refs/remotes/origin/main', changeSet: { changes: [], truncated: false } },
+        });
+        if (!sameGeneration.ok) throw new Error('expected an empty impact answer');
+        expect(sameGeneration.report.impact).toMatchObject({ basis: 'imports-only', targets: [], missingPaths: [] });
+
+        const unknownBase = await runtime.services.codeIntelligence!.impact({
+          workspaceId: workspaceRow.id,
+          baseRef: 'refs/heads/main',
+          limit: 10,
+        });
+        expect(unknownBase).toMatchObject({ ok: false, reason: 'error' });
+        if (unknownBase.ok || unknownBase.reason !== 'error') throw new Error('expected an identity refusal');
+        expect(unknownBase.message).toMatch(/no canonical ref refs\/heads\/main/u);
       } finally {
         await runtime.close();
       }

@@ -43,6 +43,7 @@ import type {
 } from '@unified-mpc/application';
 import { z } from 'zod';
 import type { StructuralQueryReport } from '@unified-mpc/code-intelligence/structural-query-report';
+import type { ImpactReport, StructuralChangeSet } from '@unified-mpc/code-intelligence';
 import type { ContextEconomyRuntime } from '../context-economy.js';
 
 export interface WorkspaceInfoPort {
@@ -313,6 +314,31 @@ export type CodeQueryOutcome =
   /** `reason` is what the tool turns into a message; `message` is the store's own words. */
   | { readonly ok: false; readonly reason: 'no-generation' | 'error'; readonly message: string };
 
+/**
+ * The impact port: both generations are named refs of one checkout and both must be
+ * stored, so the tool can only ask what two identities really carry.
+ */
+export type CodeImpactInput = {
+  readonly workspaceId: string;
+  readonly path?: string;
+  /** The base ref to compare against; the head is `ref`. */
+  readonly baseRef: string;
+  readonly ref?: string;
+  readonly limit: number;
+};
+
+/** The two package reports the impact answer is made of, in one shape. */
+export type CodeImpactReport = {
+  readonly baseRef: string;
+  readonly headRef: string;
+  readonly changeSet: StructuralChangeSet;
+  readonly impact: ImpactReport;
+};
+
+export type CodeImpactOutcome =
+  | { readonly ok: true; readonly report: CodeImpactReport }
+  | { readonly ok: false; readonly reason: 'error'; readonly message: string };
+
 export interface McpApplicationServices {
   /** Host platform selected by the composition root; tests may inject a deterministic profile. */
   readonly platform?: NodeJS.Platform;  readonly runtimeStatePath?: string;
@@ -343,6 +369,7 @@ export interface McpApplicationServices {
   /** Read-only structural query over a stored generation (#131 slice 33); omitted when the runtime has no structural store. */
   readonly codeIntelligence?: {
     query(input: CodeQueryInput): Promise<CodeQueryOutcome>;
+    impact(input: CodeImpactInput): Promise<CodeImpactOutcome>;
   };
   /** Read-only durable Thai-RAG index-job history (#210 §11); the exposing tool bounds the response. */
   readonly ragIndexJobList?: (input: RagIndexJobHistoryQuery) => Promise<RagIndexJobHistory>;

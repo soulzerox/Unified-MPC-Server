@@ -1,7 +1,16 @@
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 import { isAbsoluteHostPath, isForeignAbsolutePath, isHostPathWithin, resolveHostPath } from '@unified-mpc/workspace';
-import { codeQuerySchema } from './schemas.js';
-import { defineTool, missingService, type CodeQueryInput, type CodeQueryOutcome, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { codeImpactSchema, codeQuerySchema } from './schemas.js';
+import {
+  defineTool,
+  missingService,
+  type CodeImpactInput,
+  type CodeImpactOutcome,
+  type CodeQueryInput,
+  type CodeQueryOutcome,
+  type McpToolContext,
+  type McpToolDefinition,
+} from './tool-types.js';
 
 const SELECTION_RULE = 'Use symbol_search or find_definition for a quick lookup in the current working tree; '
   + 'use code_query when the answer must come from a specific indexed ref, when a `summary` of the generation is '
@@ -151,6 +160,43 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
           ));
         }
         return err(appError('INTERNAL_ERROR', outcome.message));
+      },
+    }),
+    defineTool({
+      name: 'code_impact',
+      description: `Answer what changed between two stored structural generations and what the change touches. `
+        + 'Both refs must be promoted canonical refs with a stored generation; there is no newest-generation '
+        + 'fallback. The answer is `imports-only`: stored evidence carries symbols and un-resolved import '
+        + 'specifiers, not call or reference edges, so this is not a transitive blast radius. Changed paths the '
+        + 'head generation does not carry (removed files) are listed as missing, never inferred. Bounded: `limit` '
+        + 'is an integer 1..500 defaulting to 50 and bounds changed paths, each target\'s symbols and each '
+        + 'target\'s dependents. `workspaceId` may be omitted only when `path` is an absolute path inside a '
+        + 'registered workspace. An unpromoted or unindexed ref is an error naming it, never an empty change '
+        + 'set. Never indexes and never deletes.',
+      permission: 'READ',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: codeImpactSchema,
+      handler: async (input) => {
+        const service = context.services.codeIntelligence;
+        if (service === undefined) return missingService();
+        const workspaceId = await resolveWorkspaceId(context, input);
+        if (!workspaceId.ok) return workspaceId;
+        const request: CodeImpactInput = {
+          workspaceId: workspaceId.value,
+          baseRef: input.baseRef,
+          limit: input.limit,
+          ...(input.path === undefined ? {} : { path: input.path }),
+          ...(input.ref === undefined ? {} : { ref: input.ref }),
+        };
+        let outcome: CodeImpactOutcome;
+        try {
+          outcome = await service.impact(request);
+        } catch (error) {
+          return err(appError('INTERNAL_ERROR', error instanceof Error ? error.message : String(error)));
+        }
+        if (outcome.ok) return ok(outcome.report);
+        // Identity and store refusals are the caller's to fix (promote or index the ref).
+        return err(appError('INVALID_INPUT', outcome.message));
       },
     }),
   ];

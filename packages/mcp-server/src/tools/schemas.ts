@@ -156,6 +156,10 @@ export const codeQuerySchema = z.union([
     query: z.literal('summary'),
   }).strict(),
 ]);
+export const codeImpactSchema = z.object({
+  ...structuralQueryLocationSchema,
+  baseRef: z.string().trim().min(1).max(1024),
+}).strict();
 export const workspaceActiveListSchema = z.object({}).strict();
 export const workspaceSelectionSchema = z.object({ workspaceId: workspaceIdSchema }).strict();
 export const workspaceRegisterSchema = z.object({

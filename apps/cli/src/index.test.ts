@@ -494,7 +494,7 @@ describe('CLI default dependency lifecycle', () => {
       await git('config', 'commit.gpgsign', 'false');
       await git('remote', 'add', 'origin', 'git@github.com:Example/Repo.git');
       await writeFile(path.join(repo, 'a.ts'), 'export function parse(input: string): string { return input; }\n');
-      await writeFile(path.join(repo, 'b.ts'), 'import { parse } from \'./a.js\';\nexport function run(): string { return parse(\'x\'); }\n');
+      await writeFile(path.join(repo, 'b.ts'), 'import { parse } from \'./a.js\';\nexport function run(): string { return parse(\'x\'); }\nexport class Base {}\nexport class Derived extends Base {}\n');
       await git('add', '.');
       await git('commit', '-m', 'first');
       await git('update-ref', 'refs/remotes/origin/main', 'HEAD');
@@ -679,8 +679,25 @@ describe('CLI default dependency lifecycle', () => {
           },
         });
 
-        // The fixture declares no heritage, so the wiring is what this asserts: a real
-        // CLI path answers the kind instead of falling through to summary.
+        // The runtime mapping is a hand-written branch per kind, so heritage needs the
+        // same assertion: a fall-through to summary would still typecheck and pass the
+        // other kinds' tests.
+        const heritage = await runtime.services.codeIntelligence!.query({
+          workspaceId: workspaceRow.id,
+          query: 'heritage',
+          name: 'Base',
+          limit: 10,
+        });
+        expect(heritage).toMatchObject({
+          ok: true,
+          report: {
+            query: 'heritage',
+            heritage: [{ path: 'b.ts', relation: 'extends', startLine: 4 }],
+            unresolvedPaths: [],
+          },
+        });
+
+        // And one real CLI path answers the kind end to end.
         const heritageOutput: string[] = [];
         expect(await runCli(
           ['code', 'query', 'heritage', '--name', 'Base', '--path', repo],
@@ -692,7 +709,7 @@ describe('CLI default dependency lifecycle', () => {
         )).toBe(0);
         const heritageText = heritageOutput.join('\n');
         expect(heritageText).toContain('structural heritage for ');
-        expect(heritageText).toContain('(0)');
+        expect(heritageText).toContain('4 extends');
         expect(heritageText).not.toContain('no record for this path');
 
         // The local branch ref is not promoted, so an explicit heads/main query refuses.

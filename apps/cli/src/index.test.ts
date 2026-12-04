@@ -679,6 +679,22 @@ describe('CLI default dependency lifecycle', () => {
           },
         });
 
+        // The fixture declares no heritage, so the wiring is what this asserts: a real
+        // CLI path answers the kind instead of falling through to summary.
+        const heritageOutput: string[] = [];
+        expect(await runCli(
+          ['code', 'query', 'heritage', '--name', 'Base', '--path', repo],
+          {
+            ...dependencies,
+            write: (text) => heritageOutput.push(text),
+            writeError: (text) => heritageOutput.push(text),
+          },
+        )).toBe(0);
+        const heritageText = heritageOutput.join('\n');
+        expect(heritageText).toContain('structural heritage for ');
+        expect(heritageText).toContain('(0)');
+        expect(heritageText).not.toContain('no record for this path');
+
         // The local branch ref is not promoted, so an explicit heads/main query refuses.
         const localBranch = await runtime.services.codeIntelligence!.query({
           workspaceId: workspaceRow.id,

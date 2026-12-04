@@ -309,6 +309,7 @@ export type CodeQueryInput = {
   | { readonly query: 'summary' }
   | { readonly query: 'callers'; readonly name: string }
   | { readonly query: 'references'; readonly name: string }
+  | { readonly query: 'heritage'; readonly name: string }
   | { readonly query: 'dependents'; readonly targetPath: string }
   | { readonly query: 'imports'; readonly filePath: string }
   | { readonly query: 'callees'; readonly filePath: string }

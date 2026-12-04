@@ -1878,7 +1878,9 @@ export function createStdioMcpRuntime(
               ? { query: 'callers', name: input.name, limit: input.limit }
               : input.query === 'references'
                 ? { query: 'references', name: input.name, limit: input.limit }
-                : input.query === 'dependents'
+                : input.query === 'heritage'
+                  ? { query: 'heritage', name: input.name, limit: input.limit }
+                  : input.query === 'dependents'
                 ? { query: 'dependents', targetPath: input.targetPath, limit: input.limit }
                 : input.query === 'imports'
                   ? { query: 'imports', filePath: input.filePath, limit: input.limit }

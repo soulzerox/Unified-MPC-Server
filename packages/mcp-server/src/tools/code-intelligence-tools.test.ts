@@ -55,6 +55,12 @@ describe('code_query schema', () => {
     });
     expect(parse({ workspaceId, query: 'references' }).ok).toBe(false);
     expect(parse({ workspaceId, query: 'references', name: 'Base', filePath: 'src/a.ts' }).ok).toBe(false);
+    expect(parse({ workspaceId, query: 'heritage', name: 'Base' })).toMatchObject({
+      ok: true,
+      value: { query: 'heritage', name: 'Base', limit: 50 },
+    });
+    expect(parse({ workspaceId, query: 'heritage' }).ok).toBe(false);
+    expect(parse({ workspaceId, query: 'heritage', name: 'Base', targetPath: 'src/a.ts' }).ok).toBe(false);
     expect(parse({ workspaceId, query: 'dependents', targetPath: 'src/b.ts' })).toMatchObject({
       ok: true,
       value: { query: 'dependents', targetPath: 'src/b.ts', limit: 50 },
@@ -182,6 +188,42 @@ describe('code_query tool', () => {
     expect(await tool.execute(parsed.value, new AbortController().signal)).toEqual(ok(report));
     expect(requests).toEqual([
       { workspaceId, query: 'references', name: 'Base', limit: 7 },
+    ]);
+  });
+
+  it('forwards a heritage request for one type', async () => {
+    const requests: CodeQueryInput[] = [];
+    const report: StructuralQueryReport = {
+      query: 'heritage',
+      generationId: `sha256:${'e'.repeat(64)}`,
+      symbols: [],
+      truncated: false,
+      unparsedPaths: [],
+      unparsedTruncated: false,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: 0,
+      languages: [],
+      heritage: [{ path: 'src/a.ts', relation: 'extends', startLine: 2, resolution: 'heuristic' }],
+      unrecordedPaths: [],
+      unrecordedTruncated: false,
+      unresolvedPaths: [],
+      unresolvedTruncated: false,
+    };
+    const tool = codeIntelligenceTools(context({
+      codeIntelligence: {
+        async query(request): Promise<CodeQueryOutcome> {
+          requests.push(request);
+          return { ok: true, report };
+        },
+        async impact(): Promise<CodeImpactOutcome> { throw new Error('code_query test never asks for impact'); },
+      },
+    }))[0]!;
+    const parsed = tool.parse({ workspaceId, query: 'heritage', name: 'Base', limit: 7 });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    expect(await tool.execute(parsed.value, new AbortController().signal)).toEqual(ok(report));
+    expect(requests).toEqual([
+      { workspaceId, query: 'heritage', name: 'Base', limit: 7 },
     ]);
   });
 

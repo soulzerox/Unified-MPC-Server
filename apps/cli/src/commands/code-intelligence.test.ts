@@ -60,6 +60,10 @@ describe('parseCodeQueryArgs', () => {
       ok: true,
       value: { kind: 'code-query', query: 'references', name: 'Base', limit: DEFAULT_STRUCTURAL_QUERY_LIMIT, json: false },
     });
+    expect(parseCodeQueryArgs(['heritage', '--name', 'Base'])).toEqual({
+      ok: true,
+      value: { kind: 'code-query', query: 'heritage', name: 'Base', limit: DEFAULT_STRUCTURAL_QUERY_LIMIT, json: false },
+    });
     expect(parseCodeQueryArgs(['dependents', '--target', 'src/b.ts', '--limit', '5'])).toEqual({
       ok: true,
       value: { kind: 'code-query', query: 'dependents', targetPath: 'src/b.ts', limit: 5, json: false },
@@ -75,6 +79,12 @@ describe('parseCodeQueryArgs', () => {
       ['references', '--name', 'Base', '--path-prefix', 'src/'],
       ['references', '--name', 'Base', '--file', 'src/a.ts'],
       ['references', '--name', '   '],
+      ['heritage'],
+      ['heritage', '--name', ''],
+      ['heritage', '--name', 'Base', '--target', 'src/b.ts'],
+      ['heritage', '--name', 'Base', '--path-prefix', 'src/'],
+      ['heritage', '--name', 'Base', '--file', 'src/a.ts'],
+      ['heritage', '--name', '   '],
       ['dependents'],
       ['dependents', '--target', ''],
       ['dependents', '--target', 'src/b.ts', '--name', 'run'],
@@ -314,6 +324,24 @@ describe('code command output', () => {
     expect(printedReferences).toContain('unrecorded references in 1: src/old.ts');
     expect(printedReferences).toContain('basis heuristic');
     expect(printedReferences).not.toContain('unrecorded calls in');
+
+    const heritage: StructuralQueryReport = {
+      ...report,
+      query: 'heritage',
+      symbols: [],
+      heritage: [{ path: 'src/a.ts', relation: 'implements', startLine: 5, resolution: 'heuristic' }],
+      unrecordedPaths: ['src/old.ts'],
+      unrecordedTruncated: false,
+      unresolvedPaths: ['src/mixed.ts'],
+      unresolvedTruncated: true,
+    };
+    const printedHeritage = formatStructuralQuery(heritage);
+    expect(printedHeritage).toContain('structural heritage for ');
+    expect(printedHeritage).toContain('src/a.ts:5 implements');
+    expect(printedHeritage).toContain('unrecorded heritage in 1: src/old.ts');
+    expect(printedHeritage).toContain('unresolved heritage in 1 (truncated): src/mixed.ts');
+    expect(printedHeritage).toContain('basis heuristic');
+    expect(printedHeritage).not.toContain('unrecorded references in');
 
     const dependents: StructuralQueryReport = {
       ...report,

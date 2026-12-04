@@ -310,7 +310,7 @@ export interface CliDependencies {
     readonly path: string;
     readonly ref: string;
     readonly request: {
-      readonly query: 'symbols' | 'summary' | 'callers' | 'references' | 'dependents' | 'imports' | 'callees' | 'skeleton';
+      readonly query: 'symbols' | 'summary' | 'callers' | 'references' | 'heritage' | 'dependents' | 'imports' | 'callees' | 'skeleton';
       readonly name?: string;
       readonly pathPrefix?: string;
       readonly targetPath?: string;
@@ -473,7 +473,7 @@ Commands:
   index job list [--json]                List durable index jobs with reuse, embedding and failure detail
   index space [--json]                   Report logical canonical-space counts, never physical bytes
   code index [--path <root>] [--ref <ref>] Store one structural generation for a promoted canonical ref
-  code query symbols|summary|callers|references|dependents|imports|callees|skeleton Answer a structural query from a stored generation, pinned
+  code query symbols|summary|callers|references|heritage|dependents|imports|callees|skeleton Answer a structural query from a stored generation, pinned
   code impact --base <ref>               Compare two stored generations and report what the change touches
   code retention plan --keep <n>        Plan which stored generations a reference check allows to go
   code retention delete <generation-id> Delete one unreferenced generation, refusing while it is pinned
@@ -1466,6 +1466,11 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
           throw new Error('a reference lookup needs a name');
         }
         request = { query: 'references', name: requested.name, limit: requested.limit };
+      } else if (requested.query === 'heritage') {
+        if (requested.name === undefined || requested.name.length === 0) {
+          throw new Error('a heritage lookup needs a name');
+        }
+        request = { query: 'heritage', name: requested.name, limit: requested.limit };
       } else if (requested.query === 'dependents') {
         if (requested.targetPath === undefined || requested.targetPath.length === 0) {
           throw new Error('a dependent lookup needs a target path');

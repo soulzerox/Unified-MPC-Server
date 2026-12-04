@@ -9,6 +9,7 @@ import {
   callersOf,
   dependentsOf,
   findSymbols,
+  heritageOf,
   importsOf,
   referencesOf,
   repoSummary,
@@ -16,6 +17,7 @@ import {
   type CalleesAnswer,
   type CallersReport,
   type DependentsReport,
+  type HeritageReport,
   type ImportsAnswer,
   type ReferencesReport,
   type RepoSummary,
@@ -34,9 +36,9 @@ import type { StructuralSymbolKind } from './structural-extractor.js';
  * The request is a closed set on purpose. Every query in `structural-query.ts` is already pure and
  * already implemented; exposing all of them here would add argument surface, not evidence, so this
  * slice carries the two whole-generation reads and the path/symbol-scoped navigation reads:
- * callers of a symbol, references to an identifier, dependents of a path, one file's imports,
- * one file's callees and one file's skeleton. All stay heuristic where they read a stored name
- * or specifier, and all are bounded.
+ * callers of a symbol, references to an identifier, heritage of a type, dependents of a path,
+ * one file's imports, one file's callees and one file's skeleton. All stay heuristic where they
+ * read a stored name or specifier, and all are bounded.
  *
  * See `docs/superpowers/specs/2026-12-03-code-intelligence-slice-30-query-path-design.md`
  * and `docs/superpowers/specs/2026-12-04-code-intelligence-slice-38-query-navigation-design.md`.
@@ -64,6 +66,13 @@ export type StructuralQueryRequest =
    * generation that predates reference recording names itself in `unrecordedPaths`.
    */
   | { readonly query: 'references'; readonly name: string; readonly limit: number }
+  /**
+   * Clauses that extend or implement one type, one per clause, with `extends` and
+   * `implements` kept apart. Every hit is `heuristic`. A generation that predates heritage
+   * recording names itself in `unrecordedPaths`, and a file whose clause names its
+   * supertype through an expression names itself in `unresolvedPaths`.
+   */
+  | { readonly query: 'heritage'; readonly name: string; readonly limit: number }
   /** Files whose stored, un-resolved specifier names one repo-relative path. */
   | { readonly query: 'dependents'; readonly targetPath: string; readonly limit: number }
   /**
@@ -89,6 +98,7 @@ export type StructuralQueryAnswer =
   | RepoSummary
   | CallersReport
   | ReferencesReport
+  | HeritageReport
   | DependentsReport
   | ImportsAnswer
   | CalleesAnswer
@@ -128,6 +138,11 @@ function project(
         return err(appError('INVALID_INPUT', 'a reference lookup needs a non-empty name'));
       }
       return referencesOf(records, { name: request.name, limit: request.limit });
+    case 'heritage':
+      if (typeof request.name !== 'string' || request.name.length === 0) {
+        return err(appError('INVALID_INPUT', 'a heritage lookup needs a non-empty name'));
+      }
+      return heritageOf(records, { name: request.name, limit: request.limit });
     case 'dependents':
       if (typeof request.targetPath !== 'string' || request.targetPath.length === 0) {
         return err(appError('INVALID_INPUT', 'a dependent lookup needs a non-empty target path'));
@@ -161,7 +176,7 @@ function project(
       // Unreachable through the type; a JavaScript caller can still send it.
       return err(appError(
         'INVALID_INPUT',
-        'a structural query must be symbols, summary, callers, references, dependents, imports, callees or skeleton',
+        'a structural query must be symbols, summary, callers, references, heritage, dependents, imports, callees or skeleton',
       ));
   }
 }

@@ -462,6 +462,88 @@ describe('CLI default dependency lifecycle', () => {
     }
   });
 
+  it('answers a code_query without a ref from the default canonical ref only', async () => {
+    let root: string | undefined;
+    const previousDataPath = process.env.UNIFIED_MPC_DATA_PATH;
+    const previousHome = process.env.HOME;
+    const previousXdgDataHome = process.env.XDG_DATA_HOME;
+    try {
+      root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-default-ref-'));
+      const repo = path.join(root, 'repo');
+      await mkdir(repo, { recursive: true });
+      const git = async (...args: string[]): Promise<string> => (await execFileAsync('git', args, { cwd: repo })).stdout;
+      await git('init', '-b', 'main');
+      await git('config', 'user.email', 'test@example.com');
+      await git('config', 'user.name', 'Test');
+      await git('config', 'commit.gpgsign', 'false');
+      await git('remote', 'add', 'origin', 'git@github.com:Example/Repo.git');
+      await writeFile(path.join(repo, 'a.ts'), 'export function parse(input: string): string { return input; }\n');
+      await git('add', '.');
+      await git('commit', '-m', 'first');
+      await git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+
+      // Only the remote-tracking ref is promoted. A default of anything else, such
+      // as `refs/heads/main`, would resolve nothing and answer an identity refusal.
+      const promoted = await advanceRevisionFromGit({
+        root: path.join(root, 'canonical'),
+        source: createCanonicalGitSource(repo),
+        targetRef: 'refs/remotes/origin/main',
+        now: new Date(),
+      });
+      expect(promoted.status).toBe('promoted');
+
+      process.env.UNIFIED_MPC_DATA_PATH = root;
+      process.env.HOME = path.join(root, 'home');
+      process.env.XDG_DATA_HOME = path.join(root, 'xdg');
+
+      const dependencies = createDefaultCliDependencies();
+      const indexed = await dependencies.structuralIndex!({ path: repo, ref: 'refs/remotes/origin/main' });
+      expect(indexed.fileCount).toBe(1);
+
+      const workspaceRow = {
+        id: 'default-ref-workspace',
+        displayName: 'Default ref workspace',
+        rootPath: repo,
+        realRootPath: repo,
+        createdAt: '2026-12-04T00:00:00.000Z',
+      };
+      const database = new SqliteDatabase(path.join(root, 'unified-mpc.sqlite'));
+      await new SqliteWorkspaceRepository(database).insert(workspaceRow);
+      database.close();
+
+      const runtime = createStdioMcpRuntime(root, workspaceRow);
+      try {
+        const byDefault = await runtime.services.codeIntelligence!.query({
+          workspaceId: workspaceRow.id,
+          query: 'summary',
+          limit: 10,
+        });
+        expect(byDefault).toMatchObject({ ok: true, report: { query: 'summary', fileCount: 1 } });
+
+        // The local branch ref is not promoted, so an explicit heads/main query refuses.
+        const localBranch = await runtime.services.codeIntelligence!.query({
+          workspaceId: workspaceRow.id,
+          ref: 'refs/heads/main',
+          query: 'summary',
+          limit: 10,
+        });
+        expect(localBranch).toMatchObject({ ok: false, reason: 'error' });
+        if (localBranch.ok || localBranch.reason !== 'error') throw new Error('expected an identity refusal');
+        expect(localBranch.message).toMatch(/no canonical ref refs\/heads\/main/u);
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      if (previousDataPath === undefined) delete process.env.UNIFIED_MPC_DATA_PATH;
+      else process.env.UNIFIED_MPC_DATA_PATH = previousDataPath;
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousXdgDataHome;
+      if (root !== undefined) await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('fails visibly before creating a fresh canonical DB when a historical HOME DB contains gateway settings', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-storage-drift-'));
     const canonical = path.join(root, 'canonical');

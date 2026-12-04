@@ -1,4 +1,9 @@
-import type { RepoSummary, SymbolReport } from './structural-query.js';
+import type {
+  CallersReport,
+  DependentsReport,
+  RepoSummary,
+  SymbolReport,
+} from './structural-query.js';
 import type { StructuralQueryRequest } from './structural-query-service.js';
 
 /**
@@ -15,7 +20,7 @@ import type { StructuralQueryRequest } from './structural-query-service.js';
 /** The translator between a query request and its answer; shared so both callers agree. */
 export const DEFAULT_STRUCTURAL_QUERY_LIMIT = 50;
 
-export type StructuralQueryKind = 'symbols' | 'summary';
+export type StructuralQueryKind = 'symbols' | 'summary' | 'callers' | 'dependents';
 
 export interface StructuralSymbolLine {
   readonly path: string;
@@ -24,13 +29,27 @@ export interface StructuralSymbolLine {
   readonly startLine: number;
 }
 
+export interface StructuralCallLine {
+  readonly path: string;
+  readonly startLine: number;
+  /** Always `heuristic`: a stored callee name is not a resolved declaration. */
+  readonly resolution: 'heuristic';
+}
+
+export interface StructuralDependentLine {
+  readonly path: string;
+  readonly specifier: string;
+  /** Always `heuristic`: a stored specifier is not a resolved import edge. */
+  readonly resolution: 'heuristic';
+}
+
 export interface StructuralQueryReport {
   readonly query: StructuralQueryKind;
   readonly generationId: string;
-  /** Symbols only; empty for a summary. */
+  /** Symbols only; empty for a summary, a caller lookup or a dependent lookup. */
   readonly symbols: readonly StructuralSymbolLine[];
   readonly truncated: boolean;
-  /** Symbols only: files whose parse failed, so the list may be short. */
+  /** Symbols, callers and dependents: files whose parse failed, so the list may be short. */
   readonly unparsedPaths: readonly string[];
   /** The unparsed list was capped, so `unparsedCount` is not the whole set. */
   readonly unparsedTruncated: boolean;
@@ -39,6 +58,13 @@ export interface StructuralQueryReport {
   readonly symbolCount: number;
   readonly unparsedCount: number;
   readonly languages: readonly { readonly language: string; readonly fileCount: number }[];
+  /** Callers only: the call sites, one per file and line. */
+  readonly calls?: readonly StructuralCallLine[];
+  /** Callers only: files stored before call sites were recorded, so absence is "not looked at". */
+  readonly unrecordedPaths?: readonly string[];
+  readonly unrecordedTruncated?: boolean;
+  /** Dependents only: the import hits whose stored specifier names the queried path, one per specifier. */
+  readonly dependents?: readonly StructuralDependentLine[];
 }
 
 /**
@@ -50,7 +76,7 @@ export interface StructuralQueryReport {
 export function composeStructuralQueryReport(input: {
   readonly request: StructuralQueryRequest;
   readonly generationId: string;
-  readonly answer: SymbolReport | RepoSummary;
+  readonly answer: SymbolReport | RepoSummary | CallersReport | DependentsReport;
 }): StructuralQueryReport {
   if (input.request.query === 'summary') {
     const summary = input.answer as RepoSummary;
@@ -66,6 +92,44 @@ export function composeStructuralQueryReport(input: {
       symbolCount: summary.symbolCount,
       unparsedCount: summary.unparsedCount,
       languages: summary.languages.map((entry) => ({ language: entry.language, fileCount: entry.fileCount })),
+    };
+  }
+  if (input.request.query === 'callers') {
+    const callers = input.answer as CallersReport;
+    return {
+      query: 'callers',
+      generationId: input.generationId,
+      symbols: [],
+      truncated: callers.truncated,
+      unparsedPaths: callers.unparsedPaths,
+      unparsedTruncated: callers.unparsedTruncated,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: callers.unparsedPaths.length,
+      languages: [],
+      calls: callers.items.map((hit) => ({ path: hit.path, startLine: hit.startLine, resolution: hit.resolution })),
+      unrecordedPaths: callers.unrecordedPaths,
+      unrecordedTruncated: callers.unrecordedTruncated,
+    };
+  }
+  if (input.request.query === 'dependents') {
+    const dependents = input.answer as DependentsReport;
+    return {
+      query: 'dependents',
+      generationId: input.generationId,
+      symbols: [],
+      truncated: dependents.truncated,
+      unparsedPaths: dependents.unparsedPaths,
+      unparsedTruncated: dependents.unparsedTruncated,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: dependents.unparsedPaths.length,
+      languages: [],
+      dependents: dependents.items.map((hit) => ({
+        path: hit.path,
+        specifier: hit.specifier,
+        resolution: hit.resolution,
+      })),
     };
   }
   const symbols = input.answer as SymbolReport;

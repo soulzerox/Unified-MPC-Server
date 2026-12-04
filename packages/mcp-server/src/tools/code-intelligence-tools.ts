@@ -113,13 +113,17 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
   return [
     defineTool({
       name: 'code_query',
-      description: `Answer a symbols or summary query from a stored structural generation for an explicit ref. `
-        + `${SELECTION_RULE} `
+      description: `Answer a symbols, summary, callers or dependents query from a stored structural generation for `
+        + `an explicit ref. ${SELECTION_RULE} `
         + 'The generation is addressed by the six-field canonical identity of the promoted ref, so a checkout does '
         + 'not move the answer and a read is pinned against a concurrent guarded delete. Bounded: `limit` is an '
         + 'integer 1..500 defaulting to 50. `workspaceId` may be omitted only when `path` is an absolute path inside '
         + 'a registered workspace; when `workspaceId` is given, `path` must be absolute and inside that workspace. A missing generation is an error telling the caller to run `unified-mpc code '
-        + 'index`; an empty `symbols` list is reserved for a stored generation with no match. Never indexes.',
+        + 'index`; an empty list means the stored generation held no match, never proof that nothing matches — '
+        + 'a `callers` generation that predates call recording answers empty and names the files in '
+        + '`unrecordedPaths`. `callers` and `dependents` are '
+        + '`heuristic`: a stored callee name or un-resolved import specifier is a lead, not a resolved edge, and '
+        + '`unparsedPaths` / `unrecordedPaths` say when the answer may be short or was never recorded. Never indexes.',
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: codeQuerySchema,
@@ -138,13 +142,31 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
               ...(input.name === undefined ? {} : { name: input.name }),
               ...(input.pathPrefix === undefined ? {} : { pathPrefix: input.pathPrefix }),
             }
-          : {
-              workspaceId: workspaceId.value,
-              query: 'summary' as const,
-              limit: input.limit,
-              ...(input.path === undefined ? {} : { path: input.path }),
-              ...(input.ref === undefined ? {} : { ref: input.ref }),
-            };
+          : input.query === 'callers'
+            ? {
+                workspaceId: workspaceId.value,
+                query: 'callers' as const,
+                name: input.name,
+                limit: input.limit,
+                ...(input.path === undefined ? {} : { path: input.path }),
+                ...(input.ref === undefined ? {} : { ref: input.ref }),
+              }
+            : input.query === 'dependents'
+              ? {
+                  workspaceId: workspaceId.value,
+                  query: 'dependents' as const,
+                  targetPath: input.targetPath,
+                  limit: input.limit,
+                  ...(input.path === undefined ? {} : { path: input.path }),
+                  ...(input.ref === undefined ? {} : { ref: input.ref }),
+                }
+              : {
+                  workspaceId: workspaceId.value,
+                  query: 'summary' as const,
+                  limit: input.limit,
+                  ...(input.path === undefined ? {} : { path: input.path }),
+                  ...(input.ref === undefined ? {} : { ref: input.ref }),
+                };
         let outcome: CodeQueryOutcome;
         try {
           outcome = await service.query(request);

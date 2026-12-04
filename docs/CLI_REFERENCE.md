@@ -971,9 +971,9 @@ registered root path.
 
 ## 12. Code Intelligence Commands
 
-The structural registry answers symbol and summary queries from one stored
-generation. `code index` stores that generation for a promoted canonical ref;
-`code query` reads it through the pinned wrapper, so a guarded delete observes
+The structural registry answers symbol, summary, caller and dependent queries from
+one stored generation. `code index` stores that generation for a promoted canonical
+ref; `code query` reads it through the pinned wrapper, so a guarded delete observes
 the read for as long as it lasts.
 
 ### `unified-mpc code index [--path <root>] [--ref <ref>] [--json]`
@@ -999,19 +999,32 @@ A `skipped` line lists at most the first 10 stored paths, with ` …` when more
 were stored. The stored list is capped at 2 000 paths; `(truncated)` marks that
 cap, meaning more files were skipped than the list holds.
 
-### `unified-mpc code query symbols|summary [options]`
+### `unified-mpc code query symbols|summary|callers|dependents [options]`
 
 - `symbols` answers symbol hits; `--name <name>` and `--path-prefix <prefix>`
   narrow them. `summary` answers file, symbol, unparsed and language counts, and
   refuses `--name` or `--path-prefix` as a misunderstanding of the query.
-- `--limit <n>` bounds a `symbols` answer (default 50, accepted range 1–2 000).
-  An out-of-range or repeated `--limit` is refused at parse time, before the pin
-  is taken and the generation is read.
+- `callers --name <name>` answers the stored call sites of one callee name.
+  `dependents --target <repo-relative path>` answers the files whose stored import
+  specifier names that path. Both are scope-checked: a missing or empty scope, or a
+  scope the kind does not use, is refused instead of dropped. An absolute, `..` or
+  backslash `--target` is refused, because a generation stores `/`-separated
+  repo-relative paths and such a target could only match nothing.
+- `callers` and `dependents` are `heuristic`. A stored callee name or unresolved
+  specifier is a lead, not a resolved edge: `callers` prints a `basis heuristic`
+  line, and `dependents` also does. A generation that predates call recording names
+  itself on an `unrecorded calls in …` line, which means "not looked at", never
+  "not called". `unparsed` lists files whose parse failed, so their answer may be
+  short.
+- `--limit <n>` bounds a `symbols`, `callers` or `dependents` answer (default 50,
+  accepted range 1–2 000). An out-of-range or repeated `--limit` is refused at
+  parse time, before the pin is taken and the generation is read.
 - `--path` and `--ref` behave as they do for `code index`, and the same identity
   rules apply.
-- A capped answer is never presented as complete: `truncated` says the symbol
-  list was cut, or for a summary that the language breakdown was cut, and
-  `(truncated)` on an `unparsed` line says the unparsed list was capped too.
+- A capped answer is never presented as complete: `truncated` says the symbol,
+  call or dependent list was cut, or for a summary that the language breakdown was
+  cut, and `(truncated)` on an `unparsed` or `unrecorded` line says that list was
+  capped too.
 - Exit `0` on success, `1` when the query refuses or fails, `2` for argument
   errors.
 
@@ -1020,6 +1033,11 @@ $ unified-mpc code query symbols --name parse --limit 20
 structural symbols for sha256:… (2)
 src/document.ts:88 parse (method)
 src/parser.ts:41 parse (function)
+
+$ unified-mpc code query dependents --target src/parser.ts
+structural dependents for sha256:… (1)
+src/document.ts -> ./parser.js
+basis heuristic: a stored specifier is not a resolved import edge
 ```
 
 ### `unified-mpc code impact --base <ref> [options]`

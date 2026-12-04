@@ -51,6 +51,39 @@ describe('parseCodeQueryArgs', () => {
     });
   });
 
+  it('requires the scope each navigation kind needs', () => {
+    expect(parseCodeQueryArgs(['callers', '--name', 'run'])).toEqual({
+      ok: true,
+      value: { kind: 'code-query', query: 'callers', name: 'run', limit: DEFAULT_STRUCTURAL_QUERY_LIMIT, json: false },
+    });
+    expect(parseCodeQueryArgs(['dependents', '--target', 'src/b.ts', '--limit', '5'])).toEqual({
+      ok: true,
+      value: { kind: 'code-query', query: 'dependents', targetPath: 'src/b.ts', limit: 5, json: false },
+    });
+    for (const args of [
+      ['callers'],
+      ['callers', '--name', ''],
+      ['callers', '--name', 'run', '--target', 'src/b.ts'],
+      ['callers', '--name', 'run', '--path-prefix', 'src/'],
+      ['dependents'],
+      ['dependents', '--target', ''],
+      ['dependents', '--target', 'src/b.ts', '--name', 'run'],
+      ['dependents', '--target', '/abs/b.ts'],
+      ['dependents', '--target', 'a/../../b.ts'],
+      ['dependents', '--target', 'a\\\\b.ts'],
+      ['callers', '--name', '   '],
+      ['dependents', '--target', '   '],
+      // The store refuses `.`, `..` and empty segments; a target with one names
+      // nothing a generation holds, so it refuses instead of answering empty.
+      ['dependents', '--target', './src/b.ts'],
+      ['dependents', '--target', 'src/./b.ts'],
+      ['dependents', '--target', 'src//b.ts'],
+      ['dependents', '--target', 'src/b.ts/'],
+    ]) {
+      expect(parseCodeQueryArgs(args)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
   it('refuses a summary carrying a symbol filter', () => {
     expect(parseCodeQueryArgs(['summary', '--name', 'parse'])).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     expect(parseCodeQueryArgs(['summary', '--path-prefix', 'src/'])).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
@@ -189,6 +222,31 @@ describe('code command output', () => {
     expect(printed).toContain('src/a.ts:3 alpha (function)');
     expect(printed).toContain('truncated');
     expect(printed).toContain('src/broken.ts');
+  });
+
+  it('prints call sites and unrecorded files, and dependents with their specifier', () => {
+    const callers: StructuralQueryReport = {
+      ...report,
+      query: 'callers',
+      symbols: [],
+      calls: [{ path: 'src/a.ts', startLine: 9, resolution: 'heuristic' }],
+      unrecordedPaths: ['src/old.ts'],
+      unrecordedTruncated: true,
+    };
+    const printedCallers = formatStructuralQuery(callers);
+    expect(printedCallers).toContain('src/a.ts:9');
+    expect(printedCallers).toContain('unrecorded calls in 1 (truncated): src/old.ts');
+    expect(printedCallers).toContain('basis heuristic');
+
+    const dependents: StructuralQueryReport = {
+      ...report,
+      query: 'dependents',
+      symbols: [],
+      dependents: [{ path: 'src/a.ts', specifier: './b.js', resolution: 'heuristic' }],
+    };
+    const printedDependents = formatStructuralQuery(dependents);
+    expect(printedDependents).toContain('src/a.ts -> ./b.js');
+    expect(printedDependents).toContain('basis heuristic');
   });
 
   it('marks a capped skipped or unparsed list as truncated', () => {

@@ -14,6 +14,7 @@ import {
   runStructuralQuery,
   structuralGenerationId,
   type StructuralGeneration,
+  type StructuralQueryRequest,
 } from '@unified-mpc/code-intelligence';
 import { formatCodexDiscoveryError, type CodexDiscoveryResult } from '@unified-mpc/codex';
 import { DoctorService, WorkspaceSelectionService, createGoalWorktreeRemovalPreviewPort, goalCompletionWorktreeBlockers, type DoctorProbes, type DoctorReport, type WorkspaceSelectionSnapshot } from '@unified-mpc/application';
@@ -309,9 +310,10 @@ export interface CliDependencies {
     readonly path: string;
     readonly ref: string;
     readonly request: {
-      readonly query: 'symbols' | 'summary';
+      readonly query: 'symbols' | 'summary' | 'callers' | 'dependents';
       readonly name?: string;
       readonly pathPrefix?: string;
+      readonly targetPath?: string;
       readonly limit: number;
     };
   }): Promise<StructuralQueryReport>;
@@ -470,7 +472,7 @@ Commands:
   index job list [--json]                List durable index jobs with reuse, embedding and failure detail
   index space [--json]                   Report logical canonical-space counts, never physical bytes
   code index [--path <root>] [--ref <ref>] Store one structural generation for a promoted canonical ref
-  code query symbols|summary [--path <root>] Answer a structural query from a stored generation, pinned
+  code query symbols|summary|callers|dependents [--path <root>] Answer a structural query from a stored generation, pinned
   code impact --base <ref>               Compare two stored generations and report what the change touches
   code retention plan --keep <n>        Plan which stored generations a reference check allows to go
   code retention delete <generation-id> Delete one unreferenced generation, refusing while it is pinned
@@ -1450,27 +1452,40 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       if (!identity.ok) throw new Error(identity.error.message);
       // One adapter is both halves: the store the read uses and the registry the pin is written to.
       const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
+      // Built once and passed to both halves: the projection must project the request that ran.
+      const requested = input.request;
+      let request: StructuralQueryRequest;
+      if (requested.query === 'callers') {
+        if (requested.name === undefined || requested.name.length === 0) {
+          throw new Error('a caller lookup needs a name');
+        }
+        request = { query: 'callers', name: requested.name, limit: requested.limit };
+      } else if (requested.query === 'dependents') {
+        if (requested.targetPath === undefined || requested.targetPath.length === 0) {
+          throw new Error('a dependent lookup needs a target path');
+        }
+        request = { query: 'dependents', targetPath: requested.targetPath, limit: requested.limit };
+      } else if (requested.query === 'symbols') {
+        request = {
+          query: 'symbols',
+          limit: requested.limit,
+          ...(requested.name === undefined ? {} : { name: requested.name }),
+          ...(requested.pathPrefix === undefined ? {} : { pathPrefix: requested.pathPrefix }),
+        };
+      } else {
+        request = { query: 'summary', limit: requested.limit };
+      }
       const answer = await runStructuralQuery({
         store,
         references: store,
         identity: identity.value,
         holder: { kind: 'capability', id: CODE_INTELLIGENCE_CAPABILITY_ID },
-        request: {
-          query: input.request.query,
-          limit: input.request.limit,
-          ...(input.request.name === undefined ? {} : { name: input.request.name }),
-          ...(input.request.pathPrefix === undefined ? {} : { pathPrefix: input.request.pathPrefix }),
-        },
+        request,
       });
       if (!answer.ok) throw new Error(answer.error.message);
       const generationId = structuralGenerationId(identity.value);
       return composeStructuralQueryReport({
-        request: {
-          query: input.request.query,
-          limit: input.request.limit,
-          ...(input.request.name === undefined ? {} : { name: input.request.name }),
-          ...(input.request.pathPrefix === undefined ? {} : { pathPrefix: input.request.pathPrefix }),
-        },
+        request,
         generationId,
         answer: answer.value,
       });

@@ -26,8 +26,8 @@ export type { StructuralQueryKind, StructuralQueryReport, StructuralSymbolLine }
 export { DEFAULT_STRUCTURAL_QUERY_LIMIT };
 
 const CODE_INDEX_USAGE = 'Usage: unified-mpc code index [--path <root>] [--ref <ref>] [--json]';
-const CODE_QUERY_USAGE = 'Usage: unified-mpc code query symbols|summary [--path <root>] [--ref <ref>]'
-  + ' [--name <name>] [--path-prefix <prefix>] [--limit <n>] [--json]';
+const CODE_QUERY_USAGE = 'Usage: unified-mpc code query symbols|summary|callers|dependents [--path <root>] [--ref <ref>]'
+  + ' [--name <name>] [--path-prefix <prefix>] [--target <repo-relative path>] [--limit <n>] [--json]';
 const CODE_RETENTION_USAGE = 'Usage: unified-mpc code retention plan --keep <n> [--limit <n>]'
   + ' [--path <root>] [--ref <ref>] [--json]'
   + ' | code retention delete <generation-id> [--path <root>] [--ref <ref>] [--json]';
@@ -48,6 +48,8 @@ export interface CodeQueryCommand {
   readonly ref?: string;
   readonly name?: string;
   readonly pathPrefix?: string;
+  /** Repo-relative path a `dependents` query asks about. */
+  readonly targetPath?: string;
   readonly limit: number;
   readonly json: boolean;
 }
@@ -188,12 +190,15 @@ export function parseCodeIndexArgs(args: readonly string[]): Result<CodeIndexCom
 
 export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCommand> {
   const kind = args[0];
-  if (kind !== 'symbols' && kind !== 'summary') return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
+  if (kind !== 'symbols' && kind !== 'summary' && kind !== 'callers' && kind !== 'dependents') {
+    return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
+  }
 
   let path: string | undefined;
   let ref: string | undefined;
   let name: string | undefined;
   let pathPrefix: string | undefined;
+  let targetPath: string | undefined;
   let limit: number | undefined;
   let json = false;
   let index = 1;
@@ -205,7 +210,8 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
       index += 1;
       continue;
     }
-    if (argument === '--path' || argument === '--ref' || argument === '--name' || argument === '--path-prefix' || argument === '--limit') {
+    if (argument === '--path' || argument === '--ref' || argument === '--name' || argument === '--path-prefix'
+      || argument === '--target' || argument === '--limit') {
       const read = readValue(args, index, CODE_QUERY_USAGE);
       if (!read.ok) return read;
       const value = read.value.value;
@@ -228,6 +234,9 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
       } else if (argument === '--name') {
         if (name !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
         name = value;
+      } else if (argument === '--target') {
+        if (targetPath !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
+        targetPath = value;
       } else {
         if (pathPrefix !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
         pathPrefix = value;
@@ -238,8 +247,28 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
     return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
   }
   // A name or a prefix on a summary is a misunderstanding of the query, not a default to drop.
-  if (kind === 'summary' && (name !== undefined || pathPrefix !== undefined)) {
+  if (kind === 'summary' && (name !== undefined || pathPrefix !== undefined || targetPath !== undefined)) {
     return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
+  }
+  // Each navigation kind needs exactly its own scope, so a scope the package would
+  // otherwise ignore is refused instead of silently widening the answer.
+  if (kind === 'symbols' && targetPath !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
+  if (kind === 'callers' && (name === undefined || pathPrefix !== undefined || targetPath !== undefined)) {
+    return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
+  }
+  if (kind === 'dependents' && (targetPath === undefined || name !== undefined || pathPrefix !== undefined)) {
+    return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
+  }
+  if (name !== undefined && name.trim().length === 0) return err(appError('INVALID_INPUT', '--name must be non-empty'));
+  // A repo-relative target under the store's own rule: an absolute host path, a
+  // backslash path or a `.`, `..` or empty segment names nothing the generation
+  // stores, so it refuses instead of answering nothing.
+  if (targetPath !== undefined
+    && (targetPath.trim().length === 0
+      || /^(?:[A-Za-z]:[\\/]|\/)/u.test(targetPath)
+      || targetPath.includes('\\')
+      || targetPath.split('/').some((segment) => segment === '' || segment === '.' || segment === '..'))) {
+    return err(appError('INVALID_INPUT', '--target must be a repo-relative path'));
   }
   return ok({
     kind: 'code-query',
@@ -250,6 +279,7 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
     ...(ref === undefined ? {} : { ref }),
     ...(name === undefined ? {} : { name }),
     ...(pathPrefix === undefined ? {} : { pathPrefix }),
+    ...(targetPath === undefined ? {} : { targetPath }),
   });
 }
 
@@ -419,6 +449,34 @@ export function formatStructuralQuery(report: StructuralQueryReport): string {
     if (report.truncated) lines.push('truncated: raise --limit for more languages');
     return lines.join('\n');
   }
+  if (report.query === 'callers') {
+    const calls = report.calls ?? [];
+    const lines = calls.map((hit) => `${hit.path}:${hit.startLine}`);
+    lines.unshift(`structural callers for ${report.generationId} (${calls.length})`);
+    if (report.truncated) lines.push('truncated: raise --limit for the rest');
+    if (report.unparsedPaths.length > 0) {
+      lines.push(`unparsed ${report.unparsedPaths.length}${unparsedCap}: ${report.unparsedPaths.slice(0, 10).join(', ')}`);
+    }
+    const unrecorded = report.unrecordedPaths ?? [];
+    if (unrecorded.length > 0) {
+      const cap = report.unrecordedTruncated === true ? ' (truncated)' : '';
+      // Not looked at is a different statement from not called.
+      lines.push(`unrecorded calls in ${unrecorded.length}${cap}: ${unrecorded.slice(0, 10).join(', ')}`);
+    }
+    lines.push('basis heuristic: a stored callee name is not a resolved declaration');
+    return lines.join('\n');
+  }
+  if (report.query === 'dependents') {
+    const dependents = report.dependents ?? [];
+    const lines = dependents.map((hit) => `${hit.path} -> ${hit.specifier}`);
+    lines.unshift(`structural dependents for ${report.generationId} (${dependents.length})`);
+    if (report.truncated) lines.push('truncated: raise --limit for the rest');
+    if (report.unparsedPaths.length > 0) {
+      lines.push(`unparsed ${report.unparsedPaths.length}${unparsedCap}: ${report.unparsedPaths.slice(0, 10).join(', ')}`);
+    }
+    lines.push('basis heuristic: a stored specifier is not a resolved import edge');
+    return lines.join('\n');
+  }
   const lines = report.symbols.map((symbol) => `${symbol.path}:${symbol.startLine} ${symbol.name} (${symbol.kind})`);
   lines.unshift(`structural symbols for ${report.generationId} (${report.symbols.length})`);
   if (report.truncated) lines.push('truncated: raise --limit for the rest');
@@ -476,7 +534,13 @@ export interface CodeCommandDependencies {
   query?(input: {
     readonly path: string;
     readonly ref: string;
-    readonly request: { readonly query: StructuralQueryKind; readonly name?: string; readonly pathPrefix?: string; readonly limit: number };
+    readonly request: {
+      readonly query: StructuralQueryKind;
+      readonly name?: string;
+      readonly pathPrefix?: string;
+      readonly targetPath?: string;
+      readonly limit: number;
+    };
   }): Promise<StructuralQueryReport>;
   retentionPlan?(input: {
     readonly path: string;
@@ -584,6 +648,7 @@ export async function runCodeCommand(
         limit: command.limit,
         ...(command.name === undefined ? {} : { name: command.name }),
         ...(command.pathPrefix === undefined ? {} : { pathPrefix: command.pathPrefix }),
+        ...(command.targetPath === undefined ? {} : { targetPath: command.targetPath }),
       },
     });
     write(command.json ? JSON.stringify(report, null, 2) : formatStructuralQuery(report));

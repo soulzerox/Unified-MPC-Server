@@ -299,7 +299,7 @@ describe('CLI default dependency lifecycle', () => {
       await git('config', 'user.name', 'Test');
       await git('config', 'commit.gpgsign', 'false');
       await git('remote', 'add', 'origin', 'git@github.com:Example/Repo.git');
-      await writeFile(path.join(repo, 'a.ts'), 'export function parse(input: string): string { return input; }\n');
+      await writeFile(path.join(repo, 'a.ts'), 'import { emit } from \'./b.js\';\nexport function parse(input: string): string { emit(); return input; }\n');
       await writeFile(path.join(repo, 'b.ts'), 'export function emit(): void {}\nexport function flush(): void {}\n');
       await git('add', '.');
       await git('commit', '-m', 'first');
@@ -327,9 +327,25 @@ describe('CLI default dependency lifecycle', () => {
         request: { query: 'symbols', name: 'parse', limit: 10 },
       });
       // Exact projection: a wrong field, kind or line fails here.
-      expect(symbols.symbols).toEqual([{ path: 'a.ts', name: 'parse', kind: 'function', startLine: 1 }]);
+      expect(symbols.symbols).toEqual([{ path: 'a.ts', name: 'parse', kind: 'function', startLine: 2 }]);
       expect(symbols.generationId).toBe(indexed.generationId);
       expect(symbols.unparsedTruncated).toBe(false);
+
+      const dependents = await dependencies.structuralQuery!({
+        path: repo,
+        ref: 'refs/heads/main',
+        request: { query: 'dependents', targetPath: 'b.ts', limit: 10 },
+      });
+      expect(dependents.dependents).toEqual([{ path: 'a.ts', specifier: './b.js', resolution: 'heuristic' }]);
+      expect(dependents.truncated).toBe(false);
+
+      const callers = await dependencies.structuralQuery!({
+        path: repo,
+        ref: 'refs/heads/main',
+        request: { query: 'callers', name: 'emit', limit: 10 },
+      });
+      expect(callers.calls).toEqual([{ path: 'a.ts', startLine: 2, resolution: 'heuristic' }]);
+      expect(callers.unrecordedPaths).toEqual([]);
 
       const summary = await dependencies.structuralQuery!({
         path: repo,
@@ -478,6 +494,7 @@ describe('CLI default dependency lifecycle', () => {
       await git('config', 'commit.gpgsign', 'false');
       await git('remote', 'add', 'origin', 'git@github.com:Example/Repo.git');
       await writeFile(path.join(repo, 'a.ts'), 'export function parse(input: string): string { return input; }\n');
+      await writeFile(path.join(repo, 'b.ts'), 'import { parse } from \'./a.js\';\nexport function run(): string { return parse(\'x\'); }\n');
       await git('add', '.');
       await git('commit', '-m', 'first');
       await git('update-ref', 'refs/remotes/origin/main', 'HEAD');
@@ -498,7 +515,7 @@ describe('CLI default dependency lifecycle', () => {
 
       const dependencies = createDefaultCliDependencies();
       const indexed = await dependencies.structuralIndex!({ path: repo, ref: 'refs/remotes/origin/main' });
-      expect(indexed.fileCount).toBe(1);
+      expect(indexed.fileCount).toBe(2);
 
       const workspaceRow = {
         id: 'default-ref-workspace',
@@ -518,7 +535,31 @@ describe('CLI default dependency lifecycle', () => {
           query: 'summary',
           limit: 10,
         });
-        expect(byDefault).toMatchObject({ ok: true, report: { query: 'summary', fileCount: 1 } });
+        expect(byDefault).toMatchObject({ ok: true, report: { query: 'summary', fileCount: 2 } });
+
+        // The navigation ports map each request to its own projection: a swapped field
+        // would answer the wrong question without failing a type.
+        const dependents = await runtime.services.codeIntelligence!.query({
+          workspaceId: workspaceRow.id,
+          query: 'dependents',
+          targetPath: 'a.ts',
+          limit: 10,
+        });
+        expect(dependents).toMatchObject({
+          ok: true,
+          report: { query: 'dependents', dependents: [{ path: 'b.ts', specifier: './a.js' }] },
+        });
+
+        const callers = await runtime.services.codeIntelligence!.query({
+          workspaceId: workspaceRow.id,
+          query: 'callers',
+          name: 'parse',
+          limit: 10,
+        });
+        expect(callers).toMatchObject({
+          ok: true,
+          report: { query: 'callers', calls: [{ path: 'b.ts', startLine: 2 }] },
+        });
 
         // The local branch ref is not promoted, so an explicit heads/main query refuses.
         const localBranch = await runtime.services.codeIntelligence!.query({

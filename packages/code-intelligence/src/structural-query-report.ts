@@ -2,6 +2,7 @@ import type {
   CalleesAnswer,
   CallersReport,
   DependentsReport,
+  HeritageReport,
   ImportsAnswer,
   ReferencesReport,
   RepoSummary,
@@ -24,7 +25,7 @@ import type { StructuralQueryRequest } from './structural-query-service.js';
 /** The translator between a query request and its answer; shared so both callers agree. */
 export const DEFAULT_STRUCTURAL_QUERY_LIMIT = 50;
 
-export type StructuralQueryKind = 'symbols' | 'summary' | 'callers' | 'dependents' | 'imports' | 'callees' | 'skeleton' | 'references';
+export type StructuralQueryKind = 'symbols' | 'summary' | 'callers' | 'references' | 'heritage' | 'dependents' | 'imports' | 'callees' | 'skeleton';
 
 export interface StructuralSymbolLine {
   readonly path: string;
@@ -55,6 +56,14 @@ export interface StructuralReferenceLine {
   readonly resolution: 'heuristic';
 }
 
+export interface StructuralHeritageLine {
+  readonly path: string;
+  readonly relation: 'extends' | 'implements';
+  readonly startLine: number;
+  /** Always `heuristic`: a stored type name is not a resolved declaration. */
+  readonly resolution: 'heuristic';
+}
+
 export interface StructuralDependentLine {
   readonly path: string;
   readonly specifier: string;
@@ -77,9 +86,9 @@ export interface StructuralQueryReport {
   readonly symbols: readonly StructuralSymbolLine[];
   readonly truncated: boolean;
   /**
-   * Symbols, callers, dependents, references and skeleton: files whose parse failed, so the
-   * list may be short. An imports or callees answer names its own file here when that file
-   * failed to parse.
+   * Symbols, callers, dependents, references, heritage and skeleton: files whose parse failed,
+   * so the list may be short. An imports or callees answer names its own file here when that
+   * file failed to parse.
    */
   readonly unparsedPaths: readonly string[];
   /** The unparsed list was capped, so `unparsedCount` is not the whole set. */
@@ -93,9 +102,12 @@ export interface StructuralQueryReport {
   readonly language?: string;
   /** Callers only: the call sites, one per file and line. */
   readonly calls?: readonly StructuralCallLine[];
-  /** Callers only: files stored before call sites were recorded, so absence is "not looked at". */
+  /** Callers, references and heritage: files stored before that evidence was recorded. */
   readonly unrecordedPaths?: readonly string[];
   readonly unrecordedTruncated?: boolean;
+  /** Heritage only: files whose clause names a supertype through an expression, so `heritage` may be short. */
+  readonly unresolvedPaths?: readonly string[];
+  readonly unresolvedTruncated?: boolean;
   /** Dependents only: the import hits whose stored specifier names the queried path, one per specifier. */
   readonly dependents?: readonly StructuralDependentLine[];
   /** Imports only: the imports stored for one file, in line order. */
@@ -126,6 +138,8 @@ export interface StructuralQueryReport {
   readonly calleesPresent?: boolean;
   /** References only: the files that mention the queried name, one per file. */
   readonly references?: readonly StructuralReferenceLine[];
+  /** Heritage only: the clauses that extend or implement the queried type, one per clause. */
+  readonly heritage?: readonly StructuralHeritageLine[];
 }
 
 /**
@@ -137,7 +151,7 @@ export interface StructuralQueryReport {
 export function composeStructuralQueryReport(input: {
   readonly request: StructuralQueryRequest;
   readonly generationId: string;
-  readonly answer: SymbolReport | RepoSummary | CallersReport | DependentsReport | ImportsAnswer | CalleesAnswer | SkeletonAnswer | ReferencesReport;
+  readonly answer: SymbolReport | RepoSummary | CallersReport | DependentsReport | ImportsAnswer | CalleesAnswer | SkeletonAnswer | ReferencesReport | HeritageReport;
 }): StructuralQueryReport {
   if (input.request.query === 'summary') {
     const summary = input.answer as RepoSummary;
@@ -193,6 +207,31 @@ export function composeStructuralQueryReport(input: {
       })),
       unrecordedPaths: references.unrecordedPaths,
       unrecordedTruncated: references.unrecordedTruncated,
+    };
+  }
+  if (input.request.query === 'heritage') {
+    const heritage = input.answer as HeritageReport;
+    return {
+      query: 'heritage',
+      generationId: input.generationId,
+      symbols: [],
+      truncated: heritage.truncated,
+      unparsedPaths: heritage.unparsedPaths,
+      unparsedTruncated: heritage.unparsedTruncated,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: heritage.unparsedPaths.length,
+      languages: [],
+      heritage: heritage.items.map((hit) => ({
+        path: hit.path,
+        relation: hit.relation,
+        startLine: hit.startLine,
+        resolution: hit.resolution,
+      })),
+      unrecordedPaths: heritage.unrecordedPaths,
+      unrecordedTruncated: heritage.unrecordedTruncated,
+      unresolvedPaths: heritage.unresolvedPaths,
+      unresolvedTruncated: heritage.unresolvedTruncated,
     };
   }
   if (input.request.query === 'dependents') {

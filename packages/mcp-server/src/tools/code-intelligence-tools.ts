@@ -113,7 +113,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
   return [
     defineTool({
       name: 'code_query',
-      description: `Answer a symbols, summary, callers, references, dependents, imports, callees or skeleton query from a stored structural generation for `
+      description: `Answer a symbols, summary, callers, references, heritage, dependents, imports, callees or skeleton query from a stored structural generation for `
         + `an explicit ref. ${SELECTION_RULE} `
         + 'The generation is addressed by the six-field canonical identity of the promoted ref, so a checkout does '
         + 'not move the answer and a read is pinned against a concurrent guarded delete. Bounded: `limit` is an '
@@ -123,7 +123,10 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
         + 'a `callers` generation that predates call recording answers empty and names the files in '
         + '`unrecordedPaths`; `references` answers the files that mention one identifier, one hit per '
         + 'file at its first line, and names a generation that predates reference recording in '
-        + '`unrecordedPaths` too. `callers`, `references` and `dependents` are '
+        + '`unrecordedPaths` too. `heritage` answers the clauses that extend or implement one type, '
+        + 'keeps `extends` and `implements` apart, and separates a generation stored before heritage '
+        + 'recording (`unrecordedPaths`) from a clause that named its supertype through an expression '
+        + '(`unresolvedPaths`). `callers`, `references`, `heritage` and `dependents` are '
         + '`heuristic`: a stored callee name or un-resolved import specifier is a lead, not a resolved edge, and '
         + '`unparsedPaths` / `unrecordedPaths` say when the answer may be short or was never recorded. '
         + '`imports` answers one file\'s stored imports, each `heuristic`, and a generation that holds no record '
@@ -164,6 +167,15 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
               ? {
                   workspaceId: workspaceId.value,
                   query: 'references' as const,
+                  name: input.name,
+                  limit: input.limit,
+                  ...(input.path === undefined ? {} : { path: input.path }),
+                  ...(input.ref === undefined ? {} : { ref: input.ref }),
+                }
+            : input.query === 'heritage'
+              ? {
+                  workspaceId: workspaceId.value,
+                  query: 'heritage' as const,
                   name: input.name,
                   limit: input.limit,
                   ...(input.path === undefined ? {} : { path: input.path }),

@@ -201,6 +201,39 @@ describe('runStructuralQuery', () => {
     });
   });
 
+  it('answers heritage for one type and separates unrecorded from unresolved files', async () => {
+    const subclass: SourceStructuralRecord = {
+      ...record('src/a.ts', ['Derived']),
+      heritage: [{ relation: 'extends', name: 'Base', startLine: 3 }],
+    };
+    const unresolved: SourceStructuralRecord = {
+      ...record('src/b.ts', ['Mixed']),
+      heritage: [],
+      heritageUnresolved: true,
+    };
+    const old: SourceStructuralRecord = record('src/c.ts', ['Old']);
+    delete (old as { heritage?: unknown }).heritage;
+    const { store } = fakeStore([subclass, unresolved, old]);
+    const { registry } = fakeRegistry();
+
+    const result = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      request: { query: 'heritage', name: 'Base', limit: 10 },
+    });
+
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toMatchObject({
+      items: [{ path: 'src/a.ts', relation: 'extends', startLine: 3, resolution: 'heuristic' }],
+      truncated: false,
+      unrecordedPaths: ['src/c.ts'],
+      unresolvedPaths: ['src/b.ts'],
+      unresolvedTruncated: false,
+    });
+  });
+
   it('answers dependents for a repo-relative path', async () => {
     const importing: SourceStructuralRecord = {
       ...record('src/a.ts', ['alpha']),

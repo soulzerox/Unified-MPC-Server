@@ -4,6 +4,7 @@ import type {
   CallersReport,
   DependentsReport,
   ImportsAnswer,
+  HeritageReport,
   ReferencesReport,
   RepoSummary,
   SkeletonAnswer,
@@ -131,6 +132,40 @@ describe('composeStructuralQueryReport', () => {
       references: [{ path: 'a.ts', startLine: 3, resolution: 'heuristic' }],
       unrecordedPaths: ['c.ts'],
       unrecordedTruncated: false,
+    });
+  });
+
+  it('projects a heritage answer as clauses plus unrecorded and unresolved files', () => {
+    const heritage: HeritageReport = {
+      items: [{ path: 'a.ts', relation: 'extends', startLine: 2, resolution: 'heuristic' }],
+      truncated: false,
+      unparsedPaths: ['b.ts'],
+      unparsedTruncated: false,
+      unrecordedPaths: ['c.ts'],
+      unrecordedTruncated: false,
+      unresolvedPaths: ['d.ts'],
+      unresolvedTruncated: true,
+    };
+    expect(composeStructuralQueryReport({
+      request: { query: 'heritage', name: 'Base', limit: 10 },
+      generationId,
+      answer: heritage,
+    })).toEqual({
+      query: 'heritage',
+      generationId,
+      symbols: [],
+      truncated: false,
+      unparsedPaths: ['b.ts'],
+      unparsedTruncated: false,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: 1,
+      languages: [],
+      heritage: [{ path: 'a.ts', relation: 'extends', startLine: 2, resolution: 'heuristic' }],
+      unrecordedPaths: ['c.ts'],
+      unrecordedTruncated: false,
+      unresolvedPaths: ['d.ts'],
+      unresolvedTruncated: true,
     });
   });
 

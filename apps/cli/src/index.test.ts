@@ -495,6 +495,8 @@ describe('CLI default dependency lifecycle', () => {
       await git('remote', 'add', 'origin', 'git@github.com:Example/Repo.git');
       await writeFile(path.join(repo, 'a.ts'), 'export function parse(input: string): string { return input; }\n');
       await writeFile(path.join(repo, 'b.ts'), 'import { parse } from \'./a.js\';\nexport function run(): string { return parse(\'x\'); }\nexport class Base {}\nexport class Derived extends Base {}\n');
+      // Discovery skips an unsupported extension, so the generation records coverage.
+      await writeFile(path.join(repo, 'notes.txt'), 'not source\n');
       await git('add', '.');
       await git('commit', '-m', 'first');
       await git('update-ref', 'refs/remotes/origin/main', 'HEAD');
@@ -527,6 +529,8 @@ describe('CLI default dependency lifecycle', () => {
         commitSha: indexed.commitSha,
         schemaVersion: 1,
         fileCount: 2,
+        skippedCount: 1,
+        skippedTruncated: false,
       });
       expect(status.truncated).toBe(false);
 
@@ -538,7 +542,8 @@ describe('CLI default dependency lifecycle', () => {
       const statusText = statusOutput.join('\n');
       expect(statusText).toContain('structural generations for ');
       expect(statusText).toContain(indexed.generationId);
-      expect(statusText).toContain('files 2');
+      expect(statusText).toContain('files 2 skipped 1 schema 1');
+      expect(statusText).not.toContain('skipped 1 (truncated)');
       expect(statusText).not.toContain('more generations may exist');
 
       const workspaceRow = {

@@ -5,6 +5,8 @@ import type { WorkspaceResumeSnapshot } from '@unified-mpc/application';
 import type { Result } from '@unified-mpc/domain';
 import type { ActivityTargetDetail } from '@unified-mpc/audit';
 import type { PermissionProfile } from '@unified-mpc/permissions';
+import type { CodeFileEvidenceInput, CodeFileEvidenceOutcome } from './tools/tool-types.js';
+import type { StructuralQueryReport } from '@unified-mpc/code-intelligence/structural-query-report';
 import { ResourceAdmissionController } from '@unified-mpc/workspace';
 import { ActivityTracker, type ActivitySinkEvent } from './activity-tracker.js';
 import { ToolRegistry, ALWAYS_CONFIRM_MUTATION_TOOLS, type McpApplicationServices, type WorkspaceScope, type WorkspaceScopeUnavailable } from './tool-registry.js';
@@ -50,6 +52,8 @@ function createHarnessServices(): {
   setThaiRagPreEditPayload(payload: Record<string, unknown> | undefined): void;
   setFileContent(path: string, content: string): void;
   setFileMissing(path: string): void;
+  setStructuralEvidence(outcome: CodeFileEvidenceOutcome): void;
+  structuralEvidenceCalls: CodeFileEvidenceInput[];
   restores: string[];
   setRecoveryItems(items: readonly RecoveryFixture[]): void;
   setCheckpoints(value: readonly CheckpointFixture[]): void;
@@ -74,6 +78,12 @@ function createHarnessServices(): {
   let thaiRagPreEditDetails: Readonly<Record<string, string | number>> | undefined;
   let thaiRagPreEditPayload: Record<string, unknown> | undefined;
   let headOnPreEdit: string | undefined;
+  const structuralEvidenceCalls: CodeFileEvidenceInput[] = [];
+  let structuralEvidenceOutcome: CodeFileEvidenceOutcome = {
+    ok: false,
+    reason: 'no-generation',
+    message: 'no structural generation is stored for refs/remotes/origin/main',
+  };
   const fileContents = new Map<string, string>();
   const missingPaths = new Set<string>();
   const fileContent = (path: string): string => fileContents.get(path) ?? `// ${path}\n`;
@@ -130,6 +140,12 @@ function createHarnessServices(): {
       },
       async diff() {
         return ok({ patch: '', truncated: false });
+      },
+    },
+    codeIntelligence: {
+      async fileEvidence(input: CodeFileEvidenceInput) {
+        structuralEvidenceCalls.push(input);
+        return structuralEvidenceOutcome;
       },
     },
     thaiRag: {
@@ -252,6 +268,8 @@ function createHarnessServices(): {
     setThaiRagPreEditPayload(payload: Record<string, unknown> | undefined): void { thaiRagPreEditPayload = payload; },
     setFileContent(path: string, content: string): void { fileContents.set(path, content); },
     setFileMissing(path: string): void { missingPaths.add(path); },
+    setStructuralEvidence(outcome: CodeFileEvidenceOutcome): void { structuralEvidenceOutcome = outcome; },
+    structuralEvidenceCalls,
   };
 }
 
@@ -1542,6 +1560,7 @@ describe('pre-edit readiness gate (#346 U10)', () => {
   ): Promise<{
     result: Awaited<ReturnType<ToolRegistry['invoke']>>;
     nativeRagArguments: Array<{ tool: string; args: Readonly<Record<string, unknown>> }>;
+    structuralEvidenceCalls: CodeFileEvidenceInput[];
   }> {
     const fixture = createHarnessServices();
     fixture.setThaiRagPreEditPayload(payload);
@@ -1553,7 +1572,7 @@ describe('pre-edit readiness gate (#346 U10)', () => {
     });
     await registry.invoke('workspace_bootstrap', { workspaceId: 'workspace-1' });
     const result = await registry.invoke('prepare_code_change', { workspaceId: 'workspace-1', filePath });
-    return { result, nativeRagArguments: fixture.nativeRagArguments };
+    return { result, nativeRagArguments: fixture.nativeRagArguments, structuralEvidenceCalls: fixture.structuralEvidenceCalls };
   }
 
   it('refuses a transport-ready verdict that does not prove target freshness', async () => {
@@ -1863,6 +1882,75 @@ describe('pre-edit readiness gate (#346 U10)', () => {
     const receipt = (result.structuredContent as Record<string, unknown>).preparationReceipt as Record<string, unknown>;
     expect('evidenceSemantic' in receipt).toBe(false);
     expect('evidenceChannels' in receipt).toBe(false);
+  });
+
+  it('degrades pre-edit structural evidence to a reason when no generation is stored', async () => {
+    const { result, structuralEvidenceCalls } = await prepareWithPayload({
+      status: 'ok',
+      can_proceed: true,
+      evidence_state: 'evidence_available',
+      evidence_fresh: true,
+      target_sha256: hashHarnessText('// src/no-generation.ts\n'),
+    }, 'src/no-generation.ts');
+
+    // A workspace without a stored generation is still safe to edit: the prepare
+    // succeeds and the absence is reported as a fact, not an error.
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      ready: true,
+      structuralEvidence: {
+        available: false,
+        reason: 'no-generation',
+        message: expect.stringContaining('no structural generation'),
+      },
+    });
+    expect(structuralEvidenceCalls).toEqual([
+      { workspaceId: 'workspace-1', filePath: 'src/no-generation.ts', limit: 25 },
+    ]);
+  });
+
+  it('attaches the target file\'s bounded structural evidence to an authorized prepare', async () => {
+    const structuralReport = (query: 'imports' | 'callees' | 'skeleton'): StructuralQueryReport => ({
+      query,
+      generationId: 'gen-1',
+      symbols: [],
+      truncated: false,
+      unparsedPaths: [],
+      unparsedTruncated: false,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: 0,
+      languages: [],
+    });
+    const { result } = await prepareWithPayload({
+      status: 'ok',
+      can_proceed: true,
+      evidence_state: 'evidence_available',
+      evidence_fresh: true,
+      target_sha256: hashHarnessText('// src/with-evidence.ts\n'),
+    }, 'src/with-evidence.ts', (fixture) => {
+      fixture.setStructuralEvidence({
+        ok: true,
+        report: {
+          generationId: 'gen-1',
+          imports: { ...structuralReport('imports'), importsPresent: true, imports: [{ specifier: './a.js', kind: 'static', startLine: 1, resolution: 'heuristic' }] },
+          callees: { ...structuralReport('callees'), calleesPresent: true, callsRecorded: true },
+          skeleton: { ...structuralReport('skeleton'), skeletonPresent: true, language: 'typescript' },
+        },
+      });
+    });
+
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      ready: true,
+      structuralEvidence: {
+        available: true,
+        generationId: 'gen-1',
+        imports: { query: 'imports', importsPresent: true, imports: [{ specifier: './a.js' }] },
+        callees: { query: 'callees', calleesPresent: true, callsRecorded: true },
+        skeleton: { query: 'skeleton', skeletonPresent: true, language: 'typescript' },
+      },
+    });
   });
 });
 

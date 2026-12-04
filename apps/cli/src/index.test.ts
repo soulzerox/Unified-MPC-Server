@@ -412,6 +412,27 @@ describe('CLI default dependency lifecycle', () => {
       database.close();
 
       const runtime = createStdioMcpRuntime(root, workspaceRow);
+      // Slice 50: the pre-edit evidence port reads the same stored generation for one
+      // file, and refuses a path that is not repository-relative.
+      expect(await runtime.services.codeIntelligence!.fileEvidence!({
+        workspaceId: workspaceRow.id,
+        filePath: 'a.ts',
+        ref: 'refs/heads/main',
+        limit: 10,
+      })).toMatchObject({
+        ok: true,
+        report: {
+          generationId: pinned.generationId,
+          imports: { query: 'imports', importsPresent: true, imports: [{ specifier: './b.js' }] },
+          callees: { query: 'callees', calleesPresent: true, callsRecorded: true, callees: [{ callee: 'emit' }] },
+          skeleton: { query: 'skeleton', skeletonPresent: true, language: 'typescript' },
+        },
+      });
+      expect(await runtime.services.codeIntelligence!.fileEvidence!({
+        workspaceId: workspaceRow.id,
+        filePath: '../escape.ts',
+        limit: 10,
+      })).toMatchObject({ ok: false, reason: 'outside-workspace' });
       const originalReadEvidence = SqliteStructuralRecordStore.prototype.readEvidence;
       let markStarted!: () => void;
       const started = new Promise<void>((resolve) => { markStarted = resolve; });

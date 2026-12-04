@@ -65,7 +65,10 @@ function fakeStore(
       async readEvidence(input: ReadStructuralEvidenceInput): Promise<Result<{ generation: StructuralGeneration; records: readonly SourceStructuralRecord[] }>> {
         log.push('read');
         reads.push(input);
-        return ok({ generation, records });
+        const selected = input.paths === undefined
+          ? records
+          : records.filter((entry) => input.paths?.includes(entry.path) === true);
+        return ok({ generation, records: selected });
       },
       async listGenerations(): Promise<Result<readonly StructuralGeneration[]>> {
         return ok([]);
@@ -130,6 +133,27 @@ describe('runStructuralQuery', () => {
     // One pin around the read: acquired before the read, released after it, before the answer.
     expect(log).toEqual(['acquire', 'read', 'release']);
     expect(isReferenced(generation.generationId)).toBe(false);
+  });
+
+  it('answers from only the requested paths when a path filter is given', async () => {
+    const { registry } = fakeRegistry();
+    const { store, reads } = fakeStore([record('src/a.ts', ['alpha']), record('src/b.ts', ['beta'])]);
+
+    const result = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      paths: ['src/b.ts'],
+      request: { query: 'symbols', name: 'beta', limit: 10 },
+    });
+
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toMatchObject({ items: [{ name: 'beta', path: 'src/b.ts' }] });
+    // The filter reaches the store: this is the file-scoped read the pre-edit
+    // prepare depends on to stay under the store's file cap.
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.paths).toEqual(['src/b.ts']);
   });
 
   it('answers a repo summary from the same records', async () => {

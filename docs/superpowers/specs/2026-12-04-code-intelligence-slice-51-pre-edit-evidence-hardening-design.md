@@ -29,7 +29,9 @@ operation — but the PR's documented refusal is now exact.
 `prepareWithPayload`'s `arrange` parameter declared only `setFileContent` / `setFileMissing`,
 so the new test's `fixture.setStructuralEvidence(...)` was a TS2339 hidden by the fact that
 this package does not typecheck test files. `arrange` now takes the fixture's own return type,
-so the seam cannot drift again.
+so the seam is honest to readers and editors. It is still not enforced by `pnpm typecheck`,
+because `packages/mcp-server/tsconfig.json` excludes `src/**/*.test.ts`; making that file a
+checked surface is its own change, not a one-line fix.
 
 ## 4. The "evidence never gates" contract is pinned on every path
 

@@ -54,6 +54,7 @@ import {
 } from '@unified-mpc/capabilities';
 import {
   composeStructuralQueryReport,
+  isCanonicalSourcePath,
   runStructuralQuery,
   structuralGenerationId,
   type StructuralQueryRequest,
@@ -1962,13 +1963,8 @@ export function createStdioMcpRuntime(
           const normalized = input.filePath.replaceAll('\\', '/');
           // Repository-relative means exactly that: no empty segments, no `.`/`..`
           // segment, no absolute path, and no Windows drive prefix on any platform.
-          const segments = normalized.split('/');
-          if (
-            normalized.length === 0
-            || path.isAbsolute(input.filePath)
-            || /^[A-Za-z]:/.test(normalized)
-            || segments.some((segment) => segment === '' || segment === '.' || segment === '..')
-          ) {
+          // `isCanonicalSourcePath` is that whole rule in one predicate.
+          if (!isCanonicalSourcePath(normalized)) {
             return {
               ok: false as const,
               reason: 'outside-workspace' as const,

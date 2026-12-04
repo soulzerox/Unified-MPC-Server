@@ -1022,6 +1022,38 @@ src/document.ts:88 parse (method)
 src/parser.ts:41 parse (function)
 ```
 
+### `unified-mpc code impact --base <ref> [options]`
+
+Compares two stored generations and answers what the change touches, one hop over
+stored imports.
+
+- `--base <ref>` is required and `--ref` names the head; both must be promoted
+  canonical refs with a stored generation. There is no "compare with whatever is
+  newer" default: an address the caller did not name would be a diff against a
+  tree they cannot see.
+- `--limit <n>` bounds the changed paths, each target's symbols and each target's
+  dependents (default 50, accepted range 1–2 000).
+- Both generations are read whole, so a generation holding more than 2 000 files
+  refuses instead of diffing a prefix.
+- `basis` is always `imports-only`: stored evidence carries symbols and
+  un-resolved import specifiers, not call or reference edges, so this is not a
+  transitive blast radius.
+- `missing from the head generation` lists removed or unparsed changed paths, so a
+  partial target list never reads as complete.
+- Exit `0` on success, `1` when either identity refuses or a read fails, `2` for
+  argument errors.
+
+```bash
+$ unified-mpc code impact --base refs/heads/base --limit 20
+structural impact refs/heads/base..refs/remotes/origin/main
+  changes 2
+  modified src/document.ts
+  removed src/parser.ts
+  basis imports-only · targets 1
+  src/document.ts symbols 3 dependents 4 [parse, format, emit]
+  missing from the head generation 1: src/parser.ts
+```
+
 ### `unified-mpc code retention plan --keep <n> [options]`
 
 Reports which stored generations a reference check would allow to be dropped, and which are held.

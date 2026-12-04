@@ -245,7 +245,7 @@ unified-mpc tools call rag_recall '{"workspaceId": "9628fc78-f52f-428e-b358-bbfb
 # Further command families (see docs/CLI_REFERENCE.md):
 #   workspace add|list|active|activate|deactivate|use · mcp --stdio|--http
 #   storage recover|metrics · index status|revision|gc|maintenance|job|space
-#   code index|query|retention · publish-credential grant|revoke|status · skill audit · codex doctor
+#   code index|query|impact|retention · publish-credential grant|revoke|status · skill audit · codex doctor
 ```
 
 ---

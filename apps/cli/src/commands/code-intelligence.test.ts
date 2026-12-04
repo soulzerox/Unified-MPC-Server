@@ -4,9 +4,11 @@ import {
   DEFAULT_STRUCTURAL_QUERY_LIMIT,
   DEFAULT_STRUCTURAL_REF,
   formatStructuralDeletion,
+  formatStructuralImpact,
   formatStructuralIndex,
   formatStructuralQuery,
   formatStructuralRetention,
+  parseCodeImpactArgs,
   parseCodeIndexArgs,
   parseCodeQueryArgs,
   parseCodeRetentionArgs,
@@ -230,5 +232,103 @@ describe('code command output', () => {
     );
     expect(exit).toBe(0);
     expect(lines.at(-1)).toContain('src/a.ts:3');
+  });
+});
+
+describe('parseCodeImpactArgs', () => {
+  it('requires a base ref and defaults the limit', () => {
+    expect(parseCodeImpactArgs(['--base', 'refs/heads/main'])).toEqual({
+      ok: true,
+      value: { kind: 'code-impact', baseRef: 'refs/heads/main', limit: DEFAULT_STRUCTURAL_QUERY_LIMIT, json: false },
+    });
+    expect(parseCodeImpactArgs(['--base', 'refs/heads/main', '--ref', 'refs/remotes/origin/main', '--limit', '7', '--json']))
+      .toEqual({
+        ok: true,
+        value: {
+          kind: 'code-impact',
+          baseRef: 'refs/heads/main',
+          limit: 7,
+          json: true,
+          ref: 'refs/remotes/origin/main',
+        },
+      });
+  });
+
+  it('refuses a missing base, a repeated base, an unknown flag and a bad limit', () => {
+    for (const args of [
+      [],
+      ['--ref', 'refs/heads/main'],
+      ['--base', 'a', '--base', 'b'],
+      ['--base', 'a', '--limit', '0'],
+      ['--base', 'a', '--limit', '2001'],
+      ['--base', 'a', '--unknown'],
+      ['--base'],
+    ]) {
+      expect(parseCodeImpactArgs(args)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+});
+
+const impactReport = {
+  baseRef: 'refs/heads/main',
+  headRef: 'refs/remotes/origin/main',
+  changeSet: {
+    changes: [
+      { path: 'src/a.ts', change: 'modified' as const },
+      { path: 'src/gone.ts', change: 'removed' as const },
+    ],
+    truncated: true,
+  },
+  impact: {
+    basis: 'imports-only' as const,
+    targets: [
+      {
+        path: 'src/a.ts',
+        symbols: [{ path: 'src/a.ts', name: 'alpha', kind: 'function' as const, container: '', startLine: 1, endLine: 2, exported: true }],
+        symbolsTruncated: false,
+        dependents: [{ path: 'src/b.ts', specifier: './a', resolution: 'heuristic' as const }],
+        dependentsTruncated: false,
+      },
+    ],
+    missingPaths: ['src/gone.ts'],
+    truncated: false,
+    unparsedPaths: ['src/broken.ts'],
+    unparsedTruncated: false,
+  },
+};
+
+describe('code impact output', () => {
+  it('prints the change set, the basis and the unparsed or missing sides', () => {
+    const printed = formatStructuralImpact(impactReport);
+    expect(printed).toContain('structural impact refs/heads/main..refs/remotes/origin/main');
+    expect(printed).toContain('modified src/a.ts');
+    expect(printed).toContain('removed src/gone.ts');
+    expect(printed).toContain('(truncated)');
+    expect(printed).toContain('basis imports-only · targets 1');
+    expect(printed).toContain('src/a.ts symbols 1 dependents 1 [alpha]');
+    expect(printed).toContain('missing from the head generation 1: src/gone.ts');
+    expect(printed).toContain('src/broken.ts');
+  });
+
+  it('answers 0 on success and 1 when the impact service is missing', async () => {
+    const lines: string[] = [];
+    const write = (line: string): void => void lines.push(line);
+
+    expect(await runCodeCommand(
+      { kind: 'code-impact', baseRef: 'refs/heads/main', limit: 5, json: false },
+      {},
+      write,
+      write,
+    )).toBe(1);
+    expect(lines.at(-1)).toContain('not available');
+
+    const exit = await runCodeCommand(
+      { kind: 'code-impact', baseRef: 'refs/heads/main', limit: 5, json: false },
+      { impact: async () => impactReport },
+      write,
+      write,
+    );
+    expect(exit).toBe(0);
+    expect(lines.at(-1)).toContain('basis imports-only');
   });
 });

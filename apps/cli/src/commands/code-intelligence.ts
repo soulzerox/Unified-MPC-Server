@@ -2,6 +2,8 @@ import {
   DEFAULT_STRUCTURAL_QUERY_LIMIT,
   MAX_QUERY_LIMIT,
   MAX_RETENTION_KEEP,
+  type ImpactReport,
+  type StructuralChangeSet,
   type StructuralQueryKind,
   type StructuralQueryReport,
   type StructuralSymbolLine,
@@ -29,6 +31,8 @@ const CODE_QUERY_USAGE = 'Usage: unified-mpc code query symbols|summary [--path 
 const CODE_RETENTION_USAGE = 'Usage: unified-mpc code retention plan --keep <n> [--limit <n>]'
   + ' [--path <root>] [--ref <ref>] [--json]'
   + ' | code retention delete <generation-id> [--path <root>] [--ref <ref>] [--json]';
+const CODE_IMPACT_USAGE = 'Usage: unified-mpc code impact --base <ref> [--path <root>] [--ref <ref>]'
+  + ' [--limit <n>] [--json]';
 
 export interface CodeIndexCommand {
   readonly kind: 'code-index';
@@ -48,7 +52,18 @@ export interface CodeQueryCommand {
   readonly json: boolean;
 }
 
-export type CodeCommand = CodeIndexCommand | CodeQueryCommand | CodeRetentionPlanCommand | CodeRetentionDeleteCommand;
+export type CodeCommand = CodeIndexCommand | CodeQueryCommand | CodeImpactCommand
+  | CodeRetentionPlanCommand | CodeRetentionDeleteCommand;
+
+export interface CodeImpactCommand {
+  readonly kind: 'code-impact';
+  /** The generation the caller compares against; the head is `ref`. */
+  readonly baseRef: string;
+  readonly path?: string;
+  readonly ref?: string;
+  readonly limit: number;
+  readonly json: boolean;
+}
 
 export interface CodeRetentionPlanCommand {
   readonly kind: 'code-retention-plan';
@@ -98,6 +113,20 @@ export interface StructuralRetentionReport {
 
 export interface StructuralDeletionReport {
   readonly generationId: string;
+}
+
+/**
+ * The answer shape for `code impact`, mirroring the package's own report.
+ *
+ * The change set and the impact are one answer on purpose: a caller that saw only the
+ * targets could not tell an added file from a modified one, and one that saw only the
+ * changes would still have to ask what they touch.
+ */
+export interface StructuralImpactReport {
+  readonly baseRef: string;
+  readonly headRef: string;
+  readonly changeSet: StructuralChangeSet;
+  readonly impact: ImpactReport;
 }
 
 function readValue(args: readonly string[], index: number, usage: string): Result<{ value: string; next: number }> {
@@ -225,6 +254,61 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
 }
 
 const GENERATION_ID = /^sha256:[0-9a-f]{64}$/u;
+
+/** `code impact --base <ref>`: diff two stored generations, then ask what changed. */
+export function parseCodeImpactArgs(args: readonly string[]): Result<CodeImpactCommand> {
+  let baseRef: string | undefined;
+  let root: string | undefined;
+  let ref: string | undefined;
+  let limit: number | undefined;
+  let json = false;
+  let index = 0;
+  while (index < args.length) {
+    const argument = args[index]!;
+    if (argument === '--json') {
+      if (json) return err(appError('INVALID_INPUT', CODE_IMPACT_USAGE));
+      json = true;
+      index += 1;
+      continue;
+    }
+    if (argument === '--base' || argument === '--path' || argument === '--ref' || argument === '--limit') {
+      const read = readValue(args, index, CODE_IMPACT_USAGE);
+      if (!read.ok) return read;
+      const value = read.value.value;
+      if (argument === '--limit') {
+        if (limit !== undefined) return err(appError('INVALID_INPUT', CODE_IMPACT_USAGE));
+        if (!/^\d+$/.test(value)) return err(appError('INVALID_INPUT', CODE_IMPACT_USAGE));
+        const parsed = Number(value);
+        if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_QUERY_LIMIT) {
+          return err(appError('INVALID_INPUT', `--limit must be an integer between 1 and ${MAX_QUERY_LIMIT}`));
+        }
+        limit = parsed;
+      } else if (argument === '--base') {
+        if (baseRef !== undefined) return err(appError('INVALID_INPUT', CODE_IMPACT_USAGE));
+        baseRef = value;
+      } else if (argument === '--path') {
+        if (root !== undefined) return err(appError('INVALID_INPUT', CODE_IMPACT_USAGE));
+        root = value;
+      } else {
+        if (ref !== undefined) return err(appError('INVALID_INPUT', CODE_IMPACT_USAGE));
+        ref = value;
+      }
+      index = read.value.next;
+      continue;
+    }
+    return err(appError('INVALID_INPUT', CODE_IMPACT_USAGE));
+  }
+  // A diff against nothing is not a default: the base generation must be named.
+  if (baseRef === undefined) return err(appError('INVALID_INPUT', CODE_IMPACT_USAGE));
+  return ok({
+    kind: 'code-impact',
+    baseRef,
+    limit: limit ?? DEFAULT_STRUCTURAL_QUERY_LIMIT,
+    json,
+    ...(root === undefined ? {} : { path: root }),
+    ...(ref === undefined ? {} : { ref }),
+  });
+}
 
 /** `code retention plan --keep <n>`: the reference-aware plan, not a deletion. */
 function parseRetentionPlan(args: readonly string[]): Result<CodeRetentionPlanCommand> {
@@ -361,6 +445,32 @@ export function formatStructuralDeletion(report: StructuralDeletionReport): stri
   return `deleted ${report.generationId}`;
 }
 
+/** `code impact`: the changed files, then what the stored evidence says they touch. */
+export function formatStructuralImpact(report: StructuralImpactReport): string {
+  const { changeSet, impact } = report;
+  const lines = [`structural impact ${report.baseRef}..${report.headRef}`];
+  lines.push(`  changes ${changeSet.changes.length}${changeSet.truncated ? ' (truncated)' : ''}`);
+  for (const change of changeSet.changes) lines.push(`  ${change.change} ${change.path}`);
+  // The targets are one hop over stored imports: naming the basis keeps the answer honest.
+  lines.push(`  basis ${impact.basis} · targets ${impact.targets.length}${impact.truncated ? ' (truncated)' : ''}`);
+  for (const target of impact.targets) {
+    const symbols = target.symbols.map((symbol) => symbol.name).join(', ');
+    lines.push(`  ${target.path} symbols ${target.symbols.length}${target.symbolsTruncated ? '+' : ''}`
+      + ` dependents ${target.dependents.length}${target.dependentsTruncated ? '+' : ''}`
+      + `${symbols.length === 0 ? '' : ` [${symbols}]`}`);
+    if (target.parseError !== undefined) lines.push(`    unparsed: ${target.parseError}`);
+  }
+  if (impact.missingPaths.length > 0) {
+    lines.push(`  missing from the head generation ${impact.missingPaths.length}: ${impact.missingPaths.join(', ')}`);
+  }
+  if (impact.unparsedPaths.length > 0) {
+    lines.push(`  unparsed while scanning dependents ${impact.unparsedPaths.length}${impact.unparsedTruncated ? '+' : ''}`
+      + `: ${impact.unparsedPaths.slice(0, 10).join(', ')}`);
+  }
+  if (impact.truncated) lines.push('truncated: raise --limit for the rest');
+  return lines.join('\n');
+}
+
 export interface CodeCommandDependencies {
   index?(input: { readonly path: string; readonly ref: string }): Promise<StructuralIndexReport>;
   query?(input: {
@@ -379,6 +489,12 @@ export interface CodeCommandDependencies {
     readonly ref: string;
     readonly generationId: string;
   }): Promise<StructuralDeletionReport>;
+  impact?(input: {
+    readonly path: string;
+    readonly baseRef: string;
+    readonly headRef: string;
+    readonly limit: number;
+  }): Promise<StructuralImpactReport>;
 }
 
 export async function runCodeCommand(
@@ -430,6 +546,25 @@ export async function runCodeCommand(
     try {
       const report = await dependencies.retentionDelete({ path, ref, generationId: command.generationId });
       write(command.json ? JSON.stringify(report, null, 2) : formatStructuralDeletion(report));
+      return 0;
+    } catch (error) {
+      writeError(error instanceof Error ? error.message : String(error));
+      return 1;
+    }
+  }
+  if (command.kind === 'code-impact') {
+    if (dependencies.impact === undefined) {
+      writeError('Structural impact service is not available');
+      return 1;
+    }
+    try {
+      const report = await dependencies.impact({
+        path,
+        baseRef: command.baseRef,
+        headRef: ref,
+        limit: command.limit,
+      });
+      write(command.json ? JSON.stringify(report, null, 2) : formatStructuralImpact(report));
       return 0;
     } catch (error) {
       writeError(error instanceof Error ? error.message : String(error));

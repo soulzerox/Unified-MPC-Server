@@ -176,6 +176,11 @@ export const codeQuerySchema = z.union([
   }).strict(),
   z.object({
     ...structuralQueryLocationSchema,
+    query: z.literal('references'),
+    name: z.string().trim().min(1).max(1024),
+  }).strict(),
+  z.object({
+    ...structuralQueryLocationSchema,
     query: z.literal('dependents'),
     targetPath: repoRelativePathSchema,
   }).strict(),

@@ -49,6 +49,12 @@ describe('code_query schema', () => {
       ok: true,
       value: { query: 'callers', name: 'run', limit: 50 },
     });
+    expect(parse({ workspaceId, query: 'references', name: 'Base' })).toMatchObject({
+      ok: true,
+      value: { query: 'references', name: 'Base', limit: 50 },
+    });
+    expect(parse({ workspaceId, query: 'references' }).ok).toBe(false);
+    expect(parse({ workspaceId, query: 'references', name: 'Base', filePath: 'src/a.ts' }).ok).toBe(false);
     expect(parse({ workspaceId, query: 'dependents', targetPath: 'src/b.ts' })).toMatchObject({
       ok: true,
       value: { query: 'dependents', targetPath: 'src/b.ts', limit: 50 },
@@ -142,6 +148,40 @@ describe('code_query tool', () => {
     expect(await tool.execute(parsed.value, new AbortController().signal)).toEqual(ok(report));
     expect(requests).toEqual([
       { workspaceId, query: 'dependents', targetPath: 'src/b.ts', limit: 7 },
+    ]);
+  });
+
+  it('forwards a references request for one identifier', async () => {
+    const requests: CodeQueryInput[] = [];
+    const report: StructuralQueryReport = {
+      query: 'references',
+      generationId: `sha256:${'d'.repeat(64)}`,
+      symbols: [],
+      truncated: false,
+      unparsedPaths: [],
+      unparsedTruncated: false,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: 0,
+      languages: [],
+      references: [{ path: 'src/a.ts', startLine: 3, resolution: 'heuristic' }],
+      unrecordedPaths: [],
+      unrecordedTruncated: false,
+    };
+    const tool = codeIntelligenceTools(context({
+      codeIntelligence: {
+        async query(request): Promise<CodeQueryOutcome> {
+          requests.push(request);
+          return { ok: true, report };
+        },
+        async impact(): Promise<CodeImpactOutcome> { throw new Error('code_query test never asks for impact'); },
+      },
+    }))[0]!;
+    const parsed = tool.parse({ workspaceId, query: 'references', name: 'Base', limit: 7 });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    expect(await tool.execute(parsed.value, new AbortController().signal)).toEqual(ok(report));
+    expect(requests).toEqual([
+      { workspaceId, query: 'references', name: 'Base', limit: 7 },
     ]);
   });
 

@@ -3,6 +3,7 @@ import type {
   CallersReport,
   DependentsReport,
   ImportsAnswer,
+  ReferencesReport,
   RepoSummary,
   SkeletonAnswer,
   SymbolReport,
@@ -23,7 +24,7 @@ import type { StructuralQueryRequest } from './structural-query-service.js';
 /** The translator between a query request and its answer; shared so both callers agree. */
 export const DEFAULT_STRUCTURAL_QUERY_LIMIT = 50;
 
-export type StructuralQueryKind = 'symbols' | 'summary' | 'callers' | 'dependents' | 'imports' | 'callees' | 'skeleton';
+export type StructuralQueryKind = 'symbols' | 'summary' | 'callers' | 'dependents' | 'imports' | 'callees' | 'skeleton' | 'references';
 
 export interface StructuralSymbolLine {
   readonly path: string;
@@ -44,6 +45,13 @@ export interface StructuralCalleeLine {
   readonly callee: string;
   readonly startLine: number;
   /** Always `heuristic`: a stored callee name is not a resolved declaration. */
+  readonly resolution: 'heuristic';
+}
+
+export interface StructuralReferenceLine {
+  readonly path: string;
+  readonly startLine: number;
+  /** Always `heuristic`: a stored name is not a resolved declaration. */
   readonly resolution: 'heuristic';
 }
 
@@ -69,8 +77,9 @@ export interface StructuralQueryReport {
   readonly symbols: readonly StructuralSymbolLine[];
   readonly truncated: boolean;
   /**
-   * Symbols, callers, dependents and skeleton: files whose parse failed, so the list may be
-   * short. An imports or callees answer names its own file here when that file failed to parse.
+   * Symbols, callers, dependents, references and skeleton: files whose parse failed, so the
+   * list may be short. An imports or callees answer names its own file here when that file
+   * failed to parse.
    */
   readonly unparsedPaths: readonly string[];
   /** The unparsed list was capped, so `unparsedCount` is not the whole set. */
@@ -115,6 +124,8 @@ export interface StructuralQueryReport {
    * empty `callees` list means "nothing was stored for this file", never "no calls".
    */
   readonly calleesPresent?: boolean;
+  /** References only: the files that mention the queried name, one per file. */
+  readonly references?: readonly StructuralReferenceLine[];
 }
 
 /**
@@ -126,7 +137,7 @@ export interface StructuralQueryReport {
 export function composeStructuralQueryReport(input: {
   readonly request: StructuralQueryRequest;
   readonly generationId: string;
-  readonly answer: SymbolReport | RepoSummary | CallersReport | DependentsReport | ImportsAnswer | CalleesAnswer | SkeletonAnswer;
+  readonly answer: SymbolReport | RepoSummary | CallersReport | DependentsReport | ImportsAnswer | CalleesAnswer | SkeletonAnswer | ReferencesReport;
 }): StructuralQueryReport {
   if (input.request.query === 'summary') {
     const summary = input.answer as RepoSummary;
@@ -160,6 +171,28 @@ export function composeStructuralQueryReport(input: {
       calls: callers.items.map((hit) => ({ path: hit.path, startLine: hit.startLine, resolution: hit.resolution })),
       unrecordedPaths: callers.unrecordedPaths,
       unrecordedTruncated: callers.unrecordedTruncated,
+    };
+  }
+  if (input.request.query === 'references') {
+    const references = input.answer as ReferencesReport;
+    return {
+      query: 'references',
+      generationId: input.generationId,
+      symbols: [],
+      truncated: references.truncated,
+      unparsedPaths: references.unparsedPaths,
+      unparsedTruncated: references.unparsedTruncated,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: references.unparsedPaths.length,
+      languages: [],
+      references: references.items.map((hit) => ({
+        path: hit.path,
+        startLine: hit.startLine,
+        resolution: hit.resolution,
+      })),
+      unrecordedPaths: references.unrecordedPaths,
+      unrecordedTruncated: references.unrecordedTruncated,
     };
   }
   if (input.request.query === 'dependents') {

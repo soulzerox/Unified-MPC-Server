@@ -53,6 +53,8 @@ function createHarnessServices(): {
   setFileContent(path: string, content: string): void;
   setFileMissing(path: string): void;
   setStructuralEvidence(outcome: CodeFileEvidenceOutcome): void;
+  setStructuralEvidenceThrows(): void;
+  setStructuralEvidencePort(present: boolean): void;
   structuralEvidenceCalls: CodeFileEvidenceInput[];
   restores: string[];
   setRecoveryItems(items: readonly RecoveryFixture[]): void;
@@ -79,6 +81,8 @@ function createHarnessServices(): {
   let thaiRagPreEditPayload: Record<string, unknown> | undefined;
   let headOnPreEdit: string | undefined;
   const structuralEvidenceCalls: CodeFileEvidenceInput[] = [];
+  let structuralEvidencePortPresent = true;
+  let structuralEvidenceThrows = false;
   let structuralEvidenceOutcome: CodeFileEvidenceOutcome = {
     ok: false,
     reason: 'no-generation',
@@ -142,11 +146,15 @@ function createHarnessServices(): {
         return ok({ patch: '', truncated: false });
       },
     },
-    codeIntelligence: {
-      async fileEvidence(input: CodeFileEvidenceInput) {
-        structuralEvidenceCalls.push(input);
-        return structuralEvidenceOutcome;
-      },
+    get codeIntelligence(): McpApplicationServices['codeIntelligence'] {
+      if (!structuralEvidencePortPresent) return undefined;
+      return {
+        async fileEvidence(input: CodeFileEvidenceInput): Promise<CodeFileEvidenceOutcome> {
+          structuralEvidenceCalls.push(input);
+          if (structuralEvidenceThrows) throw new Error('structural store unavailable');
+          return structuralEvidenceOutcome;
+        },
+      };
     },
     thaiRag: {
       async health() {
@@ -269,6 +277,8 @@ function createHarnessServices(): {
     setFileContent(path: string, content: string): void { fileContents.set(path, content); },
     setFileMissing(path: string): void { missingPaths.add(path); },
     setStructuralEvidence(outcome: CodeFileEvidenceOutcome): void { structuralEvidenceOutcome = outcome; },
+    setStructuralEvidenceThrows(): void { structuralEvidenceThrows = true; },
+    setStructuralEvidencePort(present: boolean): void { structuralEvidencePortPresent = present; },
     structuralEvidenceCalls,
   };
 }
@@ -1553,10 +1563,7 @@ describe('pre-edit readiness gate (#346 U10)', () => {
   async function prepareWithPayload(
     payload: Record<string, unknown> | undefined,
     filePath: string,
-    arrange?: (fixture: {
-      setFileContent(path: string, content: string): void;
-      setFileMissing(path: string): void;
-    }) => void,
+    arrange?: (fixture: ReturnType<typeof createHarnessServices>) => void,
   ): Promise<{
     result: Awaited<ReturnType<ToolRegistry['invoke']>>;
     nativeRagArguments: Array<{ tool: string; args: Readonly<Record<string, unknown>> }>;
@@ -1907,6 +1914,37 @@ describe('pre-edit readiness gate (#346 U10)', () => {
     expect(structuralEvidenceCalls).toEqual([
       { workspaceId: 'workspace-1', filePath: 'src/no-generation.ts', limit: 25 },
     ]);
+  });
+
+  it('keeps preparing when the structural port throws or is absent', async () => {
+    const throwing = await prepareWithPayload({
+      status: 'ok',
+      can_proceed: true,
+      evidence_state: 'evidence_available',
+      evidence_fresh: true,
+      target_sha256: hashHarnessText('// src/throwing-port.ts\n'),
+    }, 'src/throwing-port.ts', (fixture) => fixture.setStructuralEvidenceThrows());
+
+    // A broken port is reported, never promoted into a failed prepare.
+    expect(throwing.result.isError).not.toBe(true);
+    expect(throwing.result.structuredContent).toMatchObject({
+      ready: true,
+      structuralEvidence: { available: false, reason: 'error', message: 'structural store unavailable' },
+    });
+
+    const absent = await prepareWithPayload({
+      status: 'ok',
+      can_proceed: true,
+      evidence_state: 'evidence_available',
+      evidence_fresh: true,
+      target_sha256: hashHarnessText('// src/absent-port.ts\n'),
+    }, 'src/absent-port.ts', (fixture) => fixture.setStructuralEvidencePort(false));
+
+    expect(absent.result.isError).not.toBe(true);
+    expect(absent.result.structuredContent).toMatchObject({
+      ready: true,
+      structuralEvidence: { available: false, reason: 'unavailable' },
+    });
   });
 
   it('attaches the target file\'s bounded structural evidence to an authorized prepare', async () => {

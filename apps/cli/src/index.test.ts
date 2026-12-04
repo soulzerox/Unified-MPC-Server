@@ -544,6 +544,83 @@ describe('CLI default dependency lifecycle', () => {
     }
   });
 
+  it('answers code impact for two promoted generations from stored evidence', async () => {
+    let root: string | undefined;
+    const previousDataPath = process.env.UNIFIED_MPC_DATA_PATH;
+    const previousHome = process.env.HOME;
+    const previousXdgDataHome = process.env.XDG_DATA_HOME;
+    try {
+      root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-impact-'));
+      const repo = path.join(root, 'repo');
+      await mkdir(repo, { recursive: true });
+      const git = async (...args: string[]): Promise<string> => (await execFileAsync('git', args, { cwd: repo })).stdout;
+      await git('init', '-b', 'main');
+      await git('config', 'user.email', 'test@example.com');
+      await git('config', 'user.name', 'Test');
+      await git('config', 'commit.gpgsign', 'false');
+      await git('remote', 'add', 'origin', 'git@github.com:Example/Repo.git');
+      await writeFile(path.join(repo, 'a.ts'), 'export function parse(input: string): string { return input; }\n');
+      await writeFile(path.join(repo, 'b.ts'), "import { parse } from './a.js';\nexport function emit(): void { parse('x'); }\n");
+      await git('add', '.');
+      await git('commit', '-m', 'base');
+      const baseCommit = (await git('rev-parse', 'HEAD')).trim();
+
+      process.env.UNIFIED_MPC_DATA_PATH = root;
+      process.env.HOME = path.join(root, 'home');
+      process.env.XDG_DATA_HOME = path.join(root, 'xdg');
+
+      const promote = async (targetRef: string, commit: string): Promise<void> => {
+        // The source resolves a commit; the canonical store records the ref that names it.
+        await git('update-ref', targetRef, commit);
+        const promoted = await advanceRevisionFromGit({
+          root: path.join(root!, 'canonical'),
+          source: createCanonicalGitSource(repo),
+          targetRef,
+          now: new Date(),
+        });
+        expect(promoted.status).toBe('promoted');
+      };
+      await promote('refs/heads/base', baseCommit);
+
+      // Indexing refuses a checkout whose HEAD is not the identity commit, so each
+      // generation is indexed while the worktree is at its own commit.
+      const dependencies = createDefaultCliDependencies();
+      await dependencies.structuralIndex!({ path: repo, ref: 'refs/heads/base' });
+
+      await writeFile(path.join(repo, 'a.ts'), 'export function parse(input: string): string { return input; }\nexport function emitAll(): void {}\n');
+      await git('add', '.');
+      await git('commit', '-m', 'head');
+      await promote('refs/heads/main', 'HEAD');
+      await dependencies.structuralIndex!({ path: repo, ref: 'refs/heads/main' });
+
+      const impact = await dependencies.structuralImpact!({
+        path: repo,
+        baseRef: 'refs/heads/base',
+        headRef: 'refs/heads/main',
+        limit: 10,
+      });
+      // a.ts changed and nothing else; the added export is what the head generation carries.
+      expect(impact.changeSet).toEqual({ changes: [{ path: 'a.ts', change: 'modified' }], truncated: false });
+      expect(impact.impact.basis).toBe('imports-only');
+      expect(impact.impact.targets).toHaveLength(1);
+      expect(impact.impact.targets[0]).toMatchObject({
+        path: 'a.ts',
+        dependents: [{ path: 'b.ts', specifier: './a.js', resolution: 'heuristic' }],
+        dependentsTruncated: false,
+      });
+      expect(impact.impact.targets[0]!.symbols.map((symbol) => symbol.name)).toEqual(['parse', 'emitAll']);
+      expect(impact.impact.missingPaths).toEqual([]);
+    } finally {
+      if (previousDataPath === undefined) delete process.env.UNIFIED_MPC_DATA_PATH;
+      else process.env.UNIFIED_MPC_DATA_PATH = previousDataPath;
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousXdgDataHome;
+      if (root !== undefined) await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('fails visibly before creating a fresh canonical DB when a historical HOME DB contains gateway settings', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-storage-drift-'));
     const canonical = path.join(root, 'canonical');

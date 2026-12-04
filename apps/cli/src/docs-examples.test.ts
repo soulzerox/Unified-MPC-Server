@@ -18,6 +18,7 @@ import {
 import type { ToolSummary } from './commands/tools.js';
 import type {
   StructuralDeletionReport,
+  StructuralImpactReport,
   StructuralIndexReport,
   StructuralQueryReport,
   StructuralRetentionReport,
@@ -96,6 +97,7 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc skill audit(?:\s|$)/, kind: 'skill-audit', dispatch: 'skillAudit' },
   { pattern: /^unified-mpc code index(?:\s|$)/, kind: 'code-index', dispatch: 'structuralIndex' },
   { pattern: /^unified-mpc code query(?:\s|$)/, kind: 'code-query', dispatch: 'structuralQuery' },
+  { pattern: /^unified-mpc code impact(?:\s|$)/, kind: 'code-impact', dispatch: 'structuralImpact' },
   { pattern: /^unified-mpc code retention plan(?:\s|$)/, kind: 'code-retention-plan', dispatch: 'structuralRetentionPlan' },
   { pattern: /^unified-mpc code retention delete(?:\s|$)/, kind: 'code-retention-delete', dispatch: 'structuralGenerationDelete' },
 ];
@@ -337,6 +339,22 @@ function replayDependencies(calls: string[]): CliDependencies {
     structuralGenerationDelete: async (input): Promise<StructuralDeletionReport> => {
       calls.push('structuralGenerationDelete');
       return { generationId: input.generationId };
+    },
+    structuralImpact: async (): Promise<StructuralImpactReport> => {
+      calls.push('structuralImpact');
+      return {
+        baseRef: 'refs/heads/base',
+        headRef: 'refs/remotes/origin/main',
+        changeSet: { changes: [], truncated: false },
+        impact: {
+          basis: 'imports-only',
+          targets: [],
+          missingPaths: [],
+          truncated: false,
+          unparsedPaths: [],
+          unparsedTruncated: false,
+        },
+      };
     },
     canonicalRevisionList: async (): Promise<CanonicalRevisionListReport> => {
       calls.push('canonicalRevisionList');

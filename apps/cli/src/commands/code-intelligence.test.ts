@@ -70,7 +70,6 @@ describe('parseCodeQueryArgs', () => {
       ['dependents', '--target', 'src/b.ts', '--name', 'run'],
       ['dependents', '--target', '/abs/b.ts'],
       ['dependents', '--target', 'a/../../b.ts'],
-      ['dependents', '--target', 'a\\\\b.ts'],
       ['callers', '--name', '   '],
       ['dependents', '--target', '   '],
       // The store refuses `.`, `..` and empty segments; a target with one names
@@ -82,6 +81,16 @@ describe('parseCodeQueryArgs', () => {
     ]) {
       expect(parseCodeQueryArgs(args)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }
+    // The rule is the store's own `isRepoRelativePath`, so a literal backslash and a
+    // top-level `C:`-named file are accepted and an absolute path is not.
+    expect(parseCodeQueryArgs(['dependents', '--target', 'a\\b.ts'])).toMatchObject({ ok: true });
+    expect(parseCodeQueryArgs(['dependents', '--target', 'C:\\repo\\b.ts'])).toMatchObject({ ok: true });
+    expect(parseCodeQueryArgs(['dependents', '--target', 'C:/src/b.ts'])).toMatchObject({ ok: true });
+    // The MCP schema trims a name, so a padded one must answer the same here.
+    expect(parseCodeQueryArgs(['callers', '--name', ' run '])).toMatchObject({
+      ok: true,
+      value: { name: 'run' },
+    });
   });
 
   it('refuses a summary carrying a symbol filter', () => {

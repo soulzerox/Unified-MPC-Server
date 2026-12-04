@@ -1007,9 +1007,10 @@ cap, meaning more files were skipped than the list holds.
 - `callers --name <name>` answers the stored call sites of one callee name.
   `dependents --target <repo-relative path>` answers the files whose stored import
   specifier names that path. Both are scope-checked: a missing or empty scope, or a
-  scope the kind does not use, is refused instead of dropped. An absolute, `..` or
-  backslash `--target` is refused, because a generation stores `/`-separated
-  repo-relative paths and such a target could only match nothing.
+  scope the kind does not use, is refused instead of dropped. An absolute, `.`, `..`
+  or empty-segment `--target` is refused, because such a target could only match
+  nothing. A literal backslash or a top-level `C:`-named file is allowed: a POSIX
+  filename may contain either and the store keeps such a path verbatim.
 - `callers` and `dependents` are `heuristic`. A stored callee name or unresolved
   specifier is a lead, not a resolved edge: `callers` prints a `basis heuristic`
   line, and `dependents` also does. A generation that predates call recording names

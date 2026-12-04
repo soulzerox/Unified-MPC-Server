@@ -2,6 +2,7 @@ import {
   DEFAULT_STRUCTURAL_QUERY_LIMIT,
   MAX_QUERY_LIMIT,
   MAX_RETENTION_KEEP,
+  isRepoRelativePath,
   type ImpactReport,
   type StructuralChangeSet,
   type StructuralQueryKind,
@@ -233,7 +234,9 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
         ref = value;
       } else if (argument === '--name') {
         if (name !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
-        name = value;
+        // The MCP schema trims a name before use, so the CLI trims too: the same
+        // logical request must not answer differently on the two surfaces.
+        name = value.trim();
       } else if (argument === '--target') {
         if (targetPath !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
         targetPath = value;
@@ -260,14 +263,11 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
     return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
   }
   if (name !== undefined && name.trim().length === 0) return err(appError('INVALID_INPUT', '--name must be non-empty'));
-  // A repo-relative target under the store's own rule: an absolute host path, a
-  // backslash path or a `.`, `..` or empty segment names nothing the generation
-  // stores, so it refuses instead of answering nothing.
+  // The store's own rule, borrowed rather than re-derived: `isRepoRelativePath` refuses an
+  // absolute path and a `.`, `..` or empty segment, and admits a literal backslash or a
+  // top-level `C:`-named file, because a generation is produced from one host's own names.
   if (targetPath !== undefined
-    && (targetPath.trim().length === 0
-      || /^(?:[A-Za-z]:[\\/]|\/)/u.test(targetPath)
-      || targetPath.includes('\\')
-      || targetPath.split('/').some((segment) => segment === '' || segment === '.' || segment === '..'))) {
+    && (targetPath.trim().length === 0 || !isRepoRelativePath(targetPath))) {
     return err(appError('INVALID_INPUT', '--target must be a repo-relative path'));
   }
   return ok({

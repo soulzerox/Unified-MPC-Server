@@ -1568,6 +1568,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
           schemaVersion: generation.schemaVersion,
           fileCount: generation.fileCount,
           ...(generation.skippedPaths === undefined ? {} : { skippedCount: generation.skippedPaths.length }),
+          ...(generation.skippedTruncated === undefined ? {} : { skippedTruncated: generation.skippedTruncated }),
         })),
         // The store has no total, so a full page is the only honest truncation signal.
         truncated: listed.value.length === input.limit,

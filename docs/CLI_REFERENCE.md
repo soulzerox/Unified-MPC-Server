@@ -1114,7 +1114,8 @@ the operator's answer to "what can a query still read here?", which a query refu
   the promoted ref, exactly as for `code index`; the ref only selects the repository, it never
   filters a generation.
 - Each line names the generation id, ref, commit, write time, file count, skipped count when the
-  generation recorded coverage, and schema version.
+  generation recorded coverage (marked `(truncated)` when the stored list was capped), and schema
+  version.
 - `truncated` means the store returned a full page, so more generations may exist. An empty store
   says so instead of printing an empty list.
 - This command removes nothing and indexes nothing.

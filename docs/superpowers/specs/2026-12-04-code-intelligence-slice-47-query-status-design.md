@@ -20,8 +20,9 @@ line per generation, newest `writtenAt` first.
 - The page is bounded by `--limit` (1–2 000, default `DEFAULT_STRUCTURAL_QUERY_LIMIT`). The store
   has no total, so `truncated` means exactly "the page filled up" and nothing more.
 - Each line carries the generation id, ref, commit, `writtenAt`, file count, skipped count when the
-  generation recorded coverage, and schema version. Absent coverage stays absent: a generation
-  written before coverage recording must not read as "nothing was skipped".
+  generation recorded coverage (marked truncated when the stored list was capped), and schema
+  version. Absent coverage stays absent: a generation written before coverage recording must not
+  read as "nothing was skipped".
 - An empty store prints an explicit line instead of a bare `(0)` list.
 - Read-only: no index, no pin, no delete, no migration.
 

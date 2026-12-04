@@ -330,6 +330,11 @@ describe('code status output', () => {
     expect(printed).toContain(GENERATION);
     expect(printed).toContain('written 2026-12-04T10:00:00.000Z files 42 skipped 3 schema 1');
     expect(printed).not.toContain('more generations may exist');
+    // The store caps the stored skipped list, so a capped count must not read as exact.
+    expect(formatStructuralStatus({
+      ...report,
+      generations: [{ ...report.generations[0], skippedTruncated: true }],
+    })).toContain('skipped 3 (truncated)');
   });
 
   it('says nothing is stored instead of printing an empty list, and warns when the page was full', () => {

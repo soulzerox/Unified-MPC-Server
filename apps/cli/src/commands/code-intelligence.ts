@@ -148,6 +148,8 @@ export interface StructuralStatusEntry {
   readonly fileCount: number;
   /** Absent when the generation predates coverage recording, never "nothing was skipped". */
   readonly skippedCount?: number;
+  /** The stored skipped list was capped, so `skippedCount` is not the whole set. */
+  readonly skippedTruncated?: boolean;
 }
 
 export interface StructuralStatusReport {
@@ -682,7 +684,8 @@ export function formatStructuralStatus(report: StructuralStatusReport): string {
     lines.push('no structural generation is stored for this repository: run `unified-mpc code index` for a promoted ref');
   }
   for (const entry of report.generations) {
-    const skipped = entry.skippedCount === undefined ? '' : ` skipped ${entry.skippedCount}`;
+    const skippedCap = entry.skippedTruncated === true ? ' (truncated)' : '';
+    const skipped = entry.skippedCount === undefined ? '' : ` skipped ${entry.skippedCount}${skippedCap}`;
     lines.push(`  ${entry.generationId} ${entry.ref} ${entry.commitSha} written ${entry.writtenAt}`
       + ` files ${entry.fileCount}${skipped} schema ${entry.schemaVersion}`);
   }

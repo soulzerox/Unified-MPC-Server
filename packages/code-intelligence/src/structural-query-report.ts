@@ -1,4 +1,5 @@
 import type {
+  CalleesAnswer,
   CallersReport,
   DependentsReport,
   ImportsAnswer,
@@ -22,7 +23,7 @@ import type { StructuralQueryRequest } from './structural-query-service.js';
 /** The translator between a query request and its answer; shared so both callers agree. */
 export const DEFAULT_STRUCTURAL_QUERY_LIMIT = 50;
 
-export type StructuralQueryKind = 'symbols' | 'summary' | 'callers' | 'dependents' | 'imports' | 'skeleton';
+export type StructuralQueryKind = 'symbols' | 'summary' | 'callers' | 'dependents' | 'imports' | 'callees' | 'skeleton';
 
 export interface StructuralSymbolLine {
   readonly path: string;
@@ -33,6 +34,14 @@ export interface StructuralSymbolLine {
 
 export interface StructuralCallLine {
   readonly path: string;
+  readonly startLine: number;
+  /** Always `heuristic`: a stored callee name is not a resolved declaration. */
+  readonly resolution: 'heuristic';
+}
+
+export interface StructuralCalleeLine {
+  readonly path: string;
+  readonly callee: string;
   readonly startLine: number;
   /** Always `heuristic`: a stored callee name is not a resolved declaration. */
   readonly resolution: 'heuristic';
@@ -61,7 +70,7 @@ export interface StructuralQueryReport {
   readonly truncated: boolean;
   /**
    * Symbols, callers, dependents and skeleton: files whose parse failed, so the list may be
-   * short. An imports answer names its own file here when that file failed to parse.
+   * short. An imports or callees answer names its own file here when that file failed to parse.
    */
   readonly unparsedPaths: readonly string[];
   /** The unparsed list was capped, so `unparsedCount` is not the whole set. */
@@ -94,6 +103,18 @@ export interface StructuralQueryReport {
    * symbols".
    */
   readonly skeletonPresent?: boolean;
+  /** Callees only: the call sites of the queried file, in line order. */
+  readonly callees?: readonly StructuralCalleeLine[];
+  /**
+   * Callees only. False when the generation predates call recording, so an empty `callees`
+   * list means "not looked at", never "this file calls nothing".
+   */
+  readonly callsRecorded?: boolean;
+  /**
+   * Callees only. False when the generation holds no record for the queried path, so the
+   * empty `callees` list means "nothing was stored for this file", never "no calls".
+   */
+  readonly calleesPresent?: boolean;
 }
 
 /**
@@ -105,7 +126,7 @@ export interface StructuralQueryReport {
 export function composeStructuralQueryReport(input: {
   readonly request: StructuralQueryRequest;
   readonly generationId: string;
-  readonly answer: SymbolReport | RepoSummary | CallersReport | DependentsReport | ImportsAnswer | SkeletonAnswer;
+  readonly answer: SymbolReport | RepoSummary | CallersReport | DependentsReport | ImportsAnswer | CalleesAnswer | SkeletonAnswer;
 }): StructuralQueryReport {
   if (input.request.query === 'summary') {
     const summary = input.answer as RepoSummary;
@@ -199,6 +220,46 @@ export function composeStructuralQueryReport(input: {
         resolution: 'heuristic',
       })),
       importsPresent: true,
+    };
+  }
+  if (input.request.query === 'callees') {
+    const callees = input.answer as CalleesAnswer;
+    if ('present' in callees) {
+      return {
+        query: 'callees',
+        generationId: input.generationId,
+        symbols: [],
+        truncated: false,
+        unparsedPaths: [],
+        unparsedTruncated: false,
+        fileCount: 0,
+        symbolCount: 0,
+        unparsedCount: 0,
+        languages: [],
+        callees: [],
+        calleesPresent: false,
+      };
+    }
+    return {
+      query: 'callees',
+      generationId: input.generationId,
+      symbols: [],
+      truncated: callees.truncated,
+      // A single file, so a parse failure is that file's own and cannot be a capped list.
+      unparsedPaths: callees.parseError === undefined ? [] : [callees.path],
+      unparsedTruncated: false,
+      fileCount: 0,
+      symbolCount: 0,
+      unparsedCount: callees.parseError === undefined ? 0 : 1,
+      languages: [],
+      callees: callees.items.map((hit) => ({
+        path: callees.path,
+        callee: hit.callee,
+        startLine: hit.startLine,
+        resolution: 'heuristic',
+      })),
+      callsRecorded: callees.callsRecorded,
+      calleesPresent: true,
     };
   }
   if (input.request.query === 'skeleton') {

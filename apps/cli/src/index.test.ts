@@ -616,6 +616,34 @@ describe('CLI default dependency lifecycle', () => {
           report: { query: 'skeleton', skeletonPresent: false, symbols: [] },
         });
 
+        const callees = await runtime.services.codeIntelligence!.query({
+          workspaceId: workspaceRow.id,
+          query: 'callees',
+          filePath: 'b.ts',
+          limit: 10,
+        });
+        expect(callees).toMatchObject({
+          ok: true,
+          report: {
+            query: 'callees',
+            calleesPresent: true,
+            callsRecorded: true,
+            callees: [{ path: 'b.ts', callee: 'parse', startLine: 2 }],
+          },
+        });
+
+        // And absent is still its own answer, not a file that calls nothing.
+        const absentCallees = await runtime.services.codeIntelligence!.query({
+          workspaceId: workspaceRow.id,
+          query: 'callees',
+          filePath: 'missing.ts',
+          limit: 10,
+        });
+        expect(absentCallees).toMatchObject({
+          ok: true,
+          report: { query: 'callees', calleesPresent: false, callees: [] },
+        });
+
         // The local branch ref is not promoted, so an explicit heads/main query refuses.
         const localBranch = await runtime.services.codeIntelligence!.query({
           workspaceId: workspaceRow.id,

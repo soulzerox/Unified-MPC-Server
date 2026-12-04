@@ -27,7 +27,7 @@ export type { StructuralQueryKind, StructuralQueryReport, StructuralSymbolLine }
 export { DEFAULT_STRUCTURAL_QUERY_LIMIT };
 
 const CODE_INDEX_USAGE = 'Usage: unified-mpc code index [--path <root>] [--ref <ref>] [--json]';
-const CODE_QUERY_USAGE = 'Usage: unified-mpc code query symbols|summary|callers|dependents|imports|skeleton [--path <root>] [--ref <ref>]'
+const CODE_QUERY_USAGE = 'Usage: unified-mpc code query symbols|summary|callers|dependents|imports|callees|skeleton [--path <root>] [--ref <ref>]'
   + ' [--name <name>] [--path-prefix <prefix>] [--target <repo-relative path>] [--file <repo-relative path>]'
   + ' [--limit <n>] [--json]';
 const CODE_RETENTION_USAGE = 'Usage: unified-mpc code retention plan --keep <n> [--limit <n>]'
@@ -195,7 +195,7 @@ export function parseCodeIndexArgs(args: readonly string[]): Result<CodeIndexCom
 export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCommand> {
   const kind = args[0];
   if (kind !== 'symbols' && kind !== 'summary' && kind !== 'callers' && kind !== 'dependents'
-    && kind !== 'imports' && kind !== 'skeleton') {
+    && kind !== 'imports' && kind !== 'callees' && kind !== 'skeleton') {
     return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
   }
 
@@ -263,7 +263,7 @@ export function parseCodeQueryArgs(args: readonly string[]): Result<CodeQueryCom
   }
   // Each navigation kind needs exactly its own scope, so a scope the package would
   // otherwise ignore is refused instead of silently widening the answer.
-  const fileKinds = kind === 'imports' || kind === 'skeleton';
+  const fileKinds = kind === 'imports' || kind === 'callees' || kind === 'skeleton';
   if (!fileKinds && filePath !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
   if (kind === 'symbols' && targetPath !== undefined) return err(appError('INVALID_INPUT', CODE_QUERY_USAGE));
   if (kind === 'callers' && (name === undefined || pathPrefix !== undefined || targetPath !== undefined)) {
@@ -508,6 +508,24 @@ export function formatStructuralQuery(report: StructuralQueryReport): string {
       lines.push(`unparsed ${report.unparsedPaths.length}${unparsedCap}: ${report.unparsedPaths.slice(0, 10).join(', ')}`);
     }
     lines.push('basis heuristic: a stored specifier is not a resolved import edge');
+    return lines.join('\n');
+  }
+  if (report.query === 'callees') {
+    const callees = report.callees ?? [];
+    const lines = callees.map((hit) => `${hit.startLine} ${hit.callee}`);
+    lines.unshift(`structural callees for ${report.generationId} (${callees.length})`);
+    if (report.calleesPresent === false) {
+      // An empty list here is "nothing stored for this path", never "this file calls nothing".
+      lines.push('no record for this path in the generation: absent, skipped, or indexed before it existed');
+    } else if (report.callsRecorded === false) {
+      // Not looked at is a different statement from not called.
+      lines.push('calls were not recorded in this generation: absence is "not looked at", not "not called"');
+    }
+    if (report.truncated) lines.push('truncated: raise --limit for the rest');
+    if (report.unparsedPaths.length > 0) {
+      lines.push(`unparsed ${report.unparsedPaths.length}${unparsedCap}: ${report.unparsedPaths.slice(0, 10).join(', ')}`);
+    }
+    lines.push('basis heuristic: a stored callee name is not a resolved declaration');
     return lines.join('\n');
   }
   if (report.query === 'skeleton') {

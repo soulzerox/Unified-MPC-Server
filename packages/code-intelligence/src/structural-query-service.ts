@@ -5,12 +5,14 @@ import { runPinnedStructuralQuery } from './structural-pin.js';
 import type { StructuralRecordStore } from './structural-record-store.js';
 import type { StructuralReferenceHolder, StructuralReferenceRegistry } from './structural-retention.js';
 import {
+  calleesOf,
   callersOf,
   dependentsOf,
   findSymbols,
   importsOf,
   repoSummary,
   skeletonOf,
+  type CalleesAnswer,
   type CallersReport,
   type DependentsReport,
   type ImportsAnswer,
@@ -30,8 +32,9 @@ import type { StructuralSymbolKind } from './structural-extractor.js';
  * The request is a closed set on purpose. Every query in `structural-query.ts` is already pure and
  * already implemented; exposing all of them here would add argument surface, not evidence, so this
  * slice carries the two whole-generation reads and the path/symbol-scoped navigation reads:
- * callers of a symbol, dependents of a path, one file's imports and one file's skeleton. All stay
- * heuristic where they read a stored name or specifier, and all are bounded.
+ * callers of a symbol, dependents of a path, one file's imports, one file's callees and one
+ * file's skeleton. All stay heuristic where they read a stored name or specifier, and all are
+ * bounded.
  *
  * See `docs/superpowers/specs/2026-12-03-code-intelligence-slice-30-query-path-design.md`
  * and `docs/superpowers/specs/2026-12-04-code-intelligence-slice-38-query-navigation-design.md`.
@@ -62,6 +65,12 @@ export type StructuralQueryRequest =
    */
   | { readonly query: 'imports'; readonly filePath: string; readonly limit: number }
   /**
+   * One file's stored calls, in line order. The other half of `callers`. A generation that
+   * holds no record for the path answers `present: false` rather than an empty list, and a
+   * generation stored before call recording answers `callsRecorded: false`.
+   */
+  | { readonly query: 'callees'; readonly filePath: string; readonly limit: number }
+  /**
    * One file's symbol skeleton, bounded. `outlineOf` stays unexposed because it returns every
    * symbol with no bound; this answers the same file-shaped question through `limit`.
    */
@@ -73,6 +82,7 @@ export type StructuralQueryAnswer =
   | CallersReport
   | DependentsReport
   | ImportsAnswer
+  | CalleesAnswer
   | SkeletonAnswer;
 
 export interface RunStructuralQueryInput {
@@ -117,6 +127,14 @@ function project(
       if (!found.ok) return found;
       return ok(found.value ?? { present: false });
     }
+    case 'callees': {
+      if (typeof request.filePath !== 'string' || request.filePath.length === 0) {
+        return err(appError('INVALID_INPUT', 'a callee lookup needs a non-empty file path'));
+      }
+      const found = calleesOf(records, { path: request.filePath, limit: request.limit });
+      if (!found.ok) return found;
+      return ok(found.value ?? { present: false });
+    }
     case 'skeleton': {
       if (typeof request.filePath !== 'string' || request.filePath.length === 0) {
         return err(appError('INVALID_INPUT', 'a skeleton lookup needs a non-empty file path'));
@@ -129,7 +147,7 @@ function project(
       // Unreachable through the type; a JavaScript caller can still send it.
       return err(appError(
         'INVALID_INPUT',
-        'a structural query must be symbols, summary, callers, dependents, imports or skeleton',
+        'a structural query must be symbols, summary, callers, dependents, imports, callees or skeleton',
       ));
   }
 }

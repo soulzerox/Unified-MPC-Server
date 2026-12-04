@@ -999,7 +999,7 @@ A `skipped` line lists at most the first 10 stored paths, with ` …` when more
 were stored. The stored list is capped at 2 000 paths; `(truncated)` marks that
 cap, meaning more files were skipped than the list holds.
 
-### `unified-mpc code query symbols|summary|callers|dependents|imports|skeleton [options]`
+### `unified-mpc code query symbols|summary|callers|dependents|imports|callees|skeleton [options]`
 
 - `symbols` answers symbol hits; `--name <name>` and `--path-prefix <prefix>`
   narrow them. `summary` answers file, symbol, unparsed and language counts, and
@@ -1010,8 +1010,8 @@ cap, meaning more files were skipped than the list holds.
   scope the kind does not use, is refused instead of dropped. An absolute, `.`, `..`
   or empty-segment `--target` is refused, because such a target could only match
   nothing. A literal backslash or a top-level `C:`-named file is allowed: a POSIX
-  filename may contain either and the store keeps such a path verbatim. `imports`
-  and `skeleton` require `--file`, and any other kind refuses it.
+  filename may contain either and the store keeps such a path verbatim. `imports`,
+  `callees` and `skeleton` require `--file`, and any other kind refuses it.
 - `imports --file <repo-relative path>` answers the imports stored for one file, in
   line order, each marked `basis heuristic` like `dependents`. A path the generation
   holds no record for answers `no record for this path in the generation: absent,
@@ -1024,20 +1024,26 @@ cap, meaning more files were skipped than the list holds.
   no symbols". A file whose parse failed names itself on an `unparsed` line, so its
   skeleton may be short. This is the bounded form of the stored outline: the outline
   itself is never exposed because it returns every symbol of a file.
-- `callers`, `dependents` and `imports` are `heuristic`. A stored callee name or unresolved
-  specifier is a lead, not a resolved edge: `callers` prints a `basis heuristic`
-  line, and `dependents` and `imports` also do. A generation that predates call recording names
-  itself on an `unrecorded calls in …` line, which means "not looked at", never
-  "not called". `unparsed` lists files whose parse failed, so their answer may be
+- `callees --file <repo-relative path>` answers the call sites stored for one file,
+  in line order, each marked `basis heuristic` like `callers`. It distinguishes three
+  empty answers: no record for the path (`no record for this path …`), a generation
+  stored before call recording (`calls were not recorded …`, meaning "not looked at"),
+  and a file that genuinely calls nothing. A file whose parse failed names itself on
+  an `unparsed` line, so its list may be short.
+- `callers`, `dependents`, `imports` and `callees` are `heuristic`. A stored callee name or
+  unresolved specifier is a lead, not a resolved edge: `callers` prints a `basis heuristic`
+  line, and `dependents`, `imports` and `callees` also do. A generation that predates call
+  recording names itself on an `unrecorded calls in …` line, which means "not looked at",
+  never "not called". `unparsed` lists files whose parse failed, so their answer may be
   short.
-- `--limit <n>` bounds a `symbols`, `callers`, `dependents`, `imports` or
+- `--limit <n>` bounds a `symbols`, `callers`, `dependents`, `imports`, `callees` or
   `skeleton` answer (default 50, accepted range 1–2 000). An out-of-range or
   repeated `--limit` is refused at parse time, before the pin is taken and the
   generation is read.
 - `--path` and `--ref` behave as they do for `code index`, and the same identity
   rules apply.
 - A capped answer is never presented as complete: `truncated` says the symbol,
-  call, dependent, import or skeleton list was cut, or for a summary that the
+  call, dependent, import, callee or skeleton list was cut, or for a summary that the
   language breakdown was cut, and `(truncated)` on an `unparsed` or `unrecorded`
   line says that list was capped too.
 - Exit `0` on success, `1` when the query refuses or fails, `2` for argument

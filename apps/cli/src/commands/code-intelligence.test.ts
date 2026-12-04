@@ -93,10 +93,14 @@ describe('parseCodeQueryArgs', () => {
     });
   });
 
-  it('requires a repo-relative --file for imports and skeleton, and refuses it on every other kind', () => {
+  it('requires a repo-relative --file for imports, callees and skeleton, and refuses it on every other kind', () => {
     expect(parseCodeQueryArgs(['imports', '--file', 'src/a.ts'])).toMatchObject({
       ok: true,
       value: { kind: 'code-query', query: 'imports', filePath: 'src/a.ts', limit: DEFAULT_STRUCTURAL_QUERY_LIMIT },
+    });
+    expect(parseCodeQueryArgs(['callees', '--file', 'src/a.ts'])).toMatchObject({
+      ok: true,
+      value: { kind: 'code-query', query: 'callees', filePath: 'src/a.ts', limit: DEFAULT_STRUCTURAL_QUERY_LIMIT },
     });
     expect(parseCodeQueryArgs(['skeleton', '--file', 'src/a.ts'])).toMatchObject({
       ok: true,
@@ -109,6 +113,13 @@ describe('parseCodeQueryArgs', () => {
       ['imports', '--file', './src/a.ts'],
       ['imports', '--file', 'src/a.ts', '--name', 'run'],
       ['imports', '--file', 'src/a.ts', '--target', 'src/a.ts'],
+      ['callees'],
+      ['callees', '--file', ''],
+      ['callees', '--file', '/abs/a.ts'],
+      ['callees', '--file', './src/a.ts'],
+      ['callees', '--file', 'src/a.ts', '--name', 'run'],
+      ['callees', '--file', 'src/a.ts', '--path-prefix', 'src/'],
+      ['callees', '--file', 'src/a.ts', '--target', 'src/a.ts'],
       ['skeleton'],
       ['skeleton', '--file', ''],
       ['skeleton', '--file', '/abs/a.ts'],
@@ -323,6 +334,34 @@ describe('code command output', () => {
     const { language: _language, ...withoutLanguage } = skeleton;
     const absent = formatStructuralQuery({ ...withoutLanguage, symbols: [], skeletonPresent: false });
     expect(absent).toContain('no record for this path in the generation');
+
+    // A present record that defines nothing is not absence: no "no record" line, still a count.
+    const empty = formatStructuralQuery({ ...skeleton, symbols: [] });
+    expect(empty).toContain('(0)');
+    expect(empty).not.toContain('no record for this path');
+  });
+
+  it('prints one file callees and keeps absent, unrecorded and no-calls apart', () => {
+    const callees: StructuralQueryReport = {
+      ...report,
+      query: 'callees',
+      symbols: [],
+      callees: [{ path: 'src/a.ts', callee: 'run', startLine: 4, resolution: 'heuristic' }],
+      callsRecorded: true,
+      calleesPresent: true,
+    };
+    const printed = formatStructuralQuery(callees);
+    expect(printed).toContain('structural callees for ');
+    expect(printed).toContain('4 run');
+    expect(printed).toContain('basis heuristic');
+
+    const unrecorded = formatStructuralQuery({ ...callees, callees: [], callsRecorded: false });
+    expect(unrecorded).toContain('calls were not recorded');
+    expect(unrecorded).not.toContain('no record for this path');
+
+    const absent = formatStructuralQuery({ ...callees, callees: [], calleesPresent: false });
+    expect(absent).toContain('no record for this path in the generation');
+    expect(absent).not.toContain('calls were not recorded');
   });
 
   it('marks a capped skipped or unparsed list as truncated', () => {

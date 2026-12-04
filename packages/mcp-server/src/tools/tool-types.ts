@@ -310,6 +310,7 @@ export type CodeQueryInput = {
   | { readonly query: 'callers'; readonly name: string }
   | { readonly query: 'dependents'; readonly targetPath: string }
   | { readonly query: 'imports'; readonly filePath: string }
+  | { readonly query: 'callees'; readonly filePath: string }
   | { readonly query: 'skeleton'; readonly filePath: string }
 ) & { readonly limit: number };
 

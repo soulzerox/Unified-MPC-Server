@@ -111,7 +111,7 @@ export function workspaceTools(context: McpToolContext): McpToolDefinition[] {
     }),
     defineTool({
       name: 'prepare_code_change',
-      description: 'Run required canonical native Thai-RAG pre-edit diagnostics for one development-artifact path and authorize that path for the current harness session; fail closed when the capability is unavailable. Set runGodkillerSafetyCheck=true to add the trusted optional Godkiller edit_safe analysis for high-risk changes.',
+      description: 'Run required canonical native Thai-RAG pre-edit diagnostics for one development-artifact path and authorize that path for the current harness session; fail closed when the capability is unavailable. The response also carries bounded structural evidence for that exact file (imports, callees, skeleton) from the stored generation of the default canonical ref; when no generation is stored the field reports `available: false` with a reason and the prepare still succeeds, so authorization never depends on structural coverage. Set runGodkillerSafetyCheck=true to add the trusted optional Godkiller edit_safe analysis for high-risk changes.',
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: prepareCodeChangeSchema,

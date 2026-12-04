@@ -120,10 +120,26 @@ import { searchTools } from './tools/search-tools.js';
 import { scheduledContinuationTools } from './tools/scheduled-continuation-tools.js';
 import { skillTools } from './tools/skill-tools.js';
 import { workspaceTools } from './tools/workspace-tools.js';
-import type { McpApplicationServices, McpToolContext, McpToolDefinition } from './tools/tool-types.js';
+import type { CodeFileEvidenceReport, McpApplicationServices, McpToolContext, McpToolDefinition } from './tools/tool-types.js';
 
 const THAI_RAG_EVENT_TYPES = ['decision', 'requirement', 'constraint', 'preference', 'milestone', 'handoff', 'root_cause_fix', 'explicit_remember'] as const;
 const THAI_RAG_EVENT_TYPE_SET = new Set<string>(THAI_RAG_EVENT_TYPES);
+
+/**
+ * Slice 50 (#131): the bounded structural evidence attached to a pre-edit
+ * prepare. Absence degrades to a reason instead of failing the prepare, because
+ * a workspace without a stored generation is still safe to edit.
+ */
+type PreEditStructuralEvidence =
+  | ({ readonly available: true } & CodeFileEvidenceReport)
+  | {
+      readonly available: false;
+      readonly reason: 'no-generation' | 'outside-workspace' | 'unavailable' | 'error';
+      readonly message: string;
+    };
+
+/** Bounds each of the three file-scoped structural answers a prepare carries. */
+const PRE_EDIT_STRUCTURAL_EVIDENCE_LIMIT = 25;
 
 export type { McpApplicationServices } from './tools/tool-types.js';
 export type { ActiveProjectScope, WorkspaceScope, WorkspaceScopeUnavailable, WorkspaceScopeUnavailableReason } from './destructive-scope.js';
@@ -1748,6 +1764,9 @@ export class ToolRegistry {
     }
 
     this.harnessActivation.preparePath(context, filePath, preparationReceipt);
+    // Slice 50 (#131): the prepare carries what the stored generation already knows
+    // about the target file. A missing generation is reported, never fatal.
+    const structuralEvidence = await this.preEditStructuralEvidence(workspaceId, filePath);
     if (trustedFullBypass) {
       const resolvedThaiRagState = thaiRagState ?? 'unknown';
       if (automaticPreflight) {
@@ -1764,9 +1783,30 @@ export class ToolRegistry {
         workspaceId,
         filePath,
         checks,
+        structuralEvidence,
       });
     }
-    return ok({ ready: true, filePath, checks, ...(preparationReceipt === undefined ? {} : { preparationReceipt }) });
+    return ok({ ready: true, filePath, checks, ...(preparationReceipt === undefined ? {} : { preparationReceipt }), structuralEvidence });
+  }
+
+  /**
+   * Slice 50 (#131): ask the structural port for the target file's bounded
+   * imports/callees/skeleton. Every failure mode degrades to a reason, so the
+   * pre-edit gate stays exactly as strict as before and never depends on
+   * structural coverage.
+   */
+  private async preEditStructuralEvidence(workspaceId: string, filePath: string): Promise<PreEditStructuralEvidence> {
+    const service = this.services.codeIntelligence?.fileEvidence;
+    if (service === undefined) {
+      return { available: false, reason: 'unavailable', message: 'the runtime has no structural record store' };
+    }
+    try {
+      const outcome = await service({ workspaceId, filePath, limit: PRE_EDIT_STRUCTURAL_EVIDENCE_LIMIT });
+      if (!outcome.ok) return { available: false, reason: outcome.reason, message: outcome.message };
+      return { available: true, ...outcome.report };
+    } catch (error) {
+      return { available: false, reason: 'error', message: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   /**

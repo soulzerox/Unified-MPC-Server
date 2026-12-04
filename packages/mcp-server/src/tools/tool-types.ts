@@ -322,6 +322,36 @@ export type CodeQueryOutcome =
   | { readonly ok: false; readonly reason: 'no-generation' | 'error'; readonly message: string };
 
 /**
+ * Slice 50 (#131): the structural evidence a pre-edit prepare attaches for the
+ * exact target file, so a caller sees what the file imports, calls and defines
+ * before mutating it. One request, one identity resolution, three bounded reads.
+ */
+export type CodeFileEvidenceInput = {
+  readonly workspaceId: string;
+  /** Repository-relative path of the file being prepared. */
+  readonly filePath: string;
+  readonly ref?: string;
+  readonly limit: number;
+};
+
+/**
+ * The three file-scoped answers, each already bounded and each carrying its own
+ * `*Present` / `callsRecorded` honesty flags. Nothing is merged, so an absent
+ * record never reads as "this file imports/calls/defines nothing".
+ */
+export type CodeFileEvidenceReport = {
+  readonly generationId: string;
+  readonly imports: StructuralQueryReport;
+  readonly callees: StructuralQueryReport;
+  readonly skeleton: StructuralQueryReport;
+};
+
+export type CodeFileEvidenceOutcome =
+  | { readonly ok: true; readonly report: CodeFileEvidenceReport }
+  /** `reason` lets the caller degrade instead of failing a prepare. */
+  | { readonly ok: false; readonly reason: 'no-generation' | 'outside-workspace' | 'error'; readonly message: string };
+
+/**
  * The impact port: both generations are named refs of one checkout and both must be
  * stored, so the tool can only ask what two identities really carry.
  */
@@ -377,6 +407,8 @@ export interface McpApplicationServices {
   readonly codeIntelligence?: {
     query(input: CodeQueryInput): Promise<CodeQueryOutcome>;
     impact(input: CodeImpactInput): Promise<CodeImpactOutcome>;
+    /** Optional: a runtime without the structural store leaves pre-edit evidence unavailable. */
+    fileEvidence?(input: CodeFileEvidenceInput): Promise<CodeFileEvidenceOutcome>;
   };
   /** Read-only durable Thai-RAG index-job history (#210 §11); the exposing tool bounds the response. */
   readonly ragIndexJobList?: (input: RagIndexJobHistoryQuery) => Promise<RagIndexJobHistory>;

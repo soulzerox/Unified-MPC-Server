@@ -57,6 +57,7 @@ import {
   runStructuralQuery,
   structuralGenerationId,
   type StructuralQueryRequest,
+  type StructuralQueryReport,
 } from '@unified-mpc/code-intelligence';
 import { ALLOW_AI_DELETE_SETTING_KEY, DESTRUCTIVE_AUTO_APPROVAL_SETTING_KEY, DEFAULT_CODEX_TOOLS_ENABLED, DEFAULT_MCP_CALL_TIMEOUT_MS, DEFAULT_MCP_IDLE_TIMEOUT_MS, DEFAULT_PROCESS_TIMEOUT_MS, DEFAULT_MCP_POLL_WAIT_SECONDS, DEFAULT_PONYTAIL_MODE, DEFAULT_SHELL_SYNCHRONOUS_WAIT_SECONDS, MAX_CONFIGURABLE_WAIT_SECONDS, MIN_CONFIGURABLE_WAIT_SECONDS, USER_SETTING_KEYS, parseBooleanSetting, parseCustomPermissionSettings, parseDestructiveAutoApprovalPolicy, parseIntegerSetting, parsePathList, parsePonytailMode, parseStringRecordSetting, type DestructiveAutoApprovalPolicy, type PonytailMode } from '@unified-mpc/shared';
 import {
@@ -1945,6 +1946,68 @@ export function createStdioMcpRuntime(
             return { ok: false as const, reason: 'error' as const, message: answer.error.message };
           }
           return { ok: true as const, report: answer.value };
+        } catch (error) {
+          return {
+            ok: false as const,
+            reason: 'error' as const,
+            message: error instanceof Error ? error.message : String(error),
+          };
+        }
+      },
+      // Slice 50 (#131): one identity resolution for three file-scoped reads, so
+      // a pre-edit prepare can show what the target imports, calls and defines.
+      // Absence is a fact the caller degrades on, never a prepare failure.
+      fileEvidence: async (input) => {
+        try {
+          const normalized = input.filePath.replaceAll('\\', '/');
+          if (path.isAbsolute(input.filePath) || normalized === '..' || normalized.startsWith('../')) {
+            return {
+              ok: false as const,
+              reason: 'outside-workspace' as const,
+              message: `${input.filePath} is not a repository-relative path inside the workspace`,
+            };
+          }
+          const root = await resolveStructuralRoot(input, async (workspaceId) => {
+            const workspaceRow = await workspaceRepository.get(workspaceId);
+            return workspaceRow === null ? undefined : workspaceRow.realRootPath || workspaceRow.rootPath;
+          });
+          if (root === undefined) {
+            return { ok: false as const, reason: 'error' as const, message: `workspace ${input.workspaceId} was not found` };
+          }
+          const ref = input.ref ?? DEFAULT_STRUCTURAL_REF;
+          const identity = await resolveStructuralIdentity(root, ref, dataPath);
+          if (!identity.ok) {
+            return { ok: false as const, reason: 'error' as const, message: identity.error.message };
+          }
+          const store = new SqliteStructuralRecordStore(database);
+          const present = await store.hasGeneration({ identity: identity.value });
+          if (!present.ok) {
+            return { ok: false as const, reason: 'error' as const, message: present.error.message };
+          }
+          if (!present.value) {
+            return { ok: false as const, reason: 'no-generation' as const, message: `no structural generation is stored for ${ref}` };
+          }
+          const generationId = structuralGenerationId(identity.value);
+          const read = async (request: StructuralQueryRequest): Promise<StructuralQueryReport> => {
+            const answer = await runStructuralQuery({
+              store,
+              references: store,
+              identity: identity.value,
+              holder: { kind: 'capability', id: CODE_INTELLIGENCE_CAPABILITY_ID },
+              request,
+            });
+            if (!answer.ok) throw new Error(answer.error.message);
+            return composeStructuralQueryReport({ request, generationId, answer: answer.value });
+          };
+          return {
+            ok: true as const,
+            report: {
+              generationId,
+              imports: await read({ query: 'imports', filePath: normalized, limit: input.limit }),
+              callees: await read({ query: 'callees', filePath: normalized, limit: input.limit }),
+              skeleton: await read({ query: 'skeleton', filePath: normalized, limit: input.limit }),
+            },
+          };
         } catch (error) {
           return {
             ok: false as const,

@@ -303,11 +303,12 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
         + 'and source files over the size cap, and is capped, and `skippedTruncated` says the list was capped. The call is admitted under the shared '
         + 'heavy indexing class, so a heavy verification or another index batch makes it refuse with '
         + 'RESOURCE_PRESSURE and write nothing. Writes one derived generation only; never edits source and never '
-        + 'deletes.',
+        + 'deletes. A cancelled request is observed between files and stores nothing, releasing the heavy slot '
+        + 'instead of finishing the pass.',
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: codeIndexSchema,
-      handler: async (input) => {
+      handler: async (input, signal) => {
         const service = context.services.codeIntelligence;
         if (service === undefined || service.index === undefined) return missingService();
         const workspaceId = await resolveWorkspaceId(context, input, 'code_index');
@@ -345,7 +346,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
             workspaceId: workspaceId.value,
             ...(input.path === undefined ? {} : { path: input.path }),
             ...(input.ref === undefined ? {} : { ref: input.ref }),
-          });
+          }, signal);
           return outcome.ok ? ok(outcome.value) : err(outcome.error);
         } finally {
           // Released on success, store refusal and throw: a leaked lease would keep the

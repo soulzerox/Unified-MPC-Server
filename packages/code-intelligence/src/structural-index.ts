@@ -137,6 +137,11 @@ export interface BuildStructuralGenerationInput {
   readonly skippedPaths?: readonly string[];
   /** Why each skipped path was skipped; keys must be a subset of the merged skip list. */
   readonly skippedReasons?: Readonly<Record<string, StructuralSkipReason>>;
+  /**
+   * Checked between files and again before the store write. A cancelled generation is
+   * never written, so a refresh can be abandoned without leaving partial evidence.
+   */
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -208,6 +213,7 @@ export async function buildStructuralGeneration(
     repositoryRoot: input.repositoryRoot,
     identity: input.identity,
     files: gated.files,
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
   });
   if (!records.ok) return records;
 
@@ -226,6 +232,19 @@ export async function buildStructuralGeneration(
       ...(reasons === undefined ? {} : { skippedReasons: reasons }),
     };
 
+  // A cancel that lands while the last file is being parsed is still observed here:
+  // writing after the caller gave up would hold the heavy lease for a generation
+  // nobody is waiting for.
+  if (input.signal?.aborted === true) {
+    return err(appError(
+      'PROCESS_TIMEOUT',
+      `structural generation cancelled before storing ${records.value.length} records`,
+      true,
+      // `records.length` is the deduped file count the extractor actually walked, so this
+      // refusal and the between-files one agree even when a caller spells one path twice.
+      { indexedFiles: records.value.length, totalFiles: records.value.length },
+    ));
+  }
   return input.store.writeGeneration({
     identity: input.identity,
     records: records.value,

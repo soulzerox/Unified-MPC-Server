@@ -92,6 +92,30 @@ describe('stdio MCP runtime', () => {
     }
   });
 
+  it('refuses a cancelled structural index before touching the checkout', async () => {
+    const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-index-cancel-data-'));
+    const rootPath = await mkdtemp(path.join(os.tmpdir(), 'unified-index-cancel-root-'));
+    temporaryRoots.push(dataPath, rootPath);
+    const project = { id: 'index-cancel-project', displayName: 'Index cancel', rootPath, realRootPath: rootPath, createdAt: '2026-10-01T00:00:00.000Z' };
+    const db = new SqliteDatabase(path.join(dataPath, 'unified-mpc.sqlite'));
+    await new SqliteWorkspaceRepository(db).insert(project);
+    const runtime = createStdioMcpRuntime(dataPath, project);
+    try {
+      const index = runtime.services.codeIntelligence?.index;
+      expect(index).toBeDefined();
+      if (index === undefined) return;
+      // A cancellation observed at the port is refused before git is read, so it is
+      // independent of the ref the checkout would resolve to.
+      expect(await index({ workspaceId: project.id }, AbortSignal.abort())).toMatchObject({
+        ok: false,
+        error: { code: 'PROCESS_TIMEOUT', recoverable: true },
+      });
+    } finally {
+      await runtime.close();
+      db.close();
+    }
+  });
+
   it('pins an existing unmerged feature branch HEAD when resolving a new Goal Workspace', async () => {
     const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-pr-head-data-'));
     const rootPath = await mkdtemp(path.join(os.tmpdir(), 'unified-pr-head-source-'));

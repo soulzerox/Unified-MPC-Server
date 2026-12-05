@@ -455,7 +455,7 @@ export interface McpApplicationServices {
     query(input: CodeQueryInput): Promise<CodeQueryOutcome>;
     impact(input: CodeImpactInput): Promise<CodeImpactOutcome>;
     /** Optional: a runtime with no structural store cannot write a generation. */
-    index?(input: CodeIndexInput): Promise<Result<CodeIndexReport>>;
+    index?(input: CodeIndexInput, signal?: AbortSignal): Promise<Result<CodeIndexReport>>;
     /** Optional: a runtime without the structural store leaves pre-edit evidence unavailable. */
     fileEvidence?(input: CodeFileEvidenceInput): Promise<CodeFileEvidenceOutcome>;
     /** Optional: a runtime without the structural store leaves review evidence unavailable. */

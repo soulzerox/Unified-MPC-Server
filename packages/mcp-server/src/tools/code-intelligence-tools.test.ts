@@ -621,14 +621,16 @@ const indexReport = {
 } as const;
 
 function indexTool(options: {
-  readonly index?: (input: unknown) => Promise<Result<typeof indexReport>>;
+  readonly index?: (input: unknown, signal?: AbortSignal) => Promise<Result<typeof indexReport>>;
   readonly controller?: ResourceAdmissionController;
   readonly root?: string;
 }): {
   readonly tool: ReturnType<typeof codeIntelligenceTools>[number];
   readonly indexed: unknown[];
+  readonly signals: Array<AbortSignal | undefined>;
 } {
   const indexed: unknown[] = [];
+  const signals: Array<AbortSignal | undefined> = [];
   const tool = codeIntelligenceTools({
     actor: { clientId: 'code-index-test', clientName: 'code-index-test' },
     services: {
@@ -636,9 +638,10 @@ function indexTool(options: {
         async query(): Promise<CodeQueryOutcome> { throw new Error('code_index never queries'); },
         async impact(): Promise<CodeImpactOutcome> { throw new Error('code_index never compares'); },
         ...(options.index === undefined ? {} : {
-          async index(input: unknown): Promise<Result<typeof indexReport>> {
+          async index(input: unknown, signal?: AbortSignal): Promise<Result<typeof indexReport>> {
             indexed.push(input);
-            return options.index!(input);
+            signals.push(signal);
+            return options.index!(input, signal);
           },
         }),
       },
@@ -651,7 +654,7 @@ function indexTool(options: {
     contextEconomy: {},
     ...(options.controller === undefined ? {} : { resourceAdmissionController: options.controller }),
   } as unknown as McpToolContext).find((candidate) => candidate.name === 'code_index')!;
-  return { tool, indexed };
+  return { tool, indexed, signals };
 }
 
 async function runIndex(
@@ -689,6 +692,15 @@ describe('code_index tool', () => {
       value: indexReport,
     });
     expect(indexed).toEqual([{ workspaceId, ref: 'refs/heads/main' }]);
+  });
+
+  it('forwards the caller cancellation signal so a cancel reaches the writer', async () => {
+    const { tool, signals } = indexTool({ index: async () => ok(indexReport) });
+    const controller = new AbortController();
+    const parsed = tool.parse({ workspaceId });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    expect(await tool.execute(parsed.value, controller.signal)).toMatchObject({ ok: true });
+    expect(signals).toEqual([controller.signal]);
   });
 
   it('forwards the checkout path when it stays inside the named workspace', async () => {

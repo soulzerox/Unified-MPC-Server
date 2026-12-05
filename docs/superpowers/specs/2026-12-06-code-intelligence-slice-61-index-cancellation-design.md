@@ -21,9 +21,10 @@ codeIntelligence.index(input, signal?)
 ```
 
 An aborted request is refused with `PROCESS_TIMEOUT` (`recoverable: true`), the code this build
-already uses for a cancelled request (`bootstrapTaskContext`). The refusal carries
-`details.indexedFiles` and `details.totalFiles`, so "how far did it get" is answered rather than
-inferred.
+already uses for a cancelled request (`bootstrapTaskContext`). Once extraction has started the
+refusal carries `details.indexedFiles` and `details.totalFiles`, so "how far did it get" is
+answered rather than inferred; the port-entry refusal happens before discovery and therefore has
+no progress to report.
 
 ## Where it is observed
 
@@ -41,7 +42,8 @@ there is no partial write to roll back.
 One file is a single synchronous TypeScript parse. Threading a signal into the parser would only
 change when the check happens, not how long the current file takes, and the parser is a vendored
 third-party surface this slice does not reshape. The between-files check bounds the wait by one
-file instead of the whole tree, which is the limitation slice 60 actually named.
+file instead of the whole tree, once discovery and the size gate have finished; a cancel during
+those bounded steps is observed at the next check.
 
 ## Not in this slice
 

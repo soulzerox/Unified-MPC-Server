@@ -240,7 +240,9 @@ export async function buildStructuralGeneration(
       'PROCESS_TIMEOUT',
       `structural generation cancelled before storing ${records.value.length} records`,
       true,
-      { indexedFiles: records.value.length, totalFiles: gated.files.length },
+      // `records.length` is the deduped file count the extractor actually walked, so this
+      // refusal and the between-files one agree even when a caller spells one path twice.
+      { indexedFiles: records.value.length, totalFiles: records.value.length },
     ));
   }
   return input.store.writeGeneration({

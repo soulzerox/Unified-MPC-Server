@@ -1204,6 +1204,34 @@ $ unified-mpc code retention delete sha256:3f2a7c1d9e4b8a6f0c5d2e1b7a9f3c8d6e0b4
 deleted sha256:3f2a7c1d9e4b8a6f0c5d2e1b7a9f3c8d6e0b4a2f1c7d9e3b5a8f0c2d4e6b1a7f
 ```
 
+### `unified-mpc code retention sweep --keep <n> (--dry-run | --apply)`
+
+Applies the reference-aware plan to every repository the store knows, instead of one repository
+named by `--path`/`--ref`:
+
+- `--keep <n>` is required and bounded to 1–1 000. There is no default, so a retention number is
+  always an operator decision.
+- Exactly one of `--dry-run` or `--apply` is required. The sweep never becomes a mutation by
+  omission, and `--path`/`--ref` are usage errors because the command walks the whole store.
+- Each repository is planned with the same `code retention plan` rule: the newest `keep`
+  generations stay, and only generations past that window that no Project, Goal or consumer pins
+  are deleted. The reference check is taken again at delete time, so a pin added after the plan
+  makes that delete a `CONFLICT` refusal instead of lost evidence.
+- Repositories and generations are each read through one 2 000-row page. `truncated: more
+  repositories may exist …` and `truncated: <repository> may hold more generations …` mean the
+  sweep did not observe the whole space; they are ceilings, never counts.
+- A failed plan stops the sweep with an error naming the repository and how many deletions already
+  succeeded. A failed delete is printed under its repository as `failed <generation-id>: <reason>`
+  and the sweep continues.
+- Exit code is `1` when any deletion was refused, even if the rest of the sweep ran.
+
+```bash
+$ unified-mpc code retention sweep --keep 5 --dry-run
+structural retention sweep planned (dry-run) keep 5 repositories 2
+  repo:v1:… kept 5 droppable 3 blocked 1 deleted 0
+  repo:v2:… kept 5 droppable 0 blocked 0 deleted 0
+```
+
 ---
 
 ## 13. Exit Code Contract

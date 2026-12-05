@@ -385,9 +385,18 @@ export async function sweepStructuralGenerationRetention(
   }
 
   const listed = await input.inventory.listRepositories({ limit: STRUCTURAL_RETENTION_SWEEP_LIMIT });
-  if (!listed.ok) return listed;
+  if (!listed.ok) {
+    // Which stage failed matters: a janitor that only saw the store's message could not tell an
+    // inventory failure from a plan failure.
+    return err(appError(
+      listed.error.code,
+      `structural retention sweep could not list repositories: ${listed.error.message}`,
+      listed.error.recoverable,
+    ));
+  }
 
   const repositories: StructuralRetentionSweepRepository[] = [];
+  let deletedSoFar = 0;
   for (const repository of listed.value) {
     // A page equal to `keep` would name no candidate at all, so the sweep asks for the ceiling
     // and reports a filled page as truncated rather than as a complete repository.
@@ -398,7 +407,16 @@ export async function sweepStructuralGenerationRetention(
       keep: keep.value,
       limit: STRUCTURAL_RETENTION_SWEEP_LIMIT,
     });
-    if (!plan.ok) return plan;
+    if (!plan.ok) {
+      // The sweep stops, but the error names where it stopped and what it already removed:
+      // those deletions are committed, and a caller cannot learn them from a discarded report.
+      return err(appError(
+        plan.error.code,
+        `structural retention sweep stopped at ${repository.repositoryId}`
+          + ` after ${deletedSoFar} deletion${deletedSoFar === 1 ? '' : 's'}: ${plan.error.message}`,
+        plan.error.recoverable,
+      ));
+    }
 
     const failures: string[] = [];
     let deleted = 0;
@@ -424,6 +442,7 @@ export async function sweepStructuralGenerationRetention(
       failures,
       truncated: plan.value.truncated,
     });
+    deletedSoFar += deleted;
   }
 
   return ok({

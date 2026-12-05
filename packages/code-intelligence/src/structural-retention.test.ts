@@ -607,6 +607,59 @@ describe('sweepStructuralGenerationRetention', () => {
     expect(result.value.repositoryPageTruncated).toBe(true);
   });
 
+  it('names the stage when the repository inventory fails', async () => {
+    const { store } = fakeStore(four);
+    const { references } = fakeReferences();
+    const { deletion } = fakeDeletionPort();
+
+    const result = await sweepStructuralGenerationRetention({
+      inventory: {
+        async listRepositories() {
+          return err(appError('INTERNAL_ERROR', 'inventory exploded'));
+        },
+      },
+      store,
+      references,
+      deletion,
+      keep: 2,
+      apply: false,
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
+    if (!result.ok) {
+      expect(result.error.message).toContain('could not list repositories');
+      expect(result.error.message).toContain('inventory exploded');
+    }
+  });
+
+  it('stops at the failing repository and reports what was already deleted', async () => {
+    const inner = fakeStore(four).store;
+    const failing: StructuralRecordStore = {
+      ...inner,
+      async listGenerations(input) {
+        if (input.repositoryId === 'repo-b') return err(appError('INTERNAL_ERROR', 'plan exploded'));
+        return inner.listGenerations(input);
+      },
+    };
+    const { references } = fakeReferences();
+    const { inventory: repositories } = inventory(['repo-a', 'repo-b']);
+    const { deletion } = fakeDeletionPort();
+
+    const result = await sweepStructuralGenerationRetention({
+      inventory: repositories,
+      store: failing,
+      references,
+      deletion,
+      keep: 1,
+      apply: true,
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
+    if (!result.ok) {
+      // Three candidates in repo-a were removed before repo-b's plan failed.
+      expect(result.error.message).toContain('stopped at repo-b after 3 deletions');
+      expect(result.error.message).toContain('plan exploded');
+    }
+  });
+
   it('refuses a missing apply mode, an invalid keep and a malformed inventory', async () => {
     const { store } = fakeStore(four);
     const { references } = fakeReferences();

@@ -13,6 +13,7 @@ import {
   planStructuralGenerationRetention,
   runStructuralQuery,
   structuralGenerationId,
+  sweepStructuralGenerationRetention,
   type StructuralGeneration,
   type StructuralQueryRequest,
 } from '@unified-mpc/code-intelligence';
@@ -216,6 +217,7 @@ import {
   type StructuralIndexReport,
   type StructuralQueryReport,
   type StructuralRetentionReport,
+  type StructuralRetentionSweepReport,
   type StructuralReviewReport,
   type StructuralStatusReport,
 } from './commands/code-intelligence.js';
@@ -339,6 +341,10 @@ export interface CliDependencies {
     readonly ref: string;
     readonly generationId: string;
   }): Promise<StructuralDeletionReport>;
+  structuralRetentionSweep?(input: {
+    readonly keep: number;
+    readonly apply: boolean;
+  }): Promise<StructuralRetentionSweepReport>;
   structuralImpact?(input: {
     readonly path: string;
     readonly baseRef: string;
@@ -497,6 +503,7 @@ Commands:
   code status                            List the structural generations this repository has stored
   code retention plan --keep <n>        Plan which stored generations a reference check allows to go
   code retention delete <generation-id> Delete one unreferenced generation, refusing while it is pinned
+  code retention sweep --keep <n>        Apply the reference-aware plan to every stored repository
   skill audit [--json]                   Inventory every discoverable Skill copy and its canonical match
   publish-credential grant <remote>      Grant a publish credential lease from stdin
   publish-credential revoke <lease>      Revoke a publish credential lease
@@ -731,7 +738,8 @@ Commands:
     case 'code-review':
     case 'code-status':
     case 'code-retention-plan':
-    case 'code-retention-delete': {
+    case 'code-retention-delete':
+    case 'code-retention-sweep': {
       return runCodeCommand(
         parsed.value,
         {
@@ -746,6 +754,9 @@ Commands:
           ...(dependencies.structuralGenerationDelete === undefined
             ? {}
             : { retentionDelete: dependencies.structuralGenerationDelete }),
+          ...(dependencies.structuralRetentionSweep === undefined
+            ? {}
+            : { retentionSweep: dependencies.structuralRetentionSweep }),
         },
         write,
         writeError,
@@ -1648,6 +1659,21 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       });
       if (!deleted.ok) throw new Error(deleted.error.message);
       return { generationId: deleted.value.generationId };
+    },
+    structuralRetentionSweep: async (input): Promise<StructuralRetentionSweepReport> => {
+      // One store instance implements inventory, reads, references and deletion, so the sweep
+      // walks what this installation already has instead of one checkout's identity.
+      const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
+      const answer = await sweepStructuralGenerationRetention({
+        inventory: store,
+        store,
+        references: store,
+        deletion: store,
+        keep: input.keep,
+        apply: input.apply,
+      });
+      if (!answer.ok) throw new Error(answer.error.message);
+      return answer.value;
     },
     indexJobList: async (input): Promise<ThaiRagIndexJobListing> => {
       const dataPath = resolveDataPathFromShared();

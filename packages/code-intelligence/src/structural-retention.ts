@@ -1,6 +1,7 @@
 import type { AppError, Result } from '@unified-mpc/domain';
 import { appError, err, isAppErrorCode, ok } from '@unified-mpc/domain';
 
+import type { StructuralGenerationInventory } from './structural-inventory.js';
 import type { StructuralGeneration, StructuralRecordStore } from './structural-record-store.js';
 
 /**
@@ -304,4 +305,131 @@ export async function deleteStructuralGeneration(
     return err(shape.error);
   }
   return ok({ generationId: input.generationId });
+}
+
+/**
+ * The ceiling for one sweep, on both axes: repositories inspected and generations inspected per
+ * repository. It is the store's own read ceiling, so a sweep can never ask for a page the storage
+ * layer refuses, and a full page is reported as `truncated` instead of being read as complete.
+ */
+export const STRUCTURAL_RETENTION_SWEEP_LIMIT = 2_000;
+
+/** One repository's share of a sweep, whether or not this pass applied the plan. */
+export interface StructuralRetentionSweepRepository {
+  readonly repositoryId: string;
+  /** Generations inside the keep window, as the plan named them. */
+  readonly kept: number;
+  /** Past the window and referenced by nobody, as the plan named them. */
+  readonly droppable: number;
+  /** Past the window but still referenced, so the sweep left them alone. */
+  readonly blocked: number;
+  /** Deletions this pass actually completed. Zero on a dry run. */
+  readonly deleted: number;
+  /** `generationId: message` for every deletion the store or the reference source refused. */
+  readonly failures: readonly string[];
+  /** The plan inspected a full page, so more generations may exist beyond it. */
+  readonly truncated: boolean;
+}
+
+export interface StructuralRetentionSweepReport {
+  readonly keep: number;
+  /** False means the plan was reported and nothing was removed. */
+  readonly applied: boolean;
+  readonly repositories: readonly StructuralRetentionSweepRepository[];
+  /** The repository page filled up: repositories beyond it were not inspected. */
+  readonly repositoryPageTruncated: boolean;
+}
+
+export interface SweepStructuralGenerationRetentionInput {
+  /** Enumerates repositories. Kept separate from the store so a sweep can be tested without SQL. */
+  readonly inventory: StructuralGenerationInventory;
+  readonly store: StructuralRecordStore;
+  readonly references: StructuralReferenceSource;
+  readonly deletion: StructuralGenerationDeletion;
+  readonly keep: number;
+  /** Nothing is removed unless this is exactly `true`. */
+  readonly apply: boolean;
+}
+
+function isInventory(value: unknown): value is StructuralGenerationInventory {
+  return typeof value === 'object'
+    && value !== null
+    && typeof (value as { listRepositories?: unknown }).listRepositories === 'function';
+}
+
+/**
+ * Walks every repository the store can name and applies the reference-aware plan to each.
+ *
+ * The plan and the delete are the single-repository functions above, unchanged: this sweep adds
+ * enumeration and a bounded report, not a second retention rule. A failed plan aborts the sweep
+ * because a partial repository list would be reported as if it were the whole answer; a failed
+ * delete is recorded and the sweep continues, since the remaining candidates do not depend on it.
+ */
+export async function sweepStructuralGenerationRetention(
+  input: SweepStructuralGenerationRetentionInput,
+): Promise<Result<StructuralRetentionSweepReport>> {
+  const keep = validateKeep(input.keep);
+  if (!keep.ok) return keep;
+  if (typeof input.apply !== 'boolean') {
+    return invalid('structural retention sweep needs an explicit apply mode');
+  }
+  if (!isInventory(input.inventory)) {
+    return invalid('structural retention sweep needs a repository inventory');
+  }
+  if (!isReferenceSource(input.references)) {
+    return invalid('structural retention sweep needs a reference source');
+  }
+  const deletion = input.deletion;
+  if (typeof deletion !== 'object' || deletion === null || typeof deletion.deleteGeneration !== 'function') {
+    return invalid('structural retention sweep needs a deletion port');
+  }
+
+  const listed = await input.inventory.listRepositories({ limit: STRUCTURAL_RETENTION_SWEEP_LIMIT });
+  if (!listed.ok) return listed;
+
+  const repositories: StructuralRetentionSweepRepository[] = [];
+  for (const repository of listed.value) {
+    // A page equal to `keep` would name no candidate at all, so the sweep asks for the ceiling
+    // and reports a filled page as truncated rather than as a complete repository.
+    const plan = await planStructuralGenerationRetention({
+      store: input.store,
+      references: input.references,
+      repositoryId: repository.repositoryId,
+      keep: keep.value,
+      limit: STRUCTURAL_RETENTION_SWEEP_LIMIT,
+    });
+    if (!plan.ok) return plan;
+
+    const failures: string[] = [];
+    let deleted = 0;
+    if (input.apply) {
+      for (const generation of plan.value.droppable) {
+        const removal = await deleteStructuralGeneration({
+          deletion,
+          references: input.references,
+          repositoryId: repository.repositoryId,
+          generationId: generation.generationId,
+        });
+        if (removal.ok) deleted += 1;
+        else failures.push(`${generation.generationId}: ${removal.error.message}`);
+      }
+    }
+
+    repositories.push({
+      repositoryId: repository.repositoryId,
+      kept: plan.value.keep.length,
+      droppable: plan.value.droppable.length,
+      blocked: plan.value.blocked.length,
+      deleted,
+      failures,
+      truncated: plan.value.truncated,
+    });
+  }
+
+  return ok({
+    keep: keep.value,
+    applied: input.apply,
+    repositories,
+    repositoryPageTruncated: listed.value.length === STRUCTURAL_RETENTION_SWEEP_LIMIT,
+  });
 }

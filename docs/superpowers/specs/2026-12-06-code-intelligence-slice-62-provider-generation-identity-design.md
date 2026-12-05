@@ -84,12 +84,14 @@ reuse of the same generation id keeps the row, and otherwise it is released.
 
 ## What the test proves
 
-`binds only a publication that echoes the identity the request fenced` runs the adapter twice against
-one workspace:
+`binds only a publication that echoes the identity the request fenced` runs the adapter three times
+against one workspace:
 
 - first echo matches the handed-off identity → `gen-1` binds to `manifest.manifestId`;
-- second echo names a different `manifest_id` → the call still resolves `ok`, but the ledger row is
-  `null`.
+- second echo names a different `manifest_id` → the call still resolves `ok` with
+  `canonical_binding_reason: provider_handoff_mismatch`, but the ledger row is `null`;
+- third echo matches the identity but names an unfenced path → the same reason, proving the label
+  covers a fence violation and not only an identity disagreement.
 
 An existing test cohort that echoes no `source_identity` keeps passing, which is the lexical-only path.
 

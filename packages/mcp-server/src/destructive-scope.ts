@@ -51,9 +51,24 @@ export function isScopedAutoApprovalAllowed(
     || policy.approvals[approvalKey] !== true
     || policy.protectCriticalFiles !== true
     || scope === null) return false;
+  // A registered root can be spelled two ways (`rootPath` and its canonical
+  // `realRootPath`). Auto-approval must reach the same project through either
+  // spelling, and still fail closed when no spelling contains the target.
+  return [scope.rootPath, scope.realRootPath]
+    .map((root) => (root === undefined ? null : resolveHostPath(root, platform)))
+    .filter((root): root is string => root !== null && !isFilesystemRoot(root, platform))
+    .some((root) => isScopedAutoApprovalAllowedForRoot(toolName, input, approvalKey, policy, scope, root, platform));
+}
 
-  const root = resolveHostPath(scope.rootPath, platform);
-  if (root === null || isFilesystemRoot(root, platform)) return false;
+function isScopedAutoApprovalAllowedForRoot(
+  toolName: string,
+  input: unknown,
+  approvalKey: string,
+  policy: DestructiveAutoApprovalPolicy,
+  scope: WorkspaceScope,
+  root: string,
+  platform: NodeJS.Platform,
+): boolean {
   const value = asRecord(input);
   if (value === null) return false;
   const workspaceId = typeof value.workspaceId === 'string' ? value.workspaceId : undefined;

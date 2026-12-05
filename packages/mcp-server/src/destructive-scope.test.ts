@@ -88,4 +88,15 @@ describe('scoped destructive auto approval', () => {
     expect(isScopedAutoApprovalAllowed('delete_file', { workspaceId: 'posix', path: '../outside.txt' }, decision, current, { workspaceId: 'posix', rootPath: '/home/alice/project' }, 'linux')).toBe(false);
     expect(isScopedAutoApprovalAllowed('delete_file', { workspaceId: 'posix', path: 'src/old.txt' }, decision, current, { workspaceId: 'posix', rootPath: '/' }, 'linux')).toBe(false);
   });
+
+  it('accepts either registered spelling of the same active project and still denies outside targets', () => {
+    const current = policy(['delete_file']);
+    const aliased = { workspaceId: 'alias', rootPath: '/home/alice/alias', realRootPath: '/home/alice/project' };
+    const decisionFor = (path: string): ReturnType<typeof inspectMutationOperation> => inspectMutationOperation('delete_file', { workspaceId: 'alias', path }, 'DANGEROUS');
+    for (const path of ['/home/alice/project/src/old.txt', '/home/alice/alias/src/old.txt']) {
+      expect(isScopedAutoApprovalAllowed('delete_file', { workspaceId: 'alias', path }, decisionFor(path), current, aliased, 'linux'), path).toBe(true);
+    }
+    expect(isScopedAutoApprovalAllowed('delete_file', { workspaceId: 'alias', path: '/home/alice/other/old.txt' }, decisionFor('/home/alice/other/old.txt'), current, aliased, 'linux')).toBe(false);
+    expect(isScopedAutoApprovalAllowed('delete_file', { workspaceId: 'alias', path: '/home/alice/project/.env' }, decisionFor('/home/alice/project/.env'), current, aliased, 'linux')).toBe(false);
+  });
 });

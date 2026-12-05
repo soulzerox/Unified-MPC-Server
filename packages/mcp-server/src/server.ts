@@ -181,7 +181,9 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         ...(sdkTrace.baggage !== undefined || requestScope?.baggage === undefined ? {} : { baggage: requestScope.baggage }),
       };
       const result = await withProgressHeartbeat(dispatchContext, tool.name, async () => (
-        registry.invoke(tool.name, input, traceContext) as unknown as Promise<CallToolResult>
+        // The MCP SDK exposes the request signal on `mcpReq`; without forwarding it a
+        // client cancel could never reach the tool, so its lease was held to the end.
+        registry.invoke(tool.name, input, traceContext, context.mcpReq.signal) as unknown as Promise<CallToolResult>
       ));
       const finished = runBudgetGuard.finish(dispatchContext, result);
       return finished;

@@ -149,6 +149,11 @@ export interface ExtractStructuralOptions {
   readonly identity: CanonicalSourceIdentity;
   /** Repo-relative paths; an absolute path or one escaping the root is refused. */
   readonly files: readonly string[];
+  /**
+   * Checked before each file is read. An aborted extraction writes nothing: no record
+   * is stored until every file has been read, so the refusal leaves the store untouched.
+   */
+  readonly signal?: AbortSignal;
 }
 
 const SCRIPT_KINDS: Readonly<Record<string, { readonly language: StructuralLanguage; readonly kind: ts.ScriptKind }>> = {
@@ -578,8 +583,19 @@ export async function extractStructuralRecords(
     admitted.set(toPosix(path.relative(realRoot, requested)), requested);
   }
 
+  const ordered = [...admitted].sort((left, right) => compareText(left[0], right[0]));
   const records: SourceStructuralRecord[] = [];
-  for (const [admittedPath, requested] of [...admitted].sort((left, right) => compareText(left[0], right[0]))) {
+  for (const [admittedPath, requested] of ordered) {
+    // Cancellation is observed between files: a generation is one full pass, so a
+    // partial record list is never stored, and the refusal names how far it got.
+    if (options.signal?.aborted === true) {
+      return err(appError(
+        'PROCESS_TIMEOUT',
+        `structural extraction cancelled after ${records.length} of ${ordered.length} files`,
+        true,
+        { indexedFiles: records.length, totalFiles: ordered.length },
+      ));
+    }
     const realFile = await realpath(requested).catch(() => undefined);
     if (realFile === undefined) return refuse(admittedPath, 'the path does not exist');
     const notInside = containmentFailure(realRoot, realFile);

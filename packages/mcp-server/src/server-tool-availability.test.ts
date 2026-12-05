@@ -1,5 +1,6 @@
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { describe, expect, it, vi } from 'vitest';
+import { appError, err } from '@unified-mpc/domain';
 import type { FileActor } from '@unified-mpc/application';
 import type { ToolAvailabilitySnapshot } from '@unified-mpc/shared';
 import { createMcpServer } from './server.js';
@@ -229,5 +230,47 @@ describe('MCP server live tool availability', () => {
 
     expect(unsubscribeCount).toBe(1);
     expect(listeners.size).toBe(0);
+  });
+
+  it('forwards a client cancellation into the tool signal', async () => {
+    // Production dispatch must hand the MCP request signal to the registry; otherwise a
+    // client that cancels still runs the whole operation while it holds its lease.
+    let received: AbortSignal | undefined;
+    let enter!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const server = createMcpServer({
+      services: {
+        codeIntelligence: {
+          async index(_input: unknown, signal?: AbortSignal): Promise<unknown> {
+            received = signal;
+            enter();
+            return await new Promise((resolve) => {
+              const cancelled = (): void => resolve(err(appError('PROCESS_TIMEOUT', 'structural indexing cancelled', true)));
+              if (signal?.aborted === true) cancelled();
+              else signal?.addEventListener('abort', cancelled, { once: true });
+            });
+          },
+        },
+      } as unknown as McpApplicationServices,
+      actor,
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'server-cancel-test-client', version: '1.0.0' });
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const controller = new AbortController();
+      const pending = client.callTool(
+        { name: 'code_index', arguments: { workspaceId: 'workspace-1' } },
+        { signal: controller.signal },
+      );
+      await entered;
+      controller.abort();
+      await expect(pending).rejects.toThrow(/abort/i);
+      await vi.waitFor(() => { expect(received?.aborted).toBe(true); });
+    } finally {
+      await client.close().catch(() => undefined);
+      await server.close().catch(() => undefined);
+    }
   });
 });

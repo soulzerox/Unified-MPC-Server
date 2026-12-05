@@ -53,8 +53,9 @@ that controller would have added code that cannot refuse the overlap it exists t
 
 The MCP abort signal is not threaded into indexing: `indexStructuralWorkspace` has no abort seam,
 so a cancelled request finishes its pass and releases the heavy lease only then. The `finally` also
-releases it on a store refusal or throw. Adding cancellation means giving structural discovery an
-abort seam first, which is its own slice.
+releases it on a store refusal or throw. Slice 61 adds that seam
+(`2026-12-06-code-intelligence-slice-61-index-cancellation-design.md`): a cancel is observed before
+git, between files and before the store write, so this limit no longer applies.
 
 ## Non-goals
 

@@ -1921,7 +1921,12 @@ export function createStdioMcpRuntime(
       },
       // #131 item 13 option B: the writer behind `code index`, now reachable through the
       // server surface where the process-owned admission controller is authoritative.
-      index: async (input) => {
+      index: async (input, signal) => {
+        // The admission lease is already held when this port runs, so a request that
+        // was cancelled before the first read must release it without resolving git.
+        if (signal?.aborted === true) {
+          return err(appError('PROCESS_TIMEOUT', 'structural indexing cancelled before it started', true));
+        }
         try {
           const root = await resolveStructuralRoot(input, async (workspaceId) => {
             const workspaceRow = await workspaceRepository.get(workspaceId);
@@ -1952,6 +1957,7 @@ export function createStdioMcpRuntime(
             repositoryRoot: root,
             identity: identity.value,
             store: new SqliteStructuralRecordStore(database),
+            ...(signal === undefined ? {} : { signal }),
           });
           if (!indexed.ok) return err(indexed.error);
           const generation = indexed.value.generation;

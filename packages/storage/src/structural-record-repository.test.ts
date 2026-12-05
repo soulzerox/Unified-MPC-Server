@@ -1440,3 +1440,71 @@ describe('runPinnedStructuralQuery against the reference registry', () => {
     }
   });
 });
+
+describe('SqliteStructuralRecordStore repository inventory', () => {
+  function writeAt(
+    records: SqliteStructuralRecordStore,
+    entry: CanonicalSourceIdentity,
+  ): Promise<void> {
+    return records.writeGeneration({ identity: entry, records: [record({ identity: entry })] }).then((written) => {
+      if (!written.ok) throw new Error(written.error.message);
+    });
+  }
+
+  it('summarises every repository with its newest generation and full totals', async () => {
+    const database = new SqliteDatabase(':memory:');
+    let clock = NOW;
+    const records = new SqliteStructuralRecordStore(database, { now: (): Date => clock });
+    try {
+      const older = { ...identity, ref: 'refs/heads/older' };
+      const newer = { ...identity, ref: 'refs/heads/newer' };
+      const foreign = { ...identity, repository_id: 'other-repo', ref: 'refs/heads/main' };
+      for (const entry of [older, newer, foreign]) {
+        await writeAt(records, entry);
+        clock = new Date(clock.getTime() + 1_000);
+      }
+
+      const listed = await records.listRepositories({ limit: 10 });
+      if (!listed.ok) throw new Error(listed.error.message);
+      expect(listed.value.map((entry) => entry.repositoryId)).toEqual(['other-repo', 'repo']);
+
+      const repo = listed.value[1]!;
+      expect(repo).toMatchObject({
+        repositoryId: 'repo',
+        generationCount: 2,
+        fileCount: 2,
+        latest: {
+          ref: 'refs/heads/newer',
+          commitSha: identity.commit_sha,
+          writtenAt: new Date(NOW.getTime() + 1_000).toISOString(),
+          fileCount: 1,
+          schemaVersion: STRUCTURAL_RECORD_SCHEMA_VERSION,
+        },
+      });
+
+      // A filled page cannot name every repository, so the caller can only infer truncation.
+      const bounded = await records.listRepositories({ limit: 1 });
+      if (!bounded.ok) throw new Error(bounded.error.message);
+      expect(bounded.value.map((entry) => entry.repositoryId)).toEqual(['other-repo']);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('returns an empty inventory when nothing is stored and refuses an invalid limit', async () => {
+    const { database, store: records } = store();
+    try {
+      expect(await records.listRepositories({ limit: 10 })).toEqual(ok([]));
+      expect(await records.listRepositories({ limit: 0 })).toMatchObject({
+        ok: false,
+        error: { code: 'INVALID_INPUT' },
+      });
+      expect(await records.listRepositories({ limit: 2_001 })).toMatchObject({
+        ok: false,
+        error: { code: 'INVALID_INPUT' },
+      });
+    } finally {
+      database.close();
+    }
+  });
+});

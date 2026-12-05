@@ -11,6 +11,13 @@
         "default": "./dist/index.js"
       }
     },
+    "./structural-inventory": {
+      "types": "./src/structural-inventory.ts",
+      "import": {
+        "development": "./src/structural-inventory.ts",
+        "default": "./dist/structural-inventory.js"
+      }
+    },
     "./structural-record-store": {
       "types": "./src/structural-record-store.ts",
       "import": {

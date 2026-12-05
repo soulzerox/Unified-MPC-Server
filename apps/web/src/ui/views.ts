@@ -79,6 +79,16 @@ export function renderDashboardViewsHtml(): string {
           </div>
         </div>
 
+        <div class="card" id="structural-status-card">
+          <div class="card-header">
+            <h2>Structural Generations</h2>
+            <button class="btn btn-secondary btn-sm" id="structural-status-refresh-btn" type="button">Refresh</button>
+          </div>
+          <div id="structural-status" aria-live="polite" style="font-size: 12px; color: var(--text-secondary);">
+            Reading structural generation status...
+          </div>
+        </div>
+
         <div class="card" id="servers-card">
           <div class="card-header">
             <h2>Installed MCP Servers</h2>

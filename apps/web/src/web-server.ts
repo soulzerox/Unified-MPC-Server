@@ -190,6 +190,18 @@ export type CanonicalStatusProbe = (options?: {
 export const CANONICAL_STATUS_MAX_LIMIT = 200;
 
 /**
+ * Read-only repository inventory of stored structural generations, supplied by
+ * the CLI/control-plane owner. The web server never reads the record store.
+ */
+export type StructuralStatusProbe = (options?: {
+  /** Bound on repositories; the probe applies its own default/cap. */
+  readonly limit?: number;
+}) => Promise<unknown>;
+
+/** The structural generations card is bounded; `?limit=` may not exceed this. */
+export const STRUCTURAL_STATUS_MAX_LIMIT = 200;
+
+/**
  * Read-only canonical revision history plus GC lease/quarantine snapshot,
  * supplied by the CLI. `revisions` is the `index revision list` report and `gc`
  * is the `index gc status` report; the web server never reads those stores
@@ -258,6 +270,7 @@ export interface ControlPlaneServerOptions {
   readonly mcpRuntimeDiagnosticsProbe?: McpRuntimeDiagnosticsProbe;
   readonly storageDiagnosticsProbe?: StorageDiagnosticsProbe;
   readonly canonicalStatusProbe?: CanonicalStatusProbe;
+  readonly structuralStatusProbe?: StructuralStatusProbe;
   readonly workflowGateProbe?: WorkflowGateProbe;
   readonly canonicalLifecycleProbe?: CanonicalLifecycleProbe;
   /** Test-only override for persisted Gateway restore retry cadence. */
@@ -365,6 +378,7 @@ export class ControlPlaneServer {
   private readonly mcpRuntimeDiagnosticsProbe: McpRuntimeDiagnosticsProbe;
   private readonly storageDiagnosticsProbe: StorageDiagnosticsProbe | undefined;
   private readonly canonicalStatusProbe: CanonicalStatusProbe | undefined;
+  private readonly structuralStatusProbe: StructuralStatusProbe | undefined;
   private readonly workflowGateProbe: WorkflowGateProbe | undefined;
   private readonly canonicalLifecycleProbe: CanonicalLifecycleProbe | undefined;
   private readonly gatewayRestoreRetryBaseMs: number;
@@ -425,6 +439,7 @@ export class ControlPlaneServer {
     this.mcpRuntimeDiagnosticsProbe = options.mcpRuntimeDiagnosticsProbe ?? probeMcpRuntimeDiagnostics;
     this.storageDiagnosticsProbe = options.storageDiagnosticsProbe;
     this.canonicalStatusProbe = options.canonicalStatusProbe;
+    this.structuralStatusProbe = options.structuralStatusProbe;
     this.workflowGateProbe = options.workflowGateProbe;
     this.canonicalLifecycleProbe = options.canonicalLifecycleProbe;
     this.gatewayRestoreRetryBaseMs = options.gatewayRestoreRetryBaseMs ?? 1_000;
@@ -686,6 +701,44 @@ export class ControlPlaneServer {
           available: false,
           scope: 'canonical-store',
           error: 'Canonical store status unavailable',
+        }));
+      }
+      return;
+    }
+
+    if (pathname === '/api/structural-status' && req.method === 'GET') {
+      // Same contract as `/api/canonical-status`: the owner supplies a read-only
+      // projection, and a missing or failed probe degrades this card only.
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Type', 'application/json');
+      const rawLimits = url.searchParams.getAll('limit');
+      const rawLimit = rawLimits[0] ?? null;
+      // Only one plain decimal in range is accepted; `0`, `+1`, `1.0`, `201`,
+      // and repeated parameters are rejected before the store is touched.
+      if (rawLimits.length > 1
+        || (rawLimit !== null && (!/^[1-9][0-9]{0,2}$/.test(rawLimit) || Number(rawLimit) > STRUCTURAL_STATUS_MAX_LIMIT))) {
+        sendJsonError(res, 400, `limit must be an integer from 1 to ${STRUCTURAL_STATUS_MAX_LIMIT}`);
+        return;
+      }
+      if (this.structuralStatusProbe === undefined) {
+        res.statusCode = 503;
+        res.end(JSON.stringify({
+          available: false,
+          scope: 'structural-generations',
+          error: 'Structural generation status unavailable',
+        }));
+        return;
+      }
+      try {
+        const status = await this.structuralStatusProbe(rawLimit === null ? {} : { limit: Number(rawLimit) });
+        res.statusCode = 200;
+        res.end(JSON.stringify({ available: true, scope: 'structural-generations', status }));
+      } catch {
+        res.statusCode = 503;
+        res.end(JSON.stringify({
+          available: false,
+          scope: 'structural-generations',
+          error: 'Structural generation status unavailable',
         }));
       }
       return;

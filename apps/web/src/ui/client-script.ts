@@ -545,6 +545,58 @@ export function getClientScriptJs(): string {
         }
       }
 
+      let structuralStatusInFlight = false;
+      async function loadStructuralStatus() {
+        if (structuralStatusInFlight) return;
+        const container = document.getElementById('structural-status');
+        if (!container) return;
+        structuralStatusInFlight = true;
+        try {
+          const response = await fetchWithTimeout('/api/structural-status');
+          if (!response.ok) throw new Error('Structural generation status unavailable');
+          const payload = await readJsonWithTimeout(response);
+          container.replaceChildren();
+          if (!payload.available || !payload.status || typeof payload.status !== 'object') {
+            container.textContent = 'Structural generation status not available';
+            return;
+          }
+          const status = payload.status;
+          const repositories = Array.isArray(status.repositories) ? status.repositories : [];
+          const appendLine = (text) => {
+            const line = document.createElement('div');
+            line.className = 'mono';
+            line.style.cssText = 'margin-top: 6px;';
+            line.textContent = text;
+            container.appendChild(line);
+          };
+          let generationTotal = 0;
+          for (const repository of repositories) {
+            generationTotal += Number(repository.generationCount) || 0;
+          }
+          const summary = document.createElement('div');
+          summary.className = 'mono';
+          summary.textContent = 'repositories ' + String(repositories.length)
+            + (status.truncated === true ? ' (page full)' : '')
+            + ' · generations ' + String(generationTotal);
+          container.appendChild(summary);
+          for (const repository of repositories) {
+            const latest = repository.latest && typeof repository.latest === 'object' ? repository.latest : {};
+            appendLine(String(repository.repositoryId || 'unknown')
+              + ' · generations ' + String(repository.generationCount ?? 0)
+              + ' · files ' + String(repository.fileCount ?? 0)
+              + ' · latest ' + String(latest.generationId || 'unknown').slice(0, 20)
+              + ' ' + String(latest.ref || 'unknown')
+              + ' ' + String(latest.commitSha || 'unknown').slice(0, 12)
+              + ' written ' + String(latest.writtenAt || 'unknown')
+              + ' schema ' + String(latest.schemaVersion ?? '?'));
+          }
+        } catch {
+          container.textContent = 'Unable to read structural generation status';
+        } finally {
+          structuralStatusInFlight = false;
+        }
+      }
+
       let canonicalLifecycleInFlight = false;
       function canonicalLifecycleTargetLabel(target) {
         if (typeof target === 'string') return target;
@@ -2340,6 +2392,7 @@ export function getClientScriptJs(): string {
       });
       document.getElementById('rag-index-refresh-btn')?.addEventListener('click', loadRagIndexJobs);
       document.getElementById('canonical-status-refresh-btn')?.addEventListener('click', loadCanonicalStatus);
+      document.getElementById('structural-status-refresh-btn')?.addEventListener('click', loadStructuralStatus);
       document.getElementById('canonical-lifecycle-refresh-btn')?.addEventListener('click', loadCanonicalLifecycle);
       document.getElementById('refresh-servers-btn')?.addEventListener('click', loadInventory);
       document.getElementById('servers-view-refresh-btn')?.addEventListener('click', loadInventory);
@@ -2395,6 +2448,7 @@ export function getClientScriptJs(): string {
       setInterval(loadStatus, 5000);
       setInterval(loadRagIndexJobs, 5000);
       setInterval(loadCanonicalStatus, 15000);
+      setInterval(loadStructuralStatus, 15000);
       setInterval(loadGatewayStatus, 5000);
       setInterval(loadRuntimeDiagnostics, 5000);
       setInterval(fetchServerLogs, 6000);

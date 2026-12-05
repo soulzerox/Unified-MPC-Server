@@ -1740,12 +1740,19 @@ describe('MCP tool registry', () => {
     try {
       const capabilityCalls: Array<{ tool: string; input: Record<string, unknown> }> = [];
       const approvalRequests: unknown[] = [];
+      const goalWorktree = path.join(realRoot, '.unified-mpc', 'worktrees', 'goal');
       const registry = new ToolRegistry({
         workspaceInfo: {
           async info(_actor: unknown, workspaceId: string): Promise<ReturnType<typeof ok> | ReturnType<typeof err>> {
             return workspaceId === 'workspace-a'
               ? ok({ id: workspaceId, rootPath: aliasRoot, realRootPath: realRoot })
               : err(appError('WORKSPACE_NOT_FOUND', 'missing workspace'));
+          },
+          async list(): Promise<ReturnType<typeof ok>> {
+            return ok([
+              { id: 'workspace-a', rootPath: aliasRoot, realRootPath: realRoot },
+              { id: 'workspace-b', rootPath: goalWorktree, realRootPath: goalWorktree },
+            ]);
           },
         },
         capabilities: { async execute(tool, input): Promise<ReturnType<typeof ok>> { capabilityCalls.push({ tool, input: input as Record<string, unknown> }); return ok({ accepted: true }); } },
@@ -1764,6 +1771,14 @@ describe('MCP tool registry', () => {
         expect(result, cwd).not.toMatchObject({ isError: true });
       }
       expect(approvalRequests).toEqual([]);
+      for (const cwd of [path.join(aliasRoot, '.unified-mpc', 'worktrees', 'goal'), goalWorktree]) {
+        await expect(registry.invoke('shell', {
+          workspaceId: 'workspace-a', operation: 'run', executable: 'node', arguments: ['script.js'], cwd, userConfirmed: true,
+        }), cwd).resolves.toMatchObject({
+          isError: true,
+          structuredContent: { error: { code: 'PERMISSION_DENIED', message: expect.stringContaining('canonical workspace workspace-b') } },
+        });
+      }
       expect(capabilityCalls.map((call) => [call.input.cwd, (call.input.metadata as Record<string, unknown> | undefined)?.['unified-mpc.activeWorkspaceRoot.v1']])).toEqual([
         [realRoot, realRoot],
         [aliasRoot, aliasRoot],

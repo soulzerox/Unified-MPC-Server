@@ -2613,12 +2613,27 @@ export class ToolRegistry {
     if (workspaceInfo.list !== undefined) {
       const listed = await workspaceInfo.list(this.actor);
       if (!listed.ok) return err(listed.error);
-      const mostSpecific = mostSpecificActiveWorkspaceScope(registeredWorkspaceScopes(listed.value), candidateCwd);
-      if (mostSpecific !== null && mostSpecific.workspaceId !== workspaceId) {
-        return err(appError(
-          'PERMISSION_DENIED',
-          `Explicit command workspaceId ${workspaceId} conflicts with canonical workspace ${mostSpecific.workspaceId} for the requested working directory`,
-        ));
+      const scopes = registeredWorkspaceScopes(listed.value);
+      // An absolute cwd can name either spelling. Map it through the explicit
+      // workspace's registered spelling to its canonical one, so a nested goal
+      // workspace is found whichever spelling the caller used.
+      const candidates = new Set<string>([candidateCwd]);
+      if (requestedCwd !== undefined && isAbsoluteActivityPath(requestedCwd)) {
+        const registeredApi = workspacePathApi(registeredRootPath);
+        const registeredRoot = registeredApi.resolve(registeredRootPath);
+        const requested = registeredApi.resolve(requestedCwd);
+        if (scopePathContains(registeredApi, registeredRoot, requested)) {
+          candidates.add(workspacePathApi(realRootPath).resolve(realRootPath, registeredApi.relative(registeredRoot, requested)));
+        }
+      }
+      for (const candidate of candidates) {
+        const mostSpecific = mostSpecificActiveWorkspaceScope(scopes, candidate);
+        if (mostSpecific !== null && mostSpecific.workspaceId !== workspaceId) {
+          return err(appError(
+            'PERMISSION_DENIED',
+            `Explicit command workspaceId ${workspaceId} conflicts with canonical workspace ${mostSpecific.workspaceId} for the requested working directory`,
+          ));
+        }
       }
     }
     return ok({ workspaceId, rootPath: registeredRootPath, realRootPath });

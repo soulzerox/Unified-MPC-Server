@@ -67,9 +67,9 @@ export interface ReviewTarget {
   readonly related: readonly ReviewRelatedHit[];
   readonly relatedTruncated: boolean;
   /**
-   * Present when the head record, or a removed path's base record, could not be parsed.
-   * The listed symbols are then partial, and so is the base side a modified path is
-   * compared against.
+   * Present when the head record, or the base record a modified or removed path was
+   * compared against, could not be parsed. A broken head makes the listed symbols
+   * partial; a broken base makes the change set's base side partial.
    */
   readonly parseError?: string;
 }

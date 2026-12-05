@@ -14,8 +14,9 @@ evidence, or made an inventory page unbounded would still pass.
 One deterministic soak test in `packages/storage/src/structural-soak.test.ts`, against in-memory
 SQLite, with no new production code:
 
-- **Fixture:** six repositories, four generations each, thirty-two records per generation. Every
-  repository's base generation is pinned by three `goal` holders, and one holder is pinned twice.
+- **Fixture:** six repositories, four generations each, thirty-two records per generation.
+  Repository 0's base generation is pinned by three `goal` holders, one of which acquires twice;
+  repository 1's base is pinned by one goal for the retention proof.
 - **Immutability:** writing an identical identity a second time is refused and leaves the
   generation count unchanged. Reuse is the generation row being shared, not copied per goal.
 - **Pin semantics:** one holder's second acquire increments its pin count without adding a row;

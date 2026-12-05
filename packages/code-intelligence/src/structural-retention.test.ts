@@ -5,6 +5,10 @@ import type { Result } from '@unified-mpc/domain';
 import { appError, err, ok } from '@unified-mpc/domain';
 
 import type {
+  StructuralGenerationInventory,
+  StructuralRepositoryGenerationSummary,
+} from './structural-inventory.js';
+import type {
   ListStructuralGenerationsInput,
   StructuralGeneration,
   StructuralRecordStore,
@@ -12,8 +16,10 @@ import type {
 import type { StructuralGenerationDeletion, StructuralReferenceSource } from './structural-retention.js';
 import {
   MAX_RETENTION_KEEP,
+  STRUCTURAL_RETENTION_SWEEP_LIMIT,
   deleteStructuralGeneration,
   planStructuralGenerationRetention,
+  sweepStructuralGenerationRetention,
 } from './structural-retention.js';
 
 function identity(commit: string): CanonicalSourceIdentity {
@@ -446,5 +452,176 @@ describe('deleteStructuralGeneration', () => {
       });
       expect(refused, JSON.stringify(notAResult)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     }
+  });
+});
+
+describe('sweepStructuralGenerationRetention', () => {
+  function inventory(repositoryIds: readonly string[]): {
+    inventory: StructuralGenerationInventory;
+    calls: number[];
+  } {
+    const calls: number[] = [];
+    return {
+      calls,
+      inventory: {
+        async listRepositories(input): Promise<Result<readonly StructuralRepositoryGenerationSummary[]>> {
+          calls.push(input.limit);
+          return ok(repositoryIds.map((repositoryId) => ({
+            repositoryId,
+            generationCount: 1,
+            fileCount: 1,
+            latest: {
+              generationId: generation(0).generationId,
+              ref: 'refs/heads/main',
+              commitSha: '0'.repeat(40),
+              writtenAt: generation(0).writtenAt,
+              fileCount: 1,
+              schemaVersion: 1,
+            },
+          })));
+        },
+      },
+    };
+  }
+
+  function fakeDeletionPort(answer?: (repositoryId: string, generationId: string) => Result<{ deleted: true }>): {
+    deletion: StructuralGenerationDeletion;
+    calls: { repositoryId: string; generationId: string }[];
+  } {
+    const calls: { repositoryId: string; generationId: string }[] = [];
+    return {
+      calls,
+      deletion: {
+        async deleteGeneration(input): Promise<Result<{ deleted: true }>> {
+          calls.push({ repositoryId: input.repositoryId, generationId: input.generationId });
+          return answer === undefined ? ok({ deleted: true as const }) : answer(input.repositoryId, input.generationId);
+        },
+      },
+    };
+  }
+
+  const four = [generation(0), generation(1), generation(2), generation(3)];
+
+  it('plans every repository without deleting anything on a dry run', async () => {
+    const { store } = fakeStore(four);
+    const { references, asked } = fakeReferences([generation(3).generationId]);
+    const { inventory: repositories } = inventory(['repo-a', 'repo-b']);
+    const { deletion, calls } = fakeDeletionPort();
+
+    const result = await sweepStructuralGenerationRetention({
+      inventory: repositories,
+      store,
+      references,
+      deletion,
+      keep: 2,
+      apply: false,
+    });
+    if (!result.ok) throw new Error(result.error.message);
+
+    expect(result.value).toMatchObject({
+      keep: 2,
+      applied: false,
+      repositoryPageTruncated: false,
+    });
+    expect(result.value.repositories.map((entry) => entry.repositoryId)).toEqual(['repo-a', 'repo-b']);
+    for (const entry of result.value.repositories) {
+      expect(entry).toMatchObject({ kept: 2, droppable: 1, blocked: 1, deleted: 0, truncated: false });
+      expect(entry.failures).toEqual([]);
+    }
+    // The reference source is asked about candidates only, never about the kept window.
+    expect(asked.filter((generationId) => generationId === generation(3).generationId)).toHaveLength(2);
+    expect(calls).toEqual([]);
+  });
+
+  it('deletes droppable generations on an apply pass and keeps blocked ones', async () => {
+    const { store } = fakeStore(four);
+    const { references } = fakeReferences([generation(3).generationId]);
+    const { inventory: repositories } = inventory(['repo-a', 'repo-b']);
+    const { deletion, calls } = fakeDeletionPort();
+
+    const result = await sweepStructuralGenerationRetention({
+      inventory: repositories,
+      store,
+      references,
+      deletion,
+      keep: 2,
+      apply: true,
+    });
+    if (!result.ok) throw new Error(result.error.message);
+
+    expect(result.value.applied).toBe(true);
+    expect(calls).toEqual([
+      { repositoryId: 'repo-a', generationId: generation(2).generationId },
+      { repositoryId: 'repo-b', generationId: generation(2).generationId },
+    ]);
+    for (const entry of result.value.repositories) {
+      expect(entry).toMatchObject({ droppable: 1, blocked: 1, deleted: 1 });
+    }
+  });
+
+  it('records a refused deletion and carries on with the remaining candidates', async () => {
+    const { store } = fakeStore(four);
+    const { references } = fakeReferences();
+    const { inventory: repositories } = inventory(['repo-a']);
+    const { deletion } = fakeDeletionPort((repositoryId, generationId) => (
+      generationId === generation(2).generationId
+        ? err(appError('CONFLICT', `${repositoryId} is still referenced`))
+        : ok({ deleted: true as const })
+    ));
+
+    const result = await sweepStructuralGenerationRetention({
+      inventory: repositories,
+      store,
+      references,
+      deletion,
+      keep: 1,
+      apply: true,
+    });
+    if (!result.ok) throw new Error(result.error.message);
+
+    const entry = result.value.repositories[0]!;
+    expect(entry).toMatchObject({ droppable: 3, deleted: 2 });
+    // The sweep continues, but never hides which candidate it failed to remove.
+    expect(entry.failures).toEqual([`${generation(2).generationId}: repo-a is still referenced`]);
+  });
+
+  it('reports a filled repository page as truncated instead of complete', async () => {
+    const { store } = fakeStore(four);
+    const { references } = fakeReferences();
+    const { inventory: repositories, calls } = inventory(
+      Array.from({ length: STRUCTURAL_RETENTION_SWEEP_LIMIT }, () => 'repo'),
+    );
+    const { deletion } = fakeDeletionPort();
+
+    const result = await sweepStructuralGenerationRetention({
+      inventory: repositories,
+      store,
+      references,
+      deletion,
+      keep: 2,
+      apply: false,
+    });
+    if (!result.ok) throw new Error(result.error.message);
+
+    expect(calls).toEqual([STRUCTURAL_RETENTION_SWEEP_LIMIT]);
+    expect(result.value.repositoryPageTruncated).toBe(true);
+  });
+
+  it('refuses a missing apply mode, an invalid keep and a malformed inventory', async () => {
+    const { store } = fakeStore(four);
+    const { references } = fakeReferences();
+    const { inventory: repositories } = inventory(['repo-a']);
+    const { deletion } = fakeDeletionPort();
+    const base = { inventory: repositories, store, references, deletion, keep: 2 };
+
+    expect(await sweepStructuralGenerationRetention({ ...base, apply: 'yes' as unknown as boolean }))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    expect(await sweepStructuralGenerationRetention({ ...base, apply: false, keep: 0 }))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    expect(await sweepStructuralGenerationRetention({
+      ...base,
+      apply: false,
+      inventory: {} as unknown as StructuralGenerationInventory,
+    })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 });

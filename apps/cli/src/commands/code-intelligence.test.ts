@@ -8,6 +8,7 @@ import {
   formatStructuralIndex,
   formatStructuralQuery,
   formatStructuralRetention,
+  formatStructuralRetentionSweep,
   formatStructuralReview,
   formatStructuralStatus,
   parseCodeImpactArgs,
@@ -207,6 +208,31 @@ describe('parseCodeRetentionArgs', () => {
     }
   });
 
+  it('sweeps with exactly one mode and a required keep', () => {
+    expect(parseCodeRetentionArgs(['sweep', '--keep', '2', '--dry-run'])).toEqual({
+      ok: true,
+      value: { kind: 'code-retention-sweep', keep: 2, apply: false, json: false },
+    });
+    expect(parseCodeRetentionArgs(['sweep', '--keep', '2', '--apply', '--json'])).toEqual({
+      ok: true,
+      value: { kind: 'code-retention-sweep', keep: 2, apply: true, json: true },
+    });
+    for (const args of [
+      ['sweep'],
+      ['sweep', '--keep', '2'],
+      ['sweep', '--dry-run'],
+      ['sweep', '--keep', '2', '--dry-run', '--apply'],
+      ['sweep', '--keep', '0', '--dry-run'],
+      ['sweep', '--keep', '1001', '--dry-run'],
+      ['sweep', '--keep', '2', '--dry-run', '--limit', '5'],
+      // The sweep walks every repository, so a checkout-scoped flag is a usage error.
+      ['sweep', '--keep', '2', '--dry-run', '--path', '/tmp/repo'],
+      ['sweep', '--keep', '2', '--dry-run', '--ref', 'refs/heads/main'],
+    ]) {
+      expect(parseCodeRetentionArgs(args)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
   it('accepts one full generation id and refuses anything else', () => {
     expect(parseCodeRetentionArgs(['delete', GENERATION])).toEqual({
       ok: true,
@@ -267,6 +293,66 @@ describe('code retention output', () => {
     );
     expect(ok).toBe(0);
     expect(lines.at(-1)).toBe(`deleted ${GENERATION}`);
+  });
+
+  it('prints the sweep and warns when either page was full', async () => {
+    const sweep = {
+      keep: 2,
+      applied: false,
+      repositories: [{
+        repositoryId: 'repo:v1:test',
+        kept: 2,
+        droppable: 1,
+        blocked: 0,
+        deleted: 0,
+        failures: [],
+        truncated: false,
+      }],
+      repositoryPageTruncated: false,
+    } as const;
+
+    const printed = formatStructuralRetentionSweep(sweep);
+    expect(printed).toContain('planned (dry-run) keep 2 repositories 1');
+    expect(printed).toContain('repo:v1:test kept 2 droppable 1 blocked 0 deleted 0');
+    expect(printed).not.toContain('more repositories may exist');
+
+    expect(formatStructuralRetentionSweep({ ...sweep, repositoryPageTruncated: true }))
+      .toContain('more repositories may exist');
+    expect(formatStructuralRetentionSweep({
+      ...sweep,
+      applied: true,
+      repositories: [{ ...sweep.repositories[0], deleted: 1, truncated: true }],
+    })).toContain('repo:v1:test may hold more generations');
+
+    const lines: string[] = [];
+    const write = (line: string): void => void lines.push(line);
+    expect(await runCodeCommand({ kind: 'code-retention-sweep', keep: 2, apply: false, json: false }, {}, write, write)).toBe(1);
+    expect(lines.at(-1)).toContain('not available');
+
+    const applied = await runCodeCommand(
+      { kind: 'code-retention-sweep', keep: 2, apply: true, json: false },
+      { retentionSweep: async () => sweep },
+      write,
+      write,
+    );
+    expect(applied).toBe(0);
+    expect(lines.at(-1)).toContain('repo:v1:test');
+
+    const failed = await runCodeCommand(
+      { kind: 'code-retention-sweep', keep: 2, apply: true, json: false },
+      {
+        retentionSweep: async () => ({
+          ...sweep,
+          applied: true,
+          repositories: [{ ...sweep.repositories[0], failures: [`${GENERATION}: still referenced`] }],
+        }),
+      },
+      write,
+      write,
+    );
+    // A refused deletion is a nonzero exit even though the other repositories were swept.
+    expect(failed).toBe(1);
+    expect(lines.at(-1)).toContain('still referenced');
   });
 });
 

@@ -33,7 +33,8 @@ const CODE_QUERY_USAGE = 'Usage: unified-mpc code query symbols|summary|callers|
   + ' [--limit <n>] [--json]';
 const CODE_RETENTION_USAGE = 'Usage: unified-mpc code retention plan --keep <n> [--limit <n>]'
   + ' [--path <root>] [--ref <ref>] [--json]'
-  + ' | code retention delete <generation-id> [--path <root>] [--ref <ref>] [--json]';
+  + ' | code retention delete <generation-id> [--path <root>] [--ref <ref>] [--json]'
+  + ' | code retention sweep --keep <n> (--dry-run | --apply) [--json]';
 const CODE_IMPACT_USAGE = 'Usage: unified-mpc code impact --base <ref> [--path <root>] [--ref <ref>]'
   + ' [--limit <n>] [--json]';
 // `code review` shares the parser with `code impact` but not its ceiling: the MCP tool and
@@ -66,7 +67,8 @@ export interface CodeQueryCommand {
 }
 
 export type CodeCommand = CodeIndexCommand | CodeQueryCommand | CodeImpactCommand
-  | CodeReviewCommand | CodeRetentionPlanCommand | CodeRetentionDeleteCommand | CodeStatusCommand;
+  | CodeReviewCommand | CodeRetentionPlanCommand | CodeRetentionDeleteCommand | CodeRetentionSweepCommand
+  | CodeStatusCommand;
 
 /**
  * `code status`: which structural generations this repository has stored.
@@ -122,6 +124,18 @@ export interface CodeRetentionDeleteCommand {
   readonly json: boolean;
 }
 
+/** `code retention sweep`: every repository in the store, not one identity. */
+export interface CodeRetentionSweepCommand {
+  readonly kind: 'code-retention-sweep';
+  readonly keep: number;
+  /** False is a dry run: the plan is printed and nothing is removed. */
+  readonly apply: boolean;
+  /** Always absent: the sweep walks the store, and `--path`/`--ref` are usage errors. */
+  readonly path?: undefined;
+  readonly ref?: undefined;
+  readonly json: boolean;
+}
+
 /** The answer shapes the command prints; the service owns the real ones. */
 export interface StructuralIndexReport {
   readonly generationId: string;
@@ -152,6 +166,24 @@ export interface StructuralRetentionReport {
 
 export interface StructuralDeletionReport {
   readonly generationId: string;
+}
+
+/** One repository's share of `code retention sweep`. */
+export interface StructuralRetentionSweepEntry {
+  readonly repositoryId: string;
+  readonly kept: number;
+  readonly droppable: number;
+  readonly blocked: number;
+  readonly deleted: number;
+  readonly failures: readonly string[];
+  readonly truncated: boolean;
+}
+
+export interface StructuralRetentionSweepReport {
+  readonly keep: number;
+  readonly applied: boolean;
+  readonly repositories: readonly StructuralRetentionSweepEntry[];
+  readonly repositoryPageTruncated: boolean;
 }
 
 /** One stored generation, as `code status` lists it. */
@@ -568,9 +600,52 @@ function parseRetentionDelete(args: readonly string[]): Result<CodeRetentionDele
   });
 }
 
-export function parseCodeRetentionArgs(args: readonly string[]): Result<CodeRetentionPlanCommand | CodeRetentionDeleteCommand> {
+/** `code retention sweep --keep <n> --dry-run|--apply`: every repository, one bounded pass. */
+function parseRetentionSweep(args: readonly string[]): Result<CodeRetentionSweepCommand> {
+  let keep: number | undefined;
+  let apply: boolean | undefined;
+  let json = false;
+  let index = 0;
+  while (index < args.length) {
+    const argument = args[index]!;
+    if (argument === '--json') {
+      if (json) return err(appError('INVALID_INPUT', CODE_RETENTION_USAGE));
+      json = true;
+      index += 1;
+      continue;
+    }
+    // Exactly one mode, never defaulted: the verb must not become a mutation by omission.
+    if (argument === '--dry-run' || argument === '--apply') {
+      if (apply !== undefined) return err(appError('INVALID_INPUT', CODE_RETENTION_USAGE));
+      apply = argument === '--apply';
+      index += 1;
+      continue;
+    }
+    if (argument === '--keep') {
+      if (keep !== undefined) return err(appError('INVALID_INPUT', CODE_RETENTION_USAGE));
+      const read = readValue(args, index, CODE_RETENTION_USAGE);
+      if (!read.ok) return read;
+      if (!/^\d+$/.test(read.value.value)) return err(appError('INVALID_INPUT', CODE_RETENTION_USAGE));
+      const parsed = Number(read.value.value);
+      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_RETENTION_KEEP) {
+        return err(appError('INVALID_INPUT', `--keep must be an integer between 1 and ${MAX_RETENTION_KEEP}`));
+      }
+      keep = parsed;
+      index = read.value.next;
+      continue;
+    }
+    return err(appError('INVALID_INPUT', CODE_RETENTION_USAGE));
+  }
+  if (keep === undefined || apply === undefined) return err(appError('INVALID_INPUT', CODE_RETENTION_USAGE));
+  return ok({ kind: 'code-retention-sweep', keep, apply, json });
+}
+
+export function parseCodeRetentionArgs(
+  args: readonly string[],
+): Result<CodeRetentionPlanCommand | CodeRetentionDeleteCommand | CodeRetentionSweepCommand> {
   if (args[0] === 'plan') return parseRetentionPlan(args.slice(1));
   if (args[0] === 'delete') return parseRetentionDelete(args.slice(1));
+  if (args[0] === 'sweep') return parseRetentionSweep(args.slice(1));
   return err(appError('INVALID_INPUT', CODE_RETENTION_USAGE));
 }
 
@@ -756,6 +831,27 @@ export function formatStructuralDeletion(report: StructuralDeletionReport): stri
   return `deleted ${report.generationId}`;
 }
 
+export function formatStructuralRetentionSweep(report: StructuralRetentionSweepReport): string {
+  const mode = report.applied ? 'applied' : 'planned (dry-run)';
+  const lines = [
+    `structural retention sweep ${mode} keep ${report.keep} repositories ${report.repositories.length}`,
+  ];
+  for (const entry of report.repositories) {
+    lines.push(`  ${entry.repositoryId} kept ${entry.kept} droppable ${entry.droppable}`
+      + ` blocked ${entry.blocked} deleted ${entry.deleted}`
+      + `${entry.failures.length === 0 ? '' : ` failures ${entry.failures.length}`}`);
+    for (const failure of entry.failures) lines.push(`    failed ${failure}`);
+  }
+  // A filled page cannot name everything, so the report must not read as a complete sweep.
+  if (report.repositoryPageTruncated) {
+    lines.push('truncated: more repositories may exist beyond the page this sweep inspected');
+  }
+  for (const entry of report.repositories) {
+    if (entry.truncated) lines.push(`truncated: ${entry.repositoryId} may hold more generations beyond its page`);
+  }
+  return lines.join('\n');
+}
+
 /** `code impact`: the changed files, then what the stored evidence says they touch. */
 export function formatStructuralImpact(report: StructuralImpactReport): string {
   const { changeSet, impact } = report;
@@ -852,6 +948,10 @@ export interface CodeCommandDependencies {
     readonly ref: string;
     readonly generationId: string;
   }): Promise<StructuralDeletionReport>;
+  retentionSweep?(input: {
+    readonly keep: number;
+    readonly apply: boolean;
+  }): Promise<StructuralRetentionSweepReport>;
   impact?(input: {
     readonly path: string;
     readonly baseRef: string;
@@ -930,6 +1030,20 @@ export async function runCodeCommand(
       const report = await dependencies.retentionDelete({ path, ref, generationId: command.generationId });
       write(command.json ? JSON.stringify(report, null, 2) : formatStructuralDeletion(report));
       return 0;
+    } catch (error) {
+      writeError(error instanceof Error ? error.message : String(error));
+      return 1;
+    }
+  }
+  if (command.kind === 'code-retention-sweep') {
+    if (dependencies.retentionSweep === undefined) {
+      writeError('Structural retention service is not available');
+      return 1;
+    }
+    try {
+      const report = await dependencies.retentionSweep({ keep: command.keep, apply: command.apply });
+      write(command.json ? JSON.stringify(report, null, 2) : formatStructuralRetentionSweep(report));
+      return report.repositories.every((entry) => entry.failures.length === 0) ? 0 : 1;
     } catch (error) {
       writeError(error instanceof Error ? error.message : String(error));
       return 1;

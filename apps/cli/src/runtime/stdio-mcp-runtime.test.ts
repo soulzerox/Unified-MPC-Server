@@ -1299,9 +1299,14 @@ describe('stdio MCP runtime', () => {
       await expect(runtime.activeWorkspaceScopeProvider()).resolves.toEqual({
         workspaceId: aliasedWorkspace.id,
         rootPath: aliasedWorkspace.rootPath,
+        realRootPath: aliasedWorkspace.realRootPath,
       });
       await expect(runtime.activeWorkspaceScopesProvider()).resolves.toEqual([
-        expect.objectContaining({ workspaceId: aliasedWorkspace.id, rootPath: aliasedWorkspace.rootPath }),
+        expect.objectContaining({
+          workspaceId: aliasedWorkspace.id,
+          rootPath: aliasedWorkspace.rootPath,
+          realRootPath: aliasedWorkspace.realRootPath,
+        }),
       ]);
     } finally {
       await runtime.close();

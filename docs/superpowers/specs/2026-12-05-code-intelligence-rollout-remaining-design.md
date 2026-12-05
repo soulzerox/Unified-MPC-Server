@@ -2,7 +2,7 @@
 
 ## Scope
 
-Rollout list of #131 has three items without a landed slice:
+Two items of the #131 rollout list have no landed slice:
 
 - 13: integrate the #13 resource admission path with structural indexing.
 - 14: reference-aware cleanup (landed as `code retention sweep`, #1125/#1126).
@@ -26,7 +26,8 @@ would add code that cannot refuse the overlap it is meant to prevent.
 Two honest options:
 
 - **A — durable cross-process lease.** Use the existing database-backed heavy-job queue
-  (`SqliteHeavyJobQueueRepository`, `HeavyJobQueue`) to enqueue an indexing job, drain it in the
+  (`SqliteHeavyJobQueueRepository`, which implements the `HeavyJobQueueStore` port in
+  `packages/workspace/src/heavy-job-queue.ts`) to enqueue an indexing job, drain it in the
   invoking process, and release on exit, so a second process observes the held lease. This is the
   only option that gates a standalone CLI run, and it needs queue semantics for a job whose runner
   is the caller.
@@ -51,11 +52,16 @@ Whichever is chosen, acceptance criteria for the follow-up slice:
 
 ## Item 16: no Graft source is vendored
 
-No Graft source, notice file, or vendored directory exists in this repository, so there is nothing to
+No Graft source, notice file, or Graft-derived file exists in this repository, so there is nothing to
 attribute and no upstream commit to pin. Criterion 16 becomes applicable only when the first copied or
 substantially derived Graft file lands. At that point the slice must add the MIT notice, the upstream
 repository and source commit for each ported file, and a documented upstream-diff process. Writing
 provenance tooling now would have no input to read.
+
+The repository does already have one vendoring precedent to copy rather than invent:
+`packages/thai-rag/contract/` is a verbatim copy pinned by `PROVENANCE.json`, guarded by a corpus test
+that fails when a vendored file is edited without updating the manifest (`VENDORED.md`,
+`provider-contract.corpus.test.ts`). A Graft slice can reuse that shape instead of designing a new one.
 
 ## Non-goals
 

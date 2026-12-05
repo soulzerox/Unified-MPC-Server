@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -1469,6 +1469,43 @@ describe('MCP tool registry', () => {
       expect(capabilityCalls).toHaveLength(0);
     } finally {
       await Promise.all([rm(rootA, { recursive: true, force: true }), rm(rootB, { recursive: true, force: true })]);
+    }
+  });
+
+  it('routes a path spelled with the canonical real root to its active workspace', async () => {
+    const realRoot = await realpath(await mkdtemp(path.join(tmpdir(), 'unified-mpc-real-')));
+    const aliasParent = await mkdtemp(path.join(tmpdir(), 'unified-mpc-alias-'));
+    const aliasRoot = path.join(aliasParent, 'alias');
+    await symlink(realRoot, aliasRoot, 'dir');
+    try {
+      const fileWrites: Array<{ workspaceId: string | undefined; path: string }> = [];
+      const services = {
+        workspaceInfo: {
+          info: async (_actor: unknown, workspaceId: string) => workspaceId === 'workspace-a'
+            ? ok({ id: workspaceId, rootPath: aliasRoot, realRootPath: realRoot })
+            : err(appError('WORKSPACE_NOT_FOUND', 'missing workspace')),
+        },
+        file: {
+          async writeFile(_actor: unknown, workspaceId: string | undefined, request: { path: string }): Promise<ReturnType<typeof ok>> {
+            fileWrites.push({ workspaceId, path: request.path });
+            return ok({ path: request.path, bytesWritten: 1 });
+          },
+        } as unknown as McpApplicationServices['file'],
+      } as unknown as McpApplicationServices;
+      const registry = new ToolRegistry(services, actor, {
+        activeWorkspaceScopesProvider: async (): Promise<readonly WorkspaceScope[]> => [
+          { workspaceId: 'workspace-a', rootPath: aliasRoot, realRootPath: realRoot },
+        ],
+        hostMutationApprovalProvider: approveMutation,
+      });
+      // The request names the canonical spelling, which is not lexically under
+      // `rootPath`; scope matching has to accept it instead of denying the call.
+      const target = path.join(realRoot, 'note.txt');
+      const response = await registry.invoke('write_file', { path: target, content: 'x' });
+      expect(response.isError).not.toBe(true);
+      expect(fileWrites).toEqual([{ workspaceId: 'workspace-a', path: target }]);
+    } finally {
+      await Promise.all([rm(realRoot, { recursive: true, force: true }), rm(aliasParent, { recursive: true, force: true })]);
     }
   });
 

@@ -3078,10 +3078,18 @@ function commonActiveWorkspaceScope(scopes: readonly WorkspaceScope[], candidate
 }
 
 function mostSpecificActiveWorkspaceScope(scopes: readonly WorkspaceScope[], candidate: string): WorkspaceScope | null {
-  const matches = scopes
-    .filter((scope) => isAbsoluteActivityPath(scope.rootPath) && activityPathContains(scope.rootPath, candidate))
-    .sort((left, right) => normalizedActivityPath(right.rootPath).length - normalizedActivityPath(left.rootPath).length);
-  return matches[0] ?? null;
+  // A registered root can be spelled two ways (`rootPath` and its canonical
+  // `realRootPath`). A request may name either, so match both and rank by the
+  // spelling that actually contained the candidate.
+  const matches: Array<{ readonly scope: WorkspaceScope; readonly baseLength: number }> = [];
+  for (const scope of scopes) {
+    for (const root of [scope.rootPath, scope.realRootPath]) {
+      if (root === undefined || !isAbsoluteActivityPath(root) || !activityPathContains(root, candidate)) continue;
+      matches.push({ scope, baseLength: normalizedActivityPath(root).length });
+    }
+  }
+  matches.sort((left, right) => right.baseLength - left.baseLength);
+  return matches[0]?.scope ?? null;
 }
 
 function registeredWorkspaceScopes(value: unknown): WorkspaceScope[] {
@@ -3090,8 +3098,11 @@ function registeredWorkspaceScopes(value: unknown): WorkspaceScope[] {
   for (const entry of value) {
     if (!isRecord(entry)) continue;
     const workspaceId = readTrimmedString(entry.id);
-    const rootPath = readTrimmedString(entry.realRootPath) ?? readTrimmedString(entry.rootPath);
-    if (workspaceId !== undefined && rootPath !== undefined) scopes.push({ workspaceId, rootPath });
+    const rootPath = readTrimmedString(entry.rootPath) ?? readTrimmedString(entry.realRootPath);
+    const realRootPath = readTrimmedString(entry.realRootPath);
+    if (workspaceId !== undefined && rootPath !== undefined) {
+      scopes.push({ workspaceId, rootPath, ...(realRootPath === undefined ? {} : { realRootPath }) });
+    }
   }
   return scopes;
 }

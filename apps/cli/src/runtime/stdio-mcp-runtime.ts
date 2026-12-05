@@ -445,7 +445,7 @@ export function createStdioMcpRuntime(
     if (current.archivedAt !== undefined && current.archivedAt !== null) {
       return { unavailable: { reason: 'workspace-archived', workspaceId: current.id } };
     }
-    return { scope: { workspaceId: current.id, rootPath: current.rootPath } };
+    return { scope: { workspaceId: current.id, rootPath: current.rootPath, realRootPath: current.realRootPath } };
   };
   // #297 S2d: one audit sink for the publish spend and the expiry sweep. It
   // must exist before `GitService` so a spend can always name its lease and
@@ -2232,7 +2232,7 @@ export function createStdioMcpRuntime(
       return 'scope' in resolved ? null : resolved.unavailable;
     },
     activeWorkspaceScopesProvider: async (): Promise<readonly WorkspaceScope[]> => (await activeWorkspaces())
-      .map((selected) => ({ workspaceId: selected.id, rootPath: selected.rootPath })),
+      .map((selected) => ({ workspaceId: selected.id, rootPath: selected.rootPath, realRootPath: selected.realRootPath })),
     codexToolsEnabled: parseBooleanSetting(settingsRepository.get(USER_SETTING_KEYS.codexToolsEnabled), DEFAULT_CODEX_TOOLS_ENABLED),
     ponytailMode: parsePonytailMode(settingsRepository.get(USER_SETTING_KEYS.ponytailMode), DEFAULT_PONYTAIL_MODE),
     toolAvailabilityService,

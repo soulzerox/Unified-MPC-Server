@@ -42,8 +42,8 @@ The newest-generation line of the **Structural Generations** card appends one su
 
 Reason counts are planned from the stored list, not from a full-store aggregate, because a skip is
 a property of one generation and summing across generations would double-count files re-indexed
-later. The suffix is short by design: the card names kinds, not paths. `code status` and the
-generation's own report remain the place to see the paths.
+later. The suffix is short by design: the card names kinds, not paths. The `code index` report
+remains the place to see the paths.
 
 No new endpoint, no new probe, no CLI change, no MCP change: `/api/structural-status` already
 carries the snapshot.

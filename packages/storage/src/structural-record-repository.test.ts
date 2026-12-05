@@ -1514,15 +1514,16 @@ describe('SqliteStructuralRecordStore repository inventory', () => {
       const written = await records.writeGeneration({
         identity,
         records: [record()],
-        skippedPaths: ['src/huge.log', 'src/image.bin'],
+        skippedPaths: ['src/huge.log', 'src/image.bin', 'src/unknown.dat'],
         skippedReasons: { 'src/huge.log': 'oversize', 'src/image.bin': 'unsupported-extension' },
       });
       if (!written.ok) throw new Error(written.error.message);
 
       const listed = await records.listRepositories({ limit: 10 });
       if (!listed.ok) throw new Error(listed.error.message);
+      // A reason-less skipped path adds to the count but no kind: the breakdown is sparse.
       expect(listed.value[0]!.latest).toMatchObject({
-        skippedCount: 2,
+        skippedCount: 3,
         skippedTruncated: false,
         skippedReasons: { 'unsupported-extension': 1, oversize: 1 },
       });

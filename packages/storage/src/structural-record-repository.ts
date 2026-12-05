@@ -166,7 +166,7 @@ function toRepositorySummary(row: RepositoryInventoryRow): StructuralRepositoryG
 function countSkippedReasons(
   skippedPaths: readonly string[] | undefined,
   reasons: Readonly<Record<string, StructuralSkipReason>> | undefined,
-): Readonly<Record<StructuralSkipReason, number>> | undefined {
+): Readonly<Partial<Record<StructuralSkipReason, number>>> | undefined {
   if (skippedPaths === undefined || reasons === undefined) return undefined;
   const counts: Partial<Record<StructuralSkipReason, number>> = {};
   for (const path of skippedPaths) {
@@ -174,7 +174,8 @@ function countSkippedReasons(
     if (reason === undefined) continue;
     counts[reason] = (counts[reason] ?? 0) + 1;
   }
-  return counts as Readonly<Record<StructuralSkipReason, number>>;
+  // Sparse on purpose: a path without a reason adds no kind, so absent keys mean "none", not 0.
+  return counts;
 }
 
 export interface SqliteStructuralRecordStoreOptions {

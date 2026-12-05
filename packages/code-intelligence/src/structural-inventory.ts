@@ -14,7 +14,7 @@ export interface StructuralRepositoryLatestGeneration {
   /** The stored skipped list was capped, so `skippedCount` is a floor. */
   readonly skippedTruncated?: boolean;
   /** Count per reason over the same capped list; absent means reasons were never recorded. */
-  readonly skippedReasons?: Readonly<Record<StructuralSkipReason, number>>;
+  readonly skippedReasons?: Readonly<Partial<Record<StructuralSkipReason, number>>>;
 }
 
 /** One repository's stored structural evidence, without reading any record. */

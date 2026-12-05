@@ -2597,11 +2597,14 @@ export class ToolRegistry {
     if (returnedWorkspaceId !== undefined && returnedWorkspaceId !== workspaceId) {
       return err(appError('PERMISSION_DENIED', `Explicit command workspaceId ${workspaceId} resolved to a different workspace`));
     }
-    const rootPath = readTrimmedString(info.value.realRootPath) ?? readTrimmedString(info.value.rootPath);
-    if (rootPath === undefined) {
+    const registeredRootPath = readTrimmedString(info.value.rootPath) ?? readTrimmedString(info.value.realRootPath);
+    const realRootPath = readTrimmedString(info.value.realRootPath) ?? registeredRootPath;
+    if (registeredRootPath === undefined || realRootPath === undefined) {
       return err(appError('PERMISSION_DENIED', `Explicit command workspaceId ${workspaceId} has no canonical workspace root`));
     }
-
+    // The fence validates against canonical truth, but the returned scope keeps
+    // both spellings so the binding step can accept a cwd that names either.
+    const rootPath = realRootPath;
     const requestedCwd = isRecord(input) ? readTrimmedString(input.cwd) : undefined;
     const pathApi = workspacePathApi(rootPath);
     const candidateCwd = requestedCwd === undefined
@@ -2618,7 +2621,7 @@ export class ToolRegistry {
         ));
       }
     }
-    return ok({ workspaceId, rootPath });
+    return ok({ workspaceId, rootPath: registeredRootPath, realRootPath });
   }
 
   private async resolveActiveWorkspaceScope(workspaceId?: string): Promise<WorkspaceScope | null> {
@@ -3415,6 +3418,32 @@ function startGoalMutationFenceHeartbeat(
 }
 
 type CommandScopeBinding = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly message: string };
+
+interface ActiveWorkspaceRoot {
+  readonly pathApi: typeof path.win32;
+  readonly normalizedRoot: string;
+}
+
+// A registered root can be spelled two ways (`rootPath` and its canonical
+// `realRootPath`). Every path-bearing command check has to reach the same
+// project through either spelling.
+function usableActiveWorkspaceRoots(scope: WorkspaceScope): ActiveWorkspaceRoot[] {
+  const roots: ActiveWorkspaceRoot[] = [];
+  const seen = new Set<string>();
+  for (const raw of [scope.rootPath, scope.realRootPath]) {
+    const rootPath = readTrimmedString(raw);
+    if (rootPath === undefined) continue;
+    const pathApi = workspacePathApi(rootPath);
+    if (!pathApi.isAbsolute(rootPath)) continue;
+    const normalizedRoot = pathApi.resolve(rootPath);
+    const key = pathApi === path.win32 ? normalizedRoot.toLowerCase() : normalizedRoot;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    roots.push({ pathApi, normalizedRoot });
+  }
+  return roots;
+}
+
 function bindCommandExecutionToActiveWorkspace(
   toolName: string,
   input: unknown,
@@ -3428,19 +3457,35 @@ function bindCommandExecutionToActiveWorkspace(
     const operation = readTrimmedString(input.operation) ?? 'run';
     if (operation !== 'run') return { ok: true, value: input };
   }
-  const rootPath = readTrimmedString(activeWorkspaceScope.rootPath);
-  if (rootPath === undefined) return { ok: false, message: 'Host active workspace root is invalid' };
-  const pathApi = workspacePathApi(rootPath);
-  if (!pathApi.isAbsolute(rootPath)) return { ok: false, message: 'Host active workspace root is invalid' };
-  const normalizedRoot = pathApi.resolve(rootPath);
+  const roots = usableActiveWorkspaceRoots(activeWorkspaceScope);
+  const primary = roots[0];
+  if (primary === undefined) return { ok: false, message: 'Host active workspace root is invalid' };
   if (nativePathTool) {
     const metadata = isRecord(input.metadata) ? input.metadata : {};
-    return { ok: true, value: { ...input, metadata: { ...metadata, [CAPABILITY_ACTIVE_WORKSPACE_ROOT_METADATA_KEY]: normalizedRoot } } };
+    return { ok: true, value: { ...input, metadata: { ...metadata, [CAPABILITY_ACTIVE_WORKSPACE_ROOT_METADATA_KEY]: primary.normalizedRoot } } };
   }
   const requestedCwd = input.cwd === undefined ? undefined : readTrimmedString(input.cwd);
   if (input.cwd !== undefined && requestedCwd === undefined) return { ok: false, message: 'Command working directory is invalid' };
-  const normalizedCwd = requestedCwd === undefined ? normalizedRoot : pathApi.resolve(normalizedRoot, requestedCwd);
-  const insideActiveWorkspace = scopePathContains(pathApi, normalizedRoot, normalizedCwd);
+  let normalizedCwd = primary.normalizedRoot;
+  let containingRoot: ActiveWorkspaceRoot | undefined = primary;
+  if (requestedCwd !== undefined) {
+    normalizedCwd = primary.pathApi.resolve(primary.normalizedRoot, requestedCwd);
+    if (!scopePathContains(primary.pathApi, primary.normalizedRoot, normalizedCwd)) {
+      containingRoot = undefined;
+      if (isAbsoluteActivityPath(requestedCwd)) {
+        for (const root of roots) {
+          if (root === primary) continue;
+          const candidate = root.pathApi.resolve(root.normalizedRoot, requestedCwd);
+          if (scopePathContains(root.pathApi, root.normalizedRoot, candidate)) {
+            normalizedCwd = candidate;
+            containingRoot = root;
+            break;
+          }
+        }
+      }
+    }
+  }
+  const insideActiveWorkspace = containingRoot !== undefined;
   if (strictWorkspaceIdentity && !insideActiveWorkspace) {
     return {
       ok: false,
@@ -3449,12 +3494,12 @@ function bindCommandExecutionToActiveWorkspace(
   }
   if (toolName === 'process_start') return { ok: true, value: { ...input, cwd: normalizedCwd } };
   const metadata = isRecord(input.metadata) ? input.metadata : {};
-  if (!insideActiveWorkspace) {
+  if (containingRoot === undefined) {
     const unscopedMetadata = { ...metadata };
     delete unscopedMetadata[CAPABILITY_ACTIVE_WORKSPACE_ROOT_METADATA_KEY];
     return { ok: true, value: { ...input, cwd: normalizedCwd, metadata: unscopedMetadata } };
   }
-  return { ok: true, value: { ...input, cwd: normalizedCwd, metadata: { ...metadata, [CAPABILITY_ACTIVE_WORKSPACE_ROOT_METADATA_KEY]: normalizedRoot } } };
+  return { ok: true, value: { ...input, cwd: normalizedCwd, metadata: { ...metadata, [CAPABILITY_ACTIVE_WORKSPACE_ROOT_METADATA_KEY]: containingRoot.normalizedRoot } } };
 }
 
 function scopePathContains(pathApi: typeof path.win32, root: string, candidate: string): boolean {

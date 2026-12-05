@@ -1732,6 +1732,44 @@ describe('MCP tool registry', () => {
     expect(capabilityCalls[1]).toMatchObject({ tool: 'wsl_exec', input: { cwd: 'E:\\project-a', metadata: { 'unified-mpc.activeWorkspaceRoot.v1': 'E:\\project-a' } } });
   });
 
+  it('anchors Shell cwd through either registered root spelling', async () => {
+    const realRoot = await realpath(await mkdtemp(path.join(tmpdir(), 'unified-mpc-cwd-real-')));
+    const aliasParent = await mkdtemp(path.join(tmpdir(), 'unified-mpc-cwd-alias-'));
+    const aliasRoot = path.join(aliasParent, 'alias');
+    await symlink(realRoot, aliasRoot, 'dir');
+    try {
+      const capabilityCalls: Array<{ tool: string; input: Record<string, unknown> }> = [];
+      const registry = new ToolRegistry({
+        workspaceInfo: {
+          async info(_actor: unknown, workspaceId: string): Promise<ReturnType<typeof ok> | ReturnType<typeof err>> {
+            return workspaceId === 'workspace-a'
+              ? ok({ id: workspaceId, rootPath: aliasRoot, realRootPath: realRoot })
+              : err(appError('WORKSPACE_NOT_FOUND', 'missing workspace'));
+          },
+        },
+        capabilities: { async execute(tool, input): Promise<ReturnType<typeof ok>> { capabilityCalls.push({ tool, input: input as Record<string, unknown> }); return ok({ accepted: true }); } },
+      }, actor, {
+        activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope | null> => ({ workspaceId: 'workspace-a', rootPath: aliasRoot, realRootPath: realRoot }),
+        hostMutationApprovalProvider: approveMutation,
+      });
+      const nested = path.join(realRoot, 'src');
+      await mkdir(nested);
+      for (const cwd of [realRoot, aliasRoot, nested]) {
+        const result = await registry.invoke('shell', {
+          workspaceId: 'workspace-a', operation: 'run', executable: 'node', arguments: ['script.js'], cwd, userConfirmed: true,
+        });
+        expect(result, cwd).not.toMatchObject({ isError: true });
+      }
+      expect(capabilityCalls.map((call) => [call.input.cwd, (call.input.metadata as Record<string, unknown> | undefined)?.['unified-mpc.activeWorkspaceRoot.v1']])).toEqual([
+        [realRoot, realRoot],
+        [aliasRoot, aliasRoot],
+        [nested, realRoot],
+      ]);
+    } finally {
+      await Promise.all([rm(realRoot, { recursive: true, force: true }), rm(aliasParent, { recursive: true, force: true })]);
+    }
+  });
+
   it('lets a host-native exact-action approval veto risky execution while scoped recoverable auto-delete stays non-interactive', async () => {
     const rootPath = path.resolve(tmpdir(), 'unified-mpc-policy-fixture');
     let hostApproved = false;

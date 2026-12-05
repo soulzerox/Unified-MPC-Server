@@ -13,6 +13,7 @@ const mandatoryCases = [
   ['process_start', { workspaceId: 'workspace-1', executable: 'node', args: ['script.js'] }, 'EXECUTE', 'execute'],
   ['codex_run', { workspaceId: 'workspace-1', instruction: 'edit the project' }, 'EXECUTE', 'opaque_mutation'],
   ['mcp_call', { server: 'child', tool: 'write', arguments: { path: 'a.txt' } }, 'DANGEROUS', 'opaque_mutation'],
+  ['code_index', { workspaceId: 'workspace-1' }, 'WRITE', 'bounded_write'],
   ['rag_adopt_legacy_index', { workspaceId: 'workspace-1', dryRun: false }, 'WRITE', 'bounded_write'],
   ['rag_memory_reconcile', { workspaceId: 'workspace-1', dryRun: false }, 'WRITE', 'bounded_write'],
   ['rag_code_reconcile', { workspaceId: 'workspace-1', dryRun: false }, 'WRITE', 'bounded_write'],

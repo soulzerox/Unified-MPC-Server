@@ -110,7 +110,7 @@ import {
   assertStorageIdentitySafe,
   DEFERRED_CLOSURE_OPERATION_KINDS,
 } from '@unified-mpc/storage';
-import { ArtifactQuarantineStore, CanonicalManifestStore, CanonicalRefStore, GcLeaseStore, GoalOverlayStore, IndexJobLedger, ProviderGenerationLedger, RevisionPinRegistry, SecretPolicy, WorkspacePathGuard, WorkspaceService, boundCanonicalStatusReport, canonicalRevisionList, canonicalStatus, gcStatus, pinGoalBaseAtCommit, sharedProcessResourceAdmissionController, type Workspace } from '@unified-mpc/workspace';
+import { ArtifactQuarantineStore, CanonicalManifestStore, CanonicalRefStore, GcLeaseStore, GoalOverlayStore, IndexJobLedger, ProviderGenerationLedger, RevisionPinRegistry, SecretPolicy, WorkspacePathGuard, WorkspaceService, boundCanonicalStatusReport, canonicalRevisionList, canonicalStatus, gcStatus, isHostPathWithin, pinGoalBaseAtCommit, sharedProcessResourceAdmissionController, type Workspace } from '@unified-mpc/workspace';
 import { appError, err, ok, type GoalRecord, type RepositoryMergePolicy, type Result, type WorkspaceAdmissionReceipt, type WorkspaceSourceEvidenceIdentity } from '@unified-mpc/domain';
 import {
   DEFAULT_INDEX_STATUS_TIMEOUT_MS,
@@ -1929,6 +1929,20 @@ export function createStdioMcpRuntime(
           });
           if (root === undefined) {
             return err(appError('WORKSPACE_NOT_FOUND', `workspace ${input.workspaceId} was not found`));
+          }
+          // The tool's containment check is lexical, and a symlink inside a workspace can
+          // still point at another repository. The writer reads that tree, so resolve both
+          // sides before indexing and refuse an escape the read tools would not observe.
+          if (input.path !== undefined) {
+            const workspaceRow = await workspaceRepository.get(input.workspaceId);
+            const registeredRoot = workspaceRow === null ? undefined : workspaceRow.realRootPath || workspaceRow.rootPath;
+            const [resolvedRoot, resolvedRegistered] = await Promise.all([
+              fs.promises.realpath(root).catch(() => undefined),
+              registeredRoot === undefined ? Promise.resolve(undefined) : fs.promises.realpath(registeredRoot).catch(() => undefined),
+            ]);
+            if (resolvedRoot === undefined || resolvedRegistered === undefined || !isHostPathWithin(resolvedRegistered, resolvedRoot)) {
+              return err(appError('PATH_OUTSIDE_WORKSPACE', 'structural indexing path resolves outside the workspace root'));
+            }
           }
           // Indexing needs a promoted identity, and the generation is addressed by that
           // identity, so the reported ref and commit are the ones that were stored.

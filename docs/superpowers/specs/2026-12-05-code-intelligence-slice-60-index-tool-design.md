@@ -16,7 +16,11 @@ that controller would have added code that cannot refuse the overlap it exists t
 
 - `code_index` (`WRITE`, non-destructive) takes `workspaceId` and/or an absolute `path`, plus an
   optional `ref`, resolved exactly like the read tools. It stores one generation and returns the
-  same fields `code index` prints.
+  same fields `code index` prints. The mutation policy classifies it as a bounded write beside
+  `rag_code_index`, so it is not forced through the fail-closed opaque/destructive path.
+- An absolute `path` is checked lexically by the tool and again after `realpath` by the runtime,
+  against the workspace's real root. A symlink inside a workspace that points at another repository
+  would otherwise let a writer read a tree the read tools never open.
 - The port is `codeIntelligence.index`, optional like `review`: a runtime with no structural store
   leaves the tool advertised but refusing with a recoverable `INTERNAL_ERROR` instead of pretending
   to index.
@@ -41,6 +45,13 @@ that controller would have added code that cannot refuse the overlap it exists t
 - `tool-runtime-contract.test.ts` proves the advertised tool reaches `codeIntelligence.index`.
 - `mutation-inventory.test.ts` keeps the new writer inside the reviewed matrix; `docs:tools`
   regenerates the contract inventory.
+
+## Known limit
+
+The MCP abort signal is not threaded into indexing: `indexStructuralWorkspace` has no abort seam,
+so a cancelled request finishes its pass and releases the heavy lease only then. The `finally` also
+releases it on a store refusal or throw. Adding cancellation means giving structural discovery an
+abort seam first, which is its own slice.
 
 ## Non-goals
 

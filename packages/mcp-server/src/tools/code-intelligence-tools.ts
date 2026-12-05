@@ -296,7 +296,8 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
       description: `Store one structural generation for a promoted canonical ref of a workspace, so code_query, `
         + 'code_impact and code_review_evidence have something to read. Indexing needs a clean worktree whose '
         + 'HEAD is the ref\'s commit: a dirty tree or a moved HEAD is refused, never indexed from a guess. '
-        + '`ref` defaults to the checkout\'s own branch ref when omitted. `workspaceId` may be omitted only when '
+        + '`ref` defaults to `refs/remotes/origin/main` when omitted, so a feature checkout must name its own '
+        + 'promoted ref or the call refuses because HEAD is not that commit. `workspaceId` may be omitted only when '
         + '`path` is an absolute path inside a registered workspace, and `path` alongside `workspaceId` must stay '
         + 'inside it. Bounded: the tree is read once; `skippedPaths` lists files with no readable source extension '
         + 'and is capped, and `skippedTruncated` says the list was capped. The call is admitted under the shared '

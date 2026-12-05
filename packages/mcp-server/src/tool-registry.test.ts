@@ -1789,6 +1789,43 @@ describe('MCP tool registry', () => {
     }
   });
 
+  it('gives Process start the canonical cwd when the workspace is registered by alias', async () => {
+    const realRoot = await realpath(await mkdtemp(path.join(tmpdir(), 'unified-mpc-proc-real-')));
+    const aliasParent = await mkdtemp(path.join(tmpdir(), 'unified-mpc-proc-alias-'));
+    const aliasRoot = path.join(aliasParent, 'alias');
+    await symlink(realRoot, aliasRoot, 'dir');
+    try {
+      await mkdir(path.join(realRoot, 'src'));
+      const cwds: Array<string | undefined> = [];
+      const registry = new ToolRegistry({
+        workspaceInfo: {
+          async info(_actor: unknown, workspaceId: string): Promise<ReturnType<typeof ok>> {
+            return ok({ id: workspaceId, rootPath: aliasRoot, realRootPath: realRoot });
+          },
+        },
+        process: {
+          async start(_actor: unknown, _workspaceId: string, request: { readonly cwd?: string }): Promise<ReturnType<typeof ok>> {
+            cwds.push(request.cwd);
+            return ok({ processId: 'p1' });
+          },
+        } as McpApplicationServices['process'],
+      }, actor, {
+        activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope | null> => ({ workspaceId: 'workspace-a', rootPath: aliasRoot, realRootPath: realRoot }),
+      });
+      // ProcessService realpaths the workspace root before its lexical cwd check,
+      // so the alias spelling would be refused as outside the workspace.
+      for (const cwd of [undefined, aliasRoot, path.join(aliasRoot, 'src')]) {
+        const result = await registry.invoke('process_start', {
+          workspaceId: 'workspace-a', executable: 'node', args: ['script.js'], ...(cwd === undefined ? {} : { cwd }),
+        });
+        expect(result, String(cwd)).not.toMatchObject({ isError: true });
+      }
+      expect(cwds).toEqual([realRoot, realRoot, path.join(realRoot, 'src')]);
+    } finally {
+      await Promise.all([rm(realRoot, { recursive: true, force: true }), rm(aliasParent, { recursive: true, force: true })]);
+    }
+  });
+
   it('lets a host-native exact-action approval veto risky execution while scoped recoverable auto-delete stays non-interactive', async () => {
     const rootPath = path.resolve(tmpdir(), 'unified-mpc-policy-fixture');
     let hostApproved = false;

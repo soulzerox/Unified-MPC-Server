@@ -3437,6 +3437,9 @@ type CommandScopeBinding = { readonly ok: true; readonly value: unknown } | { re
 interface ActiveWorkspaceRoot {
   readonly pathApi: typeof path.win32;
   readonly normalizedRoot: string;
+  // The other spelling of the same project, when both were supplied. Used to
+  // hand `process_start` a cwd the process guard can verify.
+  readonly canonicalRoot?: string;
 }
 
 // A registered root can be spelled two ways (`rootPath` and its canonical
@@ -3445,6 +3448,7 @@ interface ActiveWorkspaceRoot {
 function usableActiveWorkspaceRoots(scope: WorkspaceScope): ActiveWorkspaceRoot[] {
   const roots: ActiveWorkspaceRoot[] = [];
   const seen = new Set<string>();
+  const realRootPath = readTrimmedString(scope.realRootPath);
   for (const raw of [scope.rootPath, scope.realRootPath]) {
     const rootPath = readTrimmedString(raw);
     if (rootPath === undefined) continue;
@@ -3454,7 +3458,12 @@ function usableActiveWorkspaceRoots(scope: WorkspaceScope): ActiveWorkspaceRoot[
     const key = pathApi === path.win32 ? normalizedRoot.toLowerCase() : normalizedRoot;
     if (seen.has(key)) continue;
     seen.add(key);
-    roots.push({ pathApi, normalizedRoot });
+    // Keep the canonical partner so a command cwd can be returned in the form
+    // the process guard resolves. `realRootPath` is canonical by definition.
+    const canonicalRoot = realRootPath === undefined || realRootPath === rootPath
+      ? undefined
+      : workspacePathApi(realRootPath).resolve(realRootPath);
+    roots.push({ pathApi, normalizedRoot, ...(canonicalRoot === undefined ? {} : { canonicalRoot }) });
   }
   return roots;
 }
@@ -3507,7 +3516,13 @@ function bindCommandExecutionToActiveWorkspace(
       message: `Explicit command workspaceId ${activeWorkspaceScope.workspaceId} does not contain the requested working directory`,
     };
   }
-  if (toolName === 'process_start') return { ok: true, value: { ...input, cwd: normalizedCwd } };
+  if (toolName === 'process_start') {
+    // ProcessService verifies the cwd through WorkspacePathGuard, which realpaths
+    // the workspace root but compares the cwd lexically, so an alias-spelled cwd
+    // is rejected as outside even though it names the same project.
+    const cwd = containingRoot === undefined ? normalizedCwd : canonicalCommandCwd(containingRoot, normalizedCwd);
+    return { ok: true, value: { ...input, cwd } };
+  }
   const metadata = isRecord(input.metadata) ? input.metadata : {};
   if (containingRoot === undefined) {
     const unscopedMetadata = { ...metadata };
@@ -3515,6 +3530,12 @@ function bindCommandExecutionToActiveWorkspace(
     return { ok: true, value: { ...input, cwd: normalizedCwd, metadata: unscopedMetadata } };
   }
   return { ok: true, value: { ...input, cwd: normalizedCwd, metadata: { ...metadata, [CAPABILITY_ACTIVE_WORKSPACE_ROOT_METADATA_KEY]: containingRoot.normalizedRoot } } };
+}
+
+function canonicalCommandCwd(root: ActiveWorkspaceRoot, cwd: string): string {
+  if (root.canonicalRoot === undefined) return cwd;
+  const relative = root.pathApi.relative(root.normalizedRoot, cwd);
+  return relative === '' ? root.canonicalRoot : root.pathApi.resolve(root.canonicalRoot, relative);
 }
 
 function scopePathContains(pathApi: typeof path.win32, root: string, candidate: string): boolean {

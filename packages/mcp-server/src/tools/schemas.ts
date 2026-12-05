@@ -213,6 +213,16 @@ export const codeReviewSchema = z.object({
   ...structuralQueryLocationSchema,
   baseRef: z.string().trim().min(1).max(1024),
 }).strict();
+/**
+ * Indexing takes no `limit`: it stores one generation for one promoted ref, so
+ * there is nothing to bound. `ref` may be omitted only when the checkout's own
+ * default ref resolves, exactly like the read tools.
+ */
+export const codeIndexSchema = z.object({
+  workspaceId: optionalWorkspaceIdSchema,
+  path: pathSchema.optional(),
+  ref: z.string().trim().min(1).max(1024).optional(),
+}).strict();
 export const workspaceActiveListSchema = z.object({}).strict();
 export const workspaceSelectionSchema = z.object({ workspaceId: workspaceIdSchema }).strict();
 export const workspaceRegisterSchema = z.object({

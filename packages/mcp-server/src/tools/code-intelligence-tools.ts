@@ -1,6 +1,16 @@
+import { randomUUID } from 'node:crypto';
+
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
-import { isAbsoluteHostPath, isForeignAbsolutePath, isHostPathWithin, resolveHostPath } from '@unified-mpc/workspace';
-import { codeImpactSchema, codeQuerySchema, codeReviewSchema } from './schemas.js';
+import {
+  DEFAULT_RAG_INDEX_ADMISSION_COST,
+  isAbsoluteHostPath,
+  isForeignAbsolutePath,
+  isHostPathWithin,
+  resolveHostPath,
+  tryAdmitRagIndex,
+  type ResourceAdmissionLease,
+} from '@unified-mpc/workspace';
+import { codeImpactSchema, codeIndexSchema, codeQuerySchema, codeReviewSchema } from './schemas.js';
 import {
   defineTool,
   missingService,
@@ -46,6 +56,7 @@ function workspaceContains(workspace: WorkspaceRoot, absolute: string): boolean 
 async function resolveWorkspaceId(
   context: McpToolContext,
   input: { readonly workspaceId?: string | undefined; readonly path?: string | undefined },
+  toolName: string,
 ): Promise<Result<string>> {
   const named = input.workspaceId?.trim();
   if (named !== undefined && named.length > 0) {
@@ -53,11 +64,11 @@ async function resolveWorkspaceId(
     // A relative path would be resolved against the server's working directory, not the
     // named workspace, so it cannot be contained and is refused instead of guessed at.
     if (!isAbsoluteHostPath(input.path)) {
-      return err(appError('INVALID_INPUT', 'code_query requires path to be an absolute host path when workspaceId is given'));
+      return err(appError('INVALID_INPUT', `${toolName} requires path to be an absolute host path when workspaceId is given`));
     }
     const info = context.services.workspaceInfo;
     if (info === undefined) {
-      return err(appError('INTERNAL_ERROR', 'code_query cannot resolve a workspace without the workspace service', true));
+      return err(appError('INTERNAL_ERROR', `${toolName} cannot resolve a workspace without the workspace service`, true));
     }
     let answered: Result<unknown>;
     try {
@@ -79,11 +90,11 @@ async function resolveWorkspaceId(
     if (input.path !== undefined && isForeignAbsolutePath(input.path)) {
       return err(appError('PATH_OUTSIDE_WORKSPACE', 'Path uses a foreign host syntax and is outside the workspace'));
     }
-    return err(appError('INVALID_INPUT', 'code_query requires workspaceId unless path is an absolute host path'));
+    return err(appError('INVALID_INPUT', `${toolName} requires workspaceId unless path is an absolute host path`));
   }
   const info = context.services.workspaceInfo;
   if (info === undefined || info.list === undefined) {
-    return err(appError('INTERNAL_ERROR', 'code_query cannot resolve a workspace without the workspace service', true));
+    return err(appError('INTERNAL_ERROR', `${toolName} cannot resolve a workspace without the workspace service`, true));
   }
   let listed: Result<unknown>;
   try {
@@ -144,7 +155,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
       handler: async (input) => {
         const service = context.services.codeIntelligence;
         if (service === undefined) return missingService();
-        const workspaceId = await resolveWorkspaceId(context, input);
+        const workspaceId = await resolveWorkspaceId(context, input, 'code_query');
         if (!workspaceId.ok) return workspaceId;
         const request: CodeQueryInput = input.query === 'symbols'
           ? {
@@ -260,7 +271,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
       handler: async (input) => {
         const service = context.services.codeIntelligence;
         if (service === undefined) return missingService();
-        const workspaceId = await resolveWorkspaceId(context, input);
+        const workspaceId = await resolveWorkspaceId(context, input, 'code_query');
         if (!workspaceId.ok) return workspaceId;
         const request: CodeImpactInput = {
           workspaceId: workspaceId.value,
@@ -278,6 +289,68 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
         if (outcome.ok) return ok(outcome.report);
         // Identity and store refusals are the caller's to fix (promote or index the ref).
         return err(appError('INVALID_INPUT', outcome.message));
+      },
+    }),
+    defineTool({
+      name: 'code_index',
+      description: `Store one structural generation for a promoted canonical ref of a workspace, so code_query, `
+        + 'code_impact and code_review_evidence have something to read. Indexing needs a clean worktree whose '
+        + 'HEAD is the ref\'s commit: a dirty tree or a moved HEAD is refused, never indexed from a guess. '
+        + '`ref` defaults to the checkout\'s own branch ref when omitted. `workspaceId` may be omitted only when '
+        + '`path` is an absolute path inside a registered workspace, and `path` alongside `workspaceId` must stay '
+        + 'inside it. Bounded: the tree is read once; `skippedPaths` lists files with no readable source extension '
+        + 'and is capped, and `skippedTruncated` says the list was capped. The call is admitted under the shared '
+        + 'heavy indexing class, so a heavy verification or another index batch makes it refuse with '
+        + 'RESOURCE_PRESSURE and write nothing. Writes one derived generation only; never edits source and never '
+        + 'deletes.',
+      permission: 'WRITE',
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      inputSchema: codeIndexSchema,
+      handler: async (input) => {
+        const service = context.services.codeIntelligence;
+        if (service === undefined || service.index === undefined) return missingService();
+        const workspaceId = await resolveWorkspaceId(context, input, 'code_index');
+        if (!workspaceId.ok) return workspaceId;
+        // #13/#145: indexing is a heavy batch, admitted under the class it already shares with
+        // RAG indexing and heavy verification, so it cannot overlap a full local gate.
+        const controller = context.resourceAdmissionController;
+        let lease: ResourceAdmissionLease | undefined;
+        if (controller !== undefined) {
+          const decision = tryAdmitRagIndex(controller, {
+            operationId: `code-index:${randomUUID()}`,
+            workspaceId: workspaceId.value,
+            ...(context.resourceAdmissionSessionId === undefined ? {} : { sessionId: context.resourceAdmissionSessionId }),
+            cost: context.ragIndexAdmissionCost ?? DEFAULT_RAG_INDEX_ADMISSION_COST,
+          });
+          if (!decision.admitted) {
+            // A refusal is a fact about the machine, not about the request: name the pressure
+            // snapshot so the caller can wait instead of retrying blindly.
+            return err(appError(
+              decision.code,
+              `structural indexing rejected by resource admission (${decision.reason})`,
+              decision.retryable,
+              {
+                reason: decision.reason,
+                requestedCost: decision.requestedCost,
+                activeCost: decision.snapshot.activeCost,
+                activeOperations: decision.snapshot.activeOperations,
+              },
+            ));
+          }
+          lease = decision.lease;
+        }
+        try {
+          const outcome = await service.index({
+            workspaceId: workspaceId.value,
+            ...(input.path === undefined ? {} : { path: input.path }),
+            ...(input.ref === undefined ? {} : { ref: input.ref }),
+          });
+          return outcome.ok ? ok(outcome.value) : err(outcome.error);
+        } finally {
+          // Released on success, store refusal and throw: a leaked lease would keep the
+          // heavy slot for the lifetime of the server process.
+          if (lease !== undefined) controller?.release(lease);
+        }
       },
     }),
     defineTool({
@@ -299,7 +372,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
       handler: async (input) => {
         const service = context.services.codeIntelligence;
         if (service === undefined || service.review === undefined) return missingService();
-        const workspaceId = await resolveWorkspaceId(context, input);
+        const workspaceId = await resolveWorkspaceId(context, input, 'code_query');
         if (!workspaceId.ok) return workspaceId;
         const request: CodeReviewInput = {
           workspaceId: workspaceId.value,

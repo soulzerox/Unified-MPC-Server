@@ -54,6 +54,7 @@ import {
 } from '@unified-mpc/capabilities';
 import {
   composeStructuralQueryReport,
+  indexStructuralWorkspace,
   isCanonicalSourcePath,
   runStructuralQuery,
   structuralGenerationId,
@@ -1916,6 +1917,41 @@ export function createStdioMcpRuntime(
             reason: 'error' as const,
             message: error instanceof Error ? error.message : String(error),
           };
+        }
+      },
+      // #131 item 13 option B: the writer behind `code index`, now reachable through the
+      // server surface where the process-owned admission controller is authoritative.
+      index: async (input) => {
+        try {
+          const root = await resolveStructuralRoot(input, async (workspaceId) => {
+            const workspaceRow = await workspaceRepository.get(workspaceId);
+            return workspaceRow === null ? undefined : workspaceRow.realRootPath || workspaceRow.rootPath;
+          });
+          if (root === undefined) {
+            return err(appError('WORKSPACE_NOT_FOUND', `workspace ${input.workspaceId} was not found`));
+          }
+          // Indexing needs a promoted identity, and the generation is addressed by that
+          // identity, so the reported ref and commit are the ones that were stored.
+          const identity = await resolveStructuralIdentity(root, input.ref ?? DEFAULT_STRUCTURAL_REF, dataPath);
+          if (!identity.ok) return err(identity.error);
+          const indexed = await indexStructuralWorkspace({
+            repositoryRoot: root,
+            identity: identity.value,
+            store: new SqliteStructuralRecordStore(database),
+          });
+          if (!indexed.ok) return err(indexed.error);
+          const generation = indexed.value.generation;
+          return ok({
+            generationId: generation.generationId,
+            ref: identity.value.ref,
+            commitSha: identity.value.commit_sha,
+            repositoryId: identity.value.repository_id,
+            fileCount: generation.fileCount,
+            ...(generation.skippedPaths === undefined ? {} : { skippedPaths: generation.skippedPaths }),
+            ...(generation.skippedTruncated === undefined ? {} : { skippedTruncated: generation.skippedTruncated }),
+          });
+        } catch (error) {
+          return err(appError('INTERNAL_ERROR', error instanceof Error ? error.message : String(error)));
         }
       },
       // The same identity rules as `query`, for both ends of the comparison: a ref that

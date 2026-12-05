@@ -8,6 +8,7 @@ import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 import { ok, type Result } from '@unified-mpc/domain';
 import {
   MAX_STORED_SKIPPED_PATHS,
+  STRUCTURAL_RETENTION_SWEEP_LIMIT,
   deleteStructuralGeneration,
   planStructuralGenerationRetention,
   runPinnedStructuralQuery,
@@ -19,6 +20,7 @@ import {
 } from '@unified-mpc/code-intelligence';
 import { SqliteDatabase } from './database.js';
 import {
+  MAX_READ_LIMIT,
   SqliteStructuralRecordStore,
   STRUCTURAL_REFERENCE_LOOKUP_SQL,
   STRUCTURAL_REFERENCE_RELEASE_DECREMENT_SQL,
@@ -1626,5 +1628,13 @@ describe('SqliteStructuralRecordStore repository inventory', () => {
     } finally {
       database.close();
     }
+  });
+});
+
+describe('structural retention sweep ceiling', () => {
+  it('never asks for a page the store would refuse', () => {
+    // code-intelligence cannot import storage, so the sweep carries its own constant. This is
+    // the assertion that keeps the comment "the store's own read ceiling" true.
+    expect(STRUCTURAL_RETENTION_SWEEP_LIMIT).toBe(MAX_READ_LIMIT);
   });
 });

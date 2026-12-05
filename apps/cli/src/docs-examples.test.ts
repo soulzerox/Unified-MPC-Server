@@ -22,6 +22,7 @@ import type {
   StructuralIndexReport,
   StructuralQueryReport,
   StructuralRetentionReport,
+  StructuralRetentionSweepReport,
   StructuralReviewReport,
   StructuralStatusReport,
 } from './commands/code-intelligence.js';
@@ -104,6 +105,7 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc code status(?:\s|$)/, kind: 'code-status', dispatch: 'structuralStatus' },
   { pattern: /^unified-mpc code retention plan(?:\s|$)/, kind: 'code-retention-plan', dispatch: 'structuralRetentionPlan' },
   { pattern: /^unified-mpc code retention delete(?:\s|$)/, kind: 'code-retention-delete', dispatch: 'structuralGenerationDelete' },
+  { pattern: /^unified-mpc code retention sweep(?:\s|$)/, kind: 'code-retention-sweep', dispatch: 'structuralRetentionSweep' },
 ];
 
 /**
@@ -351,6 +353,15 @@ function replayDependencies(calls: string[]): CliDependencies {
     structuralGenerationDelete: async (input): Promise<StructuralDeletionReport> => {
       calls.push('structuralGenerationDelete');
       return { generationId: input.generationId };
+    },
+    structuralRetentionSweep: async (): Promise<StructuralRetentionSweepReport> => {
+      calls.push('structuralRetentionSweep');
+      return {
+        keep: 5,
+        applied: false,
+        repositories: [],
+        repositoryPageTruncated: false,
+      };
     },
     structuralImpact: async (): Promise<StructuralImpactReport> => {
       calls.push('structuralImpact');

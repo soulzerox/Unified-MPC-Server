@@ -23,14 +23,15 @@ SQLite, with no new production code:
   the generation stays referenced until the last release.
 - **Bounded reads:** generation, repository and inventory pages never return more rows than the
   requested bound, and an evidence read whose generation exceeds its limit is refused (never
-  silently truncated), so no public result can dump a whole extraction.
+  silently truncated to a page that looks whole). A generation small enough to fit the bound is
+  still returned in full, as the test's 32-record read at `limit = RECORDS` shows.
 - **Reference-aware retention:** with `keep: 2` over four generations, the plan keeps the two newest,
   marks the pinned oldest `blocked` and only the unpinned one `droppable`; deleting the pinned
   generation is refused until its last pin is released, then succeeds.
-- **Bounded state, not RSS:** after the soak the generation row count equals what was written, the
-  reference row count equals the live goal pins, and all reader pins are gone. Asserting those
-  counts is deterministic; a heap-delta assertion on a shared CI host is not, so this test never
-  measures RSS.
+- **Bounded state, not RSS:** after the soak the generation rows are the 24 written minus the two
+  the retention proof deletes (22), the reference row count is zero once every pin is released,
+  and all reader pins are gone. Asserting those counts is deterministic; a heap-delta assertion on
+  a shared CI host is not, so this test never measures RSS.
 
 The test carries an explicit 30 s budget, like the existing web stress suites, because the merge
 profile runs workspace suites in parallel.

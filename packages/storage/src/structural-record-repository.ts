@@ -85,7 +85,6 @@ const EVIDENCE_IDENTITY_FIELDS = ['repository_id', 'manifest_id', 'revision_id',
  */
 const STRUCTURAL_REPOSITORY_INVENTORY_SQL = `WITH ranked AS (
   SELECT repository_id, generation_id, ref, commit_sha, written_at, file_count, schema_version,
-         skipped_paths, skipped_truncated, skipped_reasons,
          ROW_NUMBER() OVER (
            PARTITION BY repository_id ORDER BY written_at DESC, generation_id DESC
          ) AS position
@@ -98,9 +97,12 @@ const STRUCTURAL_REPOSITORY_INVENTORY_SQL = `WITH ranked AS (
 SELECT t.repository_id, t.generation_count, t.file_count,
        r.generation_id, r.ref, r.commit_sha, r.written_at AS latest_written_at,
        r.file_count AS latest_file_count, r.schema_version,
-       r.skipped_paths, r.skipped_truncated, r.skipped_reasons
+       g.skipped_paths, g.skipped_truncated, g.skipped_reasons
   FROM totals t
   JOIN ranked r ON r.repository_id = t.repository_id AND r.position = 1
+  -- Skip JSON is read only for the newest row of each page row, not for every
+  -- generation in the ranking CTE: the card polls this every 15 seconds.
+  JOIN structural_record_generations g ON g.generation_id = r.generation_id
  ORDER BY r.written_at DESC, t.repository_id ASC
  LIMIT ?`;
 

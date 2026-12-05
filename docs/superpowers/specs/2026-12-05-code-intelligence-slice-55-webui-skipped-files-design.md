@@ -17,16 +17,19 @@ gains three optional fields:
 ```text
 skippedCount?      number      // length of the stored skipped list
 skippedTruncated?  boolean     // that list was capped, so the count is a floor
-skippedReasons?    Record<StructuralSkipReason, number>  // count per reason, from the stored list
+skippedReasons?    Partial<Record<StructuralSkipReason, number>>  // count per reason, from the stored list
 ```
 
 Absent stays absent: a generation written before coverage recording has no skipped answer, which is
 different from the recorded answer that nothing was skipped (`skippedCount: 0`). A reason map is
 present only when the row recorded reasons, and it is derived from the same capped path list, so
-`skippedTruncated` qualifies both the count and the breakdown.
+`skippedTruncated` qualifies both the count and the breakdown. The map is sparse on purpose: the
+write contract allows a reason for only some skipped paths, so a path without a reason adds to the
+count but no kind, and a missing key means "none", never zero.
 
 The inventory query joins the newest generation's `skipped_paths`, `skipped_truncated` and
-`skipped_reasons` columns. Parsing reuses the store's existing `parseStoredSkipped` /
+`skipped_reasons` columns, and only after the page rows are chosen, so the 15 s poll does not read
+skip JSON for every generation in the ranking. Parsing reuses the store's existing `parseStoredSkipped` /
 `parseStoredReasons`, narrowed to the columns they actually read, so a malformed row fails the
 inventory exactly as `listGenerations` fails: it is a store failure, never a silently clean card.
 Reason values are already restricted to `STRUCTURAL_SKIP_REASONS` on write, so the summary cannot
@@ -36,7 +39,7 @@ invent a reason this build does not know.
 
 The newest-generation line of the **Structural Generations** card appends one suffix:
 
-- `skipped 12 (truncated) [binary=3, unsupported-extension=9]` when coverage was recorded;
+- `skipped 12 (truncated) [oversize=3, unsupported-extension=9]` when coverage was recorded;
 - `skipped 0` when the generation recorded that nothing was skipped;
 - nothing at all when the generation never recorded coverage.
 

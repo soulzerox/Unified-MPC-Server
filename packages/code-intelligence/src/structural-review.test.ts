@@ -215,6 +215,15 @@ describe('review evidence', () => {
     expect(report.targets[0]!.parseError).toBe('line 2: boom.');
   });
 
+  it('keeps a modified file base parse failure, because the compared base side is partial', () => {
+    const report = review({
+      base: [record({ path: 'src/a.ts', parseError: 'line 1: } expected.' })],
+      head: [record({ path: 'src/a.ts', fingerprint: `sha256:${'9'.repeat(64)}`, symbols: [symbol({ name: 'alpha' })] })],
+      changeSet: { changes: [{ path: 'src/a.ts', change: 'modified' }], truncated: false },
+    });
+    expect(report.targets[0]!.parseError).toBe('line 1: } expected.');
+  });
+
   it('does not drag in a caller of a symbol the change did not touch', () => {
     const headRecords = [
       record({ path: 'src/a.ts', symbols: [symbol({ name: 'alpha' })] }),

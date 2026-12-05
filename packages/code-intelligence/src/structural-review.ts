@@ -66,7 +66,11 @@ export interface ReviewTarget {
   /** One bounded list of leads, ordered by path, relation, detail then line. */
   readonly related: readonly ReviewRelatedHit[];
   readonly relatedTruncated: boolean;
-  /** Present when the changed file could not be parsed; its symbol list is then partial. */
+  /**
+   * Present when the head record, or the base record a modified or removed path was
+   * compared against, could not be parsed. A broken head makes the listed symbols
+   * partial; a broken base makes the change set's base side partial.
+   */
   readonly parseError?: string;
 }
 

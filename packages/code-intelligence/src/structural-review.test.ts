@@ -224,6 +224,21 @@ describe('review evidence', () => {
     expect(report.targets[0]!.parseError).toBe('line 1: } expected.');
   });
 
+  it('scans only the visible symbol page and says a later symbol was not scanned', () => {
+    const report = review({
+      base: [record({ path: 'src/a.ts' })],
+      head: [
+        record({ path: 'src/a.ts', symbols: [symbol({ name: 'alpha' }), symbol({ name: 'beta' })] }),
+        record({ path: 'src/caller.ts', calls: [{ callee: 'beta', startLine: 2 }] }),
+      ],
+      changeSet: { changes: [{ path: 'src/a.ts', change: 'modified' }], truncated: false },
+      limit: 1,
+    });
+    const target = report.targets[0]!;
+    expect(target.related).toEqual([]);
+    expect(target.relatedTruncated).toBe(true);
+  });
+
   it('does not drag in a caller of a symbol the change did not touch', () => {
     const headRecords = [
       record({ path: 'src/a.ts', symbols: [symbol({ name: 'alpha' })] }),

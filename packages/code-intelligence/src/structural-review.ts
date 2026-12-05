@@ -390,9 +390,12 @@ export function reviewEvidence(input: ReviewEvidenceInput): Result<ReviewEvidenc
     const baseRecord = recordFor(base, entry.path);
     const headRecord = recordFor(head, entry.path);
     const symbols = symbolChangesOf(entry.path, baseRecord, headRecord);
+    const boundedSymbols = paginate(symbols, input.limit);
     // Relations are about the code that is here now: a removed file's symbols are still
     // scanned, so a live call site naming a symbol it no longer defines stays visible.
-    const names = [...new Set(symbols.map((symbol) => symbol.name))];
+    // Only the visible symbol page is scanned: every name costs two whole-generation
+    // scans, and the page is the reviewer's view anyway.
+    const names = [...new Set(boundedSymbols.items.map((symbol) => symbol.name))].sort(compareCodeUnit);
     const related = relatedOf(entry.path, head, names, input.limit);
     if (!related.ok) return related;
     for (const blindSpot of related.value.unparsed) unparsed.add(blindSpot);
@@ -402,7 +405,6 @@ export function reviewEvidence(input: ReviewEvidenceInput): Result<ReviewEvidenc
     for (const blindSpot of related.value.unrecorded) unrecorded.add(blindSpot);
     unrecordedTruncated ||= related.value.unrecordedTruncated;
 
-    const boundedSymbols = paginate(symbols, input.limit);
     const boundedRelated = paginate(related.value.hits, input.limit);
     // A removed path's symbols come from the base generation, so its parse failure is the
     // only warning there is.
@@ -414,8 +416,9 @@ export function reviewEvidence(input: ReviewEvidenceInput): Result<ReviewEvidenc
       symbolChangesTruncated: boundedSymbols.truncated,
       related: boundedRelated.items,
       // A sub-scan can cut its own list below the page size, so the page alone cannot say
-      // whether the leads are complete.
-      relatedTruncated: boundedRelated.truncated || related.value.truncated,
+      // whether the leads are complete. A cut symbol page also leaves later symbols' leads
+      // unscanned.
+      relatedTruncated: boundedRelated.truncated || related.value.truncated || boundedSymbols.truncated,
       ...(parseError === undefined ? {} : { parseError }),
     });
   }

@@ -56,8 +56,11 @@ reviewEvidence({ base, head, changeSet, limit }): Result<ReviewEvidenceReport>
 
 `limit` is the same integer 1..500 defaulting to 50 that `code_impact` uses. It bounds changed
 paths, each target's symbol changes and each target's related list; every list carries its own
-`truncated` flag. The two generations are read whole at the store's read ceiling, the same way
-`code_impact` reads them, because a caller/caller/test scan is a whole-generation question.
+`truncated` flag. Relation scans also read only the visible symbol page, because every scanned
+name costs two whole-generation lookups; when that page is cut, `relatedTruncated` is true so a
+short lead list is never read as complete. The two generations are read whole at the store's read
+ceiling, the same way `code_impact` reads them, because a caller/caller/test scan is a
+whole-generation question.
 
 ## Surface
 

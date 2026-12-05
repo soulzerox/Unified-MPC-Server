@@ -54,6 +54,15 @@ A mismatched echo releases the ledger row and the pass still returns `ok`. Three
 
 The adapter does **not** invent a repair, a re-publish, or a warning log; those are provider changes.
 
+## When the fence cannot be built
+
+`buildIndexHandoffRequest` refuses a fence above `MAX_REPORTED_PATHS` (10 000) and a path spelling the
+provider contract rejects. Such a refusal says nothing about what the provider echoed, so it must not
+be read as a mismatch: the adapter falls back to verifying the **identity alone** with an empty fence
+and no path comparison. The identity is what the ledger records, and the fence is an extra check on
+top of it; releasing a truthful row for a large workspace would drop the manifest retention the
+ledger exists for. A test drives a 10 001-path plan through `publicationTiesToPlan` to pin that.
+
 ## Null identity stays legal
 
 `source_identity: null` is contract-legal (slice 21: the `lexical-only-index` fixture is a successful

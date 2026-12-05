@@ -31,7 +31,7 @@ import {
   type ProviderError,
   type ProviderResult,
 } from '@unified-mpc/thai-rag';
-import { NativeThaiRagProviderDriver, codeIndexVectorsFromEnv, indexCallTimeoutFromEnv, releaseLaneAcrossManagers } from './native-thai-rag-provider.js';
+import { NativeThaiRagProviderDriver, codeIndexVectorsFromEnv, indexCallTimeoutFromEnv, publicationTiesToPlan, releaseLaneAcrossManagers } from './native-thai-rag-provider.js';
 
 const roots: string[] = [];
 const workspaceId = '11111111-1111-4111-8111-111111111111';
@@ -5637,5 +5637,34 @@ describe('NativeThaiRagProviderDriver lane release', () => {
 
     // No lane left is not a release.
     expect(await releaseLaneAcrossManagers(managers, server)).toBe(false);
+  });
+});
+
+describe('publicationTiesToPlan (#131 handoff fence ceiling)', () => {
+  const identity = {
+    repository_id: 'repo_abc123',
+    manifest_id: `man:v1:${'a'.repeat(64)}`,
+    revision_id: `rev:v1:${'b'.repeat(64)}`,
+    commit_sha: 'c'.repeat(40),
+    tree_oid: 'd'.repeat(40),
+    ref: 'refs/remotes/origin/main',
+  };
+
+  it('falls back to the identity when the tree is too large to fence', () => {
+    // A plan above the contract ceiling cannot be fenced at all. The identity
+    // is still what the ledger records, so a matching echo stays bindable
+    // instead of releasing a truthful row on a large workspace.
+    const expectedPaths = Object.fromEntries(
+      Array.from({ length: 10_001 }, (_, index) => [`src/f${index}.ts`, 'e'.repeat(64)]),
+    );
+    const plan = { sourceIdentity: identity, expectedPaths };
+
+    expect(publicationTiesToPlan(plan, { generation_id: 'gen-1', source_identity: identity })).toBe(true);
+    expect(publicationTiesToPlan(plan, {
+      generation_id: 'gen-2',
+      source_identity: { ...identity, manifest_id: `man:v1:${'f'.repeat(64)}` },
+    })).toBe(false);
+    // A lexical-only publication may omit the identity it published under.
+    expect(publicationTiesToPlan(plan, { generation_id: 'gen-3', source_identity: null })).toBe(true);
   });
 });

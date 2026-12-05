@@ -131,6 +131,8 @@ export function inspectMutationOperation(
       return value.dryRun === false
         ? boundedWrite('rag_adopt_legacy_index activates only provider-validated legacy index data for one registered workspace and never embeds code')
         : read('rag_adopt_legacy_index dry-run validates legacy ownership, snapshot, and profile compatibility without mutating index state');
+    case 'code_index':
+      return boundedWrite('code_index stores one derived structural generation for a promoted ref and never edits source');
     case 'rag_code_index':
       return boundedWrite('rag_code_index refreshes only the parent-owned native code index for one registered workspace');
     case 'rag_cancel_index':

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { err, ok, type Result } from '@unified-mpc/domain';
-import { codeImpactSchema, codeQuerySchema, codeReviewSchema } from './schemas.js';
+import {
+  DEFAULT_PROCESS_RESOURCE_ADMISSION_LIMITS,
+  ResourceAdmissionController,
+  tryAdmitVerificationHeavy,
+} from '@unified-mpc/workspace';
+import { codeImpactSchema, codeIndexSchema, codeQuerySchema, codeReviewSchema } from './schemas.js';
 import { codeIntelligenceTools } from './code-intelligence-tools.js';
 import type { CodeImpactInput, CodeImpactOutcome, CodeQueryInput, CodeQueryOutcome, CodeReviewInput, CodeReviewOutcome, McpApplicationServices, McpToolContext } from './tool-types.js';
 
@@ -604,5 +609,104 @@ describe('code_review_evidence tool', () => {
       ok: false,
       error: { code: 'INVALID_INPUT', message },
     });
+  });
+});
+
+const indexReport = {
+  generationId: `sha256:${'0'.repeat(64)}`,
+  ref: 'refs/heads/main',
+  commitSha: '0'.repeat(40),
+  repositoryId: `repo:v1:${'0'.repeat(16)}`,
+  fileCount: 12,
+} as const;
+
+function indexTool(options: {
+  readonly index?: (input: unknown) => Promise<Result<typeof indexReport>>;
+  readonly controller?: ResourceAdmissionController;
+}): {
+  readonly tool: ReturnType<typeof codeIntelligenceTools>[number];
+  readonly indexed: unknown[];
+} {
+  const indexed: unknown[] = [];
+  const tool = codeIntelligenceTools({
+    actor: { clientId: 'code-index-test', clientName: 'code-index-test' },
+    services: {
+      codeIntelligence: {
+        async query(): Promise<CodeQueryOutcome> { throw new Error('code_index never queries'); },
+        async impact(): Promise<CodeImpactOutcome> { throw new Error('code_index never compares'); },
+        ...(options.index === undefined ? {} : {
+          async index(input: unknown): Promise<Result<typeof indexReport>> {
+            indexed.push(input);
+            return options.index!(input);
+          },
+        }),
+      },
+    } as unknown as McpApplicationServices,
+    contextEconomy: {},
+    ...(options.controller === undefined ? {} : { resourceAdmissionController: options.controller }),
+  } as unknown as McpToolContext).find((candidate) => candidate.name === 'code_index')!;
+  return { tool, indexed };
+}
+
+async function runIndex(
+  tool: ReturnType<typeof codeIntelligenceTools>[number],
+  input: unknown,
+): Promise<Result<unknown>> {
+  const parsed = tool.parse(input);
+  if (!parsed.ok) return parsed;
+  return tool.execute(parsed.value, new AbortController().signal);
+}
+
+describe('code_index schema', () => {
+  it('takes a workspace and an optional ref, and refuses a limit', () => {
+    expect(codeIndexSchema.safeParse({ workspaceId }).success).toBe(true);
+    expect(codeIndexSchema.safeParse({ workspaceId, ref: 'refs/heads/main' }).success).toBe(true);
+    expect(codeIndexSchema.safeParse({ workspaceId, ref: '  ' }).success).toBe(false);
+    // Indexing stores one generation, so a bound has nothing to bound.
+    expect(codeIndexSchema.safeParse({ workspaceId, limit: 5 }).success).toBe(false);
+  });
+});
+
+describe('code_index tool', () => {
+  it('refuses the call when the runtime has no indexing port', async () => {
+    const { tool } = indexTool({});
+    expect(await runIndex(tool, { workspaceId })).toMatchObject({
+      ok: false,
+      error: { code: 'INTERNAL_ERROR' },
+    });
+  });
+
+  it('forwards the resolved request and returns the stored report', async () => {
+    const { tool, indexed } = indexTool({ index: async () => ok(indexReport) });
+    expect(await runIndex(tool, { workspaceId, ref: 'refs/heads/main' })).toMatchObject({
+      ok: true,
+      value: indexReport,
+    });
+    expect(indexed).toEqual([{ workspaceId, ref: 'refs/heads/main' }]);
+  });
+
+  it('refuses with RESOURCE_PRESSURE and writes nothing while a heavy slot is held', async () => {
+    const controller = new ResourceAdmissionController(DEFAULT_PROCESS_RESOURCE_ADMISSION_LIMITS);
+    const gate = tryAdmitVerificationHeavy(controller, { operationId: 'gate', workspaceId, cost: 8 });
+    expect(gate.admitted).toBe(true);
+    const { tool, indexed } = indexTool({ index: async () => ok(indexReport), controller });
+    expect(await runIndex(tool, { workspaceId })).toMatchObject({
+      ok: false,
+      error: { code: 'RESOURCE_PRESSURE', recoverable: true },
+    });
+    expect(indexed).toHaveLength(0);
+  });
+
+  it('releases the lease on success and on a store refusal', async () => {
+    const controller = new ResourceAdmissionController(DEFAULT_PROCESS_RESOURCE_ADMISSION_LIMITS);
+    const winner = indexTool({ index: async () => ok(indexReport), controller });
+    expect((await runIndex(winner.tool, { workspaceId })).ok).toBe(true);
+    expect(controller.snapshot().activeOperations).toBe(0);
+
+    const failure = { code: 'INVALID_INPUT' as const, message: 'worktree is dirty', recoverable: false };
+    const refused = indexTool({ index: async () => err(failure), controller });
+    expect(await runIndex(refused.tool, { workspaceId })).toMatchObject({ ok: false, error: failure });
+    // A leaked lease would keep the only heavy slot for the process lifetime.
+    expect(controller.snapshot().activeOperations).toBe(0);
   });
 });

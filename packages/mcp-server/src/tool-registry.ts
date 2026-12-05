@@ -420,6 +420,7 @@ export class ToolRegistry {
       ...(this.resourceAdmissionController === undefined ? {} : { resourceAdmissionController: this.resourceAdmissionController }),
       resourceAdmissionSessionId: this.sessionId ?? (this.actor.sessionId?.trim() || this.actor.clientId),
       lspProcessAdmissionCost: this.lspProcessAdmissionCost,
+      ragIndexAdmissionCost: this.ragIndexAdmissionCost,
       isToolExposed: (name) => this.isEffectivelyExposed(name),
       discoveryTools: () => this.allTools,
       setPonytailSessionSuppressed: (workspaceId, goalId, suppressed) => this.setPonytailSessionSuppressed(workspaceId, goalId, suppressed),

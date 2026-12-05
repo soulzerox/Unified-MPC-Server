@@ -54,6 +54,7 @@ import {
 } from '@unified-mpc/capabilities';
 import {
   composeStructuralQueryReport,
+  indexStructuralWorkspace,
   isCanonicalSourcePath,
   runStructuralQuery,
   structuralGenerationId,
@@ -109,7 +110,7 @@ import {
   assertStorageIdentitySafe,
   DEFERRED_CLOSURE_OPERATION_KINDS,
 } from '@unified-mpc/storage';
-import { ArtifactQuarantineStore, CanonicalManifestStore, CanonicalRefStore, GcLeaseStore, GoalOverlayStore, IndexJobLedger, ProviderGenerationLedger, RevisionPinRegistry, SecretPolicy, WorkspacePathGuard, WorkspaceService, boundCanonicalStatusReport, canonicalRevisionList, canonicalStatus, gcStatus, pinGoalBaseAtCommit, sharedProcessResourceAdmissionController, type Workspace } from '@unified-mpc/workspace';
+import { ArtifactQuarantineStore, CanonicalManifestStore, CanonicalRefStore, GcLeaseStore, GoalOverlayStore, IndexJobLedger, ProviderGenerationLedger, RevisionPinRegistry, SecretPolicy, WorkspacePathGuard, WorkspaceService, boundCanonicalStatusReport, canonicalRevisionList, canonicalStatus, gcStatus, isHostPathWithin, pinGoalBaseAtCommit, sharedProcessResourceAdmissionController, type Workspace } from '@unified-mpc/workspace';
 import { appError, err, ok, type GoalRecord, type RepositoryMergePolicy, type Result, type WorkspaceAdmissionReceipt, type WorkspaceSourceEvidenceIdentity } from '@unified-mpc/domain';
 import {
   DEFAULT_INDEX_STATUS_TIMEOUT_MS,
@@ -1916,6 +1917,55 @@ export function createStdioMcpRuntime(
             reason: 'error' as const,
             message: error instanceof Error ? error.message : String(error),
           };
+        }
+      },
+      // #131 item 13 option B: the writer behind `code index`, now reachable through the
+      // server surface where the process-owned admission controller is authoritative.
+      index: async (input) => {
+        try {
+          const root = await resolveStructuralRoot(input, async (workspaceId) => {
+            const workspaceRow = await workspaceRepository.get(workspaceId);
+            return workspaceRow === null ? undefined : workspaceRow.realRootPath || workspaceRow.rootPath;
+          });
+          if (root === undefined) {
+            return err(appError('WORKSPACE_NOT_FOUND', `workspace ${input.workspaceId} was not found`));
+          }
+          // The tool's containment check is lexical, and a symlink inside a workspace can
+          // still point at another repository. The writer reads that tree, so resolve both
+          // sides before indexing and refuse an escape the read tools would not observe.
+          if (input.path !== undefined) {
+            const workspaceRow = await workspaceRepository.get(input.workspaceId);
+            const registeredRoot = workspaceRow === null ? undefined : workspaceRow.realRootPath || workspaceRow.rootPath;
+            const [resolvedRoot, resolvedRegistered] = await Promise.all([
+              fs.promises.realpath(root).catch(() => undefined),
+              registeredRoot === undefined ? Promise.resolve(undefined) : fs.promises.realpath(registeredRoot).catch(() => undefined),
+            ]);
+            if (resolvedRoot === undefined || resolvedRegistered === undefined || !isHostPathWithin(resolvedRegistered, resolvedRoot)) {
+              return err(appError('PATH_OUTSIDE_WORKSPACE', 'structural indexing path resolves outside the workspace root'));
+            }
+          }
+          // Indexing needs a promoted identity, and the generation is addressed by that
+          // identity, so the reported ref and commit are the ones that were stored.
+          const identity = await resolveStructuralIdentity(root, input.ref ?? DEFAULT_STRUCTURAL_REF, dataPath);
+          if (!identity.ok) return err(identity.error);
+          const indexed = await indexStructuralWorkspace({
+            repositoryRoot: root,
+            identity: identity.value,
+            store: new SqliteStructuralRecordStore(database),
+          });
+          if (!indexed.ok) return err(indexed.error);
+          const generation = indexed.value.generation;
+          return ok({
+            generationId: generation.generationId,
+            ref: identity.value.ref,
+            commitSha: identity.value.commit_sha,
+            repositoryId: identity.value.repository_id,
+            fileCount: generation.fileCount,
+            ...(generation.skippedPaths === undefined ? {} : { skippedPaths: generation.skippedPaths }),
+            ...(generation.skippedTruncated === undefined ? {} : { skippedTruncated: generation.skippedTruncated }),
+          });
+        } catch (error) {
+          return err(appError('INTERNAL_ERROR', error instanceof Error ? error.message : String(error)));
         }
       },
       // The same identity rules as `query`, for both ends of the comparison: a ref that

@@ -322,6 +322,29 @@ export type CodeQueryOutcome =
   | { readonly ok: false; readonly reason: 'no-generation' | 'error'; readonly message: string };
 
 /**
+ * #131 item 13 option B: the writer the read tools could not offer. Indexing is a
+ * bounded write for one promoted ref of one workspace, addressed the same way as a
+ * query, so the tool and the CLI share one service rather than two paths.
+ */
+export type CodeIndexInput = {
+  readonly workspaceId: string;
+  readonly path?: string;
+  readonly ref?: string;
+};
+
+/** The same fields `unified-mpc code index` prints, minus the store's internal identity. */
+export type CodeIndexReport = {
+  readonly generationId: string;
+  readonly ref: string;
+  readonly commitSha: string;
+  readonly repositoryId: string;
+  readonly fileCount: number;
+  readonly skippedPaths?: readonly string[];
+  /** The stored skipped list was capped, so `skippedPaths.length` is not the whole set. */
+  readonly skippedTruncated?: boolean;
+};
+
+/**
  * Slice 50 (#131): the structural evidence a pre-edit prepare attaches for the
  * exact target file, so a caller sees what the file imports, calls and defines
  * before mutating it. One request, one identity resolution, three bounded reads.
@@ -431,6 +454,8 @@ export interface McpApplicationServices {
   readonly codeIntelligence?: {
     query(input: CodeQueryInput): Promise<CodeQueryOutcome>;
     impact(input: CodeImpactInput): Promise<CodeImpactOutcome>;
+    /** Optional: a runtime with no structural store cannot write a generation. */
+    index?(input: CodeIndexInput): Promise<Result<CodeIndexReport>>;
     /** Optional: a runtime without the structural store leaves pre-edit evidence unavailable. */
     fileEvidence?(input: CodeFileEvidenceInput): Promise<CodeFileEvidenceOutcome>;
     /** Optional: a runtime without the structural store leaves review evidence unavailable. */
@@ -529,6 +554,8 @@ export interface McpToolContext {
   readonly resourceAdmissionSessionId?: string;
   /** Weighted cost of one live LSP server process. */
   readonly lspProcessAdmissionCost?: number;
+  /** Weighted cost of one embedding/index batch, shared with RAG indexing (#13, #145). */
+  readonly ragIndexAdmissionCost?: number;
   /** Dynamic registry exposure predicate used by discovery/ranking helpers. */
   readonly isToolExposed?: (name: string) => boolean;
   /** Live canonical tool definitions used by discovery so meta-catalogs cannot drift from the registry. */

@@ -311,6 +311,19 @@ export function createRuntimeSuccessServices(calls: string[]): McpApplicationSer
           },
         };
       },
+      async index() {
+        calls.push('codeIntelligence.index');
+        return {
+          ok: true as const,
+          value: {
+            generationId: `sha256:${'0'.repeat(64)}`,
+            ref: 'refs/heads/main',
+            commitSha: '0'.repeat(40),
+            repositoryId: 'repo:v1:0000000000000000',
+            fileCount: 0,
+          },
+        };
+      },
       async impact() {
         calls.push('codeIntelligence.impact');
         return {

@@ -368,6 +368,64 @@ describe('structural generation builder', () => {
     expect(escaped).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     expect(writes).toHaveLength(0);
   });
+
+  it('refuses before reading anything when the request was already cancelled', async () => {
+    const root = await repo({ 'a.ts': 'export const a = 1;\n' });
+    const { store, writes } = fakeStore();
+
+    const cancelled = await buildStructuralGeneration({
+      store, identity, repositoryRoot: root, files: ['a.ts'], signal: AbortSignal.abort(),
+    });
+    expect(cancelled).toMatchObject({
+      ok: false,
+      error: { code: 'PROCESS_TIMEOUT', recoverable: true, details: { indexedFiles: 0, totalFiles: 1 } },
+    });
+    expect(writes).toHaveLength(0);
+  });
+
+  it('stops between files and never stores the partial generation', async () => {
+    const root = await repo({ 'a.ts': 'export const a = 1;\n', 'b.ts': 'export const b = 2;\n' });
+    const { store, writes } = fakeStore();
+    const controller = new AbortController();
+    let checks = 0;
+    // Aborts on the second observation, so the first file is read and the second is not.
+    const signal = {
+      get aborted(): boolean {
+        checks += 1;
+        if (checks === 2) controller.abort();
+        return controller.signal.aborted;
+      },
+    } as unknown as AbortSignal;
+
+    const cancelled = await buildStructuralGeneration({ store, identity, repositoryRoot: root, files: ['a.ts', 'b.ts'], signal });
+    expect(cancelled).toMatchObject({
+      ok: false,
+      error: { code: 'PROCESS_TIMEOUT', recoverable: true, details: { indexedFiles: 1, totalFiles: 2 } },
+    });
+    expect(writes).toHaveLength(0);
+  });
+
+  it('observes a cancel that lands during the last file instead of writing after it', async () => {
+    const root = await repo({ 'a.ts': 'export const a = 1;\n', 'b.ts': 'export const b = 2;\n' });
+    const { store, writes } = fakeStore();
+    const controller = new AbortController();
+    let checks = 0;
+    // The third observation is the pre-write check, after both files were extracted.
+    const signal = {
+      get aborted(): boolean {
+        checks += 1;
+        if (checks === 3) controller.abort();
+        return controller.signal.aborted;
+      },
+    } as unknown as AbortSignal;
+
+    const cancelled = await buildStructuralGeneration({ store, identity, repositoryRoot: root, files: ['a.ts', 'b.ts'], signal });
+    expect(cancelled).toMatchObject({
+      ok: false,
+      error: { code: 'PROCESS_TIMEOUT', recoverable: true, details: { indexedFiles: 2, totalFiles: 2 } },
+    });
+    expect(writes).toHaveLength(0);
+  });
 });
 
 describe('structural file discovery', () => {

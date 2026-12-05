@@ -3713,11 +3713,10 @@ function commandExecutionLeavesActiveWorkspace(toolName: string, input: unknown,
   if (!COMMAND_EXECUTION_TOOLS.has(toolName) || activeWorkspaceScope === null || !isRecord(input)) return false;
   if (toolName !== 'process_start' && (readTrimmedString(input.operation) ?? 'run') !== 'run') return false;
   const cwd = readTrimmedString(input.cwd);
-  const root = readTrimmedString(activeWorkspaceScope.rootPath);
-  if (cwd === undefined || root === undefined) return false;
-  const pathApi = workspacePathApi(root);
-  if (!pathApi.isAbsolute(cwd)) return false;
-  return !scopePathContains(pathApi, pathApi.resolve(root), pathApi.resolve(cwd));
+  if (cwd === undefined || !isAbsoluteActivityPath(cwd)) return false;
+  const roots = usableActiveWorkspaceRoots(activeWorkspaceScope);
+  if (roots.length === 0) return false;
+  return !roots.some(({ pathApi, normalizedRoot }) => scopePathContains(pathApi, normalizedRoot, pathApi.resolve(normalizedRoot, cwd)));
 }
 function isDestructiveMutation(decision: MutationPolicyDecision): boolean { return decision.kind === 'replace' || decision.kind === 'delete' || decision.kind === 'opaque_mutation'; }
 export const ALWAYS_CONFIRM_MUTATION_TOOLS: ReadonlySet<string> = new Set([

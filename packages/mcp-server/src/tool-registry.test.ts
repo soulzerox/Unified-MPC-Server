@@ -1739,6 +1739,7 @@ describe('MCP tool registry', () => {
     await symlink(realRoot, aliasRoot, 'dir');
     try {
       const capabilityCalls: Array<{ tool: string; input: Record<string, unknown> }> = [];
+      const approvalRequests: unknown[] = [];
       const registry = new ToolRegistry({
         workspaceInfo: {
           async info(_actor: unknown, workspaceId: string): Promise<ReturnType<typeof ok> | ReturnType<typeof err>> {
@@ -1750,7 +1751,9 @@ describe('MCP tool registry', () => {
         capabilities: { async execute(tool, input): Promise<ReturnType<typeof ok>> { capabilityCalls.push({ tool, input: input as Record<string, unknown> }); return ok({ accepted: true }); } },
       }, actor, {
         activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope | null> => ({ workspaceId: 'workspace-a', rootPath: aliasRoot, realRootPath: realRoot }),
-        hostMutationApprovalProvider: approveMutation,
+        // Neither spelling may be reclassified as an out-of-project execution
+        // that needs host approval.
+        hostMutationApprovalProvider: async (request: unknown): Promise<boolean> => { approvalRequests.push(request); return false; },
       });
       const nested = path.join(realRoot, 'src');
       await mkdir(nested);
@@ -1760,6 +1763,7 @@ describe('MCP tool registry', () => {
         });
         expect(result, cwd).not.toMatchObject({ isError: true });
       }
+      expect(approvalRequests).toEqual([]);
       expect(capabilityCalls.map((call) => [call.input.cwd, (call.input.metadata as Record<string, unknown> | undefined)?.['unified-mpc.activeWorkspaceRoot.v1']])).toEqual([
         [realRoot, realRoot],
         [aliasRoot, aliasRoot],

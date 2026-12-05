@@ -96,9 +96,13 @@ const STRUCTURAL_REPOSITORY_INVENTORY_SQL = `WITH ranked AS (
 )
 SELECT t.repository_id, t.generation_count, t.file_count,
        r.generation_id, r.ref, r.commit_sha, r.written_at AS latest_written_at,
-       r.file_count AS latest_file_count, r.schema_version
+       r.file_count AS latest_file_count, r.schema_version,
+       g.skipped_paths, g.skipped_truncated, g.skipped_reasons
   FROM totals t
   JOIN ranked r ON r.repository_id = t.repository_id AND r.position = 1
+  -- Skip JSON is read only for each repository's newest generation, not for
+  -- every generation in the ranking CTE: the card polls this every 15 seconds.
+  JOIN structural_record_generations g ON g.generation_id = r.generation_id
  ORDER BY r.written_at DESC, t.repository_id ASC
  LIMIT ?`;
 
@@ -112,7 +116,13 @@ interface RepositoryInventoryRow {
   readonly latest_written_at: unknown;
   readonly latest_file_count: unknown;
   readonly schema_version: unknown;
+  readonly skipped_paths: unknown;
+  readonly skipped_truncated: unknown;
+  readonly skipped_reasons: unknown;
 }
+
+/** The skipped columns are the same names the store's own parsers read. */
+type SkippedRow = Pick<GenerationRow, 'generation_id' | 'skipped_paths' | 'skipped_truncated' | 'skipped_reasons'>;
 
 /** A row this build cannot read is a store failure, never a silently dropped repository. */
 function toRepositorySummary(row: RepositoryInventoryRow): StructuralRepositoryGenerationSummary {
@@ -120,6 +130,17 @@ function toRepositorySummary(row: RepositoryInventoryRow): StructuralRepositoryG
   if (text.some((value) => typeof value !== 'string')) {
     throw new Error('structural repository inventory row is malformed');
   }
+  const skippedRow: SkippedRow = {
+    generation_id: row.generation_id as string,
+    skipped_paths: row.skipped_paths as GenerationRow['skipped_paths'],
+    skipped_truncated: row.skipped_truncated as GenerationRow['skipped_truncated'],
+    skipped_reasons: row.skipped_reasons as GenerationRow['skipped_reasons'],
+  };
+  const skipped = parseStoredSkipped(skippedRow);
+  if (!skipped.ok) throw new Error(skipped.error.message);
+  const reasons = parseStoredReasons(skippedRow, skipped.value);
+  if (!reasons.ok) throw new Error(reasons.error.message);
+  const reasonCounts = countSkippedReasons(skipped.value, reasons.value);
   return {
     repositoryId: row.repository_id as string,
     generationCount: Number(row.generation_count),
@@ -131,8 +152,32 @@ function toRepositorySummary(row: RepositoryInventoryRow): StructuralRepositoryG
       writtenAt: row.latest_written_at as string,
       fileCount: Number(row.latest_file_count),
       schemaVersion: Number(row.schema_version),
+      // Absent coverage stays absent; a recorded empty list is the answer "nothing was skipped".
+      ...(skipped.value === undefined
+        ? {}
+        : {
+          skippedCount: skipped.value.length,
+          skippedTruncated: skippedRow.skipped_truncated === 1,
+          ...(reasonCounts === undefined ? {} : { skippedReasons: reasonCounts }),
+        }),
     },
   };
+}
+
+/** Counts only reasons the store actually kept; a path without a reason adds no kind. */
+function countSkippedReasons(
+  skippedPaths: readonly string[] | undefined,
+  reasons: Readonly<Record<string, StructuralSkipReason>> | undefined,
+): Readonly<Partial<Record<StructuralSkipReason, number>>> | undefined {
+  if (skippedPaths === undefined || reasons === undefined) return undefined;
+  const counts: Partial<Record<StructuralSkipReason, number>> = {};
+  for (const path of skippedPaths) {
+    const reason = reasons[path];
+    if (reason === undefined) continue;
+    counts[reason] = (counts[reason] ?? 0) + 1;
+  }
+  // Sparse on purpose: a path without a reason adds no kind, so absent keys mean "none", not 0.
+  return counts;
 }
 
 export interface SqliteStructuralRecordStoreOptions {
@@ -836,7 +881,7 @@ function parseRecord(payload: string): Result<SourceStructuralRecord> {
  * A malformed list is refused rather than repaired: the stored row is what the writer
  * produced, so a reader that "fixes" it would answer from evidence nobody wrote.
  */
-function parseStoredSkipped(row: GenerationRow): Result<readonly string[] | undefined> {
+function parseStoredSkipped(row: SkippedRow): Result<readonly string[] | undefined> {
   if (row.skipped_paths === null || row.skipped_paths === undefined) return ok(undefined);
   let parsed: unknown;
   try {
@@ -869,7 +914,7 @@ function parseStoredSkipped(row: GenerationRow): Result<readonly string[] | unde
  * already refuses a list above `MAX_STORED_SKIPPED_PATHS`, so the map cannot outgrow it.
  */
 function parseStoredReasons(
-  row: GenerationRow,
+  row: SkippedRow,
   skippedPaths: readonly string[] | undefined,
 ): Result<Readonly<Record<string, StructuralSkipReason>> | undefined> {
   if (row.skipped_reasons === null || row.skipped_reasons === undefined) return ok(undefined);

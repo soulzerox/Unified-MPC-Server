@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { GatewayService } from '@unified-mpc/cf-gateway';
 import { renderDashboardHtml } from './dashboard-html.js';
+import { formatStructuralSkippedSuffix } from './ui/client-script.js';
 import { ControlPlaneServer } from './web-server.js';
 
 const report = {
@@ -125,5 +126,27 @@ describe('structural generation status projection', () => {
     expect(html).toContain("' · files '");
     expect(html).toContain("' written '");
     expect(html).toContain("' schema '");
+    expect(html).toContain('function formatStructuralSkippedSuffix');
+    expect(html).toContain('formatStructuralSkippedSuffix(latest)');
+  });
+});
+
+describe('structural skipped suffix', () => {
+  it('names the skipped count, the truncation flag and each reason', () => {
+    expect(formatStructuralSkippedSuffix({
+      skippedCount: 12,
+      skippedTruncated: true,
+      skippedReasons: { 'unsupported-extension': 9, oversize: 3 },
+    })).toBe(' skipped 12 (truncated) [oversize=3, unsupported-extension=9]');
+  });
+
+  it('prints zero for a generation that recorded nothing was skipped', () => {
+    expect(formatStructuralSkippedSuffix({ skippedCount: 0, skippedTruncated: false }))
+      .toBe(' skipped 0');
+  });
+
+  it('stays silent when the generation never recorded coverage', () => {
+    expect(formatStructuralSkippedSuffix({ fileCount: 3 })).toBe('');
+    expect(formatStructuralSkippedSuffix(undefined)).toBe('');
   });
 });

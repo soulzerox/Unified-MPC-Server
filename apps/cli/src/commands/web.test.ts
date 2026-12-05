@@ -211,6 +211,49 @@ describe('web CLI command', () => {
         database.close();
       }
     });
+
+    it('forwards the newest generation skipped summary unchanged', async () => {
+      const database = new SqliteDatabase(':memory:');
+      const store = new SqliteStructuralRecordStore(database);
+      try {
+        const identity = {
+          repository_id: 'repo',
+          manifest_id: 'manifest',
+          revision_id: 'revision',
+          commit_sha: 'a'.repeat(40),
+          tree_oid: 'b'.repeat(40),
+          ref: 'refs/heads/main',
+        };
+        const written = await store.writeGeneration({
+          identity,
+          records: [{
+            path: 'a.ts',
+            identity,
+            fingerprint: 'sha256:' + '1'.repeat(64),
+            language: 'typescript',
+            symbols: [],
+            imports: [],
+          }],
+          skippedPaths: ['image.bin', 'huge.log'],
+          skippedReasons: { 'image.bin': 'unsupported-extension', 'huge.log': 'oversize' },
+        });
+        if (!written.ok) throw new Error(written.error.message);
+
+        const probe = createStructuralStatusProbe(database);
+        expect(await probe({ limit: 10 })).toMatchObject({
+          repositories: [{
+            repositoryId: 'repo',
+            latest: {
+              skippedCount: 2,
+              skippedTruncated: false,
+              skippedReasons: { 'unsupported-extension': 1, oversize: 1 },
+            },
+          }],
+        });
+      } finally {
+        database.close();
+      }
+    });
   });
 
   describe('canonical lifecycle probe', () => {

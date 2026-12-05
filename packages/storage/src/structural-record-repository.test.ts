@@ -1507,4 +1507,124 @@ describe('SqliteStructuralRecordStore repository inventory', () => {
       database.close();
     }
   });
+
+  it('reports what the newest generation skipped, with its reason breakdown', async () => {
+    const { database, store: records } = store();
+    try {
+      const written = await records.writeGeneration({
+        identity,
+        records: [record()],
+        skippedPaths: ['src/huge.log', 'src/image.bin', 'src/unknown.dat'],
+        skippedReasons: { 'src/huge.log': 'oversize', 'src/image.bin': 'unsupported-extension' },
+      });
+      if (!written.ok) throw new Error(written.error.message);
+
+      const listed = await records.listRepositories({ limit: 10 });
+      if (!listed.ok) throw new Error(listed.error.message);
+      // A reason-less skipped path adds to the count but no kind: the breakdown is sparse.
+      expect(listed.value[0]!.latest).toMatchObject({
+        skippedCount: 3,
+        skippedTruncated: false,
+        skippedReasons: { 'unsupported-extension': 1, oversize: 1 },
+      });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('reports a recorded empty skip list as zero and stays silent when coverage was never recorded', async () => {
+    const database = new SqliteDatabase(':memory:');
+    let clock = NOW;
+    const records = new SqliteStructuralRecordStore(database, { now: (): Date => clock });
+    try {
+      const recorded = { ...identity, ref: 'refs/heads/recorded' };
+      const legacy = { ...identity, ref: 'refs/heads/legacy' };
+      const old = await records.writeGeneration({ identity: legacy, records: [record({ identity: legacy })] });
+      if (!old.ok) throw new Error(old.error.message);
+      clock = new Date(clock.getTime() + 1_000);
+      const empty = await records.writeGeneration({ identity: recorded, records: [record({ identity: recorded })], skippedPaths: [] });
+      if (!empty.ok) throw new Error(empty.error.message);
+
+      const listed = await records.listRepositories({ limit: 10 });
+      if (!listed.ok) throw new Error(listed.error.message);
+      const latest = listed.value[0]!.latest;
+      expect(latest).toMatchObject({ skippedCount: 0, skippedTruncated: false });
+      // Absent reasons are absent, not an empty map: the generation never recorded them.
+      expect('skippedReasons' in latest).toBe(false);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('leaves the skipped summary absent for a generation written before coverage existed', async () => {
+    const { database, store: records } = store();
+    try {
+      const written = await records.writeGeneration({ identity, records: [record()] });
+      if (!written.ok) throw new Error(written.error.message);
+
+      const listed = await records.listRepositories({ limit: 10 });
+      if (!listed.ok) throw new Error(listed.error.message);
+      const latest = listed.value[0]!.latest;
+      expect('skippedCount' in latest).toBe(false);
+      expect('skippedTruncated' in latest).toBe(false);
+      expect('skippedReasons' in latest).toBe(false);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('does not let an older generation contribute its skips to the newest summary', async () => {
+    const database = new SqliteDatabase(':memory:');
+    let clock = NOW;
+    const records = new SqliteStructuralRecordStore(database, { now: (): Date => clock });
+    try {
+      const older = { ...identity, ref: 'refs/heads/older' };
+      const newer = { ...identity, ref: 'refs/heads/newer' };
+      const old = await records.writeGeneration({
+        identity: older,
+        records: [record({ identity: older })],
+        skippedPaths: ['src/old.bin'],
+        skippedReasons: { 'src/old.bin': 'unsupported-extension' },
+      });
+      if (!old.ok) throw new Error(old.error.message);
+      clock = new Date(clock.getTime() + 1_000);
+      const recent = await records.writeGeneration({ identity: newer, records: [record({ identity: newer })] });
+      if (!recent.ok) throw new Error(recent.error.message);
+
+      const listed = await records.listRepositories({ limit: 10 });
+      if (!listed.ok) throw new Error(listed.error.message);
+      const latest = listed.value[0]!.latest;
+      expect(latest.ref).toBe('refs/heads/newer');
+      expect('skippedCount' in latest).toBe(false);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('caps a truncated skip list and fails the inventory instead of cleaning a malformed row', async () => {
+    const { database, store: records } = store();
+    try {
+      const skippedPaths = Array.from({ length: MAX_STORED_SKIPPED_PATHS + 1 }, (_, index) => `src/skip-${index}.bin`);
+      const written = await records.writeGeneration({ identity, records: [record()], skippedPaths });
+      if (!written.ok) throw new Error(written.error.message);
+
+      const listed = await records.listRepositories({ limit: 10 });
+      if (!listed.ok) throw new Error(listed.error.message);
+      expect(listed.value[0]!.latest).toMatchObject({
+        skippedCount: MAX_STORED_SKIPPED_PATHS,
+        skippedTruncated: true,
+      });
+
+      // A row this build never wrote is refused: the card must not claim a clean repository.
+      database.connection
+        .prepare('UPDATE structural_record_generations SET skipped_paths = ?')
+        .run('not json');
+      expect(await records.listRepositories({ limit: 10 })).toMatchObject({
+        ok: false,
+        error: { code: 'INTERNAL_ERROR' },
+      });
+    } finally {
+      database.close();
+    }
+  });
 });

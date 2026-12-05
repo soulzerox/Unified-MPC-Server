@@ -18,6 +18,7 @@ import {
 } from '@unified-mpc/extensions';
 import { parseBooleanSetting, parseIntegerSetting } from '@unified-mpc/shared';
 import { redactDiagnosticText } from '@unified-mpc/application';
+import { buildIndexHandoffRequest, verifyIndexHandoffPublication } from '@unified-mpc/code-intelligence';
 import {
   CanonicalManifestStore,
   CanonicalRefStore,
@@ -1064,6 +1065,13 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
    * its manifest would strand it. A provider response without `generation_id`
    * (legacy contract) likewise leaves the last proven binding in place.
    *
+   * A publication that echoes a *different* source identity is not bound at
+   * all. The provider already published bytes, so failing the pass would not
+   * undo anything; what must not happen is recording a tie to a manifest those
+   * bytes were not built from. The versioned handoff contract owns that
+   * comparison (`index-handoff.ts`), and a lexical-only publication with no
+   * echoed identity stays legal, exactly as the contract says.
+   *
    * A ledger write failure is deliberately *not* swallowed — the pass returns
    * an error and the next admission retries, while a silently missing row would
    * let GC prune the manifest the generation still needs.
@@ -1076,6 +1084,10 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     const generationId = nestedString(result, 'generation_id');
     if (generationId === undefined) return;
     const identity = plan?.sourceIdentity;
+    if (plan !== undefined && identity !== undefined && !publicationTiesToPlan(plan, result)) {
+      await this.providerGenerations.release(workspaceId);
+      return;
+    }
     const current = await this.providerGenerations.get(workspaceId);
     if (generationId === current?.generationId) {
       if (identity === undefined) return;
@@ -2904,6 +2916,65 @@ function nestedValue(value: unknown, key: string, depth = 0): unknown {
     if (nested !== undefined) return nested;
   }
   return undefined;
+}
+
+/**
+ * The plan fields this decision reads. A structural subset of the driver's plan,
+ * so the identity test can exercise the fence ceiling without a 10 001-file
+ * workspace.
+ */
+export interface IndexHandoffPlanView {
+  readonly sourceIdentity?: CanonicalSourceIdentity;
+  readonly expectedPaths?: Readonly<Record<string, string>>;
+  readonly deletedPaths?: readonly string[];
+}
+
+/**
+ * True when the publication may be bound to the manifest this request handed
+ * off: either it echoed no identity (a lexical-only core, which the contract
+ * allows) or the versioned handoff contract accepts the echoed identity against
+ * the fence the adapter actually sent.
+ *
+ * The request is rebuilt from the canonical plan because that is the exact
+ * identity and fence the child received; the provider's `generation_id` is its
+ * own opaque name and is recorded, never compared.
+ *
+ * A tree too large to fence (above `MAX_REPORTED_PATHS`) or a path spelling the
+ * contract refuses means the request cannot be built, which says nothing about
+ * what the provider echoed. That case falls back to the identity alone instead
+ * of releasing the row: the fence is an optional extra check, while the identity
+ * is what the ledger records, and dropping a truthful row would lose the
+ * manifest retention the ledger exists for.
+ */
+export function publicationTiesToPlan(plan: IndexHandoffPlanView, result: unknown): boolean {
+  const publishedIdentity = nestedValue(result, 'source_identity');
+  if (publishedIdentity === undefined || publishedIdentity === null) return true;
+  const identity = plan.sourceIdentity;
+  if (identity === undefined) return true;
+  const request = buildIndexHandoffRequest({
+    identity,
+    fingerprints: Object.entries(plan.expectedPaths ?? {}).map(([filePath, fingerprint]) => ({
+      path: filePath,
+      fingerprint: `sha256:${fingerprint}`,
+    })),
+    ...(plan.deletedPaths === undefined ? {} : { deletedPaths: plan.deletedPaths }),
+  });
+  if (!request.ok) {
+    const identityOnly = buildIndexHandoffRequest({ identity, fingerprints: [], deletedPaths: [] });
+    if (!identityOnly.ok) return false;
+    return verifyIndexHandoffPublication(identityOnly.value, {
+      generation_id: nestedValue(result, 'generation_id'),
+      source_identity: publishedIdentity,
+      cancelled: nestedValue(result, 'cancelled'),
+    }).ok;
+  }
+  return verifyIndexHandoffPublication(request.value, {
+    generation_id: nestedValue(result, 'generation_id'),
+    source_identity: publishedIdentity,
+    deleted_paths: nestedValue(result, 'deleted_paths'),
+    unfenced_paths: nestedValue(result, 'unfenced_paths'),
+    cancelled: nestedValue(result, 'cancelled'),
+  }).ok;
 }
 
 interface NativeIndexProgress {

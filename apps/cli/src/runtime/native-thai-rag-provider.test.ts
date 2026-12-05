@@ -3980,7 +3980,15 @@ describe('canonical code_index source identity (#210 §13)', () => {
     generation = 'gen-2';
     echoed = { ...handedOff, manifest_id: `man:v1:${'f'.repeat(64)}` };
     await expect(driver.call('code_index', { workspace_id: workspaceId, workspace_path: workspaceRoot }))
-      .resolves.toMatchObject({ ok: true });
+      .resolves.toMatchObject({
+        ok: true,
+        value: {
+          structuredContent: {
+            canonical_binding: 'bound',
+            canonical_binding_reason: 'provider_identity_mismatch',
+          },
+        },
+      });
     expect(await ledger.get(workspaceId)).toBeNull();
     await driver.stop();
   });

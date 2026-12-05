@@ -54,6 +54,12 @@ A mismatched echo releases the ledger row and the pass still returns `ok`. Three
 
 The adapter does **not** invent a repair, a re-publish, or a warning log; those are provider changes.
 
+The release is operator-visible: the merged `code_index` result carries
+`canonical_binding: bound` (the request fence was bound) together with
+`canonical_binding_reason: provider_identity_mismatch`, so a silently released row no longer looks
+like manifest retention that is still in place. The reason rides the existing `bindingReason` field
+and `canonical_binding_reason` result field, so no new surface is added.
+
 ## When the fence cannot be built
 
 `buildIndexHandoffRequest` refuses a fence above `MAX_REPORTED_PATHS` (10 000) and a path spelling the
@@ -67,7 +73,7 @@ ledger exists for. A test drives a 10 001-path plan through `publicationTiesToPl
 
 `source_identity: null` is contract-legal (slice 21: the `lexical-only-index` fixture is a successful
 publication with a null identity). A core without identity support publishes under no fence, so
-`publicationTiesToHandoff` returns `true` for `undefined` and `null` and the existing binding rules
+`publicationTiesToPlan` returns `true` for `undefined` and `null` and the existing binding rules
 apply unchanged. Absent is “not reported”, never “disagrees”. Only a *reported* identity that the
 verifier refuses releases the row.
 

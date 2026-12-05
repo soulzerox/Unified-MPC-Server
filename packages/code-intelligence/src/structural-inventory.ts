@@ -1,4 +1,5 @@
 import type { Result } from '@unified-mpc/domain';
+import type { StructuralSkipReason } from './structural-record-store.js';
 
 /** The newest generation of one repository, as the WebUI card names it. */
 export interface StructuralRepositoryLatestGeneration {
@@ -8,6 +9,12 @@ export interface StructuralRepositoryLatestGeneration {
   readonly writtenAt: string;
   readonly fileCount: number;
   readonly schemaVersion: number;
+  /** Length of the stored skipped list; absent means coverage was never recorded. */
+  readonly skippedCount?: number;
+  /** The stored skipped list was capped, so `skippedCount` is a floor. */
+  readonly skippedTruncated?: boolean;
+  /** Count per reason over the same capped list; absent means reasons were never recorded. */
+  readonly skippedReasons?: Readonly<Record<StructuralSkipReason, number>>;
 }
 
 /** One repository's stored structural evidence, without reading any record. */

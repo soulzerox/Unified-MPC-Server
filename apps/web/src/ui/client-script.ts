@@ -1,6 +1,29 @@
 export type BackendConnectionState = 'unknown' | 'available' | 'unavailable';
 export type BackendConnectionEvent = 'unavailable' | 'recovered' | null;
 
+/**
+ * The newest-generation skip suffix the Structural Generations card prints.
+ *
+ * Absent coverage stays silent: a generation written before discovery recorded skips says
+ * nothing, which is not the same claim as a recorded "nothing was skipped". Reasons are
+ * printed in a stable order so the card does not reshuffle between polls.
+ */
+export function formatStructuralSkippedSuffix(latest: unknown): string {
+  if (!latest || typeof latest !== 'object') return '';
+  const record = latest as Record<string, unknown>;
+  if (typeof record.skippedCount !== 'number') return '';
+  const parts: string[] = [];
+  const reasons = record.skippedReasons;
+  if (reasons && typeof reasons === 'object' && !Array.isArray(reasons)) {
+    for (const key of Object.keys(reasons).sort()) {
+      parts.push(key + '=' + String((reasons as Record<string, unknown>)[key]));
+    }
+  }
+  return ' skipped ' + String(record.skippedCount)
+    + (record.skippedTruncated === true ? ' (truncated)' : '')
+    + (parts.length > 0 ? ' [' + parts.join(', ') + ']' : '');
+}
+
 export function transitionBackendConnectionState(
   current: BackendConnectionState,
   next: 'available' | 'unavailable',
@@ -18,6 +41,7 @@ export function transitionBackendConnectionState(
 export function getClientScriptJs(): string {
   return `
     const transitionBackendConnectionState = ${transitionBackendConnectionState.toString()};
+    const formatStructuralSkippedSuffix = ${formatStructuralSkippedSuffix.toString()};
     (function () {
       let activeTab = 'dashboard';
       let currentLogs = [];
@@ -588,7 +612,8 @@ export function getClientScriptJs(): string {
               + ' ' + String(latest.ref || 'unknown')
               + ' ' + String(latest.commitSha || 'unknown').slice(0, 12)
               + ' written ' + String(latest.writtenAt || 'unknown')
-              + ' schema ' + String(latest.schemaVersion ?? '?'));
+              + ' schema ' + String(latest.schemaVersion ?? '?')
+              + formatStructuralSkippedSuffix(latest));
           }
         } catch {
           container.textContent = 'Unable to read structural generation status';

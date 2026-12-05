@@ -56,9 +56,11 @@ The adapter does **not** invent a repair, a re-publish, or a warning log; those 
 
 The release is operator-visible: the merged `code_index` result carries
 `canonical_binding: bound` (the request fence was bound) together with
-`canonical_binding_reason: provider_identity_mismatch`, so a silently released row no longer looks
-like manifest retention that is still in place. The reason rides the existing `bindingReason` field
-and `canonical_binding_reason` result field, so no new surface is added.
+`canonical_binding_reason: provider_handoff_mismatch`, so a silently released row no longer looks
+like manifest retention that is still in place. The label names the handoff decision, not only the
+identity, because `publicationTiesToPlan` also refuses a fence violation whose identity matches. The
+reason rides the existing `bindingReason` field and `canonical_binding_reason` result field, so no new
+surface is added.
 
 ## When the fence cannot be built
 

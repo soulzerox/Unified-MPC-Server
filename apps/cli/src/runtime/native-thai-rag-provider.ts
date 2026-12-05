@@ -1078,7 +1078,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
    * let GC prune the manifest the generation still needs.
    *
    * Returns the operator-visible reason when the row was released because the
-   * provider echoed a different identity than the request fenced, so the merged
+   * publication disagreed with the handoff the request fenced, so the merged
    * result can say why a `bound` request retains no manifest. Every other path
    * returns `undefined`.
    */
@@ -1092,7 +1092,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     const identity = plan?.sourceIdentity;
     if (plan !== undefined && identity !== undefined && !publicationTiesToPlan(plan, result)) {
       await this.providerGenerations.release(workspaceId);
-      return 'provider_identity_mismatch';
+      return 'provider_handoff_mismatch';
     }
     const current = await this.providerGenerations.get(workspaceId);
     if (generationId === current?.generationId) {
@@ -2770,8 +2770,8 @@ function canonicalRecordFields(record: CanonicalIndexRecord): Record<string, unk
 /**
  * Attach the release reason to the record that is merged into the result. A
  * record that already explains itself keeps its own reason: the only release
- * this adds is a `bound` request whose echo disagreed, and a `bound` record
- * carries no reason to overwrite.
+ * this adds is a `bound` request whose publication the handoff refused, and a
+ * `bound` record carries no reason to overwrite.
  */
 function withBindingReason(record: CanonicalIndexRecord, reason: string | undefined): CanonicalIndexRecord {
   if (reason === undefined || record.bindingReason !== undefined) return record;

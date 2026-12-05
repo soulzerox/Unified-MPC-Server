@@ -54,6 +54,14 @@ A mismatched echo releases the ledger row and the pass still returns `ok`. Three
 
 The adapter does **not** invent a repair, a re-publish, or a warning log; those are provider changes.
 
+The release is operator-visible: the merged `code_index` result carries
+`canonical_binding: bound` (the request fence was bound) together with
+`canonical_binding_reason: provider_handoff_mismatch`, so a silently released row no longer looks
+like manifest retention that is still in place. The label names the handoff decision, not only the
+identity, because `publicationTiesToPlan` also refuses a fence violation whose identity matches. The
+reason rides the existing `bindingReason` field and `canonical_binding_reason` result field, so no new
+surface is added.
+
 ## When the fence cannot be built
 
 `buildIndexHandoffRequest` refuses a fence above `MAX_REPORTED_PATHS` (10 000) and a path spelling the
@@ -67,7 +75,7 @@ ledger exists for. A test drives a 10 001-path plan through `publicationTiesToPl
 
 `source_identity: null` is contract-legal (slice 21: the `lexical-only-index` fixture is a successful
 publication with a null identity). A core without identity support publishes under no fence, so
-`publicationTiesToHandoff` returns `true` for `undefined` and `null` and the existing binding rules
+`publicationTiesToPlan` returns `true` for `undefined` and `null` and the existing binding rules
 apply unchanged. Absent is “not reported”, never “disagrees”. Only a *reported* identity that the
 verifier refuses releases the row.
 
@@ -76,12 +84,14 @@ reuse of the same generation id keeps the row, and otherwise it is released.
 
 ## What the test proves
 
-`binds only a publication that echoes the identity the request fenced` runs the adapter twice against
-one workspace:
+`binds only a publication that echoes the identity the request fenced` runs the adapter three times
+against one workspace:
 
 - first echo matches the handed-off identity → `gen-1` binds to `manifest.manifestId`;
-- second echo names a different `manifest_id` → the call still resolves `ok`, but the ledger row is
-  `null`.
+- second echo names a different `manifest_id` → the call still resolves `ok` with
+  `canonical_binding_reason: provider_handoff_mismatch`, but the ledger row is `null`;
+- third echo matches the identity but names an unfenced path → the same reason, proving the label
+  covers a fence violation and not only an identity disagreement.
 
 An existing test cohort that echoes no `source_identity` keeps passing, which is the lexical-only path.
 

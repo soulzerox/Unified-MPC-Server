@@ -802,8 +802,9 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     if (!background) {
       const result = await this.callIndexWorker('code_index', childArgs, signal, budget);
       if (!result.ok) return result;
+      let bindingReason: string | undefined;
       try {
-        await this.recordProviderGeneration(workspace.value.workspaceId, plan.value, result.value);
+        bindingReason = await this.recordProviderGeneration(workspace.value.workspaceId, plan.value, result.value);
       } catch (error) {
         // The generation is live at the provider but Unified cannot prove which
         // manifest it came from. Reporting success would let GC prune that
@@ -815,7 +816,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
           { reason: 'provider-generation-ledger-write-failed', workspaceId: workspace.value.workspaceId },
         ));
       }
-      return ok(mergeCanonicalIndexRecord(result.value, plan.value));
+      return ok(mergeCanonicalIndexRecord(result.value, withBindingReason(plan.value, bindingReason)));
     }
     if (!this.cancellableIndexJobs) {
       return this.legacyBackgroundCodeIndex(workspace.value.workspaceId, childArgs, force, plan.value, budget);
@@ -1044,9 +1045,9 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     return changed.every((candidate) => view.has(candidate) || declared.has(candidate));
   }
 
-  private mergeCanonicalJobResult(jobId: string, result: unknown): unknown {
+  private mergeCanonicalJobResult(jobId: string, result: unknown, bindingReason?: string): unknown {
     const record = this.canonicalIndexRecords.get(jobId);
-    return record === undefined ? result : mergeCanonicalIndexRecord(result, record);
+    return record === undefined ? result : mergeCanonicalIndexRecord(result, withBindingReason(record, bindingReason));
   }
 
   /**
@@ -1075,27 +1076,32 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
    * A ledger write failure is deliberately *not* swallowed — the pass returns
    * an error and the next admission retries, while a silently missing row would
    * let GC prune the manifest the generation still needs.
+   *
+   * Returns the operator-visible reason when the row was released because the
+   * publication disagreed with the handoff the request fenced, so the merged
+   * result can say why a `bound` request retains no manifest. Every other path
+   * returns `undefined`.
    */
   private async recordProviderGeneration(
     workspaceId: string,
     plan: CanonicalIndexPlan | undefined,
     result: unknown,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const generationId = nestedString(result, 'generation_id');
-    if (generationId === undefined) return;
+    if (generationId === undefined) return undefined;
     const identity = plan?.sourceIdentity;
     if (plan !== undefined && identity !== undefined && !publicationTiesToPlan(plan, result)) {
       await this.providerGenerations.release(workspaceId);
-      return;
+      return 'provider_handoff_mismatch';
     }
     const current = await this.providerGenerations.get(workspaceId);
     if (generationId === current?.generationId) {
-      if (identity === undefined) return;
-      if (current.manifestId === identity.manifest_id && current.repositoryId === identity.repository_id) return;
+      if (identity === undefined) return undefined;
+      if (current.manifestId === identity.manifest_id && current.repositoryId === identity.repository_id) return undefined;
     }
     if (identity === undefined) {
       await this.providerGenerations.release(workspaceId);
-      return;
+      return undefined;
     }
     await this.providerGenerations.record({
       workspaceId,
@@ -1103,6 +1109,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       manifestId: identity.manifest_id,
       repositoryId: identity.repository_id,
     });
+    return undefined;
   }
 
   private async legacyBackgroundCodeIndex(
@@ -1125,8 +1132,8 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         await this.indexSessions.call(SERVER_NAME, this.launchConfig!, 'code_index', childArgs, undefined, {}, budget),
       ));
       if (result.ok) {
-        await this.recordProviderGeneration(workspaceId, plan, result.value);
-        await this.jobs.complete(job.jobId, mergeCanonicalIndexRecord(result.value, plan), this.ownerId ?? '');
+        const bindingReason = await this.recordProviderGeneration(workspaceId, plan, result.value);
+        await this.jobs.complete(job.jobId, mergeCanonicalIndexRecord(result.value, withBindingReason(plan, bindingReason)), this.ownerId ?? '');
       } else {
         await this.jobs.fail(job.jobId, result.error.message, this.ownerId ?? '');
       }
@@ -1503,12 +1510,12 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
           await this.jobs.fail(jobId, `Native Thai-RAG background index failed: ${reason}`, ownerId);
           return;
         }
-        await this.recordProviderGeneration(
+        const bindingReason = await this.recordProviderGeneration(
           workspaceId,
           this.canonicalIndexRecords.get(jobId),
           result,
         );
-        await this.jobs.complete(jobId, this.mergeCanonicalJobResult(jobId, result), ownerId);
+        await this.jobs.complete(jobId, this.mergeCanonicalJobResult(jobId, result, bindingReason), ownerId);
         return;
       }
       if (remoteStatus === 'cancelled') {
@@ -2057,8 +2064,10 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         }
 
         if (indexed.ok) {
-          if (!adoptedStart) await this.recordProviderGeneration(workspace.id, canonical.value, indexed.value);
-          await this.jobs.complete(job.jobId, this.mergeCanonicalJobResult(job.jobId, indexed.value), ownerId);
+          const bindingReason = adoptedStart
+            ? undefined
+            : await this.recordProviderGeneration(workspace.id, canonical.value, indexed.value);
+          await this.jobs.complete(job.jobId, this.mergeCanonicalJobResult(job.jobId, indexed.value, bindingReason), ownerId);
         } else {
           await this.jobs.fail(job.jobId, indexed.error.message, ownerId);
           if (!passTerminalized) this.recordAdmissionFailure(workspace.id, job.jobId, indexed.error);
@@ -2756,6 +2765,17 @@ function canonicalRecordFields(record: CanonicalIndexRecord): Record<string, unk
     canonical_fence: record.fence,
     ...(record.bindingReason === undefined ? {} : { canonical_binding_reason: record.bindingReason }),
   };
+}
+
+/**
+ * Attach the release reason to the record that is merged into the result. A
+ * record that already explains itself keeps its own reason: the only release
+ * this adds is a `bound` request whose publication the handoff refused, and a
+ * `bound` record carries no reason to overwrite.
+ */
+function withBindingReason(record: CanonicalIndexRecord, reason: string | undefined): CanonicalIndexRecord {
+  if (reason === undefined || record.bindingReason !== undefined) return record;
+  return { ...record, bindingReason: reason };
 }
 
 /**

@@ -3953,6 +3953,7 @@ describe('canonical code_index source identity (#210 §13)', () => {
     };
     let echoed: Record<string, unknown> = handedOff;
     let generation = 'gen-1';
+    let unfencedPaths: string[] | undefined = undefined;
     const driver = createCanonicalDriver({
       dataRoot,
       workspaceRoot,
@@ -3962,6 +3963,7 @@ describe('canonical code_index source identity (#210 §13)', () => {
         indexed: 2,
         generation_id: generation,
         source_identity: echoed,
+        ...(unfencedPaths === undefined ? {} : { unfenced_paths: unfencedPaths }),
       }),
     });
     await startCanonicalDriver(driver, dataRoot);
@@ -3980,7 +3982,33 @@ describe('canonical code_index source identity (#210 §13)', () => {
     generation = 'gen-2';
     echoed = { ...handedOff, manifest_id: `man:v1:${'f'.repeat(64)}` };
     await expect(driver.call('code_index', { workspace_id: workspaceId, workspace_path: workspaceRoot }))
-      .resolves.toMatchObject({ ok: true });
+      .resolves.toMatchObject({
+        ok: true,
+        value: {
+          structuredContent: {
+            canonical_binding: 'bound',
+            canonical_binding_reason: 'provider_handoff_mismatch',
+          },
+        },
+      });
+    expect(await ledger.get(workspaceId)).toBeNull();
+
+    // The identity can match while the fence still disagrees (a publication
+    // naming a path the request never fenced). The reason names the handoff
+    // decision, not only the identity, so it stays truthful here too.
+    generation = 'gen-3';
+    echoed = handedOff;
+    unfencedPaths = ['src/never-fenced.ts'];
+    await expect(driver.call('code_index', { workspace_id: workspaceId, workspace_path: workspaceRoot }))
+      .resolves.toMatchObject({
+        ok: true,
+        value: {
+          structuredContent: {
+            canonical_binding: 'bound',
+            canonical_binding_reason: 'provider_handoff_mismatch',
+          },
+        },
+      });
     expect(await ledger.get(workspaceId)).toBeNull();
     await driver.stop();
   });

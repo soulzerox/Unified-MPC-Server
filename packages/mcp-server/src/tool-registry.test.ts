@@ -1476,13 +1476,19 @@ describe('MCP tool registry', () => {
     const realRoot = await realpath(await mkdtemp(path.join(tmpdir(), 'unified-mpc-real-')));
     const aliasParent = await mkdtemp(path.join(tmpdir(), 'unified-mpc-alias-'));
     const aliasRoot = path.join(aliasParent, 'alias');
+    const nestedRoot = path.join(realRoot, 'nested');
     await symlink(realRoot, aliasRoot, 'dir');
+    await mkdir(nestedRoot);
     try {
       const fileWrites: Array<{ workspaceId: string | undefined; path: string }> = [];
+      const roots: Record<string, { rootPath: string; realRootPath: string }> = {
+        'workspace-a': { rootPath: aliasRoot, realRootPath: realRoot },
+        'workspace-b': { rootPath: nestedRoot, realRootPath: nestedRoot },
+      };
       const services = {
         workspaceInfo: {
-          info: async (_actor: unknown, workspaceId: string) => workspaceId === 'workspace-a'
-            ? ok({ id: workspaceId, rootPath: aliasRoot, realRootPath: realRoot })
+          info: async (_actor: unknown, workspaceId: string) => workspaceId in roots
+            ? ok({ id: workspaceId, ...roots[workspaceId] })
             : err(appError('WORKSPACE_NOT_FOUND', 'missing workspace')),
         },
         file: {
@@ -1495,6 +1501,7 @@ describe('MCP tool registry', () => {
       const registry = new ToolRegistry(services, actor, {
         activeWorkspaceScopesProvider: async (): Promise<readonly WorkspaceScope[]> => [
           { workspaceId: 'workspace-a', rootPath: aliasRoot, realRootPath: realRoot },
+          { workspaceId: 'workspace-b', rootPath: nestedRoot, realRootPath: nestedRoot },
         ],
         hostMutationApprovalProvider: approveMutation,
       });
@@ -1503,7 +1510,15 @@ describe('MCP tool registry', () => {
       const target = path.join(realRoot, 'note.txt');
       const response = await registry.invoke('write_file', { path: target, content: 'x' });
       expect(response.isError).not.toBe(true);
-      expect(fileWrites).toEqual([{ workspaceId: 'workspace-a', path: target }]);
+      // The nested root is contained by the canonical one as well, so the
+      // longest containing spelling has to win.
+      const nestedTarget = path.join(nestedRoot, 'note.txt');
+      const nestedResponse = await registry.invoke('write_file', { path: nestedTarget, content: 'x' });
+      expect(nestedResponse.isError).not.toBe(true);
+      expect(fileWrites).toEqual([
+        { workspaceId: 'workspace-a', path: target },
+        { workspaceId: 'workspace-b', path: nestedTarget },
+      ]);
     } finally {
       await Promise.all([rm(realRoot, { recursive: true, force: true }), rm(aliasParent, { recursive: true, force: true })]);
     }

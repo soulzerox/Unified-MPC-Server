@@ -2435,6 +2435,7 @@ export function getClientScriptJs(): string {
       loadStatus();
       loadRagIndexJobs();
       loadCanonicalStatus();
+      loadStructuralStatus();
       loadCanonicalLifecycle();
       loadWorkspaces();
       loadCleanupEvaluations();

@@ -118,6 +118,7 @@ describe('structural generation status projection', () => {
     expect(html).toContain('id="structural-status-refresh-btn"');
     expect(html).toContain('id="structural-status"');
     expect(html).toContain("fetchWithTimeout('/api/structural-status')");
+    expect(html).toContain('loadStructuralStatus();');
     expect(html).toContain('setInterval(loadStructuralStatus, 15000)');
     expect(html).toContain("' (page full)'");
     expect(html).toContain("' · generations '");

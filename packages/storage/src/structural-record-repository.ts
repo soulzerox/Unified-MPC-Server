@@ -100,8 +100,8 @@ SELECT t.repository_id, t.generation_count, t.file_count,
        g.skipped_paths, g.skipped_truncated, g.skipped_reasons
   FROM totals t
   JOIN ranked r ON r.repository_id = t.repository_id AND r.position = 1
-  -- Skip JSON is read only for the newest row of each page row, not for every
-  -- generation in the ranking CTE: the card polls this every 15 seconds.
+  -- Skip JSON is read only for each repository's newest generation, not for
+  -- every generation in the ranking CTE: the card polls this every 15 seconds.
   JOIN structural_record_generations g ON g.generation_id = r.generation_id
  ORDER BY r.written_at DESC, t.repository_id ASC
  LIMIT ?`;

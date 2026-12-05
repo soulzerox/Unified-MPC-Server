@@ -28,8 +28,8 @@ write contract allows a reason for only some skipped paths, so a path without a 
 count but no kind, and a missing key means "none", never zero.
 
 The inventory query joins the newest generation's `skipped_paths`, `skipped_truncated` and
-`skipped_reasons` columns, and only after the page rows are chosen, so the 15 s poll does not read
-skip JSON for every generation in the ranking. Parsing reuses the store's existing `parseStoredSkipped` /
+`skipped_reasons` columns, rejoining only each repository's newest row, so the 15 s poll does not
+read skip JSON for every generation in the ranking. Parsing reuses the store's existing `parseStoredSkipped` /
 `parseStoredReasons`, narrowed to the columns they actually read, so a malformed row fails the
 inventory exactly as `listGenerations` fails: it is a store failure, never a silently clean card.
 Reason values are already restricted to `STRUCTURAL_SKIP_REASONS` on write, so the summary cannot

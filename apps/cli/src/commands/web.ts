@@ -18,6 +18,7 @@ import {
 import {
   CANONICAL_LIFECYCLE_MAX_LIMIT,
   CANONICAL_STATUS_MAX_LIMIT,
+  STRUCTURAL_STATUS_MAX_LIMIT,
   ControlPlaneServer,
   type CanonicalLifecycleProbe,
   type CanonicalStatusProbe,
@@ -25,6 +26,7 @@ import {
   type GoalControlPort,
   type GoalRuntimeReadPort,
   type StorageDiagnosticsProbe,
+  type StructuralStatusProbe,
   type WebGoalSummary,
   type WebWorkspaceCleanupEvaluation,
   type WebWorkspaceSelectionSnapshot,
@@ -47,6 +49,7 @@ import {
   SqliteGoalRuntimeEventRepository,
   SqliteGoalRuntimeSnapshotRepository,
   SqliteSettingsRepository,
+  SqliteStructuralRecordStore,
   SqliteWorkspaceJournalRepository,
   SqliteWorkspaceRepository,
 } from '@unified-mpc/storage';
@@ -237,6 +240,8 @@ export async function runWeb(
       ?? createCanonicalStatusProbe(dataPath);
     const canonicalLifecycleProbe = serverOptions?.canonicalLifecycleProbe
       ?? createCanonicalLifecycleProbe(dataPath);
+    const structuralStatusProbe = serverOptions?.structuralStatusProbe
+      ?? createStructuralStatusProbe(database);
     const workflowGateProbe = serverOptions?.workflowGateProbe
       ?? createWorkflowGateProbe(workspaceService);
     const server = new ControlPlaneServer({
@@ -249,6 +254,7 @@ export async function runWeb(
         ?? createStorageDiagnosticsProbe(dataPath, database, settings, secretStore),
       canonicalStatusProbe,
       canonicalLifecycleProbe,
+      structuralStatusProbe,
       workflowGateProbe,
       workspaceControl: serverOptions?.workspaceControl ?? workspaceControl,
       goalControl: serverOptions?.goalControl ?? goalControl,
@@ -542,6 +548,30 @@ export function createCanonicalLifecycleProbe(dataPath: string): CanonicalLifecy
         },
       },
     };
+  };
+}
+
+export const DEFAULT_STRUCTURAL_STATUS_LIMIT = 50;
+
+/** Defense in depth: the route validates too, but an embedded caller must stay bounded. */
+export function resolveStructuralStatusLimit(requested: number | undefined): number {
+  if (requested === undefined || !Number.isFinite(requested)) return DEFAULT_STRUCTURAL_STATUS_LIMIT;
+  return Math.min(Math.max(1, Math.trunc(requested)), STRUCTURAL_STATUS_MAX_LIMIT);
+}
+
+/**
+ * Per-repository inventory of stored structural generations for the dashboard
+ * (#131 slice 54). Reads the control plane's own database through the narrow
+ * inventory port; no record, pin or delete path is reachable from it.
+ */
+export function createStructuralStatusProbe(database: SqliteDatabase): StructuralStatusProbe {
+  const inventory = new SqliteStructuralRecordStore(database);
+  return async (options) => {
+    const limit = resolveStructuralStatusLimit(options?.limit);
+    const listed = await inventory.listRepositories({ limit });
+    if (!listed.ok) throw new Error(listed.error.message);
+    // A page that filled up cannot name every repository, exactly like `code status`.
+    return { repositories: listed.value, truncated: listed.value.length === limit };
   };
 }
 

@@ -20,6 +20,11 @@ import {
   type WriteStructuralGenerationInput,
 } from '@unified-mpc/code-intelligence/structural-record-store';
 import type {
+  ListStructuralRepositoriesInput,
+  StructuralGenerationInventory,
+  StructuralRepositoryGenerationSummary,
+} from '@unified-mpc/code-intelligence/structural-inventory';
+import type {
   StructuralGenerationDeletion,
   StructuralReferenceHolder,
   StructuralReferenceRegistry,
@@ -73,6 +78,62 @@ export const STRUCTURAL_REFERENCE_RELEASE_DECREMENT_SQL = `UPDATE structural_gen
 
 /** The six identity fields, in the order `structuralGenerationId` derives from. */
 const EVIDENCE_IDENTITY_FIELDS = ['repository_id', 'manifest_id', 'revision_id', 'commit_sha', 'tree_oid', 'ref'] as const;
+
+/**
+ * One row per repository: the newest generation at position 1 of the window, joined to the
+ * repository totals. `LIMIT` is bound by the caller's validated page size.
+ */
+const STRUCTURAL_REPOSITORY_INVENTORY_SQL = `WITH ranked AS (
+  SELECT repository_id, generation_id, ref, commit_sha, written_at, file_count, schema_version,
+         ROW_NUMBER() OVER (
+           PARTITION BY repository_id ORDER BY written_at DESC, generation_id DESC
+         ) AS position
+    FROM structural_record_generations
+), totals AS (
+  SELECT repository_id, COUNT(*) AS generation_count, SUM(file_count) AS file_count
+    FROM structural_record_generations
+   GROUP BY repository_id
+)
+SELECT t.repository_id, t.generation_count, t.file_count,
+       r.generation_id, r.ref, r.commit_sha, r.written_at AS latest_written_at,
+       r.file_count AS latest_file_count, r.schema_version
+  FROM totals t
+  JOIN ranked r ON r.repository_id = t.repository_id AND r.position = 1
+ ORDER BY r.written_at DESC, t.repository_id ASC
+ LIMIT ?`;
+
+interface RepositoryInventoryRow {
+  readonly repository_id: unknown;
+  readonly generation_count: unknown;
+  readonly file_count: unknown;
+  readonly generation_id: unknown;
+  readonly ref: unknown;
+  readonly commit_sha: unknown;
+  readonly latest_written_at: unknown;
+  readonly latest_file_count: unknown;
+  readonly schema_version: unknown;
+}
+
+/** A row this build cannot read is a store failure, never a silently dropped repository. */
+function toRepositorySummary(row: RepositoryInventoryRow): StructuralRepositoryGenerationSummary {
+  const text = [row.repository_id, row.generation_id, row.ref, row.commit_sha, row.latest_written_at];
+  if (text.some((value) => typeof value !== 'string')) {
+    throw new Error('structural repository inventory row is malformed');
+  }
+  return {
+    repositoryId: row.repository_id as string,
+    generationCount: Number(row.generation_count),
+    fileCount: Number(row.file_count),
+    latest: {
+      generationId: row.generation_id as string,
+      ref: row.ref as string,
+      commitSha: row.commit_sha as string,
+      writtenAt: row.latest_written_at as string,
+      fileCount: Number(row.latest_file_count),
+      schemaVersion: Number(row.schema_version),
+    },
+  };
+}
 
 export interface SqliteStructuralRecordStoreOptions {
   /** Injected so a test can pin `written_at`; defaults to the wall clock. */
@@ -208,7 +269,12 @@ function validateSkippedReasons(
  * for a caller that holds the delete and never asks the source.
  */
 export class SqliteStructuralRecordStore
-  implements StructuralRecordStore, StructuralGenerationDeletion, StructuralReferenceSource, StructuralReferenceRegistry
+  implements
+    StructuralRecordStore,
+    StructuralGenerationDeletion,
+    StructuralReferenceSource,
+    StructuralReferenceRegistry,
+    StructuralGenerationInventory
 {
   private readonly now: () => Date;
 
@@ -572,6 +638,22 @@ export class SqliteStructuralRecordStore
       return Promise.resolve(ok(generations));
     } catch (error) {
       return Promise.resolve(err(appError('INTERNAL_ERROR', `structural generation list failed: ${describe(error)}`)));
+    }
+  }
+
+  public listRepositories(
+    input: ListStructuralRepositoriesInput,
+  ): Promise<Result<readonly StructuralRepositoryGenerationSummary[]>> {
+    try {
+      const limit = validateLimit(input.limit);
+      if (!limit.ok) return Promise.resolve(limit);
+
+      const rows = this.database.connection
+        .prepare(STRUCTURAL_REPOSITORY_INVENTORY_SQL)
+        .all(limit.value) as unknown as RepositoryInventoryRow[];
+      return Promise.resolve(ok(rows.map(toRepositorySummary)));
+    } catch (error) {
+      return Promise.resolve(err(appError('INTERNAL_ERROR', `structural repository inventory failed: ${describe(error)}`)));
     }
   }
 

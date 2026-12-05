@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { appError, canonicalManifestId, err, type GoalRecord, type WorkspaceAdmissionReceipt } from '@unified-mpc/domain';
 import { GoalWorkspaceTruthReader } from '@unified-mpc/application';
 import { IdeSyncService, POLICY_BLOCK_END, POLICY_BLOCK_START } from '@unified-mpc/extensions';
-import { CURRENT_SCHEMA_MIGRATION_ID } from '@unified-mpc/storage';
+import { CURRENT_SCHEMA_MIGRATION_ID, SqliteDatabase, SqliteStructuralRecordStore } from '@unified-mpc/storage';
 import { CanonicalManifestStore, CanonicalRefStore, ArtifactQuarantineStore, IndexJobLedger, ProviderGenerationLedger, type Workspace } from '@unified-mpc/workspace';
 import { ControlPlaneServer } from '@unified-mpc/web';
 import { describe, expect, it, vi } from 'vitest';
@@ -14,11 +14,13 @@ import {
   createCanonicalLifecycleProbe,
   createCanonicalStatusProbe,
   createGoalControl,
+  createStructuralStatusProbe,
   createWebGoalRuntimeProjection,
   createWorkspaceControl,
   createWorkflowGateProbe,
   resolveCanonicalLifecycleLimit,
   resolveCanonicalStatusLimit,
+  resolveStructuralStatusLimit,
   runWeb,
   parseWebArgs,
 } from './web.js';
@@ -144,6 +146,69 @@ describe('web CLI command', () => {
         expect(defaultedRows.jobs).toHaveLength(2);
       } finally {
         await rm(root, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('structural status probe', () => {
+    it('resolves the requested window to a bounded integer', () => {
+      expect(resolveStructuralStatusLimit(undefined)).toBe(50);
+      expect(resolveStructuralStatusLimit(Number.NaN)).toBe(50);
+      expect(resolveStructuralStatusLimit(Number.POSITIVE_INFINITY)).toBe(50);
+      expect(resolveStructuralStatusLimit(0)).toBe(1);
+      expect(resolveStructuralStatusLimit(-5)).toBe(1);
+      expect(resolveStructuralStatusLimit(2)).toBe(2);
+      expect(resolveStructuralStatusLimit(12.9)).toBe(12);
+      expect(resolveStructuralStatusLimit(200)).toBe(200);
+      expect(resolveStructuralStatusLimit(201)).toBe(200);
+      expect(resolveStructuralStatusLimit(10_000)).toBe(200);
+    });
+
+    it('projects an empty inventory and rejects instead of inventing one when the store fails', async () => {
+      const database = new SqliteDatabase(':memory:');
+      const probe = createStructuralStatusProbe(database);
+      expect(await probe()).toEqual({ repositories: [], truncated: false });
+      expect(await probe({ limit: 1 })).toEqual({ repositories: [], truncated: false });
+
+      // A closed store is a failure, not an empty dashboard: the route turns
+      // this into 503 and the card says it cannot read the status.
+      database.close();
+      await expect(probe()).rejects.toBeTruthy();
+    });
+
+    it('reports a filled page as truncated and a complete page as not', async () => {
+      const database = new SqliteDatabase(':memory:');
+      const store = new SqliteStructuralRecordStore(database);
+      try {
+        for (const repositoryId of ['repo-a', 'repo-b']) {
+          const identity = {
+            repository_id: repositoryId,
+            manifest_id: 'manifest',
+            revision_id: 'revision',
+            commit_sha: 'a'.repeat(40),
+            tree_oid: 'b'.repeat(40),
+            ref: 'refs/heads/main',
+          };
+          const written = await store.writeGeneration({
+            identity,
+            records: [{
+              path: 'a.ts',
+              identity,
+              fingerprint: 'sha256:' + '1'.repeat(64),
+              language: 'typescript',
+              symbols: [],
+              imports: [],
+            }],
+          });
+          if (!written.ok) throw new Error(written.error.message);
+        }
+
+        const probe = createStructuralStatusProbe(database);
+        // A page that filled up cannot name every repository; a larger page can.
+        expect(await probe({ limit: 1 })).toMatchObject({ truncated: true });
+        expect(await probe({ limit: 3 })).toMatchObject({ truncated: false });
+      } finally {
+        database.close();
       }
     });
   });

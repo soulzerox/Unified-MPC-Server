@@ -189,7 +189,7 @@ export function isRestoreMutationTool(toolName: string): boolean {
  * decides every mutation it is not told to delegate, and this set is the part
  * that also names a workspace the call can be scoped to.
  */
-export const LOCAL_MUTATION_TOOLS: ReadonlySet<string> = new Set(['write_file', 'apply_patch', 'edit_file', 'move_file', 'copy_file', 'delete_file', 'restore_deleted_file', 'restore_recovery_item', 'restore_checkpoint', 'git', 'publish_approve', 'git_publish', 'shell', 'wsl_exec', 'process_start', 'process_stop', 'codex_run', 'codex_stop', 'agent_swarm_run', 'office', 'office_ppt', 'docx_merge', 'git_worktree_spawn', 'git_worktree_remove', 'self_heal_apply']);
+export const LOCAL_MUTATION_TOOLS: ReadonlySet<string> = new Set(['write_file', 'apply_patch', 'edit_file', 'move_file', 'copy_file', 'delete_file', 'restore_deleted_file', 'restore_recovery_item', 'restore_checkpoint', 'git', 'publish_approve', 'git_publish', 'shell', 'wsl_exec', 'process_start', 'process_stop', 'codex_run', 'codex_stop', 'agent_swarm_run', 'office', 'office_ppt', 'docx_merge', 'git_worktree_spawn', 'git_worktree_remove', 'self_heal_apply', 'code_index']);
 
 /** Output media the registry scopes only when the policy says the call replaces a target. */
 export const LOCAL_OUTPUT_REPLACEMENT_TOOLS: ReadonlySet<string> = new Set(['audio', 'screen_record']);
@@ -266,11 +266,12 @@ export const DELEGATED_EFFECT_TOOLS: ReadonlySet<string> = new Set([
   'project_profile_set', 'recipe_run', 'benchmark_run',
   // The native provider's durable state, which lives in the provider's stores
   // rather than in workspace files: the memory records the harness asks for, the
-  // constraints recorded against them, and the code index the phase reads back as
-  // its own evidence.
+  // constraints recorded against them, and the code indexes the phase reads back
+  // as its own evidence. `code_index` stores the derived structural generation
+  // the same way and never edits source, so it is evidence too.
   'working_memory_record', 'workspace_memory_record', 'rag_remember', 'rag_forget',
   'rag_resolve_constraint', 'rag_memory_reconcile', 'rag_code_reconcile',
-  'rag_code_index', 'rag_cancel_index', 'rag_adopt_legacy_index',
+  'rag_code_index', 'code_index', 'rag_cancel_index', 'rag_adopt_legacy_index',
 ]);
 
 /**

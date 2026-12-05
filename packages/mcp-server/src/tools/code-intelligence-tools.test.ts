@@ -623,6 +623,7 @@ const indexReport = {
 function indexTool(options: {
   readonly index?: (input: unknown) => Promise<Result<typeof indexReport>>;
   readonly controller?: ResourceAdmissionController;
+  readonly root?: string;
 }): {
   readonly tool: ReturnType<typeof codeIntelligenceTools>[number];
   readonly indexed: unknown[];
@@ -641,6 +642,11 @@ function indexTool(options: {
           },
         }),
       },
+      ...(options.root === undefined ? {} : {
+        workspaceInfo: {
+          info: async (_actor: unknown, id: string): Promise<Result<{ readonly id: string; readonly rootPath: string; readonly realRootPath: string }>> => ok({ id, rootPath: options.root as string, realRootPath: options.root as string }),
+        },
+      }),
     } as unknown as McpApplicationServices,
     contextEconomy: {},
     ...(options.controller === undefined ? {} : { resourceAdmissionController: options.controller }),
@@ -683,6 +689,22 @@ describe('code_index tool', () => {
       value: indexReport,
     });
     expect(indexed).toEqual([{ workspaceId, ref: 'refs/heads/main' }]);
+  });
+
+  it('forwards the checkout path when it stays inside the named workspace', async () => {
+    const root = '/repo';
+    const { tool, indexed } = indexTool({ index: async () => ok(indexReport), root });
+    expect(await runIndex(tool, { workspaceId, path: `${root}/checkout` })).toMatchObject({ ok: true });
+    expect(indexed).toEqual([{ workspaceId, path: `${root}/checkout` }]);
+  });
+
+  it('refuses a path outside the named workspace before indexing', async () => {
+    const { tool, indexed } = indexTool({ index: async () => ok(indexReport), root: '/repo' });
+    expect(await runIndex(tool, { workspaceId, path: '/elsewhere/checkout' })).toMatchObject({
+      ok: false,
+      error: { code: 'PATH_OUTSIDE_WORKSPACE' },
+    });
+    expect(indexed).toHaveLength(0);
   });
 
   it('refuses with RESOURCE_PRESSURE and writes nothing while a heavy slot is held', async () => {

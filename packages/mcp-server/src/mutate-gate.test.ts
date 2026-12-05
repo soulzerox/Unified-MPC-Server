@@ -249,7 +249,7 @@ describe('the phase decides every mutation it was not told to delegate', () => {
     // here is a policy decision, so it has to show up in a diff that says so.
     expect([...DELEGATED_EFFECT_TOOLS].sort()).toEqual([
       'accessibility', 'benchmark_run', 'cancel_goal', 'cancel_scheduled_continuation', 'checkpoint_goal',
-      'claim_scheduled_continuation', 'clipboard', 'computer_use', 'dom_cdp',
+      'claim_scheduled_continuation', 'clipboard', 'code_index', 'computer_use', 'dom_cdp',
       'expedite_scheduled_continuation', 'file_dialog', 'finish_goal', 'input_event', 'mcp_call', 'notification',
       'prepare_scheduled_continuation', 'project_build', 'project_dev', 'project_lint', 'project_profile_set',
       'project_test', 'project_typecheck', 'rag_adopt_legacy_index', 'rag_cancel_index', 'rag_code_index',
@@ -329,6 +329,9 @@ describe('the phase decides every mutation it was not told to delegate', () => {
     // fixture, which runs `recipe_run` with the `dryRun: false` that would enable
     // the run.
     const contractPreviews = ['project_profile_set', 'recipe_run', 'benchmark_run'];
+    // `code_index` writes the derived structural generation to the provider's
+    // store, never to a workspace file, so the phase has no artifact to prepare.
+    const derivedEvidenceWriters = ['code_index'];
     const nonRead = UPGRADE_TOOL_CATALOG.filter((entry) => entry.permission !== 'READ'
       && entry.deliveryState !== 'planned' && entry.deliveryState !== 'feature_disabled');
     expect(nonRead.length).toBeGreaterThan(20);
@@ -341,7 +344,7 @@ describe('the phase decides every mutation it was not told to delegate', () => {
     // and a missing one are different failures.
     for (const entry of nonRead) {
       if (!DELEGATED_EFFECT_TOOLS.has(entry.name)) continue;
-      expect([...configuredCommands, ...contractPreviews], `${entry.name} is delegated but is neither a configured command nor a contract-level preview`).toContain(entry.name);
+      expect([...configuredCommands, ...contractPreviews, ...derivedEvidenceWriters], `${entry.name} is delegated but is neither a configured command, a contract-level preview nor a derived-evidence writer`).toContain(entry.name);
     }
     for (const name of ['run_affected_tests']) {
       expect(DELEGATED_EFFECT_TOOLS.has(name), `${name} runs the workspace's command and must be delegated`).toBe(true);

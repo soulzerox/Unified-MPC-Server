@@ -3934,6 +3934,57 @@ describe('canonical code_index source identity (#210 §13)', () => {
     await driver.stop();
   });
 
+  it('binds only a publication that echoes the identity the request fenced', async () => {
+    const dataRoot = await tempRoot();
+    const workspaceRoot = await tempRoot();
+    await write(workspaceRoot, 'src/a.ts', HELLO);
+    await write(workspaceRoot, 'src/b.ts', WORLD);
+    const manifest = await seedSource(dataRoot, [
+      { path: 'src/a.ts', contentHash: HELLO_HASH },
+      { path: 'src/b.ts', contentHash: WORLD_HASH },
+    ]);
+    const handedOff = {
+      repository_id: REPOSITORY_ID,
+      manifest_id: manifest.manifestId,
+      revision_id: manifest.revisionId,
+      commit_sha: COMMIT,
+      tree_oid: manifest.treeOid,
+      ref: CANONICAL_REF,
+    };
+    let echoed: Record<string, unknown> = handedOff;
+    let generation = 'gen-1';
+    const driver = createCanonicalDriver({
+      dataRoot,
+      workspaceRoot,
+      calls: [],
+      onCodeIndex: () => success('code_index', {
+        status: 'ok',
+        indexed: 2,
+        generation_id: generation,
+        source_identity: echoed,
+      }),
+    });
+    await startCanonicalDriver(driver, dataRoot);
+    const ledger = new ProviderGenerationLedger(path.join(dataRoot, 'canonical'));
+
+    await expect(driver.call('code_index', { workspace_id: workspaceId, workspace_path: workspaceRoot }))
+      .resolves.toMatchObject({ ok: true });
+    expect(await ledger.get(workspaceId)).toMatchObject({
+      generationId: 'gen-1',
+      manifestId: manifest.manifestId,
+    });
+
+    // The provider published under a different manifest than the one this
+    // request fenced. The index is already live, so the pass still succeeds,
+    // but the row must not claim a source identity nothing proved.
+    generation = 'gen-2';
+    echoed = { ...handedOff, manifest_id: `man:v1:${'f'.repeat(64)}` };
+    await expect(driver.call('code_index', { workspace_id: workspaceId, workspace_path: workspaceRoot }))
+      .resolves.toMatchObject({ ok: true });
+    expect(await ledger.get(workspaceId)).toBeNull();
+    await driver.stop();
+  });
+
   it('anchors a cancellable admission generation and records its binding', async () => {
     const dataRoot = await tempRoot();
     const workspaceRoot = await tempRoot();

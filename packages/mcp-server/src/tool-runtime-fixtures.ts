@@ -173,6 +173,7 @@ export const CORE_TOOL_RUNTIME_FIXTURES = {
   canonical_revision_list: service({ limit: 5 }, 'canonicalRevisionList'),
   code_query: service({ workspaceId, query: 'summary', limit: 5 }, 'codeIntelligence.query'),
   code_impact: service({ workspaceId, baseRef: 'refs/heads/main', limit: 5 }, 'codeIntelligence.impact'),
+  code_review_evidence: service({ workspaceId, baseRef: 'refs/heads/main', limit: 5 }, 'codeIntelligence.review'),
   merge_policy_get: service({ repository: 'soulzerox/Unified-MPC-Server' }, 'mergePolicy.getByRepository'),
   merge_verification_run: service({
     repository: 'soulzerox/Unified-MPC-Server',

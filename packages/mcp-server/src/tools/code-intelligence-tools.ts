@@ -1,6 +1,6 @@
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 import { isAbsoluteHostPath, isForeignAbsolutePath, isHostPathWithin, resolveHostPath } from '@unified-mpc/workspace';
-import { codeImpactSchema, codeQuerySchema } from './schemas.js';
+import { codeImpactSchema, codeQuerySchema, codeReviewSchema } from './schemas.js';
 import {
   defineTool,
   missingService,
@@ -8,6 +8,8 @@ import {
   type CodeImpactOutcome,
   type CodeQueryInput,
   type CodeQueryOutcome,
+  type CodeReviewInput,
+  type CodeReviewOutcome,
   type McpToolContext,
   type McpToolDefinition,
 } from './tool-types.js';
@@ -275,6 +277,44 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
         }
         if (outcome.ok) return ok(outcome.report);
         // Identity and store refusals are the caller's to fix (promote or index the ref).
+        return err(appError('INVALID_INPUT', outcome.message));
+      },
+    }),
+    defineTool({
+      name: 'code_review_evidence',
+      description: `Answer what a review of one stored change set should look at. Both refs must be promoted `
+        + 'canonical refs with a stored generation; there is no newest-generation fallback. For every changed path '
+        + 'it names the symbols that appeared, vanished, moved range or changed export, plus one bounded list of '
+        + 'leads: files that import the path, files that call a touched symbol, files that define a same-named '
+        + 'symbol, and test-convention files that likely cover it. Every relation is one hop and heuristic; stored '
+        + 'records carry names and ranges, not bodies, so a same-identity symbol is never claimed as a body edit. '
+        + 'A removed file stays a target with its base symbols and its still-live importers. Bounded: `limit` is an '
+        + 'integer 1..500 defaulting to 50 and bounds changed paths, each target\'s symbol changes and each target\'s '
+        + 'leads. `workspaceId` may be omitted only when `path` is an absolute path inside a registered workspace. '
+        + 'An unpromoted or unindexed ref is an error naming it, never an empty change set. Never indexes and never '
+        + 'deletes.',
+      permission: 'READ',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: codeReviewSchema,
+      handler: async (input) => {
+        const service = context.services.codeIntelligence;
+        if (service === undefined || service.review === undefined) return missingService();
+        const workspaceId = await resolveWorkspaceId(context, input);
+        if (!workspaceId.ok) return workspaceId;
+        const request: CodeReviewInput = {
+          workspaceId: workspaceId.value,
+          baseRef: input.baseRef,
+          limit: input.limit,
+          ...(input.path === undefined ? {} : { path: input.path }),
+          ...(input.ref === undefined ? {} : { ref: input.ref }),
+        };
+        let outcome: CodeReviewOutcome;
+        try {
+          outcome = await service.review(request);
+        } catch (error) {
+          return err(appError('INTERNAL_ERROR', error instanceof Error ? error.message : String(error)));
+        }
+        if (outcome.ok) return ok(outcome.report);
         return err(appError('INVALID_INPUT', outcome.message));
       },
     }),

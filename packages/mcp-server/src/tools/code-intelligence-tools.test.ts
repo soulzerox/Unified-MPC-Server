@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { err, ok, type Result } from '@unified-mpc/domain';
-import { codeImpactSchema, codeQuerySchema } from './schemas.js';
+import { codeImpactSchema, codeQuerySchema, codeReviewSchema } from './schemas.js';
 import { codeIntelligenceTools } from './code-intelligence-tools.js';
-import type { CodeImpactInput, CodeImpactOutcome, CodeQueryInput, CodeQueryOutcome, McpApplicationServices, McpToolContext } from './tool-types.js';
+import type { CodeImpactInput, CodeImpactOutcome, CodeQueryInput, CodeQueryOutcome, CodeReviewInput, CodeReviewOutcome, McpApplicationServices, McpToolContext } from './tool-types.js';
 
 const workspaceId = 'workspace-1';
 
@@ -492,6 +492,112 @@ describe('code_impact tool', () => {
   it('turns a store refusal into the caller-fixable input error', async () => {
     const message = 'no stored structural generation for this identity: index the workspace before querying it';
     const { tool } = impactTool({ ok: false, reason: 'error', message });
+    const parsed = tool.parse({ workspaceId, baseRef: 'refs/heads/base' });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    expect(await tool.execute(parsed.value, new AbortController().signal)).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message },
+    });
+  });
+});
+
+const emptyReview: CodeReviewOutcome = {
+  ok: true,
+  report: {
+    baseRef: 'refs/heads/main',
+    headRef: 'refs/heads/main',
+    changeSet: { changes: [], truncated: false },
+    evidence: {
+      targets: [],
+      truncated: false,
+      missingPaths: [],
+      missingTruncated: false,
+      unparsedPaths: [],
+      unparsedTruncated: false,
+      callsUnrecordedPaths: [],
+      callsUnrecordedTruncated: false,
+    },
+  },
+};
+
+function reviewTool(outcome: CodeReviewOutcome): { tool: ReturnType<typeof codeIntelligenceTools>[number]; seen: () => CodeReviewInput | undefined } {
+  let captured: CodeReviewInput | undefined;
+  const tool = codeIntelligenceTools(context({
+    codeIntelligence: {
+      async query(): Promise<CodeQueryOutcome> { throw new Error('code_query is not this test'); },
+      async impact(): Promise<CodeImpactOutcome> { throw new Error('code_impact is not this test'); },
+      async review(request): Promise<CodeReviewOutcome> {
+        captured = request;
+        return outcome;
+      },
+    },
+  })).find((candidate) => candidate.name === 'code_review_evidence')!;
+  return { tool, seen: () => captured };
+}
+
+describe('code_review_evidence schema', () => {
+  it('requires a base ref and defaults the shared limit', () => {
+    const input = { workspaceId, baseRef: 'refs/heads/main' };
+    expect(codeReviewSchema.safeParse(input)).toMatchObject({ success: true, data: { limit: 50 } });
+    expect(codeReviewSchema.safeParse({ ...input, ref: 'refs/heads/feature', limit: 10 }).success).toBe(true);
+  });
+
+  it('refuses a missing base ref and every bound before store work', () => {
+    expect(codeReviewSchema.safeParse({ workspaceId }).success).toBe(false);
+    expect(codeReviewSchema.safeParse({ workspaceId, baseRef: '  ' }).success).toBe(false);
+    expect(codeReviewSchema.safeParse({ workspaceId, baseRef: 'refs/heads/main', limit: 0 }).success).toBe(false);
+    expect(codeReviewSchema.safeParse({ workspaceId, baseRef: 'refs/heads/main', limit: 501 }).success).toBe(false);
+    expect(codeReviewSchema.safeParse({ workspaceId, baseRef: 'refs/heads/main', surprise: true }).success).toBe(false);
+  });
+});
+
+describe('code_review_evidence tool', () => {
+  it('refuses the call when the runtime has no review port', async () => {
+    const tool = codeIntelligenceTools(context({ codeIntelligence: { async query(): Promise<CodeQueryOutcome> { throw new Error('unused'); }, async impact(): Promise<CodeImpactOutcome> { throw new Error('unused'); } } }))
+      .find((candidate) => candidate.name === 'code_review_evidence')!;
+    const parsed = tool.parse({ workspaceId, baseRef: 'refs/heads/main' });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    expect(await tool.execute(parsed.value, new AbortController().signal)).toMatchObject({
+      ok: false,
+      error: { code: 'INTERNAL_ERROR' },
+    });
+  });
+
+  it('forwards the resolved request and returns the report as-is', async () => {
+    const { tool, seen } = reviewTool(emptyReview);
+    const parsed = tool.parse({ workspaceId, baseRef: 'refs/heads/base', ref: 'refs/heads/main' });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    expect(await tool.execute(parsed.value, new AbortController().signal)).toEqual(ok(emptyReview.report));
+    expect(seen()).toEqual({
+      workspaceId,
+      baseRef: 'refs/heads/base',
+      ref: 'refs/heads/main',
+      limit: 50,
+    });
+  });
+
+  it('forwards the checkout path when one was resolved', async () => {
+    const root = '/repo';
+    let captured: CodeReviewInput | undefined;
+    const tool = codeIntelligenceTools(context({
+      codeIntelligence: {
+        async query(): Promise<CodeQueryOutcome> { throw new Error('unused'); },
+        async impact(): Promise<CodeImpactOutcome> { throw new Error('unused'); },
+        async review(request): Promise<CodeReviewOutcome> { captured = request; return emptyReview; },
+      },
+      workspaceInfo: {
+        info: async (_actor, id) => ok({ id, rootPath: root, realRootPath: root }),
+      },
+    } as unknown as McpApplicationServices)).find((candidate) => candidate.name === 'code_review_evidence')!;
+    const parsed = tool.parse({ workspaceId, baseRef: 'refs/heads/base', path: root });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    await tool.execute(parsed.value, new AbortController().signal);
+    expect(captured).toMatchObject({ workspaceId, path: root });
+  });
+
+  it('turns a store refusal into the caller-fixable input error', async () => {
+    const message = 'no stored structural generation for this identity: index the workspace before querying it';
+    const { tool } = reviewTool({ ok: false, reason: 'error', message });
     const parsed = tool.parse({ workspaceId, baseRef: 'refs/heads/base' });
     if (!parsed.ok) throw new Error(parsed.error.message);
     expect(await tool.execute(parsed.value, new AbortController().signal)).toMatchObject({

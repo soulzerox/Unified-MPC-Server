@@ -8,11 +8,13 @@ import {
   formatStructuralIndex,
   formatStructuralQuery,
   formatStructuralRetention,
+  formatStructuralReview,
   formatStructuralStatus,
   parseCodeImpactArgs,
   parseCodeIndexArgs,
   parseCodeQueryArgs,
   parseCodeRetentionArgs,
+  parseCodeReviewArgs,
   parseCodeStatusArgs,
   runCodeCommand,
   type StructuralQueryReport,
@@ -656,5 +658,121 @@ describe('code impact output', () => {
     );
     expect(exit).toBe(0);
     expect(lines.at(-1)).toContain('basis imports-only');
+  });
+});
+
+describe('parseCodeReviewArgs', () => {
+  it('shares the impact shape and requires a base ref', () => {
+    expect(parseCodeReviewArgs(['--base', 'refs/heads/main'])).toEqual({
+      ok: true,
+      value: { kind: 'code-review', baseRef: 'refs/heads/main', limit: DEFAULT_STRUCTURAL_QUERY_LIMIT, json: false },
+    });
+    expect(parseCodeReviewArgs(['--base', 'refs/heads/main', '--ref', 'refs/remotes/origin/main', '--limit', '7', '--json']))
+      .toEqual({
+        ok: true,
+        value: {
+          kind: 'code-review',
+          baseRef: 'refs/heads/main',
+          limit: 7,
+          json: true,
+          ref: 'refs/remotes/origin/main',
+        },
+      });
+  });
+
+  it('refuses a limit above the review ceiling', () => {
+    expect(parseCodeReviewArgs(['--base', 'a', '--limit', '500'])).toMatchObject({ ok: true });
+    expect(parseCodeReviewArgs(['--base', 'a', '--limit', '501']))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('refuses a missing base and an unknown flag', () => {
+    for (const args of [[], ['--ref', 'refs/heads/main'], ['--base', 'a', '--unknown']]) {
+      expect(parseCodeReviewArgs(args)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+});
+
+const reviewReport = {
+  baseRef: 'refs/heads/main',
+  headRef: 'refs/remotes/origin/main',
+  changeSet: {
+    changes: [
+      { path: 'src/a.ts', change: 'modified' as const },
+      { path: 'src/gone.ts', change: 'removed' as const },
+    ],
+    truncated: false,
+  },
+  evidence: {
+    targets: [
+      {
+        path: 'src/a.ts',
+        change: 'modified' as const,
+        symbolChanges: [
+          { path: 'src/a.ts', change: 'moved' as const, name: 'beta', kind: 'function' as const, container: '', exported: true, from: { startLine: 7, endLine: 9 }, to: { startLine: 9, endLine: 11 } },
+          { path: 'src/a.ts', change: 'added' as const, name: 'delta', kind: 'function' as const, container: '', exported: true },
+          { path: 'src/a.ts', change: 'export-changed' as const, name: 'gamma', kind: 'function' as const, container: '', exported: false },
+        ],
+        symbolChangesTruncated: false,
+        related: [
+          { path: 'src/a.test.ts', relation: 'likely-test' as const, detail: 'imports' },
+          { path: 'src/caller.ts', relation: 'calls' as const, detail: 'beta', line: 2 },
+        ],
+        relatedTruncated: false,
+      },
+      {
+        path: 'src/gone.ts',
+        change: 'removed' as const,
+        symbolChanges: [],
+        symbolChangesTruncated: false,
+        related: [],
+        relatedTruncated: false,
+      },
+    ],
+    truncated: false,
+    missingPaths: ['src/gone.ts'],
+    missingTruncated: false,
+    unparsedPaths: [],
+    unparsedTruncated: false,
+    callsUnrecordedPaths: ['src/old.ts'],
+    callsUnrecordedTruncated: false,
+  },
+};
+
+describe('code review output', () => {
+  it('prints symbol changes, leads and the honesty sides', () => {
+    const printed = formatStructuralReview(reviewReport);
+    expect(printed).toContain('structural review refs/heads/main..refs/remotes/origin/main');
+    expect(printed).toContain('modified src/a.ts');
+    expect(printed).toContain('moved beta 7-9 to 9-11');
+    expect(printed).toContain('added delta');
+    expect(printed).toContain('export-changed gamma exported=false');
+    expect(printed).toContain('likely-test src/a.test.ts imports');
+    expect(printed).toContain('calls src/caller.ts:2 beta');
+    expect(printed).toContain('missing from the head generation 1: src/gone.ts');
+    expect(printed).toContain('calls unrecorded in 1: src/old.ts');
+    expect(printed).toContain('basis stored symbols, imports and calls');
+  });
+
+  it('answers 0 on success and 1 when the review service is missing', async () => {
+    const lines: string[] = [];
+    const write = (line: string): void => void lines.push(line);
+
+    expect(await runCodeCommand(
+      { kind: 'code-review', baseRef: 'refs/heads/main', limit: 5, json: false },
+      {},
+      write,
+      write,
+    )).toBe(1);
+    expect(lines.at(-1)).toContain('not available');
+
+    const exit = await runCodeCommand(
+      { kind: 'code-review', baseRef: 'refs/heads/main', limit: 5, json: false },
+      { review: async () => reviewReport },
+      write,
+      write,
+    );
+    expect(exit).toBe(0);
+    expect(lines.at(-1)).toContain('structural review');
   });
 });

@@ -161,6 +161,7 @@ import { resolvePublishCredentialDeployment } from '../commands/publish-credenti
 import { DEFAULT_STRUCTURAL_REF } from '../commands/code-intelligence.js';
 import { resolveStructuralIdentity } from './structural-identity.js';
 import { runStructuralImpact } from './structural-impact.js';
+import { runStructuralReview } from './structural-review.js';
 import type { AuthorizationMode, UnifiedRuntimeAdmissionIdentity, HostMutationApprovalRequest, DeferredHandleRecorder, DeferredSettlementRecorder } from '@unified-mpc/mcp-server';
 import { createTrustedGoalRelocationHostFence, type TrustedGoalRelocationHostActor } from './goal-relocation-host-fence.js';
 
@@ -1938,6 +1939,43 @@ export function createStdioMcpRuntime(
             return { ok: false as const, reason: 'error' as const, message: headIdentity.error.message };
           }
           const answer = await runStructuralImpact({
+            store: new SqliteStructuralRecordStore(database),
+            base: baseIdentity.value,
+            head: headIdentity.value,
+            limit: input.limit,
+          });
+          if (!answer.ok) {
+            return { ok: false as const, reason: 'error' as const, message: answer.error.message };
+          }
+          return { ok: true as const, report: answer.value };
+        } catch (error) {
+          return {
+            ok: false as const,
+            reason: 'error' as const,
+            message: error instanceof Error ? error.message : String(error),
+          };
+        }
+      },
+      // Slice 53 (#131): the same two identities as `impact`, asked what a reviewer
+      // should look at. The change set stays the one seam both answers share.
+      review: async (input) => {
+        try {
+          const root = await resolveStructuralRoot(input, async (workspaceId) => {
+            const workspaceRow = await workspaceRepository.get(workspaceId);
+            return workspaceRow === null ? undefined : workspaceRow.realRootPath || workspaceRow.rootPath;
+          });
+          if (root === undefined) {
+            return { ok: false as const, reason: 'error' as const, message: `workspace ${input.workspaceId} was not found` };
+          }
+          const baseIdentity = await resolveStructuralIdentity(root, input.baseRef, dataPath);
+          if (!baseIdentity.ok) {
+            return { ok: false as const, reason: 'error' as const, message: baseIdentity.error.message };
+          }
+          const headIdentity = await resolveStructuralIdentity(root, input.ref ?? DEFAULT_STRUCTURAL_REF, dataPath);
+          if (!headIdentity.ok) {
+            return { ok: false as const, reason: 'error' as const, message: headIdentity.error.message };
+          }
+          const answer = await runStructuralReview({
             store: new SqliteStructuralRecordStore(database),
             base: baseIdentity.value,
             head: headIdentity.value,

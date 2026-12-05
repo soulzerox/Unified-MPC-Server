@@ -1359,9 +1359,15 @@ export class ToolRegistry {
     // project), so reading the singular provider directly made every absolute
     // target unresolvable wherever only the plural one was wired.
     const scope = await this.resolveActiveWorkspaceScope(workspaceId);
-    const rootPath = scope === null ? undefined : readTrimmedString(scope.rootPath);
-    const pathApi = rootPath === undefined ? undefined : workspacePathApi(rootPath);
-    if (rootPath === undefined || pathApi === undefined || !pathApi.isAbsolute(rootPath)) {
+    // A registered root can be spelled two ways (`rootPath` and its canonical
+    // `realRootPath`). `prepare_code_change` is the producer of the
+    // "outside the active workspace" refusal, so it has to accept both.
+    const roots = (scope === null ? [] : [scope.rootPath, scope.realRootPath])
+      .map(readTrimmedString)
+      .filter((root): root is string => root !== undefined && workspacePathApi(root).isAbsolute(root));
+    const primaryRoot = roots[0];
+    const primaryPathApi = primaryRoot === undefined ? undefined : workspacePathApi(primaryRoot);
+    if (primaryRoot === undefined || primaryPathApi === undefined) {
       // No usable root: containment cannot be proven, so only the forms that
       // always escape workspace authority are refused.
       if (isAbsoluteActivityPath(trimmed)) {
@@ -1381,12 +1387,27 @@ export class ToolRegistry {
       }
       return ok(trimmed);
     }
-    const normalizedRoot = pathApi.resolve(rootPath);
-    const resolved = pathApi.resolve(normalizedRoot, trimmed);
-    if (!scopePathContains(pathApi, normalizedRoot, resolved)) {
+    if (isAbsoluteActivityPath(trimmed)) {
+      const ranked = [...roots].sort((left, right) => normalizedActivityPath(right).length - normalizedActivityPath(left).length);
+      for (const root of ranked) {
+        const pathApi = workspacePathApi(root);
+        const normalizedRoot = pathApi.resolve(root);
+        const resolved = pathApi.resolve(normalizedRoot, trimmed);
+        if (!scopePathContains(pathApi, normalizedRoot, resolved)) continue;
+        const relative = pathApi.relative(normalizedRoot, resolved);
+        if (relative === '') {
+          return err(appError('CONFLICT', 'Target path must name a file inside the active workspace', true, { reason: 'target-path-invalid' }));
+        }
+        return ok(relative);
+      }
       return err(appError('CONFLICT', `Target path is outside the active workspace: ${trimmed}`, true, { reason: 'target-outside-workspace' }));
     }
-    const relative = pathApi.relative(normalizedRoot, resolved);
+    const normalizedRoot = primaryPathApi.resolve(primaryRoot);
+    const resolved = primaryPathApi.resolve(normalizedRoot, trimmed);
+    if (!scopePathContains(primaryPathApi, normalizedRoot, resolved)) {
+      return err(appError('CONFLICT', `Target path is outside the active workspace: ${trimmed}`, true, { reason: 'target-outside-workspace' }));
+    }
+    const relative = primaryPathApi.relative(normalizedRoot, resolved);
     if (relative === '') {
       return err(appError('CONFLICT', 'Target path must name a file inside the active workspace', true, { reason: 'target-path-invalid' }));
     }
@@ -3078,10 +3099,18 @@ function commonActiveWorkspaceScope(scopes: readonly WorkspaceScope[], candidate
 }
 
 function mostSpecificActiveWorkspaceScope(scopes: readonly WorkspaceScope[], candidate: string): WorkspaceScope | null {
-  const matches = scopes
-    .filter((scope) => isAbsoluteActivityPath(scope.rootPath) && activityPathContains(scope.rootPath, candidate))
-    .sort((left, right) => normalizedActivityPath(right.rootPath).length - normalizedActivityPath(left.rootPath).length);
-  return matches[0] ?? null;
+  // A registered root can be spelled two ways (`rootPath` and its canonical
+  // `realRootPath`). A request may name either, so match both and rank by the
+  // spelling that actually contained the candidate.
+  const matches: Array<{ readonly scope: WorkspaceScope; readonly baseLength: number }> = [];
+  for (const scope of scopes) {
+    for (const root of [scope.rootPath, scope.realRootPath]) {
+      if (root === undefined || !isAbsoluteActivityPath(root) || !activityPathContains(root, candidate)) continue;
+      matches.push({ scope, baseLength: normalizedActivityPath(root).length });
+    }
+  }
+  matches.sort((left, right) => right.baseLength - left.baseLength);
+  return matches[0]?.scope ?? null;
 }
 
 function registeredWorkspaceScopes(value: unknown): WorkspaceScope[] {
@@ -3090,8 +3119,11 @@ function registeredWorkspaceScopes(value: unknown): WorkspaceScope[] {
   for (const entry of value) {
     if (!isRecord(entry)) continue;
     const workspaceId = readTrimmedString(entry.id);
-    const rootPath = readTrimmedString(entry.realRootPath) ?? readTrimmedString(entry.rootPath);
-    if (workspaceId !== undefined && rootPath !== undefined) scopes.push({ workspaceId, rootPath });
+    const rootPath = readTrimmedString(entry.rootPath) ?? readTrimmedString(entry.realRootPath);
+    const realRootPath = readTrimmedString(entry.realRootPath);
+    if (workspaceId !== undefined && rootPath !== undefined) {
+      scopes.push({ workspaceId, rootPath, ...(realRootPath === undefined ? {} : { realRootPath }) });
+    }
   }
   return scopes;
 }

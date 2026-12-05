@@ -5,6 +5,12 @@ import type { MutationPolicyDecision } from './mutation-policy.js';
 export interface WorkspaceScope {
   readonly workspaceId: string;
   readonly rootPath: string;
+  /**
+   * Canonical spelling of the same root when the registered `rootPath` is a
+   * symlink or otherwise differs from it. Path-bearing requests may name either
+   * spelling, so scope matching has to accept both.
+   */
+  readonly realRootPath?: string;
 }
 
 /** Why the host could not produce a usable Active Project scope (#428, #430). */

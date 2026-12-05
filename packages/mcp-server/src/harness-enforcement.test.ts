@@ -1712,6 +1712,30 @@ describe('pre-edit readiness gate (#346 U10)', () => {
     ]);
   });
 
+  it('accepts an absolute target spelled with the canonical real root', async () => {
+    const fixture = createHarnessServices();
+    fixture.setThaiRagPreEditPayload(undefined);
+    const registry = new ToolRegistry(fixture.services, actor, {
+      harnessActivationLedger: new HarnessActivationLedger(),
+      sessionId: 'readiness-gate-session',
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({
+        workspaceId: 'workspace-1',
+        rootPath: '/tmp/workspace-1',
+        realRootPath: '/mnt/workspace-1',
+      }),
+    });
+    await registry.invoke('workspace_bootstrap', { workspaceId: 'workspace-1' });
+    const result = await registry.invoke('prepare_code_change', {
+      workspaceId: 'workspace-1',
+      filePath: '/mnt/workspace-1/src/inside.ts',
+    });
+
+    expect(result.isError).not.toBe(true);
+    expect(fixture.nativeRagArguments).toEqual([
+      { tool: 'pre_edit_context', args: { file_path: 'src/inside.ts', workspace_id: 'workspace-1' } },
+    ]);
+  });
+
   it('refuses a ready verdict when the admitted source view moved while evidence was prepared', async () => {
     const { result } = await prepareWithPayload({
       status: 'ok',

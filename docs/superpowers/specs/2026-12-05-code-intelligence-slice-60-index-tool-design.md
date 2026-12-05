@@ -40,9 +40,12 @@ that controller would have added code that cannot refuse the overlap it exists t
 
 ## Verification
 
-- `code-intelligence-tools.test.ts` drives the schema, the forwarded request, a denial while a
-  `verification_heavy` lease is held, and release on both success and refusal.
-- `tool-runtime-contract.test.ts` proves the advertised tool reaches `codeIntelligence.index`.
+- `code-intelligence-tools.test.ts` drives the schema, the forwarded request (including `path`),
+  a denial while a `verification_heavy` lease is held, and release on both success and refusal.
+- `core-tool-readiness.test.ts` proves the advertised tool reaches a real backing service; the
+  `tool-runtime-contract.test.ts` fixture only asserts name and count coverage.
+- `stdio-mcp-runtime.test.ts` exercises the realpath containment refusal for a symlink that escapes
+  the registered root.
 - `mutation-inventory.test.ts` keeps the new writer inside the reviewed matrix; `docs:tools`
   regenerates the contract inventory.
 

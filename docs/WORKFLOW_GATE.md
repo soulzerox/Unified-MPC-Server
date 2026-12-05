@@ -995,10 +995,12 @@ group is there for a reason that would not hold for a mutation:
 - the native provider's durable state — `working_memory_record`,
   `workspace_memory_record`, `rag_remember`, `rag_forget`,
   `rag_resolve_constraint`, `rag_memory_reconcile`, `rag_code_reconcile`,
-  `rag_code_index`, `rag_cancel_index`, `rag_adopt_legacy_index` — is the evidence
-  the phase reads rather than work it decides. None of them names a path: a memory
-  record is written to the provider's store, a constraint closes a turn there, and
-  the code index behind `prepare_code_change` is repaired by the same tools. So
+  `rag_code_index`, `code_index`, `rag_cancel_index`, `rag_adopt_legacy_index` — is
+  the evidence the phase reads rather than work it decides. None of them names a
+  path it writes: a memory record is written to the provider's store, a constraint
+  closes a turn there, the code index behind `prepare_code_change` is repaired by
+  the same tools, and `code_index` stores a derived structural generation without
+  editing source. So
   `refuse` would stop a strict workspace from recording the memory the workflow
   mandates and from keeping the evidence its own gate depends on fresh, which is
   the one refusal a path-based posture cannot ask for. `rag_forget` stays an

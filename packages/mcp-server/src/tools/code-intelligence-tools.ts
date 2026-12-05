@@ -271,7 +271,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
       handler: async (input) => {
         const service = context.services.codeIntelligence;
         if (service === undefined) return missingService();
-        const workspaceId = await resolveWorkspaceId(context, input, 'code_query');
+        const workspaceId = await resolveWorkspaceId(context, input, 'code_impact');
         if (!workspaceId.ok) return workspaceId;
         const request: CodeImpactInput = {
           workspaceId: workspaceId.value,
@@ -300,7 +300,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
         + 'promoted ref or the call refuses because HEAD is not that commit. `workspaceId` may be omitted only when '
         + '`path` is an absolute path inside a registered workspace, and `path` alongside `workspaceId` must stay '
         + 'inside it. Bounded: the tree is read once; `skippedPaths` lists files with no readable source extension '
-        + 'and is capped, and `skippedTruncated` says the list was capped. The call is admitted under the shared '
+        + 'and source files over the size cap, and is capped, and `skippedTruncated` says the list was capped. The call is admitted under the shared '
         + 'heavy indexing class, so a heavy verification or another index batch makes it refuse with '
         + 'RESOURCE_PRESSURE and write nothing. Writes one derived generation only; never edits source and never '
         + 'deletes.',
@@ -373,7 +373,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
       handler: async (input) => {
         const service = context.services.codeIntelligence;
         if (service === undefined || service.review === undefined) return missingService();
-        const workspaceId = await resolveWorkspaceId(context, input, 'code_query');
+        const workspaceId = await resolveWorkspaceId(context, input, 'code_review_evidence');
         if (!workspaceId.ok) return workspaceId;
         const request: CodeReviewInput = {
           workspaceId: workspaceId.value,

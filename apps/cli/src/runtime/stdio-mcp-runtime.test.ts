@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
@@ -68,6 +68,30 @@ afterEach(async () => {
 });
 
 describe('stdio MCP runtime', () => {
+  it('refuses structural indexing through a symlink that escapes the registered workspace', async () => {
+    const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-index-data-'));
+    const rootPath = await mkdtemp(path.join(os.tmpdir(), 'unified-index-root-'));
+    const outsidePath = await mkdtemp(path.join(os.tmpdir(), 'unified-index-outside-'));
+    temporaryRoots.push(dataPath, rootPath, outsidePath);
+    await symlink(outsidePath, path.join(rootPath, 'escape'), 'dir');
+    const project = { id: 'index-project', displayName: 'Index source', rootPath, realRootPath: rootPath, createdAt: '2026-10-01T00:00:00.000Z' };
+    const db = new SqliteDatabase(path.join(dataPath, 'unified-mpc.sqlite'));
+    await new SqliteWorkspaceRepository(db).insert(project);
+    const runtime = createStdioMcpRuntime(dataPath, project);
+    try {
+      const index = runtime.services.codeIntelligence?.index;
+      expect(index).toBeDefined();
+      if (index === undefined) return;
+      expect(await index({ workspaceId: project.id, path: path.join(rootPath, 'escape') })).toMatchObject({
+        ok: false,
+        error: { code: 'PATH_OUTSIDE_WORKSPACE' },
+      });
+    } finally {
+      await runtime.close();
+      db.close();
+    }
+  });
+
   it('pins an existing unmerged feature branch HEAD when resolving a new Goal Workspace', async () => {
     const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-pr-head-data-'));
     const rootPath = await mkdtemp(path.join(os.tmpdir(), 'unified-pr-head-source-'));

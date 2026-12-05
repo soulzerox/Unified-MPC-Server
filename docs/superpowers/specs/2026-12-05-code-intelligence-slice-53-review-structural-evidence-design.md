@@ -48,7 +48,9 @@ reviewEvidence({ base, head, changeSet, limit }): Result<ReviewEvidenceReport>
   `missingPaths`, and still names its still-live importers and call sites, because a file that
   still imports or calls a symbol it no longer defines is exactly what a review wants to see.
 - A changed file that failed to parse keeps its `parseError` (from the head record, or the base
-  record when the path was removed), so its short symbol list is visible as a short list.
+  record when the path was removed), so its short symbol list is visible as a short list. A
+  `modified` path whose base record failed to parse also reports that base warning: the head
+  symbols are complete, but the base side the change set compared against is not.
 
 ## Bounds
 

@@ -33,6 +33,9 @@ const node = (id, path, seed) => ({ id, path, fingerprint: fingerprint(seed) });
 
 const flag = (condition) => (condition ? 1 : 0);
 
+/** Every identity field is joined into the evidence id; a consumer keyed on one field alone drifts. */
+const identityFields = ['repository_id', 'manifest_id', 'revision_id', 'commit_sha', 'tree_oid', 'ref'];
+
 function admitted(graph, stored = records) {
   return admitCodeGraph({ identity, records: stored, graph });
 }
@@ -94,11 +97,16 @@ export async function run() {
       ),
       sameBytesKeepDistinctEvidence: flag(sameBytes.ok && sameBytes.value.evidenceIds.length === 2),
       generationMatchesIdentity: flag(value.generationId === structuralGenerationId(identity)),
-      evidenceIdFollowsIdentity: flag(
+      evidenceIdFieldsBound: identityFields.filter((field) => {
+        const base = sourceEvidenceId(identity, 'src/a.ts');
+        const changed = sourceEvidenceId({ ...identity, [field]: `${identity[field]}-other` }, 'src/a.ts');
+        return base.ok && changed.ok && base.value !== changed.value;
+      }).length,
+      evidenceIdStableForSameIdentity: flag(
         (() => {
-          const sameRevision = sourceEvidenceId(identity, 'src/a.ts');
-          const laterRevision = sourceEvidenceId({ ...identity, revision_id: 'revision-2' }, 'src/a.ts');
-          return sameRevision.ok && laterRevision.ok && sameRevision.value !== laterRevision.value;
+          const first = sourceEvidenceId(identity, 'src/a.ts');
+          const second = sourceEvidenceId({ ...identity }, 'src/a.ts');
+          return first.ok && second.ok && first.value === second.value;
         })(),
       ),
     },
@@ -118,7 +126,8 @@ export async function run() {
       foreignRevisionRefused: 'higher',
       sameBytesKeepDistinctEvidence: 'higher',
       generationMatchesIdentity: 'higher',
-      evidenceIdFollowsIdentity: 'higher',
+      evidenceIdFieldsBound: 'higher',
+      evidenceIdStableForSameIdentity: 'higher',
     },
   };
 }

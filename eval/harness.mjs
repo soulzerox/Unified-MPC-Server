@@ -136,6 +136,7 @@ export async function runHarness(options = {}) {
     suites: Object.keys(current),
     metrics: toBaseline(current),
     regressions: comparison.regressions,
+    removed: comparison.removed,
     records: comparison.added,
   };
   await writeJson(reportFile, report);

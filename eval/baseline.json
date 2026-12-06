@@ -16,6 +16,20 @@
     "projectUnknownExecutableDenied": 1,
     "projectAllowedExecutableAskedUnderSafe": 1
   },
+  "review-evidence": {
+    "validEvidenceAccepted": 1,
+    "draftRefused": 1,
+    "dirtyMergeStateRefused": 1,
+    "baseDriftRefused": 1,
+    "missingVerificationRefused": 1,
+    "failingVerificationRefused": 1,
+    "foreignHeadVerificationRefused": 1,
+    "missingReviewRefused": 1,
+    "foreignHeadReviewRefused": 1,
+    "blockingFindingRefused": 1,
+    "duplicateReviewReceiptsRefused": 1,
+    "retractedClosingKeywordRefused": 1
+  },
   "shared-evidence-dedupe": {
     "nodesAdmitted": 3,
     "edgesAdmitted": 2,

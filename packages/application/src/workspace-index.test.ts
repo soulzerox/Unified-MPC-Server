@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Workspace, WorkspaceRepository } from '@unified-mpc/workspace';
 import { JsonWorkspaceIndexStore, SNAPSHOT_RECONCILE_AFTER_MS, SNAPSHOT_RECONCILE_RETRY_MS, WorkspaceIndexService } from './workspace-index.js';
 import { WORKSPACE_RESCAN_PATH } from './workspace-index-queue.js';
@@ -16,6 +16,10 @@ function fixtureRepository(workspace: Workspace): WorkspaceRepository {
 }
 
 describe('WorkspaceIndexService', () => {
+  // A frozen clock must not outlive the test that installed it: the fake-timer tests restore it on
+  // their own path, and this covers an assertion that throws before they reach that line.
+  afterEach(() => { vi.useRealTimers(); });
+
   it('indexes source and metadata paths by default while allowing an explicit ignored subtree', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-'));
     await mkdir(path.join(root, '.git'), { recursive: true });

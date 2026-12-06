@@ -1,0 +1,10 @@
+{
+  "stale-generation-rejection": {
+    "reindexedPaths": 1,
+    "unchangedPaths": 1,
+    "unobservedPaths": 1,
+    "ignoredHints": 2,
+    "truncatedBatches": 0,
+    "hintOnlyPromotions": 0
+  }
+}

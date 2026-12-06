@@ -1,0 +1,35 @@
+# Evaluation harness (#140)
+
+Deterministic, local-only evaluation of Unified behaviour. It is not a resident service: `pnpm eval:local` runs the suites, writes one bounded report, and exits.
+
+```sh
+corepack pnpm@10.15.0 eval:local             # compare against eval/baseline.json
+corepack pnpm@10.15.0 eval:baseline          # record the current numbers as the baseline
+corepack pnpm@10.15.0 eval:local --only <suite>
+```
+
+## Layout
+
+- `eval/harness.mjs` — discovery, comparison, report. Suites are the `.mjs` files in `eval/suites/`.
+- `eval/baseline.json` — the committed metric baseline. Every metric declares a direction, so a
+  regression is a metric that moved the wrong way, not a number that changed.
+- `eval/reports/latest.json` — the last run, git-ignored.
+
+## Rules for a suite
+
+- deterministic only: pinned fixtures, no model, no network, no clock or PID dependence;
+- `run()` returns `{ metrics, direction }`, where each metric is a finite number and each direction is
+  `higher` or `lower` (higher is better for recall-like metrics, lower for wrong-call or truncation
+  counts);
+- a suite that throws fails the run. Model, sandbox and timing suites need their own slice, because
+  they are stochastic or environment-dependent.
+
+A metric that legitimately moves in the better direction needs `eval:baseline` in the same commit,
+with the reason in the commit message. A regression fails `eval:local` with exit code 1 and names the
+suite, metric and both values.
+
+## Fixtures
+
+Fixtures must be synthetic. No production code, credentials, customer data or private repository
+content may enter `eval/`, and a suite must not read outside this repository except through its own
+`mkdtemp` directory.

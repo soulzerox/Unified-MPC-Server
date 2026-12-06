@@ -62,3 +62,4 @@ scripts/audit_*.py
 .DS_Store
 Thumbs.db
 .codegraph
+eval/reports/

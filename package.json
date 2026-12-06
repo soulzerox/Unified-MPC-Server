@@ -24,6 +24,8 @@
     "runtime:smoke": "node scripts/smoke-mcp-http-runtime.mjs",
     "release:materialize": "bash scripts/materialize-runtime-release.sh",
     "verify:local": "node scripts/local-verify.mjs --profile merge",
+    "eval:local": "node eval/harness.mjs",
+    "eval:baseline": "node eval/harness.mjs --update-baseline",
     "verify:targeted": "node scripts/local-verify.mjs --profile targeted",
     "merge:pr": "node scripts/guarded-merge.mjs",
     "review:pr": "node scripts/review-gate.mjs",

@@ -16,6 +16,25 @@
     "projectUnknownExecutableDenied": 1,
     "projectAllowedExecutableAskedUnderSafe": 1
   },
+  "capability-eviction": {
+    "normalEvictsNothing": 1,
+    "elevatedRespectsClamp": 1,
+    "elevatedSkipsYoungIdle": 1,
+    "elevatedSkipsBelowManifestTtl": 1,
+    "elevatedUsesShortManifestTtl": 1,
+    "evictionOrderedOldestFirst": 1,
+    "criticalEvictsEveryRecyclableWarmIdle": 1,
+    "leasedNeverKilled": 1,
+    "activeNeverKilled": 1,
+    "nonRecyclableNeverKilled": 1,
+    "pendingNeverBelowCritical": 1,
+    "pendingCriticalMarksLeasedOnly": 1,
+    "pendingExcludesUnleased": 1,
+    "emptySnapshotPlansNothing": 1,
+    "snapshotNotMutated": 1,
+    "plansAreIdempotent": 1,
+    "plansIndependentOfPriorCalls": 1
+  },
   "code-impact": {
     "validQueryAccepted": 1,
     "basisIsImportsOnly": 1,

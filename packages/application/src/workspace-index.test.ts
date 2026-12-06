@@ -216,8 +216,10 @@ describe('WorkspaceIndexService', () => {
     const stored = await store.load(workspace.id);
     expect(stored).not.toBeNull();
     if (stored === null) return;
+    // Only the full-scan stamp is aged: `indexedAt` stays fresh, so an age check that regressed to
+    // `indexedAt` would not reconcile and this test would fail.
     const backdated = new Date(Date.now() - SNAPSHOT_RECONCILE_AFTER_MS - 1).toISOString();
-    await store.save({ ...stored, indexedAt: backdated, lastFullScanAt: backdated });
+    await store.save({ ...stored, indexedAt: new Date().toISOString(), lastFullScanAt: backdated });
     await writeFile(path.join(root, 'src.ts'), 'export const fresh = 1;\n');
 
     // The watcher is running but never saw the edit; only reconciliation can repair the snapshot.
@@ -227,11 +229,45 @@ describe('WorkspaceIndexService', () => {
       ok: true,
       value: { freshness: 'watching_overdue', stale: true },
     });
+    const before = await service.status(workspace.id);
     const reconciled = await service.indexWorkspace(workspace.id);
     expect(reconciled.ok).toBe(true);
-    if (!reconciled.ok) return;
+    if (!reconciled.ok || !before.ok) return;
     expect(reconciled.value.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols).toContain('fresh');
     expect(reconciled.value.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols).not.toContain('stale');
+    // The rebuild is routed through the queue, not run inline beside path workers.
+    expect(before.value.watcher?.enqueuedEvents ?? 0).toBeLessThan((await service.status(workspace.id)).value?.watcher?.enqueuedEvents ?? 0);
+    await service.stopWatch(workspace.id);
+  });
+
+  it('does not reconcile an aged snapshot through a different discovery mode (#139)', async () => {
+    // The queued rescan scans in `automatic` mode, so routing an explicit caller through it would
+    // drop the ignored subtrees that caller asked to include. Such a read stays overdue instead.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-reconcile-explicit-'));
+    await writeFile(path.join(root, 'src.ts'), 'export const stale = 1;\n');
+    const workspace: Workspace = {
+      id: 'workspace-reconcile-explicit', displayName: 'fixture', rootPath: root, realRootPath: root, createdAt: new Date().toISOString(),
+    };
+    const store = new JsonWorkspaceIndexStore(path.join(root, 'index-store'));
+    const service = new WorkspaceIndexService(
+      fixtureRepository(workspace),
+      store,
+      (): { close(): void } => ({ close: (): void => undefined }),
+    );
+    await service.indexWorkspace(workspace.id);
+    const stored = await store.load(workspace.id);
+    expect(stored).not.toBeNull();
+    if (stored === null) return;
+    const backdated = new Date(Date.now() - SNAPSHOT_RECONCILE_AFTER_MS - 1).toISOString();
+    await store.save({ ...stored, indexedAt: new Date().toISOString(), lastFullScanAt: backdated });
+    await writeFile(path.join(root, 'src.ts'), 'export const fresh = 1;\n');
+    await expect(service.startWatch(workspace.id, { debounceMs: 60_000 })).resolves.toMatchObject({ ok: true });
+
+    const reused = await service.indexWorkspace(workspace.id, { discovery: 'explicit' });
+    expect(reused.ok).toBe(true);
+    if (!reused.ok) return;
+    expect(reused.value.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols).toContain('stale');
+    await expect(service.status(workspace.id)).resolves.toMatchObject({ ok: true, value: { freshness: 'watching_overdue', stale: true } });
     await service.stopWatch(workspace.id);
   });
 });

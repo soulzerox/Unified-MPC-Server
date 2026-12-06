@@ -8,7 +8,7 @@
  * must hold, so a change that quietly widens the claim turns a `1` into a `0` here.
  */
 
-import { MAX_QUERY_LIMIT, impactOf } from '../../packages/code-intelligence/dist/index.js';
+import { MAX_QUERY_LIMIT, callersOf, impactOf } from '../../packages/code-intelligence/dist/index.js';
 
 export const name = 'code-impact';
 
@@ -55,8 +55,9 @@ const records = [
   record('c.ts', { imports: [specifier('./a.js'), specifier('./a', 3, 'dynamic')] }),
   record('src/f.ts', { imports: [specifier('../a')] }),
   record('g.ts', { imports: [specifier('./b.js')] }),
-  record('d.ts', { calls: [{ name: 'thing', startLine: 2 }] }),
+  record('d.ts', { calls: [{ callee: 'thing', startLine: 2 }] }),
   record('e.ts', { parseError: 'line 1: } expected.', imports: [specifier('./a.js')] }),
+  record('u2.ts', { parseError: 'line 1: unexpected token.', imports: [specifier('./a.js')] }),
   record('h.ts', { imports: [specifier('')] }),
 ];
 
@@ -68,6 +69,11 @@ function report(changedPaths, limit = 10) {
   return { ok: true, report: result.value, error: undefined };
 }
 
+const callersOfThing = () => {
+  const result = callersOf(records, { name: 'thing', limit: 10 });
+  return result.ok ? result.value.items.map((hit) => hit.path) : [];
+};
+
 const dependentsOfA = () => {
   const { ok, report: value } = report(['a.ts']);
   return ok ? (value.targets[0]?.dependents ?? []).map((hit) => hit.path) : [];
@@ -75,6 +81,7 @@ const dependentsOfA = () => {
 
 export async function run() {
   const base = report(['a.ts']);
+  const callers = callersOfThing();
   const dependents = dependentsOfA();
   const duplicated = report(['a.ts', 'a.ts']);
   const unparsed = report(['e.ts']);  const bounded = report(['a.ts', 'b.ts'], 1);
@@ -89,8 +96,10 @@ export async function run() {
       validQueryAccepted: flag(base.ok === true),
       basisIsImportsOnly: flag(base.ok && base.report.basis === 'imports-only'),
       dependentsOneHop: flag(
-        dependents.join(',') === 'b.ts,c.ts,e.ts,src/f.ts',
+        dependents.join(',') === 'b.ts,c.ts,e.ts,src/f.ts,u2.ts',
       ),
+      // The fixture must carry a real call edge, or the exclusion below proves nothing.
+      callFixtureIsRealCallEdge: flag(callers.includes('d.ts')),
       callEdgeIsNotDependency: flag(!dependents.includes('d.ts')),
       transitiveDependentExcluded: flag(!dependents.includes('g.ts')),
       dependentsDedupedPerFile: flag(new Set(dependents).size === dependents.length),
@@ -99,7 +108,13 @@ export async function run() {
       duplicateChangedPathsDeduped: flag(duplicated.ok && duplicated.report.targets.length === 1),
       missingPathReported: flag(missing.ok && missing.report.missingPaths.join(',') === 'gone.ts'),
       parseErrorCarried: flag(unparsed.ok && unparsed.report.targets[0]?.parseError === 'line 1: } expected.'),
-      unparsedBlindSpotReported: flag(base.ok && base.report.unparsedPaths.includes('e.ts')),
+      unparsedBlindSpotReported: flag(
+        base.ok && base.report.unparsedPaths.join(',') === 'e.ts,u2.ts',
+      ),
+      dependentsTruncatedFlagged: flag(
+        bounded.ok === true && bounded.report.targets[0]?.dependentsTruncated === true,
+      ),
+      unparsedTruncatedFlagged: flag(bounded.ok === true && bounded.report.unparsedTruncated === true),
       targetsBoundedAndFlagged: flag(
         bounded.ok === true &&
           bounded.report.targets.length === 1 &&
@@ -116,6 +131,7 @@ export async function run() {
       validQueryAccepted: 'higher',
       basisIsImportsOnly: 'higher',
       dependentsOneHop: 'higher',
+      callFixtureIsRealCallEdge: 'higher',
       callEdgeIsNotDependency: 'higher',
       transitiveDependentExcluded: 'higher',
       dependentsDedupedPerFile: 'higher',
@@ -125,6 +141,8 @@ export async function run() {
       missingPathReported: 'higher',
       parseErrorCarried: 'higher',
       unparsedBlindSpotReported: 'higher',
+      dependentsTruncatedFlagged: 'higher',
+      unparsedTruncatedFlagged: 'higher',
       targetsBoundedAndFlagged: 'higher',
       symbolsBoundedAndFlagged: 'higher',
       emptyChangeSetRefused: 'higher',

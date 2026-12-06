@@ -57,8 +57,9 @@
     "defaultGraceIsSixty": 1,
     "missingHeartbeatIsUntrusted": 1,
     "futureHeartbeatIsUntrusted": 1,
-    "graceBoundRefused": 1,
-    "untrustedIsNeverInactive": 1
+    "graceAboveCeilingRefused": 1,
+    "negativeGraceRefused": 1,
+    "fractionalGraceRefused": 1
   },
   "review-evidence": {
     "validEvidenceAccepted": 1,

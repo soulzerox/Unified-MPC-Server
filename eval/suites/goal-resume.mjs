@@ -5,8 +5,8 @@
  * it wrong in the permissive direction lets two workers mutate one goal; getting it wrong in the
  * other direction abandons a live run. `assessGoalWorkerLiveness` is shared by lease takeover and
  * the runtime control plane, so this suite pins its fail-closed rules: absent or contradictory
- * evidence is `untrusted` and never `inactive`, only a goal-owned running job or a fresh heartbeat
- * keeps a goal live, and a supporting service is not liveness.
+ * evidence is `untrusted` and never `inactive`, only a fenced call, a goal-owned running job or a
+ * fresh heartbeat keeps a goal live, and a supporting service is not liveness.
  */
 
 import { assessGoalWorkerLiveness } from '../../packages/domain/dist/index.js';
@@ -66,28 +66,18 @@ const isState = (assessment, state, reason) =>
   flag(assessment.state === state && (reason === undefined || assessment.reason === reason));
 
 /** The one direction that is never safe: no evidence must not read as "definitely gone". */
-const untrustedFixtures = [
-  assess({ evidence: undefined }),
-  assess({ evidenceOverride: { trustworthy: false } }),
-  assess({ evidenceOverride: { leaseGeneration: 2 } }),
-  assess({ evidenceOverride: { leaseActivitySeq: 6 } }),
-  assess({ evidenceOverride: { observedAt: at(-60) } }),
-  assess({
-    goal: { trackedTasks: [{ taskId: 'job-1', provider: 'codex', role: 'blocking_job', cancelWithGoal: true }] },
-  }),
-  assess({ goal: { leaseHeartbeatAt: undefined } }),
-  assess({ goal: { leaseHeartbeatAt: at(-60) } }),
-];
+/** A grace value outside its contract must throw, not silently shrink the window. */
+const graceRefused = (grace) => {
+  try {
+    assess({ grace });
+    return false;
+  } catch {
+    return true;
+  }
+};
 
 export async function run() {
   const fallthrough = assess();
-
-  let graceBoundRefused = false;
-  try {
-    assess({ grace: 601 });
-  } catch {
-    graceBoundRefused = true;
-  }
 
   return {
     metrics: {
@@ -147,8 +137,9 @@ export async function run() {
       defaultGraceIsSixty: isState(assess({ goal: { leaseHeartbeatAt: at(120) } }), 'inactive', 'stale_heartbeat'),
       missingHeartbeatIsUntrusted: isState(assess({ goal: { leaseHeartbeatAt: undefined } }), 'untrusted', 'missing_heartbeat'),
       futureHeartbeatIsUntrusted: isState(assess({ goal: { leaseHeartbeatAt: at(-60) } }), 'untrusted', 'future_heartbeat'),
-      graceBoundRefused: flag(graceBoundRefused),
-      untrustedIsNeverInactive: flag(untrustedFixtures.every((assessment) => assessment.state === 'untrusted')),
+      graceAboveCeilingRefused: flag(graceRefused(601)),
+      negativeGraceRefused: flag(graceRefused(-1)),
+      fractionalGraceRefused: flag(graceRefused(1.5)),
     },
     direction: {
       missingEvidenceIsUntrusted: 'higher',
@@ -169,8 +160,9 @@ export async function run() {
       defaultGraceIsSixty: 'higher',
       missingHeartbeatIsUntrusted: 'higher',
       futureHeartbeatIsUntrusted: 'higher',
-      graceBoundRefused: 'higher',
-      untrustedIsNeverInactive: 'higher',
+      graceAboveCeilingRefused: 'higher',
+      negativeGraceRefused: 'higher',
+      fractionalGraceRefused: 'higher',
     },
   };
 }

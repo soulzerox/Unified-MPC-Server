@@ -63,7 +63,7 @@ export class WorkspaceIndexQueue {
   private readonly maxPendingEvents: number;
   private readonly listeners = new Set<QueueErrorListener>();
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private wake: (() => void) | undefined;
+  private readonly wakes = new Set<() => void>();
   private activeWorkers = 0;
   private enqueuedEvents = 0;
   private coalescedEvents = 0;
@@ -133,11 +133,13 @@ export class WorkspaceIndexQueue {
       this.timer = undefined;
     }
     await this.flush();
-    if (this.pending.size > 0 || this.activeWorkers > 0 || this.timer !== undefined) {
+    // Every waiting drain keeps its own resolver: a single slot would let a second concurrent
+    // `drain()` overwrite the first, and that one would never resolve.
+    while (this.pending.size > 0 || this.activeWorkers > 0 || this.timer !== undefined) {
       await new Promise<void>((resolve) => {
-        this.wake = resolve;
+        this.wakes.add(resolve);
       });
-      await this.drain();
+      await this.flush();
     }
   }
 
@@ -178,9 +180,9 @@ export class WorkspaceIndexQueue {
       if (this.pending.size > 0) await this.flush();
     }
     if (this.pending.size === 0 && this.activeWorkers === 0) {
-      const wake = this.wake;
-      this.wake = undefined;
-      wake?.();
+      const wakes = [...this.wakes];
+      this.wakes.clear();
+      for (const wake of wakes) wake();
     }
   }
 

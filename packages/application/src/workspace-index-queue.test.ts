@@ -176,4 +176,53 @@ describe('WorkspaceIndexQueue', () => {
     await queue.drain();
     expect(seen).toEqual([WORKSPACE_RESCAN_PATH, 'c.ts']);
   });
+
+  it('resolves every concurrent drain when the queue empties', async () => {
+    // A single wake slot lets the second `drain()` overwrite the first, and that one never resolves.
+    let release: (() => void) | undefined;
+    const queue = new WorkspaceIndexQueue(async () => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }, { debounceMs: 0, concurrency: 1 });
+
+    queue.enqueue({ relativePath: 'slow.ts', kind: 'change' });
+    await vi.waitFor(() => {
+      expect(release).toBeDefined();
+    });
+    const first = queue.drain();
+    const second = queue.drain();
+    release?.();
+    await expect(Promise.all([first, second])).resolves.toBeDefined();
+  });
+
+  it('runs a second collapse only after the first rescan finishes', async () => {
+    let release: (() => void) | undefined;
+    const seen: string[] = [];
+    const queue = new WorkspaceIndexQueue(async (event) => {
+      seen.push(event.relativePath);
+      if (seen.length === 1) {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+    }, { debounceMs: 0, concurrency: 1, maxPendingEvents: 1 });
+
+    queue.enqueue({ relativePath: 'a.ts', kind: 'change' });
+    queue.enqueue({ relativePath: 'b.ts', kind: 'change' });
+    await vi.waitFor(() => {
+      expect(release).toBeDefined();
+    });
+
+    // A burst during the scan collapses again; the second rescan waits its turn.
+    queue.enqueue({ relativePath: 'c.ts', kind: 'change' });
+    queue.enqueue({ relativePath: 'd.ts', kind: 'change' });
+    expect(queue.status().pendingEvents).toBe(1);
+    expect(seen).toEqual([WORKSPACE_RESCAN_PATH]);
+
+    release?.();
+    await queue.drain();
+    expect(seen).toEqual([WORKSPACE_RESCAN_PATH, WORKSPACE_RESCAN_PATH]);
+    expect(queue.status().droppedEvents).toBe(4);
+  });
 });

@@ -2,7 +2,11 @@
 
 Deterministic, local-only evaluation of Unified behaviour. It is not a resident service: `pnpm eval:local` runs the suites, writes one bounded report, and exits.
 
+Suites score built workspace output (`packages/*/dist`), so build first. `verify:local` already runs
+`eval:local` after `build`; a manual run on a fresh checkout needs the same order.
+
 ```sh
+corepack pnpm@10.15.0 build
 corepack pnpm@10.15.0 eval:local             # compare against eval/baseline.json
 corepack pnpm@10.15.0 eval:baseline          # record the current numbers as the baseline
 corepack pnpm@10.15.0 eval:local --only <suite>
@@ -24,7 +28,9 @@ corepack pnpm@10.15.0 eval:local --only <suite>
 - a suite that throws fails the run. Model, sandbox and timing suites need their own slice, because
   they are stochastic or environment-dependent.
 
-A metric that legitimately moves in the better direction needs `eval:baseline` in the same commit,
+A metric that disappears from a suite is reported as `REMOVED` and fails the run: dropping or renaming
+a check must be explicit, not a quiet retirement. A metric that legitimately moves in the better
+direction needs `eval:baseline` in the same commit,
 with the reason in the commit message. A regression fails `eval:local` with exit code 1 and names the
 suite, metric and both values.
 

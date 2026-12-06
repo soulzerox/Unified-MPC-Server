@@ -137,7 +137,12 @@ export async function run() {
       missingHeartbeatIsUntrusted: isState(assess({ goal: { leaseHeartbeatAt: undefined } }), 'untrusted', 'missing_heartbeat'),
       futureHeartbeatIsUntrusted: isState(assess({ goal: { leaseHeartbeatAt: at(-60) } }), 'untrusted', 'future_heartbeat'),
       graceAboveCeilingRefused: flag(graceRefused(601)),
-      ceilingGraceAccepted: isState(assess({ grace: 600 }), 'live', 'heartbeat_grace'),
+      ceilingGraceAccepted: flag(
+        (() => {
+          const assessment = assess({ goal: { leaseHeartbeatAt: at(500) }, grace: 600 });
+          return assessment.state === 'live' && assessment.reason === 'heartbeat_grace' && assessment.retryAfterSeconds === 100;
+        })(),
+      ),
       negativeGraceRefused: flag(graceRefused(-1)),
       fractionalGraceRefused: flag(graceRefused(1.5)),
     },

@@ -507,11 +507,13 @@ export class ContextEngine {
   }
 
   private async fullScanFromIndex(workspaceId: string, requestedPath: string | undefined, pageSize: number | undefined, lastPath?: string): Promise<Result<WorkspaceFullScanResult> | null> {
-    const status = await this.services.workspaceIndex!.status(workspaceId);
-    if (!status.ok || status.value.snapshot === null) return null;
+    // #139: the file list is the answer, so it comes from the reconciling read; `status()` would
+    // serve an aged snapshot. A missing snapshot still falls back to the real scan below.
+    const snapshot = await this.services.workspaceIndex!.readSnapshot(workspaceId);
+    if (!snapshot.ok || snapshot.value === null) return null;
     const prefix = requestedPath === undefined ? '' : normalizePath(requestedPath).replace(/^\.\//, '').replace(/\/$/, '');
     const size = normalizePageSize(pageSize ?? 200);
-    const entries = status.value.snapshot.entries;
+    const entries = snapshot.value.entries;
     const normalizedCursor = lastPath === undefined ? undefined : normalizePath(lastPath);
     const files: Array<{ readonly workspaceId: string; readonly path: string }> = [];
     let totalMatchingFiles = 0;

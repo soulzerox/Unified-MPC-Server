@@ -315,13 +315,13 @@ describe('context engine', () => {
     const source = {
       ...services(),
       workspaceIndex: {
-        status: async () => ok({ indexed: true, snapshot: {
+        readSnapshot: async () => ok({
           version: 1 as const,
           workspaceId: 'workspace-1',
           rootPath: '/tmp/workspace-1',
           indexedAt: new Date(0).toISOString(),
           entries,
-        }, watcher: null, generation: 'generation-1', freshness: 'unverified' as const, stale: false }),
+        }),
       },
     } as McpApplicationServices;
     const engine = new ContextEngine(source, actor);

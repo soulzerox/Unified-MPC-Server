@@ -28,6 +28,25 @@ describe('upgrade runtime', () => {
     expect(UPGRADE_TOOL_CATALOG.some((entry) => entry.name === 'context_economy_stats')).toBe(true);
   });
 
+  it('serves an index query through the reconciling read path (#139)', async () => {
+    // `status()` reports freshness but never repairs it, so answering a symbol query from it would
+    // serve an aged snapshot for the life of the process. The query must go through `readSnapshot`.
+    const entry = {
+      relativePath: 'src.ts', symbols: ['answer'], functions: ['answer'], classes: [], interfaces: [],
+      imports: [], exports: ['answer'], isTest: false,
+    };
+    const runtime = new UpgradeRuntimeService({
+      workspaceIndex: {
+        async readSnapshot(): Promise<ReturnType<typeof ok>> { return ok({ entries: [entry] }); },
+        async status(): Promise<ReturnType<typeof ok>> { throw new Error('status must not serve a query'); },
+        async indexWorkspace(): Promise<ReturnType<typeof ok>> { return ok({ entries: [entry] }); },
+      },
+    }, actor);
+
+    const result = await runtime.execute('symbol_search', { workspaceId: 'ws-1', query: 'answer' });
+    expect(result).toMatchObject({ ok: true, value: { tool: 'symbol_search', indexed: true, matches: [{ path: 'src.ts' }] } });
+  });
+
   it('does not claim a stale continuation without durable rollover evidence', async () => {
     const runtime = new UpgradeRuntimeService({}, actor);
     const result = await runtime.execute('recovery_status', {});

@@ -2234,31 +2234,36 @@ export class UpgradeRuntimeService {
 
   private async repositoryMap(workspaceId: string | undefined): Promise<Result<unknown>> {
     if (workspaceId === undefined || this.services.workspaceIndex === undefined) return ok({ workspaceId: workspaceId ?? null, entries: [], indexed: false, traversable: true });
-    const status = await this.services.workspaceIndex.status(workspaceId);
-    if (!status.ok) return status;
-    const entries = status.value.snapshot?.entries ?? [];
-    return ok({ workspaceId, indexed: status.value.indexed, traversable: true, counts: countKinds(entries), entries: entries.map((entry) => ({ path: entry.relativePath, kind: entry.kind, language: entry.language, isTest: entry.isTest })) });
+    // #139: entries are the answer, so they come from the reconciling read. `status()` would report
+    // an aged snapshot without repairing it.
+    const snapshot = await this.services.workspaceIndex.readSnapshot(workspaceId);
+    if (!snapshot.ok) return snapshot;
+    const entries = snapshot.value?.entries ?? [];
+    return ok({ workspaceId, indexed: snapshot.value !== null, traversable: true, counts: countKinds(entries), entries: entries.map((entry) => ({ path: entry.relativePath, kind: entry.kind, language: entry.language, isTest: entry.isTest })) });
   }
 
   private async contextExpansion(name: string, workspaceId: string | undefined, query: string | undefined): Promise<Result<unknown>> {
     if (workspaceId === undefined) return ok(truthfulUnavailable(name, 'needs_setup', ['registered workspace']));
     if (this.services.workspaceIndex === undefined) return ok(truthfulUnavailable(name, 'needs_setup', ['workspace index service']));
-    const status = await this.services.workspaceIndex.status(workspaceId);
-    if (!status.ok) return status;
+    const snapshot = await this.services.workspaceIndex.readSnapshot(workspaceId);
+    if (!snapshot.ok) return snapshot;
     const needle = (query ?? '').toLowerCase();
-    const references = (status.value.snapshot?.entries ?? []).filter((entry) => needle.length === 0 || entry.relativePath.toLowerCase().includes(needle) || entry.symbols.some((symbol) => symbol.toLowerCase().includes(needle))).slice(0, 100).map((entry) => ({ path: entry.relativePath, imports: entry.imports, exports: entry.exports, tests: entry.isTest }));
+    const references = (snapshot.value?.entries ?? []).filter((entry) => needle.length === 0 || entry.relativePath.toLowerCase().includes(needle) || entry.symbols.some((symbol) => symbol.toLowerCase().includes(needle))).slice(0, 100).map((entry) => ({ path: entry.relativePath, imports: entry.imports, exports: entry.exports, tests: entry.isTest }));
     return ok({ workspaceId, query: query ?? '', references, optional: true, continuationAvailable: false });
   }
 
   private async indexQuery(name: string, workspaceId: string | undefined, query: string): Promise<Result<unknown>> {
     if (workspaceId === undefined) return ok(truthfulUnavailable(name, 'needs_setup', ['registered workspace']));
     if (this.services.workspaceIndex === undefined) return ok(truthfulUnavailable(name, 'needs_setup', ['workspace index service']));
-    const status = await this.services.workspaceIndex.status(workspaceId);
-    if (!status.ok) return status;
+    // #139: serve through the reconciling read path. `status()` reports freshness but never repairs
+    // it, so an aged snapshot after a lost watcher hint would have answered these queries for as
+    // long as the process lived.
+    const snapshot = await this.services.workspaceIndex.readSnapshot(workspaceId);
+    if (!snapshot.ok) return snapshot;
     const needle = query.toLowerCase();
-    const entries = status.value.snapshot?.entries ?? [];
+    const entries = snapshot.value?.entries ?? [];
     const matches = entries.filter((entry) => entry.symbols.some((symbol) => symbol.toLowerCase().includes(needle)) || entry.relativePath.toLowerCase().includes(needle)).map((entry) => ({ path: entry.relativePath, symbols: entry.symbols, functions: entry.functions, classes: entry.classes, interfaces: entry.interfaces, imports: entry.imports, exports: entry.exports, isTest: entry.isTest }));
-    return ok({ tool: name, query, indexed: status.value.indexed, matches, lowerRankedResultsRemainAvailable: true });
+    return ok({ tool: name, query, indexed: snapshot.value !== null, matches, lowerRankedResultsRemainAvailable: true });
   }
 
   private async benchmarkRun(input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
@@ -2595,8 +2600,14 @@ export class UpgradeRuntimeService {
       const modules = [...new Set(changedPaths.map((changedPath) => changedPath.replaceAll('\\', '/').split('/')[0]).filter((value): value is string => typeof value === 'string' && value.length > 0))].sort();
       let index: unknown = null;
       if (this.services.workspaceIndex !== undefined) {
-        const indexed = await this.services.workspaceIndex.status(workspaceId);
-        index = indexed.ok ? indexed.value : { error: indexed.error };
+        // #139: this payload embeds index entries, so they come from the reconciling read; the
+        // freshness fields still come from `status()`, which is what reports the repaired state.
+        const reconciled = await this.services.workspaceIndex.readSnapshot(workspaceId);
+        if (!reconciled.ok) index = { error: reconciled.error };
+        else {
+          const reported = await this.services.workspaceIndex.status(workspaceId);
+          index = reported.ok ? { ...reported.value, snapshot: reconciled.value } : { error: reported.error };
+        }
       }
       return ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, changedPaths, modules, index });
     }
@@ -2614,9 +2625,9 @@ export class UpgradeRuntimeService {
 
     if (name === 'discover_tests') {
       if (this.services.workspaceIndex !== undefined) {
-        const indexed = await this.services.workspaceIndex.status(workspaceId);
+        const indexed = await this.services.workspaceIndex.readSnapshot(workspaceId);
         if (!indexed.ok) return indexed;
-        const tests = (indexed.value.snapshot?.entries ?? []).filter((entry) => entry.isTest).map((entry) => ({ path: entry.relativePath, language: entry.language, symbols: entry.symbols }));
+        const tests = (indexed.value?.entries ?? []).filter((entry) => entry.isTest).map((entry) => ({ path: entry.relativePath, language: entry.language, symbols: entry.symbols }));
         return ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, source: 'workspace-index', tests });
       }
       if (this.services.search !== undefined) {

@@ -76,6 +76,19 @@
     "duplicateReviewReceiptsRefused": 1,
     "retractedClosingKeywordRefused": 1
   },
+  "sandbox-containment": {
+    "credentialsDropped": 1,
+    "lowercaseKeyDropped": 1,
+    "sessionHandlesRetained": 1,
+    "pathAndHomeRetained": 1,
+    "valuesNotMangled": 1,
+    "tokenLikeButInnocuousKeyRetained": 1,
+    "noKeyInjected": 1,
+    "noKeyDroppedBeyondCredentials": 1,
+    "emptyInputStaysEmpty": 1,
+    "inputObjectNotMutated": 1,
+    "returnedObjectIsAFreshCopy": 1
+  },
   "shared-evidence-dedupe": {
     "nodesAdmitted": 3,
     "edgesAdmitted": 2,

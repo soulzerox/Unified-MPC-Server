@@ -108,6 +108,11 @@ export type WorkspaceIndexWatchFactory = (
 
 const defaultWatchFactory: WorkspaceIndexWatchFactory = (rootPath, listener) => watch(rootPath, { recursive: true }, listener);
 
+interface WorkspaceIndexWatcherEntry {
+  readonly fileWatcher: WorkspaceIndexWatcher;
+  readonly queue: WorkspaceIndexQueue;
+}
+
 export interface WorkspaceIndexOptions {
   readonly discovery?: ContextDiscoveryMode;
   readonly rebuild?: boolean;
@@ -123,7 +128,7 @@ export interface WorkspaceIndexStatus {
 }
 
 export class WorkspaceIndexService {
-  private readonly watchers = new Map<string, { readonly fileWatcher: WorkspaceIndexWatcher; readonly queue: WorkspaceIndexQueue }>();
+  private readonly watchers = new Map<string, WorkspaceIndexWatcherEntry>();
 
   public constructor(
     private readonly workspaces: WorkspaceRepository,
@@ -137,23 +142,8 @@ export class WorkspaceIndexService {
     const watcher = this.watchers.get(workspaceId);
     const current = await this.store.load(workspaceId);
     if (options.rebuild !== true && current !== null && watcher !== undefined) {
-      await watcher.queue.drain();
-      const refreshed = await this.store.load(workspaceId);
-      if (refreshed !== null) {
-        // A snapshot older than the reconcile window may have missed watcher hints outright, so a
-        // reuse read would answer from state nobody verified (#139). The scan runs through the queue:
-        // it owns scan exclusivity, and a scan beside a path worker could save an older read over the
-        // worker's newer one, which is the race the queue's rescan entry exists to prevent.
-        if (!snapshotNeedsReconcile(refreshed)) return ok(refreshed);
-        // The queued rescan always scans in `automatic` mode, which would drop the ignored subtrees
-        // an explicit caller asked to include. Serve the aged snapshot instead: `status()` reports
-        // `watching_overdue`, and a caller-driven rebuild still honours its own discovery mode.
-        if ((options.discovery ?? 'automatic') !== 'automatic') return ok(refreshed);
-        watcher.queue.enqueue({ relativePath: WORKSPACE_RESCAN_PATH, kind: 'change' });
-        await watcher.queue.drain();
-        const reconciled = await this.store.load(workspaceId);
-        if (reconciled !== null) return ok(reconciled);
-      }
+      const reused = await this.reuseSnapshot(workspaceId, watcher, options);
+      if (reused !== null) return ok(reused);
     }
     const entries: WorkspaceIndexEntry[] = [];
     const rootPath = resolveHostPath(workspace.value.realRootPath);
@@ -208,6 +198,46 @@ export class WorkspaceIndexService {
     const workspace = await this.resolve(workspaceId);
     if (!workspace.ok) return workspace;
     return ok(await this.store.load(workspace.value.id));
+  }
+
+  /**
+   * The read path for callers that serve the stored snapshot instead of rebuilding it: the index
+   * queries (`symbol_search`, `find_definition`, and their siblings) and the other tools that read
+   * entries out of the index answer from here.
+   *
+   * `indexWorkspace` cannot be used for that: with no watcher it scans the whole tree, so a cold
+   * rebuild on every lookup would be a full directory walk per query. A live watcher is the case
+   * that can lose hints silently, so an aged snapshot is reconciled through the queue exactly as a
+   * reuse read is (#139). Without a watcher nothing is expected to update the snapshot, and
+   * `status()` reports it `unverified`; scanning here would turn every lookup into a directory
+   * walk, so the snapshot is served as stored.
+   */
+  public async readSnapshot(workspaceId: string, options: WorkspaceIndexOptions = {}): Promise<Result<WorkspaceIndexSnapshot | null>> {
+    const workspace = await this.resolve(workspaceId);
+    if (!workspace.ok) return workspace;
+    const watcher = this.watchers.get(workspaceId);
+    if (watcher === undefined) return ok(await this.store.load(workspace.value.id));
+    return ok(await this.reuseSnapshot(workspace.value.id, watcher, options));
+  }
+
+  /**
+   * The shared reuse path (#139). A snapshot older than the reconcile window may have missed watcher
+   * hints outright, so answering from it would serve state nobody verified. The scan runs through the
+   * queue: it owns scan exclusivity, and a scan beside a path worker could save an older read over
+   * the worker's newer one, which is the race the queue's rescan entry exists to prevent.
+   *
+   * The queued rescan always scans in `automatic` mode, which would drop the ignored subtrees an
+   * explicit caller asked to include, so such a read keeps the aged snapshot and stays
+   * `watching_overdue`. A caller-driven rebuild still honours its own discovery mode.
+   */
+  private async reuseSnapshot(workspaceId: string, watcher: WorkspaceIndexWatcherEntry, options: WorkspaceIndexOptions): Promise<WorkspaceIndexSnapshot | null> {
+    await watcher.queue.drain();
+    const refreshed = await this.store.load(workspaceId);
+    if (refreshed === null || !snapshotNeedsReconcile(refreshed)) return refreshed;
+    if ((options.discovery ?? 'automatic') !== 'automatic') return refreshed;
+    watcher.queue.enqueue({ relativePath: WORKSPACE_RESCAN_PATH, kind: 'change' });
+    await watcher.queue.drain();
+    return await this.store.load(workspaceId);
   }
 
   public async status(workspaceId: string): Promise<Result<WorkspaceIndexStatus>> {

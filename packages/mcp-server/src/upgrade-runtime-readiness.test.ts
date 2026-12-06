@@ -71,6 +71,25 @@ describe('upgrade runtime readiness facades', () => {
     expect(missingReadyCases).toEqual([]);
   });
 
+  it('reconciles the index entries embedded in affected_modules before reporting freshness (#139)', async () => {
+    const calls: string[] = [];
+    const services = {
+      git: {
+        async status() { return ok({ entries: [{ path: 'packages/app/src/a.ts', kind: 'modified', indexStatus: ' ', worktreeStatus: 'M' }] }); },
+      },
+      workspaceIndex: {
+        async readSnapshot() { calls.push('readSnapshot'); return ok({ entries: [{ relativePath: 'packages/app/src/a.ts', kind: 'file', language: 'typescript', isTest: false, symbols: ['a'], functions: [], classes: [], interfaces: [], imports: [], exports: [] }] }); },
+        async status() { calls.push('status'); return ok({ indexed: true, snapshot: null, watcher: null, generation: 'gen-1', freshness: 'watching_clean', stale: false }); },
+      },
+    } as unknown as McpApplicationServices;
+    const runtime = new UpgradeRuntimeService(services, actor);
+
+    const result = await runtime.execute('affected_modules', { workspaceId: 'ws' });
+    expect(result).toMatchObject({ ok: true, value: { modules: ['packages'], index: { freshness: 'watching_clean', stale: false, snapshot: { entries: [{ relativePath: 'packages/app/src/a.ts' }] } } } });
+    // Reconcile first, then report the freshness of the repaired snapshot.
+    expect(calls).toEqual(['readSnapshot', 'status']);
+  });
+
   it('dispatches Git insight facades to the real Git service', async () => {
     const calls: string[] = [];
     const services = {
@@ -94,12 +113,12 @@ describe('upgrade runtime readiness facades', () => {
     const calls: string[] = [];
     const services = {
       workspaceIndex: {
-        async status() {
+        async readSnapshot() {
           calls.push('index');
-          return ok({ indexed: true, snapshot: { entries: [
+          return ok({ entries: [
             { relativePath: 'src/a.ts', kind: 'file', language: 'typescript', isTest: false, symbols: [], functions: [], classes: [], interfaces: [], imports: [], exports: [] },
             { relativePath: 'src/a.test.ts', kind: 'file', language: 'typescript', isTest: true, symbols: ['works'], functions: [], classes: [], interfaces: [], imports: [], exports: [] },
-          ] } });
+          ] });
         },
       },
       process: {

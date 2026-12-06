@@ -276,4 +276,126 @@ describe('WorkspaceIndexService', () => {
     await expect(service.status(workspace.id)).resolves.toMatchObject({ ok: true, value: { freshness: 'watching_overdue', stale: true } });
     await service.stopWatch(workspace.id);
   });
+
+  it('reconciles an aged snapshot for a snapshot-reading query (#139)', async () => {
+    // These queries serve the stored snapshot, so without this route an aged snapshot after a lost
+    // watcher hint would answer them for the life of the process.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-read-reconcile-'));
+    await writeFile(path.join(root, 'src.ts'), 'export const stale = 1;\n');
+    const workspace: Workspace = {
+      id: 'workspace-read-reconcile', displayName: 'fixture', rootPath: root, realRootPath: root, createdAt: new Date().toISOString(),
+    };
+    const store = new JsonWorkspaceIndexStore(path.join(root, 'index-store'));
+    const service = new WorkspaceIndexService(
+      fixtureRepository(workspace),
+      store,
+      (): { close(): void } => ({ close: (): void => undefined }),
+    );
+    await service.indexWorkspace(workspace.id);
+    const stored = await store.load(workspace.id);
+    expect(stored).not.toBeNull();
+    if (stored === null) return;
+    const backdated = new Date(Date.now() - SNAPSHOT_RECONCILE_AFTER_MS - 1).toISOString();
+    await store.save({ ...stored, indexedAt: new Date().toISOString(), lastFullScanAt: backdated });
+    await writeFile(path.join(root, 'src.ts'), 'export const fresh = 1;\n');
+    await expect(service.startWatch(workspace.id, { debounceMs: 60_000 })).resolves.toMatchObject({ ok: true });
+
+    const before = await service.status(workspace.id);
+    const read = await service.readSnapshot(workspace.id);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.value).not.toBeNull();
+    if (read.value === null || !before.ok) return;
+    expect(read.value.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols).toContain('fresh');
+    // Routed through the queue, like the other reuse read: `status()` never repairs, so a diff here
+    // can only come from the rescan entry.
+    expect(before.value.watcher?.enqueuedEvents ?? 0).toBeLessThan((await service.status(workspace.id)).value?.watcher?.enqueuedEvents ?? 0);
+    await service.stopWatch(workspace.id);
+  });
+
+  it('does not reconcile a fresh snapshot for a read (#139)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-read-fresh-'));
+    await writeFile(path.join(root, 'src.ts'), 'export const fresh = 1;\n');
+    const workspace: Workspace = {
+      id: 'workspace-read-fresh', displayName: 'fixture', rootPath: root, realRootPath: root, createdAt: new Date().toISOString(),
+    };
+    const store = new JsonWorkspaceIndexStore(path.join(root, 'index-store'));
+    const service = new WorkspaceIndexService(
+      fixtureRepository(workspace),
+      store,
+      (): { close(): void } => ({ close: (): void => undefined }),
+    );
+    await service.indexWorkspace(workspace.id);
+    await expect(service.startWatch(workspace.id, { debounceMs: 60_000 })).resolves.toMatchObject({ ok: true });
+    const before = await service.status(workspace.id);
+
+    const read = await service.readSnapshot(workspace.id);
+    expect(read.ok).toBe(true);
+    if (!read.ok || !before.ok) return;
+    // A watcher inside the window is the clean case: no rescan, so the counter cannot move.
+    expect(before.value.watcher?.enqueuedEvents ?? 0).toBe((await service.status(workspace.id)).value?.watcher?.enqueuedEvents ?? 0);
+    expect(read.value?.entries.map((entry) => entry.relativePath)).toContain('src.ts');
+    await service.stopWatch(workspace.id);
+  });
+
+  it('does not reconcile an aged snapshot through a different discovery mode on a read (#139)', async () => {
+    // Same exemption as `indexWorkspace`: the queued rescan scans in `automatic` mode and would drop
+    // the ignored subtree an explicit caller asked to include.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-read-explicit-'));
+    await mkdir(path.join(root, 'node_modules', 'fixture'), { recursive: true });
+    await writeFile(path.join(root, 'src.ts'), 'export const stale = 1;\n');
+    await writeFile(path.join(root, 'node_modules', 'fixture', 'index.js'), 'export const kept = 1;\n');
+    const workspace: Workspace = {
+      id: 'workspace-read-explicit', displayName: 'fixture', rootPath: root, realRootPath: root, createdAt: new Date().toISOString(),
+    };
+    const store = new JsonWorkspaceIndexStore(path.join(root, 'index-store'));
+    const service = new WorkspaceIndexService(
+      fixtureRepository(workspace),
+      store,
+      (): { close(): void } => ({ close: (): void => undefined }),
+    );
+    await service.indexWorkspace(workspace.id, { discovery: 'explicit' });
+    const stored = await store.load(workspace.id);
+    expect(stored).not.toBeNull();
+    if (stored === null) return;
+    const backdated = new Date(Date.now() - SNAPSHOT_RECONCILE_AFTER_MS - 1).toISOString();
+    await store.save({ ...stored, indexedAt: new Date().toISOString(), lastFullScanAt: backdated });
+    await writeFile(path.join(root, 'src.ts'), 'export const fresh = 1;\n');
+    await expect(service.startWatch(workspace.id, { debounceMs: 60_000 })).resolves.toMatchObject({ ok: true });
+
+    const read = await service.readSnapshot(workspace.id, { discovery: 'explicit' });
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.value).not.toBeNull();
+    if (read.value === null) return;
+    expect(read.value.entries.map((entry) => entry.relativePath)).toContain('node_modules/fixture/index.js');
+    expect(read.value.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols).toContain('stale');
+    await service.stopWatch(workspace.id);
+  });
+
+  it('serves a stored snapshot without scanning when nothing watches (#139)', async () => {
+    // With no watcher no hint was ever promised, and `indexWorkspace` with no watcher scans the whole
+    // tree: a query must not turn into a full directory walk per lookup.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-read-nowatch-'));
+    await writeFile(path.join(root, 'src.ts'), 'export const stale = 1;\n');
+    const workspace: Workspace = {
+      id: 'workspace-read-nowatch', displayName: 'fixture', rootPath: root, realRootPath: root, createdAt: new Date().toISOString(),
+    };
+    const store = new JsonWorkspaceIndexStore(path.join(root, 'index-store'));
+    const service = new WorkspaceIndexService(fixtureRepository(workspace), store);
+    await expect(service.readSnapshot(workspace.id)).resolves.toMatchObject({ ok: true, value: null });
+    await service.indexWorkspace(workspace.id);
+    const stored = await store.load(workspace.id);
+    expect(stored).not.toBeNull();
+    if (stored === null) return;
+    await writeFile(path.join(root, 'added.ts'), 'export const added = 1;\n');
+
+    const read = await service.readSnapshot(workspace.id);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.value).not.toBeNull();
+    if (read.value === null) return;
+    expect(read.value.entries.map((entry) => entry.relativePath)).not.toContain('added.ts');
+    expect(await store.load(workspace.id)).toEqual(stored);
+  });
 });

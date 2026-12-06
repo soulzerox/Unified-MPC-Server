@@ -32,7 +32,7 @@
     "foreignRevisionRefused": 1,
     "sameBytesKeepDistinctEvidence": 1,
     "generationMatchesIdentity": 1,
-    "evidenceIdIsContentIndependent": 1
+    "evidenceIdFollowsIdentity": 1
   },
   "stale-generation-rejection": {
     "staleGenerationRejected": 1,

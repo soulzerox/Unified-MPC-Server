@@ -89,6 +89,10 @@ export type WorkspaceIndexWatchOptions = WorkspaceIndexQueueOptions;
  * that only reuses the snapshot could serve a silently stale index for as long as the process
  * lives. Rebuilding at most once per window keeps that repair bounded and needs no per-project
  * timer; only a full rescan refreshes `lastFullScanAt`, so single-path repairs cannot reset it.
+ *
+ * The repair is skipped when the read asks for a non-`automatic` discovery mode, because the queued
+ * rescan always scans in `automatic` mode and would drop the paths such a read asked to include.
+ * Those reads keep the aged snapshot and stay `watching_overdue`.
  */
 export const SNAPSHOT_RECONCILE_AFTER_MS = 5 * 60_000;
 

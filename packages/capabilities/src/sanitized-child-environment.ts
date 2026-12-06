@@ -9,6 +9,8 @@
  */
 export function sanitizedChildEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return Object.fromEntries(
-    Object.entries(base).filter(([key]) => !/(?:^|[_-])(?:api[_-]?key|token|password|secret)(?:$|[_-])/iu.test(key)),
+    Object.entries(base).filter(
+      ([key]) => !/(?:^|[_-])(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|private[_-]?key|token|password|secret)(?:$|[_-])/iu.test(key),
+    ),
   );
 }

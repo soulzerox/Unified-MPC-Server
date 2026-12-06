@@ -6,9 +6,6 @@
  * suite pins both halves of the trade: the credential shapes it matches never reach a child, and the
  * session handles a headless-capable tool actually needs are not stripped along with them. An
  * over-broad filter is a containment bug too, just a quieter one.
- *
- * Shapes the filter does *not* match (`AWS_ACCESS_KEY_ID`, `*_PRIVATE_KEY`) are tracked in #1165
- * rather than blessed here as expected behaviour.
  */
 
 import { sanitizedChildEnvironment } from '../../packages/capabilities/dist/index.js';
@@ -28,6 +25,8 @@ const base = {
   DB_PASSWORD: 'hunter2',
   CLIENT_SECRET: 'shh',
   AWS_SECRET_ACCESS_KEY: 'aws-do-not-leak',
+  AWS_ACCESS_KEY_ID: 'AKIAdo-not-leak',
+  SSH_PRIVATE_KEY: 'private-key-do-not-leak',
   api_key: 'lower-case-key',
   TOKENIZER_PATH: '/opt/tokenizers',
   PROMPT_SPECIAL: 'a b=c:$HOME;literal',
@@ -43,6 +42,8 @@ const credentialKeys = [
   'DB_PASSWORD',
   'CLIENT_SECRET',
   'AWS_SECRET_ACCESS_KEY',
+  'AWS_ACCESS_KEY_ID',
+  'SSH_PRIVATE_KEY',
   'api_key',
 ];
 const sessionKeys = ['DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'TERM', 'LANG'];

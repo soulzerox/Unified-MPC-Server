@@ -244,7 +244,9 @@ describe('WorkspaceIndexService', () => {
     // The queued rescan scans in `automatic` mode, so routing an explicit caller through it would
     // drop the ignored subtrees that caller asked to include. Such a read stays overdue instead.
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-reconcile-explicit-'));
+    await mkdir(path.join(root, 'node_modules', 'fixture'), { recursive: true });
     await writeFile(path.join(root, 'src.ts'), 'export const stale = 1;\n');
+    await writeFile(path.join(root, 'node_modules', 'fixture', 'index.js'), 'export const kept = 1;\n');
     const workspace: Workspace = {
       id: 'workspace-reconcile-explicit', displayName: 'fixture', rootPath: root, realRootPath: root, createdAt: new Date().toISOString(),
     };
@@ -254,10 +256,12 @@ describe('WorkspaceIndexService', () => {
       store,
       (): { close(): void } => ({ close: (): void => undefined }),
     );
-    await service.indexWorkspace(workspace.id);
+    // An explicit scan is the only way the ignored subtree reaches the snapshot.
+    await service.indexWorkspace(workspace.id, { discovery: 'explicit' });
     const stored = await store.load(workspace.id);
     expect(stored).not.toBeNull();
     if (stored === null) return;
+    expect(stored.entries.map((entry) => entry.relativePath)).toContain('node_modules/fixture/index.js');
     const backdated = new Date(Date.now() - SNAPSHOT_RECONCILE_AFTER_MS - 1).toISOString();
     await store.save({ ...stored, indexedAt: new Date().toISOString(), lastFullScanAt: backdated });
     await writeFile(path.join(root, 'src.ts'), 'export const fresh = 1;\n');
@@ -267,6 +271,8 @@ describe('WorkspaceIndexService', () => {
     expect(reused.ok).toBe(true);
     if (!reused.ok) return;
     expect(reused.value.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols).toContain('stale');
+    // The motivating data loss: an automatic rescan would have dropped the ignored subtree.
+    expect(reused.value.entries.map((entry) => entry.relativePath)).toContain('node_modules/fixture/index.js');
     await expect(service.status(workspace.id)).resolves.toMatchObject({ ok: true, value: { freshness: 'watching_overdue', stale: true } });
     await service.stopWatch(workspace.id);
   });

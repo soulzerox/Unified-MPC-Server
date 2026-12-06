@@ -250,9 +250,9 @@ export class WorkspaceIndexService {
     if ((options.discovery ?? 'automatic') !== 'automatic') return refreshed;
     const attemptedAt = this.reconcileAttempts.get(workspaceId);
     if (attemptedAt !== undefined && Date.now() - attemptedAt < SNAPSHOT_RECONCILE_RETRY_MS) return refreshed;
-    // Stamped before the scan so a concurrent reader waits out this attempt, then re-stamped when it
-    // finishes: the window must start at completion, or a scan longer than the window would leave the
-    // next read already past it and the per-read retry would survive.
+    // Stamped before the scan so a concurrent reader skips its own attempt and serves the aged
+    // snapshot, then re-stamped when it finishes: the window must start at completion, or a scan
+    // longer than the window would leave the next read already past it and the retry would survive.
     this.reconcileAttempts.set(workspaceId, Date.now());
     let reconciled: WorkspaceIndexSnapshot | null = null;
     try {
@@ -265,7 +265,8 @@ export class WorkspaceIndexService {
       if (reconciled !== null && !snapshotNeedsReconcile(reconciled)) this.reconcileAttempts.delete(workspaceId);
       else this.reconcileAttempts.set(workspaceId, Date.now());
     }
-    return reconciled;
+    // A failed attempt leaves `reconciled` null: fall back to the aged snapshot, not to "unindexed".
+    return reconciled ?? refreshed;
   }
 
   public async status(workspaceId: string): Promise<Result<WorkspaceIndexStatus>> {

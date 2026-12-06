@@ -351,6 +351,8 @@ describe('WorkspaceIndexService', () => {
     store.failing = true;
     const first = await service.readSnapshot(workspace.id);
     expect(first.ok).toBe(true);
+    // A failed rescan must still serve the stored snapshot; returning null reads as "unindexed".
+    expect(first.ok ? first.value?.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols : null).toContain('stale');
     const afterFirst = await service.status(workspace.id);
     // A failed rescan degrades the watcher and leaves the snapshot stale; it never reads clean.
     expect(afterFirst).toMatchObject({ ok: true, value: { freshness: 'watching_degraded', stale: true } });
@@ -374,6 +376,7 @@ describe('WorkspaceIndexService', () => {
       store.beforeFailingSave = (): void => { vi.setSystemTime(new Date(Date.now() + SNAPSHOT_RECONCILE_RETRY_MS * 2)); };
       const retried = await service.readSnapshot(workspace.id);
       expect(retried.ok).toBe(true);
+      expect(retried.ok ? retried.value?.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols : null).toContain('stale');
       const afterRetry = await service.status(workspace.id);
       const retryWatcher = afterRetry.ok ? afterRetry.value.watcher : null;
       expect(retryWatcher?.enqueuedEvents ?? 0).toBeGreaterThan(secondWatcher?.enqueuedEvents ?? 0);
@@ -393,8 +396,7 @@ describe('WorkspaceIndexService', () => {
       vi.setSystemTime(new Date(Date.now() + SNAPSHOT_RECONCILE_RETRY_MS + 1));
       const reconciled = await service.readSnapshot(workspace.id);
       expect(reconciled.ok).toBe(true);
-      if (!reconciled.ok || reconciled.value === null) return;
-      expect(reconciled.value.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols).toContain('fresh');
+      expect(reconciled.ok ? reconciled.value?.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols : null).toContain('fresh');
       const afterReconcile = await service.status(workspace.id);
       expect(afterReconcile).toMatchObject({ ok: true, value: { freshness: 'watching_degraded', stale: true } });
       const reconciledWatcher = afterReconcile.ok ? afterReconcile.value.watcher : null;

@@ -32,6 +32,14 @@ export interface WorkspaceIndexSnapshot {
   readonly workspaceId: string;
   readonly rootPath: string;
   readonly indexedAt: string;
+  /**
+   * When the last authoritative full scan finished (#139).
+   *
+   * `indexedAt` moves on every single-path repair, so it cannot measure how long ago the whole tree
+   * was read. Absent on snapshots written before this field existed; the age check falls back to
+   * `indexedAt` there.
+   */
+  readonly lastFullScanAt?: string;
   readonly entries: readonly WorkspaceIndexEntry[];
 }
 
@@ -74,6 +82,16 @@ export class JsonWorkspaceIndexStore implements WorkspaceIndexStore {
 
 export type WorkspaceIndexWatchOptions = WorkspaceIndexQueueOptions;
 
+/**
+ * How long a stored snapshot may back a reuse read before that read reconciles it (#139).
+ *
+ * Watchers are hints: a hint lost while the host suspended or dropped it is invisible, so a read
+ * that only reuses the snapshot could serve a silently stale index for as long as the process
+ * lives. Rebuilding at most once per window keeps that repair bounded and needs no per-project
+ * timer; a watcher repair inside the window refreshes `indexedAt`, so it also resets the clock.
+ */
+export const SNAPSHOT_RECONCILE_AFTER_MS = 5 * 60_000;
+
 /** The part of `FSWatcher` this service uses; injected so the collapse path is testable. */
 export interface WorkspaceIndexWatcher {
   close(): void;
@@ -96,7 +114,7 @@ export interface WorkspaceIndexStatus {
   readonly snapshot: WorkspaceIndexSnapshot | null;
   readonly watcher: WorkspaceIndexQueueStatus | null;
   readonly generation: string | null;
-  readonly freshness: 'missing' | 'unverified' | 'watching_clean' | 'watching_pending' | 'watching_degraded';
+  readonly freshness: 'missing' | 'unverified' | 'watching_clean' | 'watching_pending' | 'watching_degraded' | 'watching_overdue';
   readonly stale: boolean | null;
 }
 
@@ -117,13 +135,23 @@ export class WorkspaceIndexService {
     if (options.rebuild !== true && current !== null && watcher !== undefined) {
       await watcher.queue.drain();
       const refreshed = await this.store.load(workspaceId);
-      if (refreshed !== null) return ok(refreshed);
+      if (refreshed !== null) {
+        // A snapshot older than the reconcile window may have missed watcher hints outright, so a
+        // reuse read would answer from state nobody verified (#139). The scan runs through the queue:
+        // it owns scan exclusivity, and a scan beside a path worker could save an older read over the
+        // worker's newer one, which is the race the queue's rescan entry exists to prevent.
+        if (!snapshotNeedsReconcile(refreshed)) return ok(refreshed);
+        watcher.queue.enqueue({ relativePath: WORKSPACE_RESCAN_PATH, kind: 'change' });
+        await watcher.queue.drain();
+        const reconciled = await this.store.load(workspaceId);
+        if (reconciled !== null) return ok(reconciled);
+      }
     }
     const entries: WorkspaceIndexEntry[] = [];
     const rootPath = resolveHostPath(workspace.value.realRootPath);
     if (rootPath === null) return err(appError('INVALID_INPUT', 'Workspace root uses a foreign host path syntax'));
     await this.scanDirectory(rootPath, rootPath, entries, options.discovery ?? 'automatic');
-    const snapshot = this.snapshotValue(workspace.value, entries);
+    const snapshot = this.snapshotValue(workspace.value, entries, new Date().toISOString());
     await this.store.save(snapshot);
     return ok(snapshot);
   }
@@ -146,12 +174,12 @@ export class WorkspaceIndexService {
       const additions: WorkspaceIndexEntry[] = [];
       if (metadata.isDirectory()) await this.scanDirectory(rootPath, absolutePath, additions, discovery);
       else additions.push(await this.describePath(rootPath, absolutePath, metadata));
-      const snapshot = this.snapshotValue(workspace.value, [...remaining, ...additions]);
+      const snapshot = this.snapshotValue(workspace.value, [...remaining, ...additions], current.lastFullScanAt);
       await this.store.save(snapshot);
       return ok(snapshot);
     } catch (error: unknown) {
       if (!isNodeError(error, 'ENOENT')) return err(appError('INTERNAL_ERROR', 'Workspace index update failed'));
-      const snapshot = this.snapshotValue(workspace.value, remaining);
+      const snapshot = this.snapshotValue(workspace.value, remaining, current.lastFullScanAt);
       await this.store.save(snapshot);
       return ok(snapshot);
     }
@@ -163,7 +191,7 @@ export class WorkspaceIndexService {
     const normalized = normalizeRelativePath(relativePath);
     const current = await this.store.load(workspaceId) ?? this.snapshotValue(workspace.value, []);
     const entries = current.entries.filter((entry) => entry.relativePath !== normalized && !entry.relativePath.startsWith(`${normalized}/`));
-    const snapshot = this.snapshotValue(workspace.value, entries);
+    const snapshot = this.snapshotValue(workspace.value, entries, current.lastFullScanAt);
     await this.store.save(snapshot);
     return ok(snapshot);
   }
@@ -304,9 +332,26 @@ export class WorkspaceIndexService {
     };
   }
 
-  private snapshotValue(workspace: Workspace, entries: readonly WorkspaceIndexEntry[]): WorkspaceIndexSnapshot {
-    return { version: 1, workspaceId: workspace.id, rootPath: workspace.realRootPath, indexedAt: new Date().toISOString(), entries: [...entries].sort((left, right) => left.relativePath.localeCompare(right.relativePath)) };
+  private snapshotValue(workspace: Workspace, entries: readonly WorkspaceIndexEntry[], lastFullScanAt?: string): WorkspaceIndexSnapshot {
+    return {
+      version: 1,
+      workspaceId: workspace.id,
+      rootPath: workspace.realRootPath,
+      indexedAt: new Date().toISOString(),
+      ...(lastFullScanAt === undefined ? {} : { lastFullScanAt }),
+      entries: [...entries].sort((left, right) => left.relativePath.localeCompare(right.relativePath)),
+    };
   }
+}
+
+/**
+ * Whether a stored snapshot is old enough that its watcher hints cannot be trusted (#139).
+ *
+ * An unreadable `indexedAt` fails closed: rebuild rather than reuse a snapshot whose age is unknown.
+ */
+function snapshotNeedsReconcile(snapshot: WorkspaceIndexSnapshot): boolean {
+  const scannedAt = Date.parse(snapshot.lastFullScanAt ?? snapshot.indexedAt);
+  return Number.isNaN(scannedAt) || Date.now() - scannedAt > SNAPSHOT_RECONCILE_AFTER_MS;
 }
 
 function snapshotGeneration(snapshot: WorkspaceIndexSnapshot): string {
@@ -322,6 +367,9 @@ function indexFreshness(
   if (watcher === null) return { state: 'unverified', stale: null };
   if (watcher.failedEvents > 0) return { state: 'watching_degraded', stale: true };
   if (watcher.pendingEvents > 0 || watcher.activeWorkers > 0) return { state: 'watching_pending', stale: true };
+  // A quiet watcher over an aged full scan is exactly the silent-gap case: hints may have been
+  // lost, so the index cannot be advertised as clean until a read reconciles it (#139).
+  if (snapshotNeedsReconcile(snapshot)) return { state: 'watching_overdue', stale: true };
   return { state: 'watching_clean', stale: false };
 }
 

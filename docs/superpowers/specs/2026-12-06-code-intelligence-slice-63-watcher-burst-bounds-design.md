@@ -57,9 +57,10 @@ The queue's concurrency exists for cheap per-path rehashes. The root entry is di
 whole tree and saves the whole snapshot. A path worker saving beside it would produce two
 read-modify-write snapshots, and whichever saved last would win — so a path rehashed during the scan
 could be overwritten by the scan's older read, and the index would be stale while `status()` said
-`watching_clean`. The rescan therefore holds every worker slot until it finishes. Events that arrive
-while it runs are still tracked individually (the collapse ends when the entry is taken), and they
-are rehashed after the scan, against the snapshot the scan wrote.
+`watching_clean`. The rescan therefore waits until no worker is in flight, and holds every slot until
+it finishes. Blocking only new workers is not enough: a path worker already saving would still
+overlap the scan. Events that arrive while it runs are still tracked individually (the collapse ends
+when the entry is taken), and they are rehashed after the scan, against the snapshot the scan wrote.
 
 ## Freshness stays honest without a new state
 

@@ -157,6 +157,10 @@ export class WorkspaceIndexQueue {
     while (!this.rescanActive && this.activeWorkers < this.concurrency && this.pending.size > 0) {
       const next = this.pending.entries().next().value as [string, WorkspaceIndexEvent] | undefined;
       if (next === undefined) break;
+      // Blocking new workers is not enough: a path worker already in flight would still save beside
+      // the scan. The rescan waits until the queue is idle, and the flush that started those workers
+      // picks it up when they finish.
+      if (next[1].relativePath === WORKSPACE_RESCAN_PATH && this.activeWorkers > 0) break;
       this.pending.delete(next[0]);
       // Taking the rescan entry re-opens the queue: the full scan is about to cover every path the
       // collapse discarded, so later events can be tracked individually again.

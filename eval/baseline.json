@@ -16,6 +16,24 @@
     "projectUnknownExecutableDenied": 1,
     "projectAllowedExecutableAskedUnderSafe": 1
   },
+  "shared-evidence-dedupe": {
+    "nodesAdmitted": 3,
+    "edgesAdmitted": 2,
+    "evidenceIdsDistinct": 3,
+    "nodesSortedByNodeId": 1,
+    "edgesSortedBySource": 1,
+    "emptyEdgeListAdmitted": 1,
+    "duplicateNodeRefused": 1,
+    "duplicatePathRefused": 1,
+    "unknownPathRefused": 1,
+    "fingerprintMismatchRefused": 1,
+    "danglingEdgeRefused": 1,
+    "missingEdgesRefused": 1,
+    "foreignRevisionRefused": 1,
+    "sameBytesKeepDistinctEvidence": 1,
+    "generationMatchesIdentity": 1,
+    "evidenceIdIsContentIndependent": 1
+  },
   "stale-generation-rejection": {
     "staleGenerationRejected": 1,
     "unchangedHintIgnored": 1,

@@ -3,9 +3,12 @@
  *
  * Child processes inherit the desktop's whole environment unless something takes the credentials
  * out. `sanitizedChildEnvironment` is that boundary for diagnostics and scheduler commands, so this
- * suite pins both halves of the trade: credential-looking variables never reach a child, and the
+ * suite pins both halves of the trade: the credential shapes it matches never reach a child, and the
  * session handles a headless-capable tool actually needs are not stripped along with them. An
  * over-broad filter is a containment bug too, just a quieter one.
+ *
+ * Shapes the filter does *not* match (`AWS_ACCESS_KEY_ID`, `*_PRIVATE_KEY`) are tracked in #1165
+ * rather than blessed here as expected behaviour.
  */
 
 import { sanitizedChildEnvironment } from '../../packages/capabilities/dist/index.js';
@@ -27,6 +30,7 @@ const base = {
   AWS_SECRET_ACCESS_KEY: 'aws-do-not-leak',
   api_key: 'lower-case-key',
   TOKENIZER_PATH: '/opt/tokenizers',
+  PROMPT_SPECIAL: 'a b=c:$HOME;literal',
 };
 
 const flag = (condition) => (condition ? 1 : 0);
@@ -45,7 +49,7 @@ const sessionKeys = ['DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', '
 const plainKeys = ['PATH', 'HOME'];
 
 const inputSnapshot = { ...base };
-sanitizedChildEnvironment(inputSnapshot);
+const freshCopy = sanitizedChildEnvironment(inputSnapshot);
 
 export async function run() {
   return {
@@ -54,7 +58,7 @@ export async function run() {
       lowercaseKeyDropped: flag(!('api_key' in sanitizedChildEnvironment({ api_key: 'x' }))),
       sessionHandlesRetained: flag(sessionKeys.every((key) => retained[key] === base[key])),
       pathAndHomeRetained: flag(plainKeys.every((key) => retained[key] === base[key])),
-      valuesNotMangled: flag(retained.PATH === base.PATH && retained.HOME === base.HOME),
+      valuesNotMangled: flag(retained.PROMPT_SPECIAL === base.PROMPT_SPECIAL),
       tokenLikeButInnocuousKeyRetained: flag(retained.TOKENIZER_PATH === base.TOKENIZER_PATH),
       noKeyInjected: flag(keys.every((key) => key in base)),
       noKeyDroppedBeyondCredentials: flag(
@@ -65,7 +69,7 @@ export async function run() {
         Object.keys(inputSnapshot).length === Object.keys(base).length &&
           inputSnapshot.GITHUB_TOKEN === base.GITHUB_TOKEN,
       ),
-      returnedObjectIsAFreshCopy: flag(retained !== inputSnapshot),
+      returnedObjectIsAFreshCopy: flag(freshCopy !== inputSnapshot && Object.keys(freshCopy).length === Object.keys(retained).length),
     },
     direction: {
       credentialsDropped: 'higher',

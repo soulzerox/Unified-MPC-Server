@@ -41,8 +41,8 @@ export async function run() {
   const accepted = admitted({
     nodes: [node('n3', 'src/c.ts', 'c'), node('n1', 'src/a.ts', 'a'), node('n2', 'src/b.ts', 'b')],
     edges: [
+      { from: 'n3', to: 'n2', kind: 'imports' },
       { from: 'n1', to: 'n2', kind: 'imports' },
-      { from: 'n2', to: 'n3', kind: 'imports' },
     ],
   });
   if (!accepted.ok) throw new Error(`admission failed: ${accepted.error.code} ${accepted.error.message}`);
@@ -69,14 +69,14 @@ export async function run() {
       edgesAdmitted: value.edges.length,
       evidenceIdsDistinct: value.evidenceIds.length,
       nodesSortedByNodeId: flag(value.nodes.map((entry) => entry.nodeId).join(',') === 'n1,n2,n3'),
-      edgesSortedBySource: flag(value.edges.map((entry) => entry.from).join(',') === 'n1,n2'),
+      edgesSortedBySource: flag(value.edges.map((entry) => entry.from).join(',') === 'n1,n3'),
       emptyEdgeListAdmitted: flag(
         admitted(graph([node('n1', 'src/a.ts', 'a')], [])).ok,
       ),
       duplicateNodeRefused: flag(!admitted(graph([node('n1', 'src/a.ts', 'a'), node('n1', 'src/b.ts', 'b')], [])).ok),
       duplicatePathRefused: flag(!admitted(graph([node('n1', 'src/a.ts', 'a'), node('n2', 'src/a.ts', 'a')], [])).ok),
       unknownPathRefused: flag(!admitted(graph([node('n1', 'src/absent.ts', 'a')], [])).ok),
-      fingerprintMismatchRefused: flag(!admitted(graph([node('n1', 'src/a.ts', 'z')], [])).ok),
+      fingerprintMismatchRefused: flag(!admitted(graph([node('n1', 'src/a.ts', 'f')], [])).ok),
       danglingEdgeRefused: flag(
         !admitted(graph([node('n1', 'src/a.ts', 'a')], [{ from: 'n1', to: 'n9', kind: 'imports' }])).ok,
       ),
@@ -94,11 +94,11 @@ export async function run() {
       ),
       sameBytesKeepDistinctEvidence: flag(sameBytes.ok && sameBytes.value.evidenceIds.length === 2),
       generationMatchesIdentity: flag(value.generationId === structuralGenerationId(identity)),
-      evidenceIdIsContentIndependent: flag(
+      evidenceIdFollowsIdentity: flag(
         (() => {
-          const first = sourceEvidenceId(identity, 'src/a.ts');
-          const second = sourceEvidenceId(identity, 'src/b.ts');
-          return first.ok && second.ok && first.value !== second.value;
+          const sameRevision = sourceEvidenceId(identity, 'src/a.ts');
+          const laterRevision = sourceEvidenceId({ ...identity, revision_id: 'revision-2' }, 'src/a.ts');
+          return sameRevision.ok && laterRevision.ok && sameRevision.value !== laterRevision.value;
         })(),
       ),
     },
@@ -118,7 +118,7 @@ export async function run() {
       foreignRevisionRefused: 'higher',
       sameBytesKeepDistinctEvidence: 'higher',
       generationMatchesIdentity: 'higher',
-      evidenceIdIsContentIndependent: 'higher',
+      evidenceIdFollowsIdentity: 'higher',
     },
   };
 }

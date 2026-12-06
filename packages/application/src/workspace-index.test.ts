@@ -443,6 +443,9 @@ describe('WorkspaceIndexService', () => {
     });
     await expect(service.startWatch(workspace.id, { debounceMs: 60_000 })).resolves.toMatchObject({ ok: true });
 
+    // Freeze the clock across the failed attempt and the restart: the window must not expire
+    // between them, or a slow runner would pass this test with the clear removed.
+    vi.useFakeTimers({ toFake: ['Date'] });
     store.failing = true;
     await expect(service.readSnapshot(workspace.id)).resolves.toMatchObject({ ok: true });
     // Pin the precondition: that read must have run the rescan once and failed it, which is what
@@ -462,6 +465,7 @@ describe('WorkspaceIndexService', () => {
     expect(read.ok ? read.value?.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols : null).toContain('fresh');
     const after = await service.status(workspace.id);
     expect(after.ok ? after.value.watcher?.enqueuedEvents : null).toBe(1);
+    vi.useRealTimers();
     await service.stopWatch(workspace.id);
   });
 

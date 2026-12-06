@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { WorkspaceIndexQueue } from './workspace-index-queue.js';
+import { WorkspaceIndexQueue, WORKSPACE_RESCAN_PATH } from './workspace-index-queue.js';
 
 describe('WorkspaceIndexQueue', () => {
   it('coalesces duplicate paths without dropping distinct paths', async () => {
@@ -57,5 +57,123 @@ describe('WorkspaceIndexQueue', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('collapses a burst above the ceiling into one rescan and counts the drops', async () => {
+    // #139: a burst cannot grow the queue without bound. The collapse is safe because the one
+    // remaining entry is the authoritative full scan, not a guess about the paths it discarded.
+    const seen: string[] = [];
+    const queue = new WorkspaceIndexQueue(async (event) => {
+      seen.push(event.relativePath);
+    }, { debounceMs: 0, concurrency: 1, maxPendingEvents: 2 });
+
+    queue.enqueue({ relativePath: 'a.ts', kind: 'change' });
+    queue.enqueue({ relativePath: 'b.ts', kind: 'change' });
+    expect(queue.status().pendingEvents).toBe(2);
+
+    queue.enqueue({ relativePath: 'c.ts', kind: 'change' });
+    expect(queue.status().pendingEvents).toBe(1);
+    expect(queue.status().droppedEvents).toBe(3);
+
+    // Every further path is already covered by the pending rescan.
+    queue.enqueue({ relativePath: 'd.ts', kind: 'change' });
+    expect(queue.status().pendingEvents).toBe(1);
+    expect(queue.status().droppedEvents).toBe(4);
+
+    await queue.drain();
+    expect(seen).toEqual([WORKSPACE_RESCAN_PATH]);
+    expect(queue.status().completedEvents).toBe(1);
+  });
+
+  it('runs the rescan alone so no path worker saves a snapshot beside it', async () => {
+    // #139: a path worker finishing during the full scan would save a whole snapshot next to the
+    // scan's, and the last save wins. The rescan must hold the queue while it runs.
+    let active = 0;
+    let peak = 0;
+    const order: string[] = [];
+    let release: (() => void) | undefined;
+    const queue = new WorkspaceIndexQueue(async (event) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      order.push(event.relativePath);
+      if (event.relativePath === WORKSPACE_RESCAN_PATH) {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+      active -= 1;
+    }, { debounceMs: 0, concurrency: 2, maxPendingEvents: 1 });
+
+    queue.enqueue({ relativePath: 'a.ts', kind: 'change' });
+    queue.enqueue({ relativePath: 'b.ts', kind: 'change' });
+    await vi.waitFor(() => {
+      expect(release).toBeDefined();
+    });
+
+    // Arrives while the rescan is still running: it waits instead of starting a second worker.
+    queue.enqueue({ relativePath: 'late.ts', kind: 'change' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(order).toEqual([WORKSPACE_RESCAN_PATH]);
+    expect(queue.status().activeWorkers).toBe(1);
+
+    release?.();
+    await queue.drain();
+    expect(order).toEqual([WORKSPACE_RESCAN_PATH, 'late.ts']);
+    expect(peak).toBe(1);
+  });
+
+  it('waits for an in-flight path worker before starting the rescan', async () => {
+    // Blocking new workers is not enough: a path worker already saving would still overlap the scan.
+    let active = 0;
+    let peak = 0;
+    const started: string[] = [];
+    let release: (() => void) | undefined;
+    const queue = new WorkspaceIndexQueue(async (event) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      started.push(event.relativePath);
+      if (event.relativePath === 'slow.ts') {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+      active -= 1;
+    }, { debounceMs: 0, concurrency: 2, maxPendingEvents: 2 });
+
+    queue.enqueue({ relativePath: 'slow.ts', kind: 'change' });
+    await vi.waitFor(() => {
+      expect(release).toBeDefined();
+    });
+
+    // The collapse replaces three pending paths with the rescan entry while `slow.ts` is in flight.
+    queue.enqueue({ relativePath: 'a.ts', kind: 'change' });
+    queue.enqueue({ relativePath: 'b.ts', kind: 'change' });
+    queue.enqueue({ relativePath: 'c.ts', kind: 'change' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(started).toEqual(['slow.ts']);
+    expect(queue.status().activeWorkers).toBe(1);
+
+    release?.();
+    await queue.drain();
+    expect(started).toEqual(['slow.ts', WORKSPACE_RESCAN_PATH]);
+    expect(peak).toBe(1);
+  });
+
+  it('re-opens the queue after the rescan entry is taken', async () => {
+    const seen: string[] = [];
+    const queue = new WorkspaceIndexQueue(async (event) => {
+      seen.push(event.relativePath);
+    }, { debounceMs: 0, concurrency: 1, maxPendingEvents: 1 });
+
+    queue.enqueue({ relativePath: 'a.ts', kind: 'change' });
+    queue.enqueue({ relativePath: 'b.ts', kind: 'change' });
+    await queue.drain();
+    expect(seen).toEqual([WORKSPACE_RESCAN_PATH]);
+    expect(queue.status().droppedEvents).toBe(2);
+
+    // The collapse ends with the rescan, so a later distinct path is tracked individually again.
+    queue.enqueue({ relativePath: 'c.ts', kind: 'change' });
+    await queue.drain();
+    expect(seen).toEqual([WORKSPACE_RESCAN_PATH, 'c.ts']);
   });
 });

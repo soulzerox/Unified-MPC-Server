@@ -1,12 +1,12 @@
-import { createHash } from 'node:crypto';
-import { watch, type FSWatcher } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { watch } from 'node:fs';
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 import { classifyContextPath, type ContextDiscoveryMode } from '@unified-mpc/search';
 import { hostPathApi, isHostPathWithin, resolveHostPath, type Workspace, type WorkspaceRepository } from '@unified-mpc/workspace';
-import { WorkspaceIndexQueue, type WorkspaceIndexQueueOptions, type WorkspaceIndexQueueStatus } from './workspace-index-queue.js';
+import { WorkspaceIndexQueue, WORKSPACE_RESCAN_PATH, type WorkspaceIndexEvent, type WorkspaceIndexQueueOptions, type WorkspaceIndexQueueStatus } from './workspace-index-queue.js';
 
 export interface WorkspaceIndexEntry {
   readonly relativePath: string;
@@ -57,7 +57,7 @@ export class JsonWorkspaceIndexStore implements WorkspaceIndexStore {
 
   public async save(snapshot: WorkspaceIndexSnapshot): Promise<void> {
     await mkdir(this.directory, { recursive: true });
-    const temporaryPath = `${this.filePath(snapshot.workspaceId)}.${process.pid}.tmp`;
+    const temporaryPath = `${this.filePath(snapshot.workspaceId)}.${process.pid}.${randomUUID()}.tmp`;
     await writeFile(temporaryPath, `${JSON.stringify(snapshot)}\n`, 'utf8');
     const { rename } = await import('node:fs/promises');
     await rename(temporaryPath, this.filePath(snapshot.workspaceId));
@@ -74,6 +74,18 @@ export class JsonWorkspaceIndexStore implements WorkspaceIndexStore {
 
 export type WorkspaceIndexWatchOptions = WorkspaceIndexQueueOptions;
 
+/** The part of `FSWatcher` this service uses; injected so the collapse path is testable. */
+export interface WorkspaceIndexWatcher {
+  close(): void;
+}
+
+export type WorkspaceIndexWatchFactory = (
+  rootPath: string,
+  listener: (eventType: string, filename: string | Buffer | null) => void,
+) => WorkspaceIndexWatcher;
+
+const defaultWatchFactory: WorkspaceIndexWatchFactory = (rootPath, listener) => watch(rootPath, { recursive: true }, listener);
+
 export interface WorkspaceIndexOptions {
   readonly discovery?: ContextDiscoveryMode;
   readonly rebuild?: boolean;
@@ -89,11 +101,12 @@ export interface WorkspaceIndexStatus {
 }
 
 export class WorkspaceIndexService {
-  private readonly watchers = new Map<string, { readonly fileWatcher: FSWatcher; readonly queue: WorkspaceIndexQueue }>();
+  private readonly watchers = new Map<string, { readonly fileWatcher: WorkspaceIndexWatcher; readonly queue: WorkspaceIndexQueue }>();
 
   public constructor(
     private readonly workspaces: WorkspaceRepository,
     private readonly store: WorkspaceIndexStore = new JsonWorkspaceIndexStore(),
+    private readonly watchFactory: WorkspaceIndexWatchFactory = defaultWatchFactory,
   ) {}
 
   public async indexWorkspace(workspaceId: string, options: WorkspaceIndexOptions = {}): Promise<Result<WorkspaceIndexSnapshot>> {
@@ -181,14 +194,15 @@ export class WorkspaceIndexService {
     if (!workspace.ok) return workspace;
     await this.stopWatch(workspaceId);
     const queue = new WorkspaceIndexQueue(async (event) => {
-      if (event.kind === 'delete') await this.removePath(workspaceId, event.relativePath);
-      else await this.indexPath(workspaceId, event.relativePath);
+      const applied = await this.applyWatchEvent(workspaceId, event);
+      // A repair that did nothing must not look healthy: `failedEvents` is what degrades freshness.
+      if (!applied.ok) throw new Error(`${applied.error.code}: ${applied.error.message}`);
     }, options);
-    let fileWatcher: FSWatcher;
+    let fileWatcher: WorkspaceIndexWatcher;
     try {
-      fileWatcher = watch(workspace.value.realRootPath, { recursive: true }, (_eventType, filename) => {
+      fileWatcher = this.watchFactory(workspace.value.realRootPath, (_eventType, filename) => {
         if (filename === null) return;
-        const relativePath = filename;
+        const relativePath = filename.toString();
         if (!classifyContextPath(relativePath, 'automatic').discoverable) return;
         queue.enqueue({ relativePath, kind: 'change' });
       });
@@ -206,6 +220,21 @@ export class WorkspaceIndexService {
     await watcher.queue.drain();
     this.watchers.delete(workspaceId);
     return ok({ stopped: true });
+  }
+
+  /**
+   * Apply one already-coalesced watcher event (#139).
+   *
+   * Exposed so the host watcher and its tests share one rule. A hint never becomes evidence here:
+   * `indexPath` re-reads the path and hashes it, and a `delete` only removes what the snapshot
+   * already had. The `WORKSPACE_RESCAN_PATH` entry is the queue's overflow repair and runs the
+   * authoritative full scan. `rebuild: true` is required because the default reuse path calls
+   * `queue.drain()` — which would wait on the worker that is calling it.
+   */
+  public async applyWatchEvent(workspaceId: string, event: WorkspaceIndexEvent): Promise<Result<WorkspaceIndexSnapshot>> {
+    if (event.relativePath === WORKSPACE_RESCAN_PATH) return this.indexWorkspace(workspaceId, { rebuild: true });
+    if (event.kind === 'delete') return this.removePath(workspaceId, event.relativePath);
+    return this.indexPath(workspaceId, event.relativePath);
   }
 
   public async forgetWorkspace(workspaceId: string): Promise<void> {

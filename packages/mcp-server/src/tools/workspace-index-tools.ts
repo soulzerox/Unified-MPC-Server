@@ -36,7 +36,7 @@ export function workspaceIndexTools(context: McpToolContext): McpToolDefinition[
     }),
     defineTool({
       name: 'workspace_index_status',
-      description: 'Return persistent index metadata and lossless watcher queue telemetry.',
+      description: 'Return persistent index metadata and bounded watcher queue telemetry.',
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: workspaceIndexStatusSchema,
@@ -48,7 +48,7 @@ export function workspaceIndexTools(context: McpToolContext): McpToolDefinition[
     }),
     defineTool({
       name: 'workspace_index_watch',
-      description: 'Watch all workspace paths and incrementally re-index only changed paths with configurable debounce/concurrency.',
+      description: 'Watch all workspace paths and incrementally re-index only changed paths with configurable debounce/concurrency. A burst above the pending ceiling collapses to one authoritative full rescan.',
       permission: 'READ',
       // Starts a filesystem watcher that writes index updates: not read-only.
       annotations: { readOnlyHint: false, destructiveHint: false },

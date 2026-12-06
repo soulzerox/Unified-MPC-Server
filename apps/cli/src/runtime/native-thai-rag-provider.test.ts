@@ -4093,6 +4093,78 @@ describe('canonical code_index source identity (#210 §13)', () => {
     await driver.stop();
   });
 
+  it('reports a released generation when an admission pass echoes a different identity', async () => {
+    const dataRoot = await tempRoot();
+    const workspaceRoot = await tempRoot();
+    await write(workspaceRoot, 'src/a.ts', HELLO);
+    await write(workspaceRoot, 'src/b.ts', WORLD);
+    const manifest = await seedSource(dataRoot, [
+      { path: 'src/a.ts', contentHash: HELLO_HASH },
+      { path: 'src/b.ts', contentHash: WORLD_HASH },
+    ]);
+    const driver = createCanonicalDriver({
+      dataRoot,
+      workspaceRoot,
+      calls: [],
+      handshake: { ...cancellableHandshake(), revision_manifest: true, expected_hash_fence: true },
+      includeCancelIndex: true,
+      indexJobPollMs: 10,
+      onCodeIndex: (args) => (args.max_files !== undefined
+        ? success('code_index', { status: 'ok', indexed: 3 })
+        : success('code_index', {
+          status: 'ok',
+          data: { status: 'running', job_id: 'idx_admission_mismatch', workspace_id: workspaceId },
+        })),
+      onTool: (tool, args) => (tool === 'index_status'
+        ? success('index_status', {
+          status: 'ok',
+          data: {
+            status: 'done',
+            job_id: args.job_id,
+            workspace_id: workspaceId,
+            result: {
+              status: 'ok',
+              indexed: 2,
+              generation_id: 'gen-mismatch',
+              source_identity: {
+                repository_id: REPOSITORY_ID,
+                manifest_id: `man:v1:${'f'.repeat(64)}`,
+                revision_id: manifest.revisionId,
+                commit_sha: COMMIT,
+                tree_oid: manifest.treeOid,
+                ref: CANONICAL_REF,
+              },
+            },
+          },
+        })
+        : success(tool)),
+    });
+    await startCanonicalDriver(driver, dataRoot);
+    await expect(driver.call('pre_edit_context', {
+      workspace_id: workspaceId,
+      file_path: 'src/a.ts',
+    })).resolves.toMatchObject({ ok: true });
+
+    // The monitor path records the generation from the job's terminal result,
+    // not from the synchronous call, so the release reason has to survive here
+    // too instead of only on the direct `code_index` path.
+    const job = await readAdmissionJob(dataRoot);
+    const status = await driver.call('index_status', { workspace_id: workspaceId, job_id: job.jobId });
+    expect(status).toMatchObject({
+      ok: true,
+      value: {
+        status: 'completed',
+        result: {
+          canonical_binding: 'bound',
+          canonical_binding_reason: 'provider_handoff_mismatch',
+        },
+      },
+    });
+    const ledger = new ProviderGenerationLedger(path.join(dataRoot, 'canonical'));
+    expect(await ledger.get(workspaceId)).toBeNull();
+    await driver.stop();
+  });
+
   it('fences live bytes and declares deletions on an automatic admission', async () => {
     const dataRoot = await tempRoot();
     const workspaceRoot = await tempRoot();

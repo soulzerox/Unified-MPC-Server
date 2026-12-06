@@ -46,6 +46,13 @@ test('a suite that disappeared from disk is a regression on a full run', () => {
   ]);
 });
 
+test('a baseline metric the suite no longer reports is listed, not silently retired', () => {
+  const current = { suite: { metrics: { recall: 2 }, direction: { recall: 'higher' } } };
+  const { regressions, removed } = compareToBaseline(current, { suite: { recall: 2, wrongCalls: 0 } });
+  assert.deepEqual(regressions, []);
+  assert.deepEqual(removed, ['suite.wrongCalls']);
+});
+
 test('the baseline keeps metric names without their directions', () => {
   const current = { suite: { metrics: { recall: 2 }, direction: { recall: 'higher' } } };
   assert.deepEqual(toBaseline(current), { suite: { recall: 2 } });
@@ -81,6 +88,18 @@ test('a regression fails the run and a clean run reports none', async () => {
   await writeFile(baselinePath, `${JSON.stringify({ recall: { recall: 2 } })}\n`);
   const clean = await runHarness({ suiteDirectory: directory, baselinePath, reportPath });
   assert.deepEqual(clean.regressions, []);
+});
+
+test('the report names the suites that ran, not every baseline suite', async () => {
+  const directory = await tempSuiteDirectory(
+    'export const name = "ran";\nexport async function run() { return { metrics: { recall: 1 }, direction: { recall: "higher" } }; }\n',
+  );
+  const scratch = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-eval-report-'));
+  const baselinePath = path.join(scratch, 'baseline.json');
+  const reportPath = path.join(scratch, 'report.json');
+  await writeFile(baselinePath, `${JSON.stringify({ ran: { recall: 1 }, absent: { recall: 9 } })}\n`);
+  const { report } = await runHarness({ suiteDirectory: directory, baselinePath, reportPath, only: 'ran' });
+  assert.deepEqual(report.suites, ['ran']);
 });
 
 test('--only cannot overwrite the committed baseline with one suite', async () => {

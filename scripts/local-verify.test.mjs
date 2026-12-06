@@ -49,6 +49,7 @@ test('merge profile runs every gate in a deterministic order', () => {
     'lint',
     'test:merge-gate',
     'build',
+    'eval:local',
     'test:runtime-scripts',
     'test:audit',
     'test:domain',

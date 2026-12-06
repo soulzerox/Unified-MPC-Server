@@ -12,7 +12,7 @@
  * metric's meaning rather than a global rule.
  */
 
-import { readFile, readdir, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, readdir, rename, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -24,6 +24,7 @@ const reportPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'repo
 export function compareToBaseline(current, baseline, options = {}) {
   const regressions = [];
   const added = [];
+  const removed = [];
   // A full run must also loud-load the suites it expects: a suite deleted from disk would otherwise
   // drop out of both sides of the comparison and look like an improvement by absence.
   if (options.requireAll === true) {
@@ -47,8 +48,13 @@ export function compareToBaseline(current, baseline, options = {}) {
       if (direction === 'higher' && value < previous) regressions.push({ suite, metric, previous, value, direction });
       if (direction === 'lower' && value > previous) regressions.push({ suite, metric, previous, value, direction });
     }
+    // A check that disappeared is not an improvement: dropping or renaming a metric would otherwise
+    // retire it silently, because the loop above only sees what the suite still reports.
+    for (const metric of Object.keys(expected)) {
+      if (metrics.metrics[metric] === undefined) removed.push(`${suite}.${metric}`);
+    }
   }
-  return { regressions, added };
+  return { regressions, added, removed };
 }
 
 export function toBaseline(current) {
@@ -73,6 +79,17 @@ async function loadSuites(only, directory = suiteDirectory) {
   }
   if (suites.length === 0) throw new Error(only === undefined ? 'no eval suites found' : `eval suite ${only} not found`);
   return suites;
+}
+
+/**
+ * Replace a file in one rename. An interrupted baseline write must not leave truncated JSON in the
+ * tree: the next run would refuse to parse it, and git would be the only recovery.
+ */
+async function writeJson(file, value) {
+  await mkdir(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${process.pid}.tmp`;
+  await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`);
+  await rename(temporary, file);
 }
 
 async function readBaseline(file) {
@@ -111,28 +128,33 @@ export async function runHarness(options = {}) {
   const reportFile = options.reportPath ?? reportPath;
   const baseline = options.updateBaseline ? {} : await readBaseline(baselineFile);
   const comparison = options.updateBaseline
-    ? { regressions: [], added: Object.keys(current) }
+    ? { regressions: [], added: Object.keys(current), removed: [] }
     : compareToBaseline(current, baseline, { requireAll: options.only === undefined });
 
   const report = {
     generatedAt: new Date().toISOString(),
-    suites: options.updateBaseline ? Object.keys(current) : Object.keys(baseline),
+    suites: Object.keys(current),
     metrics: toBaseline(current),
     regressions: comparison.regressions,
     records: comparison.added,
   };
-  await mkdir(path.dirname(reportFile), { recursive: true });
-  await writeFile(reportFile, `${JSON.stringify(report, null, 2)}\n`);
-  if (options.updateBaseline) await writeFile(baselineFile, `${JSON.stringify(report.metrics, null, 2)}\n`);
+  await writeJson(reportFile, report);
+  if (options.updateBaseline) await writeJson(baselineFile, report.metrics);
 
-  return { report, regressions: comparison.regressions, baselinePath: baselineFile, reportPath: reportFile };
+  return {
+    report,
+    regressions: comparison.regressions,
+    removed: comparison.removed,
+    baselinePath: baselineFile,
+    reportPath: reportFile,
+  };
 }
 
 async function main() {
   const updateBaseline = process.argv.includes('--update-baseline');
   const onlyIndex = process.argv.indexOf('--only');
   const only = onlyIndex === -1 ? undefined : process.argv[onlyIndex + 1];
-  const { report, regressions, baselinePath: written, reportPath: reportFile } = await runHarness({ updateBaseline, only });
+  const { report, regressions, removed, baselinePath: written, reportPath: reportFile } = await runHarness({ updateBaseline, only });
 
   for (const suite of Object.keys(report.metrics)) {
     const metrics = Object.entries(report.metrics[suite]).map(([name, value]) => `${name}=${value}`).join(' ');
@@ -144,7 +166,8 @@ async function main() {
     return;
   }
   if (report.records.length > 0) console.log(`new records (not regressions): ${report.records.join(', ')}`);
-  if (regressions.length === 0) {
+  for (const entry of removed) console.log(`REMOVED ${entry}: the baseline expects it, the suite no longer reports it`);
+  if (regressions.length === 0 && removed.length === 0) {
     console.log('eval: no regressions');
     return;
   }

@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Workspace, WorkspaceRepository } from '@unified-mpc/workspace';
 import { JsonWorkspaceIndexStore, WorkspaceIndexService } from './workspace-index.js';
 import { WORKSPACE_RESCAN_PATH } from './workspace-index-queue.js';
@@ -126,6 +126,36 @@ describe('WorkspaceIndexService', () => {
     // Draining runs the rescan worker to completion; without the rebuild path this never resolves.
     await service.stopWatch(workspace.id);
     expect(closed).toBe(true);
+  });
+
+  it('reports a watcher event that could not be applied as a failure (#139)', async () => {
+    // A repair that did nothing must not leave `freshness` at `watching_clean`.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-failed-event-'));
+    await writeFile(path.join(root, 'src.ts'), 'export const known = 1;\n');
+    const workspace: Workspace = {
+      id: 'workspace-failed-event', displayName: 'fixture', rootPath: root, realRootPath: root, createdAt: new Date().toISOString(),
+    };
+    let listener: ((eventType: string, filename: string | Buffer | null) => void) | undefined;
+    const service = new WorkspaceIndexService(
+      fixtureRepository(workspace),
+      new JsonWorkspaceIndexStore(path.join(root, 'index-store')),
+      (_rootPath, emit): { close(): void } => {
+        listener = emit;
+        return { close: (): void => undefined };
+      },
+    );
+    await expect(service.indexWorkspace(workspace.id)).resolves.toMatchObject({ ok: true });
+    await expect(service.startWatch(workspace.id, { debounceMs: 0, concurrency: 1 })).resolves.toMatchObject({ ok: true });
+
+    // `indexPath` rejects a path outside the root with `PATH_OUTSIDE_WORKSPACE`.
+    listener?.('change', '../escape.ts');
+    await vi.waitFor(async () => {
+      await expect(service.status(workspace.id)).resolves.toMatchObject({
+        ok: true,
+        value: { freshness: 'watching_degraded', stale: true },
+      });
+    });
+    await service.stopWatch(workspace.id);
   });
 
   it('treats a change event as a hint: unchanged bytes keep the generation (#139)', async () => {    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-hint-'));

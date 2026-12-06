@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { watch } from 'node:fs';
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -57,7 +57,7 @@ export class JsonWorkspaceIndexStore implements WorkspaceIndexStore {
 
   public async save(snapshot: WorkspaceIndexSnapshot): Promise<void> {
     await mkdir(this.directory, { recursive: true });
-    const temporaryPath = `${this.filePath(snapshot.workspaceId)}.${process.pid}.tmp`;
+    const temporaryPath = `${this.filePath(snapshot.workspaceId)}.${process.pid}.${randomUUID()}.tmp`;
     await writeFile(temporaryPath, `${JSON.stringify(snapshot)}\n`, 'utf8');
     const { rename } = await import('node:fs/promises');
     await rename(temporaryPath, this.filePath(snapshot.workspaceId));
@@ -194,7 +194,9 @@ export class WorkspaceIndexService {
     if (!workspace.ok) return workspace;
     await this.stopWatch(workspaceId);
     const queue = new WorkspaceIndexQueue(async (event) => {
-      await this.applyWatchEvent(workspaceId, event);
+      const applied = await this.applyWatchEvent(workspaceId, event);
+      // A repair that did nothing must not look healthy: `failedEvents` is what degrades freshness.
+      if (!applied.ok) throw new Error(`${applied.error.code}: ${applied.error.message}`);
     }, options);
     let fileWatcher: WorkspaceIndexWatcher;
     try {

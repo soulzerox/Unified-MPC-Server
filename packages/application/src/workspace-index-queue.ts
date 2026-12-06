@@ -71,6 +71,7 @@ export class WorkspaceIndexQueue {
   private failedEvents = 0;
   private droppedEvents = 0;
   private collapsed = false;
+  private rescanActive = false;
 
   public constructor(private readonly worker: EventWorker, options: WorkspaceIndexQueueOptions = {}) {
     this.debounceMs = Math.max(0, Math.floor(options.debounceMs ?? 50));
@@ -150,18 +151,28 @@ export class WorkspaceIndexQueue {
 
   private async flush(): Promise<void> {
     const workers: Promise<void>[] = [];
-    while (this.activeWorkers < this.concurrency && this.pending.size > 0) {
+    // The rescan runs alone (#139). It reads the whole tree and saves the whole snapshot, and a path
+    // worker saving beside it would let one full-snapshot write overwrite the other's newer read,
+    // leaving the index stale while `status()` reports `watching_clean`.
+    while (!this.rescanActive && this.activeWorkers < this.concurrency && this.pending.size > 0) {
       const next = this.pending.entries().next().value as [string, WorkspaceIndexEvent] | undefined;
       if (next === undefined) break;
       this.pending.delete(next[0]);
       // Taking the rescan entry re-opens the queue: the full scan is about to cover every path the
       // collapse discarded, so later events can be tracked individually again.
-      if (next[1].relativePath === WORKSPACE_RESCAN_PATH) this.collapsed = false;
+      if (next[1].relativePath === WORKSPACE_RESCAN_PATH) {
+        this.collapsed = false;
+        this.rescanActive = true;
+      }
       this.activeWorkers += 1;
       workers.push(this.run(next[1]));
     }
-    if (workers.length > 0) await Promise.all(workers);
-    if (this.pending.size > 0) await this.flush();
+    if (workers.length > 0) {
+      await Promise.all(workers);
+      // Recursing only after progress: when every slot is busy this call must return and let the
+      // flush that started those workers continue, or the two would recurse into each other forever.
+      if (this.pending.size > 0) await this.flush();
+    }
     if (this.pending.size === 0 && this.activeWorkers === 0) {
       const wake = this.wake;
       this.wake = undefined;
@@ -177,6 +188,7 @@ export class WorkspaceIndexQueue {
       this.failedEvents += 1;
       for (const listener of this.listeners) listener(event, error);
     } finally {
+      if (event.relativePath === WORKSPACE_RESCAN_PATH) this.rescanActive = false;
       this.activeWorkers -= 1;
     }
   }

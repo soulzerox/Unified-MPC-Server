@@ -26,7 +26,8 @@ promise is the one the rest of #131 makes: **notify says "check this"; content d
 | distinct paths below the ceiling | one pending entry per path, as today | each is rehashed by the worker |
 | a distinct path that would exceed the ceiling | the pending set is replaced by one root-rescan entry; the discarded distinct paths are counted in `droppedEvents` | the root entry runs a full authoritative scan |
 | further events while the root entry is pending | dropped and counted; the pending root entry already covers them | same full scan |
-| the root entry is taken by a worker | `collapsed` clears; the queue accepts distinct paths again | n/a |
+| the root entry is taken by a worker | `collapsed` clears; the queue accepts distinct paths again, but the rescan runs alone | n/a |
+| an event arrives while the rescan runs | it waits in the queue; the rescan holds every worker slot until it finishes | the waiting path is rehashed afterwards |
 
 The overflow repair is the point. A dropped hint is safe **because** the collapse replaces it with
 an authoritative rescan of the whole tree, not because hints are allowed to be lost. The queue never
@@ -50,13 +51,29 @@ authoritative read that the rest of the subsystem already trusts, and `indexWork
 true })` bypasses the "reuse the snapshot while a watcher exists" shortcut that would otherwise
 `drain()` the queue from inside its own worker and deadlock.
 
+## The rescan is exclusive
+
+The queue's concurrency exists for cheap per-path rehashes. The root entry is different: it reads the
+whole tree and saves the whole snapshot. A path worker saving beside it would produce two
+read-modify-write snapshots, and whichever saved last would win — so a path rehashed during the scan
+could be overwritten by the scan's older read, and the index would be stale while `status()` said
+`watching_clean`. The rescan therefore holds every worker slot until it finishes. Events that arrive
+while it runs are still tracked individually (the collapse ends when the entry is taken), and they
+are rehashed after the scan, against the snapshot the scan wrote.
+
 ## Freshness stays honest without a new state
 
 `indexFreshness` does not need to read `droppedEvents`. While the root entry is pending,
-`pendingEvents > 0`, so the existing `watching_pending` state already reports `stale: true`. When the
-rescan completes the queue is empty again and the state returns to `watching_clean`, now backed by
-content the scan actually read. `droppedEvents` stays cumulative telemetry: it says "a burst was
-collapsed at some point", not "the index is stale now".
+`pendingEvents > 0`, so the existing `watching_pending` state already reports `stale: true`. While the
+rescan runs, `activeWorkers > 0`, and events that arrived during it keep the queue non-empty after
+it finishes, so the state stays `watching_pending` until the rehashes land. Only then does it return
+to `watching_clean`, backed by content the scans and rehashes actually read. `droppedEvents` stays
+cumulative telemetry: it says "a burst was collapsed at some point", not "the index is stale now".
+
+The worker also reports a failed application. `applyWatchEvent` can return `WORKSPACE_NOT_FOUND`,
+`PATH_OUTSIDE_WORKSPACE`, `INVALID_INPUT` or `INTERNAL_ERROR`; the queue worker throws on any of
+them, so the event counts in `failedEvents` and `freshness` degrades to `watching_degraded` instead
+of a repair that did nothing looking healthy.
 
 ## What this slice does not do
 

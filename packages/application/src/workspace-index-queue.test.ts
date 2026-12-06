@@ -85,6 +85,43 @@ describe('WorkspaceIndexQueue', () => {
     expect(queue.status().completedEvents).toBe(1);
   });
 
+  it('runs the rescan alone so no path worker saves a snapshot beside it', async () => {
+    // #139: a path worker finishing during the full scan would save a whole snapshot next to the
+    // scan's, and the last save wins. The rescan must hold the queue while it runs.
+    let active = 0;
+    let peak = 0;
+    const order: string[] = [];
+    let release: (() => void) | undefined;
+    const queue = new WorkspaceIndexQueue(async (event) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      order.push(event.relativePath);
+      if (event.relativePath === WORKSPACE_RESCAN_PATH) {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+      active -= 1;
+    }, { debounceMs: 0, concurrency: 2, maxPendingEvents: 1 });
+
+    queue.enqueue({ relativePath: 'a.ts', kind: 'change' });
+    queue.enqueue({ relativePath: 'b.ts', kind: 'change' });
+    await vi.waitFor(() => {
+      expect(release).toBeDefined();
+    });
+
+    // Arrives while the rescan is still running: it waits instead of starting a second worker.
+    queue.enqueue({ relativePath: 'late.ts', kind: 'change' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(order).toEqual([WORKSPACE_RESCAN_PATH]);
+    expect(queue.status().activeWorkers).toBe(1);
+
+    release?.();
+    await queue.drain();
+    expect(order).toEqual([WORKSPACE_RESCAN_PATH, 'late.ts']);
+    expect(peak).toBe(1);
+  });
+
   it('re-opens the queue after the rescan entry is taken', async () => {
     const seen: string[] = [];
     const queue = new WorkspaceIndexQueue(async (event) => {

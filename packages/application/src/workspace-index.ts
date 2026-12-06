@@ -96,6 +96,17 @@ export type WorkspaceIndexWatchOptions = WorkspaceIndexQueueOptions;
  */
 export const SNAPSHOT_RECONCILE_AFTER_MS = 5 * 60_000;
 
+/**
+ * How long a read waits after a reconcile attempt that did not refresh the snapshot (#139).
+ *
+ * The reconcile is lazy: it runs on the read that sees an aged snapshot. If that rescan fails (a
+ * permission error, a disappearing root), the snapshot stays aged, so without a bound every
+ * following lookup would enqueue another failed full scan. The window keeps the repair bounded and
+ * lets a retry after it refresh the data. The watcher itself stays degraded until it is restarted:
+ * the queue counts failures cumulatively, so one failed rescan is never forgotten.
+ */
+export const SNAPSHOT_RECONCILE_RETRY_MS = 60_000;
+
 /** The part of `FSWatcher` this service uses; injected so the collapse path is testable. */
 export interface WorkspaceIndexWatcher {
   close(): void;
@@ -129,6 +140,8 @@ export interface WorkspaceIndexStatus {
 
 export class WorkspaceIndexService {
   private readonly watchers = new Map<string, WorkspaceIndexWatcherEntry>();
+  /** When each workspace last had a reconcile attempt, so a failed one is not retried per read. */
+  private readonly reconcileAttempts = new Map<string, number>();
 
   public constructor(
     private readonly workspaces: WorkspaceRepository,
@@ -235,9 +248,24 @@ export class WorkspaceIndexService {
     const refreshed = await this.store.load(workspaceId);
     if (refreshed === null || !snapshotNeedsReconcile(refreshed)) return refreshed;
     if ((options.discovery ?? 'automatic') !== 'automatic') return refreshed;
-    watcher.queue.enqueue({ relativePath: WORKSPACE_RESCAN_PATH, kind: 'change' });
-    await watcher.queue.drain();
-    return await this.store.load(workspaceId);
+    const attemptedAt = this.reconcileAttempts.get(workspaceId);
+    if (attemptedAt !== undefined && Date.now() - attemptedAt < SNAPSHOT_RECONCILE_RETRY_MS) return refreshed;
+    // Stamped before the scan so a concurrent reader skips its own attempt and serves the aged
+    // snapshot, then re-stamped when it finishes: the window must start at completion, or a scan
+    // longer than the window would leave the next read already past it and the retry would survive.
+    this.reconcileAttempts.set(workspaceId, Date.now());
+    let reconciled: WorkspaceIndexSnapshot | null = null;
+    try {
+      watcher.queue.enqueue({ relativePath: WORKSPACE_RESCAN_PATH, kind: 'change' });
+      await watcher.queue.drain();
+      reconciled = await this.store.load(workspaceId);
+    } finally {
+      // Only a rescan that refreshed the full-scan stamp ends the backoff; a failed one keeps the
+      // aged snapshot, so the workspace needs another attempt once the window elapses.
+      if (reconciled !== null && !snapshotNeedsReconcile(reconciled)) this.reconcileAttempts.delete(workspaceId);
+      else this.reconcileAttempts.set(workspaceId, Date.now());
+    }
+    return reconciled;
   }
 
   public async status(workspaceId: string): Promise<Result<WorkspaceIndexStatus>> {
@@ -280,6 +308,10 @@ export class WorkspaceIndexService {
   }
 
   public async stopWatch(workspaceId: string): Promise<Result<{ readonly stopped: boolean }>> {
+    // Cleared before the early return: a read that captured the watcher just before this call must
+    // not leave an attempt block for a workspace whose watcher is gone, or a restart would not get
+    // the fresh attempt the retry window promises it.
+    this.reconcileAttempts.delete(workspaceId);
     const watcher = this.watchers.get(workspaceId);
     if (watcher === undefined) return ok({ stopped: false });
     watcher.fileWatcher.close();

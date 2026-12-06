@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Workspace, WorkspaceRepository } from '@unified-mpc/workspace';
-import { JsonWorkspaceIndexStore, SNAPSHOT_RECONCILE_AFTER_MS, WorkspaceIndexService } from './workspace-index.js';
+import { JsonWorkspaceIndexStore, SNAPSHOT_RECONCILE_AFTER_MS, SNAPSHOT_RECONCILE_RETRY_MS, WorkspaceIndexService } from './workspace-index.js';
 import { WORKSPACE_RESCAN_PATH } from './workspace-index-queue.js';
 
 function fixtureRepository(workspace: Workspace): WorkspaceRepository {
@@ -311,6 +311,104 @@ describe('WorkspaceIndexService', () => {
     // can only come from the rescan entry.
     expect(before.value.watcher?.enqueuedEvents ?? 0).toBeLessThan((await service.status(workspace.id)).value?.watcher?.enqueuedEvents ?? 0);
     await service.stopWatch(workspace.id);
+  });
+
+  it('bounds the retry of a rescan that did not refresh the snapshot (#139)', async () => {
+    // The reconcile runs on the read, so a rescan that keeps failing would enqueue another full scan
+    // on every lookup. One attempt per window keeps the repair bounded: the snapshot stays stale and
+    // the watcher degraded, and the next window retries.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-reconcile-retry-'));
+    await writeFile(path.join(root, 'src.ts'), 'export const stale = 1;\n');
+    const workspace: Workspace = {
+      id: 'workspace-reconcile-retry', displayName: 'fixture', rootPath: root, realRootPath: root, createdAt: new Date().toISOString(),
+    };
+    class FailingStore extends JsonWorkspaceIndexStore {
+      public failing = false;
+      /** Runs before a failing save, so a test can model a scan that outlasts the retry window. */
+      public beforeFailingSave: (() => void) | undefined;
+      public override async save(snapshot: Parameters<JsonWorkspaceIndexStore['save']>[0]): Promise<void> {
+        if (this.failing) {
+          this.beforeFailingSave?.();
+          throw new Error('save failed');
+        }
+        await super.save(snapshot);
+      }
+    }
+    const store = new FailingStore(path.join(root, 'index-store'));
+    const service = new WorkspaceIndexService(
+      fixtureRepository(workspace),
+      store,
+      (): { close(): void } => ({ close: (): void => undefined }),
+    );
+    await service.indexWorkspace(workspace.id);
+    const stored = await store.load(workspace.id);
+    expect(stored).not.toBeNull();
+    if (stored === null) return;
+    const backdated = new Date(Date.now() - SNAPSHOT_RECONCILE_AFTER_MS - 1).toISOString();
+    await store.save({ ...stored, indexedAt: new Date().toISOString(), lastFullScanAt: backdated });
+    await expect(service.startWatch(workspace.id, { debounceMs: 60_000 })).resolves.toMatchObject({ ok: true });
+
+    store.failing = true;
+    const first = await service.readSnapshot(workspace.id);
+    expect(first.ok).toBe(true);
+    // A failed rescan must still serve the stored snapshot; returning null reads as "unindexed".
+    expect(first.ok ? first.value?.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols : null).toContain('stale');
+    const afterFirst = await service.status(workspace.id);
+    // A failed rescan degrades the watcher and leaves the snapshot stale; it never reads clean.
+    expect(afterFirst).toMatchObject({ ok: true, value: { freshness: 'watching_degraded', stale: true } });
+    const firstWatcher = afterFirst.ok ? afterFirst.value.watcher : null;
+    expect(firstWatcher?.failedEvents).toBe(1);
+
+    // Same window: no second rescan, even though the snapshot is still aged.
+    const second = await service.readSnapshot(workspace.id);
+    expect(second.ok).toBe(true);
+    const afterSecond = await service.status(workspace.id);
+    const secondWatcher = afterSecond.ok ? afterSecond.value.watcher : null;
+    expect(secondWatcher?.enqueuedEvents).toBe(firstWatcher?.enqueuedEvents);
+    expect(secondWatcher?.failedEvents).toBe(1);
+
+    // Once the window has elapsed the next read retries. The window is measured from the attempt's
+    // completion: this failing scan outlasts the window itself, and the read right after it must
+    // still be suppressed. Stamping at the start would leave that read already past the window.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(Date.now() + SNAPSHOT_RECONCILE_RETRY_MS + 1));
+      store.beforeFailingSave = (): void => { vi.setSystemTime(new Date(Date.now() + SNAPSHOT_RECONCILE_RETRY_MS * 2)); };
+      const retried = await service.readSnapshot(workspace.id);
+      expect(retried.ok).toBe(true);
+      expect(retried.ok ? retried.value?.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols : null).toContain('stale');
+      const afterRetry = await service.status(workspace.id);
+      const retryWatcher = afterRetry.ok ? afterRetry.value.watcher : null;
+      expect(retryWatcher?.enqueuedEvents ?? 0).toBeGreaterThan(secondWatcher?.enqueuedEvents ?? 0);
+      expect(retryWatcher?.failedEvents).toBe(2);
+
+      const suppressedAfterSlowScan = await service.readSnapshot(workspace.id);
+      expect(suppressedAfterSlowScan.ok).toBe(true);
+      const afterSlowScan = await service.status(workspace.id);
+      expect(afterSlowScan.ok ? afterSlowScan.value.watcher?.enqueuedEvents : null).toBe(retryWatcher?.enqueuedEvents);
+
+      // A rescan that saves now refreshes the data and ends the backoff, so the next read must not
+      // scan again. The watcher still reads degraded: the queue counts the earlier failures for the
+      // life of the watcher, which a restart is what clears.
+      await writeFile(path.join(root, 'src.ts'), 'export const fresh = 1;\n');
+      store.failing = false;
+      store.beforeFailingSave = undefined;
+      vi.setSystemTime(new Date(Date.now() + SNAPSHOT_RECONCILE_RETRY_MS + 1));
+      const reconciled = await service.readSnapshot(workspace.id);
+      expect(reconciled.ok).toBe(true);
+      expect(reconciled.ok ? reconciled.value?.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols : null).toContain('fresh');
+      const afterReconcile = await service.status(workspace.id);
+      expect(afterReconcile).toMatchObject({ ok: true, value: { freshness: 'watching_degraded', stale: true } });
+      const reconciledWatcher = afterReconcile.ok ? afterReconcile.value.watcher : null;
+      expect(reconciledWatcher?.enqueuedEvents ?? 0).toBeGreaterThan(retryWatcher?.enqueuedEvents ?? 0);
+      const settled = await service.readSnapshot(workspace.id);
+      expect(settled.ok).toBe(true);
+      const afterSettled = await service.status(workspace.id);
+      expect(afterSettled.ok ? afterSettled.value.watcher?.enqueuedEvents : null).toBe(reconciledWatcher?.enqueuedEvents);
+    } finally {
+      vi.useRealTimers();
+      await service.stopWatch(workspace.id);
+    }
   });
 
   it('does not reconcile a fresh snapshot for a read (#139)', async () => {

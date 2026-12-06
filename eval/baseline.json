@@ -1,0 +1,11 @@
+{
+  "stale-generation-rejection": {
+    "staleGenerationRejected": 1,
+    "unchangedHintIgnored": 1,
+    "unobservedHintKeptUncertain": 1,
+    "invalidHintsRejected": 1,
+    "truncatedBatchFlagged": 1,
+    "authorityPinnedToFingerprint": 1,
+    "hintOnlyPromotions": 0
+  }
+}

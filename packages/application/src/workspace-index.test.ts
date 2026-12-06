@@ -445,6 +445,12 @@ describe('WorkspaceIndexService', () => {
 
     store.failing = true;
     await expect(service.readSnapshot(workspace.id)).resolves.toMatchObject({ ok: true });
+    // Pin the precondition: that read must have run the rescan once and failed it, which is what
+    // records the attempt the restart has to escape.
+    const attempted = await service.status(workspace.id);
+    const attemptedWatcher = attempted.ok ? attempted.value.watcher : null;
+    expect(attemptedWatcher?.enqueuedEvents).toBe(1);
+    expect(attemptedWatcher?.failedEvents).toBe(1);
     await expect(service.stopWatch(workspace.id)).resolves.toMatchObject({ ok: true, value: { stopped: true } });
 
     // Restart right away, still inside the window the failed attempt recorded: the new watcher must

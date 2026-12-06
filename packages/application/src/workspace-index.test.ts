@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Workspace, WorkspaceRepository } from '@unified-mpc/workspace';
-import { JsonWorkspaceIndexStore, WorkspaceIndexService } from './workspace-index.js';
+import { JsonWorkspaceIndexStore, SNAPSHOT_RECONCILE_AFTER_MS, WorkspaceIndexService } from './workspace-index.js';
 import { WORKSPACE_RESCAN_PATH } from './workspace-index-queue.js';
 
 function fixtureRepository(workspace: Workspace): WorkspaceRepository {
@@ -194,5 +194,44 @@ describe('WorkspaceIndexService', () => {
     const paths = removed.value.entries.map((entry) => entry.relativePath);
     expect(paths).not.toContain('gone.ts');
     expect(paths).toContain('stay.ts');
+  });
+
+  it('reconciles a snapshot older than the reconcile window (#139)', async () => {
+    // A watcher can miss a hint outright (suspend, platform drop). An aged snapshot is the only
+    // evidence of that gap, so a reuse read must rebuild instead of serving it.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-reconcile-'));
+    await writeFile(path.join(root, 'src.ts'), 'export const stale = 1;\n');
+    const workspace: Workspace = {
+      id: 'workspace-reconcile', displayName: 'fixture', rootPath: root, realRootPath: root, createdAt: new Date().toISOString(),
+    };
+    const store = new JsonWorkspaceIndexStore(path.join(root, 'index-store'));
+    // A real watcher would react to the index store's own writes and feed the queue forever.
+    const service = new WorkspaceIndexService(
+      fixtureRepository(workspace),
+      store,
+      (): { close(): void } => ({ close: (): void => undefined }),
+    );
+    await service.indexWorkspace(workspace.id);
+
+    const stored = await store.load(workspace.id);
+    expect(stored).not.toBeNull();
+    if (stored === null) return;
+    const backdated = new Date(Date.now() - SNAPSHOT_RECONCILE_AFTER_MS - 1).toISOString();
+    await store.save({ ...stored, indexedAt: backdated, lastFullScanAt: backdated });
+    await writeFile(path.join(root, 'src.ts'), 'export const fresh = 1;\n');
+
+    // The watcher is running but never saw the edit; only reconciliation can repair the snapshot.
+    await expect(service.startWatch(workspace.id, { debounceMs: 60_000 })).resolves.toMatchObject({ ok: true });
+    // A quiet watcher over an aged scan must not advertise the index as clean.
+    await expect(service.status(workspace.id)).resolves.toMatchObject({
+      ok: true,
+      value: { freshness: 'watching_overdue', stale: true },
+    });
+    const reconciled = await service.indexWorkspace(workspace.id);
+    expect(reconciled.ok).toBe(true);
+    if (!reconciled.ok) return;
+    expect(reconciled.value.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols).toContain('fresh');
+    expect(reconciled.value.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols).not.toContain('stale');
+    await service.stopWatch(workspace.id);
   });
 });

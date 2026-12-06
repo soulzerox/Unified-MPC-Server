@@ -3,9 +3,9 @@ import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { appError, err, ok } from '@unified-mpc/domain';
-import { CAPABILITY_TASK_OWNER_METADATA_KEY } from '@unified-mpc/capabilities';
+import { CAPABILITY_TASK_OWNER_METADATA_KEY, sanitizedChildEnvironment } from '@unified-mpc/capabilities';
 import type { FileActor } from '@unified-mpc/application';
-import { UpgradeRuntimeService } from './upgrade-runtime.js';
+import { UpgradeRuntimeService, sanitizedDiagnosticEnvironment } from './upgrade-runtime.js';
 import { UpgradeRuntimeStateStore } from './upgrade-runtime-state-store.js';
 import { UPGRADE_TOOL_CATALOG } from './upgrade-catalog.js';
 import { ToolRegistry } from './tool-registry.js';
@@ -2066,5 +2066,28 @@ describe('durable task recovery routing (#170)', () => {
     await expect(runtime.execute('task_list', {})).resolves.toMatchObject({ ok: true });
     const unscoped = (calls[0]?.metadata ?? {}) as Record<string, unknown>;
     expect(unscoped[CAPABILITY_TASK_OWNER_METADATA_KEY]).not.toHaveProperty('workspaceId');
+  });
+});
+
+describe('sanitizedDiagnosticEnvironment', () => {
+  it('uses the shared credential predicate, so it cannot drift from the child filters', () => {
+    const base = {
+      PATH: '/usr/bin',
+      DISPLAY: ':0',
+      TOKENIZER_PATH: '/opt/tokenizer',
+      ACCESS_KEYBOARD_LAYOUT: 'us',
+      GITHUB_TOKEN: 'secret',
+      AWS_ACCESS_KEY_ID: 'secret',
+      SSH_PRIVATE_KEY: 'secret',
+      PGPASSWORD: 'secret',
+    };
+
+    expect(sanitizedDiagnosticEnvironment(base)).toEqual(sanitizedChildEnvironment(base));
+    expect(Object.keys(sanitizedDiagnosticEnvironment(base))).toEqual([
+      'PATH',
+      'DISPLAY',
+      'TOKENIZER_PATH',
+      'ACCESS_KEYBOARD_LAYOUT',
+    ]);
   });
 });

@@ -3440,8 +3440,9 @@ function readSkillMatchLimit(input: Record<string, unknown>): number {
   return Math.min(SKILL_MATCH_MAX_LIMIT, Math.max(1, Math.trunc(parsed)));
 }
 
-function sanitizedDiagnosticEnvironment(): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !isCredentialEnvironmentKey(key)));
+/** Diagnostic child environment. Exported so a test pins it to the shared credential predicate. */
+export function sanitizedDiagnosticEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(base).filter(([key]) => !isCredentialEnvironmentKey(key)));
 }
 
 function isSafeDiagnosticServiceName(value: string, platform: NodeJS.Platform): boolean {

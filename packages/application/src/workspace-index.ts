@@ -88,7 +88,7 @@ export type WorkspaceIndexWatchOptions = WorkspaceIndexQueueOptions;
  * Watchers are hints: a hint lost while the host suspended or dropped it is invisible, so a read
  * that only reuses the snapshot could serve a silently stale index for as long as the process
  * lives. Rebuilding at most once per window keeps that repair bounded and needs no per-project
- * timer; a watcher repair inside the window refreshes `indexedAt`, so it also resets the clock.
+ * timer; only a full rescan refreshes `lastFullScanAt`, so single-path repairs cannot reset it.
  */
 export const SNAPSHOT_RECONCILE_AFTER_MS = 5 * 60_000;
 
@@ -141,6 +141,10 @@ export class WorkspaceIndexService {
         // it owns scan exclusivity, and a scan beside a path worker could save an older read over the
         // worker's newer one, which is the race the queue's rescan entry exists to prevent.
         if (!snapshotNeedsReconcile(refreshed)) return ok(refreshed);
+        // The queued rescan always scans in `automatic` mode, which would drop the ignored subtrees
+        // an explicit caller asked to include. Serve the aged snapshot instead: `status()` reports
+        // `watching_overdue`, and a caller-driven rebuild still honours its own discovery mode.
+        if ((options.discovery ?? 'automatic') !== 'automatic') return ok(refreshed);
         watcher.queue.enqueue({ relativePath: WORKSPACE_RESCAN_PATH, kind: 'change' });
         await watcher.queue.drain();
         const reconciled = await this.store.load(workspaceId);

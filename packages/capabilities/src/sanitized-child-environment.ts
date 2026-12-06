@@ -15,7 +15,7 @@
  * `TOKENIZER_PATH`, `SECRETARY_MODE` and `ACCESS_KEYBOARD_LAYOUT` out of it.
  */
 export function isCredentialEnvironmentKey(key: string): boolean {
-  return /(?:^|[_-])(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|private[_-]?key|token|password|secret)(?:$|[_-])/iu.test(key);
+  return /(?:^|[_-])(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|private[_-]?key|token|password|secret)(?:$|[_-])|^pgpassword$/iu.test(key);
 }
 
 export function sanitizedChildEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {

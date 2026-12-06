@@ -84,7 +84,7 @@ export { LinuxSchedulerCapabilityBackend as LinuxSchedulerBackend } from './linu
 export { PlatformDiagnosticsCapabilityBackend, type PlatformDiagnosticsBackendOptions, type PlatformDiagnosticsRunResult } from './platform-diagnostics-backend.js';
 export { MacosDiagnosticsCapabilityBackend, type MacosDiagnosticsBackendOptions, type MacOSDiagnosticsBackend } from './macos-diagnostics-backend.js';
 export { LinuxDiagnosticsCapabilityBackend, type LinuxDiagnosticsBackendOptions, type LinuxDiagnosticsBackend } from './linux-diagnostics-backend.js';
-export { sanitizedChildEnvironment } from './sanitized-child-environment.js';
+export { isCredentialEnvironmentKey, sanitizedChildEnvironment } from './sanitized-child-environment.js';
 export { MacosOfficeCapabilityBackend, type MacosOfficeBackendOptions, type MacOSOfficeBackend } from './macos-office-backend.js';
 export { LinuxOfficeCapabilityBackend, type LinuxOfficeBackendOptions, type LinuxOfficeBackend } from './linux-office-backend.js';
 export { SystemInfoCapabilityBackend, type SystemInfoSnapshot } from './system-info-backend.js';

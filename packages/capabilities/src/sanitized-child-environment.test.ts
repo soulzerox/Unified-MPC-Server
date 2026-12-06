@@ -52,7 +52,7 @@ describe('sanitizedChildEnvironment', () => {
 
 describe('isCredentialEnvironmentKey', () => {
   it('strips credential shapes and keeps delimiter-bounded lookalikes', () => {
-    for (const key of ['AWS_ACCESS_KEY_ID', 'SSH_PRIVATE_KEY', 'OPENAI_TOKEN', 'DB_PASSWORD', 'X_SECRET', 'api_key']) {
+    for (const key of ['AWS_ACCESS_KEY_ID', 'SSH_PRIVATE_KEY', 'OPENAI_TOKEN', 'DB_PASSWORD', 'X_SECRET', 'api_key', 'PGPASSWORD']) {
       expect(isCredentialEnvironmentKey(key), key).toBe(true);
     }
     for (const key of ['TOKENIZER_PATH', 'SECRETARY_MODE', 'ACCESS_KEYBOARD_LAYOUT', 'PRIVATE_KEYBOARD_MAP', 'PATH']) {

@@ -37,8 +37,16 @@ describe('PermissionV2Engine', () => {
     ).toMatchObject({ decision: 'ALLOW', contextAccess: 'unrestricted' });
   });
 
-  it('keeps hard blocks independent from the selected profile', () => {
+  it('keeps hard blocks independent from the selected profile and grants no context', () => {
     const engine = new PermissionV2Engine();
-    expect(engine.decide(permissionProfiles.full, { permission: 'system.admin', action: 'shutdown', workspaceId: 'w', hardBlocked: true }).decision).toBe('DENY');
+    expect(engine.decide(permissionProfiles.full, { permission: 'system.admin', action: 'shutdown', workspaceId: 'w', hardBlocked: true })).toMatchObject({ decision: 'DENY', contextAccess: 'not-applicable' });
+    expect(engine.decide(permissionProfiles.full, { permission: 'git.read', action: 'log', workspaceId: 'w', contextRead: true, hardBlocked: true })).toMatchObject({ decision: 'DENY', contextAccess: 'not-applicable' });
+  });
+
+  it('keeps every read class unrestricted when it is marked as a context read', () => {
+    const engine = new PermissionV2Engine();
+    for (const permission of ['filesystem.read', 'git.read', 'process.read', 'browser.read', 'network.read', 'system.read', 'shell.safe'] as const) {
+      expect(engine.decide(permissionProfiles.safe, { permission, action: permission, workspaceId: 'w', contextRead: true })).toMatchObject({ decision: 'ALLOW', contextAccess: 'unrestricted' });
+    }
   });
 });

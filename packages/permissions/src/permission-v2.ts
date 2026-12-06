@@ -31,7 +31,9 @@ export interface PermissionV2Result {
  */
 export class PermissionV2Engine {
   public decide(profile: PermissionProfile, operation: PermissionV2Operation): PermissionV2Result {
-    if (operation.hardBlocked === true) return { decision: 'DENY', permission: operation.permission, contextAccess: contextAccess(operation), reason: 'hard-blocked action' };
+    // A denial grants nothing, so it must not also claim unrestricted context: `contextAccess`
+    // describes the grant this decision makes, not the shape of the request.
+    if (operation.hardBlocked === true) return { decision: 'DENY', permission: operation.permission, contextAccess: 'not-applicable', reason: 'hard-blocked action' };
     // `contextRead` marks a read for context budgeting, not a licence to widen the action: a caller
     // that set it on a write, execute or destructive operation still gets the profile decision. Only
     // a read-class permission is unrestricted, because reading permitted workspace content is not a

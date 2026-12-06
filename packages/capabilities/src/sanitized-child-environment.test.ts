@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { sanitizedChildEnvironment } from './sanitized-child-environment.js';
+import { isCredentialEnvironmentKey, sanitizedChildEnvironment } from './sanitized-child-environment.js';
+import { sanitizedNativeHostEnvironment } from './native-host-protocol.js';
 
 describe('sanitizedChildEnvironment', () => {
   it('removes credential-looking variables while preserving desktop session handles', () => {
@@ -46,5 +47,32 @@ describe('sanitizedChildEnvironment', () => {
       PRIVATE_KEYBOARD_MAP: 'us',
       LANG: 'en_US.UTF-8',
     });
+  });
+});
+
+describe('isCredentialEnvironmentKey', () => {
+  it('strips credential shapes and keeps delimiter-bounded lookalikes', () => {
+    for (const key of ['AWS_ACCESS_KEY_ID', 'SSH_PRIVATE_KEY', 'OPENAI_TOKEN', 'DB_PASSWORD', 'X_SECRET', 'api_key', 'PGPASSWORD']) {
+      expect(isCredentialEnvironmentKey(key), key).toBe(true);
+    }
+    for (const key of ['TOKENIZER_PATH', 'SECRETARY_MODE', 'ACCESS_KEYBOARD_LAYOUT', 'PRIVATE_KEYBOARD_MAP', 'PATH']) {
+      expect(isCredentialEnvironmentKey(key), key).toBe(false);
+    }
+  });
+
+  it('keeps both child-environment filters in agreement, so neither can drift', () => {
+    const base = {
+      PATH: '/usr/bin',
+      DISPLAY: ':0',
+      TOKENIZER_PATH: '/opt/tokenizer',
+      SECRETARY_MODE: 'on',
+      ACCESS_KEYBOARD_LAYOUT: 'us',
+      GITHUB_TOKEN: 'secret',
+      AWS_ACCESS_KEY_ID: 'secret',
+      SSH_PRIVATE_KEY: 'secret',
+      api_key: 'secret',
+    };
+
+    expect(sanitizedNativeHostEnvironment(base)).toEqual(sanitizedChildEnvironment(base));
   });
 });

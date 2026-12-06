@@ -27,6 +27,7 @@ const base = {
   AWS_SECRET_ACCESS_KEY: 'aws-do-not-leak',
   AWS_ACCESS_KEY_ID: 'AKIAdo-not-leak',
   SSH_PRIVATE_KEY: 'private-key-do-not-leak',
+  PGPASSWORD: 'db-do-not-leak',
   api_key: 'lower-case-key',
   TOKENIZER_PATH: '/opt/tokenizers',
   PROMPT_SPECIAL: 'a b=c:$HOME;literal',
@@ -44,6 +45,7 @@ const credentialKeys = [
   'AWS_SECRET_ACCESS_KEY',
   'AWS_ACCESS_KEY_ID',
   'SSH_PRIVATE_KEY',
+  'PGPASSWORD',
   'api_key',
 ];
 const sessionKeys = ['DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'TERM', 'LANG'];

@@ -4,6 +4,7 @@ import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import path from 'node:path';
 import { appError, err, ok, type AppErrorCode, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
 import type { ProcessTreeTerminator } from '@unified-mpc/process';
+import { isCredentialEnvironmentKey } from './sanitized-child-environment.js';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_TIMEOUT_MS = 10 * 60_000;
@@ -336,8 +337,8 @@ function cryptoRandomId(): string {
   return randomUUID();
 }
 
-function sanitizedNativeHostEnvironment(): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !/(?:api[_-]?key|token|password|secret)/iu.test(key)));
+export function sanitizedNativeHostEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(base).filter(([key]) => !isCredentialEnvironmentKey(key)));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

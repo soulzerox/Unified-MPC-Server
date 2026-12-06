@@ -17,7 +17,7 @@ import {
   type FileActor,
   type GoalWorktreeBlocker,
 } from '@unified-mpc/application';
-import { capabilityDescriptors, EventLogCapabilityBackend, type CapabilityDescriptor } from '@unified-mpc/capabilities';
+import { capabilityDescriptors, EventLogCapabilityBackend, isCredentialEnvironmentKey, type CapabilityDescriptor } from '@unified-mpc/capabilities';
 import { skillQueryIsRanked } from '@unified-mpc/extensions';
 import { createProcessTreeTerminator } from '@unified-mpc/process';
 import { normalizeProjectProfile } from '@unified-mpc/shared';
@@ -3441,7 +3441,7 @@ function readSkillMatchLimit(input: Record<string, unknown>): number {
 }
 
 function sanitizedDiagnosticEnvironment(): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !/(?:api[_-]?key|token|password|secret)/iu.test(key)));
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !isCredentialEnvironmentKey(key)));
 }
 
 function isSafeDiagnosticServiceName(value: string, platform: NodeJS.Platform): boolean {

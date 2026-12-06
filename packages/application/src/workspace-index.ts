@@ -308,9 +308,9 @@ export class WorkspaceIndexService {
   }
 
   public async stopWatch(workspaceId: string): Promise<Result<{ readonly stopped: boolean }>> {
-    // Cleared before the early return: a read that captured the watcher just before this call must
-    // not leave an attempt block for a workspace whose watcher is gone, or a restart would not get
-    // the fresh attempt the retry window promises it.
+    // Cleared before the early return so a workspace that is watched again starts a fresh window
+    // instead of inheriting the attempt recorded under the previous watcher. `startWatch` stops the
+    // old watcher first, so this is what gives the restart its attempt.
     this.reconcileAttempts.delete(workspaceId);
     const watcher = this.watchers.get(workspaceId);
     if (watcher === undefined) return ok({ stopped: false });

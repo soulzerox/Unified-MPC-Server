@@ -411,6 +411,54 @@ describe('WorkspaceIndexService', () => {
     }
   });
 
+  it('gives a restarted watcher a fresh reconcile attempt (#139)', async () => {
+    // The retry window is per watcher, not per workspace: stopping and restarting must not inherit
+    // the attempt a failed read recorded, or a restart could not recover until the old window ran out.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-reconcile-restart-'));
+    await writeFile(path.join(root, 'src.ts'), 'export const stale = 1;\n');
+    const workspace: Workspace = {
+      id: 'workspace-reconcile-restart', displayName: 'fixture', rootPath: root, realRootPath: root, createdAt: new Date().toISOString(),
+    };
+    class FailingStore extends JsonWorkspaceIndexStore {
+      public failing = false;
+      public override async save(snapshot: Parameters<JsonWorkspaceIndexStore['save']>[0]): Promise<void> {
+        if (this.failing) throw new Error('save failed');
+        await super.save(snapshot);
+      }
+    }
+    const store = new FailingStore(path.join(root, 'index-store'));
+    const service = new WorkspaceIndexService(
+      fixtureRepository(workspace),
+      store,
+      (): { close(): void } => ({ close: (): void => undefined }),
+    );
+    await service.indexWorkspace(workspace.id);
+    const stored = await store.load(workspace.id);
+    expect(stored).not.toBeNull();
+    if (stored === null) return;
+    await store.save({
+      ...stored,
+      indexedAt: new Date().toISOString(),
+      lastFullScanAt: new Date(Date.now() - SNAPSHOT_RECONCILE_AFTER_MS - 1).toISOString(),
+    });
+    await expect(service.startWatch(workspace.id, { debounceMs: 60_000 })).resolves.toMatchObject({ ok: true });
+
+    store.failing = true;
+    await expect(service.readSnapshot(workspace.id)).resolves.toMatchObject({ ok: true });
+    await expect(service.stopWatch(workspace.id)).resolves.toMatchObject({ ok: true, value: { stopped: true } });
+
+    // Restart right away, still inside the window the failed attempt recorded: the new watcher must
+    // reconcile on its first aged read instead of inheriting the suppression.
+    store.failing = false;
+    await writeFile(path.join(root, 'src.ts'), 'export const fresh = 1;\n');
+    await expect(service.startWatch(workspace.id, { debounceMs: 60_000 })).resolves.toMatchObject({ ok: true });
+    const read = await service.readSnapshot(workspace.id);
+    expect(read.ok ? read.value?.entries.find((entry) => entry.relativePath === 'src.ts')?.symbols : null).toContain('fresh');
+    const after = await service.status(workspace.id);
+    expect(after.ok ? after.value.watcher?.enqueuedEvents : null).toBe(1);
+    await service.stopWatch(workspace.id);
+  });
+
   it('does not reconcile a fresh snapshot for a read (#139)', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-read-fresh-'));
     await writeFile(path.join(root, 'src.ts'), 'export const fresh = 1;\n');

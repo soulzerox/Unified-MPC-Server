@@ -265,8 +265,7 @@ export class WorkspaceIndexService {
       if (reconciled !== null && !snapshotNeedsReconcile(reconciled)) this.reconcileAttempts.delete(workspaceId);
       else this.reconcileAttempts.set(workspaceId, Date.now());
     }
-    // A failed attempt leaves `reconciled` null: fall back to the aged snapshot, not to "unindexed".
-    return reconciled ?? refreshed;
+    return reconciled;
   }
 
   public async status(workspaceId: string): Promise<Result<WorkspaceIndexStatus>> {

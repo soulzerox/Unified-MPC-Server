@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -100,6 +100,19 @@ test('the report names the suites that ran, not every baseline suite', async () 
   await writeFile(baselinePath, `${JSON.stringify({ ran: { recall: 1 }, absent: { recall: 9 } })}\n`);
   const { report } = await runHarness({ suiteDirectory: directory, baselinePath, reportPath, only: 'ran' });
   assert.deepEqual(report.suites, ['ran']);
+});
+
+test('the persisted report names the metric whose removal failed the run', async () => {
+  const directory = await tempSuiteDirectory(
+    'export const name = "shrunk";\nexport async function run() { return { metrics: { recall: 1 }, direction: { recall: "higher" } }; }\n',
+  );
+  const scratch = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-eval-removed-'));
+  const baselinePath = path.join(scratch, 'baseline.json');
+  const reportPath = path.join(scratch, 'report.json');
+  await writeFile(baselinePath, `${JSON.stringify({ shrunk: { recall: 1, wrongCalls: 0 } })}\n`);
+  const { report } = await runHarness({ suiteDirectory: directory, baselinePath, reportPath });
+  assert.deepEqual(report.removed, ['shrunk.wrongCalls']);
+  assert.deepEqual(JSON.parse(await readFile(reportPath, 'utf8')).removed, ['shrunk.wrongCalls']);
 });
 
 test('--only cannot overwrite the committed baseline with one suite', async () => {

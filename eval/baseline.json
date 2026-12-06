@@ -30,6 +30,7 @@
     "pendingNeverBelowCritical": 1,
     "pendingCriticalMarksLeasedOnly": 1,
     "pendingExcludesUnleased": 1,
+    "pendingExcludesPinnedLeased": 1,
     "emptySnapshotPlansNothing": 1,
     "snapshotNotMutated": 1,
     "plansAreIdempotent": 1,

@@ -23,16 +23,21 @@ const candidate = (id, state, leaseCount, idleAgoMs, idleTtlMs, recyclable = tru
   recyclable,
 });
 
-/** `b` is inside the 5s elevated clamp; `c` is past its own shorter manifest TTL. */
+/**
+ * `b` is inside the 5s elevated clamp; `c` is inside the 5s window but past its own 2s manifest TTL,
+ * so only `min(idleTtlMs, 5000)` can make it eligible. `i` is leased *and* pinned, which neither plan
+ * may select.
+ */
 const SNAPSHOT = [
   candidate('a-old-warm', 'WARM_IDLE', 0, 10_000, 60_000),
   candidate('b-youthful-warm', 'WARM_IDLE', 0, 1_000, 60_000),
-  candidate('c-short-ttl', 'WARM_IDLE', 0, 9_000, 2_000),
+  candidate('c-short-ttl', 'WARM_IDLE', 0, 3_000, 2_000),
   candidate('d-below-own-ttl', 'WARM_IDLE', 0, 100, 500),
   candidate('e-active', 'ACTIVE', 0, 20_000, 60_000),
   candidate('f-leased-warm', 'WARM_IDLE', 2, 30_000, 60_000),
   candidate('g-pinned-warm', 'WARM_IDLE', 0, 40_000, 60_000, false),
   candidate('h-leased-active', 'ACTIVE', 1, 50_000, 60_000),
+  candidate('i-leased-pinned', 'WARM_IDLE', 1, 60_000, 60_000, false),
 ];
 
 const flag = (condition) => (condition ? 1 : 0);
@@ -89,6 +94,7 @@ export async function run() {
         pendingCritical.join(',') === 'h-leased-active,f-leased-warm',
       ),
       pendingExcludesUnleased: flag(pendingCritical.every((id) => leased.includes(id))),
+      pendingExcludesPinnedLeased: flag(!pendingCritical.includes('i-leased-pinned')),
       emptySnapshotPlansNothing: flag(
         runtime.evictionPlan('critical', []).length === 0 && runtime.pendingEvictionPlan('critical', []).length === 0,
       ),
@@ -110,6 +116,7 @@ export async function run() {
       pendingNeverBelowCritical: 'higher',
       pendingCriticalMarksLeasedOnly: 'higher',
       pendingExcludesUnleased: 'higher',
+      pendingExcludesPinnedLeased: 'higher',
       emptySnapshotPlansNothing: 'higher',
       snapshotNotMutated: 'higher',
       plansAreIdempotent: 'higher',

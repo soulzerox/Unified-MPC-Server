@@ -59,6 +59,43 @@ describe('WorkspaceIndexQueue', () => {
     }
   });
 
+  it('does not serve out the debounce window after an event lands mid-drain', async () => {
+    // #139: a drain must return when the work is done, not when the last debounce timer happens to
+    // fire. An event that arrives while the first flush is in flight re-arms the timer, and nothing
+    // is left for it to do once that flush has consumed the event.
+    vi.useFakeTimers();
+    try {
+      const gates: Array<() => void> = [];
+      const queue = new WorkspaceIndexQueue(
+        () => new Promise<void>((resolve) => {
+          gates.push(resolve);
+        }),
+        { debounceMs: 1_000, concurrency: 1 },
+      );
+
+      queue.enqueue({ relativePath: 'src/a.ts', kind: 'change' });
+      const drained = queue.drain();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(gates).toHaveLength(1);
+
+      queue.enqueue({ relativePath: 'src/b.ts', kind: 'change' });
+      gates[0]!();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(gates).toHaveLength(2);
+      gates[1]!();
+
+      // Advancing 0ms never reaches the 1000ms debounce, so only a drain that no longer waits on the
+      // timer can win this race.
+      await expect(Promise.race([
+        drained.then(() => 'drained'),
+        vi.advanceTimersByTimeAsync(0).then(() => 'waiting'),
+      ])).resolves.toBe('drained');
+      expect(queue.status().completedEvents).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('collapses a burst above the ceiling into one rescan and counts the drops', async () => {
     // #139: a burst cannot grow the queue without bound. The collapse is safe because the one
     // remaining entry is the authoritative full scan, not a guess about the paths it discarded.

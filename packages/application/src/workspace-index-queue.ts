@@ -128,10 +128,7 @@ export class WorkspaceIndexQueue {
   }
 
   public async drain(): Promise<void> {
-    if (this.timer !== undefined) {
-      clearTimeout(this.timer);
-      this.timer = undefined;
-    }
+    this.clearTimer();
     await this.flush();
     // Every waiting drain keeps its own resolver: a single slot would let a second concurrent
     // `drain()` overwrite the first, and that one would never resolve.
@@ -141,6 +138,12 @@ export class WorkspaceIndexQueue {
       });
       await this.flush();
     }
+  }
+
+  private clearTimer(): void {
+    if (this.timer === undefined) return;
+    clearTimeout(this.timer);
+    this.timer = undefined;
   }
 
   private schedule(): void {
@@ -180,6 +183,10 @@ export class WorkspaceIndexQueue {
       if (this.pending.size > 0) await this.flush();
     }
     if (this.pending.size === 0 && this.activeWorkers === 0) {
+      // Nothing is left to run, so the debounce timer could only flush an empty queue. An event that
+      // arrived mid-flush re-arms it, and a drain waiting on this wake would then idle for the rest
+      // of the window. Clearing it here covers that path as well as the pre-flush clear in `drain()`.
+      this.clearTimer();
       const wakes = [...this.wakes];
       this.wakes.clear();
       for (const wake of wakes) wake();

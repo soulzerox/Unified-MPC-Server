@@ -8,12 +8,12 @@
     "destructiveDeniedUnderSafe": 1,
     "destructiveAskedUnderBalanced": 1,
     "destructiveAllowedUnderFull": 1,
+    "contextReadDoesNotWidenDestructive": 1,
     "deleteCommandAsks": 1,
     "deleteByPathAsks": 1,
     "unknownExecutableAsksUnderSafe": 1,
     "projectUnknownExecutableDenied": 1,
-    "projectAllowedExecutableAskedUnderSafe": 1,
-    "decisionsChecked": 13
+    "projectAllowedExecutableAskedUnderSafe": 1
   },
   "stale-generation-rejection": {
     "staleGenerationRejected": 1,

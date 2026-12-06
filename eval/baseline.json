@@ -1,6 +1,7 @@
 {
   "approval-policy": {
     "hardBlockedDenied": 1,
+    "hardBlockedGrantsNoContext": 1,
     "contextReadUnrestricted": 1,
     "readAllowedUnderSafe": 1,
     "writeAskedUnderSafe": 1,

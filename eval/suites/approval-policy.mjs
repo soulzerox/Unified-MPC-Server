@@ -23,9 +23,18 @@ const decide = (profile, permission, extra = {}) =>
 
 const flag = (condition) => (condition ? 1 : 0);
 
+const hardBlockedRead = engine.decide(permissionProfiles.full, {
+  permission: 'git.read',
+  action: 'read history',
+  workspaceId: 'eval-fixture',
+  contextRead: true,
+  hardBlocked: true,
+});
+
 export async function run() {
   const metrics = {
     hardBlockedDenied: flag(decide('full', 'git.destructive', { hardBlocked: true }) === 'DENY'),
+    hardBlockedGrantsNoContext: flag(hardBlockedRead.decision === 'DENY' && hardBlockedRead.contextAccess === 'not-applicable'),
     contextReadUnrestricted: flag(
       engine.decide(permissionProfiles.safe, {
         permission: 'network.read',

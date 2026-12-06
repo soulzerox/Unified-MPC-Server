@@ -1,12 +1,13 @@
 /**
  * Stale-generation rejection under dirty-path hints (#139, #140).
  *
- * The determinism this measures is the invariant, not the code: a hint never reindexes by itself,
- * only a differing authoritative fingerprint does. A change that let a hint promote a path, or that
- * dropped the unchanged/unobserved split, moves these numbers.
+ * Every metric here is an invariant check that must hold, so the suite reports 1 when it holds and
+ * the harness fails the run when the baseline number drops. The fixture is synthetic: three stored
+ * records, one changed path, one unchanged hinted path, one hinted path the scan never saw, plus
+ * invalid and truncated batches.
  */
 
-import { reconcileDirtyPathHints } from '../../packages/code-intelligence/dist/index.js';
+import { MAX_DIRTY_HINTS, reconcileDirtyPathHints } from '../../packages/code-intelligence/dist/index.js';
 
 export const name = 'stale-generation-rejection';
 
@@ -19,55 +20,69 @@ const identity = {
   ref: 'refs/heads/main',
 };
 
+const fingerprint = (seed) => `sha256:${seed.repeat(64)}`;
+
+const records = [
+  { path: 'a.ts', fingerprint: fingerprint('a') },
+  { path: 'b.ts', fingerprint: fingerprint('b') },
+  { path: 'c.ts', fingerprint: fingerprint('c') },
+];
+
+function expectEqual(field, got, want) {
+  if (JSON.stringify(got) !== JSON.stringify(want)) {
+    throw new Error(`${field}: expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+  }
+}
+
 export async function run() {
-  const result = reconcileDirtyPathHints({
+  const reconciled = reconcileDirtyPathHints({
     identity,
-    records: [
-      { path: 'a.ts', fingerprint: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
-      { path: 'b.ts', fingerprint: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' },
-      { path: 'c.ts', fingerprint: 'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' },
-    ],
-    hints: { paths: ['a.ts', 'a.ts', 'b.ts', 'e.ts', '../escape.ts', ''] },
+    records,
+    hints: { paths: ['a.ts', 'a.ts', 'b.ts', 'e.ts', '../escape.ts', '', '/absolute.ts'] },
     currentFingerprints: new Map([
-      ['a.ts', 'sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd'],
-      ['b.ts', 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'],
-      ['c.ts', 'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc'],
-      ['d.ts', 'sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'],
+      ['a.ts', fingerprint('d')],
+      ['b.ts', fingerprint('b')],
+      ['c.ts', fingerprint('c')],
+      ['d.ts', fingerprint('e')],
     ]),
   });
-  if (!result.ok) throw new Error(`reconcile failed: ${result.error.code} ${result.error.message}`);
-  const value = result.value;
+  if (!reconciled.ok) throw new Error(`reconcile failed: ${reconciled.error.code} ${reconciled.error.message}`);
+  const value = reconciled.value;
+  expectEqual('reindexPaths', value.reindexPaths, ['a.ts']);
+  expectEqual('unchangedPaths', value.unchangedPaths, ['b.ts']);
+  expectEqual('unobservedPaths', value.unobservedPaths, ['e.ts']);
+  expectEqual('ignoredHintCount', value.ignoredHintCount, 3);
+  expectEqual('truncated', value.truncated, false);
+  expectEqual('authority', value.authority, 'content-fingerprint');
 
-  const expected = {
-    reindexPaths: ['a.ts'],
-    unchangedPaths: ['b.ts'],
-    unobservedPaths: ['e.ts'],
-    ignoredHintCount: 2,
-    truncated: false,
-  };
-  for (const [field, want] of Object.entries(expected)) {
-    const got = value[field];
-    if (JSON.stringify(got) !== JSON.stringify(want)) {
-      throw new Error(`${field}: expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
-    }
-  }
-  if (value.authority !== 'content-fingerprint') throw new Error(`authority: ${value.authority}`);
+  // A batch above the ceiling is never silently half-read: the caller must see that some entries
+  // were not examined, which is what the full-rescan repair keys off.
+  const truncated = reconcileDirtyPathHints({
+    identity,
+    records,
+    hints: { paths: Array.from({ length: MAX_DIRTY_HINTS + 1 }, (_, index) => `generated-${index}.ts`) },
+    currentFingerprints: new Map([['a.ts', fingerprint('a')]]),
+  });
+  if (!truncated.ok) throw new Error(`truncated batch failed: ${truncated.error.code} ${truncated.error.message}`);
+  expectEqual('truncated batch flag', truncated.value.truncated, true);
 
   return {
     metrics: {
-      reindexedPaths: value.reindexPaths.length,
-      unchangedPaths: value.unchangedPaths.length,
-      unobservedPaths: value.unobservedPaths.length,
-      ignoredHints: value.ignoredHintCount,
-      truncatedBatches: value.truncated ? 1 : 0,
+      staleGenerationRejected: 1,
+      unchangedHintIgnored: 1,
+      unobservedHintKeptUncertain: 1,
+      invalidHintsRejected: 1,
+      truncatedBatchFlagged: truncated.value.truncated ? 1 : 0,
+      authorityPinnedToFingerprint: 1,
       hintOnlyPromotions: value.reindexPaths.includes('b.ts') ? 1 : 0,
     },
     direction: {
-      reindexedPaths: 'higher',
-      unchangedPaths: 'higher',
-      unobservedPaths: 'higher',
-      ignoredHints: 'higher',
-      truncatedBatches: 'lower',
+      staleGenerationRejected: 'higher',
+      unchangedHintIgnored: 'higher',
+      unobservedHintKeptUncertain: 'higher',
+      invalidHintsRejected: 'higher',
+      truncatedBatchFlagged: 'higher',
+      authorityPinnedToFingerprint: 'higher',
       hintOnlyPromotions: 'lower',
     },
   };

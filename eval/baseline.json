@@ -1,10 +1,11 @@
 {
   "stale-generation-rejection": {
-    "reindexedPaths": 1,
-    "unchangedPaths": 1,
-    "unobservedPaths": 1,
-    "ignoredHints": 2,
-    "truncatedBatches": 0,
+    "staleGenerationRejected": 1,
+    "unchangedHintIgnored": 1,
+    "unobservedHintKeptUncertain": 1,
+    "invalidHintsRejected": 1,
+    "truncatedBatchFlagged": 1,
+    "authorityPinnedToFingerprint": 1,
     "hintOnlyPromotions": 0
   }
 }

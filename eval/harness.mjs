@@ -21,9 +21,16 @@ const baselinePath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ba
 const reportPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'reports', 'latest.json');
 
 /** A missing baseline entry is not a regression: the first run records it. */
-export function compareToBaseline(current, baseline) {
+export function compareToBaseline(current, baseline, options = {}) {
   const regressions = [];
   const added = [];
+  // A full run must also loud-load the suites it expects: a suite deleted from disk would otherwise
+  // drop out of both sides of the comparison and look like an improvement by absence.
+  if (options.requireAll === true) {
+    for (const suite of Object.keys(baseline)) {
+      if (current[suite] === undefined) regressions.push({ suite, metric: '<suite missing>', previous: 'present', value: 'missing', direction: 'higher' });
+    }
+  }
   for (const [suite, metrics] of Object.entries(current)) {
     const expected = baseline[suite];
     if (expected === undefined) {
@@ -53,11 +60,11 @@ export function toBaseline(current) {
   return baseline;
 }
 
-async function loadSuites(only) {
-  const entries = (await readdir(suiteDirectory)).filter((name) => name.endsWith('.mjs')).sort();
+async function loadSuites(only, directory = suiteDirectory) {
+  const entries = (await readdir(directory)).filter((name) => name.endsWith('.mjs')).sort();
   const suites = [];
   for (const entry of entries) {
-    const module = await import(pathToFileURL(path.join(suiteDirectory, entry)).href);
+    const module = await import(pathToFileURL(path.join(directory, entry)).href);
     if (typeof module.name !== 'string' || typeof module.run !== 'function') {
       throw new Error(`eval suite ${entry} must export a string name and a run function`);
     }
@@ -68,9 +75,9 @@ async function loadSuites(only) {
   return suites;
 }
 
-async function readBaseline() {
+async function readBaseline(file) {
   try {
-    return JSON.parse(await readFile(baselinePath, 'utf8'));
+    return JSON.parse(await readFile(file, 'utf8'));
   } catch (error) {
     if (error?.code === 'ENOENT') return {};
     throw error;
@@ -78,10 +85,18 @@ async function readBaseline() {
 }
 
 export async function runHarness(options = {}) {
-  const suites = await loadSuites(options.only);
+  if (options.only !== undefined && options.updateBaseline === true) {
+    // Writing one suite's numbers as the whole baseline would quietly drop every other suite: the
+    // next full run would treat them as new records and never compare them again.
+    throw new Error('--only cannot be combined with --update-baseline');
+  }
+  const suites = await loadSuites(options.only, options.suiteDirectory);
   const current = {};
   for (const suite of suites) {
     const result = await suite.run();
+    if (!result?.metrics || Object.keys(result.metrics).length === 0) {
+      throw new Error(`eval suite ${suite.name} reported no metrics, so it cannot fail`);
+    }
     for (const [metric, value] of Object.entries(result.metrics)) {
       if (!Number.isFinite(value)) throw new Error(`${suite.name}.${metric} is not a finite number`);
       const direction = result.direction?.[metric];
@@ -92,10 +107,12 @@ export async function runHarness(options = {}) {
     current[suite.name] = { metrics: result.metrics, direction: result.direction };
   }
 
-  const baseline = options.updateBaseline ? {} : await readBaseline();
+  const baselineFile = options.baselinePath ?? baselinePath;
+  const reportFile = options.reportPath ?? reportPath;
+  const baseline = options.updateBaseline ? {} : await readBaseline(baselineFile);
   const comparison = options.updateBaseline
     ? { regressions: [], added: Object.keys(current) }
-    : compareToBaseline(current, baseline);
+    : compareToBaseline(current, baseline, { requireAll: options.only === undefined });
 
   const report = {
     generatedAt: new Date().toISOString(),
@@ -104,11 +121,11 @@ export async function runHarness(options = {}) {
     regressions: comparison.regressions,
     records: comparison.added,
   };
-  await mkdir(path.dirname(reportPath), { recursive: true });
-  await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`);
-  if (options.updateBaseline) await writeFile(baselinePath, `${JSON.stringify(report.metrics, null, 2)}\n`);
+  await mkdir(path.dirname(reportFile), { recursive: true });
+  await writeFile(reportFile, `${JSON.stringify(report, null, 2)}\n`);
+  if (options.updateBaseline) await writeFile(baselineFile, `${JSON.stringify(report.metrics, null, 2)}\n`);
 
-  return { report, regressions: comparison.regressions, baselinePath, reportPath };
+  return { report, regressions: comparison.regressions, baselinePath: baselineFile, reportPath: reportFile };
 }
 
 async function main() {

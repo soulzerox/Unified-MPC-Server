@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Workspace, WorkspaceRepository } from '@unified-mpc/workspace';
 import { JsonWorkspaceIndexStore, WorkspaceIndexService } from './workspace-index.js';
+import { WORKSPACE_RESCAN_PATH } from './workspace-index-queue.js';
 
 function fixtureRepository(workspace: Workspace): WorkspaceRepository {
   return {
@@ -74,5 +75,94 @@ describe('WorkspaceIndexService', () => {
     await expect(service.indexWorkspace(workspace.id)).resolves.toMatchObject({ ok: true });
     await service.forgetWorkspace(workspace.id);
     await expect(service.snapshot(workspace.id)).resolves.toMatchObject({ ok: true, value: null });
+  });
+
+  it('runs the authoritative full scan for a rescan event (#139)', async () => {
+    // The queue emits this one entry when a burst is collapsed, so the repair must see paths no
+    // hint ever named.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-rescan-'));
+    await writeFile(path.join(root, 'src.ts'), 'export const known = 1;\n');
+    const workspace: Workspace = {
+      id: 'workspace-rescan', displayName: 'fixture', rootPath: root, realRootPath: root, createdAt: new Date().toISOString(),
+    };
+    const service = new WorkspaceIndexService(fixtureRepository(workspace), new JsonWorkspaceIndexStore(path.join(root, 'index-store')));
+    await expect(service.indexWorkspace(workspace.id)).resolves.toMatchObject({ ok: true });
+
+    await writeFile(path.join(root, 'late.ts'), 'export const late = 1;\n');
+    const rescanned = await service.applyWatchEvent(workspace.id, { relativePath: WORKSPACE_RESCAN_PATH, kind: 'change' });
+    expect(rescanned.ok).toBe(true);
+    if (!rescanned.ok) return;
+    expect(rescanned.value.entries.map((entry) => entry.relativePath)).toEqual(expect.arrayContaining(['late.ts', 'src.ts']));
+  });
+
+  it('runs a collapsed burst rescan from inside the queue without deadlocking (#139)', async () => {
+    // The rescan entry is applied by the queue worker. `indexWorkspace` normally reuses the stored
+    // snapshot while a watcher exists, and that path calls `queue.drain()` — which would wait on the
+    // worker that is calling it. This pins the `rebuild: true` escape hatch.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-collapse-'));
+    await writeFile(path.join(root, 'src.ts'), 'export const known = 1;\n');
+    const workspace: Workspace = {
+      id: 'workspace-collapse', displayName: 'fixture', rootPath: root, realRootPath: root, createdAt: new Date().toISOString(),
+    };
+    let listener: ((eventType: string, filename: string | Buffer | null) => void) | undefined;
+    let closed = false;
+    const service = new WorkspaceIndexService(
+      fixtureRepository(workspace),
+      new JsonWorkspaceIndexStore(path.join(root, 'index-store')),
+      (_rootPath, emit): { close(): void } => {
+        listener = emit;
+        return { close: (): void => { closed = true; } };
+      },
+    );
+    await expect(service.indexWorkspace(workspace.id)).resolves.toMatchObject({ ok: true });
+    await expect(service.startWatch(workspace.id, { debounceMs: 0, concurrency: 1, maxPendingEvents: 1 }))
+      .resolves.toMatchObject({ ok: true });
+
+    listener?.('change', 'first.ts');
+    listener?.('change', 'second.ts');
+    const status = await service.status(workspace.id);
+    expect(status).toMatchObject({ ok: true, value: { watcher: { droppedEvents: 2 } } });
+
+    // Draining runs the rescan worker to completion; without the rebuild path this never resolves.
+    await service.stopWatch(workspace.id);
+    expect(closed).toBe(true);
+  });
+
+  it('treats a change event as a hint: unchanged bytes keep the generation (#139)', async () => {    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-hint-'));
+    await writeFile(path.join(root, 'src.ts'), 'export const answer = 42;\n');
+    const workspace: Workspace = {
+      id: 'workspace-hint', displayName: 'fixture', rootPath: root, realRootPath: root, createdAt: new Date().toISOString(),
+    };
+    const service = new WorkspaceIndexService(fixtureRepository(workspace), new JsonWorkspaceIndexStore(path.join(root, 'index-store')));
+    await expect(service.indexWorkspace(workspace.id)).resolves.toMatchObject({ ok: true });
+    const before = await service.status(workspace.id);
+    expect(before.ok).toBe(true);
+    if (!before.ok) return;
+
+    // The event names the path but the bytes are the same, so content keeps the generation.
+    await expect(service.applyWatchEvent(workspace.id, { relativePath: 'src.ts', kind: 'change' })).resolves.toMatchObject({ ok: true });
+    const after = await service.status(workspace.id);
+    expect(after.ok).toBe(true);
+    if (!after.ok) return;
+    expect(after.value.generation).toBe(before.value.generation);
+  });
+
+  it('removes a path when a delete event names it', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-delete-'));
+    await writeFile(path.join(root, 'gone.ts'), 'export const gone = 1;\n');
+    await writeFile(path.join(root, 'stay.ts'), 'export const stay = 1;\n');
+    const workspace: Workspace = {
+      id: 'workspace-delete', displayName: 'fixture', rootPath: root, realRootPath: root, createdAt: new Date().toISOString(),
+    };
+    const service = new WorkspaceIndexService(fixtureRepository(workspace), new JsonWorkspaceIndexStore(path.join(root, 'index-store')));
+    await expect(service.indexWorkspace(workspace.id)).resolves.toMatchObject({ ok: true });
+
+    await rm(path.join(root, 'gone.ts'));
+    const removed = await service.applyWatchEvent(workspace.id, { relativePath: 'gone.ts', kind: 'delete' });
+    expect(removed.ok).toBe(true);
+    if (!removed.ok) return;
+    const paths = removed.value.entries.map((entry) => entry.relativePath);
+    expect(paths).not.toContain('gone.ts');
+    expect(paths).toContain('stay.ts');
   });
 });

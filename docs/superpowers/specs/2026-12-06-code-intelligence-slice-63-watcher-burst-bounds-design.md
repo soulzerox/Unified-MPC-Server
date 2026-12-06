@@ -1,0 +1,68 @@
+# Slice 63 — a watcher burst is bounded, and overflow is repaired (#139)
+
+## The problem this closes
+
+`WorkspaceIndexService.startWatch` already owns a recursive `fs.watch` and a debounced
+`WorkspaceIndexQueue`, and every event it keeps is resolved by content: the worker re-reads the
+path and hashes it, so an event never becomes evidence by itself. Two properties #139 asks for are
+still missing:
+
+- **A burst is unbounded.** `WorkspaceIndexQueue` keeps one entry per distinct path with no ceiling,
+  and its `status().droppedEvents` is a hardcoded `0`. A tree-wide write (a checkout, a build, a
+  `git switch`) can hold thousands of pending paths, and the telemetry promises a drop count that
+  can never be non-zero.
+- **Overflow cannot be repaired, because nothing overflows.** The queue's doc comment calls it
+  "lossless": a distinct path is never dropped. That is only safe while the set is bounded, which it
+  is not.
+
+A hint is cheap, lossy and racy; the queue is the wrong place to promise losslessness. The right
+promise is the one the rest of #131 makes: **notify says "check this"; content decides truth.**
+
+## The contract
+
+| situation | queue behaviour | repair |
+|---|---|---|
+| a duplicate path while it is pending | coalesced into the existing entry (`coalescedEvents`) | n/a |
+| distinct paths below the ceiling | one pending entry per path, as today | each is rehashed by the worker |
+| a distinct path that would exceed the ceiling | the pending set is replaced by one root-rescan entry; the discarded distinct paths are counted in `droppedEvents` | the root entry runs a full authoritative scan |
+| further events while the root entry is pending | dropped and counted; the pending root entry already covers them | same full scan |
+| the root entry is taken by a worker | `collapsed` clears; the queue accepts distinct paths again | n/a |
+
+The overflow repair is the point. A dropped hint is safe **because** the collapse replaces it with
+an authoritative rescan of the whole tree, not because hints are allowed to be lost. The queue never
+claims a path was indexed when only an event named it.
+
+## Bounds
+
+- `MAX_PENDING_EVENTS` (2000) — the pending set never holds more than this many distinct entries.
+  It mirrors `MAX_DIRTY_HINTS` in `@unified-mpc/code-intelligence`; the two packages do not depend
+  on each other, so the number is written once per package with the same rationale.
+- `maxPendingEvents` is an option so a caller can tighten the ceiling; the queue never widens it in
+  tests only.
+- While the root entry is pending the set holds exactly one entry, so a storm that keeps writing
+  cannot grow it again.
+
+## Why the root entry is a full scan, not a diff
+
+A dropped hint is exactly the case where the queue no longer knows which paths changed. Any answer
+built from the surviving set would be a guess about the paths it discarded. The full scan is the
+authoritative read that the rest of the subsystem already trusts, and `indexWorkspace(…, { rebuild:
+true })` bypasses the "reuse the snapshot while a watcher exists" shortcut that would otherwise
+`drain()` the queue from inside its own worker and deadlock.
+
+## Freshness stays honest without a new state
+
+`indexFreshness` does not need to read `droppedEvents`. While the root entry is pending,
+`pendingEvents > 0`, so the existing `watching_pending` state already reports `stale: true`. When the
+rescan completes the queue is empty again and the state returns to `watching_clean`, now backed by
+content the scan actually read. `droppedEvents` stays cumulative telemetry: it says "a burst was
+collapsed at some point", not "the index is stale now".
+
+## What this slice does not do
+
+- It does not add a periodic reconciliation timer for **silently missed** events (a suspended
+  process, an inotify queue overflow the kernel never reports to us). That needs a lifecycle and
+  cost decision, and it is the next slice.
+- It does not change `fs.watch` or add a dependency. The existing watcher and debounce are reused.
+- It does not touch `dirty-path-hints.ts`. That module stays the pure reconciler for callers that
+  already hold a stored generation and authoritative fingerprints.

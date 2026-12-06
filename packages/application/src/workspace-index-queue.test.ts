@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { WorkspaceIndexQueue } from './workspace-index-queue.js';
+import { WorkspaceIndexQueue, WORKSPACE_RESCAN_PATH } from './workspace-index-queue.js';
 
 describe('WorkspaceIndexQueue', () => {
   it('coalesces duplicate paths without dropping distinct paths', async () => {
@@ -57,5 +57,49 @@ describe('WorkspaceIndexQueue', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('collapses a burst above the ceiling into one rescan and counts the drops', async () => {
+    // #139: a burst cannot grow the queue without bound. The collapse is safe because the one
+    // remaining entry is the authoritative full scan, not a guess about the paths it discarded.
+    const seen: string[] = [];
+    const queue = new WorkspaceIndexQueue(async (event) => {
+      seen.push(event.relativePath);
+    }, { debounceMs: 0, concurrency: 1, maxPendingEvents: 2 });
+
+    queue.enqueue({ relativePath: 'a.ts', kind: 'change' });
+    queue.enqueue({ relativePath: 'b.ts', kind: 'change' });
+    expect(queue.status().pendingEvents).toBe(2);
+
+    queue.enqueue({ relativePath: 'c.ts', kind: 'change' });
+    expect(queue.status().pendingEvents).toBe(1);
+    expect(queue.status().droppedEvents).toBe(3);
+
+    // Every further path is already covered by the pending rescan.
+    queue.enqueue({ relativePath: 'd.ts', kind: 'change' });
+    expect(queue.status().pendingEvents).toBe(1);
+    expect(queue.status().droppedEvents).toBe(4);
+
+    await queue.drain();
+    expect(seen).toEqual([WORKSPACE_RESCAN_PATH]);
+    expect(queue.status().completedEvents).toBe(1);
+  });
+
+  it('re-opens the queue after the rescan entry is taken', async () => {
+    const seen: string[] = [];
+    const queue = new WorkspaceIndexQueue(async (event) => {
+      seen.push(event.relativePath);
+    }, { debounceMs: 0, concurrency: 1, maxPendingEvents: 1 });
+
+    queue.enqueue({ relativePath: 'a.ts', kind: 'change' });
+    queue.enqueue({ relativePath: 'b.ts', kind: 'change' });
+    await queue.drain();
+    expect(seen).toEqual([WORKSPACE_RESCAN_PATH]);
+    expect(queue.status().droppedEvents).toBe(2);
+
+    // The collapse ends with the rescan, so a later distinct path is tracked individually again.
+    queue.enqueue({ relativePath: 'c.ts', kind: 'change' });
+    await queue.drain();
+    expect(seen).toEqual([WORKSPACE_RESCAN_PATH, 'c.ts']);
   });
 });

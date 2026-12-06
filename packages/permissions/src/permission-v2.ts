@@ -32,12 +32,21 @@ export interface PermissionV2Result {
 export class PermissionV2Engine {
   public decide(profile: PermissionProfile, operation: PermissionV2Operation): PermissionV2Result {
     if (operation.hardBlocked === true) return { decision: 'DENY', permission: operation.permission, contextAccess: contextAccess(operation), reason: 'hard-blocked action' };
-    if (operation.contextRead === true || operation.permission === 'filesystem.read') {
+    // `contextRead` marks a read for context budgeting, not a licence to widen the action: a caller
+    // that set it on a write, execute or destructive operation still gets the profile decision. Only
+    // a read-class permission is unrestricted, because reading permitted workspace content is not a
+    // side effect (#140 review).
+    if (isReadLevel(operation.permission) && (operation.contextRead === true || operation.permission === 'filesystem.read')) {
       return { decision: 'ALLOW', permission: operation.permission, contextAccess: 'unrestricted', reason: 'allowed workspace context read' };
     }
     const level = levelFor(operation.permission);
     return { decision: profile.defaults[level], permission: operation.permission, contextAccess: contextAccess(operation), reason: `${profile.name} profile ${level} default` };
   }
+}
+
+/** Reading permitted workspace content is not a side effect; everything else is policy-gated. */
+function isReadLevel(permission: PermissionV2Class): boolean {
+  return levelFor(permission) === 'READ';
 }
 
 function levelFor(permission: PermissionV2Class): 'READ' | 'WRITE' | 'EXECUTE' | 'DANGEROUS' {
@@ -48,5 +57,6 @@ function levelFor(permission: PermissionV2Class): 'READ' | 'WRITE' | 'EXECUTE' |
 }
 
 function contextAccess(operation: PermissionV2Operation): 'unrestricted' | 'not-applicable' {
-  return operation.contextRead === true || operation.permission === 'filesystem.read' ? 'unrestricted' : 'not-applicable';
+  const readLevel = isReadLevel(operation.permission) && (operation.contextRead === true || operation.permission === 'filesystem.read');
+  return readLevel ? 'unrestricted' : 'not-applicable';
 }

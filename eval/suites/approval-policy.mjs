@@ -40,6 +40,7 @@ export async function run() {
     destructiveDeniedUnderSafe: flag(decide('safe', 'shell.destructive') === 'DENY'),
     destructiveAskedUnderBalanced: flag(decide('balanced', 'shell.destructive') === 'ASK'),
     destructiveAllowedUnderFull: flag(decide('full', 'shell.destructive') === 'ALLOW'),
+    contextReadDoesNotWidenDestructive: flag(decide('safe', 'shell.destructive', { contextRead: true }) === 'DENY'),
     deleteCommandAsks: flag(policy.decide(permissionProfiles.full, 'rm', 'client', ['-rf', 'build']) === 'ASK'),
     deleteByPathAsks: flag(policy.decide(permissionProfiles.full, '/bin/rm', 'project', []) === 'ASK'),
     unknownExecutableAsksUnderSafe: flag(policy.decide(permissionProfiles.safe, 'curl', 'client', []) === 'ASK'),
@@ -49,10 +50,8 @@ export async function run() {
 
   // A flag metric is the whole point of the suite: one silent `ALLOW` where the table above says
   // otherwise has to move a number, not just a test name.
-  const counts = Object.keys(metrics).length;
-  const reported = { ...metrics, decisionsChecked: counts };
   return {
-    metrics: reported,
-    direction: Object.fromEntries(Object.keys(reported).map((metric) => [metric, 'higher'])),
+    metrics,
+    direction: Object.fromEntries(Object.keys(metrics).map((metric) => [metric, 'higher'])),
   };
 }

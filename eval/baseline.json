@@ -58,6 +58,7 @@
     "missingHeartbeatIsUntrusted": 1,
     "futureHeartbeatIsUntrusted": 1,
     "graceAboveCeilingRefused": 1,
+    "ceilingGraceAccepted": 1,
     "negativeGraceRefused": 1,
     "fractionalGraceRefused": 1
   },

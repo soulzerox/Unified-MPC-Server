@@ -65,7 +65,6 @@ const flag = (condition) => (condition ? 1 : 0);
 const isState = (assessment, state, reason) =>
   flag(assessment.state === state && (reason === undefined || assessment.reason === reason));
 
-/** The one direction that is never safe: no evidence must not read as "definitely gone". */
 /** A grace value outside its contract must throw, not silently shrink the window. */
 const graceRefused = (grace) => {
   try {
@@ -138,6 +137,7 @@ export async function run() {
       missingHeartbeatIsUntrusted: isState(assess({ goal: { leaseHeartbeatAt: undefined } }), 'untrusted', 'missing_heartbeat'),
       futureHeartbeatIsUntrusted: isState(assess({ goal: { leaseHeartbeatAt: at(-60) } }), 'untrusted', 'future_heartbeat'),
       graceAboveCeilingRefused: flag(graceRefused(601)),
+      ceilingGraceAccepted: isState(assess({ grace: 600 }), 'live', 'heartbeat_grace'),
       negativeGraceRefused: flag(graceRefused(-1)),
       fractionalGraceRefused: flag(graceRefused(1.5)),
     },
@@ -161,6 +161,7 @@ export async function run() {
       missingHeartbeatIsUntrusted: 'higher',
       futureHeartbeatIsUntrusted: 'higher',
       graceAboveCeilingRefused: 'higher',
+      ceilingGraceAccepted: 'higher',
       negativeGraceRefused: 'higher',
       fractionalGraceRefused: 'higher',
     },

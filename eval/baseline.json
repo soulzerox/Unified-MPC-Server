@@ -16,6 +16,25 @@
     "projectUnknownExecutableDenied": 1,
     "projectAllowedExecutableAskedUnderSafe": 1
   },
+  "code-impact": {
+    "validQueryAccepted": 1,
+    "basisIsImportsOnly": 1,
+    "dependentsOneHop": 1,
+    "callEdgeIsNotDependency": 1,
+    "transitiveDependentExcluded": 1,
+    "dependentsDedupedPerFile": 1,
+    "extensionlessSpecifierMatched": 1,
+    "emptySpecifierIsNotAMatch": 1,
+    "duplicateChangedPathsDeduped": 1,
+    "missingPathReported": 1,
+    "parseErrorCarried": 1,
+    "unparsedBlindSpotReported": 1,
+    "targetsBoundedAndFlagged": 1,
+    "symbolsBoundedAndFlagged": 1,
+    "emptyChangeSetRefused": 1,
+    "nonPathEntryRefused": 1,
+    "limitCeilingRefused": 1
+  },
   "review-evidence": {
     "validEvidenceAccepted": 1,
     "draftRefused": 1,

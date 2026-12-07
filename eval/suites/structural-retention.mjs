@@ -170,6 +170,33 @@ export async function run() {
     generationId: 'gen-5',
   });
 
+  // The delete asks the reference source itself, so its own failed, malformed and throwing answers
+  // must stop it: an unreachable store is not "nothing references this".
+  const deleteOnFailedReference = await deleteStructuralGeneration({
+    deletion,
+    references: references([], err('RESOURCE_PRESSURE', 'reference store is closed')),
+    repositoryId: REPOSITORY,
+    generationId: 'gen-5',
+  });
+
+  const deleteOnMalformedReference = await deleteStructuralGeneration({
+    deletion,
+    references: references([], true),
+    repositoryId: REPOSITORY,
+    generationId: 'gen-5',
+  });
+
+  const deleteOnThrowingReference = await deleteStructuralGeneration({
+    deletion,
+    references: {
+      isReferenced: async () => {
+        throw new Error('port exploded');
+      },
+    },
+    repositoryId: REPOSITORY,
+    generationId: 'gen-5',
+  });
+
   const refused = async (input) => {
     const answer = await planStructuralGenerationRetention({
       store: store(),
@@ -203,6 +230,14 @@ export async function run() {
       keepAboveCeilingRefused: flag(await refused({ keep: 1_001, limit: 1_001 })),
       limitBelowKeepRefused: flag(await refused({ keep: 3, limit: 2 })),
       emptyRepositoryRefused: flag(await refused({ keep: 1, limit: 1, repositoryId: '' })),
+      deleteFailsClosedOnFailedReference: flag(
+        !deleteOnFailedReference.ok && deleteOnFailedReference.error.code === 'RESOURCE_PRESSURE',
+      ),
+      deleteFailsClosedOnMalformedReference: flag(!deleteOnMalformedReference.ok),
+      deleteFailsClosedOnThrowingReference: flag(
+        !deleteOnThrowingReference.ok && deleteOnThrowingReference.error.code === 'INTERNAL_ERROR',
+      ),
+      unreachableDeleteNeverTouchesPort: flag(deletes.join(',') === 'gen-4'),
       referencedDeleteRefused: flag(!referencedDelete.ok && referencedDelete.error.code === 'CONFLICT'),
       referencedDeleteNeverTouchesPort: flag(deletes.join(',') === 'gen-4'),
       unreferencedDeleteCallsPort: flag(freeDelete.ok && freeDelete.value.generationId === 'gen-4'),
@@ -228,6 +263,10 @@ export async function run() {
       keepAboveCeilingRefused: 'higher',
       limitBelowKeepRefused: 'higher',
       emptyRepositoryRefused: 'higher',
+      deleteFailsClosedOnFailedReference: 'higher',
+      deleteFailsClosedOnMalformedReference: 'higher',
+      deleteFailsClosedOnThrowingReference: 'higher',
+      unreachableDeleteNeverTouchesPort: 'higher',
       referencedDeleteRefused: 'higher',
       referencedDeleteNeverTouchesPort: 'higher',
       unreferencedDeleteCallsPort: 'higher',

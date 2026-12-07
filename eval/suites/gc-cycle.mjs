@@ -496,6 +496,22 @@ export async function run() {
     );
   }
 
+  {
+    const lease = leasePort();
+    const fake = stores({ fromManifests: { pg1: [KEY_1] } });
+    const report = await runGcCycle(fake.deps, input({
+      candidates: [],
+      lease: { store: lease, ownerId: OWNER, ttlMs: TTL, clock: CLOCK },
+      providerGenerationManifestIds: ['pg1'],
+      artifactCandidates: [{ repositoryId: 'repo-a', artifactKey: KEY_1 }],
+    }));
+    metrics.providerGenerationArtifactKeysRetain = flag(
+      report.status === 'planned'
+        && report.unreachableArtifacts.length === 0
+        && fake.quarantine.calls.length === 0,
+    );
+  }
+
   // Reachability evidence is per repository: the same key can be live in one and dead in another.
   {
     const lease = leasePort();

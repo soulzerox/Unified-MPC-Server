@@ -128,6 +128,7 @@
     "pinnedContentHashRetains": 1,
     "overlayBaseContentHashRetains": 1,
     "overlayBaseArtifactKeysRetain": 1,
+    "providerGenerationArtifactKeysRetain": 1,
     "artifactKeysScopedPerRepository": 1,
     "unreachableArtifactsSorted": 1,
     "rootsFailureKeepsMessage": 1,

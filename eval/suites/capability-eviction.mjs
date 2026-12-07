@@ -26,7 +26,8 @@ const candidate = (id, state, leaseCount, idleAgoMs, idleTtlMs, recyclable = tru
 /**
  * `b` is inside the 5s elevated clamp; `c` is inside the 5s window but past its own 2s manifest TTL,
  * so only `min(idleTtlMs, 5000)` can make it eligible. `i` is leased *and* pinned, which neither plan
- * may select.
+ * may select. `j`-`l` carry the states neither plan may touch, because a state filter that admits
+ * COLD/STARTING/FAILED would otherwise stay green on an ACTIVE-and-WARM_IDLE-only fixture.
  */
 const SNAPSHOT = [
   candidate('a-old-warm', 'WARM_IDLE', 0, 10_000, 60_000),
@@ -38,6 +39,10 @@ const SNAPSHOT = [
   candidate('g-pinned-warm', 'WARM_IDLE', 0, 40_000, 60_000, false),
   candidate('h-leased-active', 'ACTIVE', 1, 50_000, 60_000),
   candidate('i-leased-pinned', 'WARM_IDLE', 1, 60_000, 60_000, false),
+  candidate('j-cold', 'COLD', 0, 5_000, 60_000),
+  candidate('k-starting', 'STARTING', 0, 5_000, 60_000),
+  candidate('l-failed-leased', 'FAILED', 1, 70_000, 60_000),
+  candidate('m-leased-cold', 'COLD', 1, 80_000, 60_000),
 ];
 
 const flag = (condition) => (condition ? 1 : 0);
@@ -89,6 +94,10 @@ export async function run() {
       leasedNeverKilled: flag(leased.every((id) => !criticalSet.has(id))),
       activeNeverKilled: flag(!criticalSet.has('e-active') && !criticalSet.has('h-leased-active')),
       nonRecyclableNeverKilled: flag(nonRecyclable.every((id) => !criticalSet.has(id))),
+      coldNeverEvicted: flag(!criticalSet.has('j-cold')),
+      startingNeverEvicted: flag(!criticalSet.has('k-starting')),
+      failedNeverMarkedPending: flag(!pendingCritical.includes('l-failed-leased')),
+      leasedColdNeverMarkedPending: flag(!pendingCritical.includes('m-leased-cold')),
       pendingNeverBelowCritical: flag(pendingElevated.length === 0),
       pendingCriticalMarksLeasedOnly: flag(
         pendingCritical.join(',') === 'h-leased-active,f-leased-warm',
@@ -113,6 +122,10 @@ export async function run() {
       leasedNeverKilled: 'higher',
       activeNeverKilled: 'higher',
       nonRecyclableNeverKilled: 'higher',
+      coldNeverEvicted: 'higher',
+      startingNeverEvicted: 'higher',
+      failedNeverMarkedPending: 'higher',
+      leasedColdNeverMarkedPending: 'higher',
       pendingNeverBelowCritical: 'higher',
       pendingCriticalMarksLeasedOnly: 'higher',
       pendingExcludesUnleased: 'higher',

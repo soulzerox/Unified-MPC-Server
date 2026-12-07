@@ -40,6 +40,8 @@ const validPolicy = {
 export async function run() {
   const malformed = parseQuietly('{"mode": "allowlist"');
   const emptyRaw = parseQuietly('');
+  const absent = parseQuietly(undefined);
+  const nulled = parseQuietly(null);
 
   const disabledWins = settings({
     mode: 'allowlist',
@@ -70,6 +72,19 @@ export async function run() {
     },
   });
 
+  // The repair is about Serena's own CLI, so each guard needs its own settings blob with the server
+  // actually named `serena`: a differently named entry would pass for the wrong reason.
+  const serenaWrongCommand = settings({
+    extraMcpServers: {
+      serena: { command: '/usr/bin/node', args: ['start-mcp-server', '--enable-web-dashboard'] },
+    },
+  });
+  const serenaNotStarting = settings({
+    extraMcpServers: {
+      serena: { command: '/usr/local/bin/serena', args: ['--enable-web-dashboard'] },
+    },
+  });
+
   const policies = settings({
     policies: [
       validPolicy,
@@ -78,6 +93,21 @@ export async function run() {
       { ...validPolicy, id: 'policy-4', directive: '  route\n\n the   task ' },
       { ...validPolicy, id: 'x'.repeat(129) },
       { ...validPolicy, id: 'policy-5', requiredTools: ['tool_a', 7, ' tool_b '] },
+    ],
+  });
+
+  // Every mandatory field has a declared bound, so each empty or oversized value is its own way to
+  // be refused; a suite that only checks one of them leaves the others free to drift.
+  const bounded = settings({
+    policies: [
+      validPolicy,
+      { ...validPolicy, id: '' },
+      { ...validPolicy, id: 'bounded-2', resourceId: '' },
+      { ...validPolicy, id: 'bounded-3', enforcement: '' },
+      { ...validPolicy, id: 'bounded-4', enforcement: 'e'.repeat(129) },
+      { ...validPolicy, id: 'bounded-5', directive: '' },
+      { ...validPolicy, id: 'bounded-6', directive: 'd'.repeat(4097) },
+      { ...validPolicy, id: 'bounded-7', resourceId: 'r'.repeat(513) },
     ],
   });
 
@@ -100,6 +130,10 @@ export async function run() {
     allowlistMatchIgnoresCaseAndSpace: flag(
       isServerEnabled('srv', settings({ mode: 'allowlist', enabledServers: [' SRV '] })) === true,
     ),
+    // The name being looked up is normalised too, not only the entry it is compared against.
+    lookupNameNormalised: flag(
+      isServerEnabled('  SRV ', settings({ disabledServers: ['srv'] })) === false,
+    ),
     // Only the exact `allowlist` literal narrows the surface. An unknown mode is enable_all, so a
     // typo cannot be mistaken for a policy that hides servers.
     unknownModeFallsBackToEnableAll: flag(
@@ -110,6 +144,13 @@ export async function run() {
     emptyRawUsesDefaults: flag(
       emptyRaw.settings?.mode === 'enable_all'
         && emptyRaw.settings?.disabledServers.length === 0,
+    ),
+    // A missing blob is the same case as an empty one: no settings must not mean no defaults.
+    absentSettingsUsesDefaults: flag(
+      absent.error === undefined
+        && nulled.error === undefined
+        && absent.settings?.mode === 'enable_all'
+        && nulled.settings?.disabledServers.length === 0,
     ),
     // Unreadable settings must not throw and must not narrow or widen anything: the defaults decide.
     malformedJsonUsesDefaults: flag(
@@ -156,12 +197,23 @@ export async function run() {
     serenaRepairScopedToSerena: flag(
       serena.extraMcpServers.other?.args?.join(' ') === 'start-mcp-server --enable-web-dashboard',
     ),
+    // The name alone does not earn the repair: the command must be Serena's and it must be starting
+    // the MCP server, so an unrelated `serena`-named entry keeps its arguments untouched.
+    serenaRepairRequiresSerenaCommand: flag(
+      serenaWrongCommand.extraMcpServers.serena?.args?.join(' ') === 'start-mcp-server --enable-web-dashboard',
+    ),
+    serenaRepairRequiresMcpServerArg: flag(
+      serenaNotStarting.extraMcpServers.serena?.args?.join(' ') === '--enable-web-dashboard',
+    ),
     // A policy entry is admitted only when every mandatory field is the declared shape: a truthy
     // string is not a boolean, an unknown resource type is not a policy, and an oversized id is not
     // truncated into one.
     policyEntryRequiresDeclaredShape: flag(
       policies.policies?.length === 3
         && policies.policies.every((entry) => entry.mandatory === true && entry.resourceType === 'skill'),
+    ),
+    policyEntryRejectsOutOfBoundsFields: flag(
+      bounded.policies?.length === 1 && bounded.policies[0]?.id === 'policy-1',
     ),
     policyDirectiveWhitespaceCollapsed: flag(
       policies.policies?.some((entry) => entry.id === 'policy-4' && entry.directive === 'route the task') === true,

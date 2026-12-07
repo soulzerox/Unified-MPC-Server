@@ -128,10 +128,13 @@
     "serenaRepairScopedToSerena": 1,
     "serenaRepairRequiresSerenaCommand": 1,
     "serenaRepairRequiresMcpServerArg": 1,
+    "serenaRepairInsertsBeforeFollowingOption": 1,
+    "serenaRepairCoversEveryBooleanFlag": 1,
     "policyEntryRequiresDeclaredShape": 1,
     "policyEntryRejectsOutOfBoundsFields": 1,
     "policyDirectiveWhitespaceCollapsed": 1,
-    "policyToolListsTrimmed": 1
+    "policyToolListsTrimmed": 1,
+    "policyOptionalListsFilteredAndTrimmed": 1
   },
   "gc-cycle": {
     "dryRunTakesNoLease": 1,

@@ -28,6 +28,15 @@ const parseQuietly = (raw) => {
   }
 };
 
+// The repair recognises a fixed set of boolean flags, so every literal needs its own case: dropping
+// one flag from the set is otherwise invisible.
+const serenaBooleanFlags = [
+  '--enable-web-dashboard',
+  '--enable-gui-log-window',
+  '--open-web-dashboard',
+  '--trace-lsp-communication',
+];
+
 const validPolicy = {
   id: 'policy-1',
   resourceId: 'skill:ask-matt',
@@ -85,6 +94,22 @@ export async function run() {
     },
   });
 
+  // The real legacy case is a boolean flag followed by another option: the flag would swallow that
+  // option, so `false` has to go between them, not merely at the end of the argument list.
+  const serenaTwoFlags = settings({
+    extraMcpServers: {
+      serena: {
+        command: '/usr/local/bin/serena',
+        args: ['start-mcp-server', '--enable-web-dashboard', '--trace-lsp-communication'],
+      },
+    },
+  });
+  const serenaFlagArgs = (flag) => settings({
+    extraMcpServers: {
+      serena: { command: '/usr/local/bin/serena', args: ['start-mcp-server', flag] },
+    },
+  }).extraMcpServers.serena?.args?.join(' ');
+
   const policies = settings({
     policies: [
       validPolicy,
@@ -109,6 +134,18 @@ export async function run() {
       { ...validPolicy, id: 'bounded-6', directive: 'd'.repeat(4097) },
       { ...validPolicy, id: 'bounded-7', resourceId: 'r'.repeat(513) },
     ],
+  });
+
+  // Every optional list field is filtered and trimmed the same way, so one padded fixture has to
+  // cover all three: dropping a field's mapping would otherwise pass silently.
+  const paddedLists = settings({
+    policies: [{
+      ...validPolicy,
+      id: 'policy-lists',
+      requiredTools: [' tool_a ', ' tool_b '],
+      requiredCapabilities: ['  cap_a  ', '', 'cap_b'],
+      readOnlyTools: [' read_a ', 5],
+    }],
   });
 
   const metrics = {
@@ -205,6 +242,15 @@ export async function run() {
     serenaRepairRequiresMcpServerArg: flag(
       serenaNotStarting.extraMcpServers.serena?.args?.join(' ') === '--enable-web-dashboard',
     ),
+    // One flag followed by another option is the swallow case the repair exists for, and each known
+    // flag literal is repaired on its own, so removing either the branch or a literal moves a number.
+    serenaRepairInsertsBeforeFollowingOption: flag(
+      serenaTwoFlags.extraMcpServers.serena?.args?.join(' ')
+        === 'start-mcp-server --enable-web-dashboard false --trace-lsp-communication false',
+    ),
+    serenaRepairCoversEveryBooleanFlag: flag(
+      serenaBooleanFlags.every((flag) => serenaFlagArgs(flag) === `start-mcp-server ${flag} false`),
+    ),
     // A policy entry is admitted only when every mandatory field is the declared shape: a truthy
     // string is not a boolean, an unknown resource type is not a policy, and an oversized id is not
     // truncated into one.
@@ -220,6 +266,12 @@ export async function run() {
     ),
     policyToolListsTrimmed: flag(
       policies.policies?.some((entry) => entry.id === 'policy-5' && entry.requiredTools?.join(',') === 'tool_a,tool_b') === true,
+    ),
+    policyOptionalListsFilteredAndTrimmed: flag(
+      paddedLists.policies?.length === 1
+        && paddedLists.policies[0]?.requiredCapabilities?.join(',') === 'cap_a,cap_b'
+        && paddedLists.policies[0]?.readOnlyTools?.join(',') === 'read_a'
+        && paddedLists.policies[0]?.requiredTools?.join(',') === 'tool_a,tool_b',
     ),
   };
 

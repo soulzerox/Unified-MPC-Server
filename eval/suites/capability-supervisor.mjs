@@ -286,6 +286,22 @@ export async function run() {
     metrics.unverifiedStopKeepsIdUnreplaceable = flag(replaced.ok === false);
   }
 
+  // A settled, reported, running kill is the verified path: ok, no marker, id reusable.
+  {
+    const item = await registered();
+    item.life.set(FAIL, 'ACTIVE');
+    await item.supervisor.start(manifest());
+    const stopped = await item.supervisor.stop(manifest());
+    const health = item.supervisor.health().find((entry) => entry.id === FAIL);
+    const replaced = await item.supervisor.register(manifest(), SPEC);
+    metrics.verifiedStopReturnsOkAndClearsRecord = flag(
+      stopped.ok === true
+        && health?.stopUnverified !== true
+        && item.life.failures.length === 0
+        && replaced.ok === true,
+    );
+  }
+
   // A kill the manager refuses is unverified even though the process state looks settled.
   {
     const item = await registered();

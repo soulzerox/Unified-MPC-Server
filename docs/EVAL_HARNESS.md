@@ -27,10 +27,12 @@ corepack pnpm@10.15.0 eval:local --only <suite>
   counts);
 - a suite that throws fails the run. Model, sandbox and timing suites need their own slice, because
   they are stochastic or environment-dependent;
-- a metric must be able to fail. Before committing a suite, break the rule it claims to pin — in a
-  copy of the built module, never in the working tree — and confirm the metric flips. A metric that
-  stays at its passing value under a plausible regression reports constants, not behaviour, and a
-  fixture that is eligible through two different rules pins neither.
+- a metric must be able to fail. Before committing a suite, break the rule it claims to pin and
+  confirm the metric flips. Run it from a throwaway copy of the repository: suites import their target
+  through fixed relative `packages/*/dist` paths, so anything edited elsewhere is never loaded, and
+  `verify:local` refuses a dirty tree, so the working tree is not the place to experiment. A metric
+  that stays at its passing value under a plausible regression reports constants, not behaviour, and
+  a fixture that is eligible through two different rules pins neither.
 
 A metric that disappears from a suite is reported as `REMOVED` and fails the run: dropping or renaming
 a check must be explicit, not a quiet retirement. A metric that legitimately moves in the better

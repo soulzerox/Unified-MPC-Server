@@ -73,9 +73,10 @@ export async function run() {
     );
   }
 
-  // The global ceiling is inclusive: exactly 16 weighted cost fits, one more does not.
+  // The global ceiling is inclusive: exactly 16 weighted cost fits, one more does not. The
+  // workspace and session ceilings are widened so only the global rule can refuse.
   {
-    const admission = controller();
+    const admission = controller({ workspaceCost: 64, sessionCost: 64 });
     const first = admission.tryAcquire(request({ operationId: 'op-a', workspaceId: 'ws-a', sessionId: 's-a', cost: 8 }));
     const second = admission.tryAcquire(request({
       operationId: 'op-b',
@@ -96,10 +97,11 @@ export async function run() {
     );
   }
 
-  // The reason names the narrowest ceiling that actually blocked the request.
+  // The reason names the narrowest ceiling that actually blocked the request, so every fixture
+  // below makes the narrower AND the wider rule block; only the precedence decides the reason.
   {
     const admission = controller({
-      resourceClassCost: { context_scan: 16, rag_indexing: 8 },
+      resourceClassCost: { context_scan: 8 },
       workspaceCost: 8,
       sessionCost: 16,
       globalCost: 16,
@@ -114,7 +116,7 @@ export async function run() {
     metrics.workspaceCeilingWinsOverClass = flag(sameWorkspace.reason === 'workspace_cost_exhausted');
   }
   {
-    const admission = controller({ resourceClassCost: { context_scan: 16 }, workspaceCost: 16, sessionCost: 8 });
+    const admission = controller({ resourceClassCost: { context_scan: 8 }, workspaceCost: 16, sessionCost: 8 });
     admission.tryAcquire(request({ operationId: 'op-1', workspaceId: 'ws-a', sessionId: 's-1', cost: 8 }));
     const sameSession = admission.tryAcquire(request({
       operationId: 'op-2',
@@ -130,7 +132,7 @@ export async function run() {
       workspaceCost: 16,
       sessionCost: 16,
       globalCost: 16,
-      maxHeavyOperations: 4,
+      maxHeavyOperations: 1,
     });
     admission.tryAcquire(request({
       operationId: 'op-1',
@@ -169,7 +171,12 @@ export async function run() {
     metrics.heavyCeilingSharesAcrossClasses = flag(verify.reason === 'heavy_capacity_exhausted');
   }
   {
-    const admission = controller({ maxHeavyOperations: 1, globalCost: 16, workspaceCost: 16, sessionCost: 16 });
+    const admission = controller({
+      maxHeavyOperations: 1,
+      globalCost: 64,
+      workspaceCost: 64,
+      sessionCost: 64,
+    });
     admission.tryAcquire(request({
       operationId: 'op-index',
       workspaceId: 'ws-a',
@@ -194,11 +201,14 @@ export async function run() {
     metrics.operationLimitCountsLeases = flag(third.reason === 'operation_limit_exhausted');
   }
 
-  // Malformed input is rejected without pressure retry advice.
+  // Malformed input is rejected without pressure retry advice, and the rejection counter counts
+  // refusals only: a successful grant and the pressure path are both exercised here.
   {
     const admission = controller();
+    const granted = admission.tryAcquire(request({ operationId: 'op-ok', cost: 4 }));
     const zeroCost = admission.tryAcquire(request({ cost: 0 }));
     const emptyId = admission.tryAcquire(request({ operationId: '  ' }));
+    const snapshot = admission.snapshot();
     metrics.invalidRequestRefused = flag(
       zeroCost.admitted === false
         && zeroCost.code === 'INVALID_INPUT'
@@ -206,8 +216,13 @@ export async function run() {
         && zeroCost.retryable === false
         && emptyId.reason === 'invalid_request',
     );
+    const pressured = controller({}, { pressureProbe: probe(pressure({ state: 'critical' })) });
+    pressured.tryAcquire(request({ operationId: 'op-p', cost: 1 }));
     metrics.rejectedCountCountsOnlyRefusals = flag(
-      admission.snapshot().rejected === 2 && admission.snapshot().activeOperations === 0,
+      granted.admitted === true
+        && snapshot.rejected === 2
+        && snapshot.activeOperations === 1
+        && pressured.snapshot().rejected === 1,
     );
   }
 
@@ -245,8 +260,11 @@ export async function run() {
     const granted = admission.tryAcquire(request({ operationId: 'op-1' }));
     if (!granted.admitted) throw new Error('grant fixture failed');
     let notified = 0;
+    let threw = 0;
+    let notifiedAfterThrow = 0;
     const unsubscribe = admission.onRelease(() => { notified += 1; });
-    admission.onRelease(() => { throw new Error('wake failed'); });
+    admission.onRelease(() => { threw += 1; throw new Error('wake failed'); });
+    admission.onRelease(() => { notifiedAfterThrow += 1; });
     // A thrown wake is caught here so the fixture itself stays deterministic: the metric has to
     // report the throw, not die with it.
     let released;
@@ -256,7 +274,9 @@ export async function run() {
     if (!second.admitted) throw new Error('second grant failed');
     try { admission.release(second.lease); } catch { /* the throwing listener is still subscribed */ }
     metrics.releaseNotifiesListenersOnce = flag(released === true && notified === 1);
-    metrics.throwingListenerCannotFailRelease = flag(released === true);
+    metrics.throwingListenerCannotFailRelease = flag(
+      released === true && threw === 2 && notifiedAfterThrow === 2,
+    );
   }
 
   // Restored debt is idempotent, and a collision fails closed instead of rewriting ownership.

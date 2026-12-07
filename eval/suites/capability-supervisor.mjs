@@ -199,6 +199,16 @@ export async function run() {
     metrics.restartsCounted = flag(health?.restarts === 2);
   }
 
+  // A successful restart counts as one restart with no crash, which the crash tally cannot say.
+  {
+    const item = await registered();
+    item.life.set(FAIL, 'ACTIVE');
+    await item.supervisor.start(manifest());
+    await item.supervisor.start(manifest());
+    const health = item.supervisor.health().find((entry) => entry.id === FAIL);
+    metrics.restartsCountsSuccessfulStarts = flag(health?.restarts === 1 && health?.crashLoop === false);
+  }
+
   // The bound is a window, not a verdict: once the oldest failure falls out, starts reopen.
   {
     const item = await registered();
@@ -223,13 +233,28 @@ export async function run() {
     metrics.failureAtWindowEdgeCounted = flag(health?.crashLoop === true);
   }
 
-  // A live worker's record cannot be replaced: the spawn would strand it.
+  // A started worker's record cannot be replaced: the recorded process is what strands it.
   {
     const item = await registered();
     item.life.set(FAIL, 'ACTIVE');
+    // No `onCreated`: the id is recorded from the settled spawn, with no subscription.
+    item.procs.onStart(() => ok({ processId: 'proc-unsubscribed', state: 'running' }));
     await item.supervisor.start(manifest());
     const replaced = await item.supervisor.register(manifest(), SPEC);
-    metrics.replacementRefusedWhileLive = flag(replaced.ok === false);
+    metrics.replacementRefusedWhileProcessRecorded = flag(replaced.ok === false);
+  }
+
+  // A spawn still in flight is not idle either: its subscription is the only live marker.
+  {
+    const item = await registered();
+    item.life.set(FAIL, 'ACTIVE');
+    item.procs.onStart((onCreated) => {
+      onCreated?.({ processId: 'proc-subscribed', state: 'running' });
+      return new Promise(() => undefined);
+    });
+    await item.supervisor.start(manifest({ startupTimeoutMs: 1 }));
+    const replaced = await item.supervisor.register(manifest(), SPEC);
+    metrics.replacementRefusedWhileSubscribed = flag(replaced.ok === false);
   }
 
   // Its death clears the claim, so the next command may register again.
@@ -255,6 +280,32 @@ export async function run() {
     );
     const health = item.supervisor.health().find((entry) => entry.id === FAIL);
     metrics.unverifiedStopReportedInHealth = flag(health?.stopUnverified === true);
+  }
+
+  // A kill the manager refuses is unverified even though the process state looks settled.
+  {
+    const item = await registered();
+    item.life.set(FAIL, 'ACTIVE');
+    await item.supervisor.start(manifest());
+    item.procs.onStop(async () => err('PROCESS_STOP_FAILED', 'boom'));
+    const stopped = await item.supervisor.stop(manifest());
+    const health = item.supervisor.health().find((entry) => entry.id === FAIL);
+    metrics.stopRejectionIsUnverified = flag(stopped.ok === false && health?.stopUnverified === true);
+  }
+
+  // A kill that never answers inside its deadline is unverified too.
+  {
+    const item = await registered();
+    item.life.set(FAIL, 'ACTIVE');
+    await item.supervisor.start(manifest());
+    let releaseStop;
+    item.procs.onStop(() => new Promise((resolve) => {
+      releaseStop = () => resolve(ok(undefined));
+    }));
+    const stopped = await item.supervisor.stop(manifest({ shutdownTimeoutMs: 1 }));
+    metrics.stopTimeoutIsUnverified = flag(stopped.ok === false);
+    releaseStop?.();
+    await Promise.resolve();
   }
 
   // A spawn that lands after its deadline is stopped, not adopted.

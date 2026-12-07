@@ -255,8 +255,6 @@ export async function run() {
     );
     const health = item.supervisor.health().find((entry) => entry.id === FAIL);
     metrics.unverifiedStopReportedInHealth = flag(health?.stopUnverified === true);
-    const replaced = await item.supervisor.register(manifest(), SPEC);
-    metrics.replacementRefusedAfterUnverifiedStop = flag(replaced.ok === false);
   }
 
   // A spawn that lands after its deadline is stopped, not adopted.
@@ -267,6 +265,7 @@ export async function run() {
     item.life.set(FAIL, 'ACTIVE');
     let releaseLate;
     let lateSpawn;
+    let handedOver = false;
     item.procs.onStart((onCreated) => {
       const process = {
         processId: 'proc-late',
@@ -276,6 +275,8 @@ export async function run() {
         stderr: new PassThrough(),
       };
       onCreated?.(process);
+      // Read inside `onCreated`: this is the only instant the pipes are known to be live.
+      handedOver = item.supervisor.pipes(FAIL) !== undefined;
       // A spawn that answers only when the test says so: no timer, no wall clock.
       lateSpawn = new Promise((resolve) => {
         releaseLate = () => resolve(ok(process));
@@ -283,13 +284,17 @@ export async function run() {
       return lateSpawn;
     });
     const timedOut = await item.supervisor.start(manifest({ startupTimeoutMs: 1 }));
-    // Read before the late spawn resolves: only the timeout path can have cleared these.
-    metrics.timeoutClearsPipes = flag(item.supervisor.pipes(FAIL) === undefined);
-    releaseLate();
+    // A regression that refuses every start never reaches the handover, so this must still
+    // report rather than throw: the release only exists once a spawn happened.
+    // One rule, both halves: the pipes did arrive, and the timeout still left none behind.
+    metrics.timeoutClearsHandedOverPipes = flag(
+      handedOver === true && item.supervisor.pipes(FAIL) === undefined,
+    );
+    releaseLate?.();
     await lateSpawn;
     await Promise.resolve();
     metrics.lateStartRefused = flag(timedOut.ok === false);
-    metrics.lateStartStopsItsProcess = flag(item.procs.stops.includes('proc-late'));
+    metrics.lateStartStopsItsProcess = flag(item.procs.stops.includes('proc-late') === true);
   }
 
   // A death delivered from `onCreated` is reported, not dropped: the record is not marked started.

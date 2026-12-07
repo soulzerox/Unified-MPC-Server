@@ -140,5 +140,28 @@
     "truncatedBatchFlagged": 1,
     "authorityPinnedToFingerprint": 1,
     "hintOnlyPromotions": 0
+  },
+  "structural-retention": {
+    "keepWindowNewestFirst": 1,
+    "droppableOnlyUnreferenced": 1,
+    "blockedOnlyReferenced": 1,
+    "tailCoveredByDroppableAndBlocked": 1,
+    "keepNeverInterrogated": 1,
+    "truncatedWhenPageFull": 1,
+    "notTruncatedWhenPageShort": 1,
+    "keepEverythingLeavesNothingDroppable": 1,
+    "failedReferenceReadFailsClosed": 1,
+    "malformedReferenceAnswerRefused": 1,
+    "throwingReferenceAnswered": 1,
+    "keepZeroRefused": 1,
+    "keepAboveCeilingRefused": 1,
+    "limitBelowKeepRefused": 1,
+    "emptyRepositoryRefused": 1,
+    "referencedDeleteRefused": 1,
+    "referencedDeleteNeverTouchesPort": 1,
+    "unreferencedDeleteCallsPort": 1,
+    "deleteErrorPropagated": 1,
+    "throwingDeleteReportedUnknown": 1,
+    "malformedDeleteAnswerRefused": 1
   }
 }

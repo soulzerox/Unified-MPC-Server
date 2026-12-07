@@ -26,7 +26,7 @@ const candidate = (id, state, leaseCount, idleAgoMs, idleTtlMs, recyclable = tru
 /**
  * `b` is inside the 5s elevated clamp; `c` is inside the 5s window but past its own 2s manifest TTL,
  * so only `min(idleTtlMs, 5000)` can make it eligible. `i` is leased *and* pinned, which neither plan
- * may select. `j`-`l` carry the states neither plan may touch, because a state filter that admits
+ * may select. `j`-`m` carry the states neither plan may touch, because a state filter that admits
  * COLD/STARTING/FAILED would otherwise stay green on an ACTIVE-and-WARM_IDLE-only fixture.
  */
 const SNAPSHOT = [

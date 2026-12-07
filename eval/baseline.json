@@ -161,6 +161,7 @@
     "sniffsBinaryHeadOnly": 1,
     "stringBinaryScansWholeValue": 1,
     "detectsGeneratedBanner": 1,
+    "generatedBannerMustStartLine": 1,
     "generatedBannerWithinHeadOnly": 1,
     "plainContentIsNotGenerated": 1,
     "fingerprintIsStableSha256": 1,

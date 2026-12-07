@@ -69,6 +69,7 @@ export async function run() {
 
   const manyImports = Array.from({ length: 200 }, (_, index) => `import x${index} from 'pkg-${index}';`).join('\n');
   const manySymbols = Array.from({ length: 400 }, (_, index) => `const symbol${index} = ${index};`).join('\n');
+  const manyExports = Array.from({ length: 200 }, (_, index) => `export const exported${index} = ${index};`).join('\n');
 
   const diff = createLineDiff('a\nb\nc\nd', 'a\nB\nc\nd');
   const appended = createLineDiff('a\nb', 'a\nb\nc');
@@ -193,14 +194,14 @@ export async function run() {
         && isGeneratedContent('/* machine generated */') === true
         && isGeneratedContent('<!-- do not edit -->') === true,
     ),
-    // The banner is only looked for in the first 8192 characters: a banner starting at 8191 is seen,
-    // one starting at 8192 is not.
-    // The banner is only looked for in the first 8192 characters: a banner ending exactly at 8192 is
-    // seen, and one running one character past that bound is not.
-    generatedBannerOnlyAtFileStart: flag(
+    // The banner pattern is only tested against the first 8192 characters, and it is not anchored to
+    // the start of the content: a banner ending exactly at 8192 is seen, one running past that bound
+    // is not, and one on line 1 of a long file is still seen.
+    generatedBannerWithinHeadOnly: flag(
       isGeneratedContent(`${'p'.repeat(8177)}\n// do not edit`) === true
         && isGeneratedContent(`${'p'.repeat(8178)}\n// do not edit`) === false
-        && isGeneratedContent(`${'p'.repeat(8192)}\n// do not edit`) === false,
+        && isGeneratedContent(`${'p'.repeat(8192)}\n// do not edit`) === false
+        && isGeneratedContent('// do not edit\nconst value = 1;') === true,
     ),
     plainContentIsNotGenerated: flag(isGeneratedContent('const value = 1;\n') === false),
 
@@ -235,6 +236,7 @@ export async function run() {
     ),
     // Each list is bounded, so one pathological file cannot inflate the summary.
     summaryCapsImports: flag(summarizeContextText(manyImports).imports.length === 128),
+    summaryCapsExports: flag(summarizeContextText(manyExports).exports.length === 128),
     summaryCapsSymbols: flag(summarizeContextText(manySymbols).symbols.length === 256),
 
     // --- line diff -----------------------------------------------------------------------------

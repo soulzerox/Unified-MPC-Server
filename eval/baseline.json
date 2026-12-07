@@ -88,6 +88,22 @@
     "nonPathEntryRefused": 1,
     "limitCeilingRefused": 1
   },
+  "compaction-gate": {
+    "enqueuesAtExactHeadroom": 1,
+    "refusesOneByteBelowHeadroom": 1,
+    "honoursHeadroomOverrides": 1,
+    "refusesMissingOrReleasedFence": 1,
+    "refusesFenceExpiringNow": 1,
+    "refusesUnparseableExpiry": 1,
+    "refusesUnmeasurableHeadroom": 1,
+    "refusesNegativeDatabaseSize": 1,
+    "skipsOnReaderPressure": 1,
+    "skipsOnBusyCheckpoint": 1,
+    "skipsBelowThreshold": 1,
+    "fenceOutranksHeadroom": 1,
+    "headroomOutranksReaderPressure": 1,
+    "readerPressureOutranksThreshold": 1
+  },
   "goal-resume": {
     "missingEvidenceIsUntrusted": 1,
     "untrustworthyEvidenceIsUntrusted": 1,

@@ -128,6 +128,28 @@
     "negativeGraceRefused": 1,
     "fractionalGraceRefused": 1
   },
+  "maintenance-cycle": {
+    "refusesUnmeasurableHeadroomBeforeLock": 1,
+    "refusesNegativeDatabaseSizeBeforeLock": 1,
+    "acceptsExactDefaultReserve": 1,
+    "refusesOneByteBelowDefaultReserve": 1,
+    "honoursHeadroomOverrides": 1,
+    "fenceHeldRefused": 1,
+    "fenceCorruptRefused": 1,
+    "skipsBelowThreshold": 1,
+    "skipsWhileStoreBusy": 1,
+    "admissionRejected": 1,
+    "gcRefusalKeepsPlannerReason": 1,
+    "gcRefusalWithoutReasonGetsFallback": 1,
+    "thrownGcReleasesBothLocks": 1,
+    "compactionFailureReportsCompactionFailed": 1,
+    "degradedVerifyOutranksCompactionFailure": 1,
+    "throwingVerifyKeepsCompactionFailure": 1,
+    "degradedVerifyRefusesCompletedCycle": 1,
+    "completesWithoutCompaction": 1,
+    "compactionRenewsFenceBeforeRunning": 1,
+    "leaseLostDuringCompactionPropagates": 1
+  },
   "review-evidence": {
     "validEvidenceAccepted": 1,
     "draftRefused": 1,

@@ -265,6 +265,8 @@ export async function run() {
     item.life.set(FAIL, 'COLD');
     await item.supervisor.register(manifest(), { ...SPEC, exposeStdio: true });
     item.life.set(FAIL, 'ACTIVE');
+    let releaseLate;
+    let lateSpawn;
     item.procs.onStart((onCreated) => {
       const process = {
         processId: 'proc-late',
@@ -274,16 +276,18 @@ export async function run() {
         stderr: new PassThrough(),
       };
       onCreated?.(process);
-      return new Promise((resolve) => {
-        setTimeout(() => resolve(ok(process)), 20);
+      // A spawn that answers only when the test says so: no timer, no wall clock.
+      lateSpawn = new Promise((resolve) => {
+        releaseLate = () => resolve(ok(process));
       });
+      return lateSpawn;
     });
     const timedOut = await item.supervisor.start(manifest({ startupTimeoutMs: 1 }));
     // Read before the late spawn resolves: only the timeout path can have cleared these.
     metrics.timeoutClearsPipes = flag(item.supervisor.pipes(FAIL) === undefined);
-    await new Promise((resolve) => {
-      setTimeout(resolve, 60);
-    });
+    releaseLate();
+    await lateSpawn;
+    await Promise.resolve();
     metrics.lateStartRefused = flag(timedOut.ok === false);
     metrics.lateStartStopsItsProcess = flag(item.procs.stops.includes('proc-late'));
   }

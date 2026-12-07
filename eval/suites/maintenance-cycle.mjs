@@ -55,7 +55,14 @@ const GC_PLANNED = {
  * leaks into the numbers. It also records whether a lock was taken or released at all.
  */
 function leasePort(mode = 'granted') {
-  const state = { acquires: 0, releases: [], renews: 0, releasesAtCompaction: null, compactCalls: 0 };
+  const state = { acquires: 0, releases: [], renews: 0, renewsAtCompaction: null, fenceViolations: 0 };
+  // The real store fences renew and release on owner *and* generation, so the fake must too:
+  // a lock written under the wrong identity is the production leak these metrics exist for.
+  const owned = (input) => input.ownerId === OWNER && input.generation === 7;
+  const fence = (input) => {
+    if (!owned(input)) state.fenceViolations += 1;
+    return owned(input);
+  };
   return {
     state,
     async acquire() {
@@ -72,13 +79,13 @@ function leasePort(mode = 'granted') {
         expiresAt: new Date(NOW.getTime() + TTL).toISOString(),
       };
     },
-    async renew() {
+    async renew(input) {
       state.renews += 1;
-      return true;
+      return fence(input);
     },
     async release(input) {
       state.releases.push(input);
-      return true;
+      return fence(input);
     },
   };
 }
@@ -136,7 +143,7 @@ async function cycle(overrides = {}) {
   if (overrides.compact !== 'absent') {
     deps.compactStore = async () => {
       counts.compact += 1;
-      lease.state.releasesAtCompaction = lease.state.releases.length;
+      lease.state.renewsAtCompaction = lease.state.renews;
       if (overrides.compact === 'throw') throw overrides.compactError ?? new Error('disk I/O error');
       return overrides.compactReport ?? { status: 'planned', reason: 'pressure-justified' };
     };
@@ -153,7 +160,7 @@ async function cycle(overrides = {}) {
 }
 
 const verdict = (report) => (report === undefined ? 'threw' : `${report.status}:${report.reason ?? ''}`);
-const releasedOnce = (state) => state.releases.length === 1;
+const releasedOnce = (state) => state.releases.length === 1 && state.fenceViolations === 0;
 
 export async function run() {
   const metrics = {};
@@ -174,7 +181,7 @@ export async function run() {
   );
   const exact = await cycle({ diskFreeBytes: DEFAULT_RESERVE });
   metrics.acceptsExactDefaultReserve = flag(
-    verdict(exact.report) === 'completed:', exact.lease.acquires === 1 && exact.counts.gc === 1,
+    verdict(exact.report) === 'completed:' && exact.lease.acquires === 1 && exact.counts.gc === 1,
   );
   const oneByteShort = await cycle({ diskFreeBytes: DEFAULT_RESERVE - 1 });
   metrics.refusesOneByteBelowDefaultReserve = flag(
@@ -324,13 +331,14 @@ export async function run() {
       && completed.admission.releases.length === 1,
   );
 
-  // Compaction is the next destructive boundary, so the fence is renewed against the grant first.
+  // Compaction is the next destructive boundary, so the fence is renewed against the grant, and
+  // the renewal has to happen before the destructive call, not after it.
   const clock = () => new Date(NOW.getTime() + TTL / 2);
   const renewed = await cycle({ compact: 'present', clock });
   metrics.compactionRenewsFenceBeforeRunning = flag(
     verdict(renewed.report) === 'completed:'
       && renewed.lease.renews === 1
-      && renewed.lease.releasesAtCompaction === 0,
+      && renewed.lease.renewsAtCompaction === 1,
   );
 
   // A lost fence is terminal for the pass and must not be turned into an ordinary refusal.

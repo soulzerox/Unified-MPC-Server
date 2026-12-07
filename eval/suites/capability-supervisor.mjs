@@ -280,6 +280,10 @@ export async function run() {
     );
     const health = item.supervisor.health().find((entry) => entry.id === FAIL);
     metrics.unverifiedStopReportedInHealth = flag(health?.stopUnverified === true);
+    // One rule, two markers: neither the recorded process nor the unverified flag may be
+    // forgotten, because either one cleared alone still keeps this refusal.
+    const replaced = await item.supervisor.register(manifest(), SPEC);
+    metrics.unverifiedStopKeepsIdUnreplaceable = flag(replaced.ok === false);
   }
 
   // A kill the manager refuses is unverified even though the process state looks settled.
@@ -303,7 +307,12 @@ export async function run() {
       releaseStop = () => resolve(ok(undefined));
     }));
     const stopped = await item.supervisor.stop(manifest({ shutdownTimeoutMs: 1 }));
-    metrics.stopTimeoutIsUnverified = flag(stopped.ok === false);
+    const health = item.supervisor.health().find((entry) => entry.id === FAIL);
+    metrics.stopTimeoutIsUnverified = flag(
+      stopped.ok === false
+        && health?.stopUnverified === true
+        && item.life.failures.some((entry) => entry.id === FAIL && entry.reason === 'stop-unverified'),
+    );
     releaseStop?.();
     await Promise.resolve();
   }
@@ -346,6 +355,19 @@ export async function run() {
     await Promise.resolve();
     metrics.lateStartRefused = flag(timedOut.ok === false);
     metrics.lateStartStopsItsProcess = flag(item.procs.stops.includes('proc-late') === true);
+  }
+
+  // A start that times out is a failure, so a worker that only ever times out still crashes out.
+  {
+    const item = await registered({ maxCrashRestarts: 1 });
+    item.life.set(FAIL, 'ACTIVE');
+    item.procs.onStart((onCreated) => {
+      onCreated?.({ processId: 'proc-never', state: 'running' });
+      return new Promise(() => undefined);
+    });
+    await item.supervisor.start(manifest({ startupTimeoutMs: 1 }));
+    const health = item.supervisor.health().find((entry) => entry.id === FAIL);
+    metrics.startTimeoutCountsAsFailure = flag(health?.crashLoop === true);
   }
 
   // A death delivered from `onCreated` is reported, not dropped: the record is not marked started.

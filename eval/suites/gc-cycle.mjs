@@ -22,6 +22,8 @@ const HASH_A = 'a'.repeat(64);
 const HASH_B = 'b'.repeat(64);
 const HASH_JOB = 'c'.repeat(64);
 const HASH_PROVIDER = 'd'.repeat(64);
+const HASH_PINNED = 'e'.repeat(64);
+const HASH_OVERLAY = 'f'.repeat(64);
 const KEY_1 = `file:v1:${'1'.repeat(64)}`;
 const KEY_2 = `file:v1:${'2'.repeat(64)}`;
 
@@ -105,11 +107,12 @@ function stores(overrides = {}) {
     overlays: {
       async listIds(options) {
         reads.overlays.push(options);
-        return [];
+        return (overrides.overlays ?? []).map((overlay) => overlay.workspaceId);
       },
-      async read(_workspaceId, options) {
+      async read(workspaceId, options) {
         reads.overlays.push(options);
-        return null;
+        const overlay = (overrides.overlays ?? []).find((entry) => entry.workspaceId === workspaceId);
+        return overlay === undefined ? null : { baseManifestId: overlay.baseManifestId };
       },
     },
     quarantine,
@@ -322,6 +325,48 @@ export async function run() {
     );
   }
 
+  // Every root and artifact read is strict: a tolerant read would silently drop a live root.
+  {
+    const lease = leasePort();
+    const fake = stores({
+      referenced: { 'repo-a': [KEY_1] },
+      manifests: {
+        m1: [{ path: 'src/a.ts', contentHash: HASH_A }],
+        o1: [{ path: 'src/overlay.ts', contentHash: HASH_OVERLAY }],
+      },
+      overlays: [{ workspaceId: 'goal-1', baseManifestId: 'o1' }],
+    });
+    await runGcCycle(fake.deps, input({
+      lease: { store: lease, ownerId: OWNER, ttlMs: TTL, clock: CLOCK },
+      artifactCandidates: [{ repositoryId: 'repo-a', artifactKey: KEY_2 }],
+    }));
+    const allStrict = (options) => options !== undefined && options.strict === true;
+    metrics.storeReadsAreStrict = flag(
+      fake.reads.refs.every(allStrict)
+        && fake.reads.pins.every(allStrict)
+        && fake.reads.overlays.length >= 2
+        && fake.reads.overlays.every(allStrict)
+        && fake.artifacts.calls.length === 1
+        && fake.artifacts.calls.every((call) => allStrict(call.options)),
+    );
+  }
+
+  // Artifact-key planning refuses without evidence instead of declaring every key dead.
+  {
+    const lease = leasePort();
+    const fake = stores();
+    const report = await runGcCycle(fake.deps, input({
+      candidates: [],
+      lease: { store: lease, ownerId: OWNER, ttlMs: TTL, clock: CLOCK },
+      artifactCandidates: [{ repositoryId: 'repo-a', artifactKey: KEY_2 }],
+    }));
+    metrics.emptyArtifactEvidenceRefused = flag(
+      report.status === 'refused'
+        && report.reason === 'no artifact reachability evidence; refusing to plan artifact-key GC'
+        && fake.quarantine.calls.length === 0,
+    );
+  }
+
   // A refused artifact plan refuses the whole cycle before either id space is written.
   {
     const lease = leasePort();
@@ -350,24 +395,6 @@ export async function run() {
       report.status === 'refused'
         && report.reason === 'artifact candidates supplied but no artifact store is wired: refusing to plan artifact-key GC'
         && fake.quarantine.calls.length === 0,
-    );
-  }
-
-  // Every root and artifact read is strict: a tolerant read would silently drop a live root.
-  {
-    const lease = leasePort();
-    const fake = stores({ referenced: { 'repo-a': [KEY_1] } });
-    await runGcCycle(fake.deps, input({
-      lease: { store: lease, ownerId: OWNER, ttlMs: TTL, clock: CLOCK },
-      artifactCandidates: [{ repositoryId: 'repo-a', artifactKey: KEY_2 }],
-    }));
-    const allStrict = (options) => options !== undefined && options.strict === true;
-    metrics.storeReadsAreStrict = flag(
-      fake.reads.refs.every(allStrict)
-        && fake.reads.pins.every(allStrict)
-        && fake.reads.overlays.every(allStrict)
-        && fake.artifacts.calls.length === 1
-        && fake.artifacts.calls.every((call) => allStrict(call.options)),
     );
   }
 
@@ -403,6 +430,66 @@ export async function run() {
       artifactCandidates: [{ repositoryId: 'repo-a', artifactKey: KEY_1 }],
     }));
     metrics.indexJobArtifactKeysRetain = flag(
+      report.status === 'planned'
+        && report.unreachableArtifacts.length === 0
+        && fake.quarantine.calls.length === 0,
+    );
+  }
+
+  // Pinned and Goal-overlay-base manifests are content roots too (#210): either dropped root
+  // would quarantine artifacts a pin or a Goal still references.
+  {
+    const lease = leasePort();
+    const fake = stores({
+      manifests: {
+        m1: [{ path: 'src/a.ts', contentHash: HASH_A }],
+        p1: [{ path: 'src/pinned.ts', contentHash: HASH_PINNED }],
+      },
+      pinned: ['p1'],
+    });
+    const report = await runGcCycle(fake.deps, input({
+      candidates: [HASH_PINNED],
+      lease: { store: lease, ownerId: OWNER, ttlMs: TTL, clock: CLOCK },
+    }));
+    metrics.pinnedContentHashRetains = flag(
+      report.status === 'planned'
+        && report.reachable.length === 1 && report.reachable[0] === HASH_PINNED,
+    );
+  }
+  {
+    const lease = leasePort();
+    const fake = stores({
+      manifests: {
+        m1: [{ path: 'src/a.ts', contentHash: HASH_A }],
+        o1: [{ path: 'src/overlay.ts', contentHash: HASH_OVERLAY }],
+      },
+      overlays: [{ workspaceId: 'goal-1', baseManifestId: 'o1' }],
+    });
+    const report = await runGcCycle(fake.deps, input({
+      candidates: [HASH_OVERLAY],
+      lease: { store: lease, ownerId: OWNER, ttlMs: TTL, clock: CLOCK },
+    }));
+    metrics.overlayBaseContentHashRetains = flag(
+      report.status === 'planned'
+        && report.reachable.length === 1 && report.reachable[0] === HASH_OVERLAY,
+    );
+  }
+  {
+    const lease = leasePort();
+    const fake = stores({
+      manifests: {
+        m1: [{ path: 'src/a.ts', contentHash: HASH_A }],
+        o1: [{ path: 'src/overlay.ts', contentHash: HASH_OVERLAY }],
+      },
+      overlays: [{ workspaceId: 'goal-1', baseManifestId: 'o1' }],
+      fromManifests: { o1: [KEY_1] },
+    });
+    const report = await runGcCycle(fake.deps, input({
+      candidates: [],
+      lease: { store: lease, ownerId: OWNER, ttlMs: TTL, clock: CLOCK },
+      artifactCandidates: [{ repositoryId: 'repo-a', artifactKey: KEY_1 }],
+    }));
+    metrics.overlayBaseArtifactKeysRetain = flag(
       report.status === 'planned'
         && report.unreachableArtifacts.length === 0
         && fake.quarantine.calls.length === 0,

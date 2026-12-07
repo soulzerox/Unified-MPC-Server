@@ -39,6 +39,8 @@
     "referenceFallsBackToSummary": 1,
     "decodeClampsItemCount": 1,
     "decodeSanitisesPreview": 1,
+    "decodeCapsLegacyPreview": 1,
+    "referenceTruncatesSingleOversizeItem": 1,
     "decodeOnlyHonoursLiteralTrue": 1,
     "decodeKeepsKnownFields": 1,
     "decodeLegacyFallbackMarkedIncomplete": 1,

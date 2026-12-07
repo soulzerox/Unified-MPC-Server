@@ -33,6 +33,9 @@ export async function run() {
     password: 'synthetic-value',
     Authorization: 'Bearer synthetic-token',
     nested: { apiKey: 'synthetic-key', safe: 'keep-me' },
+    // The object value has no sensitive inner key, so only replacing the subtree (instead of
+    // recursing into it) removes it.
+    credential: { note: 'keep-me' },
     list: ['Bearer synthetic-token', 'keep-me'],
     count: 7,
     nothing: null,
@@ -47,25 +50,37 @@ export async function run() {
 
   const previewedDetail = { kind: 'files', items: ['one', 'f'.repeat(MAX_ACTIVITY_TARGET_PREVIEW_CHARS + 44), 'three', 'four'] };
   const shortDetail = { kind: 'files', items: ['one', 'two'] };
+  // A single item longer than the preview budget is truncated while the flag stays false: the flag
+  // reports extra items, so the truncation case needs its own metric.
+  const singleOversizePreview = { kind: 'files', items: ['x'.repeat(MAX_ACTIVITY_TARGET_PREVIEW_CHARS + 44)] };
 
   const diagnostics = { kind: 'details', items: ['workspaceId=w-1', 'goalLease.holder=h', 'note=unique-detail'] };
 
   const decoded = decodeActivityTargetReference({
     detailRef: 'ref-1',
     itemCount: MAX_ACTIVITY_TARGET_ITEMS + 500,
-    preview: ['Bearer synthetic-token', 7, `${'p'.repeat(MAX_ACTIVITY_TARGET_PREVIEW_CHARS + 1)}`],
+    preview: [
+      'Bearer synthetic-token',
+      7,
+      'p'.repeat(MAX_ACTIVITY_TARGET_PREVIEW_CHARS + 1),
+      'four',
+      'five',
+    ],
     hasAdditionalDetail: true,
     legacyIncomplete: 'yes',
   });
 
   const legacyItems = decodeActivityTargetReference(undefined, 'alpha, beta (+3)');
   const legacyPlus = decodeActivityTargetReference(undefined, 'alpha + beta + gamma');
+  const legacyMany = decodeActivityTargetReference(undefined, 'alpha, beta, gamma, delta, epsilon');
 
   const instruction = '漢字 instruction body';
   const summary = codexInstructionSummary('task-1', instruction);
 
   const metrics = {
-    // Authorization headers keep their scheme so the record still explains what was stripped.
+    // Authorization headers keep their scheme so the record still explains what was stripped. The
+    // dedicated header rule and the bearer rule overlap here on purpose; this metric pins the
+    // observable result, which either rule alone produces.
     authorizationHeaderKeepsScheme: flag(
       redactor.redactText('Authorization: Bearer synthetic-token')
         === 'Authorization: Bearer [REDACTED]',
@@ -90,7 +105,9 @@ export async function run() {
     ),
     // A sensitive key is redacted whatever its value holds, including a nested object.
     sensitiveKeyValueReplaced: flag(byKey.password === '[REDACTED]' && byKey.Authorization === '[REDACTED]'),
-    sensitiveKeySubtreeReplaced: flag(byKey.nested.apiKey === '[REDACTED]'),
+    sensitiveKeySubtreeReplaced: flag(
+      byKey.nested.apiKey === '[REDACTED]' && byKey.credential === '[REDACTED]',
+    ),
     safeKeysPreservedAndRecursedInto: flag(
       byKey.nested.safe === 'keep-me' && byKey.list[1] === 'keep-me' && byKey.list[0] === 'Bearer [REDACTED]',
     ),
@@ -147,9 +164,21 @@ export async function run() {
     // A stored preview is untrusted input: non-strings are dropped and the survivors are bounded and
     // redacted again, so a record written before a redaction fix cannot replay the secret.
     decodeSanitisesPreview: flag(
-      decoded.preview.length === 2
+      decoded.preview.length === MAX_ACTIVITY_TARGET_PREVIEW_ITEMS
         && decoded.preview[0] === 'Bearer [REDACTED]'
-        && (decoded.preview[1]?.length ?? 0) === MAX_ACTIVITY_TARGET_PREVIEW_CHARS,
+        && (decoded.preview[1]?.length ?? 0) === MAX_ACTIVITY_TARGET_PREVIEW_CHARS
+        && decoded.preview[2] === 'four',
+    ),
+    decodeCapsLegacyPreview: flag(
+      legacyMany.preview.length === MAX_ACTIVITY_TARGET_PREVIEW_ITEMS
+        && legacyMany.itemCount === 5,
+    ),
+    // Truncation of one oversize item is separate from "more items than the preview shows".
+    referenceTruncatesSingleOversizeItem: flag(
+      activityTargetReference('ref-1', singleOversizePreview, 'summary').preview.length === 1
+        && activityTargetReference('ref-1', singleOversizePreview, 'summary').preview[0]?.length
+          === MAX_ACTIVITY_TARGET_PREVIEW_CHARS
+        && activityTargetReference('ref-1', singleOversizePreview, 'summary').hasAdditionalDetail === false,
     ),
     decodeOnlyHonoursLiteralTrue: flag(decoded.legacyIncomplete === false),
     decodeKeepsKnownFields: flag(decoded.detailRef === 'ref-1' && decoded.hasAdditionalDetail === true),

@@ -1,0 +1,180 @@
+/**
+ * Extension settings and enablement policy (#140, extension-policy suite).
+ *
+ * `parseExtensionsSettings` / `isServerEnabled` / `isSkillRootEnabled` decide whether an MCP server or
+ * a Skill root is allowed to load at all, and they are pure: a settings blob in, a boolean out. That
+ * makes them the cheapest place to pin the invariant that matters — a disabled server never becomes
+ * reachable because of how the allowlist, the case of its name or the shape of the settings JSON is
+ * written. A malformed blob must not turn into a wider surface either.
+ */
+
+import {
+  isServerEnabled,
+  isSkillRootEnabled,
+  parseExtensionsSettings,
+} from '../../packages/extensions/dist/index.js';
+
+export const name = 'extension-policy';
+
+const flag = (condition) => (condition ? 1 : 0);
+
+const settings = (value) => parseExtensionsSettings(JSON.stringify(value));
+
+const parseQuietly = (raw) => {
+  try {
+    return { settings: parseExtensionsSettings(raw) };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+};
+
+const validPolicy = {
+  id: 'policy-1',
+  resourceId: 'skill:ask-matt',
+  resourceType: 'skill',
+  mandatory: true,
+  enforcement: 'EVERY_SESSION',
+  directive: 'route the task',
+};
+
+export async function run() {
+  const malformed = parseQuietly('{"mode": "allowlist"');
+  const emptyRaw = parseQuietly('');
+
+  const disabledWins = settings({
+    mode: 'allowlist',
+    disabledServers: ['srv'],
+    enabledServers: ['srv'],
+  });
+
+  const allowlist = settings({ mode: 'allowlist', enabledServers: ['srv'] });
+
+  const extraServers = settings({
+    extraMcpServers: {
+      empty: { command: '   ' },
+      commandless: { args: ['--x'] },
+      real: { command: 'node', args: ['a', 1, 'b'], env: { KEEP: 'v', DROP: 2 } },
+    },
+  });
+
+  const serena = settings({
+    extraMcpServers: {
+      serena: {
+        command: '/usr/local/bin/serena',
+        args: ['start-mcp-server', '--enable-web-dashboard'],
+      },
+      other: {
+        command: '/usr/local/bin/serena',
+        args: ['start-mcp-server', '--enable-web-dashboard'],
+      },
+    },
+  });
+
+  const policies = settings({
+    policies: [
+      validPolicy,
+      { ...validPolicy, id: 'policy-2', mandatory: 'yes' },
+      { ...validPolicy, id: 'policy-3', resourceType: 'workspace' },
+      { ...validPolicy, id: 'policy-4', directive: '  route\n\n the   task ' },
+      { ...validPolicy, id: 'x'.repeat(129) },
+      { ...validPolicy, id: 'policy-5', requiredTools: ['tool_a', 7, ' tool_b '] },
+    ],
+  });
+
+  const metrics = {
+    // A disabled server stays disabled even when the same settings also allowlist it: the two lists
+    // are not a vote, and checking the allowlist first would silently re-enable it.
+    disabledBeatsAllowlistEnabled: flag(
+      isServerEnabled('srv', disabledWins) === false,
+    ),
+    allowlistEnablesListed: flag(isServerEnabled('srv', allowlist) === true),
+    allowlistDisablesUnlisted: flag(isServerEnabled('other', allowlist) === false),
+    enableAllEnablesUnlisted: flag(
+      isServerEnabled('other', settings({ mode: 'enable_all' })) === true,
+    ),
+    // Matching is on the trimmed, lower-cased name on both sides; a stray space or a capital must not
+    // make a disabled server look absent from the list.
+    disabledMatchIgnoresCaseAndSpace: flag(
+      isServerEnabled('srv', settings({ disabledServers: ['  SrV  '] })) === false,
+    ),
+    allowlistMatchIgnoresCaseAndSpace: flag(
+      isServerEnabled('srv', settings({ mode: 'allowlist', enabledServers: [' SRV '] })) === true,
+    ),
+    // Only the exact `allowlist` literal narrows the surface. An unknown mode is enable_all, so a
+    // typo cannot be mistaken for a policy that hides servers.
+    unknownModeFallsBackToEnableAll: flag(
+      isServerEnabled('other', settings({ mode: 'allow-list' })) === true,
+    ),
+    // No settings means the widest surface the product allows, stated literally: a default that
+    // quietly narrows to `allowlist` would hide every server on a fresh install.
+    emptyRawUsesDefaults: flag(
+      emptyRaw.settings?.mode === 'enable_all'
+        && emptyRaw.settings?.disabledServers.length === 0,
+    ),
+    // Unreadable settings must not throw and must not narrow or widen anything: the defaults decide.
+    malformedJsonUsesDefaults: flag(
+      malformed.error === undefined
+        && malformed.settings?.mode === 'enable_all'
+        && isServerEnabled('other', malformed.settings) === true,
+    ),
+    // A blank disable entry must not match an empty name: the filter drops it, so it cannot
+    // normalise to '' and disable everything a caller happens to look up with no name.
+    blankServerEntryIgnored: flag(
+      isServerEnabled('', settings({ disabledServers: ['   '] })) === true,
+    ),
+    // A settings version the schema cannot represent is dropped rather than stored as given.
+    invalidSettingsVersionDropped: flag(
+      settings({ settingsVersion: -1 }).settingsVersion === undefined
+        && settings({ settingsVersion: 1.5 }).settingsVersion === undefined
+        && settings({ settingsVersion: 3 }).settingsVersion === 3,
+    ),
+    mandatoryServersOverrideHonoured: flag(
+      settings({ mandatoryMcpServers: ['only-one'] }).mandatoryMcpServers.length === 1,
+    ),
+    // Skill roots are compared as normalised paths: separators, a trailing slash and case are not
+    // part of the identity, so one written differently still matches its disable entry.
+    disabledSkillRootIgnoresSeparators: flag(
+      isSkillRootEnabled('/home/eval/Skills/', settings({ disabledSkillRoots: ['\\home\\eval\\skills'] })) === false,
+    ),
+    unlistedSkillRootEnabled: flag(
+      isSkillRootEnabled('/home/eval/other', settings({ disabledSkillRoots: ['/home/eval/skills'] })) === true,
+    ),
+    // A launch config without a command cannot be launched, so it is dropped instead of kept as a
+    // half-entry that fails later at spawn time.
+    extraServerRequiresCommand: flag(
+      Object.keys(extraServers.extraMcpServers).join(',') === 'real',
+    ),
+    extraServerFiltersNonStringArgsAndEnv: flag(
+      extraServers.extraMcpServers.real?.args?.join(',') === 'a,b'
+        && Object.keys(extraServers.extraMcpServers.real?.env ?? {}).join(',') === 'KEEP',
+    ),
+    // The legacy Serena repair appends `false` to a boolean flag that would otherwise swallow the
+    // next argument, and only for a Serena command that is starting the MCP server.
+    serenaBooleanFlagRepaired: flag(
+      serena.extraMcpServers.serena?.args?.join(' ') === 'start-mcp-server --enable-web-dashboard false',
+    ),
+    serenaRepairScopedToSerena: flag(
+      serena.extraMcpServers.other?.args?.join(' ') === 'start-mcp-server --enable-web-dashboard',
+    ),
+    // A policy entry is admitted only when every mandatory field is the declared shape: a truthy
+    // string is not a boolean, an unknown resource type is not a policy, and an oversized id is not
+    // truncated into one.
+    policyEntryRequiresDeclaredShape: flag(
+      policies.policies?.length === 3
+        && policies.policies.every((entry) => entry.mandatory === true && entry.resourceType === 'skill'),
+    ),
+    policyDirectiveWhitespaceCollapsed: flag(
+      policies.policies?.some((entry) => entry.id === 'policy-4' && entry.directive === 'route the task') === true,
+    ),
+    policyToolListsTrimmed: flag(
+      policies.policies?.some((entry) => entry.id === 'policy-5' && entry.requiredTools?.join(',') === 'tool_a,tool_b') === true,
+    ),
+  };
+
+  // Every metric is a boolean turned into 1/0: one silently enabled server or one silently dropped
+  // policy has to move a number, not just a test name.
+  return {
+    metrics,
+    direction: Object.fromEntries(Object.keys(metrics).map((metric) => [metric, 'higher'])),
+  };
+}

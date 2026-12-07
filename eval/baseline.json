@@ -40,6 +40,27 @@
     "plansAreIdempotent": 1,
     "plansIndependentOfPriorCalls": 1
   },
+  "capability-supervisor": {
+    "startSucceedsBelowCrashLoop": 1,
+    "crashLoopRefusedAtBound": 1,
+    "crashLoopReportedInHealth": 1,
+    "restartsCounted": 1,
+    "crashLoopReopensAfterWindow": 1,
+    "failureAtWindowEdgeCounted": 1,
+    "replacementRefusedWhileLive": 1,
+    "replacementAllowedAfterExit": 1,
+    "unverifiedStopRefused": 1,
+    "unverifiedStopWritesFailure": 1,
+    "unverifiedStopReportedInHealth": 1,
+    "replacementRefusedAfterUnverifiedStop": 1,
+    "timeoutClearsPipes": 1,
+    "lateStartRefused": 1,
+    "lateStartStopsItsProcess": 1,
+    "earlyExitFailsStart": 1,
+    "burstExitCompletes": 1,
+    "pipesHandedOverWhileLive": 1,
+    "pipesClearedAfterExit": 1
+  },
   "code-impact": {
     "validQueryAccepted": 1,
     "basisIsImportsOnly": 1,

@@ -47,6 +47,7 @@ export async function run() {
   const importHeavy = [
     "import { a } from 'first-package';",
     "import second from '@scope/second';",
+    'import "side-effect-package";',
     "const third = require('third-package');",
     "export { helper } from 'fourth-package';",
   ].join('\n');
@@ -228,7 +229,7 @@ export async function run() {
     // Imports are collected from every supported form and de-duplicated.
     summaryCollectsImports: flag(
       summarizeContextText(importHeavy).imports.join(',')
-        === 'first-package,@scope/second,third-package,fourth-package'
+        === 'first-package,@scope/second,side-effect-package,third-package,fourth-package'
         && summarizeContextText(repeatedImport).imports.join(',') === 'same-package',
     ),
     // The export block form contributes its exported names, aliases reduced to the exported name.

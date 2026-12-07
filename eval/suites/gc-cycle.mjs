@@ -52,18 +52,19 @@ function leasePort(mode = 'granted') {
   return store;
 }
 
-function artifactPort(referenced = {}) {
+function artifactPort(referenced = {}, fromManifests = {}) {
   const calls = [];
   return {
     calls,
     async listRepository() {
       return [];
     },
-    async artifactKeysReferencedBy(manifestIds, repositoryId) {
-      calls.push({ manifestIds: [...manifestIds], repositoryId });
+    async artifactKeysReferencedBy(manifestIds, repositoryId, options) {
+      calls.push({ manifestIds: [...manifestIds], repositoryId, options });
       const keys = referenced[repositoryId];
       if (keys instanceof Error) throw keys;
-      return keys ?? [];
+      const inherited = manifestIds.flatMap((id) => fromManifests[id] ?? []);
+      return [...new Set([...(keys ?? []), ...inherited])];
     },
   };
 }
@@ -73,6 +74,7 @@ function artifactPort(referenced = {}) {
  * assembler's fail-closed path is reachable, and the quarantine recorder keeps every write.
  */
 function stores(overrides = {}) {
+  const reads = { refs: [], pins: [], overlays: [], artifacts: [] };
   const manifests = overrides.manifests ?? {
     m1: [{ path: 'src/a.ts', contentHash: HASH_A }],
     j1: [{ path: 'src/job.ts', contentHash: HASH_JOB }],
@@ -80,10 +82,10 @@ function stores(overrides = {}) {
   };
   const refs = [{ state: { manifestId: 'm1' } }];
   const quarantine = { calls: [], async quarantine(targets, options) { this.calls.push({ targets, options }); } };
-  const artifacts = overrides.artifacts ?? artifactPort(overrides.referenced);
   const deps = {
     refs: {
-      async list() {
+      async list(options) {
+        reads.refs.push(options);
         if (overrides.refsError !== undefined) throw overrides.refsError;
         return refs;
       },
@@ -94,15 +96,27 @@ function stores(overrides = {}) {
         return entries === undefined || entries === null ? null : { entries };
       },
     },
-    pins: { async pinnedManifestIds() { return []; } },
+    pins: {
+      async pinnedManifestIds(options) {
+        reads.pins.push(options);
+        return overrides.pinned ?? [];
+      },
+    },
     overlays: {
-      async listIds() { return []; },
-      async read() { return null; },
+      async listIds(options) {
+        reads.overlays.push(options);
+        return [];
+      },
+      async read(_workspaceId, options) {
+        reads.overlays.push(options);
+        return null;
+      },
     },
     quarantine,
   };
+  const artifacts = overrides.artifacts ?? artifactPort(overrides.referenced, overrides.fromManifests);
   if (overrides.noArtifacts !== true) deps.artifacts = artifacts;
-  return { deps, quarantine, artifacts };
+  return { deps, quarantine, artifacts, reads };
 }
 
 function input(overrides = {}) {
@@ -220,16 +234,26 @@ export async function run() {
     );
   }
 
-  // A caller-held fence is renewed and asserted, never released, by this pass.
+  // A caller-held fence is renewed and asserted under the caller's generation, never released.
   {
     const held = leasePort();
     const fake = stores();
     const report = await runGcCycle(fake.deps, input({
-      heldFence: { store: held, ownerId: OWNER, generation: 7, ttlMs: TTL, grantedAt: NOW, clock: CLOCK },
+      heldFence: {
+        store: held,
+        ownerId: OWNER,
+        generation: 7,
+        ttlMs: TTL,
+        grantedAt: NOW,
+        clock: () => new Date(NOW.getTime() + HALF),
+      },
     }));
-    metrics.heldFenceIsNeverReleased = flag(
+    metrics.heldFenceIsRenewedNotReleased = flag(
       report.status === 'planned'
         && held.state.acquires.length === 0
+        && held.state.renews.length === 1
+        && held.state.renews[0].ownerId === OWNER
+        && held.state.renews[0].generation === 7
         && held.state.releases.length === 0
         && fake.quarantine.calls.length === 1,
     );
@@ -250,6 +274,8 @@ export async function run() {
     metrics.fenceAssertedBeforeQuarantine = flag(
       error instanceof GcLeaseLostError
         && lease.state.renews.length >= 1
+        && lease.state.renews[0].ownerId === OWNER
+        && lease.state.renews[0].generation === 3
         && fake.quarantine.calls.length === 0
         && lease.state.releases.length === 1,
     );
@@ -323,6 +349,62 @@ export async function run() {
     metrics.artifactCandidatesNeedArtifactStore = flag(
       report.status === 'refused'
         && report.reason === 'artifact candidates supplied but no artifact store is wired: refusing to plan artifact-key GC'
+        && fake.quarantine.calls.length === 0,
+    );
+  }
+
+  // Every root and artifact read is strict: a tolerant read would silently drop a live root.
+  {
+    const lease = leasePort();
+    const fake = stores({ referenced: { 'repo-a': [KEY_1] } });
+    await runGcCycle(fake.deps, input({
+      lease: { store: lease, ownerId: OWNER, ttlMs: TTL, clock: CLOCK },
+      artifactCandidates: [{ repositoryId: 'repo-a', artifactKey: KEY_2 }],
+    }));
+    const allStrict = (options) => options !== undefined && options.strict === true;
+    metrics.storeReadsAreStrict = flag(
+      fake.reads.refs.every(allStrict)
+        && fake.reads.pins.every(allStrict)
+        && fake.reads.overlays.every(allStrict)
+        && fake.artifacts.calls.length === 1
+        && fake.artifacts.calls.every((call) => allStrict(call.options)),
+    );
+  }
+
+  // A pinned or index-job manifest keeps its artifact keys: dropping either root quarantines live data.
+  {
+    const lease = leasePort();
+    const fake = stores({
+      manifests: {
+        m1: [{ path: 'src/a.ts', contentHash: HASH_A }],
+        p1: [{ path: 'src/pinned.ts', contentHash: 'e'.repeat(64) }],
+      },
+      pinned: ['p1'],
+      fromManifests: { p1: [KEY_1] },
+    });
+    const report = await runGcCycle(fake.deps, input({
+      candidates: [],
+      lease: { store: lease, ownerId: OWNER, ttlMs: TTL, clock: CLOCK },
+      artifactCandidates: [{ repositoryId: 'repo-a', artifactKey: KEY_1 }],
+    }));
+    metrics.pinnedArtifactKeysRetain = flag(
+      report.status === 'planned'
+        && report.unreachableArtifacts.length === 0
+        && fake.quarantine.calls.length === 0,
+    );
+  }
+  {
+    const lease = leasePort();
+    const fake = stores({ fromManifests: { j1: [KEY_1] } });
+    const report = await runGcCycle(fake.deps, input({
+      candidates: [],
+      lease: { store: lease, ownerId: OWNER, ttlMs: TTL, clock: CLOCK },
+      indexJobManifestIds: ['j1'],
+      artifactCandidates: [{ repositoryId: 'repo-a', artifactKey: KEY_1 }],
+    }));
+    metrics.indexJobArtifactKeysRetain = flag(
+      report.status === 'planned'
+        && report.unreachableArtifacts.length === 0
         && fake.quarantine.calls.length === 0,
     );
   }

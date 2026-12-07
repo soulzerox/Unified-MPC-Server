@@ -225,10 +225,12 @@ export async function run() {
 
   // Skips happen under the fence, so the fence must come back even when nothing ran.
   const belowThreshold = await cycle({ physical: physical({ compactionRecommended: false }) });
+  // The port counters, not the report's own booleans, decide that a skip took nothing else: the
+  // report is what a buggy cycle would also be wrong about.
   metrics.skipsBelowThreshold = flag(
     verdict(belowThreshold.report) === 'skipped:below-threshold'
-      && belowThreshold.report.tookFence === true
-      && belowThreshold.report.tookAdmission === false
+      && belowThreshold.lease.acquires === 1
+      && belowThreshold.admission.acquires === 0
       && belowThreshold.counts.gc === 0
       && releasedOnce(belowThreshold.lease),
   );
@@ -237,6 +239,10 @@ export async function run() {
   metrics.skipsWhileStoreBusy = flag(
     verdict(readers.report) === 'skipped:reader-pressure'
       && verdict(busyCheckpoint.report) === 'skipped:reader-pressure'
+      && readers.lease.acquires === 1
+      && busyCheckpoint.lease.acquires === 1
+      && readers.admission.acquires === 0
+      && busyCheckpoint.admission.acquires === 0
       && releasedOnce(readers.lease)
       && releasedOnce(busyCheckpoint.lease),
   );

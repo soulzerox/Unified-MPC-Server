@@ -58,14 +58,18 @@ export async function run() {
     verdict(compactionGate({ ...input(), diskFreeBytes: 10 * MIB * 2 + 64 * MIB - 1 }))
       === 'refuse:headroom-insufficient',
   );
+  // An exact/one-short pair: with free space far above the smaller reserve, dropping either
+  // override alone still enqueues, so only the boundary shows the override reached the formula.
+  const overrideOptions = {
+    physical: physical({ databaseBytes: 1 * MIB }),
+    headroomMultiplier: 8,
+    headroomMarginBytes: 1 * MIB,
+  };
   metrics.honoursHeadroomOverrides = flag(
-    verdict(compactionGate({
-      ...input(),
-      physical: physical({ databaseBytes: 2 * MIB }),
-      diskFreeBytes: 3 * MIB,
-      headroomMultiplier: 1,
-      headroomMarginBytes: 0,
-    })) === 'enqueue:pressure-justified',
+    verdict(compactionGate({ ...input(), ...overrideOptions, diskFreeBytes: 9 * MIB }))
+      === 'enqueue:pressure-justified'
+      && verdict(compactionGate({ ...input(), ...overrideOptions, diskFreeBytes: 9 * MIB - 1 }))
+        === 'refuse:headroom-insufficient',
   );
 
   // One rule, two inputs: a missing fence and a retired one are the same refusal.

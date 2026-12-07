@@ -46,7 +46,8 @@ export async function run() {
     items: ['a'.repeat(MAX_ACTIVITY_TARGET_ITEM_CHARS + 1)],
   };
   const oversize = { kind: 'files', items: Array.from({ length: MAX_ACTIVITY_TARGET_ITEMS + 1 }, (_, index) => `file-${index}`) };
-  const secretDetail = { kind: 'tools', items: ['Authorization: Bearer synthetic-token'] };
+  // Two items with different secret shapes, so redacting only the first one is not enough to pass.
+  const secretDetail = { kind: 'tools', items: ['Authorization: Bearer synthetic-token', 'GITHUB_TOKEN=synthetic-value'] };
 
   const previewedDetail = { kind: 'files', items: ['one', 'f'.repeat(MAX_ACTIVITY_TARGET_PREVIEW_CHARS + 44), 'three', 'four'] };
   const shortDetail = { kind: 'files', items: ['one', 'two'] };
@@ -63,7 +64,7 @@ export async function run() {
       'Bearer synthetic-token',
       7,
       'p'.repeat(MAX_ACTIVITY_TARGET_PREVIEW_CHARS + 1),
-      'four',
+      'ghp_synthetic1',
       'five',
     ],
     hasAdditionalDetail: true,
@@ -125,7 +126,8 @@ export async function run() {
         && redactActivityTargetDetail(repadded).items[0]?.endsWith('…') === true,
     ),
     detailItemsRedacted: flag(
-      redactActivityTargetDetail(secretDetail).items[0] === 'Authorization: Bearer [REDACTED]',
+      redactActivityTargetDetail(secretDetail).items[0] === 'Authorization: Bearer [REDACTED]'
+        && redactActivityTargetDetail(secretDetail).items[1] === 'GITHUB_TOKEN=[REDACTED]',
     ),
     detailKindPreserved: flag(
       redactActivityTargetDetail(secretDetail).kind === 'tools'
@@ -167,7 +169,7 @@ export async function run() {
       decoded.preview.length === MAX_ACTIVITY_TARGET_PREVIEW_ITEMS
         && decoded.preview[0] === 'Bearer [REDACTED]'
         && (decoded.preview[1]?.length ?? 0) === MAX_ACTIVITY_TARGET_PREVIEW_CHARS
-        && decoded.preview[2] === 'four',
+        && decoded.preview[2] === '[REDACTED]',
     ),
     decodeCapsLegacyPreview: flag(
       legacyMany.preview.length === MAX_ACTIVITY_TARGET_PREVIEW_ITEMS

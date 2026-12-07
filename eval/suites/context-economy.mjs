@@ -26,10 +26,22 @@ export async function run() {
   const pathOf = (filePath, mode) => classifyContextPath(filePath, mode);
 
   const ignoreGlobs = new Set(DEFAULT_CONTEXT_IGNORE_GLOBS);
-  // A missing ignore glob silently re-enables discovery of an entire directory tree.
+  // A missing ignore glob silently re-enables discovery of an entire directory tree, so the whole
+  // exported list is pinned, not only the directory entries.
   const ignoredDirectories = [
     'node_modules', '.git', 'dist', 'build', 'coverage', '.next', '.turbo', '.cache', 'cache',
     'vendor', 'target', 'bin', 'obj', '.venv', 'venv', '__pycache__',
+  ];
+  const expectedIgnoreGlobs = [
+    ...ignoredDirectories.map((directory) => `!**/${directory}/**`),
+    '!**/*.map',
+    '!**/*.min.js',
+    '!**/*.min.css',
+    '!**/*.bundle.js',
+    '!**/*.bundle.css',
+    '!**/*.generated.*',
+    '!**/*.generated',
+    '!**/*.gen.*',
   ];
 
   const importHeavy = [
@@ -37,6 +49,13 @@ export async function run() {
     "import second from '@scope/second';",
     "const third = require('third-package');",
     "export { helper } from 'fourth-package';",
+  ].join('\n');
+  // The same specifier twice plus an export block, so de-duplication and the block form each have a
+  // regression that flips a metric.
+  const repeatedImport = [
+    "import { a } from 'same-package';",
+    "import { b } from 'same-package';",
+    'export { one, two as three };',
   ].join('\n');
 
   const symbolSource = [
@@ -131,9 +150,19 @@ export async function run() {
       pathOf('ASSETS/LOGO.PNG').kind === 'binary'
         && pathOf('ASSETS/LOGO.PNG').tier === 0,
     ),
-    // Every ignore glob is a negation, so a missing one silently widens discovery.
-    ignoreGlobsCoverEveryDefaultDirectory: flag(
-      ignoredDirectories.every((directory) => ignoreGlobs.has(`!**/${directory}/**`)),
+    // Every exported glob is pinned: a negation is the only thing keeping a directory or an
+    // artifact family out of automatic discovery, so a dropped entry must fail here.
+    ignoreGlobsMatchExportedList: flag(
+      DEFAULT_CONTEXT_IGNORE_GLOBS.length === expectedIgnoreGlobs.length
+        && expectedIgnoreGlobs.every((glob) => ignoreGlobs.has(glob)),
+    ),
+    // A source map and a vendor lockfile are classified by content family, not by the extension set.
+    generatedAndMetadataFamilies: flag(
+      pathOf('web/app.js.map').kind === 'generated'
+        && pathOf('src/queries.autogen.ts').kind === 'generated'
+        && pathOf('cargo.lock').kind === 'metadata'
+        && pathOf('cargo.lock').tier === 1
+        && pathOf('bundle.zip').kind === 'binary',
     ),
 
     // --- content sniffing ---------------------------------------------------------------------
@@ -145,10 +174,16 @@ export async function run() {
     detectsBinaryString: flag(
       isBinaryContent('plain text') === false && isBinaryContent('has\u0000nul') === true,
     ),
-    // Only the first 8192 bytes are sniffed, so a NUL late in a large file is not a binary signal.
+    // The byte branch sniffs exactly the first 8192 bytes: a NUL at index 8191 is detected, a NUL at
+    // index 8192 is past the sample and is not.
     sniffsBinaryHeadOnly: flag(
-      isBinaryContent(new Uint8Array(8192).fill(65)) === false
-        && isBinaryContent(Uint8Array.from([...new Uint8Array(9000).fill(65), 0])) === false,
+      isBinaryContent(Uint8Array.from([...new Uint8Array(8191).fill(65), 0])) === true
+        && isBinaryContent(Uint8Array.from([...new Uint8Array(8192).fill(65), 0, 65])) === false,
+    ),
+    // The string branch scans the whole value, so a NUL far past the byte-sample bound still counts.
+    // Pinned as behaviour, not as a wish: this is where the two representations differ.
+    stringBinaryScansWholeValue: flag(
+      isBinaryContent(`${'a'.repeat(9000)}\u0000`) === true,
     ),
     // A generated banner is recognised in the common comment shapes, including a bare "do not edit"
     // header that no other alternative matches.
@@ -158,8 +193,14 @@ export async function run() {
         && isGeneratedContent('/* machine generated */') === true
         && isGeneratedContent('<!-- do not edit -->') === true,
     ),
+    // The banner is only looked for in the first 8192 characters: a banner starting at 8191 is seen,
+    // one starting at 8192 is not.
+    // The banner is only looked for in the first 8192 characters: a banner ending exactly at 8192 is
+    // seen, and one running one character past that bound is not.
     generatedBannerOnlyAtFileStart: flag(
-      isGeneratedContent(`${'padding line\n'.repeat(1000)}// do not edit`) === false,
+      isGeneratedContent(`${'p'.repeat(8177)}\n// do not edit`) === true
+        && isGeneratedContent(`${'p'.repeat(8178)}\n// do not edit`) === false
+        && isGeneratedContent(`${'p'.repeat(8192)}\n// do not edit`) === false,
     ),
     plainContentIsNotGenerated: flag(isGeneratedContent('const value = 1;\n') === false),
 
@@ -180,7 +221,12 @@ export async function run() {
     // Imports are collected from every supported form and de-duplicated.
     summaryCollectsImports: flag(
       summarizeContextText(importHeavy).imports.join(',')
-        === 'first-package,@scope/second,third-package,fourth-package',
+        === 'first-package,@scope/second,third-package,fourth-package'
+        && summarizeContextText(repeatedImport).imports.join(',') === 'same-package',
+    ),
+    // The export block form contributes its exported names, aliases reduced to the exported name.
+    summaryCollectsExportBlock: flag(
+      summarizeContextText(repeatedImport).exports.join(',') === 'one,two',
     ),
     summaryCollectsExportsAndSymbols: flag(
       summarizeContextText(symbolSource).exports.join(',') === 'alpha,Beta'

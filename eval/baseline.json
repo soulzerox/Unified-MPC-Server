@@ -382,6 +382,7 @@
     "skillResolvesById": 1,
     "skillIdIsCaseSensitive": 1,
     "autoRoutesDiscoveredServer": 1,
+    "autoRouteKeepsLiveName": 1,
     "autoRouteSkipsCoveredServer": 1,
     "autoRouteSkipsNativeProvider": 1,
     "autoRouteKeepsUserConfiguredNative": 1,

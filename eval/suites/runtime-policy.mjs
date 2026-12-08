@@ -87,7 +87,7 @@ export async function run() {
   );
 
   const nativePolicyDropped = configuredPolicies(
-    settings({ policies: [policy({ id: 'native:memory', resourceType: 'server', resourceId: 'memory' })] }),
+    settings({ policies: [policy({ id: 'memory:workspace', resourceType: 'server', resourceId: 'memory' })] }),
   );
   const nativePolicyKept = configuredPolicies(
     settings({
@@ -171,6 +171,9 @@ export async function run() {
   );
 
   const autoRouted = reconcileRuntimePolicies(healthySettings, [server('local-server')], healthySkills);
+  // Discovery reports the spelling it found; the routed entry keeps it, so a consumer resolves the
+  // live server rather than the normalized key.
+  const autoRoutedCase = reconcileRuntimePolicies(healthySettings, [server('Local-Server')], healthySkills);
   const coveredServer = reconcileRuntimePolicies(
     settings({ policies: [policy({ id: 'declared:local', resourceType: 'server', resourceId: 'local-server' })] }),
     [server('local-server')],
@@ -209,9 +212,9 @@ export async function run() {
       keepsUserConfiguredRetiredName: userRetired.some((entry) => entry.id === 'legacy:mandatory:memory') ? 1 : 0,
       // A native provider is not a child server: a stored policy that names one is dropped, because
       // the capability path is what serves it now.
-      dropsNativeProviderPolicy: nativePolicyDropped.some((entry) => entry.id === 'native:memory') ? 0 : 1,
+      dropsNativeProviderPolicy: nativePolicyDropped.some((entry) => entry.resourceId === 'memory') ? 0 : 1,
       // Unless the user really does run a child server under that name.
-      keepsUserConfiguredNativeProvider: nativePolicyKept.some((entry) => entry.id === 'native:memory') ? 1 : 0,
+      keepsUserConfiguredNativeProvider: nativePolicyKept.some((entry) => entry.resourceId === 'memory') ? 1 : 0,
       // An explicit list replaces the defaults rather than merging with them.
       explicitPoliciesReplaceDefaults: explicitOnly.length === 1 && explicitOnly[0].id === 'only:policy' ? 1 : 0,
       // A name already covered by a declared server policy is not pinned twice — and the entry that
@@ -271,6 +274,12 @@ export async function run() {
           && byId(autoRouted, 'auto:server:local-server')?.available === true
           ? 1
           : 0,
+      // The routed entry keeps the live spelling in both fields, not the normalized key.
+      autoRouteKeepsLiveName:
+        byId(autoRoutedCase, 'auto:server:local-server')?.resourceId === 'Local-Server'
+          && byId(autoRoutedCase, 'auto:server:local-server')?.resolvedResourceId === 'Local-Server'
+          ? 1
+          : 0,
       // A server a policy already covers is not auto-routed twice.
       autoRouteSkipsCoveredServer: byId(coveredServer, 'auto:server:local-server') === undefined ? 1 : 0,
       // A native provider is never auto-routed as a child server.
@@ -311,6 +320,7 @@ export async function run() {
         'skillResolvesById',
         'skillIdIsCaseSensitive',
         'autoRoutesDiscoveredServer',
+        'autoRouteKeepsLiveName',
         'autoRouteSkipsCoveredServer',
         'autoRouteSkipsNativeProvider',
         'autoRouteKeepsUserConfiguredNative',

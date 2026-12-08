@@ -112,6 +112,7 @@ export async function run() {
       // Serialising normalises the same way, so a round trip cannot accumulate duplicates or blanks.
       serializesPathList:
         serializePathList(['/a', '/A', ' /b ', '']) === '/a;/b'
+          && serializePathList(['/A', ' b ']) === '/A;b'
           && same(parsePathList(serializePathList(['/a', 'B'])), ['/a', 'B'])
           ? 1
           : 0,
@@ -131,6 +132,9 @@ export async function run() {
           && same(parseStringRecordSetting(undefined), {})
           && same(parseStringRecordSetting('["a"]'), {})
           && same(parseStringRecordSetting('[]'), {})
+          && same(parseStringRecordSetting('"x"'), {})
+          && same(parseStringRecordSetting('5'), {})
+          && same(parseStringRecordSetting('true'), {})
           && same(parseStringRecordSetting('not json'), {})
           && same(parseStringRecordSetting('null'), {})
           ? 1
@@ -143,6 +147,8 @@ export async function run() {
           && same(parseStringRecordSetting('{"a":"   "}'), {})
           && serializeStringRecordSetting({ '': 'x', a: 'y' }) === '{"a":"y"}'
           && serializeStringRecordSetting({ '  ': 'x', a: 'y' }) === '{"a":"y"}'
+          && serializeStringRecordSetting({ a: '   ' }) === '{}'
+          && serializeStringRecordSetting({ A: 'Y' }) === '{"a":"Y"}'
           ? 1
           : 0,
       // Two keys that normalise to the same name resolve to the later value.
@@ -245,9 +251,9 @@ export async function run() {
             write: 'ASK',
             execute: 'DENY',
             dangerous: 'DENY',
-            allowedExecutables: [' a ', 'a', ''],
+            allowedExecutables: [' a ', 'a', '', 'B', ' A ', 'c'],
           }),
-        ), { read: 'ALLOW', write: 'ASK', execute: 'DENY', dangerous: 'DENY', allowedExecutables: ['a'] })
+        ), { read: 'ALLOW', write: 'ASK', execute: 'DENY', dangerous: 'DENY', allowedExecutables: ['a', 'B', 'A', 'c'] })
           && same(
             parseCustomPermissionSettings(serializeCustomPermissionSettings(DEFAULT_CUSTOM_PERMISSION_SETTINGS)),
             DEFAULT_CUSTOM_PERMISSION_SETTINGS,

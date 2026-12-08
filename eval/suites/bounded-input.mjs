@@ -37,11 +37,11 @@ const identity = {
 
 const lengthOf = (value) => readArrayLength(value, 'list');
 
-// An array whose indexed copy is correct but whose iterator yields one extra entry: an
-// implementation that iterates copies three items, the index loop copies two.
+// An array whose indexed copy is correct but whose iterator yields different values — a bounded
+// iterator-based copy is wrong in its values, an unbounded one is also wrong in its length.
 class IteratorTrap extends Array {
   [Symbol.iterator]() {
-    return ['first', 'second', 'third'][Symbol.iterator]();
+    return ['iterator-first', 'iterator-second', 'iterator-third'][Symbol.iterator]();
   }
 }
 
@@ -132,7 +132,8 @@ export async function run() {
       rejectsMissingLength: missing.ok ? 0 : 1,
       copiesBoundedPrefix: prefix.length === 2 && prefix[0] === 'a' && prefix[1] === 'b' ? 1 : 0,
       copiesNothingForZeroLength: emptyCopy.length === 0 ? 1 : 0,
-      // `for...of` on this list throws; the index loop copies both entries.
+      // The iterator yields different values, so a copy that consults it is wrong even when it
+      // respects the bound: the index loop is the only implementation that passes.
       ignoresCustomIterator:
         iteratorCopy.length === 2 && iteratorCopy[0] === 'first' && iteratorCopy[1] === 'second' ? 1 : 0,
       // `slice` on this array returns another `SpeciesTrap`; the index loop returns a plain array.

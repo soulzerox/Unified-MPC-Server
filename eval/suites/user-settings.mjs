@@ -43,12 +43,13 @@ export async function run() {
       // A stored numeric string in range is honoured, whitespace and all.
       acceptsIntegerInRange:
         parseIntegerSetting('30', 5, 5, 60) === 30 && parseIntegerSetting(' 45 ', 5, 5, 60) === 45 ? 1 : 0,
-      // The bounds themselves are inclusive; one step outside each falls back.
+      // The bounds themselves are inclusive; one step outside each falls back. The fallback differs
+      // from both bounds, so an exclusive comparison returns the fallback here instead of the bound.
       pinsIntegerBounds:
-        parseIntegerSetting('5', 5, 5, 60) === 5
-          && parseIntegerSetting('60', 60, 5, 60) === 60
-          && parseIntegerSetting('4', 5, 5, 60) === 5
-          && parseIntegerSetting('61', 60, 5, 60) === 60
+        parseIntegerSetting('10', 3, 0, 10) === 10
+          && parseIntegerSetting('0', 3, 0, 10) === 0
+          && parseIntegerSetting('11', 3, 0, 10) === 3
+          && parseIntegerSetting('-1', 3, 0, 10) === 3
           ? 1
           : 0,
       // A fractional, unparsable or missing value is not rounded, coerced to zero or treated as in
@@ -82,9 +83,13 @@ export async function run() {
           : 0,
 
       // ---- path lists -------------------------------------------------------------------------
-      // Semicolons and both newline forms separate entries, and each entry is trimmed.
+      // Semicolons and both newline forms separate entries, and each entry is trimmed. The separator
+      // set is exact: a comma is part of a path, not a boundary.
       splitsOnSeparators:
-        same(parsePathList(' /a ; /b\r/c\n/d '), ['/a', '/b', '/c', '/d']) ? 1 : 0,
+        same(parsePathList(' /a ; /b\r/c\n/d '), ['/a', '/b', '/c', '/d'])
+          && same(parsePathList('/a,b;/c'), ['/a,b', '/c'])
+          ? 1
+          : 0,
       // Duplicates are dropped case-insensitively, keeping the first spelling, so `A` and `a` cannot
       // both reach the capability root set.
       dedupesCaseInsensitively:
@@ -109,8 +114,9 @@ export async function run() {
       // ---- string record settings -------------------------------------------------------------
       // Keys are trimmed and lowercased, values trimmed, and entries with an empty key or value or a
       // non-string value are dropped.
+      // Only the key is lowercased: a stored value is a path or a command, and its case matters.
       parsesStringRecord:
-        same(parseStringRecordSetting('{" A ":" x ","b":"","c":1}'), { a: 'x' }) ? 1 : 0,
+        same(parseStringRecordSetting('{" A ":" x ","D":"Y","b":"","c":1}'), { a: 'x', d: 'Y' }) ? 1 : 0,
       // Invalid JSON, a JSON array and the literal `null` are all "no settings", not a throw. The
       // array fixture carries an element, so the `isRecord` array guard is what refuses it: `[]`
       // alone would answer `{}` even without that guard.
@@ -171,18 +177,45 @@ export async function run() {
         })
           ? 1
           : 0,
+      // The returned profile is built field by field, so an unknown or retired key cannot be carried
+      // into it, and serialising does not reorder the caller's own executables array.
+      ignoresUnknownProfileKeys:
+        same(parseCustomPermissionSettings('{"read":"DENY","futureKey":"x","retiredKey":true}'), {
+          read: 'DENY',
+          write: 'ASK',
+          execute: 'ASK',
+          dangerous: 'DENY',
+          allowedExecutables: [],
+        })
+          && (() => {
+            const values = ['b', ' a '];
+            serializeCustomPermissionSettings({ ...DEFAULT_CUSTOM_PERMISSION_SETTINGS, allowedExecutables: values });
+            return same(values, ['b', ' a ']);
+          })()
+          ? 1
+          : 0,
       // Decisions are matched case-sensitively, so a lowercase spelling is invalid rather than
       // accepted and upper-cased.
       // `write` is the discriminator, not `read`: its fallback is `ASK`, so an implementation that
       // upper-cases the spelling reports `ALLOW` here and is caught.
+      // A padded spelling is invalid too: trimming before the comparison would accept `" ALLOW "`
+      // as ALLOW, and for `write` that widens a stored permission from ASK.
       decisionCaseSensitive:
         parseCustomPermissionSettings('{"read":"allow"}').read === 'ALLOW'
           && parseCustomPermissionSettings('{"write":"allow"}').write === 'ASK'
+          && parseCustomPermissionSettings(
+            '{"read":"ALLOW","write":" ALLOW ","execute":"ASK","dangerous":"DENY"}',
+          ).write === 'ASK'
           ? 1
           : 0,
       // Executables are filtered to non-empty strings, trimmed and deduplicated.
+      // Entries are trimmed but their case is kept: an executable path is case-sensitive on the
+      // filesystem, and deduplication is exact rather than case-insensitive.
       filtersAllowedExecutables:
-        same(parseCustomPermissionSettings('{"allowedExecutables":[" a ","","b",1,"a"," b "]}').allowedExecutables, ['a', 'b'])
+        same(
+          parseCustomPermissionSettings('{"allowedExecutables":[" a ","","B",1,"a"," b "]}').allowedExecutables,
+          ['a', 'B', 'b'],
+        )
           ? 1
           : 0,
       // A non-array value means "no executables", not a string split into characters.
@@ -237,7 +270,8 @@ export async function run() {
       // The key map is the storage contract: a renamed key silently loses the user's setting, so
       // every one of the 30 names is pinned, not just the count and a sample.
       pinsSettingKeys:
-        same(USER_SETTING_KEYS, {
+        Object.isFrozen(USER_SETTING_KEYS)
+          && same(USER_SETTING_KEYS, {
           customPermissionProfile: 'custom_permission_profile',
           desktopFullBypassAll: 'desktop_full_bypass_all',
           stdioFullBypassAll: 'stdio_full_bypass_all',
@@ -308,6 +342,7 @@ export async function run() {
         'defaultsPermissionProfile',
         'keepsValidDecisions',
         'fallsBackPerField',
+        'ignoresUnknownProfileKeys',
         'decisionCaseSensitive',
         'filtersAllowedExecutables',
         'defaultsExecutablesWhenNotArray',

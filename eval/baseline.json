@@ -636,6 +636,7 @@
     "defaultsPermissionProfile": 1,
     "keepsValidDecisions": 1,
     "fallsBackPerField": 1,
+    "ignoresUnknownProfileKeys": 1,
     "decisionCaseSensitive": 1,
     "filtersAllowedExecutables": 1,
     "defaultsExecutablesWhenNotArray": 1,

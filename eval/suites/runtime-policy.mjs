@@ -137,14 +137,29 @@ export async function run() {
   const thaiRagDiscovered = reconcileRuntimePolicies(healthySettings, [server('thai-rag-mcp')], healthySkills);
 
   const explicitOnly = configuredPolicies(settings({ policies: [policy({ id: 'only:policy' })] }));
+  // The two sides of the comparison are spelled differently on purpose — '  Custom-Server  '
+  // declared, ' CUSTOM-SERVER ' pinned — so a comparison that normalizes neither side, or only one,
+  // keeps the duplicate pin and fails.
   const deduped = configuredPolicies(
     settings({
       policies: [policy({ id: 'declared:custom', resourceType: 'server', resourceId: '  Custom-Server  ' })],
-      mandatoryMcpServers: ['  Custom-Server  '],
+      mandatoryMcpServers: [' CUSTOM-SERVER '],
+    }),
+  );
+  // Only a *server* policy covers a server name: a capability that happens to be named like the
+  // mandatory server must not suppress its pin. Dropping the `resourceType === 'server'` filter when
+  // the covered set is built loses this entry entirely.
+  const nonServerCover = configuredPolicies(
+    settings({
+      policies: [
+        policy({ id: 'cap:server-name', resourceType: 'capability', resourceId: 'custom-server', requiredCapabilities: ['rag_recall'] }),
+        policy({ id: 'skill:server-name', resourceType: 'skill', resourceId: 'other-server' }),
+      ],
+      mandatoryMcpServers: ['custom-server', 'other-server'],
     }),
   );
   const blankNames = configuredPolicies(settings({ mandatoryMcpServers: ['   ', ''] }));
-  const repeatedNames = configuredPolicies(settings({ mandatoryMcpServers: ['custom-server', 'custom-server'] }));
+  const repeatedNames = configuredPolicies(settings({ mandatoryMcpServers: ['custom-server', ' CUSTOM-Server '] }));
 
   const ready = reconcileRuntimePolicies(healthySettings, [], healthySkills);
   const missingMandatorySkill = reconcileRuntimePolicies(healthySettings, [], []);
@@ -229,6 +244,19 @@ export async function run() {
     [server(' Local-Server ')],
     healthySkills,
   );
+  // The same coverage rule, from the other side: a capability or skill named like a discovered
+  // server does not cover it, so it is still auto-routed. Dropping the type filter when the covered
+  // set is built silently stops both of these from being routed at all.
+  const nonServerCoverDiscovered = reconcileRuntimePolicies(
+    settings({
+      policies: [
+        policy({ id: 'cap:local-name', resourceType: 'capability', resourceId: 'local-server', requiredCapabilities: ['rag_recall'] }),
+        policy({ id: 'skill:remote-name', resourceType: 'skill', resourceId: 'remote-server' }),
+      ],
+    }),
+    [server('local-server'), server('remote-server')],
+    healthySkills,
+  );
   // Another child server is configured, but not this one, so the provider stays unrouted.
   const nativeDiscovered = reconcileRuntimePolicies(
     settings({ extraMcpServers: { unrelated: { command: 'node' } } }),
@@ -289,6 +317,13 @@ export async function run() {
       // A name already covered by a declared server policy is not pinned twice — and the entry that
       // survives is the declared one, not a legacy pin that displaced it.
       dedupesAgainstDeclaredServer: deduped.length === 1 && deduped[0].id === 'declared:custom' ? 1 : 0,
+      // A cover is only a cover when it is a server policy: the capability and the skill here carry
+      // the mandatory servers' names, and both pins must still be emitted.
+      onlyServerPoliciesCoverServerNames:
+        nonServerCover.length === 4
+          && ids(nonServerCover).join(',') === 'cap:server-name,skill:server-name,legacy:mandatory:custom-server,legacy:mandatory:other-server'
+          ? 1
+          : 0,
       // The same name listed twice is still one pin.
       dedupesRepeatedNames:
         repeatedNames.filter((entry) => entry.id.startsWith('legacy:mandatory:')).length === 1 ? 1 : 0,
@@ -323,6 +358,7 @@ export async function run() {
       // one is the whole difference between these two fixtures.
       capabilityNeedsEveryRequirement:
         byId(unknownCapability, 'cap:unknown')?.available === false
+          && byId(unknownCapability, 'cap:unknown')?.resolvedResourceId === undefined
           && byId(knownCapability, 'cap:known')?.available === true
           ? 1
           : 0,
@@ -363,6 +399,14 @@ export async function run() {
           && byId(coveredServer, 'declared:local')?.resolvedResourceId === ' Local-Server '
           ? 1
           : 0,
+      // Coverage is typed here too: a capability named like one server and a skill named like
+      // another leave both discovered servers routable.
+      autoRouteIgnoresNonServerCovers:
+        byId(nonServerCoverDiscovered, 'auto:server:local-server')?.source === 'discovered'
+          && byId(nonServerCoverDiscovered, 'auto:server:remote-server')?.source === 'discovered'
+          && ids(nonServerCoverDiscovered.policies).filter((id) => id.startsWith('auto:server:')).length === 2
+          ? 1
+          : 0,
       // A native provider is never auto-routed as a child server, whatever its spelling.
       autoRouteSkipsNativeProvider:
         nativeDiscovered.policies.some((entry) => entry.id.startsWith('auto:server:') && entry.id.slice('auto:server:'.length).trim().toLowerCase() === 'memory')
@@ -393,6 +437,7 @@ export async function run() {
         'keepsUserConfiguredNativeProviderCaseInsensitively',
         'explicitPoliciesReplaceDefaults',
         'dedupesAgainstDeclaredServer',
+        'onlyServerPoliciesCoverServerNames',
         'dedupesRepeatedNames',
         'ignoresBlankNames',
         'readyWhenMandatoryNonServerAvailable',
@@ -411,6 +456,7 @@ export async function run() {
         'autoRoutesDiscoveredServer',
         'autoRouteKeepsLiveName',
         'autoRouteSkipsCoveredServer',
+        'autoRouteIgnoresNonServerCovers',
         'autoRouteSkipsNativeProvider',
         'autoRouteKeepsUserConfiguredNative',
         'autoRouteSkipsExcludedServer',

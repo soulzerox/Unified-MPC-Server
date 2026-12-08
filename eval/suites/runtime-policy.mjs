@@ -1,0 +1,265 @@
+/**
+ * Runtime policy reconciliation (#131, #140 runtime-policy suite).
+ *
+ * `runtime-policy.ts` turns persisted extension settings into the policy list the prompt carries:
+ * which defaults survive, which legacy mandatory servers are still pinned, which resources are
+ * available, and what the `ready` verdict is. Nothing else asserts that shape, and every rule here
+ * is a decision — a retired name that comes back, a native provider that gets pinned as a child, a
+ * mandatory server that blocks readiness — so each one is pinned.
+ *
+ * Every metric is an invariant: a wrong rule turns a `1` into a `0`.
+ */
+
+import { configuredPolicies, reconcileRuntimePolicies } from '../../packages/extensions/dist/index.js';
+
+export const name = 'runtime-policy';
+
+const settings = (overrides = {}) => ({
+  mode: 'allowlist',
+  disabledServers: [],
+  enabledServers: [],
+  disabledSkillRoots: [],
+  extraSkillRoots: [],
+  extraMcpServers: {},
+  mandatoryMcpServers: [],
+  ...overrides,
+});
+
+const server = (name, overrides = {}) => ({
+  name,
+  source: 'config',
+  enabled: true,
+  excluded: false,
+  config: { command: 'node' },
+  ...overrides,
+});
+
+const skill = (id, name = id) => ({
+  id,
+  name,
+  description: '',
+  source: 'bundled',
+  trustTier: 'bundled',
+  rootPath: '/skills',
+  skillPath: `/skills/${id}/SKILL.md`,
+});
+
+const policy = (overrides) => ({
+  id: 'custom:policy',
+  resourceId: 'custom-resource',
+  resourceType: 'skill',
+  mandatory: false,
+  enforcement: 'ON_DEMAND',
+  directive: 'A custom policy.',
+  ...overrides,
+});
+
+const ids = (policies) => policies.map((entry) => entry.id);
+const byId = (snapshot, id) => snapshot.policies.find((entry) => entry.id === id);
+
+// The default set needs the ask-matt skill and every native capability to be available, so these
+// two fixtures are what a healthy installation looks like.
+const healthySkills = [skill('ask-matt')];
+const healthySettings = settings();
+
+export async function run() {
+  const defaults = configuredPolicies(healthySettings);
+
+  const retiredNames = configuredPolicies(settings({ mandatoryMcpServers: ['memory', 'thai-rag-mcp', 'godkiller'] }));
+  const legacyPin = configuredPolicies(settings({ mandatoryMcpServers: ['  Custom-Server  '] }));
+  const legacyPinned = legacyPin.find((entry) => entry.id === 'legacy:mandatory:custom-server');
+
+  // A retired name the user also declares as their own server is their configuration, not the
+  // built-in topology, so it is pinned again.
+  const userRetired = configuredPolicies(
+    settings({ mandatoryMcpServers: ['memory'], extraMcpServers: { memory: { command: 'node' } } }),
+  );
+
+  const nativePolicyDropped = configuredPolicies(
+    settings({ policies: [policy({ id: 'native:memory', resourceType: 'server', resourceId: 'memory' })] }),
+  );
+  const nativePolicyKept = configuredPolicies(
+    settings({
+      policies: [policy({ id: 'native:memory', resourceType: 'server', resourceId: 'memory' })],
+      extraMcpServers: { memory: { command: 'node' } },
+    }),
+  );
+
+  const explicitOnly = configuredPolicies(settings({ policies: [policy({ id: 'only:policy' })] }));
+  const deduped = configuredPolicies(
+    settings({
+      policies: [policy({ id: 'declared:custom', resourceType: 'server', resourceId: 'custom-server' })],
+      mandatoryMcpServers: ['custom-server'],
+    }),
+  );
+  const blankNames = configuredPolicies(settings({ mandatoryMcpServers: ['   ', ''] }));
+
+  const ready = reconcileRuntimePolicies(healthySettings, [], healthySkills);
+  const missingMandatorySkill = reconcileRuntimePolicies(healthySettings, [], []);
+  const missingMandatoryServer = reconcileRuntimePolicies(
+    settings({ mandatoryMcpServers: ['custom-server'] }),
+    [],
+    healthySkills,
+  );
+
+  const excludedServer = reconcileRuntimePolicies(
+    settings({ mandatoryMcpServers: ['custom-server'] }),
+    [server('custom-server', { excluded: true, exclusionReason: 'policy' })],
+    healthySkills,
+  );
+  const disabledServer = reconcileRuntimePolicies(
+    settings({ mandatoryMcpServers: ['custom-server'] }),
+    [server('custom-server', { enabled: false })],
+    healthySkills,
+  );
+  // A live server keeps its own spelling; the pin matches case-insensitively.
+  const renamedServer = reconcileRuntimePolicies(
+    settings({ mandatoryMcpServers: ['custom-server'] }),
+    [server('Custom-Server')],
+    healthySkills,
+  );
+
+  const unknownCapability = reconcileRuntimePolicies(
+    settings({
+      policies: [policy({ id: 'cap:unknown', resourceType: 'capability', requiredCapabilities: ['rag_recall', 'not_a_capability'] })],
+    }),
+    [],
+    healthySkills,
+  );
+  const knownCapability = reconcileRuntimePolicies(
+    settings({
+      policies: [policy({ id: 'cap:known', resourceType: 'capability', resourceId: 'Custom-Resource', requiredCapabilities: ['rag_recall', 'rag_remember'] })],
+    }),
+    [],
+    healthySkills,
+  );
+  const skillByName = reconcileRuntimePolicies(
+    settings({ policies: [policy({ id: 'skill:by-name', resourceId: 'Ask-Matt' })] }),
+    [],
+    healthySkills,
+  );
+
+  const autoRouted = reconcileRuntimePolicies(healthySettings, [server('local-server')], healthySkills);
+  const coveredServer = reconcileRuntimePolicies(
+    settings({ policies: [policy({ id: 'declared:local', resourceType: 'server', resourceId: 'local-server' })] }),
+    [server('local-server')],
+    healthySkills,
+  );
+  const nativeDiscovered = reconcileRuntimePolicies(healthySettings, [server('memory')], healthySkills);
+  const excludedDiscovered = reconcileRuntimePolicies(healthySettings, [server('local-server', { excluded: true })], healthySkills);
+  const userNativeDiscovered = reconcileRuntimePolicies(
+    settings({ extraMcpServers: { memory: { command: 'node' } } }),
+    [server('memory')],
+    healthySkills,
+  );
+
+  return {
+    metrics: {
+      // The default set survives when the document predates the policies field, so an upgraded
+      // installation keeps its guidance without a migration writing it back.
+      keepsDefaultPolicies: defaults.length === 8 && ids(defaults).includes('session-start:ask-matt') ? 1 : 0,
+      // A retired built-in name never synthesizes a mandatory pin again.
+      retiredNamesNeverPinned: retiredNames.some((entry) => entry.id.startsWith('legacy:mandatory:')) ? 0 : 1,
+      // A name that is not a retired built-in is still pinned, and the pin carries the session
+      // enforcement and names the server the user asked for.
+      synthesizesLegacyPin:
+        legacyPinned !== undefined
+          && legacyPinned.mandatory === true
+          && legacyPinned.enforcement === 'EVERY_SESSION'
+          && legacyPinned.resourceId === 'Custom-Server'
+          ? 1
+          : 0,
+      // Trimming and lowercasing is what makes the pin match a declared name later; the spelling
+      // the user wrote is preserved in `resourceId`.
+      trimsAndLowercasesNames:
+        legacyPinned !== undefined && legacyPinned.resourceId === 'Custom-Server' && legacyPin.length === 9 ? 1 : 0,
+      // A retired name the user also configures as their own server is their configuration.
+      keepsUserConfiguredRetiredName: userRetired.some((entry) => entry.id === 'legacy:mandatory:memory') ? 1 : 0,
+      // A native provider is not a child server: a stored policy that names one is dropped, because
+      // the capability path is what serves it now.
+      dropsNativeProviderPolicy: nativePolicyDropped.some((entry) => entry.id === 'native:memory') ? 0 : 1,
+      // Unless the user really does run a child server under that name.
+      keepsUserConfiguredNativeProvider: nativePolicyKept.some((entry) => entry.id === 'native:memory') ? 1 : 0,
+      // An explicit list replaces the defaults rather than merging with them.
+      explicitPoliciesReplaceDefaults: explicitOnly.length === 1 && explicitOnly[0].id === 'only:policy' ? 1 : 0,
+      // A name already covered by a declared server policy is not pinned twice.
+      dedupesAgainstDeclaredServer: deduped.length === 1 ? 1 : 0,
+      // Blank names are not servers.
+      ignoresBlankNames: blankNames.length === 8 ? 1 : 0,
+      // Ready means every mandatory non-server policy resolved: the default skill is present and
+      // the native capabilities exist.
+      readyWhenMandatoryNonServerAvailable: ready.ready === true ? 1 : 0,
+      // A mandatory skill the installation does not have blocks readiness.
+      missingMandatorySkillBlocksReady: missingMandatorySkill.ready === false ? 1 : 0,
+      // A mandatory *server* is not part of the ready verdict: the child MCP connection is reported
+      // separately, and a missing one must not make the whole policy list unready.
+      missingMandatoryServerKeepsReady: missingMandatoryServer.ready === true ? 1 : 0,
+      // Availability of a server policy is the live connection state, not the stored setting alone.
+      serverUnavailableWhenExcluded:
+        byId(excludedServer, 'legacy:mandatory:custom-server')?.available === false ? 1 : 0,
+      serverUnavailableWhenDisabled:
+        byId(disabledServer, 'legacy:mandatory:custom-server')?.available === false ? 1 : 0,
+      // A matched server contributes its own name, so a consumer resolves the live resource.
+      serverResolvesLiveName:
+        byId(renamedServer, 'legacy:mandatory:custom-server')?.resolvedResourceId === 'Custom-Server' ? 1 : 0,
+      // A capability policy is available only when every capability it names exists; the unknown
+      // one is the whole difference between these two fixtures.
+      capabilityNeedsEveryRequirement:
+        byId(unknownCapability, 'cap:unknown')?.available === false
+          && byId(knownCapability, 'cap:known')?.available === true
+          ? 1
+          : 0,
+      // An available capability policy resolves to the native resource id, so a consumer routes to
+      // the capability rather than to a child server.
+      capabilityResolvesNativeId: byId(knownCapability, 'cap:known')?.resolvedResourceId === 'native:Custom-Resource' ? 1 : 0,
+      // A skill policy matches by id or by name, case-insensitively, and resolves to the id.
+      skillResolvesByName: byId(skillByName, 'skill:by-name')?.resolvedResourceId === 'ask-matt' ? 1 : 0,
+      // A discovered server nobody declared is auto-routed instead of silently ignored.
+      autoRoutesDiscoveredServer:
+        byId(autoRouted, 'auto:server:local-server')?.enforcement === 'AUTO_ROUTE'
+          && byId(autoRouted, 'auto:server:local-server')?.available === true
+          ? 1
+          : 0,
+      // A server a policy already covers is not auto-routed twice.
+      autoRouteSkipsCoveredServer: byId(coveredServer, 'auto:server:local-server') === undefined ? 1 : 0,
+      // A native provider is never auto-routed as a child server.
+      autoRouteSkipsNativeProvider: byId(nativeDiscovered, 'auto:server:memory') === undefined ? 1 : 0,
+      // Unless the user configures it, which is the same exception the configured path makes.
+      autoRouteKeepsUserConfiguredNative: byId(userNativeDiscovered, 'auto:server:memory') !== undefined ? 1 : 0,
+      // An excluded server is not routed.
+      autoRouteSkipsExcludedServer: byId(excludedDiscovered, 'auto:server:local-server') === undefined ? 1 : 0,
+      // Priority is positional over the final list, so a consumer that sorts by it sees one order.
+      prioritiesAreSequential:
+        autoRouted.policies.every((entry, index) => entry.priority === `P${index + 1}`) ? 1 : 0,
+    },
+    direction: Object.fromEntries(
+      [
+        'keepsDefaultPolicies',
+        'retiredNamesNeverPinned',
+        'synthesizesLegacyPin',
+        'trimsAndLowercasesNames',
+        'keepsUserConfiguredRetiredName',
+        'dropsNativeProviderPolicy',
+        'keepsUserConfiguredNativeProvider',
+        'explicitPoliciesReplaceDefaults',
+        'dedupesAgainstDeclaredServer',
+        'ignoresBlankNames',
+        'readyWhenMandatoryNonServerAvailable',
+        'missingMandatorySkillBlocksReady',
+        'missingMandatoryServerKeepsReady',
+        'serverUnavailableWhenExcluded',
+        'serverUnavailableWhenDisabled',
+        'serverResolvesLiveName',
+        'capabilityNeedsEveryRequirement',
+        'capabilityResolvesNativeId',
+        'skillResolvesByName',
+        'autoRoutesDiscoveredServer',
+        'autoRouteSkipsCoveredServer',
+        'autoRouteSkipsNativeProvider',
+        'autoRouteKeepsUserConfiguredNative',
+        'autoRouteSkipsExcludedServer',
+        'prioritiesAreSequential',
+      ].map((metric) => [metric, 'higher']),
+    ),
+  };
+}

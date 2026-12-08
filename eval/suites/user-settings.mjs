@@ -111,13 +111,22 @@ export async function run() {
       // non-string value are dropped.
       parsesStringRecord:
         same(parseStringRecordSetting('{" A ":" x ","b":"","c":1}'), { a: 'x' }) ? 1 : 0,
-      // Invalid JSON, a JSON array and the literal `null` are all "no settings", not a throw.
+      // Invalid JSON, a JSON array and the literal `null` are all "no settings", not a throw. The
+      // array fixture carries an element, so the `isRecord` array guard is what refuses it: `[]`
+      // alone would answer `{}` even without that guard.
       ignoresInvalidRecordJson:
         same(parseStringRecordSetting(''), {})
           && same(parseStringRecordSetting(null), {})
+          && same(parseStringRecordSetting('["a"]'), {})
           && same(parseStringRecordSetting('[]'), {})
           && same(parseStringRecordSetting('not json'), {})
           && same(parseStringRecordSetting('null'), {})
+          ? 1
+          : 0,
+      // Both helpers drop a blank key, so a blank entry must not survive either direction.
+      dropsBlankRecordKeys:
+        same(parseStringRecordSetting('{"":"x","a":"y"}'), { a: 'y' })
+          && serializeStringRecordSetting({ '': 'x', a: 'y' }) === '{"a":"y"}'
           ? 1
           : 0,
       // Two keys that normalise to the same name resolve to the later value.
@@ -225,22 +234,49 @@ export async function run() {
           && DEFAULT_CODEX_TOOLS_ENABLED === false
           ? 1
           : 0,
-      // The key map is the storage contract: a renamed key silently loses the user's setting, so the
-      // exact strings and the count are pinned.
+      // The key map is the storage contract: a renamed key silently loses the user's setting, so
+      // every one of the 30 names is pinned, not just the count and a sample.
       pinsSettingKeys:
-        Object.keys(USER_SETTING_KEYS).length === 30
-          && USER_SETTING_KEYS.capabilityRoots === 'capability_roots'
-          && USER_SETTING_KEYS.closeBehavior === 'close_behavior'
-          && USER_SETTING_KEYS.httpWorkspaceSelection === 'http_workspace_selection_v1'
-          && USER_SETTING_KEYS.repositoryMergePolicies === 'repository_merge_policies_v1'
-          && USER_SETTING_KEYS.guardedMergeProviderServer === 'guarded_merge_provider_server_v1'
-          && USER_SETTING_KEYS.toolAvailability === 'tool_availability_v1'
+        same(USER_SETTING_KEYS, {
+          customPermissionProfile: 'custom_permission_profile',
+          desktopFullBypassAll: 'desktop_full_bypass_all',
+          stdioFullBypassAll: 'stdio_full_bypass_all',
+          mcpCallTimeoutMs: 'mcp_call_timeout_ms',
+          mcpIdleTimeoutMs: 'mcp_idle_timeout_ms',
+          processTimeoutMs: 'process_timeout_ms',
+          mcpPollWaitSeconds: 'mcp_poll_wait_seconds',
+          shellSynchronousWaitSeconds: 'shell_synchronous_wait_seconds',
+          capabilityRoots: 'capability_roots',
+          pdfProviderPath: 'pdf_provider_path',
+          thaiRagProviderPath: 'thai_rag_provider_path',
+          lspCommands: 'lsp_commands',
+          mcpHttpPort: 'mcp_http_port',
+          httpWorkspaceSelection: 'http_workspace_selection_v1',
+          preferredWorkspaceGoals: 'preferred_workspace_goals_v1',
+          codexToolsEnabled: 'codex_tools_enabled',
+          ponytailMode: 'ponytail_mode',
+          toolAvailability: 'tool_availability_v1',
+          repositoryMergePolicies: 'repository_merge_policies_v1',
+          guardedMergeProviderServer: 'guarded_merge_provider_server_v1',
+          updateAutoCheck: 'update_auto_check',
+          updateCheckOnStartup: 'update_check_on_startup',
+          updateIntervalMinutes: 'update_interval_minutes',
+          updateAutoDownload: 'update_auto_download',
+          closeBehavior: 'close_behavior',
+          launchAtStartup: 'launch_at_startup',
+          startMinimized: 'start_minimized',
+          tunnelAutoReconnect: 'tunnel_auto_reconnect',
+          tunnelMaxAutoRestarts: 'tunnel_max_auto_restarts',
+          recoveryRetentionDays: 'recovery_retention_days',
+        })
           ? 1
           : 0,
       // The default profile is a frozen literal with the exact four decisions and no executables; a
-      // default that drifts permissive would widen what an unconfigured install may do.
+      // default that drifts permissive would widen what an unconfigured install may do. The nested
+      // list is frozen too, so a caller cannot widen the shared default in place.
       pinsDefaultProfile:
         Object.isFrozen(DEFAULT_CUSTOM_PERMISSION_SETTINGS)
+          && Object.isFrozen(DEFAULT_CUSTOM_PERMISSION_SETTINGS.allowedExecutables)
           && same(DEFAULT_CUSTOM_PERMISSION_SETTINGS, {
             read: 'ALLOW',
             write: 'ASK',
@@ -266,6 +302,7 @@ export async function run() {
         'serializesPathList',
         'parsesStringRecord',
         'ignoresInvalidRecordJson',
+        'dropsBlankRecordKeys',
         'lastNormalizedKeyWins',
         'serializesStringRecord',
         'defaultsPermissionProfile',

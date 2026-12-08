@@ -630,6 +630,7 @@
     "serializesPathList": 1,
     "parsesStringRecord": 1,
     "ignoresInvalidRecordJson": 1,
+    "dropsBlankRecordKeys": 1,
     "lastNormalizedKeyWins": 1,
     "serializesStringRecord": 1,
     "defaultsPermissionProfile": 1,

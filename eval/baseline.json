@@ -386,6 +386,7 @@
     "autoRouteSkipsNativeProvider": 1,
     "autoRouteKeepsUserConfiguredNative": 1,
     "autoRouteSkipsExcludedServer": 1,
+    "autoRouteSkipsDisabledServer": 1,
     "prioritiesAreSequential": 1
   },
   "sandbox-containment": {

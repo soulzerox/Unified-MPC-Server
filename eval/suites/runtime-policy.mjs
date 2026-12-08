@@ -57,6 +57,17 @@ const policy = (overrides) => ({
 const ids = (policies) => policies.map((entry) => entry.id);
 const byId = (snapshot, id) => snapshot.policies.find((entry) => entry.id === id);
 
+const DEFAULT_IDS = [
+  'session-start:ask-matt',
+  'memory:workspace-selective',
+  'code:pre-edit-context',
+  'code-safety:godkiller',
+  'optional:sequentialthinking',
+  'optional:context7',
+  'optional:filesystem',
+  'optional:ui-skills',
+];
+
 // The default set needs the ask-matt skill and every native capability to be available, so these
 // two fixtures are what a healthy installation looks like.
 const healthySkills = [skill('ask-matt')];
@@ -140,7 +151,7 @@ export async function run() {
     healthySkills,
   );
   const skillByName = reconcileRuntimePolicies(
-    settings({ policies: [policy({ id: 'skill:by-name', resourceId: 'Ask-Matt' })] }),
+    settings({ policies: [policy({ id: 'skill:by-name', resourceId: 'ask-matt' })] }),
     [],
     [skill('by-name-id', 'Ask-Matt')],
   );
@@ -167,6 +178,7 @@ export async function run() {
   );
   const nativeDiscovered = reconcileRuntimePolicies(healthySettings, [server('memory')], healthySkills);
   const excludedDiscovered = reconcileRuntimePolicies(healthySettings, [server('local-server', { excluded: true })], healthySkills);
+  const disabledDiscovered = reconcileRuntimePolicies(healthySettings, [server('local-server', { enabled: false })], healthySkills);
   const userNativeDiscovered = reconcileRuntimePolicies(
     settings({ extraMcpServers: { memory: { command: 'node' } } }),
     [server('memory')],
@@ -177,7 +189,7 @@ export async function run() {
     metrics: {
       // The default set survives when the document predates the policies field, so an upgraded
       // installation keeps its guidance without a migration writing it back.
-      keepsDefaultPolicies: defaults.length === 8 && ids(defaults).includes('session-start:ask-matt') ? 1 : 0,
+      keepsDefaultPolicies: ids(defaults).join(',') === DEFAULT_IDS.join(',') ? 1 : 0,
       // A retired built-in name never synthesizes a mandatory pin again.
       retiredNamesNeverPinned: retiredNames.some((entry) => entry.id.startsWith('legacy:mandatory:')) ? 0 : 1,
       // A name that is not a retired built-in is still pinned, and the pin carries the session
@@ -192,7 +204,7 @@ export async function run() {
       // Trimming and lowercasing is what makes the pin match a declared name later; the spelling
       // the user wrote is preserved in `resourceId`.
       trimsAndLowercasesNames:
-        legacyPinned !== undefined && legacyPinned.resourceId === 'Custom-Server' && legacyPin.length === 9 ? 1 : 0,
+        legacyPinned !== undefined && legacyPinned.id === 'legacy:mandatory:custom-server' && legacyPinned.resourceId === 'Custom-Server' ? 1 : 0,
       // A retired name the user also configures as their own server is their configuration.
       keepsUserConfiguredRetiredName: userRetired.some((entry) => entry.id === 'legacy:mandatory:memory') ? 1 : 0,
       // A native provider is not a child server: a stored policy that names one is dropped, because
@@ -209,7 +221,7 @@ export async function run() {
       dedupesRepeatedNames:
         repeatedNames.filter((entry) => entry.id.startsWith('legacy:mandatory:')).length === 1 ? 1 : 0,
       // Blank names are not servers.
-      ignoresBlankNames: blankNames.length === 8 ? 1 : 0,
+      ignoresBlankNames: blankNames.some((entry) => entry.id.startsWith('legacy:mandatory:')) ? 0 : 1,
       // Ready means every mandatory non-server policy resolved: the default skill is present and
       // the native capabilities exist.
       readyWhenMandatoryNonServerAvailable: ready.ready === true ? 1 : 0,
@@ -267,6 +279,8 @@ export async function run() {
       autoRouteKeepsUserConfiguredNative: byId(userNativeDiscovered, 'auto:server:memory') !== undefined ? 1 : 0,
       // An excluded server is not routed.
       autoRouteSkipsExcludedServer: byId(excludedDiscovered, 'auto:server:local-server') === undefined ? 1 : 0,
+      // Nor is a disabled one: discovery reports it, but the policy list must not route to it.
+      autoRouteSkipsDisabledServer: byId(disabledDiscovered, 'auto:server:local-server') === undefined ? 1 : 0,
       // Priority is positional over the final list, so a consumer that sorts by it sees one order.
       prioritiesAreSequential:
         autoRouted.policies.every((entry, index) => entry.priority === `P${index + 1}`) ? 1 : 0,
@@ -301,6 +315,7 @@ export async function run() {
         'autoRouteSkipsNativeProvider',
         'autoRouteKeepsUserConfiguredNative',
         'autoRouteSkipsExcludedServer',
+        'autoRouteSkipsDisabledServer',
         'prioritiesAreSequential',
       ].map((metric) => [metric, 'higher']),
     ),

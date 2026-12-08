@@ -46,16 +46,20 @@ const specifier = (value) => ({ specifier: value, kind: 'static', startLine: 1 }
 
 // `b.ts` writes the extension it imports, `c.ts` omits it, `d.ts` uses the repo-relative sibling
 // form. Each one has to find `a.ts` even though the stored path carries an extension.
+// `e.ts` and `f.ts` name something else that merely starts like the target, so a matcher that
+// answered "yes" too easily is visible, not just one that answered "no" too often.
 const dependents = [
   record('a.ts'),
   record('b.ts', { imports: [specifier('./a.js')] }),
   record('c.ts', { imports: [specifier('./a')] }),
   record('d.ts', { imports: [specifier('../a')] }),
+  record('e.ts', { imports: [specifier('./ab')] }),
+  record('f.ts', { imports: [specifier('./a.json')] }),
 ];
 
 const dependentPaths = (path) => {
   const report = dependentsOf(dependents, { path, limit: 20 });
-  return report.ok ? report.value.items.map((hit) => hit.path) : [report.message];
+  return report.ok ? report.value.items.map((hit) => hit.path) : [report.error.message];
 };
 
 // A changed `src/a.mts` with all four test-convention siblings present, a changed `lib/b.js` with
@@ -63,6 +67,7 @@ const dependentPaths = (path) => {
 // as a wrong hit. Two extensions, so a lookup that hardcoded one is visible.
 const reviewRecords = [
   record('src/a.mts'),
+  record('src/a.mts.test.mts'),
   record('src/a.test.mts'),
   record('src/a.spec.mts'),
   record('src/__tests__/a.test.mts'),
@@ -83,7 +88,11 @@ const reviewFor = (path) => {
     limit: 50,
   });
   const related = report.ok ? (report.value.targets[0]?.related ?? []) : [];
-  return { ok: report.ok, conventions: related.filter((hit) => hit.detail === 'path-convention') };
+  return {
+    ok: report.ok,
+    targets: report.ok ? report.value.targets.length : 0,
+    conventions: related.filter((hit) => hit.detail === 'path-convention'),
+  };
 };
 
 export async function run() {
@@ -136,16 +145,29 @@ export async function run() {
       matchesExtensionlessSpecifier: dependentPaths('a.ts').includes('c.ts') ? 1 : 0,
       // A specifier may climb out of its own directory, so the leading `../` segments go too.
       matchesParentRelativeSpecifier: dependentPaths('a.ts').includes('d.ts') ? 1 : 0,
+      // A neighbouring name that only looks similar is not a dependent: a matcher that answered
+      // "yes" for every specifier would show up here.
+      rejectsUnrelatedSpecifier:
+        !dependentPaths('a.ts').includes('e.ts') && !dependentPaths('a.ts').includes('f.ts') ? 1 : 0,
       // Review-side convention lookup shares the pattern: the candidate keeps the real extension,
-      // in the same directory and under `__tests__`.
-      testConventionKeepsExtension: mtsReview.ok && mtsReview.conventions.length === 4 ? 1 : 0,
+      // in the same directory and under `__tests__`, and the unstripped `a.mts.test.mts` is not one
+      // of them even though that file exists.
+      testConventionKeepsExtension:
+        mtsReview.ok
+          && mtsReview.conventions.length === 4
+          && !mtsReview.conventions.some((hit) => hit.path === 'src/a.mts.test.mts')
+          ? 1
+          : 0,
       // The same derivation for a different extension, so a lookup that hardcoded `.mts` cannot
       // pass on the first metric alone.
       testConventionKeepsJsExtension: jsReview.ok && jsReview.conventions.length === 2 ? 1 : 0,
-      // A non-source change has no test convention at all, even when a lookalike file exists, and a
-      // refused review call is not evidence of that.
+      // A non-source change has no test convention at all, even when a lookalike file exists. The
+      // change must have been examined, so neither a refused call nor an empty target list reads as
+      // "no convention".
       testConventionNeedsSourcePath:
-        markdownReview.ok && markdownReview.conventions.length === 0 ? 1 : 0,
+        markdownReview.ok && markdownReview.targets === 1 && markdownReview.conventions.length === 0
+          ? 1
+          : 0,
     },
     direction: Object.fromEntries(
       [
@@ -163,6 +185,7 @@ export async function run() {
         'matchesWrittenExtension',
         'matchesExtensionlessSpecifier',
         'matchesParentRelativeSpecifier',
+        'rejectsUnrelatedSpecifier',
         'testConventionKeepsExtension',
         'testConventionKeepsJsExtension',
         'testConventionNeedsSourcePath',

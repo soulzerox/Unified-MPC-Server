@@ -100,6 +100,8 @@
     "saturatesAtLimitPlusOne": 1,
     "returnsExactAtBoundary": 1,
     "saturatesOneByteBelow": 1,
+    "stopsStringScanAtLimit": 1,
+    "pinsZeroLimit": 1,
     "saturatesExactlyWhenNested": 1,
     "floorsFractionalLimit": 1,
     "treatsNegativeLimitAsUnbounded": 1,

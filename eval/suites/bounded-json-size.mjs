@@ -175,6 +175,18 @@ export async function run() {
       returnsExactAtBoundary: estimateJsonBytesBounded(sample, sampleBytes) === sampleBytes ? 1 : 0,
       // One byte below the size it still reports the true size, because `limit + 1` is the size.
       saturatesOneByteBelow: estimateJsonBytesBounded(sample, sampleBytes - 1) === sampleBytes ? 1 : 0,
+      // A string that starts inside the budget and only crosses it mid-scan must stop with exactly
+      // `limit + 1`; at limit 12 a 64-character string is 66 bytes, so a scan that only checks the
+      // entry price answers 66. The pair below the limit (`'x'.repeat(10)` at 12 is exactly 12) shows
+      // the stop is conditional rather than a blanket `limit + 1`.
+      stopsStringScanAtLimit:
+        estimateJsonBytesBounded('x'.repeat(64), 12) === 13
+          && estimateJsonBytesBounded('x'.repeat(10), 12) === 12
+          ? 1
+          : 0,
+      // A zero budget is reachable (`Math.max(0, budget - consumed)` in `context-engine`), so it must
+      // behave like any other finite limit — one byte over — and not fall back to "unbounded".
+      pinsZeroLimit: estimateJsonBytesBounded(sample, 0) === 1 && estimateJsonBytesBounded('', 0) === 1 ? 1 : 0,
       // Deep in a nested payload the saturation is still exact, and the walk really descends: the
       // fixture's first key costs six bytes against a limit of twelve, so the only way to answer 13
       // is to charge the nested string something. A walker that stops charging children returns 8.
@@ -258,6 +270,8 @@ export async function run() {
         'saturatesAtLimitPlusOne',
         'returnsExactAtBoundary',
         'saturatesOneByteBelow',
+        'stopsStringScanAtLimit',
+        'pinsZeroLimit',
         'saturatesExactlyWhenNested',
         'floorsFractionalLimit',
         'treatsNegativeLimitAsUnbounded',

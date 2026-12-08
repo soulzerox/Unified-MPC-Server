@@ -76,14 +76,15 @@ const healthySettings = settings();
 export async function run() {
   const defaults = configuredPolicies(healthySettings);
 
-  const retiredNames = configuredPolicies(settings({ mandatoryMcpServers: ['memory', 'thai-rag-mcp', 'godkiller'] }));
+  // Retired names are matched case-insensitively, so a differently-cased spelling is still retired.
+  const retiredNames = configuredPolicies(settings({ mandatoryMcpServers: ['MEMORY', 'Thai-RAG-MCP', 'GodKiller'] }));
   const legacyPin = configuredPolicies(settings({ mandatoryMcpServers: ['  Custom-Server  '] }));
   const legacyPinned = legacyPin.find((entry) => entry.id === 'legacy:mandatory:custom-server');
 
   // A retired name the user also declares as their own server is their configuration, not the
   // built-in topology, so it is pinned again.
   const userRetired = configuredPolicies(
-    settings({ mandatoryMcpServers: ['memory'], extraMcpServers: { memory: { command: 'node' } } }),
+    settings({ mandatoryMcpServers: ['MEMORY'], extraMcpServers: { memory: { command: 'node' } } }),
   );
 
   const nativePolicyDropped = configuredPolicies(
@@ -100,10 +101,12 @@ export async function run() {
   const nativePolicyDroppedMixed = configuredPolicies(
     settings({ policies: [policy({ id: 'memory:mixed', resourceType: 'server', resourceId: 'Memory' })] }),
   );
+  // The exception is matched case-insensitively on both sides as well: the configured key and the
+  // stored resource are spelled differently here.
   const nativePolicyKeptMixed = configuredPolicies(
     settings({
       policies: [policy({ id: 'memory:mixed', resourceType: 'server', resourceId: 'MEMORY' })],
-      extraMcpServers: { memory: { command: 'node' } },
+      extraMcpServers: { MEMORY: { command: 'node' } },
     }),
   );
   // A mandatory name is matched case-insensitively against the built-in mandatory server, so the
@@ -112,7 +115,7 @@ export async function run() {
   const explicitOnly = configuredPolicies(settings({ policies: [policy({ id: 'only:policy' })] }));
   const deduped = configuredPolicies(
     settings({
-      policies: [policy({ id: 'declared:custom', resourceType: 'server', resourceId: 'Custom-Server' })],
+      policies: [policy({ id: 'declared:custom', resourceType: 'server', resourceId: '  Custom-Server  ' })],
       mandatoryMcpServers: ['custom-server'],
     }),
   );
@@ -142,10 +145,11 @@ export async function run() {
     [server('custom-server', { enabled: false })],
     healthySkills,
   );
-  // A live server keeps its own spelling; the pin matches case-insensitively.
+  // A live server keeps its own spelling, including its surrounding whitespace; the pin matches
+  // case-insensitively and trimmed.
   const renamedServer = reconcileRuntimePolicies(
     settings({ mandatoryMcpServers: ['custom-server'] }),
-    [server('Custom-Server')],
+    [server('  Custom-Server  ')],
     healthySkills,
   );
 
@@ -164,9 +168,9 @@ export async function run() {
     healthySkills,
   );
   const skillByName = reconcileRuntimePolicies(
-    settings({ policies: [policy({ id: 'skill:by-name', resourceId: 'ask-matt' })] }),
+    settings({ policies: [policy({ id: 'skill:by-name', resourceId: '  ask-matt  ' })] }),
     [],
-    [skill('By-Name-Id', 'Ask-Matt')],
+    [skill('By-Name-Id', ' Ask-Matt ')],
   );
   // The id match has to stand on its own: here the stored name is unrelated, so a lookup that only
   // compared names would miss it.
@@ -188,7 +192,7 @@ export async function run() {
   // live server rather than the normalized key.
   const autoRoutedCase = reconcileRuntimePolicies(healthySettings, [server('Local-Server')], healthySkills);
   const coveredServer = reconcileRuntimePolicies(
-    settings({ policies: [policy({ id: 'declared:local', resourceType: 'server', resourceId: 'Local-Server' })] }),
+    settings({ policies: [policy({ id: 'declared:local', resourceType: 'server', resourceId: '  Local-Server  ' })] }),
     [server('local-server')],
     healthySkills,
   );
@@ -264,9 +268,9 @@ export async function run() {
         byId(excludedServer, 'legacy:mandatory:custom-server')?.available === false ? 1 : 0,
       serverUnavailableWhenDisabled:
         byId(disabledServer, 'legacy:mandatory:custom-server')?.available === false ? 1 : 0,
-      // A matched server contributes its own name, so a consumer resolves the live resource.
+      // A matched server contributes its own spelling, so a consumer resolves the live resource.
       serverResolvesLiveName:
-        byId(renamedServer, 'legacy:mandatory:custom-server')?.resolvedResourceId === 'Custom-Server' ? 1 : 0,
+        byId(renamedServer, 'legacy:mandatory:custom-server')?.resolvedResourceId === '  Custom-Server  ' ? 1 : 0,
       // A capability policy is available only when every capability it names exists; the unknown
       // one is the whole difference between these two fixtures.
       capabilityNeedsEveryRequirement:

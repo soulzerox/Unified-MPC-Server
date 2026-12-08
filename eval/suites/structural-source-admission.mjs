@@ -55,11 +55,16 @@ const dependents = [
   record('d.ts', { imports: [specifier('../a')] }),
   record('e.ts', { imports: [specifier('./ab')] }),
   record('f.ts', { imports: [specifier('./a.json')] }),
+  // The authoritative path is repo-relative, so a specifier written relative to its own directory
+  // only matches by suffix. These two are the only pair that can show that.
+  record('src/a.ts'),
+  record('src/b.ts', { imports: [specifier('./a')] }),
 ];
 
+// The report is kept, not flattened, so a refused lookup can never read as "no dependents".
 const dependentPaths = (path) => {
   const report = dependentsOf(dependents, { path, limit: 20 });
-  return report.ok ? report.value.items.map((hit) => hit.path) : [report.error.message];
+  return { ok: report.ok, paths: report.ok ? report.value.items.map((hit) => hit.path) : [] };
 };
 
 // A changed `src/a.mts` with all four test-convention siblings present, a changed `lib/b.js` with
@@ -109,6 +114,8 @@ export async function run() {
   const reason = await discover(['src/file.ts', 'src/data.json', 'src/readme.md']);
   const reasons = reason.ok ? reason.value.skippedReasons : {};
 
+  const rootDependents = dependentPaths('a.ts');
+  const nestedDependents = dependentPaths('src/a.ts');
   const mtsReview = reviewFor('src/a.mts');
   const jsReview = reviewFor('lib/b.js');
   const markdownReview = reviewFor('docs/readme.md');
@@ -125,7 +132,8 @@ export async function run() {
       admitsCjs: everyExtension.ok && admitted.includes('src/file.cjs') ? 1 : 0,
       // The extractor lowercases before its language table, so `FOO.TS` was admitted before this
       // pattern existed and has to stay admitted.
-      admitsMixedCaseExtension: mixedCaseFiles.length === 3 ? 1 : 0,
+      admitsMixedCaseExtension:
+        mixedCaseFiles.join(',') === 'src/FILE.MJS,src/FILE.TS,src/file.Tsx' ? 1 : 0,
       // Suffix, not basename: a file that merely ends in a known extension plus a backup suffix is
       // a different file and stays out.
       rejectsTrailingSuffix: trailingSources.length === 0 && trailingSkipped.length === 3 ? 1 : 0,
@@ -139,16 +147,25 @@ export async function run() {
           : 0,
       // The same pattern is what lets a written extension name a stored file: `./a.js` is the
       // import of `a.ts`, and a lookup that stopped stripping would answer "nothing depends on it".
-      matchesWrittenExtension: dependentPaths('a.ts').includes('b.ts') ? 1 : 0,
+      matchesWrittenExtension: rootDependents.ok && rootDependents.paths.includes('b.ts') ? 1 : 0,
       // An extensionless specifier is normal, so the stored extension has to be stripped from the
       // target side too.
-      matchesExtensionlessSpecifier: dependentPaths('a.ts').includes('c.ts') ? 1 : 0,
+      matchesExtensionlessSpecifier: rootDependents.ok && rootDependents.paths.includes('c.ts') ? 1 : 0,
       // A specifier may climb out of its own directory, so the leading `../` segments go too.
-      matchesParentRelativeSpecifier: dependentPaths('a.ts').includes('d.ts') ? 1 : 0,
+      matchesParentRelativeSpecifier: rootDependents.ok && rootDependents.paths.includes('d.ts') ? 1 : 0,
+      // A specifier written relative to its own directory only matches at the end of the stored
+      // path, which is what makes a nested import resolve at all.
+      matchesRelativeSuffix:
+        nestedDependents.ok && nestedDependents.paths.includes('src/b.ts') ? 1 : 0,
       // A neighbouring name that only looks similar is not a dependent: a matcher that answered
-      // "yes" for every specifier would show up here.
+      // "yes" for every specifier would show up here. The lookup has to have succeeded, so a
+      // refusal is not mistaken for a correctly empty answer.
       rejectsUnrelatedSpecifier:
-        !dependentPaths('a.ts').includes('e.ts') && !dependentPaths('a.ts').includes('f.ts') ? 1 : 0,
+        rootDependents.ok
+          && !rootDependents.paths.includes('e.ts')
+          && !rootDependents.paths.includes('f.ts')
+          ? 1
+          : 0,
       // Review-side convention lookup shares the pattern: the candidate keeps the real extension,
       // in the same directory and under `__tests__`, and the unstripped `a.mts.test.mts` is not one
       // of them even though that file exists.
@@ -185,6 +202,7 @@ export async function run() {
         'matchesWrittenExtension',
         'matchesExtensionlessSpecifier',
         'matchesParentRelativeSpecifier',
+        'matchesRelativeSuffix',
         'rejectsUnrelatedSpecifier',
         'testConventionKeepsExtension',
         'testConventionKeepsJsExtension',

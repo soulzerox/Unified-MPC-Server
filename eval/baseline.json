@@ -417,6 +417,7 @@
     "matchesWrittenExtension": 1,
     "matchesExtensionlessSpecifier": 1,
     "matchesParentRelativeSpecifier": 1,
+    "matchesRelativeSuffix": 1,
     "rejectsUnrelatedSpecifier": 1,
     "testConventionKeepsExtension": 1,
     "testConventionKeepsJsExtension": 1,

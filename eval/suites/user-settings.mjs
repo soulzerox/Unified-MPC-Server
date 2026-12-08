@@ -60,6 +60,9 @@ export async function run() {
           && parseIntegerSetting('-1', 7, 0, 10) === 7
           ? 1
           : 0,
+      // A missing setting is `undefined`, which `Number` turns into `NaN` and so falls back; it must
+      // not be defaulted to zero, which would land in range.
+      defaultsMissingSetting: parseIntegerSetting(undefined, 7, 0, 10) === 7 ? 1 : 0,
       // An empty string and `null` are numeric zero to `Number`, so they land in range when zero is
       // allowed and fall back when it is not; both answers are pinned so the coercion is visible.
       pinsEmptyStringCoercion:
@@ -78,6 +81,7 @@ export async function run() {
         parseCloseBehavior('tray') === 'tray'
           && parseCloseBehavior('QUIT') === 'tray'
           && parseCloseBehavior('yes') === 'tray'
+          && parseCloseBehavior(' quit ') === 'tray'
           && parseCloseBehavior(null) === 'tray'
           ? 1
           : 0,
@@ -129,10 +133,14 @@ export async function run() {
           && same(parseStringRecordSetting('null'), {})
           ? 1
           : 0,
-      // Both helpers drop a blank key, so a blank entry must not survive either direction.
+      // Both helpers test emptiness after trimming, so a whitespace-only key or value is dropped in
+      // either direction rather than stored as an empty one.
       dropsBlankRecordKeys:
         same(parseStringRecordSetting('{"":"x","a":"y"}'), { a: 'y' })
+          && same(parseStringRecordSetting('{"  ":"x","a":"y"}'), { a: 'y' })
+          && same(parseStringRecordSetting('{"a":"   "}'), {})
           && serializeStringRecordSetting({ '': 'x', a: 'y' }) === '{"a":"y"}'
+          && serializeStringRecordSetting({ '  ': 'x', a: 'y' }) === '{"a":"y"}'
           ? 1
           : 0,
       // Two keys that normalise to the same name resolve to the later value.
@@ -189,8 +197,13 @@ export async function run() {
         })
           && (() => {
             const values = ['b', ' a '];
-            serializeCustomPermissionSettings({ ...DEFAULT_CUSTOM_PERMISSION_SETTINGS, allowedExecutables: values });
-            return same(values, ['b', ' a ']);
+            const serialized = serializeCustomPermissionSettings({
+              ...DEFAULT_CUSTOM_PERMISSION_SETTINGS,
+              futureKey: 'x',
+              allowedExecutables: values,
+            });
+            return same(values, ['b', ' a '])
+              && Object.keys(JSON.parse(serialized)).join(',') === 'read,write,execute,dangerous,allowedExecutables';
           })()
           ? 1
           : 0,
@@ -213,7 +226,7 @@ export async function run() {
       // filesystem, and deduplication is exact rather than case-insensitive.
       filtersAllowedExecutables:
         same(
-          parseCustomPermissionSettings('{"allowedExecutables":[" a ","","B",1,"a"," b "]}').allowedExecutables,
+          parseCustomPermissionSettings('{"allowedExecutables":[" a ","","  ","B",1,"a"," b "]}').allowedExecutables,
           ['a', 'B', 'b'],
         )
           ? 1
@@ -326,6 +339,7 @@ export async function run() {
         'acceptsIntegerInRange',
         'pinsIntegerBounds',
         'refusesNonIntegerSetting',
+        'defaultsMissingSetting',
         'pinsEmptyStringCoercion',
         'parsesQuit',
         'defaultsToTray',

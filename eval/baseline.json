@@ -620,6 +620,7 @@
     "acceptsIntegerInRange": 1,
     "pinsIntegerBounds": 1,
     "refusesNonIntegerSetting": 1,
+    "defaultsMissingSetting": 1,
     "pinsEmptyStringCoercion": 1,
     "parsesQuit": 1,
     "defaultsToTray": 1,

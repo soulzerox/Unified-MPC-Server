@@ -84,7 +84,7 @@ export async function run() {
   // A retired name the user also declares as their own server is their configuration, not the
   // built-in topology, so it is pinned again.
   const userRetired = configuredPolicies(
-    settings({ mandatoryMcpServers: ['MEMORY'], extraMcpServers: { memory: { command: 'node' } } }),
+    settings({ mandatoryMcpServers: ['MEMORY'], extraMcpServers: { ' memory ': { command: 'node' } } }),
   );
 
   const nativePolicyDropped = configuredPolicies(
@@ -106,7 +106,7 @@ export async function run() {
   const nativePolicyKeptMixed = configuredPolicies(
     settings({
       policies: [policy({ id: 'memory:mixed', resourceType: 'server', resourceId: 'MEMORY' })],
-      extraMcpServers: { MEMORY: { command: 'node' } },
+      extraMcpServers: { ' MEMORY ': { command: 'node' } },
     }),
   );
   // A mandatory name is matched case-insensitively against the built-in mandatory server, so the
@@ -200,7 +200,7 @@ export async function run() {
   const excludedDiscovered = reconcileRuntimePolicies(healthySettings, [server('local-server', { excluded: true })], healthySkills);
   const disabledDiscovered = reconcileRuntimePolicies(healthySettings, [server('local-server', { enabled: false })], healthySkills);
   const userNativeDiscovered = reconcileRuntimePolicies(
-    settings({ extraMcpServers: { Memory: { command: 'node' } } }),
+    settings({ extraMcpServers: { ' Memory ': { command: 'node' } } }),
     [server('memory')],
     healthySkills,
   );
@@ -304,8 +304,13 @@ export async function run() {
           && byId(autoRoutedCase, 'auto:server:local-server')?.resolvedResourceId === 'Local-Server'
           ? 1
           : 0,
-      // A server a policy already covers is not auto-routed twice.
-      autoRouteSkipsCoveredServer: byId(coveredServer, 'auto:server:local-server') === undefined ? 1 : 0,
+      // A server a policy already covers is not auto-routed twice, and the declared entry itself
+      // resolves the live spelling, so the coverage check trims rather than losing the resource.
+      autoRouteSkipsCoveredServer:
+        byId(coveredServer, 'auto:server:local-server') === undefined
+          && byId(coveredServer, 'declared:local')?.resolvedResourceId === 'local-server'
+          ? 1
+          : 0,
       // A native provider is never auto-routed as a child server, whatever its spelling.
       autoRouteSkipsNativeProvider:
         nativeDiscovered.policies.some((entry) => entry.id.startsWith('auto:server:') && entry.id.slice('auto:server:'.length).toLowerCase() === 'memory')

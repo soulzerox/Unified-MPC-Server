@@ -77,7 +77,11 @@ export async function run() {
   const defaults = configuredPolicies(healthySettings);
 
   // Retired names are matched case-insensitively, so a differently-cased spelling is still retired.
-  const retiredNames = configuredPolicies(settings({ mandatoryMcpServers: ['MEMORY', 'Thai-RAG-MCP', 'GodKiller'] }));
+  // An unrelated child server is configured here on purpose: the retired-name rule must key on the
+  // name it is asked about, not on whether any extra server exists at all.
+  const retiredNames = configuredPolicies(
+    settings({ mandatoryMcpServers: ['MEMORY', 'Thai-RAG-MCP', 'GodKiller'], extraMcpServers: { unrelated: { command: 'node' } } }),
+  );
   const legacyPin = configuredPolicies(settings({ mandatoryMcpServers: ['  Custom-Server  '] }));
   const legacyPinned = legacyPin.find((entry) => entry.id === 'legacy:mandatory:custom-server');
 
@@ -90,7 +94,10 @@ export async function run() {
   // Native names are matched case-insensitively and trimmed on both sides: a padded or
   // differently-cased provider is still a provider, and the same holds for the user's exception.
   const nativePolicyDropped = configuredPolicies(
-    settings({ policies: [policy({ id: 'policy:workspace', resourceType: 'server', resourceId: ' memory ' })] }),
+    settings({
+      policies: [policy({ id: 'policy:workspace', resourceType: 'server', resourceId: ' memory ' })],
+      extraMcpServers: { unrelated: { command: 'node' } },
+    }),
   );
   const nativePolicyKept = configuredPolicies(
     settings({
@@ -99,7 +106,10 @@ export async function run() {
     }),
   );
   const nativePolicyDroppedMixed = configuredPolicies(
-    settings({ policies: [policy({ id: 'policy:mixed', resourceType: 'server', resourceId: ' Memory ' })] }),
+    settings({
+      policies: [policy({ id: 'policy:mixed', resourceType: 'server', resourceId: ' Memory ' })],
+      extraMcpServers: { unrelated: { command: 'node' } },
+    }),
   );
   const nativePolicyKeptMixed = configuredPolicies(
     settings({
@@ -206,7 +216,12 @@ export async function run() {
     [server('local-server')],
     healthySkills,
   );
-  const nativeDiscovered = reconcileRuntimePolicies(healthySettings, [server(' Memory ')], healthySkills);
+  // Another child server is configured, but not this one, so the provider stays unrouted.
+  const nativeDiscovered = reconcileRuntimePolicies(
+    settings({ extraMcpServers: { unrelated: { command: 'node' } } }),
+    [server(' Memory ')],
+    healthySkills,
+  );
   const excludedDiscovered = reconcileRuntimePolicies(healthySettings, [server('local-server', { excluded: true })], healthySkills);
   const disabledDiscovered = reconcileRuntimePolicies(healthySettings, [server('local-server', { enabled: false })], healthySkills);
   const userNativeDiscovered = reconcileRuntimePolicies(
@@ -309,10 +324,14 @@ export async function run() {
           && byId(skillIdCaseVariant, 'skill:by-variant')?.resolvedResourceId === undefined
           ? 1
           : 0,
-      // A discovered server nobody declared is auto-routed instead of silently ignored.
+      // A discovered server nobody declared is auto-routed instead of silently ignored, and the
+      // entry carries the shape a consumer reads: server type, non-mandatory, discovered source.
       autoRoutesDiscoveredServer:
         byId(autoRouted, 'auto:server:local-server')?.enforcement === 'AUTO_ROUTE'
           && byId(autoRouted, 'auto:server:local-server')?.available === true
+          && byId(autoRouted, 'auto:server:local-server')?.resourceType === 'server'
+          && byId(autoRouted, 'auto:server:local-server')?.mandatory === false
+          && byId(autoRouted, 'auto:server:local-server')?.source === 'discovered'
           ? 1
           : 0,
       // The routed entry keeps the live spelling in both fields, not the normalized key.

@@ -365,6 +365,7 @@
     "keepsUserConfiguredRetiredName": 1,
     "dropsNativeProviderPolicy": 1,
     "dropsNativeProviderPolicyCaseInsensitively": 1,
+    "nativeProviderFilterOnlyAppliesToServers": 1,
     "keepsUserConfiguredNativeProvider": 1,
     "keepsUserConfiguredNativeProviderCaseInsensitively": 1,
     "explicitPoliciesReplaceDefaults": 1,

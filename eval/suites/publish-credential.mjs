@@ -172,6 +172,10 @@ export async function run() {
           && !isValidPublishCredentialLease(withField('hosts', ['example.com', 'example.com']))
           && !isValidPublishCredentialLease(withField('hosts', ['Example.com']))
           && !isValidPublishCredentialLease(withField('hosts', 'example.com'))
+          // One valid host beside one invalid host, in both orders: a validator that checks only
+          // the first or only the last entry accepts a lease that carries an unvalidated target.
+          && !isValidPublishCredentialLease(withField('hosts', ['example.com', 'bad_host']))
+          && !isValidPublishCredentialLease(withField('hosts', ['bad_host', 'example.com']))
           && !isValidPublishCredentialLease(withField('username', 'a\tb'))
           && !isValidPublishCredentialLease(withField('createdAt', -1))
           // A fractional expiry is ordered after creation, so only the timestamp rule refuses it.
@@ -274,6 +278,7 @@ export async function run() {
         isPublishCredentialHostFingerprint(`sha256:${'a'.repeat(64)}`)
           && !isPublishCredentialHostFingerprint(`sha256:${'A'.repeat(64)}`)
           && !isPublishCredentialHostFingerprint(`sha256:${'a'.repeat(63)}`)
+          && !isPublishCredentialHostFingerprint(`sha256:${'a'.repeat(65)}`)
           && !isPublishCredentialHostFingerprint(`sha1:${'a'.repeat(40)}`)
           && !isPublishCredentialHostFingerprint('a.example')
           ? 1

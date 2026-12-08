@@ -90,7 +90,7 @@ export async function run() {
   // Native names are matched case-insensitively and trimmed on both sides: a padded or
   // differently-cased provider is still a provider, and the same holds for the user's exception.
   const nativePolicyDropped = configuredPolicies(
-    settings({ policies: [policy({ id: 'memory:workspace', resourceType: 'server', resourceId: ' memory ' })] }),
+    settings({ policies: [policy({ id: 'policy:workspace', resourceType: 'server', resourceId: ' memory ' })] }),
   );
   const nativePolicyKept = configuredPolicies(
     settings({
@@ -99,11 +99,11 @@ export async function run() {
     }),
   );
   const nativePolicyDroppedMixed = configuredPolicies(
-    settings({ policies: [policy({ id: 'memory:mixed', resourceType: 'server', resourceId: ' Memory ' })] }),
+    settings({ policies: [policy({ id: 'policy:mixed', resourceType: 'server', resourceId: ' Memory ' })] }),
   );
   const nativePolicyKeptMixed = configuredPolicies(
     settings({
-      policies: [policy({ id: 'memory:mixed', resourceType: 'server', resourceId: ' MEMORY ' })],
+      policies: [policy({ id: 'policy:mixed', resourceType: 'server', resourceId: ' MEMORY ' })],
       extraMcpServers: { ' MEMORY ': { command: 'node' } },
     }),
   );
@@ -125,6 +125,15 @@ export async function run() {
 
   const ready = reconcileRuntimePolicies(healthySettings, [], healthySkills);
   const missingMandatorySkill = reconcileRuntimePolicies(healthySettings, [], []);
+  // A mandatory capability that names something the installation does not have blocks readiness
+  // just as a missing skill does: readiness is not limited to skills.
+  const missingMandatoryCapability = reconcileRuntimePolicies(
+    settings({
+      policies: [policy({ id: 'cap:mandatory-missing', resourceType: 'capability', mandatory: true, requiredCapabilities: ['not_a_capability'] })],
+    }),
+    [],
+    healthySkills,
+  );
   const missingMandatoryServer = reconcileRuntimePolicies(
     settings({ mandatoryMcpServers: ['custom-server'] }),
     [],
@@ -259,6 +268,8 @@ export async function run() {
       readyWhenMandatoryNonServerAvailable: ready.ready === true ? 1 : 0,
       // A mandatory skill the installation does not have blocks readiness.
       missingMandatorySkillBlocksReady: missingMandatorySkill.ready === false ? 1 : 0,
+      // And so does a mandatory capability, so readiness is not restricted to skills.
+      missingMandatoryCapabilityBlocksReady: missingMandatoryCapability.ready === false ? 1 : 0,
       // A mandatory *server* is not part of the ready verdict: the child MCP connection is reported
       // separately, and a missing one must not make the whole policy list unready.
       missingMandatoryServerKeepsReady: missingMandatoryServer.ready === true ? 1 : 0,
@@ -350,6 +361,7 @@ export async function run() {
         'ignoresBlankNames',
         'readyWhenMandatoryNonServerAvailable',
         'missingMandatorySkillBlocksReady',
+        'missingMandatoryCapabilityBlocksReady',
         'missingMandatoryServerKeepsReady',
         'serverAvailableWhenPresent',
         'serverUnavailableWhenExcluded',

@@ -374,6 +374,7 @@
     "ignoresBlankNames": 1,
     "readyWhenMandatoryNonServerAvailable": 1,
     "missingMandatorySkillBlocksReady": 1,
+    "missingMandatoryCapabilityBlocksReady": 1,
     "missingMandatoryServerKeepsReady": 1,
     "serverAvailableWhenPresent": 1,
     "serverUnavailableWhenExcluded": 1,

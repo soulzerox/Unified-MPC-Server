@@ -83,6 +83,7 @@ export async function run() {
           && parseCloseBehavior('yes') === 'tray'
           && parseCloseBehavior(' quit ') === 'tray'
           && parseCloseBehavior(null) === 'tray'
+          && parseCloseBehavior(undefined) === 'tray'
           ? 1
           : 0,
 

@@ -401,5 +401,22 @@
     "deleteErrorPropagated": 1,
     "throwingDeleteReportedUnknown": 1,
     "malformedDeleteAnswerRefused": 1
+  },
+  "structural-source-admission": {
+    "admitsTs": 1,
+    "admitsTsx": 1,
+    "admitsMts": 1,
+    "admitsCts": 1,
+    "admitsJs": 1,
+    "admitsJsx": 1,
+    "admitsMjs": 1,
+    "admitsCjs": 1,
+    "admitsMixedCaseExtension": 1,
+    "rejectsTrailingSuffix": 1,
+    "namesSkipReason": 1,
+    "matchesWrittenExtension": 1,
+    "matchesExtensionlessSpecifier": 1,
+    "testConventionKeepsExtension": 1,
+    "testConventionNeedsSourcePath": 1
   }
 }

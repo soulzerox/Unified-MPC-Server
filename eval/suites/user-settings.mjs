@@ -128,6 +128,7 @@ export async function run() {
       ignoresInvalidRecordJson:
         same(parseStringRecordSetting(''), {})
           && same(parseStringRecordSetting(null), {})
+          && same(parseStringRecordSetting(undefined), {})
           && same(parseStringRecordSetting('["a"]'), {})
           && same(parseStringRecordSetting('[]'), {})
           && same(parseStringRecordSetting('not json'), {})
@@ -159,6 +160,7 @@ export async function run() {
         same(parseCustomPermissionSettings(null), DEFAULT_CUSTOM_PERMISSION_SETTINGS)
           && same(parseCustomPermissionSettings(''), DEFAULT_CUSTOM_PERMISSION_SETTINGS)
           && same(parseCustomPermissionSettings('   '), DEFAULT_CUSTOM_PERMISSION_SETTINGS)
+          && same(parseCustomPermissionSettings(undefined), DEFAULT_CUSTOM_PERMISSION_SETTINGS)
           && same(parseCustomPermissionSettings('[]'), DEFAULT_CUSTOM_PERMISSION_SETTINGS)
           && same(parseCustomPermissionSettings('garbage'), DEFAULT_CUSTOM_PERMISSION_SETTINGS)
           ? 1

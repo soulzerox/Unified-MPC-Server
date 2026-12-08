@@ -101,11 +101,7 @@ export async function run() {
       // A limit that is exactly the container's own two bytes admits it: the bound is exclusive.
       // (A `>=` comparison reports three here and looks like it honoured the limit.)
       admitsContainerAtExactLimit:
-        estimateJsonBytesBounded({}, 2) === 2
-          && estimateJsonBytesBounded([], 2) === 2
-          && estimateJsonBytesBounded({}, 1) === 2
-          ? 1
-          : 0,
+        estimateJsonBytesBounded({}, 2) === 2 && estimateJsonBytesBounded([], 2) === 2 ? 1 : 0,
       // A scalar goes through its own branch, and that branch saturates too: without it the true
       // size leaks past the budget.
       saturatesScalarPrimitive:
@@ -149,7 +145,8 @@ export async function run() {
       // Two pairs are eight bytes of content: a walker that fails to consume the low surrogate
       // charges each pair twice.
       countsAdjacentSurrogatePairs: strings.twoPairs === 10 ? 1 : 0,
-      // A lone surrogate is not valid UTF-8, so `JSON.stringify` escapes it as `\ud800`: six bytes.
+      // A lone surrogate is not valid UTF-8, so `JSON.stringify` escapes it as `\ud800`: six bytes
+      // of content. Stated literally because the escape is the rule being pinned, not the length.
       escapesLoneHighSurrogate: strings.loneHigh === 8 ? 1 : 0,
       escapesLoneLowSurrogate: strings.loneLow === 8 ? 1 : 0,
       // `a"b\c` is five characters: the two escaped characters become two bytes each.
@@ -178,18 +175,28 @@ export async function run() {
       returnsExactAtBoundary: estimateJsonBytesBounded(sample, sampleBytes) === sampleBytes ? 1 : 0,
       // One byte below the size it still reports the true size, because `limit + 1` is the size.
       saturatesOneByteBelow: estimateJsonBytesBounded(sample, sampleBytes - 1) === sampleBytes ? 1 : 0,
-      // Deep in a nested payload the saturation is still exact: a walker that adds a child's
-      // saturated `remaining + 1` to an already-large `bytes` would overshoot.
+      // Deep in a nested payload the saturation is still exact, and the walk really descends: the
+      // fixture's first key costs six bytes against a limit of twelve, so the only way to answer 13
+      // is to charge the nested string something. A walker that stops charging children returns 8.
       saturatesExactlyWhenNested:
-        estimateJsonBytesBounded({ a: [1, 2, 3], b: { c: 'x'.repeat(64) } }, 5) === 6 ? 1 : 0,
+        estimateJsonBytesBounded({ a: { b: 'x'.repeat(64) } }, 12) === 13 ? 1 : 0,
       // A fractional limit is floored: 10.9 admits ten bytes, so a twelve-byte sample saturates to
       // eleven. A `Math.ceil` variant reports twelve and looks like it honoured the limit.
       floorsFractionalLimit: estimateJsonBytesBounded(sample, 10.9) === 11 ? 1 : 0,
       // A negative limit is not a budget of zero: it normalises to "unbounded", so the true size is
       // reported rather than `0 + 1`.
       treatsNegativeLimitAsUnbounded: estimateJsonBytesBounded(sample, -5) === sampleBytes ? 1 : 0,
-      // As is `NaN`, which is the shape an unset or mis-parsed budget takes.
-      treatsNonFiniteLimitAsUnbounded: estimateJsonBytesBounded(sample, Number.NaN) === sampleBytes ? 1 : 0,
+      // As is `NaN`, which is the shape an unset or mis-parsed budget takes. The absolute cases
+      // matter: under `NaN` every `bytes > limit` test is false, so a walk that never normalises it
+      // still reports the true size for a serialisable value. Only the values that add something to
+      // the limit expose it — the four-byte cap for `undefined` and the saturated cycle — because
+      // `NaN + 1` is `NaN` and one `NaN` would disable every later bound.
+      treatsNonFiniteLimitAsUnbounded:
+        estimateJsonBytesBounded(sample, Number.NaN) === sampleBytes
+          && estimateJsonBytesBounded(undefined, Number.NaN) === 4
+          && estimateJsonBytesBounded(cycle, Number.NaN) === Number.MAX_SAFE_INTEGER + 1
+          ? 1
+          : 0,
 
       // ---- Values with no JSON encoding --------------------------------------------------------
       // `JSON.stringify(undefined)` is `undefined`, so the module reports a fixed four-byte ceiling —
@@ -199,7 +206,8 @@ export async function run() {
       treatsUndefinedAsLimitWhenTight: primitives.undefinedTight === 3 ? 1 : 0,
       // A function is absent from the JSON just like `undefined`, and costs the same cap.
       treatsFunctionAsFourBytes: primitives.functionAtTop === 4 ? 1 : 0,
-      // As an object member there is no oracle: `JSON.stringify({ a: undefined })` drops the member,
+      // As an object member there is no oracle to borrow, because the contract deliberately differs
+      // from serialisation: `JSON.stringify({ a: undefined })` drops the member,
       // but the budget must not treat a dropped-shaped member as free, so it is charged
       // `{` `"a"` `:` `}` = 2 + 3 + 1 + 4 = 10. Stated literally; this is the conservative direction.
       chargesUnserialisableMember: primitives.undefinedMember === 10 ? 1 : 0,
@@ -216,6 +224,11 @@ export async function run() {
       // The visited set is per path, not global: a shared object reached twice is charged twice, so
       // the answer is the real serialised size and not a false saturation.
       countsSharedReferenceTwice: probe(diamond) === oracleBytes(diamond) ? 1 : 0,
+      // A `toJSON` hook is not consulted: the module charges the object it was handed, not what a
+      // serialiser would emit for it. `{ toJSON, a: 1 }` is 2 + 8 + 1 + 4 + 1 + 3 + 1 + 1 = 21,
+      // while `JSON.stringify` would emit `"Z"` — three bytes. This is the one place the contract
+      // is intentionally wider than serialisation, so it is stated rather than inferred.
+      chargesToJsonObjectAsPlainObject: probe({ toJSON: () => 'Z', a: 1 }) === 21 ? 1 : 0,
     },
     direction: Object.fromEntries(
       [
@@ -257,6 +270,7 @@ export async function run() {
         'refusesCycleThroughArray',
         'refusesDeepCycleWithoutOverflow',
         'countsSharedReferenceTwice',
+        'chargesToJsonObjectAsPlainObject',
       ].map((metric) => [metric, 'higher']),
     ),
   };

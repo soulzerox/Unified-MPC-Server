@@ -111,7 +111,8 @@
     "refusesCycleAtLimitPlusOne": 1,
     "refusesCycleThroughArray": 1,
     "refusesDeepCycleWithoutOverflow": 1,
-    "countsSharedReferenceTwice": 1
+    "countsSharedReferenceTwice": 1,
+    "chargesToJsonObjectAsPlainObject": 1
   },
   "capability-eviction": {
     "normalEvictsNothing": 1,

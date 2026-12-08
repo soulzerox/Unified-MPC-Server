@@ -95,11 +95,24 @@ export async function run() {
       extraMcpServers: { memory: { command: 'node' } },
     }),
   );
+  // Native names are matched case-insensitively on both sides: a differently-cased provider is
+  // still a provider, and a differently-cased user configuration is still the user's exception.
+  const nativePolicyDroppedMixed = configuredPolicies(
+    settings({ policies: [policy({ id: 'memory:mixed', resourceType: 'server', resourceId: 'Memory' })] }),
+  );
+  const nativePolicyKeptMixed = configuredPolicies(
+    settings({
+      policies: [policy({ id: 'memory:mixed', resourceType: 'server', resourceId: 'MEMORY' })],
+      extraMcpServers: { memory: { command: 'node' } },
+    }),
+  );
+  // A mandatory name is matched case-insensitively against the built-in mandatory server, so the
+  // documented policy keeps its own entry instead of a synthesized legacy pin.
 
   const explicitOnly = configuredPolicies(settings({ policies: [policy({ id: 'only:policy' })] }));
   const deduped = configuredPolicies(
     settings({
-      policies: [policy({ id: 'declared:custom', resourceType: 'server', resourceId: 'custom-server' })],
+      policies: [policy({ id: 'declared:custom', resourceType: 'server', resourceId: 'Custom-Server' })],
       mandatoryMcpServers: ['custom-server'],
     }),
   );
@@ -153,7 +166,7 @@ export async function run() {
   const skillByName = reconcileRuntimePolicies(
     settings({ policies: [policy({ id: 'skill:by-name', resourceId: 'ask-matt' })] }),
     [],
-    [skill('by-name-id', 'Ask-Matt')],
+    [skill('By-Name-Id', 'Ask-Matt')],
   );
   // The id match has to stand on its own: here the stored name is unrelated, so a lookup that only
   // compared names would miss it.
@@ -175,15 +188,15 @@ export async function run() {
   // live server rather than the normalized key.
   const autoRoutedCase = reconcileRuntimePolicies(healthySettings, [server('Local-Server')], healthySkills);
   const coveredServer = reconcileRuntimePolicies(
-    settings({ policies: [policy({ id: 'declared:local', resourceType: 'server', resourceId: 'local-server' })] }),
+    settings({ policies: [policy({ id: 'declared:local', resourceType: 'server', resourceId: 'Local-Server' })] }),
     [server('local-server')],
     healthySkills,
   );
-  const nativeDiscovered = reconcileRuntimePolicies(healthySettings, [server('memory')], healthySkills);
+  const nativeDiscovered = reconcileRuntimePolicies(healthySettings, [server('Memory')], healthySkills);
   const excludedDiscovered = reconcileRuntimePolicies(healthySettings, [server('local-server', { excluded: true })], healthySkills);
   const disabledDiscovered = reconcileRuntimePolicies(healthySettings, [server('local-server', { enabled: false })], healthySkills);
   const userNativeDiscovered = reconcileRuntimePolicies(
-    settings({ extraMcpServers: { memory: { command: 'node' } } }),
+    settings({ extraMcpServers: { Memory: { command: 'node' } } }),
     [server('memory')],
     healthySkills,
   );
@@ -211,10 +224,16 @@ export async function run() {
       // A retired name the user also configures as their own server is their configuration.
       keepsUserConfiguredRetiredName: userRetired.some((entry) => entry.id === 'legacy:mandatory:memory') ? 1 : 0,
       // A native provider is not a child server: a stored policy that names one is dropped, because
-      // the capability path is what serves it now.
+      // the capability path is what serves it now. The name is matched case-insensitively, so a
+      // differently-cased provider is dropped too.
       dropsNativeProviderPolicy: nativePolicyDropped.some((entry) => entry.resourceId === 'memory') ? 0 : 1,
+      dropsNativeProviderPolicyCaseInsensitively:
+        nativePolicyDroppedMixed.some((entry) => entry.resourceId.toLowerCase() === 'memory') ? 0 : 1,
       // Unless the user really does run a child server under that name.
       keepsUserConfiguredNativeProvider: nativePolicyKept.some((entry) => entry.resourceId === 'memory') ? 1 : 0,
+      // The exception is matched case-insensitively on both sides as well.
+      keepsUserConfiguredNativeProviderCaseInsensitively:
+        nativePolicyKeptMixed.some((entry) => entry.resourceId === 'MEMORY') ? 1 : 0,
       // An explicit list replaces the defaults rather than merging with them.
       explicitPoliciesReplaceDefaults: explicitOnly.length === 1 && explicitOnly[0].id === 'only:policy' ? 1 : 0,
       // A name already covered by a declared server policy is not pinned twice — and the entry that
@@ -258,8 +277,9 @@ export async function run() {
       // An available capability policy resolves to the native resource id, so a consumer routes to
       // the capability rather than to a child server.
       capabilityResolvesNativeId: byId(knownCapability, 'cap:known')?.resolvedResourceId === 'native:Custom-Resource' ? 1 : 0,
-      // A skill policy matches by name, case-insensitively, and resolves to the stored id.
-      skillResolvesByName: byId(skillByName, 'skill:by-name')?.resolvedResourceId === 'by-name-id' ? 1 : 0,
+      // A skill policy matches by name, case-insensitively, and resolves to the stored id exactly —
+      // the id here is not lowercase, so a lowercased copy is a different skill.
+      skillResolvesByName: byId(skillByName, 'skill:by-name')?.resolvedResourceId === 'By-Name-Id' ? 1 : 0,
       // And by id, when the stored name does not match at all.
       skillResolvesById: byId(skillById, 'skill:by-id')?.resolvedResourceId === 'ask-matt' ? 1 : 0,
       // A case-variant id is a different id: matching it would let a typo resolve a skill.
@@ -282,8 +302,11 @@ export async function run() {
           : 0,
       // A server a policy already covers is not auto-routed twice.
       autoRouteSkipsCoveredServer: byId(coveredServer, 'auto:server:local-server') === undefined ? 1 : 0,
-      // A native provider is never auto-routed as a child server.
-      autoRouteSkipsNativeProvider: byId(nativeDiscovered, 'auto:server:memory') === undefined ? 1 : 0,
+      // A native provider is never auto-routed as a child server, whatever its spelling.
+      autoRouteSkipsNativeProvider:
+        nativeDiscovered.policies.some((entry) => entry.id.startsWith('auto:server:') && entry.id.slice('auto:server:'.length).toLowerCase() === 'memory')
+          ? 0
+          : 1,
       // Unless the user configures it, which is the same exception the configured path makes.
       autoRouteKeepsUserConfiguredNative: byId(userNativeDiscovered, 'auto:server:memory') !== undefined ? 1 : 0,
       // An excluded server is not routed.
@@ -302,7 +325,9 @@ export async function run() {
         'trimsAndLowercasesNames',
         'keepsUserConfiguredRetiredName',
         'dropsNativeProviderPolicy',
+        'dropsNativeProviderPolicyCaseInsensitively',
         'keepsUserConfiguredNativeProvider',
+        'keepsUserConfiguredNativeProviderCaseInsensitively',
         'explicitPoliciesReplaceDefaults',
         'dedupesAgainstDeclaredServer',
         'dedupesRepeatedNames',

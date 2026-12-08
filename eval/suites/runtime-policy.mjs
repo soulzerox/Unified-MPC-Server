@@ -79,8 +79,14 @@ export async function run() {
   // Retired names are matched case-insensitively, so a differently-cased spelling is still retired.
   // An unrelated child server is configured here on purpose: the retired-name rule must key on the
   // name it is asked about, not on whether any extra server exists at all.
+  // The document declares its own empty policy list, so the default set cannot cover these names
+  // first: the retirement rule is the only thing that can keep them out.
   const retiredNames = configuredPolicies(
-    settings({ mandatoryMcpServers: ['MEMORY', 'Thai-RAG-MCP', 'GodKiller'], extraMcpServers: { unrelated: { command: 'node' } } }),
+    settings({
+      policies: [],
+      mandatoryMcpServers: ['MEMORY', 'Thai-RAG-MCP', 'GodKiller'],
+      extraMcpServers: { unrelated: { command: 'node' } },
+    }),
   );
   const legacyPin = configuredPolicies(settings({ mandatoryMcpServers: ['  Custom-Server  '] }));
   const legacyPinned = legacyPin.find((entry) => entry.id === 'legacy:mandatory:custom-server');
@@ -120,14 +126,21 @@ export async function run() {
   // The provider filter only applies to server policies: a skill that happens to be named like a
   // native provider is the user's own resource.
   const nativeNameSkill = configuredPolicies(
-    settings({ policies: [policy({ id: 'skill:memory-name', resourceType: 'skill', resourceId: 'memory' })] }),
+    settings({
+      policies: [
+        policy({ id: 'skill:memory-name', resourceType: 'skill', resourceId: 'memory' }),
+        policy({ id: 'cap:memory-name', resourceType: 'capability', resourceId: 'memory', requiredCapabilities: ['rag_recall'] }),
+      ],
+    }),
   );
+  // A second native provider is checked as well, so the set cannot quietly lose an entry.
+  const thaiRagDiscovered = reconcileRuntimePolicies(healthySettings, [server('thai-rag-mcp')], healthySkills);
 
   const explicitOnly = configuredPolicies(settings({ policies: [policy({ id: 'only:policy' })] }));
   const deduped = configuredPolicies(
     settings({
       policies: [policy({ id: 'declared:custom', resourceType: 'server', resourceId: '  Custom-Server  ' })],
-      mandatoryMcpServers: ['custom-server'],
+      mandatoryMcpServers: ['  Custom-Server  '],
     }),
   );
   const blankNames = configuredPolicies(settings({ mandatoryMcpServers: ['   ', ''] }));
@@ -213,7 +226,7 @@ export async function run() {
   const autoRoutedCase = reconcileRuntimePolicies(healthySettings, [server(' Local-Server ')], healthySkills);
   const coveredServer = reconcileRuntimePolicies(
     settings({ policies: [policy({ id: 'declared:local', resourceType: 'server', resourceId: '  Local-Server  ' })] }),
-    [server('local-server')],
+    [server(' Local-Server ')],
     healthySkills,
   );
   // Another child server is configured, but not this one, so the provider stays unrouted.
@@ -262,7 +275,10 @@ export async function run() {
       // The filter is about servers: a skill that happens to carry a native provider's name is the
       // user's own resource and survives.
       nativeProviderFilterOnlyAppliesToServers:
-        nativeNameSkill.some((entry) => entry.id === 'skill:memory-name') ? 1 : 0,
+        nativeNameSkill.some((entry) => entry.id === 'skill:memory-name')
+          && nativeNameSkill.some((entry) => entry.id === 'cap:memory-name')
+          ? 1
+          : 0,
       // Unless the user really does run a child server under that name.
       keepsUserConfiguredNativeProvider: nativePolicyKept.some((entry) => entry.resourceId === 'memory') ? 1 : 0,
       // The exception is matched trimmed and case-insensitively on both sides as well.
@@ -344,12 +360,13 @@ export async function run() {
       // resolves the live spelling, so the coverage check trims rather than losing the resource.
       autoRouteSkipsCoveredServer:
         byId(coveredServer, 'auto:server:local-server') === undefined
-          && byId(coveredServer, 'declared:local')?.resolvedResourceId === 'local-server'
+          && byId(coveredServer, 'declared:local')?.resolvedResourceId === ' Local-Server '
           ? 1
           : 0,
       // A native provider is never auto-routed as a child server, whatever its spelling.
       autoRouteSkipsNativeProvider:
         nativeDiscovered.policies.some((entry) => entry.id.startsWith('auto:server:') && entry.id.slice('auto:server:'.length).trim().toLowerCase() === 'memory')
+          || thaiRagDiscovered.policies.some((entry) => entry.id.startsWith('auto:server:') && entry.id.slice('auto:server:'.length).trim().toLowerCase() === 'thai-rag-mcp')
           ? 0
           : 1,
       // Unless the user configures it, which is the same exception the configured path makes.

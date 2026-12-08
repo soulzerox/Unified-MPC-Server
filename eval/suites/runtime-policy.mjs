@@ -93,6 +93,7 @@ export async function run() {
     }),
   );
   const blankNames = configuredPolicies(settings({ mandatoryMcpServers: ['   ', ''] }));
+  const repeatedNames = configuredPolicies(settings({ mandatoryMcpServers: ['custom-server', 'custom-server'] }));
 
   const ready = reconcileRuntimePolicies(healthySettings, [], healthySkills);
   const missingMandatorySkill = reconcileRuntimePolicies(healthySettings, [], []);
@@ -102,6 +103,11 @@ export async function run() {
     healthySkills,
   );
 
+  const availableServer = reconcileRuntimePolicies(
+    settings({ mandatoryMcpServers: ['custom-server'] }),
+    [server('custom-server')],
+    healthySkills,
+  );
   const excludedServer = reconcileRuntimePolicies(
     settings({ mandatoryMcpServers: ['custom-server'] }),
     [server('custom-server', { excluded: true, exclusionReason: 'policy' })],
@@ -136,7 +142,21 @@ export async function run() {
   const skillByName = reconcileRuntimePolicies(
     settings({ policies: [policy({ id: 'skill:by-name', resourceId: 'Ask-Matt' })] }),
     [],
-    healthySkills,
+    [skill('by-name-id', 'Ask-Matt')],
+  );
+  // The id match has to stand on its own: here the stored name is unrelated, so a lookup that only
+  // compared names would miss it.
+  const skillById = reconcileRuntimePolicies(
+    settings({ policies: [policy({ id: 'skill:by-id', resourceId: 'ask-matt' })] }),
+    [],
+    [skill('ask-matt', 'Ask Matt Human')],
+  );
+  // An id is an identifier, not a display name: a differently-cased id is not the same skill, and
+  // the stored name here does not match either.
+  const skillIdCaseVariant = reconcileRuntimePolicies(
+    settings({ policies: [policy({ id: 'skill:by-variant', resourceId: 'ASK-MATT' })] }),
+    [],
+    [skill('ask-matt', 'Ask Matt Human')],
   );
 
   const autoRouted = reconcileRuntimePolicies(healthySettings, [server('local-server')], healthySkills);
@@ -182,8 +202,12 @@ export async function run() {
       keepsUserConfiguredNativeProvider: nativePolicyKept.some((entry) => entry.id === 'native:memory') ? 1 : 0,
       // An explicit list replaces the defaults rather than merging with them.
       explicitPoliciesReplaceDefaults: explicitOnly.length === 1 && explicitOnly[0].id === 'only:policy' ? 1 : 0,
-      // A name already covered by a declared server policy is not pinned twice.
-      dedupesAgainstDeclaredServer: deduped.length === 1 ? 1 : 0,
+      // A name already covered by a declared server policy is not pinned twice — and the entry that
+      // survives is the declared one, not a legacy pin that displaced it.
+      dedupesAgainstDeclaredServer: deduped.length === 1 && deduped[0].id === 'declared:custom' ? 1 : 0,
+      // The same name listed twice is still one pin.
+      dedupesRepeatedNames:
+        repeatedNames.filter((entry) => entry.id.startsWith('legacy:mandatory:')).length === 1 ? 1 : 0,
       // Blank names are not servers.
       ignoresBlankNames: blankNames.length === 8 ? 1 : 0,
       // Ready means every mandatory non-server policy resolved: the default skill is present and
@@ -195,6 +219,13 @@ export async function run() {
       // separately, and a missing one must not make the whole policy list unready.
       missingMandatoryServerKeepsReady: missingMandatoryServer.ready === true ? 1 : 0,
       // Availability of a server policy is the live connection state, not the stored setting alone.
+      // An enabled, non-excluded server is the positive case the two refusals below are measured
+      // against.
+      serverAvailableWhenPresent:
+        byId(availableServer, 'legacy:mandatory:custom-server')?.available === true
+          && byId(availableServer, 'legacy:mandatory:custom-server')?.resolvedResourceId === 'custom-server'
+          ? 1
+          : 0,
       serverUnavailableWhenExcluded:
         byId(excludedServer, 'legacy:mandatory:custom-server')?.available === false ? 1 : 0,
       serverUnavailableWhenDisabled:
@@ -212,8 +243,16 @@ export async function run() {
       // An available capability policy resolves to the native resource id, so a consumer routes to
       // the capability rather than to a child server.
       capabilityResolvesNativeId: byId(knownCapability, 'cap:known')?.resolvedResourceId === 'native:Custom-Resource' ? 1 : 0,
-      // A skill policy matches by id or by name, case-insensitively, and resolves to the id.
-      skillResolvesByName: byId(skillByName, 'skill:by-name')?.resolvedResourceId === 'ask-matt' ? 1 : 0,
+      // A skill policy matches by name, case-insensitively, and resolves to the stored id.
+      skillResolvesByName: byId(skillByName, 'skill:by-name')?.resolvedResourceId === 'by-name-id' ? 1 : 0,
+      // And by id, when the stored name does not match at all.
+      skillResolvesById: byId(skillById, 'skill:by-id')?.resolvedResourceId === 'ask-matt' ? 1 : 0,
+      // A case-variant id is a different id: matching it would let a typo resolve a skill.
+      skillIdIsCaseSensitive:
+        byId(skillIdCaseVariant, 'skill:by-variant')?.available === false
+          && byId(skillIdCaseVariant, 'skill:by-variant')?.resolvedResourceId === undefined
+          ? 1
+          : 0,
       // A discovered server nobody declared is auto-routed instead of silently ignored.
       autoRoutesDiscoveredServer:
         byId(autoRouted, 'auto:server:local-server')?.enforcement === 'AUTO_ROUTE'
@@ -243,16 +282,20 @@ export async function run() {
         'keepsUserConfiguredNativeProvider',
         'explicitPoliciesReplaceDefaults',
         'dedupesAgainstDeclaredServer',
+        'dedupesRepeatedNames',
         'ignoresBlankNames',
         'readyWhenMandatoryNonServerAvailable',
         'missingMandatorySkillBlocksReady',
         'missingMandatoryServerKeepsReady',
+        'serverAvailableWhenPresent',
         'serverUnavailableWhenExcluded',
         'serverUnavailableWhenDisabled',
         'serverResolvesLiveName',
         'capabilityNeedsEveryRequirement',
         'capabilityResolvesNativeId',
         'skillResolvesByName',
+        'skillResolvesById',
+        'skillIdIsCaseSensitive',
         'autoRoutesDiscoveredServer',
         'autoRouteSkipsCoveredServer',
         'autoRouteSkipsNativeProvider',

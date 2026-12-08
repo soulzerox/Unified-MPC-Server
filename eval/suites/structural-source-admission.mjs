@@ -58,26 +58,32 @@ const dependentPaths = (path) => {
   return report.ok ? report.value.items.map((hit) => hit.path) : [report.message];
 };
 
-// A changed `src/a.mts` with all four test-convention siblings present, plus a changed markdown
-// file whose would-be sibling exists so an over-broad pattern shows up as a wrong hit.
+// A changed `src/a.mts` with all four test-convention siblings present, a changed `lib/b.js` with
+// two, and a changed markdown file whose would-be sibling exists so an over-broad pattern shows up
+// as a wrong hit. Two extensions, so a lookup that hardcoded one is visible.
 const reviewRecords = [
   record('src/a.mts'),
   record('src/a.test.mts'),
   record('src/a.spec.mts'),
   record('src/__tests__/a.test.mts'),
   record('src/__tests__/a.spec.mts'),
+  record('lib/b.js'),
+  record('lib/b.test.js'),
+  record('lib/__tests__/b.spec.js'),
   record('docs/readme.md'),
   record('docs/readme.test.md'),
 ];
 
-const relatedFor = (path) => {
+// The report shape is kept, not flattened, so a refused call can never read as "no convention".
+const reviewFor = (path) => {
   const report = reviewEvidence({
     base: reviewRecords,
     head: reviewRecords,
     changeSet: { changes: [{ path, change: 'modified' }], truncated: false },
     limit: 50,
   });
-  return report.ok ? (report.value.targets[0]?.related ?? []) : [{ detail: report.message }];
+  const related = report.ok ? (report.value.targets[0]?.related ?? []) : [];
+  return { ok: report.ok, conventions: related.filter((hit) => hit.detail === 'path-convention') };
 };
 
 export async function run() {
@@ -94,8 +100,9 @@ export async function run() {
   const reason = await discover(['src/file.ts', 'src/data.json', 'src/readme.md']);
   const reasons = reason.ok ? reason.value.skippedReasons : {};
 
-  const conventions = relatedFor('src/a.mts').filter((hit) => hit.detail === 'path-convention');
-  const conventionsMarkdown = relatedFor('docs/readme.md').filter((hit) => hit.detail === 'path-convention');
+  const mtsReview = reviewFor('src/a.mts');
+  const jsReview = reviewFor('lib/b.js');
+  const markdownReview = reviewFor('docs/readme.md');
 
   return {
     metrics: {
@@ -126,13 +133,19 @@ export async function run() {
       matchesWrittenExtension: dependentPaths('a.ts').includes('b.ts') ? 1 : 0,
       // An extensionless specifier is normal, so the stored extension has to be stripped from the
       // target side too.
-      matchesExtensionlessSpecifier:
-        dependentPaths('a.ts').includes('c.ts') && dependentPaths('a.ts').includes('d.ts') ? 1 : 0,
+      matchesExtensionlessSpecifier: dependentPaths('a.ts').includes('c.ts') ? 1 : 0,
+      // A specifier may climb out of its own directory, so the leading `../` segments go too.
+      matchesParentRelativeSpecifier: dependentPaths('a.ts').includes('d.ts') ? 1 : 0,
       // Review-side convention lookup shares the pattern: the candidate keeps the real extension,
       // in the same directory and under `__tests__`.
-      testConventionKeepsExtension: conventions.length === 4 ? 1 : 0,
-      // A non-source change has no test convention at all, even when a lookalike file exists.
-      testConventionNeedsSourcePath: conventionsMarkdown.length === 0 ? 1 : 0,
+      testConventionKeepsExtension: mtsReview.ok && mtsReview.conventions.length === 4 ? 1 : 0,
+      // The same derivation for a different extension, so a lookup that hardcoded `.mts` cannot
+      // pass on the first metric alone.
+      testConventionKeepsJsExtension: jsReview.ok && jsReview.conventions.length === 2 ? 1 : 0,
+      // A non-source change has no test convention at all, even when a lookalike file exists, and a
+      // refused review call is not evidence of that.
+      testConventionNeedsSourcePath:
+        markdownReview.ok && markdownReview.conventions.length === 0 ? 1 : 0,
     },
     direction: Object.fromEntries(
       [
@@ -149,7 +162,9 @@ export async function run() {
         'namesSkipReason',
         'matchesWrittenExtension',
         'matchesExtensionlessSpecifier',
+        'matchesParentRelativeSpecifier',
         'testConventionKeepsExtension',
+        'testConventionKeepsJsExtension',
         'testConventionNeedsSourcePath',
       ].map((metric) => [metric, 'higher']),
     ),

@@ -161,9 +161,17 @@ export async function run() {
       recordsNestedSwarmHandle:
         recordableDeferredHandle('delegate', input, ok({ swarm: { swarmId: 's-2' } }))?.handleId === 's-2' ? 1 : 0,
       // The response order is the contract: a response carrying both ids belongs to the swarm the
-      // call started, not to a delegate id that may name something else.
+      // call started, not to a delegate id that may name something else. `delegateId` in turn wins
+      // over the nested `swarm.swarmId`, so a response carrying both records the delegate.
       swarmPrefersSwarmId:
         recordableDeferredHandle('delegate', input, ok({ delegateId: 'd-3', swarmId: 's-3' }))?.handleId === 's-3'
+          && recordableDeferredHandle('delegate', input, ok({ delegateId: 'd-3', swarm: { swarmId: 's-3n' } }))
+            ?.handleId === 'd-3'
+          && recordableDeferredHandle(
+            'delegate',
+            input,
+            ok({ swarmId: 's-4', delegateId: 'd-4', swarm: { swarmId: 's-4n' } }),
+          )?.handleId === 's-4'
           ? 1
           : 0,
       swarmReadsRecordNothing:
@@ -210,13 +218,26 @@ export async function run() {
           ? 1
           : 0,
       // One bound for every provider, and the fixture is otherwise a valid id, so only the length
-      // rule can refuse it.
-      boundsHandleId:
-        recordableDeferredHandle('process_start', input, ok({ processId: longHandle }))?.handleId === longHandle
-          && recordableDeferredHandle('process_start', input, ok({ processId: `${longHandle}h` })) === undefined
-          && recordableDeferredHandle('task_create', input, ok({ task_id: `${longHandle}h` })) === undefined
+      // rule can refuse it. Every branch carries its own 256/257 pair: a per-branch typo would
+      // otherwise silently refuse every real id longer than the wrong bound.
+      boundsHandleId: (() => {
+        const shapes = [
+          ['process_start', (id) => ({ processId: id })],
+          ['task_create', (id) => ({ task_id: id })],
+          ['merge_verification_run', (id) => ({ status: 'queued', attemptId: id })],
+          ['codex_run', (id) => ({ codexTaskId: id })],
+          ['delegate', (id) => ({ delegateId: id })],
+          ['delegate', (id) => ({ swarmId: id })],
+          ['delegate', (id) => ({ swarm: { swarmId: id } })],
+        ];
+        return shapes.every(
+          ([tool, shape]) =>
+            recordableDeferredHandle(tool, input, ok(shape(longHandle)))?.handleId === longHandle
+            && recordableDeferredHandle(tool, input, ok(shape(`${longHandle}h`))) === undefined,
+        )
           ? 1
-          : 0,
+          : 0;
+      })(),
       refusesEmptyHandleId:
         recordableDeferredHandle('process_start', input, ok({ processId: '' })) === undefined
           && recordableDeferredHandle('task_create', input, ok({ task_id: '' })) === undefined
@@ -234,9 +255,14 @@ export async function run() {
 
       // ---- settlements: swarm reads ----------------------------------------------------------
       // A read starts nothing, so its work ended inside the call — including when the read failed.
+      // Driven from the whole read set: dropping `result` or `cancel` from it leaves that call
+      // recorded and never settled, which pins the goal with nothing able to ask.
       settlesSwarmRead:
-        recordableDeferredSettlement('agent_swarm_run', { ...input, operation: 'status' }, ok({}))?.closureCode
-          === SWARM_READ_SETTLED_CLOSURE_CODE
+        ['status', 'result', 'cancel', 'list'].every(
+          (operation) =>
+            recordableDeferredSettlement('agent_swarm_run', { ...input, operation }, ok({}))?.closureCode
+            === SWARM_READ_SETTLED_CLOSURE_CODE,
+        )
           && recordableDeferredSettlement('agent_swarm_run', { ...input, operation: 'list' }, failed({}))
             ?.closureCode === SWARM_READ_SETTLED_CLOSURE_CODE
           && recordableDeferredSettlement('agent_swarm_run', { ...input, operation: 'status' }, ok({}))
@@ -285,6 +311,11 @@ export async function run() {
           && recordableDeferredSettlement('git_worktree_spawn', { ...input, dry_run: false }, ok({}))?.closureCode
             === WORKTREE_PREVIEW_SETTLED_CLOSURE_CODE
           && recordableDeferredSettlement('git_worktree_spawn', { ...input, dryRun: false, dry_run: true }, ok({}))
+            ?.closureCode === WORKTREE_PREVIEW_SETTLED_CLOSURE_CODE
+          // Presence alone decides, not truthiness: `{ dryRun: false, dry_run: false }` carries
+          // the alias, so the schema refused it and nothing was created. Reading the alias as a
+          // real-spawn flag instead would pin that refused call forever.
+          && recordableDeferredSettlement('git_worktree_spawn', { ...input, dryRun: false, dry_run: false }, ok({}))
             ?.closureCode === WORKTREE_PREVIEW_SETTLED_CLOSURE_CODE
           ? 1
           : 0,

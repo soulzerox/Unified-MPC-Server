@@ -184,6 +184,9 @@ export async function run() {
       swarmUnknownOperationRecordsNothing:
         recordableDeferredHandle('agent_swarm_run', { ...input, operation: 'frobnicate' }, ok({ swarmId: 's-5' }))
           === undefined
+          // A missing operation is unknown too, not a `start`: treating it as one would record a
+          // snapshot as a handle.
+          && recordableDeferredHandle('agent_swarm_run', input, ok({ swarmId: 's-5' })) === undefined
           ? 1
           : 0,
 
@@ -217,23 +220,27 @@ export async function run() {
             === undefined
           ? 1
           : 0,
-      // One bound for every provider, and the fixture is otherwise a valid id, so only the length
-      // rule can refuse it. Every branch carries its own 256/257 pair: a per-branch typo would
-      // otherwise silently refuse every real id longer than the wrong bound.
+      // Every handle branch carries its own 256/257 pair, derived from the same tool sets the
+      // source branches on, so a per-branch bound typo cannot hide: it would silently refuse every
+      // real id longer than the wrong bound. Each fixture is otherwise a valid id, so only the
+      // length rule can refuse it.
       boundsHandleId: (() => {
         const shapes = [
-          ['process_start', (id) => ({ processId: id })],
-          ['task_create', (id) => ({ task_id: id })],
-          ['merge_verification_run', (id) => ({ status: 'queued', attemptId: id })],
-          ['codex_run', (id) => ({ codexTaskId: id })],
-          ['delegate', (id) => ({ delegateId: id })],
-          ['delegate', (id) => ({ swarmId: id })],
-          ['delegate', (id) => ({ swarm: { swarmId: id } })],
+          ...[...DIRECT_PROCESS_TOOLS].map((tool) => [tool, {}, (id) => ({ processId: id })]),
+          ...[...WRAPPED_PROCESS_TOOLS].map((tool) => [tool, {}, (id) => ({ process: { processId: id } })]),
+          ...[...DURABLE_TASK_TOOLS].map((tool) => [tool, {}, (id) => ({ task_id: id })]),
+          ...[...MERGE_VERIFICATION_TOOLS].map((tool) => [tool, {}, (id) => ({ status: 'queued', attemptId: id })]),
+          ...[...CODEX_TASK_TOOLS].map((tool) => [tool, {}, (id) => ({ codexTaskId: id })]),
+          ...[...AGENT_SWARM_TOOLS].flatMap((tool) => [
+            [tool, { operation: 'start' }, (id) => ({ swarmId: id })],
+            [tool, { operation: 'start' }, (id) => ({ delegateId: id })],
+            [tool, { operation: 'start' }, (id) => ({ swarm: { swarmId: id } })],
+          ]),
         ];
         return shapes.every(
-          ([tool, shape]) =>
-            recordableDeferredHandle(tool, input, ok(shape(longHandle)))?.handleId === longHandle
-            && recordableDeferredHandle(tool, input, ok(shape(`${longHandle}h`))) === undefined,
+          ([tool, patch, shape]) =>
+            recordableDeferredHandle(tool, { ...input, ...patch }, ok(shape(longHandle)))?.handleId === longHandle
+            && recordableDeferredHandle(tool, { ...input, ...patch }, ok(shape(`${longHandle}h`))) === undefined,
         )
           ? 1
           : 0;
@@ -351,11 +358,22 @@ export async function run() {
           input,
           ok({ status: 'needs_setup', available: false, task_id: 'task-11' }),
         ) === undefined
+          // The settlement's own id bound decides whether a task id is present: a 200-character id
+          // is inside the 256 bound but outside a narrowed one, and reading it as absent would
+          // settle a launched task.
+          && recordableDeferredSettlement(
+            'task_create',
+            input,
+            ok({ status: 'needs_setup', available: false, task_id: 'h'.repeat(200) }),
+          ) === undefined
           && recordableDeferredSettlement('task_create', input, ok({ truncated: true })) === undefined
           && recordableDeferredSettlement('task_create', input, failed({ status: 'needs_setup', available: false }))
             === undefined
           && recordableDeferredSettlement('task_create', input, ok({ status: 'needs_setup', available: true }))
             === undefined
+          // The shape requires the field to be `false`, not merely falsy or absent: a rewrite as
+          // `!available` would settle this answer, which never says the task was unavailable.
+          && recordableDeferredSettlement('task_create', input, ok({ status: 'needs_setup' })) === undefined
           ? 1
           : 0,
 

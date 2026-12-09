@@ -233,6 +233,8 @@ export async function run() {
       // Only equal, positive, integer generations may be served together.
       requiresMatchingGeneration:
         isEmbeddingIndexGenerationCompatible(3, 3) === true
+          // Generation 1 is a real generation: a strict `> 1` reading would reject the first index.
+          && isEmbeddingIndexGenerationCompatible(1, 1) === true
           && isEmbeddingIndexGenerationCompatible(3, 2) === false
           && isEmbeddingIndexGenerationCompatible(2, 3) === false
           ? 1
@@ -265,6 +267,10 @@ export async function run() {
           && rejected(
             validateThaiRagHandshake(withHandshake({ contractVersion: '2.0', compatibilityRange: { min: '1.0', max: '3.0' } })),
             'contract-version-mismatch',
+          )
+          // A provider at its own declared maximum is inside the range: the bound is inclusive.
+          && accepted(
+            validateThaiRagHandshake(withHandshake({ contractVersion: '1.1', compatibilityRange: { min: '1.0', max: '1.1' } })),
           )
           ? 1
           : 0,
@@ -328,6 +334,9 @@ export async function run() {
       // The compatibility range itself must include Unified's contract, not only the provider's.
       refusesUnusableRange:
         rejected(validateThaiRagHandshake(withHandshake({ compatibilityRange: { min: '0.9', max: '0.9' } })), 'compatibility-range-invalid')
+          // A bound that does not parse is refused, not read as version zero.
+          && rejected(validateThaiRagHandshake(withHandshake({ compatibilityRange: { min: 'banana', max: '1.x' } })), 'compatibility-range-invalid')
+          && rejected(validateThaiRagHandshake(withHandshake({ compatibilityRange: { min: '1.0', max: 'banana' } })), 'compatibility-range-invalid')
           // The maximum is inclusive: a range ending exactly at Unified's contract is still usable.
           && accepted(validateThaiRagHandshake(withHandshake({ compatibilityRange: { min: '1.0', max: '1.0' } })))
           ? 1
@@ -337,6 +346,8 @@ export async function run() {
       refusesUnavailableHealth:
         rejected(validateThaiRagHandshake(withHandshake({ health: 'unavailable' })), 'health-unavailable')
           && rejected(validateThaiRagHandshake(withHandshake({ health: 'starting' })), 'health-degraded')
+          // Every state that is not `ready` or `degraded` is refused, including `stopping`.
+          && rejected(validateThaiRagHandshake(withHandshake({ health: 'stopping' })), 'health-degraded')
           ? 1
           : 0,
       // Degraded without component detail cannot prove native capabilities are present.
@@ -431,6 +442,15 @@ export async function run() {
             withEmbedding({ preprocessingVersion: undefined }),
             { allowMissingPreprocessingVersion: true },
           ))
+          // The tolerance is for a missing field only: a present but wrong version is still refused
+          // when the caller names the expected one.
+          && rejected(
+            validateThaiRagHandshake(handshake, {
+              allowMissingPreprocessingVersion: true,
+              expectedPreprocessingVersion: '2',
+            }),
+            'embedding-metadata-invalid',
+          )
           ? 1
           : 0,
       // A model must name the same identity as its profile; a foreign model or a malformed digest
@@ -438,6 +458,8 @@ export async function run() {
       pinsEmbeddingIdentity:
         rejectedEarly(validateThaiRagHandshake(withEmbedding({ model: 'nomic-embed-text-v2-moe@sha256:' + DIGEST })), 'embedding-metadata-invalid')
           && rejectedEarly(validateThaiRagHandshake(withEmbedding({ model: `${THAI_RAG_DEPLOYMENT_EMBEDDING_PROFILE}@sha256:${'z'.repeat(64)}` })), 'embedding-metadata-invalid')
+          // A digest is exactly 64 hex characters: 63 is malformed, not a short digest.
+          && rejectedEarly(validateThaiRagHandshake(withEmbedding({ model: `${THAI_RAG_DEPLOYMENT_EMBEDDING_PROFILE}@sha256:${'a'.repeat(63)}` })), 'embedding-metadata-invalid')
           && (() => {
             const tagged = validateThaiRagHandshake(withEmbedding({
               profile: `${THAI_RAG_DEPLOYMENT_EMBEDDING_PROFILE}:latest`,
@@ -465,6 +487,17 @@ export async function run() {
         return accepted(validateThaiRagHandshake(handshake, { expectedEmbeddingProfile: 'other-profile' }))
           && accepted(validateThaiRagHandshake(handshake, { expectedEmbeddingProfile: `${THAI_RAG_DEPLOYMENT_EMBEDDING_PROFILE}:latest` }))
           && accepted(validateThaiRagHandshake(handshake, { expectedEmbeddingModel: 'other-model' }))
+          // A contract version inside the declared range but absent from the attestation table still
+          // enforces the caller's expected model, so the identity matcher cannot be forced open.
+          && rejected(
+            validateThaiRagHandshake(withHandshake({ contractVersion: '1.5' }), { expectedEmbeddingModel: 'other-model' }),
+            'embedding-metadata-invalid',
+          )
+          && accepted(
+            validateThaiRagHandshake(withHandshake({ contractVersion: '1.5' }), {
+              expectedEmbeddingModel: `${THAI_RAG_DEPLOYMENT_EMBEDDING_PROFILE}@sha256:${DIGEST}`,
+            }),
+          )
           && rejected(
             validateThaiRagHandshake(legacy, { allowLegacyAdapter: true, expectedEmbeddingProfile: 'other-profile' }),
             'embedding-metadata-invalid',
@@ -535,9 +568,25 @@ export async function run() {
           expected_hash_fence: false,
           legacy_adapter: THAI_RAG_PRODUCTION_BRIDGE,
         }));
+        // A wrongly typed optional field is dropped, not carried through as its raw value: the
+        // handshake never holds a number where a workspace id or bridge name belongs. The flags that
+        // are type-gated refuse outright instead, so only the ungated ones are fixture-able here.
+        const wronglyTyped = parseThaiRagHandshakePayload(withPayload({
+          workspace_id: 42,
+          workspace_ready: 'yes',
+          legacy_adapter: 7,
+        }));
         return minimal.ok === true
           && !('workspaceId' in minimal.value)
+          && !('workspaceReady' in minimal.value)
           && !('degradedReasons' in minimal.value)
+          && !('revisionManifest' in minimal.value)
+          && !('expectedHashFence' in minimal.value)
+          && !('legacyAdapter' in minimal.value)
+          && wronglyTyped.ok === true
+          && !('workspaceId' in wronglyTyped.value)
+          && !('workspaceReady' in wronglyTyped.value)
+          && !('legacyAdapter' in wronglyTyped.value)
           && full.ok === true
           && same(full.value.degradedReasons, ['embedder'])
           && full.value.revisionManifest === true

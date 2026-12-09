@@ -361,6 +361,7 @@ export function getClientScriptJs(): string {
           const tel = document.getElementById('servers-telemetry');
           if (tel) {
             const connectorRegistration = data.gateway?.connectorRegistration || {};
+            const continuation = data.gateway?.continuation || {};
             tel.innerHTML =
               '<div style="line-height: 1.8;">' +
               '<div>Control Plane Reachability: <span style="color: var(--status-healthy);">' + data.status + '</span></div>' +
@@ -369,6 +370,8 @@ export function getClientScriptJs(): string {
               '<div>Connector Recovery: ' + (connectorRegistration.recoveryState || 'none') + '</div>' +
               '<div>Connector Reason: ' + (connectorRegistration.reason || 'none') + '</div>' +
               '<div>Connector Action: ' + (connectorRegistration.action || 'none') + '</div>' +
+              '<div>Continuation: ' + (continuation.diagnosis || 'unknown') + '</div>' +
+              '<div>Continuation Action: ' + (continuation.action || 'none') + '</div>' +
               '<div>End-to-End: ' + (data.gateway?.endToEndState || 'unverified') + '</div>' +
               '<div>Local Loopback Port: ' + (data.gateway?.localPort || 18765) + '</div>' +
               '</div>';

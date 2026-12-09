@@ -29,6 +29,7 @@ export function run() {
     transportDownUnconfirmedRetriesTransport: Number(cell('down', 'unconfirmed').diagnosis === 'transport_unavailable' && cell('down', 'unconfirmed').action === 'retry_transport'),
     transportUnknownConfirmedIsUnverified: Number(cell('unknown', 'confirmed').diagnosis === 'unverified'),
     transportUnknownUnconfirmedIsUnverified: Number(cell('unknown', 'unconfirmed').diagnosis === 'unverified'),
+    unknownTransportReconnectsHost: Number(cell('unknown', 'confirmed').action === 'reconnect_host_session' && cell('unknown', 'unconfirmed').action === 'reconnect_host_session' && cell('unknown', 'confirmed').retryable === true && cell('unknown', 'unconfirmed').retryable === true),
     healthyConfirmedIsReady: Number(cell('healthy', 'confirmed').diagnosis === 'ready'),
     healthyUnconfirmedIsHostProjection: Number(cell('healthy', 'unconfirmed').diagnosis === 'host_projection_unverified'),
     readyIsNotRetryable: Number(cell('healthy', 'confirmed').retryable === false && cell('healthy', 'confirmed').action === 'none'),

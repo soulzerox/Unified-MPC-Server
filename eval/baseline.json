@@ -251,6 +251,7 @@
     "transportDownUnconfirmedRetriesTransport": 1,
     "transportUnknownConfirmedIsUnverified": 1,
     "transportUnknownUnconfirmedIsUnverified": 1,
+    "unknownTransportReconnectsHost": 1,
     "healthyConfirmedIsReady": 1,
     "healthyUnconfirmedIsHostProjection": 1,
     "readyIsNotRetryable": 1,

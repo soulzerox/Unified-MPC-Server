@@ -34,7 +34,13 @@ describe('continuation recovery diagnosis (#174)', () => {
 
   it('never claims readiness from one axis or from unknown transport', () => {
     for (const hostProjection of ['confirmed', 'unconfirmed'] as const) {
-      expect(diagnose({ transport: 'unknown', hostProjection }).diagnosis).toBe('unverified');
+      expect(diagnose({ transport: 'unknown', hostProjection })).toEqual({
+        diagnosis: 'unverified',
+        action: 'reconnect_host_session',
+        retryable: true,
+        goalCompletionAllowed: false,
+        duplicateWorkAllowed: false,
+      });
     }
   });
 

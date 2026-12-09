@@ -101,6 +101,30 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
     });
   });
 
+  it('does not call a still-starting bridge an outage or a host problem', async () => {
+    let release: ((url: string) => void) | undefined;
+    const pending = new Promise<string>((resolve) => { release = resolve; });
+    const gateway = new GatewayService({
+      tunnelProvider: async (): Promise<TunnelHandle> => ({ url: await pending, stop: async (): Promise<void> => {} }),
+      healthProbe: async (): Promise<number> => 200,
+    });
+
+    const starting = gateway.start();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(gateway.status().state).toBe('INITIALIZING');
+    // No tunnel URL yet, so the transport proves nothing either way: this must not read as a
+    // Unified outage (`transport_unavailable`), which is what folding it into the down arm does.
+    expect(gateway.status().continuation).toMatchObject({
+      diagnosis: 'unverified',
+      action: 'reconnect_host_session',
+      retryable: true,
+    });
+
+    await gateway.stop();
+    release?.('https://stale.invalid');
+    await starting;
+  });
+
   it('never claims a ready continuation without host projection proof', async () => {
     const gateway = new GatewayService({
       tunnelProvider: async (): Promise<TunnelHandle> => tunnel(),

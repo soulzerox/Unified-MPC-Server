@@ -262,7 +262,7 @@ export async function run() {
             write: 'ASK',
             execute: 'DENY',
             dangerous: 'DENY',
-            allowedExecutables: [' a ', 'a', '', 'B', ' A ', 'c'],
+            allowedExecutables: [' a ', 'a', '', '  ', 'B', ' A ', 'c'],
           }),
         ), { read: 'ALLOW', write: 'ASK', execute: 'DENY', dangerous: 'DENY', allowedExecutables: ['a', 'B', 'A', 'c'] })
           && same(
@@ -271,17 +271,32 @@ export async function run() {
           )
           ? 1
           : 0,
-      // An invalid decision is replaced by the serialiser's per-field default, never written through.
+      // An invalid decision is replaced by that field's own default while its valid neighbours are
+      // kept, so a serialiser that resets the whole profile cannot pass. A padded or lowercase
+      // spelling is invalid too, so trimming or upcasing before the comparison would widen `write`
+      // from ASK to ALLOW.
       serializerFallsBackPerField:
         same(JSON.parse(
           serializeCustomPermissionSettings({
-            read: 'x',
+            read: 'DENY',
             write: 'NOPE',
-            execute: 'y',
-            dangerous: 'z',
+            execute: 'ALLOW',
+            dangerous: 'x',
             allowedExecutables: [],
           }),
-        ), { read: 'ALLOW', write: 'ASK', execute: 'ASK', dangerous: 'DENY', allowedExecutables: [] })
+        ), { read: 'DENY', write: 'ASK', execute: 'ALLOW', dangerous: 'DENY', allowedExecutables: [] })
+          && same(JSON.parse(
+            serializeCustomPermissionSettings({
+              ...DEFAULT_CUSTOM_PERMISSION_SETTINGS,
+              write: ' ALLOW ',
+            }),
+          ).write, 'ASK')
+          && same(JSON.parse(
+            serializeCustomPermissionSettings({
+              ...DEFAULT_CUSTOM_PERMISSION_SETTINGS,
+              write: 'allow',
+            }),
+          ).write, 'ASK')
           ? 1
           : 0,
 

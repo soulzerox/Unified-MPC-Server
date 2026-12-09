@@ -674,6 +674,80 @@ describe('Issue #102 hourly scheduled continuation across reconnect', () => {
     expect(runCount).toBe(1);
   });
 
+  it('gives a rolled-over host session the checkpoint, the pending task and a fenced lease (#174)', async () => {
+    const fixture = await createGoalFixture({ blockingTaskId: 'job-rollover-1' });
+    fixture.runtime.database.close();
+    fixture.clock.set(HOURLY_DUE);
+
+    // The new host turn remembers nothing; everything it needs to resume must come from storage.
+    const rolledOver = await reopen(fixture, {
+      liveness: livenessFor(fixture.clock, { taskStates: { 'job-rollover-1': 'running' } }),
+    });
+    const newSession: FileActor = { ...actor, sessionId: 'issue-174-new-host-session' };
+    const snapshot = await rolledOver.goals.getGoal(newSession, { goalId: fixture.started.goalId });
+    expect(snapshot.ok).toBe(true);
+    if (!snapshot.ok) throw new Error('the goal did not survive the rollover');
+    expect(snapshot.value).toMatchObject({
+      goalId: fixture.started.goalId,
+      status: 'active',
+      currentPhase: 'continuation-ready',
+      nextAction: 'Resume the durable goal when the hourly watchdog wakes.',
+      trackedTasks: [{ taskId: 'job-rollover-1', role: 'blocking_job', cancelWithGoal: true }],
+    });
+    expect(snapshot.value.lastCheckpoint?.summary).toBe('The hourly watchdog is ready to resume this goal after reconnect.');
+
+    // The blocking job still owns the work, so the rolled-over session must not take it over.
+    const blocked = await claim(rolledOver, fixture.continuationId, 'issue-174-new-host-session');
+    expect(blocked).toMatchObject({ ok: true, value: { outcome: 'worker_busy_noop' } });
+
+    // Once the job is gone the rollover finishes: one new owner and one new generation.
+    rolledOver.database.close();
+    fixture.clock.set('2026-10-29T12:00:01.000Z');
+    const resumed = await reopen(fixture, {
+      liveness: livenessFor(fixture.clock, { taskStates: { 'job-rollover-1': 'absent' } }),
+    });
+    const acquired = await claim(resumed, fixture.continuationId, 'issue-174-new-host-session');
+    expect(acquired.ok).toBe(true);
+    if (!acquired.ok) throw new Error('the rolled-over session did not acquire the goal');
+    expect(['acquired', 'recurring_acquired']).toContain(acquired.value.outcome);
+    expect(acquired.value.leaseGeneration).toBe(fixture.started.leaseGeneration + 1);
+
+    // The previous host's lease is fenced: it cannot mutate a goal it no longer owns.
+    const stale = await resumed.goals.checkpointGoal(newSession, {
+      goalId: fixture.started.goalId,
+      leaseToken: fixture.started.leaseToken!,
+      // The claim's revision, so the rejection below is the stale token and not a stale revision.
+      expectedRevision: acquired.value.goal.revision,
+      currentPhase: 'stale-writer',
+      summary: 'A rolled-over writer tried to mutate the goal.',
+      stepUpdates: [],
+      nextAction: 'Must be rejected.',
+      blockers: [],
+      evidence: [],
+      releaseLease: false,
+    });
+    expect(stale.ok).toBe(false);
+    if (stale.ok) throw new Error('a superseded lease mutated the goal');
+    expect(stale.error.code).toBe('CONFLICT');
+
+    // The new owner checkpoints, which is the resume path itself.
+    const owned = await resumed.goals.checkpointGoal(newSession, {
+      goalId: fixture.started.goalId,
+      leaseToken: acquired.value.leaseToken,
+      expectedRevision: acquired.value.goal.revision,
+      currentPhase: 'resumed-after-rollover',
+      summary: 'The rolled-over session resumed from the last checkpoint.',
+      stepUpdates: [],
+      nextAction: 'Continue the pending step.',
+      blockers: [],
+      evidence: [],
+      releaseLease: false,
+    });
+    expect(owned).toMatchObject({ ok: true, value: { currentPhase: 'resumed-after-rollover' } });
+    // Unfiltered: a duplicate goal row under another id would also be a failed resume.
+    expect(countRows(resumed.database, 'SELECT COUNT(*) AS count FROM goals')).toBe(1);
+  });
+
   it('reclaims transient session-ledger entries within bounded retention while the goal survives', async () => {
     const fixture = await createGoalFixture();
     const sessions = new BoundedRetentionMap<string, { readonly sessionId: string }>({

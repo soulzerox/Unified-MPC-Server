@@ -212,6 +212,14 @@ export async function run() {
         recordableDeferredHandle('process_start', input, failed({ processId: 'proc-7' })) === undefined
           && recordableDeferredHandle('task_create', input, failed({ task_id: 'task-7' })) === undefined
           && recordableDeferredHandle('codex_run', input, failed({ codexTaskId: 'c-7' })) === undefined
+          // The guard is shared, so a failure is refused on every branch, not only the direct one:
+          // narrowing it per provider would record a dead handle nothing can close.
+          && recordableDeferredHandle('agent_swarm_run', { ...input, operation: 'start' }, failed({ swarmId: 's-7' }))
+            === undefined
+          && recordableDeferredHandle('merge_verification_run', input, failed({ status: 'queued', attemptId: 'a-7' }))
+            === undefined
+          && recordableDeferredHandle('benchmark_run', input, failed({ process: { processId: 'proc-7' } }))
+            === undefined
           ? 1
           : 0,
       // The array fixture carries a property, so the array guard is what refuses it: a bare `[]`
@@ -300,6 +308,12 @@ export async function run() {
       doesNotSettleSwarmStart:
         recordableDeferredSettlement('agent_swarm_run', { ...input, operation: 'start' }, ok({ swarmId: 's-6' }))
           === undefined
+          // A start that errored is not a read: the swarm may have been created before the error,
+          // so the pin stays. Only reads settle on an error.
+          && recordableDeferredSettlement('agent_swarm_run', { ...input, operation: 'start' }, failed({ swarmId: 's-6' }))
+            === undefined
+          && recordableDeferredSettlement('agent_swarm_run', { ...input, operation: 'start' }, { isError: true })
+            === undefined
           ? 1
           : 0,
       // An operation nobody classified settles nothing: the fail-open direction is to settle a call

@@ -179,13 +179,18 @@ export class GatewayService {
   /**
    * #174: transport evidence from this gateway's own state. A stopped or failed bridge is a Unified
    * outage, not a stale host projection; `INITIALIZING` proves nothing either way.
+   *
+   * The state decides before the URL does: `start()` enters `INITIALIZING` without clearing
+   * `tunnelUrl`, so a restart that supersedes an in-flight `stop()` still carries the old URL while
+   * its only tunnel handle is already gone. Reading the URL first reported that window as `healthy`.
    */
   private continuationRecovery(): ContinuationRecovery {
-    const transport: ContinuationTransport = this.state === 'STOPPED' || this.state === 'ERROR'
-      ? 'down'
-      : this.tunnelUrl === undefined
-        ? 'unknown'
-        : 'healthy';
+    const live = this.state === 'BRIDGE_HEALTHY' || this.state === 'SESSION_CONNECTED';
+    const transport: ContinuationTransport = live
+      ? (this.tunnelUrl === undefined ? 'unknown' : 'healthy')
+      : this.state === 'STOPPED' || this.state === 'ERROR'
+        ? 'down'
+        : 'unknown';
     // No host has confirmed it is presenting the surface: `endToEndState` stays `unverified`, so
     // claiming `ready` here would re-create the very bug #174 reports.
     return diagnoseContinuation({ transport, hostProjection: 'unconfirmed' });

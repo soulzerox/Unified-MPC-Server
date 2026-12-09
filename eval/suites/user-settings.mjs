@@ -98,7 +98,10 @@ export async function run() {
       // Duplicates are dropped case-insensitively, keeping the first spelling, so `A` and `a` cannot
       // both reach the capability root set.
       dedupesCaseInsensitively:
-        same(parsePathList('/a;/A;/b;/B'), ['/a', '/b']) ? 1 : 0,
+        same(parsePathList('/a;/A;/b;/B'), ['/a', '/b'])
+          && same(parsePathList('/a; /A'), ['/a'])
+          ? 1
+          : 0,
       // Blank input collapses to the empty list rather than one empty entry.
       ignoresBlankPathLists:
         same(parsePathList(null), [])
@@ -242,7 +245,15 @@ export async function run() {
           : 0,
       // A non-array value means "no executables", not a string split into characters.
       defaultsExecutablesWhenNotArray:
-        same(parseCustomPermissionSettings('{"allowedExecutables":"x"}').allowedExecutables, []) ? 1 : 0,
+        same(parseCustomPermissionSettings('{"read":"DENY","write":"ALLOW","allowedExecutables":"x"}'), {
+          read: 'DENY',
+          write: 'ALLOW',
+          execute: 'ASK',
+          dangerous: 'DENY',
+          allowedExecutables: [],
+        })
+          ? 1
+          : 0,
       // Serialising normalises decisions and executables, and re-parsing it yields the same profile.
       serializesPermissionProfile:
         same(JSON.parse(

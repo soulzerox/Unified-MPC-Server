@@ -246,6 +246,23 @@
     "diffAppendKeepsPrefix": 1,
     "diffCapsLines": 1
   },
+  "continuation-recovery": {
+    "transportDownConfirmedRetriesTransport": 1,
+    "transportDownUnconfirmedRetriesTransport": 1,
+    "transportUnknownConfirmedIsUnverified": 1,
+    "transportUnknownUnconfirmedIsUnverified": 1,
+    "unknownTransportReconnectsHost": 1,
+    "healthyConfirmedIsReady": 1,
+    "healthyUnconfirmedIsHostProjection": 1,
+    "readyIsNotRetryable": 1,
+    "unresolvedIsRetryable": 1,
+    "hostProjectionReconnectsHost": 1,
+    "transportUnavailableIsRetryable": 1,
+    "downNeverBlamesHost": 1,
+    "readyNeedsBothAxes": 1,
+    "noResumeCompletesGoal": 1,
+    "noResumeDuplicatesWork": 1
+  },
   "deferred-handle-descriptor": {
     "recordsDirectProcessHandle": 1,
     "pinsDirectProcessToolSet": 1,

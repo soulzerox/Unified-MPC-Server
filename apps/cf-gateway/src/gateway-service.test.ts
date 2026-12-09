@@ -36,6 +36,16 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
     expect(status.mcpUrl).toBe('https://chatgpt.example.trycloudflare.com/mcp');
     expect(status.localPort).toBe(18765);
     expect(status.latencyMs).toBeGreaterThanOrEqual(0);
+    // #174: `BRIDGE_HEALTHY` is the state a resume wakes into after `start()` or
+    // `disconnectSession()`. A live tunnel with no leased session is still a healthy transport,
+    // so it must name the missing host projection rather than an outage or an unknown.
+    expect(status.continuation).toEqual({
+      diagnosis: 'host_projection_unverified',
+      action: 'reconnect_host_session',
+      retryable: true,
+      goalCompletionAllowed: false,
+      duplicateWorkAllowed: false,
+    });
   });
 
   it('enforces hard gating: rejects session connect if not in BRIDGE_HEALTHY state', async () => {
@@ -86,6 +96,79 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
         action: 'reconnect_chatgpt_session',
       },
       endToEndState: 'unverified',
+    });
+  });
+
+  it('blames a Unified outage, not the host, while the bridge is stopped', () => {
+    const gateway = new GatewayService({ localPort: 18765 });
+
+    expect(gateway.status().continuation).toEqual({
+      diagnosis: 'transport_unavailable',
+      action: 'retry_transport',
+      retryable: true,
+      goalCompletionAllowed: false,
+      duplicateWorkAllowed: false,
+    });
+  });
+
+  it('does not call a still-starting bridge an outage or a host problem', async () => {
+    let release: ((url: string) => void) | undefined;
+    const pending = new Promise<string>((resolve) => { release = resolve; });
+    const gateway = new GatewayService({
+      tunnelProvider: async (): Promise<TunnelHandle> => ({ url: await pending, stop: async (): Promise<void> => {} }),
+      healthProbe: async (): Promise<number> => 200,
+    });
+
+    const starting = gateway.start();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(gateway.status().state).toBe('INITIALIZING');
+    // No tunnel URL yet, so the transport proves nothing either way: this must not read as a
+    // Unified outage (`transport_unavailable`), which is what folding it into the down arm does.
+    expect(gateway.status().continuation).toMatchObject({
+      diagnosis: 'unverified',
+      action: 'reconnect_host_session',
+      retryable: true,
+    });
+
+    await gateway.stop();
+    release?.('https://stale.invalid');
+    await starting;
+  });
+
+  it('never claims a ready continuation without host projection proof', async () => {
+    const gateway = new GatewayService({
+      tunnelProvider: async (): Promise<TunnelHandle> => tunnel(),
+      healthProbe: async (): Promise<number> => 200,
+    });
+    await gateway.start();
+    await gateway.connectSession();
+
+    // `endToEndState` stays `unverified`: the bridge serving `/mcp` is not proof that the host
+    // presents the tool surface, so the diagnosis must stay host-side and unconfirmed.
+    expect(gateway.status()).toMatchObject({
+      endToEndState: 'unverified',
+      continuation: {
+        diagnosis: 'host_projection_unverified',
+        action: 'reconnect_host_session',
+        retryable: true,
+        goalCompletionAllowed: false,
+        duplicateWorkAllowed: false,
+      },
+    });
+    await gateway.stop();
+  });
+
+  it('reports transport unavailability when the bridge itself failed to start', async () => {
+    const gateway = new GatewayService({
+      tunnelProvider: async (): Promise<TunnelHandle> => tunnel('https://real.example.trycloudflare.com'),
+      healthAttempts: 1,
+      healthProbe: async (): Promise<number> => 503,
+    });
+
+    expect((await gateway.start()).ok).toBe(false);
+    expect(gateway.status()).toMatchObject({
+      state: 'ERROR',
+      continuation: { diagnosis: 'transport_unavailable', action: 'retry_transport', retryable: true },
     });
   });
 
@@ -378,7 +461,9 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
     let stopACalls = 0;
     let stopsB = 0;
     let releaseStopA!: () => void;
+    let releaseTunnelB!: () => void;
     const stopABlocked = new Promise<void>((resolve) => { releaseStopA = resolve; });
+    const tunnelBBlocked = new Promise<void>((resolve) => { releaseTunnelB = resolve; });
     const gateway = new GatewayService({
       bridgeReadinessTimeoutMs: 1_000,
       healthAttempts: 30,
@@ -394,6 +479,7 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
             },
           };
         }
+        await tunnelBBlocked;
         return { url: 'https://mcp.example.com', stop: async (): Promise<void> => { stopsB += 1; } };
       },
       healthProbe: async (): Promise<number> => 200,
@@ -408,6 +494,16 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
     await expect.poll(() => stopACalls, { timeout: 500 }).toBeGreaterThanOrEqual(1);
 
     const newStart = gateway.start();
+    // #174: `tunnelUrl` still holds the previous bridge's URL here, because `start()` enters
+    // `INITIALIZING` without clearing it. The state decides, so this window proves nothing about
+    // the transport instead of reporting the already-stopped handle as healthy.
+    await expect.poll(() => gateway.status().state, { timeout: 500 }).toBe('INITIALIZING');
+    expect(gateway.status().continuation).toMatchObject({
+      diagnosis: 'unverified',
+      action: 'reconnect_host_session',
+      retryable: true,
+    });
+    releaseTunnelB();
     // Newer start must launch a fresh tunnel instead of returning the stale URL
     // whose handle was already captured for shutdown.
     await expect.poll(() => providerCalls, { timeout: 500 }).toBeGreaterThanOrEqual(2);

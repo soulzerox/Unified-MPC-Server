@@ -36,6 +36,16 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
     expect(status.mcpUrl).toBe('https://chatgpt.example.trycloudflare.com/mcp');
     expect(status.localPort).toBe(18765);
     expect(status.latencyMs).toBeGreaterThanOrEqual(0);
+    // #174: `BRIDGE_HEALTHY` is the state a resume wakes into after `start()` or
+    // `disconnectSession()`. A live tunnel with no leased session is still a healthy transport,
+    // so it must name the missing host projection rather than an outage or an unknown.
+    expect(status.continuation).toEqual({
+      diagnosis: 'host_projection_unverified',
+      action: 'reconnect_host_session',
+      retryable: true,
+      goalCompletionAllowed: false,
+      duplicateWorkAllowed: false,
+    });
   });
 
   it('enforces hard gating: rejects session connect if not in BRIDGE_HEALTHY state', async () => {

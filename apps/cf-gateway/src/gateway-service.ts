@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { diagnoseContinuation, type ContinuationRecovery, type ContinuationTransport } from '@unified-mpc/shared';
 
 export type BridgeState =
   | 'STOPPED'
@@ -26,6 +27,12 @@ export interface GatewayStatus {
   readonly sessionState: GatewaySessionState;
   readonly connectorRegistration: ConnectorRegistrationStatus;
   readonly endToEndState: 'unverified' | 'healthy';
+  /**
+   * #174: why a resumed continuation may not reach the Unified tool surface yet. The gateway holds
+   * no host projection proof, so it never reports `ready`; a down transport is reported as ours
+   * instead of asking the host to reconnect for a Unified-side outage.
+   */
+  readonly continuation: ContinuationRecovery;
   readonly tunnelUrl?: string;
   readonly mcpUrl?: string;
   readonly localPort: number;
@@ -160,12 +167,28 @@ export class GatewayService {
       sessionState: this.leaseToken === undefined ? 'not_leased' : 'leased',
       connectorRegistration: { ...this.connectorRegistration },
       endToEndState: 'unverified',
+      continuation: this.continuationRecovery(),
       ...(this.tunnelUrl ? { tunnelUrl: this.tunnelUrl } : {}),
       ...(this.tunnelUrl ? { mcpUrl: new URL(this.mcpPath, this.tunnelUrl).toString() } : {}),
       localPort: this.localPort,
       ...(this.latencyMs !== undefined ? { latencyMs: this.latencyMs } : {}),
       ...(this.lastError ? { lastError: this.lastError } : {}),
     };
+  }
+
+  /**
+   * #174: transport evidence from this gateway's own state. A stopped or failed bridge is a Unified
+   * outage, not a stale host projection; `INITIALIZING` proves nothing either way.
+   */
+  private continuationRecovery(): ContinuationRecovery {
+    const transport: ContinuationTransport = this.state === 'STOPPED' || this.state === 'ERROR'
+      ? 'down'
+      : this.tunnelUrl === undefined
+        ? 'unknown'
+        : 'healthy';
+    // No host has confirmed it is presenting the surface: `endToEndState` stays `unverified`, so
+    // claiming `ready` here would re-create the very bug #174 reports.
+    return diagnoseContinuation({ transport, hostProjection: 'unconfirmed' });
   }
 
   public canConnectSession(): boolean {

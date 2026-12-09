@@ -89,6 +89,55 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
     });
   });
 
+  it('blames a Unified outage, not the host, while the bridge is stopped', () => {
+    const gateway = new GatewayService({ localPort: 18765 });
+
+    expect(gateway.status().continuation).toEqual({
+      diagnosis: 'transport_unavailable',
+      action: 'retry_transport',
+      retryable: true,
+      goalCompletionAllowed: false,
+      duplicateWorkAllowed: false,
+    });
+  });
+
+  it('never claims a ready continuation without host projection proof', async () => {
+    const gateway = new GatewayService({
+      tunnelProvider: async (): Promise<TunnelHandle> => tunnel(),
+      healthProbe: async (): Promise<number> => 200,
+    });
+    await gateway.start();
+    await gateway.connectSession();
+
+    // `endToEndState` stays `unverified`: the bridge serving `/mcp` is not proof that the host
+    // presents the tool surface, so the diagnosis must stay host-side and unconfirmed.
+    expect(gateway.status()).toMatchObject({
+      endToEndState: 'unverified',
+      continuation: {
+        diagnosis: 'host_projection_unverified',
+        action: 'reconnect_host_session',
+        retryable: true,
+        goalCompletionAllowed: false,
+        duplicateWorkAllowed: false,
+      },
+    });
+    await gateway.stop();
+  });
+
+  it('reports transport unavailability when the bridge itself failed to start', async () => {
+    const gateway = new GatewayService({
+      tunnelProvider: async (): Promise<TunnelHandle> => tunnel('https://real.example.trycloudflare.com'),
+      healthAttempts: 1,
+      healthProbe: async (): Promise<number> => 503,
+    });
+
+    expect((await gateway.start()).ok).toBe(false);
+    expect(gateway.status()).toMatchObject({
+      state: 'ERROR',
+      continuation: { diagnosis: 'transport_unavailable', action: 'retry_transport', retryable: true },
+    });
+  });
+
   it('does not resurrect a bridge after a pending start is stopped', async () => {
     let release: ((url: string) => void) | undefined;
     const pending = new Promise<string>((resolve) => { release = resolve; });

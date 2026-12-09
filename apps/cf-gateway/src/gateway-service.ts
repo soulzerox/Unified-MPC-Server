@@ -1,7 +1,15 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
-import { diagnoseContinuation, type ContinuationRecovery, type ContinuationTransport } from '@unified-mpc/shared';
+import {
+  HOST_PROJECTION_PROOF_TTL_MS,
+  diagnoseContinuation,
+  evaluateHostProjectionProof,
+  parseHostProjectionProof,
+  type ContinuationRecovery,
+  type ContinuationTransport,
+  type HostProjectionProofEvaluation,
+} from '@unified-mpc/shared';
 
 export type BridgeState =
   | 'STOPPED'
@@ -65,6 +73,15 @@ export interface GatewayServiceOptions {
   readonly tunnelProvider?: () => Promise<TunnelHandle>;
   readonly tunnelProviderFactory?: (configuration: GatewayTunnelConfiguration) => () => Promise<TunnelHandle>;
   readonly healthProbe?: (url: string, timeoutMs: number) => Promise<number>;
+  /**
+   * #174: raw persisted host projection proof. The MCP process writes it into the shared
+   * per-user settings row when it serves a host request; this process can only read it.
+   */
+  readonly hostProjectionProofReader?: () => string | null;
+  /** #174: generation of the MCP process that booted last, persisted by that process at startup. */
+  readonly runtimeGenerationReader?: () => string | null;
+  /** #174: how long a served host request stays valid evidence. */
+  readonly hostProjectionTtlMs?: number;
 }
 
 export interface GatewayTunnelConfiguration {
@@ -101,6 +118,9 @@ export class GatewayService {
   private tunnelProvider: () => Promise<TunnelHandle>;
   private readonly tunnelProviderFactory: (configuration: GatewayTunnelConfiguration) => () => Promise<TunnelHandle>;
   private readonly healthProbe: (url: string, timeoutMs: number) => Promise<number>;
+  private readonly hostProjectionProofReader: (() => string | null) | undefined;
+  private readonly runtimeGenerationReader: (() => string | null) | undefined;
+  private readonly hostProjectionTtlMs: number;
   private readonly mcpPath: string;
   private configurationValue: GatewayTunnelConfiguration;
   private tunnel: TunnelHandle | undefined;
@@ -159,20 +179,25 @@ export class GatewayService {
         : (): (() => Promise<TunnelHandle>) => options.tunnelProvider!);
     this.tunnelProvider = options.tunnelProvider ?? this.tunnelProviderFactory(this.configurationValue);
     this.healthProbe = options.healthProbe ?? probeHttpEndpoint;
+    this.hostProjectionProofReader = options.hostProjectionProofReader;
+    this.runtimeGenerationReader = options.runtimeGenerationReader;
+    this.hostProjectionTtlMs = options.hostProjectionTtlMs ?? HOST_PROJECTION_PROOF_TTL_MS;
   }
 
   public status(): GatewayStatus {
     const continuation = this.continuationRecovery();
+    // #174: `ready` and `healthy` are the same evidence, so they cannot disagree.
+    const endToEndState = continuation.diagnosis === 'ready' ? 'healthy' : 'unverified';
     return {
       state: this.state,
       sessionState: this.leaseToken === undefined ? 'not_leased' : 'leased',
       // #174: a payload must not carry two contradictory instructions. While the transport itself
       // is down, re-registering the host connector cannot fix the outage, so the connector layer
       // reports no action and the continuation layer owns the retry.
-      connectorRegistration: continuation.diagnosis === 'transport_unavailable'
-        ? { ...this.connectorRegistration, action: 'none' }
-        : { ...this.connectorRegistration },
-      endToEndState: 'unverified',
+      connectorRegistration: continuation.action === 'reconnect_host_session'
+        ? { ...this.connectorRegistration }
+        : { ...this.connectorRegistration, action: 'none' },
+      endToEndState,
       continuation,
       ...(this.tunnelUrl ? { tunnelUrl: this.tunnelUrl } : {}),
       ...(this.tunnelUrl ? { mcpUrl: new URL(this.mcpPath, this.tunnelUrl).toString() } : {}),
@@ -197,9 +222,22 @@ export class GatewayService {
       : this.state === 'STOPPED' || this.state === 'ERROR'
         ? 'down'
         : 'unknown';
-    // No host has confirmed it is presenting the surface: `endToEndState` stays `unverified`, so
-    // claiming `ready` here would re-create the very bug #174 reports.
-    return diagnoseContinuation({ transport, hostProjection: 'unconfirmed' });
+    // #174: the proof comes from the process that served the host request and the generation comes
+    // from the process serving now, so a superseded or stale proof can never produce `ready`.
+    return diagnoseContinuation({ transport, hostProjection: this.hostProjectionEvaluation().hostProjection });
+  }
+
+  private hostProjectionEvaluation(): HostProjectionProofEvaluation {
+    // Both rows are written by the MCP process: its generation at boot and the proof per served
+    // request. A proof from before the last boot therefore names a generation that is no longer
+    // the one serving, without this process having to reach the MCP loopback port at all.
+    const generation = this.runtimeGenerationReader?.() ?? undefined;
+    return evaluateHostProjectionProof({
+      proof: parseHostProjectionProof(this.hostProjectionProofReader?.() ?? null),
+      generation: generation === undefined || generation.length === 0 ? undefined : generation,
+      now: Date.now(),
+      ttlMs: this.hostProjectionTtlMs,
+    });
   }
 
   public canConnectSession(): boolean {
@@ -430,7 +468,6 @@ export class GatewayService {
       this.sessionLeaseTimer.unref?.();
     }
     this.scheduleHealthMonitor();
-
     return ok({
       leaseToken: this.leaseToken,
       tunnelUrl: this.tunnelUrl!,

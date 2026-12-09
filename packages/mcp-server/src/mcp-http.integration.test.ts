@@ -796,6 +796,52 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     await expect(response.json()).resolves.toMatchObject({ product: 'Unified-MPC-Server', service: 'desktop-mcp', protocol: 1 });
   });
 
+  it('records a host projection proof only for a served POST on /mcp (#174)', async () => {
+    const proofs: { generation: string; seenAt: string }[] = [];
+    const projectionHandle = await startMcpHttp({
+      port: 0,
+      services: {
+        workspaceInfo: {
+          async info() { return ok({ id: 'workspace-1' }); },
+          async list() { return ok([{ id: 'workspace-1', kind: 'project' }]); },
+        },
+      },
+      actor: { clientId: 'projection-proof-test', clientName: 'projection-proof-test' },
+      runtimeAdmissionIdentity: {
+        runtimeDeploymentId: 'test-deployment',
+        runtimeGeneration: 'generation-serving-now',
+        runtimeBuildVersion: TEST_BUILD_PROVENANCE.buildVersion,
+        runtimeBuildCommit: TEST_BUILD_PROVENANCE.buildCommit,
+        runtimeBuildDirty: false,
+        runtimeProtocolGeneration: 1,
+        runtimeStartedAt: TEST_BUILD_PROVENANCE.buildTime,
+      },
+      hostProjectionRecorder: (proof) => { proofs.push(proof); },
+    });
+    try {
+      const rejected = await fetch(projectionHandle.endpoint, {
+        method: 'POST',
+        headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json', host: 'not-allowed.example' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+      });
+      expect(rejected.status).toBeGreaterThanOrEqual(400);
+      expect(proofs).toHaveLength(0);
+
+      const client = new Client({ name: 'projection-proof-client', version: '0.1.0' });
+      const transport = new StreamableHTTPClientTransport(projectionHandle.endpoint);
+      try {
+        await client.connect(transport);
+      } finally {
+        await client.close();
+      }
+      expect(proofs).toHaveLength(1);
+      expect(proofs[0]).toMatchObject({ generation: 'generation-serving-now' });
+      expect(Number.isNaN(Date.parse(proofs[0]!.seenAt))).toBe(false);
+    } finally {
+      await projectionHandle.close();
+    }
+  });
+
   it('does not poison a legacy session after one protocol-level tool error', async () => {
     const client = new Client({ name: 'error-recovery-client', version: '0.1.0' });
     const transport = new StreamableHTTPClientTransport(handle.endpoint);

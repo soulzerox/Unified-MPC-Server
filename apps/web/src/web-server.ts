@@ -17,7 +17,7 @@ import type {
   WorkspaceAdmissionProjection,
 } from '@unified-mpc/domain';
 import type { SecretStore, SqliteSettingsRepository } from '@unified-mpc/storage';
-import { isMcpRuntimeDiagnosticsSnapshot, resolveDataPath, type McpRuntimeDiagnosticsSnapshot } from '@unified-mpc/shared';
+import { isMcpRuntimeDiagnosticsSnapshot, resolveDataPath, HOST_PROJECTION_PROOF_SETTINGS_KEY, MCP_RUNTIME_GENERATION_SETTINGS_KEY, type McpRuntimeDiagnosticsSnapshot } from '@unified-mpc/shared';
 import {
   CanonicalExtensionRegistry,
   CanonicalMcpMigrationCutoverStateStore,
@@ -407,7 +407,12 @@ export class ControlPlaneServer {
     this.configuredPort = options.port ?? configuredPort('UNIFIED_MPC_WEB_PORT', 3000);
     this.workspaceRoots = new Set((options.workspaceRoots ?? [process.cwd()]).map((root) => path.resolve(root.trim())).filter((root) => root.length > 0));
     this.ownsGateway = options.gateway === undefined;
-    this.gateway = options.gateway ?? new GatewayService({ localPort: options.gatewayLocalPort ?? configuredPort('UNIFIED_MPC_PORT', 18765) });
+    this.gateway = options.gateway ?? new GatewayService({
+      localPort: options.gatewayLocalPort ?? configuredPort('UNIFIED_MPC_PORT', 18765),
+      // #174: the MCP process writes the proof; this process only reads the shared settings row.
+      hostProjectionProofReader: (): string | null => this.settingsRepository?.get(HOST_PROJECTION_PROOF_SETTINGS_KEY) ?? null,
+      runtimeGenerationReader: (): string | null => this.settingsRepository?.get(MCP_RUNTIME_GENERATION_SETTINGS_KEY) ?? null,
+    });
     this.dataDir = options.dataDir?.trim() || resolveDataPath();
     this.prunerOverride = options.pruner;
     this.ideSync = options.ideSync ?? new IdeSyncService();

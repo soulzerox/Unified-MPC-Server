@@ -158,6 +158,57 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
     await gateway.stop();
   });
 
+  it('reports a ready continuation only from a fresh proof written by the generation serving now', async () => {
+    const freshProof = JSON.stringify({ generation: 'generation-1', seenAt: new Date().toISOString() });
+    const gateway = new GatewayService({
+      tunnelProvider: async (): Promise<TunnelHandle> => tunnel(),
+      healthProbe: async (): Promise<number> => 200,
+      hostProjectionProofReader: (): string => freshProof,
+      runtimeGenerationReader: (): string => 'generation-1',
+    });
+    await gateway.start();
+    await gateway.connectSession();
+
+    // `ready` and `healthy` are the same evidence, and a host that is presenting the surface must
+    // not also be told to reconnect.
+    expect(gateway.status()).toMatchObject({
+      endToEndState: 'healthy',
+      connectorRegistration: { action: 'none' },
+      continuation: {
+        diagnosis: 'ready',
+        action: 'none',
+        retryable: false,
+        goalCompletionAllowed: false,
+        duplicateWorkAllowed: false,
+      },
+    });
+    await gateway.stop();
+  });
+
+  it('ignores a proof written by a superseded generation or one that went stale', async () => {
+    const writer = (generation: string, seenAt: Date): (() => string) =>
+      (): string => JSON.stringify({ generation, seenAt: seenAt.toISOString() });
+
+    for (const [name, proofReader] of [
+      ['superseded generation', writer('generation-0', new Date())],
+      ['stale proof', writer('generation-1', new Date(Date.now() - 60 * 60_000))],
+    ] as const) {
+      const gateway = new GatewayService({
+        tunnelProvider: async (): Promise<TunnelHandle> => tunnel(),
+        healthProbe: async (): Promise<number> => 200,
+        hostProjectionProofReader: proofReader,
+        runtimeGenerationReader: (): string => 'generation-1',
+      });
+      await gateway.start();
+      await gateway.connectSession();
+      expect(gateway.status(), name).toMatchObject({
+        endToEndState: 'unverified',
+        continuation: { diagnosis: 'host_projection_unverified', action: 'reconnect_host_session' },
+      });
+      await gateway.stop();
+    }
+  });
+
   it('reports transport unavailability when the bridge itself failed to start', async () => {
     const gateway = new GatewayService({
       tunnelProvider: async (): Promise<TunnelHandle> => tunnel('https://real.example.trycloudflare.com'),

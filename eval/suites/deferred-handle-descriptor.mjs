@@ -289,6 +289,10 @@ export async function run() {
         )
           && recordableDeferredSettlement('agent_swarm_run', { ...input, operation: 'list' }, failed({}))
             ?.closureCode === SWARM_READ_SETTLED_CLOSURE_CODE
+          // The production refusal envelope carries `isError: true` and no
+          // `structuredContent`; a read settles from the input alone, so it must close here too.
+          && recordableDeferredSettlement('agent_swarm_run', { ...input, operation: 'list' }, { isError: true })
+            ?.closureCode === SWARM_READ_SETTLED_CLOSURE_CODE
           && recordableDeferredSettlement('agent_swarm_run', { ...input, operation: 'status' }, ok({}))
             ?.workspaceId === 'workspace-1'
           ? 1
@@ -314,6 +318,9 @@ export async function run() {
         recordableDeferredSettlement('git_worktree_spawn', input, ok({}))?.closureCode
           === WORKTREE_PREVIEW_SETTLED_CLOSURE_CODE
           && recordableDeferredSettlement('git_worktree_spawn', { ...input, dryRun: true }, ok({}))?.closureCode
+            === WORKTREE_PREVIEW_SETTLED_CLOSURE_CODE
+          // A preview is decided from the input, so the production refusal envelope closes it too.
+          && recordableDeferredSettlement('git_worktree_spawn', input, { isError: true })?.closureCode
             === WORKTREE_PREVIEW_SETTLED_CLOSURE_CODE
           ? 1
           : 0,
@@ -382,6 +389,11 @@ export async function run() {
             input,
             ok({ status: 'needs_setup', available: false, task_id: 'h'.repeat(300) }),
           )?.closureCode === TASK_CREATE_SETTLED_CLOSURE_CODE
+          // A real success response omits `isError`; requiring `isError === false` here would
+          // leave every real unavailable create pinned with no probe able to answer it.
+          && recordableDeferredSettlement('task_create', input, {
+            structuredContent: { status: 'needs_setup', available: false },
+          })?.closureCode === TASK_CREATE_SETTLED_CLOSURE_CODE
           ? 1
           : 0,
       // The shape is matched, not the absence: a launched task can answer without an id (the result

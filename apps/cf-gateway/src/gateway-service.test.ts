@@ -693,6 +693,43 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
     await gateway.stop();
   });
 
+  it('does not ask the host to reconnect while the transport itself is down', async () => {
+    let probes = 0;
+    const gateway = new GatewayService({
+      healthMonitorIntervalMs: 10,
+      healthFailureThreshold: 1,
+      // Keep the gateway in ERROR long enough to read the payload; a transport retry is already
+      // scheduled and the host must not be told to reconnect on top of it.
+      reconnectBaseDelayMs: 10_000,
+      reconnectJitterRatio: 0,
+      tunnelProvider: async (): Promise<TunnelHandle> => tunnel(),
+      healthProbe: async (): Promise<number> => {
+        probes += 1;
+        return probes === 2 ? 503 : 200;
+      },
+    });
+
+    await gateway.start();
+    await gateway.connectSession();
+    await expect.poll(() => gateway.status().state, { timeout: 500 }).toBe('ERROR');
+
+    expect(gateway.status()).toMatchObject({
+      sessionState: 'not_leased',
+      continuation: {
+        diagnosis: 'transport_unavailable',
+        action: 'retry_transport',
+        retryable: true,
+      },
+      connectorRegistration: {
+        state: 'stale',
+        recoveryState: 'connector_rehydrate_required',
+        reason: 'backend_restart',
+        action: 'none',
+      },
+    });
+    await gateway.stop();
+  });
+
   it('honors an explicit disconnect while bridge recovery is reconnecting', async () => {
     let starts = 0;
     let probes = 0;

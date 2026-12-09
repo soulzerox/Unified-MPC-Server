@@ -162,12 +162,18 @@ export class GatewayService {
   }
 
   public status(): GatewayStatus {
+    const continuation = this.continuationRecovery();
     return {
       state: this.state,
       sessionState: this.leaseToken === undefined ? 'not_leased' : 'leased',
-      connectorRegistration: { ...this.connectorRegistration },
+      // #174: a payload must not carry two contradictory instructions. While the transport itself
+      // is down, re-registering the host connector cannot fix the outage, so the connector layer
+      // reports no action and the continuation layer owns the retry.
+      connectorRegistration: continuation.diagnosis === 'transport_unavailable'
+        ? { ...this.connectorRegistration, action: 'none' }
+        : { ...this.connectorRegistration },
       endToEndState: 'unverified',
-      continuation: this.continuationRecovery(),
+      continuation,
       ...(this.tunnelUrl ? { tunnelUrl: this.tunnelUrl } : {}),
       ...(this.tunnelUrl ? { mcpUrl: new URL(this.mcpPath, this.tunnelUrl).toString() } : {}),
       localPort: this.localPort,

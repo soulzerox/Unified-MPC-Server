@@ -93,13 +93,19 @@ describe('Issue #42 restart recovery', () => {
     await expect(first.startup.providerReady).resolves.toBeUndefined();
 
     await expect.poll(() => gateway.status().connectorRegistration.state, { timeout: 1_000 }).toBe('stale');
+    // #174: while the bridge itself is down the payload must not tell the host to reconnect a
+    // session, because the transport retry already in flight is the only thing that can help.
     expect(gateway.status()).toMatchObject({
       state: 'ERROR',
       connectorRegistration: {
         state: 'stale',
         recoveryState: 'connector_rehydrate_required',
         reason: 'backend_restart',
-        action: 'reconnect_chatgpt_session',
+        action: 'none',
+      },
+      continuation: {
+        diagnosis: 'transport_unavailable',
+        action: 'retry_transport',
       },
       endToEndState: 'unverified',
     });

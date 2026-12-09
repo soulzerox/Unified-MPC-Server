@@ -716,7 +716,8 @@ describe('Issue #102 hourly scheduled continuation across reconnect', () => {
     const stale = await resumed.goals.checkpointGoal(newSession, {
       goalId: fixture.started.goalId,
       leaseToken: fixture.started.leaseToken!,
-      expectedRevision: snapshot.value.revision,
+      // The claim's revision, so the rejection below is the stale token and not a stale revision.
+      expectedRevision: acquired.value.goal.revision,
       currentPhase: 'stale-writer',
       summary: 'A rolled-over writer tried to mutate the goal.',
       stepUpdates: [],
@@ -743,7 +744,8 @@ describe('Issue #102 hourly scheduled continuation across reconnect', () => {
       releaseLease: false,
     });
     expect(owned).toMatchObject({ ok: true, value: { currentPhase: 'resumed-after-rollover' } });
-    expect(countRows(resumed.database, 'SELECT COUNT(*) AS count FROM goals WHERE id = ?', fixture.started.goalId)).toBe(1);
+    // Unfiltered: a duplicate goal row under another id would also be a failed resume.
+    expect(countRows(resumed.database, 'SELECT COUNT(*) AS count FROM goals')).toBe(1);
   });
 
   it('reclaims transient session-ledger entries within bounded retention while the goal survives', async () => {

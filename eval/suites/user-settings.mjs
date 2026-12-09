@@ -8,6 +8,8 @@
  * fallback of the one invalid field while its neighbours survive, the exact default object.
  */
 
+import { isDeepStrictEqual } from 'node:util';
+
 import {
   DEFAULT_CODEX_TOOLS_ENABLED,
   DEFAULT_CUSTOM_PERMISSION_SETTINGS,
@@ -34,7 +36,10 @@ import {
 
 export const name = 'user-settings';
 
-const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+// Deep equality that ignores object key order: no consumer of these values depends on the order a
+// parser or serialiser happens to declare its keys in, so pinning it would be a false constraint.
+// Array order still counts, because the executables list order is observable.
+const same = (left, right) => isDeepStrictEqual(left, right);
 
 export async function run() {
   return {
@@ -297,6 +302,22 @@ export async function run() {
               write: 'allow',
             }),
           ).write, 'ASK')
+          // `read` and `execute` carry their own fallback literals, which only show up when the
+          // stored value is invalid: `read` falls back to ALLOW and `execute` to ASK. The valid
+          // neighbours (write ALLOW, dangerous ALLOW) differ from their own defaults, so a
+          // whole-profile reset cannot pass either.
+          && same(
+            JSON.parse(
+              serializeCustomPermissionSettings({
+                read: 'x',
+                write: 'ALLOW',
+                execute: 'not-a-decision',
+                dangerous: 'ALLOW',
+                allowedExecutables: [],
+              }),
+            ),
+            { read: 'ALLOW', write: 'ALLOW', execute: 'ASK', dangerous: 'ALLOW', allowedExecutables: [] },
+          )
           ? 1
           : 0,
 

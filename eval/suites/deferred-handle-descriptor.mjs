@@ -265,7 +265,10 @@ export async function run() {
         return shapes.every(
           ([tool, patch, shape]) =>
             recordableDeferredHandle(tool, { ...input, ...patch }, ok(shape(longHandle)))?.handleId === longHandle
-            && recordableDeferredHandle(tool, { ...input, ...patch }, ok(shape(`${longHandle}h`))) === undefined,
+            && recordableDeferredHandle(tool, { ...input, ...patch }, ok(shape(`${longHandle}h`))) === undefined
+            // An empty id is refused on every branch too: a branch-local bound that only kept the
+            // 256 ceiling would record a handle with no id at all.
+            && recordableDeferredHandle(tool, { ...input, ...patch }, ok(shape(''))) === undefined,
         )
           ? 1
           : 0;

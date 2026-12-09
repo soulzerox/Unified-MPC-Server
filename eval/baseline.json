@@ -424,6 +424,7 @@
     "refusesUnknownFingerprint": 1,
     "pinsFingerprintJobContract": 1,
     "requiresAttestedCapabilities": 1,
+    "pinsConstraintResolutionContract": 1,
     "requiresCanonicalWorkspaceScope": 1,
     "refusesUnusableRange": 1,
     "refusesUnavailableHealth": 1,

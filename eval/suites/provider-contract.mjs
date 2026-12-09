@@ -14,6 +14,7 @@ import {
   THAI_RAG_CANCEL_CONTRACT_FINGERPRINT,
   THAI_RAG_CANCEL_INDEX_JOB_CONTRACT_VERSION,
   THAI_RAG_CONTRACT_FINGERPRINT,
+  THAI_RAG_CONSTRAINT_RESOLUTION_CAPABILITY,
   THAI_RAG_CONSTRAINT_RESOLUTION_CONTRACT_FINGERPRINT,
   THAI_RAG_DEPLOYMENT_EMBEDDING_PROFILE,
   THAI_RAG_EMBEDDING_PREPROCESSING_VERSION,
@@ -250,6 +251,26 @@ export async function run() {
         return rejected(result, 'missing-capability')
           && result.error.details?.message === undefined
           && result.error.message.includes(THAI_RAG_CANCEL_CAPABILITY);
+      })() ? 1 : 0,
+      // The constraint-resolution contract is a fourth attested row: it is admitted only with
+      // the extra capability it names, and the capability alone does not stand in for it.
+      pinsConstraintResolutionContract: (() => {
+        const attested = {
+          contractFingerprint: THAI_RAG_CONSTRAINT_RESOLUTION_CONTRACT_FINGERPRINT,
+          indexJobContractVersion: THAI_RAG_CANCEL_INDEX_JOB_CONTRACT_VERSION,
+          generation: { ...handshake.generation, contract: THAI_RAG_CONSTRAINT_RESOLUTION_CONTRACT_FINGERPRINT },
+        };
+        const capabilities = [
+          ...THAI_RAG_REQUIRED_CAPABILITIES,
+          THAI_RAG_CANCEL_CAPABILITY,
+          'adopt_legacy_index',
+          THAI_RAG_CONSTRAINT_RESOLUTION_CAPABILITY,
+        ];
+        return validateThaiRagHandshake(withHandshake({ ...attested, capabilities })).ok === true
+          && rejected(
+            validateThaiRagHandshake(withHandshake({ ...attested, capabilities: capabilities.slice(0, -1) })),
+            'missing-capability',
+          );
       })() ? 1 : 0,
       // Canonical `explicit_workspace_id` scope is required; any other model is refused.
       requiresCanonicalWorkspaceScope:
@@ -545,6 +566,7 @@ export async function run() {
       'refusesUnknownFingerprint',
       'pinsFingerprintJobContract',
       'requiresAttestedCapabilities',
+      'pinsConstraintResolutionContract',
       'requiresCanonicalWorkspaceScope',
       'refusesUnusableRange',
       'refusesUnavailableHealth',

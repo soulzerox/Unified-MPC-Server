@@ -32,6 +32,9 @@ describe('Dashboard HTML Reactive SPA', () => {
     expect(html).toContain('connectorRegistration.recoveryState');
     expect(html).toContain('connectorRegistration.reason');
     expect(html).toContain('connectorRegistration.action');
+    expect(html).toContain('Continuation Action');
+    expect(html).toContain('continuation.diagnosis');
+    expect(html).toContain('continuation.action');
     expect(html).toContain('if (isBackendTransportError(err)) noteBackendUnavailable(err)');
   });
 

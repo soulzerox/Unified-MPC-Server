@@ -451,7 +451,9 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
     let stopACalls = 0;
     let stopsB = 0;
     let releaseStopA!: () => void;
+    let releaseTunnelB!: () => void;
     const stopABlocked = new Promise<void>((resolve) => { releaseStopA = resolve; });
+    const tunnelBBlocked = new Promise<void>((resolve) => { releaseTunnelB = resolve; });
     const gateway = new GatewayService({
       bridgeReadinessTimeoutMs: 1_000,
       healthAttempts: 30,
@@ -467,6 +469,7 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
             },
           };
         }
+        await tunnelBBlocked;
         return { url: 'https://mcp.example.com', stop: async (): Promise<void> => { stopsB += 1; } };
       },
       healthProbe: async (): Promise<number> => 200,
@@ -481,6 +484,16 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
     await expect.poll(() => stopACalls, { timeout: 500 }).toBeGreaterThanOrEqual(1);
 
     const newStart = gateway.start();
+    // #174: `tunnelUrl` still holds the previous bridge's URL here, because `start()` enters
+    // `INITIALIZING` without clearing it. The state decides, so this window proves nothing about
+    // the transport instead of reporting the already-stopped handle as healthy.
+    await expect.poll(() => gateway.status().state, { timeout: 500 }).toBe('INITIALIZING');
+    expect(gateway.status().continuation).toMatchObject({
+      diagnosis: 'unverified',
+      action: 'reconnect_host_session',
+      retryable: true,
+    });
+    releaseTunnelB();
     // Newer start must launch a fresh tunnel instead of returning the stale URL
     // whose handle was already captured for shutdown.
     await expect.poll(() => providerCalls, { timeout: 500 }).toBeGreaterThanOrEqual(2);

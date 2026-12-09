@@ -336,17 +336,30 @@ export async function run() {
           && recordableDeferredSettlement('merge_verification_run', input, ok({ status: 'queued' })) === undefined
           && recordableDeferredSettlement('merge_verification_run', input, failed({ status: 'completed' }))
             === undefined
+          // A successful response omits `isError` entirely, so "not an error" cannot mean
+          // `isError === false`: that rewrite would leave every real completed verification
+          // unsettled, with no handle recorded for it either.
+          && recordableDeferredSettlement('merge_verification_run', input, {
+            structuredContent: { status: 'completed' },
+          })?.closureCode === VERIFICATION_SETTLED_CLOSURE_CODE
           ? 1
           : 0,
 
       // ---- settlements: unavailable task creates ---------------------------------------------
-      // `needs_setup` with no task id started nothing and no probe could ever answer it.
+      // `needs_setup` with no task id started nothing and no probe could ever answer it. The
+      // settlement's own id bound decides presence, so an id past 256 reads as absent and settles
+      // even here: a widened bound would instead leave a row nothing can answer or close.
       settlesNeedsSetupTaskCreate:
         recordableDeferredSettlement(
           'task_create',
           input,
           ok({ status: 'needs_setup', available: false }),
         )?.closureCode === TASK_CREATE_SETTLED_CLOSURE_CODE
+          && recordableDeferredSettlement(
+            'task_create',
+            input,
+            ok({ status: 'needs_setup', available: false, task_id: 'h'.repeat(300) }),
+          )?.closureCode === TASK_CREATE_SETTLED_CLOSURE_CODE
           ? 1
           : 0,
       // The shape is matched, not the absence: a launched task can answer without an id (the result
@@ -370,6 +383,10 @@ export async function run() {
           && recordableDeferredSettlement('task_create', input, failed({ status: 'needs_setup', available: false }))
             === undefined
           && recordableDeferredSettlement('task_create', input, ok({ status: 'needs_setup', available: true }))
+            === undefined
+          // The status is part of the shape, not decoration: `available: false` while a create is
+          // in flight names no capability outage, so it must not settle its own row.
+          && recordableDeferredSettlement('task_create', input, ok({ status: 'in_flight', available: false }))
             === undefined
           // The shape requires the field to be `false`, not merely falsy or absent: a rewrite as
           // `!available` would settle this answer, which never says the task was unavailable.

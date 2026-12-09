@@ -75,10 +75,20 @@ export async function run() {
       recordsWrappedProcessHandle:
         sameSet(WRAPPED_PROCESS_TOOLS, ['benchmark_run', 'run_affected_tests'])
           && [...WRAPPED_PROCESS_TOOLS].every((tool) => isWrappedProcessTool(tool))
+          // The provider is asserted per wrapped tool: the closure probe is routed by it, so a
+          // silently swapped provider asks the wrong authority and the row never closes.
           && [...WRAPPED_PROCESS_TOOLS].every(
             (tool) =>
-              recordableDeferredHandle(tool, input, ok({ process: { processId: 'proc-2' } }))?.handleId === 'proc-2',
+              JSON.stringify(recordableDeferredHandle(tool, input, ok({ process: { processId: 'proc-2' } })))
+                === JSON.stringify({ workspaceId: 'workspace-1', provider: 'process', handleId: 'proc-2' }),
           )
+          ? 1
+          : 0,
+      // A real success response omits `isError`, so the handle path cannot require
+      // `isError === false`: that rewrite would record no handle for any provider.
+      recordsHandleWithoutIsErrorFlag:
+        recordableDeferredHandle('process_start', input, { structuredContent: { processId: 'proc-6' } })
+          ?.handleId === 'proc-6'
           ? 1
           : 0,
       // The two shapes are not interchangeable: each family reads only its own nesting, so a tool
@@ -119,6 +129,13 @@ export async function run() {
             ?.provider === 'verification'
           && recordableDeferredHandle('merge_verification_run', input, ok({ status: 'completed', attemptId: 'a-1' }))
             === undefined
+          // Only `queued` waits for the status port: a failed or still-running attempt and an
+          // absent status all have no queue entry to ask about.
+          && recordableDeferredHandle('merge_verification_run', input, ok({ status: 'failed', attemptId: 'a-1' }))
+            === undefined
+          && recordableDeferredHandle('merge_verification_run', input, ok({ status: 'running', attemptId: 'a-1' }))
+            === undefined
+          && recordableDeferredHandle('merge_verification_run', input, ok({ attemptId: 'a-1' })) === undefined
           ? 1
           : 0,
       verificationUsesAttemptId:
@@ -342,6 +359,11 @@ export async function run() {
           && recordableDeferredSettlement('merge_verification_run', input, {
             structuredContent: { status: 'completed' },
           })?.closureCode === VERIFICATION_SETTLED_CLOSURE_CODE
+          // The verdict is matched, not the absence of `queued`: a failed, running or
+          // status-less response can still own live work and must keep its pin.
+          && recordableDeferredSettlement('merge_verification_run', input, ok({ status: 'failed' })) === undefined
+          && recordableDeferredSettlement('merge_verification_run', input, ok({ status: 'running' })) === undefined
+          && recordableDeferredSettlement('merge_verification_run', input, ok({})) === undefined
           ? 1
           : 0,
 
@@ -435,6 +457,7 @@ export async function run() {
         'recordsDirectProcessHandle',
         'pinsDirectProcessToolSet',
         'recordsWrappedProcessHandle',
+        'recordsHandleWithoutIsErrorFlag',
         'wrappedToolIgnoresTopLevelProcessId',
         'directToolIgnoresNestedProcessId',
         'refusesUnroutedProcessTools',

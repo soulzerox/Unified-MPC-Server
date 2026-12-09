@@ -250,6 +250,7 @@
     "recordsDirectProcessHandle": 1,
     "pinsDirectProcessToolSet": 1,
     "recordsWrappedProcessHandle": 1,
+    "recordsHandleWithoutIsErrorFlag": 1,
     "wrappedToolIgnoresTopLevelProcessId": 1,
     "directToolIgnoresNestedProcessId": 1,
     "refusesUnroutedProcessTools": 1,

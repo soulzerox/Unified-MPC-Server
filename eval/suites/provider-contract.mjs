@@ -109,14 +109,50 @@ const payload = {
 };
 const withPayload = (patch) => ({ ...payload, ...patch });
 
+const LIFECYCLE_STATES = ['stopped', 'starting', 'ready', 'degraded', 'stopping'];
+// The documented table, spelled out here so adding an edge in the source flips a metric.
+const DOCUMENTED_TRANSITIONS = new Set([
+  'stopped>starting',
+  'starting>ready',
+  'starting>degraded',
+  'starting>stopped',
+  'ready>degraded',
+  'ready>stopping',
+  'ready>starting',
+  'degraded>ready',
+  'degraded>stopping',
+  'degraded>starting',
+  'stopping>stopped',
+]);
+
 export async function run() {
   const malformedPayloads = [
+    ['payload-not-record', 'handshake'],
+    ['missing-provider-id', withPayload({ provider_id: undefined })],
+    ['provider-id-not-string', withPayload({ provider_id: 7 })],
     ['missing-provider-version', withPayload({ provider_version: undefined })],
+    ['contract-version-not-string', withPayload({ contract_version: 1 })],
+    ['compatibility-range-not-record', withPayload({ compatibility_range: '1.0-1.x' })],
+    ['range-min-not-string', withPayload({ compatibility_range: { min: 1, max: '1.x' } })],
+    ['range-max-not-string', withPayload({ compatibility_range: { min: '1.0', max: 1 } })],
+    ['fingerprint-not-string', withPayload({ contract_fingerprint: 42 })],
+    ['index-job-version-not-string', withPayload({ index_job_contract_version: 1.1 })],
     ['capabilities-not-array', withPayload({ capabilities: 'remember' })],
     ['capability-not-string', withPayload({ capabilities: [1] })],
+    ['scope-model-not-string', withPayload({ workspace_scope_model: null })],
+    ['state-not-string', withPayload({ state: 1 })],
+    ['embedding-not-record', withPayload({ embedding: 'gemma' })],
+    ['embedding-profile-not-string', withPayload({ embedding: { ...payload.embedding, profile: 1 } })],
+    ['embedding-model-not-string', withPayload({ embedding: { ...payload.embedding, model: 1 } })],
     ['dimension-not-number', withPayload({ embedding: { ...payload.embedding, dimension: '768' } })],
+    ['generation-not-record', withPayload({ generation: 'v1' })],
+    ['generation-contract-not-string', withPayload({ generation: { ...payload.generation, contract: 1 } })],
+    ['generation-embedding-not-string', withPayload({ generation: { ...payload.generation, embedding: 1 } })],
+    ['generation-index-not-string', withPayload({ generation: { ...payload.generation, index: 1 } })],
     ['generation-missing-storage', withPayload({ generation: { ...payload.generation, storage: undefined } })],
+    ['index-generation-not-number', withPayload({ embedding_index_generation: '1' })],
     ['degraded-reason-not-string', withPayload({ degraded_reasons: [1] })],
+    ['degraded-reasons-not-array', withPayload({ degraded_reasons: 'embedder' })],
     ['revision-manifest-not-boolean', withPayload({ revision_manifest: 'yes' })],
     ['expected-hash-fence-not-boolean', withPayload({ expected_hash_fence: 1 })],
     ['preprocessing-version-not-string', withPayload({ embedding: { ...payload.embedding, preprocessing_version: 1 } })],
@@ -155,6 +191,14 @@ export async function run() {
         const result = transitionProviderState(from, to);
         return result.ok === false && result.error.code === 'CONFLICT' && result.error.recoverable === true;
       })()) ? 1 : 0,
+      // Every pair of the five states is exercised, and acceptance matches the documented table
+      // exactly — a transition added to the source flips this metric.
+      pinsLifecycleTransitionTable:
+        LIFECYCLE_STATES.every((from) => LIFECYCLE_STATES.every((to) => {
+          const allowed = DOCUMENTED_TRANSITIONS.has(`${from}>${to}`);
+          const result = transitionProviderState(from, to);
+          return allowed ? result.ok === true && result.value === to : result.ok === false;
+        })) ? 1 : 0,
       // A transition refusal is a retryable CONFLICT and names both ends in its message.
       reportsTransitionRefusal: (() => {
         const result = transitionProviderState('stopped', 'ready');
@@ -216,6 +260,12 @@ export async function run() {
       refusesContractVersionOutOfRange:
         rejected(validateThaiRagHandshake(withHandshake({ contractVersion: '1.2', compatibilityRange: { min: '1.0', max: '1.1' } })), 'contract-version-mismatch')
           && rejected(validateThaiRagHandshake(withHandshake({ contractVersion: '2.0' })), 'contract-version-mismatch')
+          // Another major is refused even when the declared range spans it: the provider major must
+          // equal Unified's, not merely intersect the range.
+          && rejected(
+            validateThaiRagHandshake(withHandshake({ contractVersion: '2.0', compatibilityRange: { min: '1.0', max: '3.0' } })),
+            'contract-version-mismatch',
+          )
           ? 1
           : 0,
       // The provider id is a closed set: another provider's handshake is refused before anything else.
@@ -277,7 +327,11 @@ export async function run() {
         rejected(validateThaiRagHandshake(withHandshake({ workspaceScopeModel: 'implicit' })), 'workspace-scope-model-mismatch') ? 1 : 0,
       // The compatibility range itself must include Unified's contract, not only the provider's.
       refusesUnusableRange:
-        rejected(validateThaiRagHandshake(withHandshake({ compatibilityRange: { min: '0.9', max: '0.9' } })), 'compatibility-range-invalid') ? 1 : 0,
+        rejected(validateThaiRagHandshake(withHandshake({ compatibilityRange: { min: '0.9', max: '0.9' } })), 'compatibility-range-invalid')
+          // The maximum is inclusive: a range ending exactly at Unified's contract is still usable.
+          && accepted(validateThaiRagHandshake(withHandshake({ compatibilityRange: { min: '1.0', max: '1.0' } })))
+          ? 1
+          : 0,
       // ---- health gates inside the handshake --------------------------------------------------
       // `unavailable` is terminal, and an unknown state is not silently treated as ready.
       refusesUnavailableHealth:
@@ -302,15 +356,25 @@ export async function run() {
         validateThaiRagHandshake(withHandshake({ health: 'degraded', components: components({ [field]: value }) })),
         'health-degraded',
       )) ? 1 : 0,
-      // An optional capability that is absent must be named in the allowed list, and is then admitted.
-      pinsAllowedDegradedCapabilities:
-        rejected(validateThaiRagHandshake(withHandshake({ health: 'degraded', components: components({ embedderAvailable: false }) })), 'health-degraded')
-          && accepted(validateThaiRagHandshake(
-            withHandshake({ health: 'degraded', components: components({ embedderAvailable: false }) }),
-            { allowedDegradedCapabilities: ['embedder'] },
-          ))
-          ? 1
-          : 0,
+      // Every optional capability is pinned the same way: absent without an allowance is refused,
+      // absent with that exact allowance is admitted, and an allowance naming another one is not.
+      pinsAllowedDegradedCapabilities: (() => {
+        const optional = [
+          ['vector_store', 'vectorStoreAvailable'],
+          ['embedder', 'embedderAvailable'],
+          ['semantic_retrieval', 'semanticRetrievalAvailable'],
+        ];
+        return optional.every(([capability, field]) => {
+          const degraded = withHandshake({ health: 'degraded', components: components({ [field]: false }) });
+          const other = optional.find(([name]) => name !== capability)[0];
+          return rejected(validateThaiRagHandshake(degraded), 'health-degraded')
+            && accepted(validateThaiRagHandshake(degraded, { allowedDegradedCapabilities: [capability] }))
+            && rejected(
+              validateThaiRagHandshake(degraded, { allowedDegradedCapabilities: [other] }),
+              'health-degraded',
+            );
+        });
+      })() ? 1 : 0,
       // ---- workspace and generation expectations ----------------------------------------------
       // A provider that names a workspace must also confirm it, and an expected workspace must match.
       pinsWorkspaceConfirmation:
@@ -429,6 +493,16 @@ export async function run() {
           && rejected(
             validateThaiRagHandshake(withHandshake({ contractVersion: '0.8', legacyAdapter: THAI_RAG_PRODUCTION_BRIDGE }), { allowLegacyAdapter: true }),
             'contract-version-mismatch',
+          )
+          // The adapter must be a named one: a bogus name and a missing name are both refusals even
+          // with the caller's opt-in, so the lookup cannot fall back to any table row.
+          && rejected(
+            validateThaiRagHandshake(withHandshake({ contractVersion: '0.9', legacyAdapter: 'bogus-bridge-name' }), { allowLegacyAdapter: true }),
+            'contract-version-mismatch',
+          )
+          && rejected(
+            validateThaiRagHandshake(withHandshake({ contractVersion: '0.9', legacyAdapter: undefined }), { allowLegacyAdapter: true }),
+            'contract-version-mismatch',
           );
       })() ? 1 : 0,
       // ---- payload reader ---------------------------------------------------------------------
@@ -478,45 +552,52 @@ export async function run() {
           && result.error.recoverable === true
           && result.error.details?.reason === 'malformed-handshake';
       })()) ? 1 : 0,
-      // Component detail is parsed when complete and dropped when any boolean is missing.
-      pinsPayloadComponents:
-        (() => {
-          const parsed = parseThaiRagHandshakePayload(withPayload({
-            components: {
-              worker_reachable: true,
-              sqlite_available: true,
-              fts_available: true,
-              vector_store_available: false,
-              embedder_available: true,
-              lexical_retrieval_available: true,
-              semantic_retrieval_available: false,
-              active_jobs: ['job-1'],
-            },
-          }));
-          return parsed.ok === true
-            && same(parsed.value.components, components({
-              vectorStoreAvailable: false,
-              semanticRetrievalAvailable: false,
-              activeJobs: ['job-1'],
-            }));
-        })()
-          && (() => {
-            const parsed = parseThaiRagHandshakePayload(withPayload({
-              components: {
-                worker_reachable: 'yes',
-                sqlite_available: true,
-                fts_available: true,
-                vector_store_available: true,
-                embedder_available: true,
-                lexical_retrieval_available: true,
-                semantic_retrieval_available: true,
-                active_jobs: [],
-              },
-            }));
-            return parsed.ok === true && parsed.value.components === undefined;
-          })()
-          ? 1
-          : 0,
+      // Component detail is parsed only when every field has its exact type; each clause is pinned
+      // by dropping that field's type check, which would otherwise admit a truthy string.
+      pinsPayloadComponents: (() => {
+        const parsed = parseThaiRagHandshakePayload(withPayload({
+          components: {
+            worker_reachable: true,
+            sqlite_available: true,
+            fts_available: true,
+            vector_store_available: false,
+            embedder_available: true,
+            lexical_retrieval_available: true,
+            semantic_retrieval_available: false,
+            active_jobs: ['job-1'],
+          },
+        }));
+        if (!(parsed.ok === true && same(parsed.value.components, components({
+          vectorStoreAvailable: false,
+          semanticRetrievalAvailable: false,
+          activeJobs: ['job-1'],
+        })))) return 0;
+        const complete = {
+          worker_reachable: true,
+          sqlite_available: true,
+          fts_available: true,
+          vector_store_available: true,
+          embedder_available: true,
+          lexical_retrieval_available: true,
+          semantic_retrieval_available: true,
+          active_jobs: [],
+        };
+        const wrongTypes = [
+          ['worker_reachable', 'yes'],
+          ['sqlite_available', 1],
+          ['fts_available', 'true'],
+          ['vector_store_available', 'yes'],
+          ['embedder_available', 1],
+          ['lexical_retrieval_available', null],
+          ['semantic_retrieval_available', 1],
+          ['active_jobs', 'job-1'],
+          ['active_jobs', [1]],
+        ];
+        return wrongTypes.every(([field, value]) => {
+          const result = parseThaiRagHandshakePayload(withPayload({ components: { ...complete, [field]: value } }));
+          return result.ok === true && result.value.components === undefined;
+        });
+      })() ? 1 : 0,
       // ---- error vocabulary -------------------------------------------------------------------
       // Every mapped code resolves to its Unified code, and the vocabulary is closed: an unknown
       // code, including a prototype name, maps to CONFLICT and is not recognised.
@@ -554,6 +635,7 @@ export async function run() {
     direction: Object.fromEntries([
       'followsLifecycleTransitions',
       'refusesSkippedTransitions',
+      'pinsLifecycleTransitionTable',
       'reportsTransitionRefusal',
       'createsStoppedHealth',
       'pinsHealthReadiness',

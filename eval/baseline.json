@@ -412,6 +412,7 @@
   "provider-contract": {
     "followsLifecycleTransitions": 1,
     "refusesSkippedTransitions": 1,
+    "pinsLifecycleTransitionTable": 1,
     "reportsTransitionRefusal": 1,
     "createsStoppedHealth": 1,
     "pinsHealthReadiness": 1,

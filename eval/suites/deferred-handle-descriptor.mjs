@@ -135,6 +135,9 @@ export async function run() {
             === undefined
           && recordableDeferredHandle('merge_verification_run', input, ok({ status: 'running', attemptId: 'a-1' }))
             === undefined
+          // `interrupted` is a real stored status and still has no queue entry to ask about.
+          && recordableDeferredHandle('merge_verification_run', input, ok({ status: 'interrupted', attemptId: 'a-1' }))
+            === undefined
           && recordableDeferredHandle('merge_verification_run', input, ok({ attemptId: 'a-1' })) === undefined
           ? 1
           : 0,
@@ -266,6 +269,8 @@ export async function run() {
           ([tool, patch, shape]) =>
             recordableDeferredHandle(tool, { ...input, ...patch }, ok(shape(longHandle)))?.handleId === longHandle
             && recordableDeferredHandle(tool, { ...input, ...patch }, ok(shape(`${longHandle}h`))) === undefined
+            // An id is a string: a length-bearing non-string would otherwise pass the bounds.
+            && recordableDeferredHandle(tool, { ...input, ...patch }, ok(shape(['not-a-string']))) === undefined
             // An empty id is refused on every branch too: a branch-local bound that only kept the
             // 256 ceiling would record a handle with no id at all.
             && recordableDeferredHandle(tool, { ...input, ...patch }, ok(shape(''))) === undefined,
@@ -387,6 +392,7 @@ export async function run() {
           // status-less response can still own live work and must keep its pin.
           && recordableDeferredSettlement('merge_verification_run', input, ok({ status: 'failed' })) === undefined
           && recordableDeferredSettlement('merge_verification_run', input, ok({ status: 'running' })) === undefined
+          && recordableDeferredSettlement('merge_verification_run', input, ok({ status: 'interrupted' })) === undefined
           && recordableDeferredSettlement('merge_verification_run', input, ok({})) === undefined
           ? 1
           : 0,

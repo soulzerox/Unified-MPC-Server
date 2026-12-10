@@ -1477,6 +1477,24 @@ describe('durable goal continuation persistence', () => {
       if (!again.ok) throw new Error('second checkpoint failed');
       expect(acquired).toHaveLength(1);
 
+      // A failed checkpoint write releases only the pins that call newly acquired (#131):
+      // pin2 comes and goes, pin1 (held from earlier checkpoints) stays held.
+      const pin2 = { repositoryId: 'repo-1', generationId: `sha256:${'b'.repeat(64)}` };
+      const stale = await service.checkpointGoal(actor('session-a'), {
+        goalId: created.value.goalId,
+        leaseToken: created.value.leaseToken,
+        expectedRevision: checkpoint.value.revision,
+        currentPhase: 'implement',
+        summary: 'stale revision must fail',
+        stepUpdates: [],
+        nextAction: 'continue',
+        blockers: [],
+        evidence: [],
+        structuralGenerationPins: [pin2],
+      });
+      expect(stale.ok).toBe(false);
+      expect(released).toEqual([`repo-1:${pin2.generationId}:${created.value.goalId}`]);
+
       const finished = await service.finishGoal(actor('session-a'), {
         goalId: created.value.goalId,
         leaseToken: created.value.leaseToken,
@@ -1486,7 +1504,10 @@ describe('durable goal continuation persistence', () => {
         evidence: [],
       });
       expect(finished.ok).toBe(true);
-      expect(released).toEqual([`repo-1:${pin.generationId}:${created.value.goalId}`]);
+      expect(released).toEqual([
+        `repo-1:${pin2.generationId}:${created.value.goalId}`,
+        `repo-1:${pin.generationId}:${created.value.goalId}`,
+      ]);
     } finally {
       runtime.database.close();
     }

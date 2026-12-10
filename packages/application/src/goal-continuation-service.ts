@@ -509,7 +509,13 @@ export class GoalContinuationService {
     if (this.structuralReferences === undefined || pins.length === 0) return ok(undefined);
     const acquired: StructuralGenerationPin[] = [];
     for (const pin of pins) {
-      const answer = await this.structuralReferences.acquire({ ...pin, holder: { kind: 'goal', id: goalId } });
+      let answer: Awaited<ReturnType<GoalStructuralPinPort['acquire']>>;
+      try {
+        answer = await this.structuralReferences.acquire({ ...pin, holder: { kind: 'goal', id: goalId } });
+      } catch {
+        await this.releaseStructuralPinsBestEffort(goalId, acquired);
+        return err(appError('INTERNAL_ERROR', 'structural pin acquire failed'));
+      }
       if (!answer.ok) {
         await this.releaseStructuralPinsBestEffort(goalId, acquired);
         return err(answer.error);
@@ -519,17 +525,26 @@ export class GoalContinuationService {
     return ok(undefined);
   }
 
-  private async releaseStructuralPinsBestEffort(goalId: string, pins: readonly StructuralGenerationPin[] | undefined): Promise<void> {
-    if (this.structuralReferences === undefined || pins === undefined) return;
+  private async releaseStructuralPinsBestEffort(
+    goalId: string,
+    pins: readonly StructuralGenerationPin[] | undefined,
+  ): Promise<readonly StructuralGenerationPin[]> {
+    if (this.structuralReferences === undefined || pins === undefined) return [];
+    const leaked: StructuralGenerationPin[] = [];
     for (const pin of pins) {
       try {
-        await this.structuralReferences.release({ ...pin, holder: { kind: 'goal', id: goalId } });
+        const answer = await this.structuralReferences.release({ ...pin, holder: { kind: 'goal', id: goalId } });
+        if (!answer.ok) leaked.push(pin);
       } catch {
-        // Best-effort by design: the goal record is already terminal (or the checkpoint
-        // already failed and released what it could). A leaked pin blocks cleanup until
-        // retention recovery, never the goal's own lifecycle.
+        leaked.push(pin);
       }
     }
+    // Best-effort by design at terminal transitions: the goal write is already durable, so a
+    // release failure must not fail the goal's own lifecycle. The failure is recorded, not
+    // hidden: a leaked pin stays listed on the (terminal) goal record, and retention treats a
+    // held pin as permanently referenced — deletion of that generation stays blocked until a
+    // holder-reconciliation sweep exists (none does yet) or the pin is released manually.
+    return leaked;
   }
 
   public async checkpointGoal(actor: FileActor, request: CheckpointGoalRequest): Promise<Result<GoalSnapshot>> {
@@ -551,12 +566,12 @@ export class GoalContinuationService {
       const newPins = accumulatedPins.filter((pin) => !(current.structuralGenerationPins ?? []).some(
         (existing) => existing.repositoryId === pin.repositoryId && existing.generationId === pin.generationId,
       ));
-      const acquiredPins = await this.acquireStructuralPins(goalId, newPins);
-      if (!acquiredPins.ok) return acquiredPins;
       const requestedPonytailMode = request.ponytailMode === undefined ? undefined : normalizeGoalPonytailModeOverride(request.ponytailMode);
       const ponytailMode = requestedPonytailMode === undefined
         ? current.ponytailMode ?? null
         : requestedPonytailMode === 'inherit' ? null : requestedPonytailMode;
+      const acquiredPins = await this.acquireStructuralPins(goalId, newPins);
+      if (!acquiredPins.ok) return acquiredPins;
       const checkpointId = randomUUID();
       const checkpointAt = this.now().toISOString();
       let goal: GoalRecord;
@@ -828,6 +843,9 @@ export class GoalContinuationService {
         evidence: normalizeEvidence(request.evidence),
         now,
       });
+      // #131: terminal — release accumulated generation pins (best-effort, as in cancelGoal).
+      const goalForPins = await this.goals.getById(execution.goalId);
+      await this.releaseStructuralPinsBestEffort(execution.goalId, goalForPins?.structuralGenerationPins);
       const result = await this.buildCancellationResult(
         ownerClientId,
         execution.goalId,
@@ -1029,6 +1047,8 @@ export class GoalContinuationService {
             evidence,
             now: now.toISOString(),
           });
+          // #131: terminal — release accumulated generation pins (best-effort, as in finishGoal).
+          await this.releaseStructuralPinsBestEffort(goalId, current.structuralGenerationPins);
           results.push({ goalId, goalKey: reconciled.goalKey, disposition: 'reconciled', snapshot: toSnapshot(reconciled) });
         } catch (error: unknown) {
           if (error instanceof GoalStateError && (error.reason === 'conflict' || error.reason === 'terminal')) {

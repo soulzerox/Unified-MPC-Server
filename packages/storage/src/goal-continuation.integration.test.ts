@@ -1559,4 +1559,123 @@ describe('durable goal continuation persistence', () => {
       runtime.database.close();
     }
   });
+
+  it('releases structural pins when reconcileGoals terminals the goal (#131)', async () => {
+    const { filename, workspace } = await fixture();
+    let now = new Date('2026-08-26T00:00:00.000Z');
+    const runtime = await open(filename, workspace, () => now);
+    const released: string[] = [];
+    const service = new GoalContinuationService(runtime.workspaces, runtime.repository, {
+      now: (): Date => now,
+      scheduledContinuations: runtime.repository,
+      workerLiveness: {
+        observe: async (goalId: string): Promise<ScheduledContinuationWorkerLiveness> => {
+          const goal = await runtime.repository.getById(goalId);
+          if (goal === null) throw new Error('goal missing during liveness probe');
+          return {
+            trustworthy: true,
+            observedAt: now.toISOString(),
+            leaseGeneration: goal.leaseGeneration,
+            leaseActivitySeq: goal.leaseActivitySeq,
+            liveFencedCallCount: 0,
+            blockingTaskStates: [],
+          };
+        },
+      },
+      structuralReferences: {
+        acquire: async (): Promise<Result<{ readonly pins: number }>> => ok({ pins: 1 }),
+        release: async (input): Promise<Result<{ readonly pins: number }>> => {
+          released.push(`${input.repositoryId}:${input.generationId}:${input.holder.id}`);
+          return ok({ pins: 0 });
+        },
+      },
+    });
+    try {
+      const created = await service.runGoal(actor('session-a'), createRequest);
+      if (!created.ok || created.value.leaseToken === undefined) throw new Error('goal create failed');
+      const pin = { repositoryId: 'repo-1', generationId: `sha256:${'d'.repeat(64)}` };
+      const checkpoint = await service.checkpointGoal(actor('session-a'), {
+        goalId: created.value.goalId,
+        leaseToken: created.value.leaseToken,
+        expectedRevision: created.value.revision,
+        currentPhase: 'implement',
+        summary: 'pin then abandon',
+        stepUpdates: [],
+        nextAction: 'continue',
+        blockers: [],
+        evidence: [],
+        structuralGenerationPins: [pin],
+      });
+      if (!checkpoint.ok) throw new Error('checkpoint failed');
+
+      // Lease (60s) expired and no live worker observes: reconcile terminals the goal,
+      // and the terminal transition must release the accumulated pin (#1208 review note).
+      now = new Date('2026-08-26T00:02:00.000Z');
+      const reconciled = await service.reconcileGoals(actor('reconcile-session'), {
+        workspaceId: workspace.id,
+        goalIds: [created.value.goalId],
+        reason: 'abandoned',
+        summary: 'abandoned after lease expiry',
+        apply: true,
+      });
+      if (!reconciled.ok) throw new Error('reconcile failed');
+      expect(reconciled.value.results).toEqual([
+        expect.objectContaining({ goalId: created.value.goalId, disposition: 'reconciled' }),
+      ]);
+      expect(released).toEqual([`repo-1:${pin.generationId}:${created.value.goalId}`]);
+      await expect(runtime.repository.getById(created.value.goalId)).resolves.toMatchObject({ status: 'cancelled' });
+    } finally {
+      runtime.database.close();
+    }
+  });
+
+  it('releases structural pins when cancelGoalExecution terminals the goal (#131)', async () => {
+    const { filename, workspace } = await fixture();
+    const now = new Date('2026-08-26T00:00:00.000Z');
+    const runtime = await open(filename, workspace, () => now);
+    const released: string[] = [];
+    const service = new GoalContinuationService(runtime.workspaces, runtime.repository, {
+      now: (): Date => now,
+      goalExecutions: runtime.repository,
+      executionCancellation: runtime.repository,
+      structuralReferences: {
+        acquire: async (): Promise<Result<{ readonly pins: number }>> => ok({ pins: 1 }),
+        release: async (input): Promise<Result<{ readonly pins: number }>> => {
+          released.push(`${input.repositoryId}:${input.generationId}:${input.holder.id}`);
+          return ok({ pins: 0 });
+        },
+      },
+    });
+    try {
+      const created = await service.runGoal(actor('session-a'), createRequest);
+      if (!created.ok || created.value.leaseToken === undefined || created.value.executionId === undefined) {
+        throw new Error('goal create failed');
+      }
+      const pin = { repositoryId: 'repo-1', generationId: `sha256:${'e'.repeat(64)}` };
+      const checkpoint = await service.checkpointGoal(actor('session-a'), {
+        goalId: created.value.goalId,
+        leaseToken: created.value.leaseToken,
+        expectedRevision: created.value.revision,
+        currentPhase: 'implement',
+        summary: 'pin then cancel execution',
+        stepUpdates: [],
+        nextAction: 'continue',
+        blockers: [],
+        evidence: [],
+        structuralGenerationPins: [pin],
+      });
+      if (!checkpoint.ok) throw new Error('checkpoint failed');
+
+      const cancelled = await service.cancelGoalExecution(actor('session-a'), {
+        executionId: created.value.executionId,
+        executionGeneration: 1,
+        summary: 'cancel exact execution',
+        evidence: [{ kind: 'note', value: 'test:pin-release-cancel-execution' }],
+      });
+      expect(cancelled).toMatchObject({ ok: true, value: { status: 'cancelled' } });
+      expect(released).toEqual([`repo-1:${pin.generationId}:${created.value.goalId}`]);
+    } finally {
+      runtime.database.close();
+    }
+  });
 });

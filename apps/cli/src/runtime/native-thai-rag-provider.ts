@@ -1058,11 +1058,9 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
    * innocuous extension is still a candidate.
    */
   private async trackedFiles(rootPath: string): Promise<readonly string[] | null> {
-    // Cheap pre-check before spawning git: a workspace with no `.git` entry at its root has no
-    // index to enumerate, and discovery would only fail slower. Worktrees carry a `.git` file,
-    // plain checkouts a directory — either counts.
-    const gitEntry = await lstat(path.join(rootPath, '.git')).catch(() => undefined);
-    if (gitEntry === undefined) return null;
+    // No `.git`-at-root pre-check: a workspace root need not be the repo root (the evidence
+    // layer canonicalizes via `--show-toplevel` from any in-repo cwd), so gating on an entry
+    // at the root would fail open for subdir workspaces. Discovery failure is the null case.
     const discovered = await discoverStructuralFiles({ repositoryRoot: rootPath });
     if (!discovered.ok) return null;
     return [...discovered.value.files, ...discovered.value.skippedPaths];

@@ -160,8 +160,12 @@ export async function applyStructuralSecretGate(
     const resolved = path.resolve(input.repositoryRoot, file);
     const real = realRoot === undefined ? undefined : await realpath(resolved).catch(() => undefined);
     const inside = real !== undefined && realRoot !== undefined && (real === realRoot || real.startsWith(`${realRoot}${path.sep}`));
+    // Bounded read, claimed or not: only a regular file at or under the size ceiling is opened.
+    // Anything else (oversize, non-regular, unstatable) is admitted for extraction to answer,
+    // which keeps this gate's reads bounded even when it is called without the size gate first.
+    const stats = inside && real !== undefined ? await stat(real).catch(() => undefined) : undefined;
     let contents: string | undefined;
-    if (inside && real !== undefined) {
+    if (stats !== undefined && stats.isFile() && stats.size <= MAX_STRUCTURAL_FILE_BYTES && real !== undefined) {
       contents = await readFile(real).then((bytes) => decoder.decode(bytes)).catch(() => undefined);
     }
     if (contents !== undefined && reportAs !== undefined && classifySecretMaterial(contents).classification === 'secret-bearing') {
@@ -267,7 +271,10 @@ export async function buildStructuralGeneration(
   }
 
   // Gate by secret classification next, still before extraction: a secret-bearing file is a
-  // skip with a reason, never stored evidence, and never part of the index handoff fence.
+  // skip with a reason, never stored evidence. A handoff derived from the stored records
+  // therefore excludes it; the production provider fence is built from the plan's expected
+  // paths independently of this store, and wiring this classifier there is the deferred #137
+  // step, not something this gate claims to do.
   const secretGated = await applyStructuralSecretGate({ repositoryRoot: input.repositoryRoot, files: gated.files });
   if (secretGated.files.length === 0) {
     const refusedSkips = [...new Set([...(input.skippedPaths ?? []), ...gated.skippedPaths, ...secretGated.skippedPaths])].sort();

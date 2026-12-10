@@ -25,10 +25,13 @@ export type SecretClassification =
   | { readonly classification: 'secret-bearing'; readonly kinds: readonly SecretKind[] };
 
 const SECRET_KIND_PATTERNS: ReadonlyArray<readonly [SecretKind, RegExp]> = [
-  ['private-key-block', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
-  ['aws-access-key', /\bAKIA[0-9A-Z]{16}\b/],
+  ['private-key-block', /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/],
+  ['aws-access-key', /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/],
   ['github-token', /\bgh[pousr]_[A-Za-z0-9_]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/],
-  ['generic-credential-assignment', /\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password|passwd|secret)\b\s*[:=]\s*["'][^"'\s]{8,}["']/i],
+  // Quoted or compound key names (`secretKey`, `dbPassword`, `AWS_SECRET_ACCESS_KEY`,
+  // JSON `"password":`), a separator, and a quoted value long enough to be a credential:
+  // the value floor is what keeps `password = "short"` unflagged.
+  ['generic-credential-assignment', /["']?[\w-]*?(?:api[_-]?key|access[_-]?token|client[_-]?secret|password|passwd|secret)[\w-]*["']?\s*[:=]\s*["'][^"'\s]{8,}["']/i],
 ];
 
 /**

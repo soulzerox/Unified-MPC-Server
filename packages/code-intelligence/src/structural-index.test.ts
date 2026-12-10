@@ -350,6 +350,13 @@ describe('structural secret gate', () => {
     expect(gated.skippedPaths).toEqual([]);
   });
 
+  it('admits a file over the size ceiling without reading it, so the read stays bounded', async () => {
+    const root = await repo({ 'src/huge.ts': `${seeded}${'x'.repeat(MAX_STRUCTURAL_FILE_BYTES)}` });
+    const gated = await applyStructuralSecretGate({ repositoryRoot: root, files: ['src/huge.ts'] });
+    expect(gated.files).toEqual(['src/huge.ts']);
+    expect(gated.skippedPaths).toEqual([]);
+  });
+
   it('refuses a generation whose every admitted file is secret-bearing', async () => {
     const root = await repo({ 'src/seeded.ts': seeded });
     const { store, writes } = fakeStore();

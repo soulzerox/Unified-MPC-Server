@@ -10,9 +10,14 @@ const GENERIC_SECRET = 'supersecretvalue1';
 describe('secret classification', () => {
   it.each([
     ['private-key-block', '-----BEGIN RSA PRIVATE KEY-----\nMIIfake\n-----END RSA PRIVATE KEY-----\n'],
+    ['private-key-block', '-----BEGIN PGP PRIVATE KEY BLOCK-----\nMIIfake\n-----END PGP PRIVATE KEY BLOCK-----\n'],
     ['aws-access-key', `export const key = "${AWS_KEY}";\n`],
+    ['aws-access-key', 'export const key = "ASIAIOSFODNN7EXAMPLE";\n'],
     ['github-token', `export const token = "${GITHUB_TOKEN}";\n`],
     ['generic-credential-assignment', `const api_key = "${GENERIC_SECRET}";\n`],
+    ['generic-credential-assignment', `{"password": "${GENERIC_SECRET}"}\n`],
+    ['generic-credential-assignment', `const secretKey = "${GENERIC_SECRET}";\n`],
+    ['generic-credential-assignment', `AWS_SECRET_ACCESS_KEY="${GENERIC_SECRET}"\n`],
   ] as const)('names the %s kind', (kind, contents) => {
     expect(classifySecretMaterial(contents)).toEqual({ classification: 'secret-bearing', kinds: [kind] });
   });

@@ -20,6 +20,10 @@ describe('secret classification', () => {
     ['generic-credential-assignment', `AWS_SECRET_ACCESS_KEY="${GENERIC_SECRET}"\n`],
     ['generic-credential-assignment', 'const accessKey = `supersecretvalue1`;\n'],
     ['generic-credential-assignment', `const access_key = "${GENERIC_SECRET}";\n`],
+    ['generic-credential-assignment', `const password: string = "${GENERIC_SECRET}";\n`],
+    ['generic-credential-assignment', `this.password = "${GENERIC_SECRET}";\n`],
+    ['generic-credential-assignment', `process.env.API_KEY = "${GENERIC_SECRET}";\n`],
+    ['generic-credential-assignment', `{password:"${GENERIC_SECRET}"}\n`],
   ] as const)('names the %s kind', (kind, contents) => {
     expect(classifySecretMaterial(contents)).toEqual({ classification: 'secret-bearing', kinds: [kind] });
   });

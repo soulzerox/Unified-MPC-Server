@@ -29,11 +29,13 @@ const SECRET_KIND_PATTERNS: ReadonlyArray<readonly [SecretKind, RegExp]> = [
   ['aws-access-key', /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/],
   ['github-token', /\bgh[pousr]_[A-Za-z0-9_]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/],
   // Quoted or compound key names (`secretKey`, `dbPassword`, `AWS_SECRET_ACCESS_KEY`,
-  // JSON `"password":`), a separator, and a quoted value long enough to be a credential:
-  // the value floor is what keeps `password = "short"` unflagged. The key must start at a
-  // boundary (start, quote, or whitespace) and both name segments are length-bounded, so a
-  // long word-char run has no candidate starts and cannot drive quadratic backtracking.
-  ['generic-credential-assignment', /(?:^|["'\s])[\w-]{0,64}?(?:api[_-]?key|access[_-]?key|access[_-]?token|client[_-]?secret|password|passwd|secret)[\w-]{0,64}?["']?\s*[:=]\s*["'`]([^"'`\s]{8,})["'`]/i],
+  // JSON `"password":`, `this.password`, `process.env.API_KEY`), a separator, and a quoted
+  // value long enough to be a credential: the value floor is what keeps `password = "short"`
+  // unflagged. The key must start at a non-word boundary and both name segments are
+  // length-bounded, so a long word-char run has no candidate starts inside it and cannot
+  // drive quadratic backtracking. A bounded TypeScript type annotation (`: string`) before
+  // the `=` is tolerated; the optional annotation backtracks away for JSON's bare colon.
+  ['generic-credential-assignment', /(?:^|[^-\w])[\w-]{0,64}?(?:api[_-]?key|access[_-]?key|access[_-]?token|client[_-]?secret|password|passwd|secret)[\w-]{0,64}?["']?\s*(?::\s*[\w<>[\]| ]{0,32}?)?\s*[:=]\s*["'`]([^"'`\s]{8,})["'`]/i],
 ];
 
 /**

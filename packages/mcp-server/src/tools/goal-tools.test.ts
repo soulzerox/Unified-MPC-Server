@@ -82,6 +82,22 @@ describe('durable goal MCP tools', () => {
       stepUpdates: [], nextAction: 'continue', blockers: [], evidence: [],
       trackedTasks: [{ taskId: 'job-1', provider: 'shell', role: 'blocking_job', cancelWithGoal: true }], ponytailMode: 'inherit',
     })).toMatchObject({ ok: true, value: { ponytailMode: 'inherit' } });
+    const pin = { repositoryId: 'repo-1', generationId: `sha256:${'a'.repeat(64)}` };
+    expect(byName.get('checkpoint_goal')?.parse({
+      goalId: 'goal-1', leaseToken: 'lease-token', expectedRevision: 1, currentPhase: 'verify', summary: 'check',
+      stepUpdates: [], nextAction: 'continue', blockers: [], evidence: [], trackedTasks: [],
+      structuralGenerationPins: [pin],
+    })).toMatchObject({ ok: true, value: { structuralGenerationPins: [pin] } });
+    expect(byName.get('checkpoint_goal')?.parse({
+      goalId: 'goal-1', leaseToken: 'lease-token', expectedRevision: 1, currentPhase: 'verify', summary: 'check',
+      stepUpdates: [], nextAction: 'continue', blockers: [], evidence: [], trackedTasks: [],
+      structuralGenerationPins: [{ ...pin, extra: true }],
+    })).toMatchObject({ ok: false });
+    expect(byName.get('checkpoint_goal')?.parse({
+      goalId: 'goal-1', leaseToken: 'lease-token', expectedRevision: 1, currentPhase: 'verify', summary: 'check',
+      stepUpdates: [], nextAction: 'continue', blockers: [], evidence: [], trackedTasks: [],
+      structuralGenerationPins: [{ repositoryId: 'r', generationId: 'x'.repeat(257) }],
+    })).toMatchObject({ ok: false });
     expect(byName.get('checkpoint_goal')?.parse({
       goalId: 'goal-1', leaseToken: 'lease-token', expectedRevision: 1, currentPhase: 'verify', summary: 'check',
       stepUpdates: [], nextAction: 'continue', blockers: [], evidence: [], activeTaskIds: ['job-1'],
@@ -91,6 +107,30 @@ describe('durable goal MCP tools', () => {
     expect(byName.get('cancel_goal')?.parse({ goalId: 'goal-1', leaseToken: 'old-token', expectedRevision: 1, summary: 'stop', evidence: [] })).toMatchObject({ ok: false });
     expect(byName.get('get_goal')?.parse({})).toMatchObject({ ok: false });
     expect(byName.get('get_goal')?.parse({ goalId: 'goal-1', workspaceId: 'workspace-1', goalKey: 'key' })).toMatchObject({ ok: false });
+  });
+
+  it('forwards structuralGenerationPins from checkpoint_goal to the goal service (#131)', async () => {
+    let forwarded: unknown;
+    const context = {
+      actor,
+      contextEconomy: new ContextEconomyRuntime(),
+      services: {
+        goals: {
+          async checkpointGoal(_actor: unknown, request: unknown) {
+            forwarded = request;
+            return ok({ goalId: 'goal-1', revision: 2, status: 'active' });
+          },
+        },
+      },
+    } as unknown as McpToolContext;
+    const pin = { repositoryId: 'repo-1', generationId: `sha256:${'a'.repeat(64)}` };
+    const result = await tool(context, 'checkpoint_goal').execute({
+      goalId: 'goal-1', leaseToken: 'lease-token', expectedRevision: 1, currentPhase: 'implement',
+      summary: 'pin generation', stepUpdates: [], nextAction: 'continue', blockers: [], evidence: [],
+      trackedTasks: [], structuralGenerationPins: [pin],
+    }, new AbortController().signal);
+    expect(result).toMatchObject({ ok: true });
+    expect(forwarded).toMatchObject({ structuralGenerationPins: [pin] });
   });
 
   it('routes a project run_goal through a Goal Workspace and returns its admission generation', async () => {

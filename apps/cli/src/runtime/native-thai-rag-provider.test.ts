@@ -4648,6 +4648,94 @@ describe('canonical code_index source identity (#210 §13)', () => {
     await driver.stop();
   });
 
+  it('refuses a full index whose manifest path is secret-bearing on disk (#137)', async () => {
+    const dataRoot = await tempRoot();
+    const workspaceRoot = await tempRoot();
+    await write(workspaceRoot, 'src/a.ts', HELLO);
+    await write(workspaceRoot, 'src/seeded.ts', 'export const key = "AKIAIOSFODNN7EXAMPLE";\n');
+    await seedSource(dataRoot, [
+      { path: 'src/a.ts', contentHash: HELLO_HASH },
+      { path: 'src/seeded.ts', contentHash: HELLO_HASH },
+    ]);
+    const calls: CapturedCall[] = [];
+    const driver = createCanonicalDriver({ dataRoot, workspaceRoot, calls });
+    await startCanonicalDriver(driver, dataRoot);
+
+    const result = await driver.call('code_index', {
+      workspace_id: workspaceId,
+      workspace_path: workspaceRoot,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe('PERMISSION_DENIED');
+    expect(result.error.details).toMatchObject({
+      reason: 'secret_path_refused',
+      path: 'src/seeded.ts',
+    });
+    // Refusal precedes every child call: neither the demand pass nor admission indexing ran.
+    expect(demandCalls(calls)).toHaveLength(0);
+    expect(admissionCalls(calls)).toHaveLength(0);
+    await driver.stop();
+  });
+
+  it('refuses a scoped index naming a secret-bearing path (#137)', async () => {
+    const dataRoot = await tempRoot();
+    const workspaceRoot = await tempRoot();
+    await write(workspaceRoot, 'src/a.ts', HELLO);
+    await write(workspaceRoot, 'src/seeded.ts', 'export const key = "AKIAIOSFODNN7EXAMPLE";\n');
+    await seedSource(dataRoot, [{ path: 'src/a.ts', contentHash: HELLO_HASH }]);
+    const calls: CapturedCall[] = [];
+    const driver = createCanonicalDriver({
+      dataRoot,
+      workspaceRoot,
+      calls,
+      evidence: sourceEvidence({ dirtyState: 'dirty', workspaceHead: '9'.repeat(40) }),
+    });
+    await startCanonicalDriver(driver, dataRoot);
+
+    const result = await driver.call('code_index', {
+      workspace_id: workspaceId,
+      workspace_path: workspaceRoot,
+      paths: ['src/seeded.ts'],
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe('PERMISSION_DENIED');
+    expect(result.error.details).toMatchObject({
+      reason: 'secret_path_refused',
+      path: 'src/seeded.ts',
+    });
+    expect(demandCalls(calls)).toHaveLength(0);
+    // Admission indexing at startup already ran a full dirty request whose candidates are the
+    // requested paths only (empty here): an untracked secret file is not a candidate, the fence
+    // cannot hide it, and the child walks the tree — the documented dirty-full ceiling. The
+    // demand call above is refused before any child call; closing the admission side needs the
+    // upstream skip/tombstone verification tracked in #137, not a fence tweak.
+    await driver.stop();
+  });
+
+  it('still indexes a clean tree after the secret gate (#137 control)', async () => {
+    const dataRoot = await tempRoot();
+    const workspaceRoot = await tempRoot();
+    await write(workspaceRoot, 'src/a.ts', HELLO);
+    await seedSource(dataRoot, [{ path: 'src/a.ts', contentHash: HELLO_HASH }]);
+    const calls: CapturedCall[] = [];
+    const driver = createCanonicalDriver({ dataRoot, workspaceRoot, calls });
+    await startCanonicalDriver(driver, dataRoot);
+
+    const result = await driver.call('code_index', {
+      workspace_id: workspaceId,
+      workspace_path: workspaceRoot,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(demandCalls(calls)).toHaveLength(1);
+    expect(demandCalls(calls)[0]).toMatchObject({
+      expected_paths: { 'src/a.ts': HELLO_HASH },
+    });
+    await driver.stop();
+  });
+
   it('binds an admitted Goal through its overlay even when the worktree is dirty', async () => {
     const dataRoot = await tempRoot();
     const workspaceRoot = await tempRoot();

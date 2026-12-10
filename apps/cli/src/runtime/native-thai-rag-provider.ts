@@ -1,4 +1,4 @@
-import { lstat, mkdir, readdir, readlink, rm, symlink, unlink } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, readlink, realpath, rm, stat, symlink, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import {
   appError,
@@ -18,7 +18,7 @@ import {
 } from '@unified-mpc/extensions';
 import { parseBooleanSetting, parseIntegerSetting } from '@unified-mpc/shared';
 import { redactDiagnosticText } from '@unified-mpc/application';
-import { buildIndexHandoffRequest, verifyIndexHandoffPublication } from '@unified-mpc/code-intelligence';
+import { MAX_STRUCTURAL_FILE_BYTES, buildIndexHandoffRequest, classifySecretMaterial, verifyIndexHandoffPublication } from '@unified-mpc/code-intelligence';
 import {
   CanonicalManifestStore,
   CanonicalRefStore,
@@ -845,6 +845,12 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     },
     requestedPaths: readonly string[],
   ): Promise<Result<CanonicalIndexPlan>> {
+    // #137: a secret-bearing scoped path refuses the whole index before any child call. The
+    // fence cannot exclude it (`expected_paths` verifies declared hashes; the child walks the
+    // tree regardless), so refusal is the only mechanism that prevents persistence this run.
+    // Checked first so the `absent` returns below cannot bypass it for scoped requests.
+    const requestedSecret = await this.secretBearingPath(workspace.rootPath, requestedPaths);
+    if (requestedSecret !== null) return secretPathRefused(requestedSecret);
     const goalWorkspaceId = workspace.lifecycleKind === 'goal' && workspace.goalId !== undefined
       ? workspace.workspaceId
       : null;
@@ -905,6 +911,8 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
           canonicalRef: source.canonicalRef,
           baseEntries: manifest.entries,
         });
+        const viewSecret = await this.secretBearingPath(workspace.rootPath, [...view.keys()]);
+        if (viewSecret !== null) return secretPathRefused(viewSecret);
         const tombstones = await this.goalTombstones(goalWorkspaceId);
         const fence = await this.buildCanonicalFence(workspace.rootPath, requestedPaths, view, tombstones);
         // A Goal's worktree may be dirty because the overlay records the
@@ -932,6 +940,13 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       const view = sameRevision
         ? new Map(manifest.entries.map((entry) => [entry.path, entry.contentHash] as const))
         : null;
+      // A full request on a dirty/different-revision checkout has no view to enumerate; its
+      // candidates are the requested paths only (checked above), and untracked files there
+      // rely on the child's own sensitive-path skip — a documented ceiling, not a claim.
+      if (view !== null) {
+        const viewSecret = await this.secretBearingPath(workspace.rootPath, [...view.keys()]);
+        if (viewSecret !== null) return secretPathRefused(viewSecret);
+      }
       const fence = await this.buildCanonicalFence(
         workspace.rootPath,
         requestedPaths,
@@ -980,6 +995,30 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       // plain checkout; the call still indexes, just unanchored.
       return null;
     }
+  }
+
+  /**
+   * #137: the first candidate path whose live bytes classify secret-bearing, or null.
+   *
+   * Reads stay bounded exactly like the structural gate: only a regular file inside the root
+   * at or under `MAX_STRUCTURAL_FILE_BYTES` is opened and decoded. Unreadable, non-UTF8,
+   * escaping, or oversize candidates classify as "not checked here" — the fence already
+   * omits unfenceable paths and the child's own skip policy answers for the rest; this check
+   * never invents a refusal it did not verify.
+   */
+  private async secretBearingPath(rootPath: string, paths: readonly string[]): Promise<string | null> {
+    const realRoot = await realpath(rootPath).catch(() => undefined);
+    if (realRoot === undefined) return null;
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    for (const rel of paths) {
+      const real = await realpath(path.resolve(rootPath, rel)).catch(() => undefined);
+      if (real === undefined || !(real === realRoot || real.startsWith(`${realRoot}${path.sep}`))) continue;
+      const stats = await stat(real).catch(() => undefined);
+      if (stats === undefined || !stats.isFile() || stats.size > MAX_STRUCTURAL_FILE_BYTES) continue;
+      const contents = await readFile(real).then((bytes) => decoder.decode(bytes)).catch(() => undefined);
+      if (contents !== undefined && classifySecretMaterial(contents).classification === 'secret-bearing') return rel;
+    }
+    return null;
   }
 
   private async buildCanonicalFence(
@@ -2815,6 +2854,15 @@ function mergeCanonicalIndexRecord(value: unknown, record: CanonicalIndexRecord)
     }
   }
   return { ...value, ...fields };
+}
+
+function secretPathRefused(relPath: string): Result<never> {
+  return err(appError(
+    'PERMISSION_DENIED',
+    `Native Thai-RAG code_index refused: ${relPath} is secret-bearing and must not be persisted to the index`,
+    false,
+    { reason: 'secret_path_refused', path: relPath },
+  ));
 }
 
 function canonicalSourceInvalid(error: unknown): Result<never> {

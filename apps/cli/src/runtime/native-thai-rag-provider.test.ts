@@ -4953,6 +4953,37 @@ describe('canonical code_index source identity (#210 §13)', () => {
     await driver.stop();
   });
 
+  it('tombstones a secret in the 1-2 MiB band the structural cap skips but the child indexes (#137)', async () => {
+    const dataRoot = await tempRoot();
+    const workspaceRoot = await tempRoot();
+    await write(workspaceRoot, 'src/a.ts', HELLO);
+    await execFileAsync('git', ['init', '-q'], { cwd: workspaceRoot });
+    await execFileAsync('git', ['add', 'src/a.ts'], { cwd: workspaceRoot });
+    // ~1.5 MiB: past the 1 MiB structural cap, under the child's 2 MiB default
+    // max_file_bytes — the band the secret scan must cover to match the child.
+    const padding = `// ${'x'.repeat(600_000)}\n`;
+    await write(workspaceRoot, 'src/big.ts', `${padding}export const key = "AKIAIOSFODNN7EXAMPLE";\n${padding}`);
+    const calls: CapturedCall[] = [];
+    const driver = createCanonicalDriver({
+      dataRoot,
+      workspaceRoot,
+      calls,
+      source: null as { readonly canonicalRef: string; readonly expectedRepositoryIds: readonly string[] | null } | null,
+    });
+    await startCanonicalDriver(driver, dataRoot);
+
+    const result = await driver.call('code_index', {
+      workspace_id: workspaceId,
+      workspace_path: workspaceRoot,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const demand = demandCalls(calls);
+    expect(demand).toHaveLength(1);
+    expect(demand[0]).toMatchObject({ deleted_paths: ['src/big.ts'] });
+    await driver.stop();
+  });
+
   it('binds an admitted Goal through its overlay even when the worktree is dirty', async () => {
     const dataRoot = await tempRoot();
     const workspaceRoot = await tempRoot();

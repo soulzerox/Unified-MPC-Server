@@ -18,7 +18,7 @@ import {
 } from '@unified-mpc/extensions';
 import { parseBooleanSetting, parseIntegerSetting } from '@unified-mpc/shared';
 import { redactDiagnosticText } from '@unified-mpc/application';
-import { MAX_STRUCTURAL_FILE_BYTES, buildIndexHandoffRequest, classifySecretMaterial, discoverStructuralFiles, gitListFilesZ, verifyIndexHandoffPublication } from '@unified-mpc/code-intelligence';
+import { buildIndexHandoffRequest, classifySecretMaterial, discoverStructuralFiles, gitListFilesZ, verifyIndexHandoffPublication } from '@unified-mpc/code-intelligence';
 import {
   CanonicalManifestStore,
   CanonicalRefStore,
@@ -91,6 +91,8 @@ export function codeIndexVectorsFromEnv(value: string | null | undefined): boole
 // stays one hour; a deployment that knows its build is slower raises it.
 export const DEFAULT_INDEX_CALL_TIMEOUT_MS = 3_600_000;
 const MAX_INDEX_CALL_TIMEOUT_MS = 24 * 60 * 60_000;
+/** #137: secret-scan read cap mirroring the child scanner's default `max_file_bytes`. */
+const MAX_SECRET_SCAN_BYTES = 2 * 1024 * 1024;
 
 /** Reads the index-call deadline (issue #901); an invalid value keeps the default. */
 export function indexCallTimeoutFromEnv(value: string | null | undefined): number {
@@ -1122,11 +1124,15 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
   /**
    * #137: every candidate path whose live bytes classify secret-bearing.
    *
-   * Reads stay bounded exactly like the structural gate: only a regular file inside the root
-   * at or under `MAX_STRUCTURAL_FILE_BYTES` is opened and decoded. Unreadable, non-UTF8,
-   * escaping, or oversize candidates classify as "not checked here" — the fence already
-   * omits unfenceable paths and the child's own skip policy answers for the rest; this check
-   * never invents an exclusion it did not verify.
+   * The scan cap mirrors the child's default `max_file_bytes` (2 MiB in its
+   * `source_scanner.py` policy), NOT the structural gate's 1 MiB: files in the
+   * 1–2 MiB band are skipped as oversized by structural extraction but still
+   * indexed by the child, so scanning only to 1 MiB left that band unchecked.
+   * A deployment that raises the child's cap via `THAI_RAG_MAX_FILE_BYTES`
+   * reopens the gap above 2 MiB — documented ceiling, the provider cannot read
+   * the child's environment. Unreadable, non-UTF8 (the child decodes strictly
+   * and skips those too), escaping, or oversize candidates classify as "not
+   * checked here"; this check never invents an exclusion it did not verify.
    */
   private async secretPathsAmong(rootPath: string, paths: readonly string[]): Promise<readonly string[]> {
     const realRoot = await realpath(rootPath).catch(() => undefined);
@@ -1137,7 +1143,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       const real = await realpath(path.resolve(rootPath, rel)).catch(() => undefined);
       if (real === undefined || !(real === realRoot || real.startsWith(`${realRoot}${path.sep}`))) continue;
       const stats = await stat(real).catch(() => undefined);
-      if (stats === undefined || !stats.isFile() || stats.size > MAX_STRUCTURAL_FILE_BYTES) continue;
+      if (stats === undefined || !stats.isFile() || stats.size > MAX_SECRET_SCAN_BYTES) continue;
       const contents = await readFile(real).then((bytes) => decoder.decode(bytes)).catch(() => undefined);
       if (contents !== undefined && classifySecretMaterial(contents).classification === 'secret-bearing') secrets.push(rel);
     }

@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { lstat, mkdir, readFile, readdir, readlink, realpath, rm, stat, symlink, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -975,9 +976,8 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         evidence?.deletedPaths ?? [],
       );
       // Post-fence classification (see the Goal branch): view candidates when a view exists,
-      // otherwise the tracked enumeration for a full request. A dirty/different-revision full
-      // request has no view to enumerate; untracked files there remain a documented ceiling
-      // (the child walks them; only its own sensitive-path skip answers).
+      // otherwise the tracked+untracked enumeration for a full request. Gitignored files
+      // remain outside that enumeration; only the child's own sensitive-path skip answers.
       const postFenceSecrets = view !== null
         ? await this.secretPathsAmong(workspace.rootPath, await this.fullRequestCandidates(workspace.rootPath, [...view.keys()], requestedPaths))
         : requestedPaths.length === 0
@@ -1029,11 +1029,11 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
   }
 
   /**
-   * #137: the first tracked file (git index) whose live bytes classify secret-bearing, for
+   * #137: every tracked-or-untracked file whose live bytes classify secret-bearing, for
    * requests that have no view/requested candidate set to enumerate (absent binding,
    * unadmitted Goal, dirty full request, provider-loss restart). Discovery failing (e.g. a
    * non-git workspace) is "not checked here", like every other unchecked candidate: the
-   * child's own skip policy answers, and an untracked secret file remains outside this net.
+   * child's own skip policy answers, and a gitignored secret file remains outside this net.
    */
   private async trackedSecretPaths(rootPath: string): Promise<readonly string[]> {
     const files = await this.trackedFiles(rootPath);
@@ -1059,15 +1059,33 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
   }
 
   /**
-   * Every tracked file (git index), or null when discovery cannot answer. The union of the
-   * discovery halves is the full tracked set, extension-blind: a staged secret with an
-   * innocuous extension is still a candidate.
+   * Every file git lists under `--cached --others --exclude-standard`, or null when discovery
+   * cannot answer. Tracked plus untracked-not-ignored: an untracked secret file is inside
+   * this net (the child walks it and only its sensitive-name skip would answer), while a
+   * gitignored file is outside both — the child's gitignored skip covers it. The union of
+   * the discovery halves is the full set, extension-blind.
    */
   private async trackedFiles(rootPath: string): Promise<readonly string[] | null> {
     // No `.git`-at-root pre-check: a workspace root need not be the repo root (the evidence
     // layer canonicalizes via `--show-toplevel` from any in-repo cwd), so gating on an entry
     // at the root would fail open for subdir workspaces. Discovery failure is the null case.
-    const discovered = await discoverStructuralFiles({ repositoryRoot: rootPath });
+    const discovered = await discoverStructuralFiles({
+      repositoryRoot: rootPath,
+      listFiles: (root) => new Promise((resolve) => {
+        execFile(
+          'git',
+          ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+          { cwd: root, maxBuffer: 8 * 1024 * 1024, timeout: 30_000 },
+          (error, stdout) => {
+            if (error !== null) {
+              resolve(err(appError('INVALID_INPUT', `secret candidate discovery refused ${root}: ${error.message}`)));
+              return;
+            }
+            resolve(ok(stdout.split('\0').filter((file) => file.length > 0)));
+          },
+        );
+      }),
+    });
     if (!discovered.ok) return null;
     return [...discovered.value.files, ...discovered.value.skippedPaths];
   }

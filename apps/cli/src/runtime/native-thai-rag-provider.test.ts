@@ -4887,6 +4887,35 @@ describe('canonical code_index source identity (#210 §13)', () => {
     await driver.stop();
   });
 
+  it('tombstones an untracked secret file on an absent-binding full index (#137)', async () => {
+    const dataRoot = await tempRoot();
+    const workspaceRoot = await tempRoot();
+    await write(workspaceRoot, 'src/a.ts', HELLO);
+    await execFileAsync('git', ['init', '-q'], { cwd: workspaceRoot });
+    await execFileAsync('git', ['add', 'src/a.ts'], { cwd: workspaceRoot });
+    // Written after the add: present on disk, absent from the git index — the untracked net.
+    await write(workspaceRoot, 'src/seeded.ts', 'export const key = "AKIAIOSFODNN7EXAMPLE";\n');
+    const calls: CapturedCall[] = [];
+    const driver = createCanonicalDriver({
+      dataRoot,
+      workspaceRoot,
+      calls,
+      source: null as { readonly canonicalRef: string; readonly expectedRepositoryIds: readonly string[] | null } | null,
+    });
+    await startCanonicalDriver(driver, dataRoot);
+
+    const result = await driver.call('code_index', {
+      workspace_id: workspaceId,
+      workspace_path: workspaceRoot,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const demand = demandCalls(calls);
+    expect(demand).toHaveLength(1);
+    expect(demand[0]).toMatchObject({ deleted_paths: ['src/seeded.ts'] });
+    await driver.stop();
+  });
+
   it('binds an admitted Goal through its overlay even when the worktree is dirty', async () => {
     const dataRoot = await tempRoot();
     const workspaceRoot = await tempRoot();

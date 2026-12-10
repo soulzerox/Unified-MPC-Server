@@ -976,9 +976,8 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         evidence?.deletedPaths ?? [],
       );
       // Post-fence classification (see the Goal branch): view candidates when a view exists,
-      // otherwise the tracked enumeration for a full request. A dirty/different-revision full
-      // request has no view to enumerate; untracked files there remain a documented ceiling
-      // (the child walks them; only its own sensitive-path skip answers).
+      // otherwise the tracked+untracked enumeration for a full request. Gitignored files
+      // remain outside that enumeration; only the child's own sensitive-path skip answers.
       const postFenceSecrets = view !== null
         ? await this.secretPathsAmong(workspace.rootPath, await this.fullRequestCandidates(workspace.rootPath, [...view.keys()], requestedPaths))
         : requestedPaths.length === 0
@@ -1030,11 +1029,11 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
   }
 
   /**
-   * #137: the first tracked file (git index) whose live bytes classify secret-bearing, for
+   * #137: every tracked-or-untracked file whose live bytes classify secret-bearing, for
    * requests that have no view/requested candidate set to enumerate (absent binding,
    * unadmitted Goal, dirty full request, provider-loss restart). Discovery failing (e.g. a
    * non-git workspace) is "not checked here", like every other unchecked candidate: the
-   * child's own skip policy answers, and an untracked secret file remains outside this net.
+   * child's own skip policy answers, and a gitignored secret file remains outside this net.
    */
   private async trackedSecretPaths(rootPath: string): Promise<readonly string[]> {
     const files = await this.trackedFiles(rootPath);

@@ -34,15 +34,16 @@ const SECRET_KIND_PATTERNS: ReadonlyArray<readonly [SecretKind, RegExp]> = [
 
 /**
  * A credential-shaped key name: quoted or compound (`secretKey`, `dbPassword`,
- * `AWS_SECRET_ACCESS_KEY`, JSON `"password":`, `this.password`, `process.env.API_KEY`).
- * The name must start at a non-word boundary and both name segments are length-bounded, so a
- * long word-char run has no candidate starts inside it. Only the name is matched by regex;
- * the separator, optional type annotation, and quoted value are scanned forward by index in
- * `hasGenericCredentialAssignment`, which keeps the whole check linear — stacked `\s*`
- * segments around an optional annotation backtracked quadratically on whitespace runs.
+ * `AWS_SECRET_ACCESS_KEY`, JSON `"password":`, `this.password`, `process.env.API_KEY`,
+ * bracket access `config["password"]`). The name must start at a non-word boundary and both
+ * name segments are length-bounded, so a long word-char run has no candidate starts inside
+ * it. Only the name is matched by regex; the separator, optional type annotation, and quoted
+ * value are scanned forward by index in `hasGenericCredentialAssignment`, which keeps the
+ * whole check linear — stacked `\s*` segments around an optional annotation backtracked
+ * quadratically on whitespace runs.
  */
 const GENERIC_CREDENTIAL_NAME =
-  /(?:^|[^-\w])[\w-]{0,64}?(?:api[_-]?key|access[_-]?key|access[_-]?token|client[_-]?secret|password|passwd|secret)[\w-]{0,64}["']?/gi;
+  /(?:^|[^-\w])[\w-]{0,64}?(?:api[_-]?key|api[_-]?token|access[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|passwd|passphrase|private[_-]?key|pwd|secret)[\w-]{0,64}["']?/gi;
 
 function skipWhitespace(contents: string, index: number): number {
   let i = index;
@@ -51,10 +52,12 @@ function skipWhitespace(contents: string, index: number): number {
 }
 
 /**
- * From just after a credential-shaped name: optional bounded TypeScript type annotation
- * (`: string`, `: string | undefined`), a `:`/`=` separator, and a quoted value. The value
- * must reach 8 non-quote, non-whitespace characters before its closing quote — the floor is
- * what keeps `password = "short"` unflagged. Every step only moves the index forward.
+ * From just after a credential-shaped name: an optional bracket-access close (`]`) and TS
+ * optional/definite modifier (`?`/`!`), an optional bounded type annotation (`: string`,
+ * `: string | undefined`), a `:`/`=` separator, and a quoted value. The value runs to its
+ * closing quote on the same line (spaces included, so passphrases count) and must reach 8
+ * characters — the floor is what keeps `password = "short"` unflagged. Every step only
+ * moves the index forward.
  */
 function hasGenericCredentialAssignment(contents: string): boolean {
   const names = new RegExp(GENERIC_CREDENTIAL_NAME.source, 'gi');
@@ -62,6 +65,8 @@ function hasGenericCredentialAssignment(contents: string): boolean {
   while ((match = names.exec(contents)) !== null) {
     let i = match.index + match[0].length;
     i = skipWhitespace(contents, i);
+    if (contents[i] === ']') i = skipWhitespace(contents, i + 1);
+    if (contents[i] === '?' || contents[i] === '!') i = skipWhitespace(contents, i + 1);
     if (contents[i] === ':') {
       // Possible annotation or the separator itself: consume a bounded type, then re-check.
       let j = skipWhitespace(contents, i + 1);
@@ -76,8 +81,7 @@ function hasGenericCredentialAssignment(contents: string): boolean {
     if (quote !== '"' && quote !== "'" && quote !== '`') continue;
     let valueLength = 0;
     let j = i + 1;
-    while (j < contents.length && contents[j] !== quote) {
-      if (/\s/.test(contents[j] as string)) break;
+    while (j < contents.length && contents[j] !== quote && contents[j] !== '\n' && contents[j] !== '\r') {
       valueLength += 1;
       j += 1;
     }

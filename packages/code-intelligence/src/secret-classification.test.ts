@@ -27,6 +27,14 @@ describe('secret classification', () => {
     ['generic-credential-assignment', `this.password = "${GENERIC_SECRET}";\n`],
     ['generic-credential-assignment', `process.env.API_KEY = "${GENERIC_SECRET}";\n`],
     ['generic-credential-assignment', `{password:"${GENERIC_SECRET}"}\n`],
+    ['generic-credential-assignment', `config["password"] = "${GENERIC_SECRET}";\n`],
+    ['generic-credential-assignment', `process.env["API_KEY"] = "${GENERIC_SECRET}";\n`],
+    ['generic-credential-assignment', `password?: string = "${GENERIC_SECRET}";\n`],
+    ['generic-credential-assignment', `const api_token = "${GENERIC_SECRET}";\n`],
+    ['generic-credential-assignment', `const authToken = "${GENERIC_SECRET}";\n`],
+    ['generic-credential-assignment', `const passphrase = "correct horse battery staple";\n`],
+    ['generic-credential-assignment', `const pwd = "${GENERIC_SECRET}";\n`],
+    ['generic-credential-assignment', `const privateKey = "${GENERIC_SECRET}";\n`],
   ] as const)('names the %s kind', (kind, contents) => {
     expect(classifySecretMaterial(contents)).toEqual({ classification: 'secret-bearing', kinds: [kind] });
   });

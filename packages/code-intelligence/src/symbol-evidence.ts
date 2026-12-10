@@ -4,6 +4,7 @@ import { appError, err, ok, type Result } from '@unified-mpc/domain';
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 
 import { isCanonicalSourcePath, snapshotSourceIdentity } from './source-evidence.js';
+import type { StructuralSymbolKind } from './structural-extractor.js';
 
 /**
  * Symbol-level source evidence ids (#131, slice-19 follow-up).
@@ -30,16 +31,29 @@ import { isCanonicalSourcePath, snapshotSourceIdentity } from './source-evidence
  *                 commit_sha \0 tree_oid \0 ref \0 path \0 kind \0 container \0 name
  * ```
  *
- * Hashed as UTF-8 bytes with no normalization; `\0` is refused in every field (and empty
- * `kind`/`name` refused) so the concatenation stays unambiguous. The file fingerprint
+ * Hashed as UTF-8 bytes with no normalization; `\0` is refused in every field, `kind` must
+ * be one of the closed `StructuralSymbolKind` set, and an empty `name` is refused, so the
+ * concatenation stays unambiguous. The file fingerprint
  * travels beside the id exactly as in slice 19: the id names the declaration, the
  * fingerprint proves which bytes were read.
  */
 export const SYMBOL_EVIDENCE_ID_VERSION = 1;
 
+/** The closed kind set the extractor emits; anything else is refused, never hashed. */
+const SYMBOL_KINDS: ReadonlySet<string> = new Set([
+  'class',
+  'function',
+  'method',
+  'interface',
+  'type',
+  'enum',
+  'const',
+  'variable',
+]);
+
 /** The symbol part of an evidence id: what slice 19's file id leaves unnamed. */
 export interface SymbolEvidencePart {
-  readonly kind: string;
+  readonly kind: StructuralSymbolKind;
   /** Dotted owner chain, e.g. `Outer.inner`. Empty for top level. */
   readonly container: string;
   readonly name: string;
@@ -55,7 +69,7 @@ export interface SymbolEvidenceRef {
   readonly path: string;
   /** `sha256:<64 hex>` of the bytes that were read, beside the id as in slice 19. */
   readonly fingerprint: string;
-  readonly kind: string;
+  readonly kind: StructuralSymbolKind;
   readonly container: string;
   readonly name: string;
 }
@@ -69,8 +83,8 @@ function symbolPartOf(part: SymbolEvidencePart): Result<SymbolEvidencePart> {
     return invalid('symbol evidence needs a kind, container and name');
   }
   const { kind, container, name } = part;
-  if (typeof kind !== 'string' || kind.length === 0 || kind.includes('\0')) {
-    return invalid('symbol evidence kind must be a non-empty string without a NUL');
+  if (typeof kind !== 'string' || !SYMBOL_KINDS.has(kind)) {
+    return invalid(`symbol evidence kind must be one of ${[...SYMBOL_KINDS].join(', ')}`);
   }
   if (typeof container !== 'string' || container.includes('\0')) {
     return invalid('symbol evidence container must be a string without a NUL');

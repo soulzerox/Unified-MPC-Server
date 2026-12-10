@@ -69,10 +69,21 @@ describe('symbol evidence id', () => {
     // A NUL in any segment would let two tuples re-split into the same bytes.
     expect(symbolEvidenceId(identity, 'src/a.ts', { ...part, name: 'in\0ner' }).ok).toBe(false);
     expect(symbolEvidenceId(identity, 'src/a.ts', { ...part, container: 'Ou\0ter' }).ok).toBe(false);
-    expect(symbolEvidenceId(identity, 'src/a.ts', { ...part, kind: '' }).ok).toBe(false);
+    expect(symbolEvidenceId(identity, 'src/a.ts', { ...part, kind: 'method\0x' as never }).ok).toBe(false);
+    // A kind outside the closed extractor set — typo, case variant, corrupt record — refuses
+    // instead of minting a valid-looking id for a declaration that cannot exist.
+    expect(symbolEvidenceId(identity, 'src/a.ts', { ...part, kind: 'Method' as never }).ok).toBe(false);
+    expect(symbolEvidenceId(identity, 'src/a.ts', { ...part, kind: 'property' as never }).ok).toBe(false);
     expect(symbolEvidenceId(identity, 'src/a.ts', { ...part, name: '' }).ok).toBe(false);
     expect(symbolEvidenceId(identity, '../a.ts', part).ok).toBe(false);
     expect(symbolEvidenceId({ ...identity, tree_oid: 'b\0x' }, 'src/a.ts', part).ok).toBe(false);
+  });
+
+  it('hashes an empty top-level container as its own segment', () => {
+    const topLevel = idOf({}, 'src/a.ts', { kind: 'function', container: '', name: 'inner' });
+    expect(topLevel).not.toBe(idOf({}, 'src/a.ts', { kind: 'function', container: 'x', name: 'inner' }));
+    // Dropping the empty segment would collide with this shifted tuple; the encoding must not.
+    expect(topLevel).not.toBe(idOf({}, 'src/a.ts', { kind: 'function', container: 'inner', name: 'x' }));
   });
 
   it('references a record symbol with the snapshot identity and fingerprint beside the id', () => {

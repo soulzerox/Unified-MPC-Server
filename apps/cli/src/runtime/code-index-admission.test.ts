@@ -1,0 +1,137 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { err, ok } from '@unified-mpc/domain';
+import { SqliteDatabase, SqliteHeavyJobQueueRepository } from '@unified-mpc/storage';
+import { HeavyJobWaiterQueue, ResourceAdmissionController } from '@unified-mpc/workspace';
+
+import { runAdmittedCodeIndex } from './code-index-admission.js';
+
+const roots: string[] = [];
+const WORKSPACE_ID = 'repo-admission-test';
+
+afterEach(async (): Promise<void> => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+async function database(): Promise<{ db: SqliteDatabase; filename: string }> {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'code-index-admission-'));
+  roots.push(root);
+  const filename = path.join(root, 'state.sqlite');
+  return { db: new SqliteDatabase(filename), filename };
+}
+
+function controller(): ResourceAdmissionController {
+  return new ResourceAdmissionController({
+    globalCost: 8,
+    workspaceCost: 8,
+    maxOperations: 4,
+    resourceClassCost: { rag_indexing: 8 },
+  });
+}
+
+/** Another process's heavy job: claimed and started in the shared store, lease held. */
+function holdForeignSlot(filename: string): { queue: HeavyJobWaiterQueue; store: SqliteHeavyJobQueueRepository; operationId: string } {
+  const db = new SqliteDatabase(filename);
+  const store = new SqliteHeavyJobQueueRepository(db, {
+    ownerId: 'owner-foreign',
+    heartbeatIntervalMs: 0,
+  });
+  const queue = new HeavyJobWaiterQueue(controller(), { store });
+  const operationId = 'foreign-heavy:1';
+  queue.enqueue({
+    operationId,
+    workspaceId: WORKSPACE_ID,
+    resourceClass: 'rag_indexing',
+    cost: 8,
+    blocking: true,
+  });
+  const grants = queue.drain();
+  if (grants.length !== 1) throw new Error(`foreign slot not admitted: ${grants.length} grants`);
+  return { queue, store, operationId };
+}
+
+describe('runAdmittedCodeIndex (#131 item 13)', () => {
+  it('runs and settles completed when the heavy slot is free', async () => {
+    const { db } = await database();
+    try {
+      let ran = false;
+      const result = await runAdmittedCodeIndex({
+        database: db,
+        workspaceId: WORKSPACE_ID,
+        run: async () => { ran = true; return ok('indexed'); },
+      });
+      expect(result).toEqual(ok('indexed'));
+      expect(ran).toBe(true);
+      const store = new SqliteHeavyJobQueueRepository(db, { heartbeatIntervalMs: 0 });
+      expect(store.listLive()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('refuses while a foreign owner holds a fresh running heavy job', async () => {
+    const { db, filename } = await database();
+    const foreign = holdForeignSlot(filename);
+    try {
+      let ran = false;
+      const result = await runAdmittedCodeIndex({
+        database: db,
+        workspaceId: WORKSPACE_ID,
+        run: async () => { ran = true; return ok('indexed'); },
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error.code).toBe('RESOURCE_PRESSURE');
+      expect(result.error.details).toMatchObject({
+        reason: 'heavy_job_active',
+        activeOperationId: foreign.operationId,
+      });
+      expect(ran).toBe(false);
+      // The refused claim is cancelled, not left queued behind the foreign job.
+      const store = new SqliteHeavyJobQueueRepository(db, { heartbeatIntervalMs: 0 });
+      expect(store.listLive().map((row) => row.operationId)).toEqual([foreign.operationId]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('admits past a stale foreign running row', async () => {
+    const { db, filename } = await database();
+    const foreign = holdForeignSlot(filename);
+    // Backdate the foreign heartbeat beyond the 90s staleness grace.
+    foreign.store.heartbeat(new Date(Date.now() - 120_000).toISOString());
+    try {
+      let ran = false;
+      const result = await runAdmittedCodeIndex({
+        database: db,
+        workspaceId: WORKSPACE_ID,
+        run: async () => { ran = true; return ok('indexed'); },
+      });
+      expect(result).toEqual(ok('indexed'));
+      expect(ran).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('settles failed and propagates the refusal when the run fails', async () => {
+    const { db } = await database();
+    try {
+      const failure = err(new Error('boom'));
+      const result = await runAdmittedCodeIndex({
+        database: db,
+        workspaceId: WORKSPACE_ID,
+        run: async () => failure,
+      });
+      expect(result.ok).toBe(false);
+      const store = new SqliteHeavyJobQueueRepository(db, { heartbeatIntervalMs: 0 });
+      expect(store.listLive()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+});

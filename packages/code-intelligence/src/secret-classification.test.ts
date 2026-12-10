@@ -18,6 +18,8 @@ describe('secret classification', () => {
     ['generic-credential-assignment', `{"password": "${GENERIC_SECRET}"}\n`],
     ['generic-credential-assignment', `const secretKey = "${GENERIC_SECRET}";\n`],
     ['generic-credential-assignment', `AWS_SECRET_ACCESS_KEY="${GENERIC_SECRET}"\n`],
+    ['generic-credential-assignment', 'const accessKey = `supersecretvalue1`;\n'],
+    ['generic-credential-assignment', `const access_key = "${GENERIC_SECRET}";\n`],
   ] as const)('names the %s kind', (kind, contents) => {
     expect(classifySecretMaterial(contents)).toEqual({ classification: 'secret-bearing', kinds: [kind] });
   });
@@ -37,6 +39,13 @@ describe('secret classification', () => {
 
   it('does not flag an assignment whose value is too short to be a credential', () => {
     expect(classifySecretMaterial('const password = "short";\n')).toEqual({ classification: 'clean' });
+  });
+
+  it('stays linear on a long word-char run with no credential segment', () => {
+    // The unbounded form of this pattern backtracked quadratically here (50k run, seconds);
+    // bounded segments anchored at a boundary must answer clean instead of stalling indexing.
+    expect(classifySecretMaterial(`${'a'.repeat(50_000)} = "${GENERIC_SECRET}";\n`)).toEqual({ classification: 'clean' });
+    expect(classifySecretMaterial('a'.repeat(50_000))).toEqual({ classification: 'clean' });
   });
 
   it('never echoes matched text in the verdict', () => {

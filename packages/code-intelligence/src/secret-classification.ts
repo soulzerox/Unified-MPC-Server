@@ -30,8 +30,10 @@ const SECRET_KIND_PATTERNS: ReadonlyArray<readonly [SecretKind, RegExp]> = [
   ['github-token', /\bgh[pousr]_[A-Za-z0-9_]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/],
   // Quoted or compound key names (`secretKey`, `dbPassword`, `AWS_SECRET_ACCESS_KEY`,
   // JSON `"password":`), a separator, and a quoted value long enough to be a credential:
-  // the value floor is what keeps `password = "short"` unflagged.
-  ['generic-credential-assignment', /["']?[\w-]*?(?:api[_-]?key|access[_-]?token|client[_-]?secret|password|passwd|secret)[\w-]*["']?\s*[:=]\s*["'][^"'\s]{8,}["']/i],
+  // the value floor is what keeps `password = "short"` unflagged. The key must start at a
+  // boundary (start, quote, or whitespace) and both name segments are length-bounded, so a
+  // long word-char run has no candidate starts and cannot drive quadratic backtracking.
+  ['generic-credential-assignment', /(?:^|["'\s])[\w-]{0,64}?(?:api[_-]?key|access[_-]?key|access[_-]?token|client[_-]?secret|password|passwd|secret)[\w-]{0,64}?["']?\s*[:=]\s*["'`]([^"'`\s]{8,})["'`]/i],
 ];
 
 /**

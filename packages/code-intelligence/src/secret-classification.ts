@@ -26,17 +26,65 @@ export type SecretClassification =
 
 const SECRET_KIND_PATTERNS: ReadonlyArray<readonly [SecretKind, RegExp]> = [
   ['private-key-block', /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/],
-  ['aws-access-key', /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/],
-  ['github-token', /\bgh[pousr]_[A-Za-z0-9_]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/],
-  // Quoted or compound key names (`secretKey`, `dbPassword`, `AWS_SECRET_ACCESS_KEY`,
-  // JSON `"password":`, `this.password`, `process.env.API_KEY`), a separator, and a quoted
-  // value long enough to be a credential: the value floor is what keeps `password = "short"`
-  // unflagged. The key must start at a non-word boundary and both name segments are
-  // length-bounded, so a long word-char run has no candidate starts inside it and cannot
-  // drive quadratic backtracking. A bounded TypeScript type annotation (`: string`) before
-  // the `=` is tolerated; the optional annotation backtracks away for JSON's bare colon.
-  ['generic-credential-assignment', /(?:^|[^-\w])[\w-]{0,64}?(?:api[_-]?key|access[_-]?key|access[_-]?token|client[_-]?secret|password|passwd|secret)[\w-]{0,64}?["']?\s*(?::\s*[\w<>[\]| ]{0,32}?)?\s*[:=]\s*["'`]([^"'`\s]{8,})["'`]/i],
+  // No word anchors: a canonical id glued to an identifier (`x_AKIA...`) or followed by more
+  // key material (`AKIA...X`) is still the credential shape, rare enough in prose to flag.
+  ['aws-access-key', /(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}/],
+  ['github-token', /gh[pousr]_[A-Za-z0-9_]{30,}\b|github_pat_[A-Za-z0-9_]{20,}\b/],
 ];
+
+/**
+ * A credential-shaped key name: quoted or compound (`secretKey`, `dbPassword`,
+ * `AWS_SECRET_ACCESS_KEY`, JSON `"password":`, `this.password`, `process.env.API_KEY`).
+ * The name must start at a non-word boundary and both name segments are length-bounded, so a
+ * long word-char run has no candidate starts inside it. Only the name is matched by regex;
+ * the separator, optional type annotation, and quoted value are scanned forward by index in
+ * `hasGenericCredentialAssignment`, which keeps the whole check linear — stacked `\s*`
+ * segments around an optional annotation backtracked quadratically on whitespace runs.
+ */
+const GENERIC_CREDENTIAL_NAME =
+  /(?:^|[^-\w])[\w-]{0,64}?(?:api[_-]?key|access[_-]?key|access[_-]?token|client[_-]?secret|password|passwd|secret)[\w-]{0,64}["']?/gi;
+
+function skipWhitespace(contents: string, index: number): number {
+  let i = index;
+  while (i < contents.length && /\s/.test(contents[i] as string)) i += 1;
+  return i;
+}
+
+/**
+ * From just after a credential-shaped name: optional bounded TypeScript type annotation
+ * (`: string`, `: string | undefined`), a `:`/`=` separator, and a quoted value. The value
+ * must reach 8 non-quote, non-whitespace characters before its closing quote — the floor is
+ * what keeps `password = "short"` unflagged. Every step only moves the index forward.
+ */
+function hasGenericCredentialAssignment(contents: string): boolean {
+  const names = new RegExp(GENERIC_CREDENTIAL_NAME.source, 'gi');
+  let match: RegExpExecArray | null;
+  while ((match = names.exec(contents)) !== null) {
+    let i = match.index + match[0].length;
+    i = skipWhitespace(contents, i);
+    if (contents[i] === ':') {
+      // Possible annotation or the separator itself: consume a bounded type, then re-check.
+      let j = skipWhitespace(contents, i + 1);
+      const typeStart = j;
+      while (j - typeStart < 40 && j < contents.length && /[\w<>[\]| ]/.test(contents[j] as string)) j += 1;
+      const afterType = skipWhitespace(contents, j);
+      if (contents[afterType] === '=' || contents[afterType] === ':') i = afterType;
+    }
+    if (contents[i] !== ':' && contents[i] !== '=') continue;
+    i = skipWhitespace(contents, i + 1);
+    const quote = contents[i];
+    if (quote !== '"' && quote !== "'" && quote !== '`') continue;
+    let valueLength = 0;
+    let j = i + 1;
+    while (j < contents.length && contents[j] !== quote) {
+      if (/\s/.test(contents[j] as string)) break;
+      valueLength += 1;
+      j += 1;
+    }
+    if (contents[j] === quote && valueLength >= 8) return true;
+  }
+  return false;
+}
 
 /**
  * Classify one file's decoded text. Kinds are sorted and deduplicated so the answer is stable
@@ -47,6 +95,7 @@ export function classifySecretMaterial(contents: string): SecretClassification {
   for (const [kind, pattern] of SECRET_KIND_PATTERNS) {
     if (pattern.test(contents)) kinds.push(kind);
   }
+  if (hasGenericCredentialAssignment(contents)) kinds.push('generic-credential-assignment');
   if (kinds.length === 0) return { classification: 'clean' };
   return { classification: 'secret-bearing', kinds: [...kinds].sort() };
 }

@@ -13,7 +13,10 @@ describe('secret classification', () => {
     ['private-key-block', '-----BEGIN PGP PRIVATE KEY BLOCK-----\nMIIfake\n-----END PGP PRIVATE KEY BLOCK-----\n'],
     ['aws-access-key', `export const key = "${AWS_KEY}";\n`],
     ['aws-access-key', 'export const key = "ASIAIOSFODNN7EXAMPLE";\n'],
+    ['aws-access-key', 'export const key = "x_AKIAIOSFODNN7EXAMPLE";\n'],
+    ['aws-access-key', 'export const key = "AKIAIOSFODNN7EXAMPLEX";\n'],
     ['github-token', `export const token = "${GITHUB_TOKEN}";\n`],
+    ['github-token', `export const token = "x_${GITHUB_TOKEN}";\n`],
     ['generic-credential-assignment', `const api_key = "${GENERIC_SECRET}";\n`],
     ['generic-credential-assignment', `{"password": "${GENERIC_SECRET}"}\n`],
     ['generic-credential-assignment', `const secretKey = "${GENERIC_SECRET}";\n`],
@@ -45,11 +48,12 @@ describe('secret classification', () => {
     expect(classifySecretMaterial('const password = "short";\n')).toEqual({ classification: 'clean' });
   });
 
-  it('stays linear on a long word-char run with no credential segment', () => {
-    // The unbounded form of this pattern backtracked quadratically here (50k run, seconds);
-    // bounded segments anchored at a boundary must answer clean instead of stalling indexing.
+  it('stays linear on long word-char and whitespace runs with no credential assignment', () => {
+    // Both shapes backtracked quadratically in the regex-only form (seconds at 20-50k).
     expect(classifySecretMaterial(`${'a'.repeat(50_000)} = "${GENERIC_SECRET}";\n`)).toEqual({ classification: 'clean' });
     expect(classifySecretMaterial('a'.repeat(50_000))).toEqual({ classification: 'clean' });
+    expect(classifySecretMaterial(`password${' '.repeat(40_000)}"short";\n`)).toEqual({ classification: 'clean' });
+    expect(classifySecretMaterial(`password:${' '.repeat(20_000)}"short";\n`)).toEqual({ classification: 'clean' });
   });
 
   it('never echoes matched text in the verdict', () => {

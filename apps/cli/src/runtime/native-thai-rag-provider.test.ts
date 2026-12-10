@@ -4858,6 +4858,35 @@ describe('canonical code_index source identity (#210 §13)', () => {
     await driver.stop();
   });
 
+  it('tombstones the only fenced path without sending identity or fence (#137)', async () => {
+    const dataRoot = await tempRoot();
+    const workspaceRoot = await tempRoot();
+    const secret = 'export const key = "AKIAIOSFODNN7EXAMPLE";\n';
+    await write(workspaceRoot, 'src/seeded.ts', secret);
+    // Manifest hash matches the secret bytes: clean same-revision checkout, so the base plan
+    // is `bound` carrying identity + fence — the downgrade must strip both.
+    await seedSource(dataRoot, [{ path: 'src/seeded.ts', contentHash: sha256(secret) }]);
+    const calls: CapturedCall[] = [];
+    const driver = createCanonicalDriver({ dataRoot, workspaceRoot, calls });
+    await startCanonicalDriver(driver, dataRoot);
+
+    const result = await driver.call('code_index', {
+      workspace_id: workspaceId,
+      workspace_path: workspaceRoot,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value).toMatchObject({
+      structuredContent: { canonical_binding: 'dirty', canonical_binding_reason: 'secret_path_excluded' },
+    });
+    const demand = demandCalls(calls);
+    expect(demand).toHaveLength(1);
+    expect(demand[0]).toMatchObject({ deleted_paths: ['src/seeded.ts'] });
+    expect(demand[0]).not.toHaveProperty('expected_paths');
+    expect(demand[0]).not.toHaveProperty('source_identity');
+    await driver.stop();
+  });
+
   it('binds an admitted Goal through its overlay even when the worktree is dirty', async () => {
     const dataRoot = await tempRoot();
     const workspaceRoot = await tempRoot();

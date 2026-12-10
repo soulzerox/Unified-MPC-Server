@@ -1116,10 +1116,16 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     const reason = downgraded || (base.binding === 'dirty' && base.bindingReason === undefined)
       ? { bindingReason: 'secret_path_excluded' }
       : {};
+    // Rest-destructure so the pre-filter fence and (on downgrade) the manifest identity cannot
+    // leak through a spread: an emptied fence must vanish entirely (sending it alongside
+    // `deleted_paths` is the overlap the child refuses), and a downgraded plan must not claim
+    // the manifest identity it just hid a file from.
+    const { expectedPaths: _baseExpectedPaths, sourceIdentity: baseSourceIdentity, ...rest } = base;
     return {
-      ...base,
+      ...rest,
       ...(downgraded ? { binding: 'dirty' as const } : {}),
       ...reason,
+      ...(downgraded || baseSourceIdentity === undefined ? {} : { sourceIdentity: baseSourceIdentity }),
       ...(expectedPaths === undefined || Object.keys(expectedPaths).length === 0 ? {} : { expectedPaths }),
       deletedPaths: [...new Set([...(base.deletedPaths ?? []), ...excluded])].sort(),
       secretExcludedPaths: [...excludedSet].sort(),

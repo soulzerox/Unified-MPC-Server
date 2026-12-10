@@ -560,7 +560,15 @@ export function gitListFilesZ(
       child.kill();
       finish(err(appError('INVALID_INPUT', `git ls-files timed out at ${repositoryRoot}`)));
     }, 30_000);
-    child.stderr.on('data', () => undefined);
+    // Drain stderr so a chatty git cannot block on a full pipe, but keep a bounded
+    // head for the refusal message — the exit code alone hid why git refused.
+    const stderrChunks: Buffer[] = [];
+    let stderrBytes = 0;
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (stderrBytes >= 4096) return;
+      stderrChunks.push(chunk);
+      stderrBytes += chunk.length;
+    });
     child.stdout.on('data', (chunk: Buffer) => {
       total += chunk.length;
       if (total > maxBytes) {
@@ -573,7 +581,8 @@ export function gitListFilesZ(
     child.on('error', (error) => finish(err(appError('INVALID_INPUT', `git ls-files refused ${repositoryRoot}: ${error.message}`))));
     child.on('close', (code) => {
       if (code !== 0) {
-        finish(err(appError('INVALID_INPUT', `git ls-files refused ${repositoryRoot}: exited with code ${code ?? 'unknown'}`)));
+        const detail = Buffer.concat(stderrChunks).toString('utf8').trim().slice(0, 512);
+        finish(err(appError('INVALID_INPUT', `git ls-files refused ${repositoryRoot}: exited with code ${code ?? 'unknown'}${detail.length > 0 ? `: ${detail}` : ''}`)));
         return;
       }
       finish(ok(Buffer.concat(chunks).toString('utf8').split('\0').filter((file) => file.length > 0)));

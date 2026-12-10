@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { lstat, mkdir, readFile, readdir, readlink, realpath, rm, stat, symlink, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -19,7 +18,7 @@ import {
 } from '@unified-mpc/extensions';
 import { parseBooleanSetting, parseIntegerSetting } from '@unified-mpc/shared';
 import { redactDiagnosticText } from '@unified-mpc/application';
-import { MAX_STRUCTURAL_FILE_BYTES, buildIndexHandoffRequest, classifySecretMaterial, discoverStructuralFiles, verifyIndexHandoffPublication } from '@unified-mpc/code-intelligence';
+import { MAX_STRUCTURAL_FILE_BYTES, buildIndexHandoffRequest, classifySecretMaterial, discoverStructuralFiles, gitListFilesZ, verifyIndexHandoffPublication } from '@unified-mpc/code-intelligence';
 import {
   CanonicalManifestStore,
   CanonicalRefStore,
@@ -1071,20 +1070,10 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     // at the root would fail open for subdir workspaces. Discovery failure is the null case.
     const discovered = await discoverStructuralFiles({
       repositoryRoot: rootPath,
-      listFiles: (root) => new Promise((resolve) => {
-        execFile(
-          'git',
-          ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-          { cwd: root, maxBuffer: 8 * 1024 * 1024, timeout: 30_000 },
-          (error, stdout) => {
-            if (error !== null) {
-              resolve(err(appError('INVALID_INPUT', `secret candidate discovery refused ${root}: ${error.message}`)));
-              return;
-            }
-            resolve(ok(stdout.split('\0').filter((file) => file.length > 0)));
-          },
-        );
-      }),
+      listFiles: async (root) => {
+        const listed = await gitListFilesZ(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
+        return listed.ok ? listed : err(appError(listed.error.code, `secret candidate discovery refused ${root}: ${listed.error.message}`));
+      },
     });
     if (!discovered.ok) return null;
     return [...discovered.value.files, ...discovered.value.skippedPaths];

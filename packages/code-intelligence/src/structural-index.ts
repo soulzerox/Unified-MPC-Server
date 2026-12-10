@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -530,19 +530,57 @@ function gitText(repositoryRoot: string, args: readonly string[]): Promise<Resul
   });
 }
 
-function gitListedFiles(repositoryRoot: string): Promise<Result<readonly string[]>> {
+/** Hard ceiling for one streamed `git ls-files -z` listing; beyond it discovery refuses. */
+export const MAX_GIT_LIST_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Streams a NUL-separated `git ls-files` listing instead of buffering it through
+ * `execFile`'s `maxBuffer`: an 8 MiB buffer made discovery refuse outright on large
+ * trees (100k+ paths), which silently emptied the secret-candidate net that rides
+ * this listing. Streaming keeps memory proportional to the listing itself, bounded
+ * by `maxBytes`; exceeding the cap or the timeout refuses discovery explicitly.
+ */
+export function gitListFilesZ(
+  repositoryRoot: string,
+  args: readonly string[],
+  maxBytes: number = MAX_GIT_LIST_BYTES,
+): Promise<Result<readonly string[]>> {
   return new Promise((resolve) => {
-    execFile(
-      'git',
-      ['ls-files', '-z', '--cached'],
-      { cwd: repositoryRoot, maxBuffer: 8 * 1024 * 1024, timeout: 30_000 },
-      (error, stdout) => {
-        if (error !== null) {
-          resolve(err(appError('INVALID_INPUT', `structural discovery refused ${repositoryRoot}: ${error.message}`)));
-          return;
-        }
-        resolve(ok(stdout.split('\0').filter((file) => file.length > 0)));
-      },
-    );
+    const child = spawn('git', [...args], { cwd: repositoryRoot });
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const finish = (answer: Result<readonly string[]>): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(answer);
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      finish(err(appError('INVALID_INPUT', `git ls-files timed out at ${repositoryRoot}`)));
+    }, 30_000);
+    child.stderr.on('data', () => undefined);
+    child.stdout.on('data', (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        child.kill();
+        finish(err(appError('INVALID_INPUT', `git ls-files listing exceeded ${maxBytes} bytes at ${repositoryRoot}`)));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.on('error', (error) => finish(err(appError('INVALID_INPUT', `git ls-files refused ${repositoryRoot}: ${error.message}`))));
+    child.on('close', (code) => {
+      if (code !== 0) {
+        finish(err(appError('INVALID_INPUT', `git ls-files refused ${repositoryRoot}: exited with code ${code ?? 'unknown'}`)));
+        return;
+      }
+      finish(ok(Buffer.concat(chunks).toString('utf8').split('\0').filter((file) => file.length > 0)));
+    });
   });
+}
+
+function gitListedFiles(repositoryRoot: string): Promise<Result<readonly string[]>> {
+  return gitListFilesZ(repositoryRoot, ['ls-files', '-z', '--cached']);
 }

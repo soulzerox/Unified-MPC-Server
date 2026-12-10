@@ -1,4 +1,4 @@
-import { USER_SETTING_KEYS, parseBooleanSetting } from '@unified-mpc/shared';
+import { HOST_PROJECTION_PROOF_SETTINGS_KEY, USER_SETTING_KEYS, parseBooleanSetting, serializeHostProjectionProof, type HostProjectionProof } from '@unified-mpc/shared';
 import { appError, err, type Result } from '@unified-mpc/domain';
 import { DEFAULT_LEGACY_SESSION_TTL_MS, startMcpHttp, type McpHttpServerHandle, type McpHttpServerOptions } from '@unified-mpc/mcp-server';
 import type { Workspace } from '@unified-mpc/workspace';
@@ -113,6 +113,19 @@ export type WebMcpHttpServerOptions = Omit<McpHttpServerOptions, 'hostMutationAp
  * `DiagnosticLogger`. Installing the stderr sink here keeps every HTTP runtime
  * failure greppable in the journal instead of vanishing.
  */
+/**
+ * #174: the MCP process is the only one that can witness a host request, so it writes the proof
+ * into the shared per-user settings row the gateway reads. The CLI and the web app open the same
+ * `unified-mpc.sqlite`, so this survives them being different processes and different restarts.
+ */
+export function createHostProjectionRecorder(
+  settings: { set(key: string, value: string): void },
+): (proof: HostProjectionProof) => void {
+  return (proof: HostProjectionProof): void => {
+    settings.set(HOST_PROJECTION_PROOF_SETTINGS_KEY, serializeHostProjectionProof(proof));
+  };
+}
+
 export function createWebMcpHttpServerOptions(
   options: McpHttpServerOptions,
   brokeredHostMutationApprovalProvider?: McpHttpServerOptions['hostMutationApprovalProvider'],

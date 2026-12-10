@@ -26,7 +26,7 @@ import { PonytailActivationLedger } from './ponytail-runtime.js';
 import { HarnessActivationLedger } from './harness-runtime.js';
 import { createOriginPolicy, type OriginPolicy } from './origin-policy.js';
 import { BoundedRetentionMap } from './bounded-retention-map.js';
-import { APP_NAME, APP_VERSION } from '@unified-mpc/shared';
+import { APP_NAME, APP_VERSION, type HostProjectionProof } from '@unified-mpc/shared';
 import type { McpRuntimeDiagnosticsProvider } from './runtime-diagnostics.js';
 import type { McpApplicationServices, McpSessionRecoverySnapshot } from './tools/tool-types.js';
 
@@ -90,6 +90,12 @@ export interface McpHttpServerOptions extends McpServerOptions {
   readonly legacySessionReviveWindowMs?: number;
   readonly legacySessionNow?: () => number;
   readonly legacySessionEvictionObserver?: (event: LegacySessionEvictionEvent) => void;
+  /**
+   * #174: called after this server successfully served a host POST on `/mcp`, so the process that
+   * actually answered the host is the one that records the proof. Absent when the caller has no
+   * durable place to put it, which keeps the evidence honest instead of inventing it.
+   */
+  readonly hostProjectionRecorder?: (proof: HostProjectionProof) => void;
 }
 
 export interface McpHttpServerAddress {
@@ -671,7 +677,24 @@ export async function startMcpHttp(options: McpHttpServerOptions): Promise<McpHt
     const allowedHostnames = [...new Set([...localhostAllowedHostnames(), ...(configuredHostnames() ?? [])])];
     const allowedOrigins = [...new Set([...localhostAllowedOrigins(), ...(configuredOrigins() ?? [])])];
     const requestOriginPolicy = options.originPolicy ?? createOriginPolicy(allowedOrigins);
-    void handleRequest(request, response, handler, requestOriginPolicy, maxBodyBytes, allowedHostnames, options.buildProvenance, options.runtimeAdmissionIdentity, options.runtimeDiagnosticsProvider).catch((error: unknown) => {
+    const requestedPath = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+    const recordHostProjection = (): void => {
+      const recorder = options.hostProjectionRecorder;
+      const generation = options.runtimeAdmissionIdentity?.runtimeGeneration;
+      // Only a served `POST /mcp` with a body response proves the surface answered a host call.
+      // `202` is a notification acknowledgement and `GET` is a stream, so neither is evidence.
+      if (recorder === undefined || generation === undefined) return;
+      if (request.method !== 'POST' || requestedPath !== '/mcp' || response.statusCode !== 200) return;
+      try {
+        recorder({ generation, seenAt: new Date().toISOString() });
+      } catch (error: unknown) {
+        // A proof that cannot be written must not fail a request the host already got a response for.
+        writeDiagnostic(error instanceof Error ? error : new Error('Host projection proof write failed'));
+      }
+    };
+    void handleRequest(request, response, handler, requestOriginPolicy, maxBodyBytes, allowedHostnames, options.buildProvenance, options.runtimeAdmissionIdentity, options.runtimeDiagnosticsProvider)
+      .then(recordHostProjection)
+      .catch((error: unknown) => {
       writeDiagnostic(error instanceof Error ? error : new Error('Unhandled MCP HTTP request error'));
       if (!response.headersSent) sendStatus(response, 500, 'Internal server error');
       else response.destroy();

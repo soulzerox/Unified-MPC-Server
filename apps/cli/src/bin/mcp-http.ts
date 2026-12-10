@@ -2,10 +2,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createCrossClientHostMutationApprovalProvider, createMcpRuntimeDiagnosticsProvider, hostApprovalBrokerDirectory, IncrementalVerifier, startMcpHttp } from '@unified-mpc/mcp-server';
-import { isUnrestricted, resolveDataPath as resolveDataPathFromShared } from '@unified-mpc/shared';
+import { isUnrestricted, MCP_RUNTIME_GENERATION_SETTINGS_KEY, resolveDataPath as resolveDataPathFromShared } from '@unified-mpc/shared';
 import { assertStorageIdentitySafe, SqliteDatabase, SqliteSettingsRepository, SqliteWorkspaceRepository } from '@unified-mpc/storage';
 import { WorkspaceService, type Workspace } from '@unified-mpc/workspace';
-import { configuredLegacySessionTtlMs, createWebMcpHttpServerOptions, desktopFullBypassAllEnabled, resolveMcpHttpPort, startMcpHttpBeforeProvider } from '../commands/mcp-http.js';
+import { configuredLegacySessionTtlMs, createHostProjectionRecorder, createWebMcpHttpServerOptions, desktopFullBypassAllEnabled, resolveMcpHttpPort, startMcpHttpBeforeProvider } from '../commands/mcp-http.js';
 import { createStdioMcpRuntime } from '../runtime/stdio-mcp-runtime.js';
 import { createRuntimeAdmissionIdentity, loadBuildProvenance } from '../build-provenance.js';
 
@@ -37,6 +37,9 @@ async function main(): Promise<void> {
 
   const buildProvenance = loadBuildProvenance();
   const runtimeAdmissionIdentity = createRuntimeAdmissionIdentity(buildProvenance);
+  // #174: the gateway reads this row instead of reaching into this process, so a proof from a
+  // previous boot cannot be mistaken for evidence about the process serving now.
+  settings.set(MCP_RUNTIME_GENERATION_SETTINGS_KEY, runtimeAdmissionIdentity.runtimeGeneration);
   const runtime = createStdioMcpRuntime(dataPath, workspace, isUnrestricted(process.env, undefined), {
     persistWorkspaceSelection: true,
     activityDiagnosticsLabel: 'Unified-MPC MCP HTTP',
@@ -77,6 +80,7 @@ async function main(): Promise<void> {
       toolAvailabilitySnapshotProvider: () => runtime.toolAvailabilityService.snapshot(),
       toolAvailabilitySubscribe: (listener) => runtime.toolAvailabilityService.subscribe(listener),
       legacySessionTtlMs: configuredLegacySessionTtlMs(),
+      hostProjectionRecorder: createHostProjectionRecorder(settings),
       incrementalVerifier,
       runtimeDiagnosticsProvider,
       allowedHostnamesProvider: (): readonly string[] | undefined => settingList(settings, 'mcp_allowed_hostnames', 'UNIFIED_MPC_MCP_ALLOWED_HOSTNAMES'),

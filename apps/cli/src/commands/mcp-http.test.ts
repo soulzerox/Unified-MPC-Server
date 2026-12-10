@@ -1,7 +1,8 @@
 import { appError, ok } from '@unified-mpc/domain';
 import type { McpServerOptions } from '@unified-mpc/mcp-server';
+import { HOST_PROJECTION_PROOF_SETTINGS_KEY, parseHostProjectionProof } from '@unified-mpc/shared';
 import { describe, expect, it, vi } from 'vitest';
-import { configuredLegacySessionTtlMs, createWebMcpHttpServerOptions, desktopFullBypassAllEnabled, runMcpHttpCommand, startMcpHttpBeforeProvider, type McpHttpServerHandle, type McpHttpServerStarter } from './mcp-http.js';
+import { configuredLegacySessionTtlMs, createHostProjectionRecorder, createWebMcpHttpServerOptions, desktopFullBypassAllEnabled, runMcpHttpCommand, startMcpHttpBeforeProvider, type McpHttpServerHandle, type McpHttpServerStarter } from './mcp-http.js';
 
 const workspace = {
   id: 'workspace-http-1',
@@ -20,6 +21,15 @@ describe('mcp http command', () => {
     expect(desktopFullBypassAllEnabled(settings, {})).toBe(true);
     expect(desktopFullBypassAllEnabled(settings, { UNIFIED_MPC_DESKTOP_FULL_BYPASS_ALL: 'false' })).toBe(false);
     expect(desktopFullBypassAllEnabled(settings, { UNIFIED_MPC_DESKTOP_FULL_BYPASS_ALL: 'true' })).toBe(true);
+  });
+
+  it('persists a host projection proof in the shared settings row (#174)', () => {
+    const written = new Map<string, string>();
+    const recorder = createHostProjectionRecorder({ set: (key: string, value: string) => { written.set(key, value); } });
+    recorder({ generation: 'generation-1', seenAt: '2026-12-09T12:00:00.000Z' });
+
+    expect(parseHostProjectionProof(written.get(HOST_PROJECTION_PROOF_SETTINGS_KEY) ?? null))
+      .toEqual({ generation: 'generation-1', seenAt: '2026-12-09T12:00:00.000Z' });
   });
 
   it('defaults Web legacy session retention to one hour and accepts an environment override', () => {

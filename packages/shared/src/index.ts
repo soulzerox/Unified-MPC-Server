@@ -64,3 +64,14 @@ export {
   type ContinuationTransport,
   type HostProjectionEvidence,
 } from './continuation-recovery.js';
+export {
+  HOST_PROJECTION_PROOF_SETTINGS_KEY,
+  HOST_PROJECTION_PROOF_TTL_MS,
+  MCP_RUNTIME_GENERATION_SETTINGS_KEY,
+  serializeHostProjectionProof,
+  parseHostProjectionProof,
+  evaluateHostProjectionProof,
+  type HostProjectionProof,
+  type HostProjectionProofEvaluation,
+  type HostProjectionProofEvidence,
+} from './host-projection-proof.js';

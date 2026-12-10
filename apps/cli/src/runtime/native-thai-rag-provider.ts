@@ -281,6 +281,8 @@ interface CanonicalIndexPlan extends CanonicalIndexRecord {
   readonly sourceIdentity?: CanonicalSourceIdentity;
   readonly expectedPaths?: Readonly<Record<string, string>>;
   readonly deletedPaths?: readonly string[];
+  /** #137: candidate paths classified secret-bearing and tombstoned instead of indexed. */
+  readonly secretExcludedPaths?: readonly string[];
 }
 
 export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
@@ -789,13 +791,18 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       : undefined;
     const plan = await this.canonicalCodeIndexPlan(workspace.value, requestedPaths);
     if (!plan.ok) return plan;
+    // #137: secret paths are tombstoned via the plan's `deleted_paths`; forwarding them in
+    // `paths` too would ask the child to index what it must hide. Filtering to empty omits
+    // `paths`, which correctly falls back to a full scan whose publish is tombstone-hidden.
+    const excludedPaths = new Set(plan.value.secretExcludedPaths ?? []);
+    const forwardedPaths = requestedPaths.filter((rel) => !excludedPaths.has(rel));
     const childArgs = {
       workspace_path: workspace.value.rootPath,
       workspace_id: workspace.value.workspaceId,
       force,
       background: false,
       vectors: this.codeIndexVectors,
-      ...(requestedPaths.length === 0 ? {} : { paths: requestedPaths }),
+      ...(forwardedPaths.length === 0 ? {} : { paths: forwardedPaths }),
       ...(maxFiles === undefined ? {} : { max_files: maxFiles }),
       ...canonicalChildArgs(plan.value),
     };
@@ -845,12 +852,12 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     },
     requestedPaths: readonly string[],
   ): Promise<Result<CanonicalIndexPlan>> {
-    // #137: a secret-bearing scoped path refuses the whole index before any child call. The
-    // fence cannot exclude it (`expected_paths` verifies declared hashes; the child walks the
-    // tree regardless), so refusal is the only mechanism that prevents persistence this run.
-    // Checked first so the `absent` returns below cannot bypass it for scoped requests.
-    const requestedSecret = await this.secretBearingPath(workspace.rootPath, requestedPaths);
-    if (requestedSecret !== null) return secretPathRefused(requestedSecret);
+    // #137: secret-bearing candidates are tombstoned (`deleted_paths`), not indexed — the
+    // fence alone cannot exclude them (`expected_paths` verifies declared hashes; the child
+    // walks the tree regardless), while the child's declared-delete semantics hide the path
+    // from every served channel at publish. Scoped paths are classified first so the
+    // `absent` returns below cannot bypass exclusion for scoped requests.
+    const requestedSecrets = await this.secretPathsAmong(workspace.rootPath, requestedPaths);
     const goalWorkspaceId = workspace.lifecycleKind === 'goal' && workspace.goalId !== undefined
       ? workspace.workspaceId
       : null;
@@ -873,11 +880,10 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       // Full request with no canonical source: no view will ever enumerate candidates, so the
       // tracked-file enumeration is the only check that can fire (#137). Scoped paths were
       // already classified at entry.
-      if (requestedPaths.length === 0) {
-        const trackedSecret = await this.trackedSecretPath(workspace.rootPath);
-        if (trackedSecret !== null) return secretPathRefused(trackedSecret);
-      }
-      return ok({ binding: 'absent', fence: 'none' });
+      const excluded = requestedPaths.length === 0
+        ? [...new Set([...requestedSecrets, ...(await this.trackedSecretPaths(workspace.rootPath))])]
+        : requestedSecrets;
+      return ok(this.planWithSecretExclusions({ binding: 'absent', fence: 'none' }, excluded));
     }
     let resolution: CanonicalSourceResolution;
     try {
@@ -893,11 +899,10 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       return canonicalSourceInvalid(error);
     }
     if (resolution.status === 'absent') {
-      if (requestedPaths.length === 0) {
-        const trackedSecret = await this.trackedSecretPath(workspace.rootPath);
-        if (trackedSecret !== null) return secretPathRefused(trackedSecret);
-      }
-      return ok({ binding: 'absent', fence: 'none' });
+      const excluded = requestedPaths.length === 0
+        ? [...new Set([...requestedSecrets, ...(await this.trackedSecretPaths(workspace.rootPath))])]
+        : requestedSecrets;
+      return ok(this.planWithSecretExclusions({ binding: 'absent', fence: 'none' }, excluded));
     }
     try {
       if (resolution.status === 'goal_unadmitted') {
@@ -905,17 +910,16 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         // closed), so a scoped request hashes the live paths and only the
         // overlay tombstones are declared; a full request declares them too.
         const tombstones = goalWorkspaceId === null ? [] : await this.goalTombstones(goalWorkspaceId);
-        if (requestedPaths.length === 0) {
-          const trackedSecret = await this.trackedSecretPath(workspace.rootPath);
-          if (trackedSecret !== null) return secretPathRefused(trackedSecret);
-        }
         const fence = await this.buildCanonicalFence(workspace.rootPath, requestedPaths, null, tombstones);
-        return ok({
+        const excluded = requestedPaths.length === 0
+          ? [...new Set([...requestedSecrets, ...(await this.trackedSecretPaths(workspace.rootPath))])]
+          : requestedSecrets;
+        return ok(this.planWithSecretExclusions({
           binding: 'goal_unadmitted',
           bindingReason: resolution.reason,
           fence: fence.fence,
           ...fence.fields,
-        });
+        }, excluded));
       }
       const identity = resolution.identity;
       const manifest = await this.canonicalManifests.get(identity.manifest_id);
@@ -935,8 +939,10 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         // Classified after the fence hashed the same candidates, so the check reads the bytes
         // closest to what the child will scan. A writer racing the child scan itself remains
         // a residual window no Unified-side check can close without child cooperation.
-        const viewSecret = await this.secretBearingPath(workspace.rootPath, await this.fullRequestCandidates(workspace.rootPath, [...view.keys()], requestedPaths));
-        if (viewSecret !== null) return secretPathRefused(viewSecret);
+        const excluded = [...new Set([
+          ...requestedSecrets,
+          ...(await this.secretPathsAmong(workspace.rootPath, await this.fullRequestCandidates(workspace.rootPath, [...view.keys()], requestedPaths))),
+        ])];
         // A Goal's worktree may be dirty because the overlay records the
         // changed bytes. When it does not — no entry yet for a change, an
         // addition, or a tombstone that was never recorded — the logical view
@@ -945,17 +951,17 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         // the status paths from the admission probe supply the additions.
         const evidence = await this.workspaceEvidence(workspace.workspaceId);
         if (fence.drifted || !this.goalViewCoversWorktree(evidence, view, tombstones)) {
-          return ok({
+          return ok(this.planWithSecretExclusions({
             binding: 'dirty',
             bindingReason: 'view_drift',
             fence: fence.fence,
             ...fence.fields,
-          });
+          }, excluded));
         }
         if (!this.revisionManifestSupported) {
-          return ok({ binding: 'unsupported', fence: fence.fence, ...fence.fields });
+          return ok(this.planWithSecretExclusions({ binding: 'unsupported', fence: fence.fence, ...fence.fields }, excluded));
         }
-        return ok({ binding: 'bound', fence: fence.fence, ...fence.fields, sourceIdentity: identity });
+        return ok(this.planWithSecretExclusions({ binding: 'bound', fence: fence.fence, ...fence.fields, sourceIdentity: identity }, excluded));
       }
       const evidence = await this.workspaceEvidence(workspace.workspaceId);
       const sameRevision = evidence?.workspaceHead === identity.commit_sha;
@@ -972,23 +978,23 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       // otherwise the tracked enumeration for a full request. A dirty/different-revision full
       // request has no view to enumerate; untracked files there remain a documented ceiling
       // (the child walks them; only its own sensitive-path skip answers).
-      const postFenceSecret = view !== null
-        ? await this.secretBearingPath(workspace.rootPath, await this.fullRequestCandidates(workspace.rootPath, [...view.keys()], requestedPaths))
+      const postFenceSecrets = view !== null
+        ? await this.secretPathsAmong(workspace.rootPath, await this.fullRequestCandidates(workspace.rootPath, [...view.keys()], requestedPaths))
         : requestedPaths.length === 0
-          ? await this.trackedSecretPath(workspace.rootPath)
-          : null;
-      if (postFenceSecret !== null) return secretPathRefused(postFenceSecret);
+          ? await this.trackedSecretPaths(workspace.rootPath)
+          : [];
+      const excluded = [...new Set([...requestedSecrets, ...postFenceSecrets])];
       // Only a clean checkout exactly on the manifest commit contains the
       // revision's bytes. A path that drifted from the manifest between the
       // evidence probe and the fence disproves the same claim, so all three
       // gate `bound`.
       if (evidence?.dirtyState !== 'clean' || !sameRevision || fence.drifted) {
-        return ok({ binding: 'dirty', fence: fence.fence, ...fence.fields });
+        return ok(this.planWithSecretExclusions({ binding: 'dirty', fence: fence.fence, ...fence.fields }, excluded));
       }
       if (!this.revisionManifestSupported) {
-        return ok({ binding: 'unsupported', fence: fence.fence, ...fence.fields });
+        return ok(this.planWithSecretExclusions({ binding: 'unsupported', fence: fence.fence, ...fence.fields }, excluded));
       }
-      return ok({ binding: 'bound', fence: fence.fence, ...fence.fields, sourceIdentity: identity });
+      return ok(this.planWithSecretExclusions({ binding: 'bound', fence: fence.fence, ...fence.fields, sourceIdentity: identity }, excluded));
     } catch (error: unknown) {
       if (error instanceof CanonicalSourceExpectationError) {
         return err(appError(
@@ -1029,9 +1035,9 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
    * non-git workspace) is "not checked here", like every other unchecked candidate: the
    * child's own skip policy answers, and an untracked secret file remains outside this net.
    */
-  private async trackedSecretPath(rootPath: string): Promise<string | null> {
+  private async trackedSecretPaths(rootPath: string): Promise<readonly string[]> {
     const files = await this.trackedFiles(rootPath);
-    return files === null ? null : this.secretBearingPath(rootPath, files);
+    return files === null ? [] : this.secretPathsAmong(rootPath, files);
   }
 
   /**
@@ -1067,27 +1073,57 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
   }
 
   /**
-   * #137: the first candidate path whose live bytes classify secret-bearing, or null.
+   * #137: every candidate path whose live bytes classify secret-bearing.
    *
    * Reads stay bounded exactly like the structural gate: only a regular file inside the root
    * at or under `MAX_STRUCTURAL_FILE_BYTES` is opened and decoded. Unreadable, non-UTF8,
    * escaping, or oversize candidates classify as "not checked here" — the fence already
    * omits unfenceable paths and the child's own skip policy answers for the rest; this check
-   * never invents a refusal it did not verify.
+   * never invents an exclusion it did not verify.
    */
-  private async secretBearingPath(rootPath: string, paths: readonly string[]): Promise<string | null> {
+  private async secretPathsAmong(rootPath: string, paths: readonly string[]): Promise<readonly string[]> {
     const realRoot = await realpath(rootPath).catch(() => undefined);
-    if (realRoot === undefined) return null;
+    if (realRoot === undefined) return [];
     const decoder = new TextDecoder('utf-8', { fatal: true });
+    const secrets: string[] = [];
     for (const rel of paths) {
       const real = await realpath(path.resolve(rootPath, rel)).catch(() => undefined);
       if (real === undefined || !(real === realRoot || real.startsWith(`${realRoot}${path.sep}`))) continue;
       const stats = await stat(real).catch(() => undefined);
       if (stats === undefined || !stats.isFile() || stats.size > MAX_STRUCTURAL_FILE_BYTES) continue;
       const contents = await readFile(real).then((bytes) => decoder.decode(bytes)).catch(() => undefined);
-      if (contents !== undefined && classifySecretMaterial(contents).classification === 'secret-bearing') return rel;
+      if (contents !== undefined && classifySecretMaterial(contents).classification === 'secret-bearing') secrets.push(rel);
     }
-    return null;
+    return secrets;
+  }
+
+  /**
+   * #137: fold secret exclusions into a plan. The child walks the tree regardless of the
+   * fence, so exclusion travels as `deleted_paths` tombstones (verified in the real child's
+   * issue-60 semantics: a declared delete hides the path from every served channel and
+   * persists across restarts), stripped from `expected_paths` to avoid the child's
+   * deleted-and-expected refusal. A `bound`/`unsupported` claim cannot survive hiding a
+   * manifest file, so it downgrades to `dirty`/`secret_path_excluded`; `absent` and
+   * `goal_unadmitted` keep their binding and reason.
+   */
+  private planWithSecretExclusions(base: CanonicalIndexPlan, excluded: readonly string[]): CanonicalIndexPlan {
+    if (excluded.length === 0) return base;
+    const excludedSet = new Set(excluded);
+    const expectedPaths = base.expectedPaths === undefined
+      ? undefined
+      : Object.fromEntries(Object.entries(base.expectedPaths).filter(([rel]) => !excludedSet.has(rel)));
+    const downgraded = base.binding === 'bound' || base.binding === 'unsupported';
+    const reason = downgraded || (base.binding === 'dirty' && base.bindingReason === undefined)
+      ? { bindingReason: 'secret_path_excluded' }
+      : {};
+    return {
+      ...base,
+      ...(downgraded ? { binding: 'dirty' as const } : {}),
+      ...reason,
+      ...(expectedPaths === undefined || Object.keys(expectedPaths).length === 0 ? {} : { expectedPaths }),
+      deletedPaths: [...new Set([...(base.deletedPaths ?? []), ...excluded])].sort(),
+      secretExcludedPaths: [...excludedSet].sort(),
+    };
   }
 
   private async buildCanonicalFence(
@@ -1484,15 +1520,19 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     const rootPath = this.workspaceRoots.get(workspaceId);
     if (rootPath === undefined) return undefined;
     // #137: a restart replays `code_index` with no fence, bypassing the plan funnel entirely.
-    // Re-classify before the child call (stored fence keys, else tracked files) and abandon
-    // the restart on a hit — the monitor then fails the job visibly instead of persisting a
-    // secret the original plan would have refused.
+    // Re-classify before the child call (stored fence keys, else tracked files) and declare
+    // the union of stored and fresh exclusions as tombstones, so the replacement scan hides
+    // exactly what the original plan hid — and anything that turned secret since.
     const stored = this.canonicalIndexRecords.get(jobId);
-    const storedSecret = stored?.expectedPaths === undefined
-      ? null
-      : await this.secretBearingPath(rootPath, Object.keys(stored.expectedPaths));
-    const restartSecret = storedSecret ?? await this.trackedSecretPath(rootPath);
-    if (restartSecret !== null) return undefined;
+    const storedSecrets = stored?.expectedPaths === undefined
+      ? []
+      : await this.secretPathsAmong(rootPath, Object.keys(stored.expectedPaths));
+    const restartDeletedPaths = [...new Set([
+      ...(stored?.deletedPaths ?? []),
+      ...(stored?.secretExcludedPaths ?? []),
+      ...storedSecrets,
+      ...(await this.trackedSecretPaths(rootPath)),
+    ])].sort();
     const args = {
       workspace_path: path.resolve(rootPath),
       workspace_id: workspaceId,
@@ -1501,6 +1541,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       force: false,
       background: true,
       vectors: this.codeIndexVectors,
+      ...(restartDeletedPaths.length === 0 ? {} : { deleted_paths: restartDeletedPaths }),
     };
     const started = await this.retryStorageBusy(() => (session === 'admission'
       ? this.callAdmissionWorker('code_index', args)
@@ -2933,15 +2974,6 @@ function mergeCanonicalIndexRecord(value: unknown, record: CanonicalIndexRecord)
     }
   }
   return { ...value, ...fields };
-}
-
-function secretPathRefused(relPath: string): Result<never> {
-  return err(appError(
-    'PERMISSION_DENIED',
-    `Native Thai-RAG code_index refused: ${relPath} is secret-bearing and must not be persisted to the index`,
-    false,
-    { reason: 'secret_path_refused', path: relPath },
-  ));
 }
 
 function canonicalSourceInvalid(error: unknown): Result<never> {

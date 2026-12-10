@@ -4651,7 +4651,7 @@ describe('canonical code_index source identity (#210 §13)', () => {
     await driver.stop();
   });
 
-  it('refuses a full index whose manifest path is secret-bearing on disk (#137)', async () => {
+  it('tombstones a manifest path that is secret-bearing on disk (#137)', async () => {
     const dataRoot = await tempRoot();
     const workspaceRoot = await tempRoot();
     await write(workspaceRoot, 'src/a.ts', HELLO);
@@ -4668,20 +4668,23 @@ describe('canonical code_index source identity (#210 §13)', () => {
       workspace_id: workspaceId,
       workspace_path: workspaceRoot,
     });
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.error.code).toBe('PERMISSION_DENIED');
-    expect(result.error.details).toMatchObject({
-      reason: 'secret_path_refused',
-      path: 'src/seeded.ts',
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value).toMatchObject({
+      structuredContent: { canonical_binding: 'dirty', canonical_binding_reason: 'secret_path_excluded' },
     });
-    // Refusal precedes every child call: neither the demand pass nor admission indexing ran.
-    expect(demandCalls(calls)).toHaveLength(0);
-    expect(admissionCalls(calls)).toHaveLength(0);
+    const demand = demandCalls(calls);
+    expect(demand).toHaveLength(1);
+    // The secret is stripped from the fence and declared deleted; the clean file still fences.
+    expect(demand[0]).toMatchObject({
+      expected_paths: { 'src/a.ts': HELLO_HASH },
+      deleted_paths: ['src/seeded.ts'],
+    });
+    expect(demand[0]).not.toHaveProperty('source_identity');
     await driver.stop();
   });
 
-  it('refuses a scoped index naming a secret-bearing path (#137)', async () => {
+  it('tombstones a scoped secret path instead of forwarding it (#137)', async () => {
     const dataRoot = await tempRoot();
     const workspaceRoot = await tempRoot();
     await write(workspaceRoot, 'src/a.ts', HELLO);
@@ -4701,19 +4704,14 @@ describe('canonical code_index source identity (#210 §13)', () => {
       workspace_path: workspaceRoot,
       paths: ['src/seeded.ts'],
     });
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.error.code).toBe('PERMISSION_DENIED');
-    expect(result.error.details).toMatchObject({
-      reason: 'secret_path_refused',
-      path: 'src/seeded.ts',
-    });
-    expect(demandCalls(calls)).toHaveLength(0);
-    // Admission indexing at startup already ran a full dirty request whose candidates are the
-    // requested paths only (empty here): an untracked secret file is not a candidate, the fence
-    // cannot hide it, and the child walks the tree — the documented dirty-full ceiling. The
-    // demand call above is refused before any child call; closing the admission side needs the
-    // upstream skip/tombstone verification tracked in #137, not a fence tweak.
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const demand = demandCalls(calls);
+    expect(demand).toHaveLength(1);
+    // The secret is not forwarded in `paths` (filtering to empty omits the field, so the scan
+    // is full but tombstone-hidden at publish) and is declared deleted instead.
+    expect(demand[0]).not.toHaveProperty('paths');
+    expect(demand[0]).toMatchObject({ deleted_paths: ['src/seeded.ts'] });
     await driver.stop();
   });
 
@@ -4739,7 +4737,7 @@ describe('canonical code_index source identity (#210 §13)', () => {
     await driver.stop();
   });
 
-  it('refuses an absent-binding full index over a tracked secret file (#137)', async () => {
+  it('tombstones a tracked secret file on an absent-binding full index (#137)', async () => {
     const dataRoot = await tempRoot();
     const workspaceRoot = await tempRoot();
     await write(workspaceRoot, 'src/a.ts', HELLO);
@@ -4759,18 +4757,19 @@ describe('canonical code_index source identity (#210 §13)', () => {
       workspace_id: workspaceId,
       workspace_path: workspaceRoot,
     });
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.error.code).toBe('PERMISSION_DENIED');
-    expect(result.error.details).toMatchObject({
-      reason: 'secret_path_refused',
-      path: 'src/seeded.ts',
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value).toMatchObject({
+      structuredContent: { canonical_binding: 'absent', canonical_fence: 'none' },
     });
-    expect(demandCalls(calls)).toHaveLength(0);
+    const demand = demandCalls(calls);
+    expect(demand).toHaveLength(1);
+    expect(demand[0]).toMatchObject({ deleted_paths: ['src/seeded.ts'] });
+    expect(demand[0]).not.toHaveProperty('expected_paths');
     await driver.stop();
   });
 
-  it('refuses a same-HEAD full index over a staged secret outside the manifest (#137)', async () => {
+  it('tombstones a staged secret outside the manifest on a same-HEAD full index (#137)', async () => {
     const dataRoot = await tempRoot();
     const workspaceRoot = await tempRoot();
     await write(workspaceRoot, 'src/a.ts', HELLO);
@@ -4786,18 +4785,21 @@ describe('canonical code_index source identity (#210 §13)', () => {
       workspace_id: workspaceId,
       workspace_path: workspaceRoot,
     });
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.error.code).toBe('PERMISSION_DENIED');
-    expect(result.error.details).toMatchObject({
-      reason: 'secret_path_refused',
-      path: 'src/seeded.ts',
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value).toMatchObject({
+      structuredContent: { canonical_binding: 'dirty', canonical_binding_reason: 'secret_path_excluded' },
     });
-    expect(demandCalls(calls)).toHaveLength(0);
+    const demand = demandCalls(calls);
+    expect(demand).toHaveLength(1);
+    expect(demand[0]).toMatchObject({
+      expected_paths: { 'src/a.ts': HELLO_HASH },
+      deleted_paths: ['src/seeded.ts'],
+    });
     await driver.stop();
   });
 
-  it('does not restart a lost index job over a now-secret file (#137)', async () => {
+  it('restarts a lost index job with the now-secret file tombstoned (#137)', async () => {
     const dataRoot = await tempRoot();
     const workspaceRoot = await tempRoot();
     await write(workspaceRoot, 'src/a.ts', HELLO);
@@ -4849,9 +4851,10 @@ describe('canonical code_index source identity (#210 §13)', () => {
       file_path: 'src/a.ts',
     }).catch(() => undefined);
     await expect.poll(() => deltaStarts.length, { timeout: 2000 }).toBe(1);
-    // The monitor sees the lost job within a poll or two; the restart must refuse instead.
-    await new Promise((resolve) => { setTimeout(resolve, 300); });
-    expect(restartStarts).toHaveLength(0);
+    // The monitor sees the lost job within a poll or two; the restart replays with the
+    // now-secret file declared deleted instead of indexing it raw.
+    await expect.poll(() => restartStarts.length, { timeout: 2000 }).toBe(1);
+    expect(restartStarts[0]).toMatchObject({ deleted_paths: ['src/a.ts'] });
     await driver.stop();
   });
 

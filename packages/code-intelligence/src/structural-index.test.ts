@@ -16,6 +16,7 @@ import {
   applyStructuralSizeGate,
   buildStructuralGeneration,
   discoverStructuralFiles,
+  gitListFilesZ,
   indexStructuralWorkspace,
 } from './structural-index.js';
 import type {
@@ -491,6 +492,22 @@ describe('structural file discovery', () => {
     // Empty entries are not paths; the rest of the skipped half dedupes and sorts like
     // the admitted half, so the same file reached twice is named once.
     expect(discovered.value.skippedPaths).toEqual(['A.MD', 'README.md', 'z.txt']);
+  });
+
+  it('streams a real ls-files listing and refuses past the byte cap instead of truncating (#137)', async () => {
+    const { root } = await committedRepo({ 'a.ts': 'export const a = 1;\n', 'sub/b.ts': 'export const b = 2;\n' });
+    const listed = await gitListFilesZ(root, ['ls-files', '-z', '--cached']);
+    if (!listed.ok) throw new Error(listed.error.message);
+    expect(listed.value).toEqual(['a.ts', 'sub/b.ts']);
+
+    // A cap below the listing size refuses discovery explicitly — never a partial list
+    // presented as the full set the secret net depends on.
+    const capped = await gitListFilesZ(root, ['ls-files', '-z', '--cached'], 1);
+    expect(capped.ok).toBe(false);
+    if (!capped.ok) expect(capped.error.message).toContain('exceeded');
+
+    const refused = await gitListFilesZ('/definitely/not/a/repo', ['ls-files', '-z', '--cached']);
+    expect(refused.ok).toBe(false);
   });
 
   it('answers an empty tree with two empty lists instead of an error', async () => {

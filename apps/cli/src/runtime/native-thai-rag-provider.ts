@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { lstat, mkdir, readFile, readdir, readlink, realpath, rm, stat, symlink, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -1059,15 +1060,33 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
   }
 
   /**
-   * Every tracked file (git index), or null when discovery cannot answer. The union of the
-   * discovery halves is the full tracked set, extension-blind: a staged secret with an
-   * innocuous extension is still a candidate.
+   * Every file git lists under `--cached --others --exclude-standard`, or null when discovery
+   * cannot answer. Tracked plus untracked-not-ignored: an untracked secret file is inside
+   * this net (the child walks it and only its sensitive-name skip would answer), while a
+   * gitignored file is outside both — the child's gitignored skip covers it. The union of
+   * the discovery halves is the full set, extension-blind.
    */
   private async trackedFiles(rootPath: string): Promise<readonly string[] | null> {
     // No `.git`-at-root pre-check: a workspace root need not be the repo root (the evidence
     // layer canonicalizes via `--show-toplevel` from any in-repo cwd), so gating on an entry
     // at the root would fail open for subdir workspaces. Discovery failure is the null case.
-    const discovered = await discoverStructuralFiles({ repositoryRoot: rootPath });
+    const discovered = await discoverStructuralFiles({
+      repositoryRoot: rootPath,
+      listFiles: (root) => new Promise((resolve) => {
+        execFile(
+          'git',
+          ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+          { cwd: root, maxBuffer: 8 * 1024 * 1024, timeout: 30_000 },
+          (error, stdout) => {
+            if (error !== null) {
+              resolve(err(appError('INVALID_INPUT', `secret candidate discovery refused ${root}: ${error.message}`)));
+              return;
+            }
+            resolve(ok(stdout.split('\0').filter((file) => file.length > 0)));
+          },
+        );
+      }),
+    });
     if (!discovered.ok) return null;
     return [...discovered.value.files, ...discovered.value.skippedPaths];
   }

@@ -2,10 +2,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createCrossClientHostMutationApprovalProvider, createMcpRuntimeDiagnosticsProvider, hostApprovalBrokerDirectory, IncrementalVerifier, startMcpHttp } from '@unified-mpc/mcp-server';
-import { isUnrestricted, MCP_RUNTIME_GENERATION_SETTINGS_KEY, resolveDataPath as resolveDataPathFromShared } from '@unified-mpc/shared';
+import { isUnrestricted, resolveDataPath as resolveDataPathFromShared } from '@unified-mpc/shared';
 import { assertStorageIdentitySafe, SqliteDatabase, SqliteSettingsRepository, SqliteWorkspaceRepository } from '@unified-mpc/storage';
 import { WorkspaceService, type Workspace } from '@unified-mpc/workspace';
-import { configuredLegacySessionTtlMs, createHostProjectionRecorder, createWebMcpHttpServerOptions, desktopFullBypassAllEnabled, resolveMcpHttpPort, startMcpHttpBeforeProvider } from '../commands/mcp-http.js';
+import { configuredLegacySessionTtlMs, createHostProjectionRecorder, createWebMcpHttpServerOptions, desktopFullBypassAllEnabled, resolveMcpHttpPort, startMcpHttpBeforeProviderWithGeneration } from '../commands/mcp-http.js';
 import { createStdioMcpRuntime } from '../runtime/stdio-mcp-runtime.js';
 import { createRuntimeAdmissionIdentity, loadBuildProvenance } from '../build-provenance.js';
 
@@ -55,7 +55,7 @@ async function main(): Promise<void> {
     activityTracker: runtime.activityTracker,
     incrementalVerifier,
   });
-  const startup = await startMcpHttpBeforeProvider({
+  const startup = await startMcpHttpBeforeProviderWithGeneration({
     start: async () => startMcpHttp(createWebMcpHttpServerOptions({
       port: resolveMcpHttpPort(),
       buildProvenance,
@@ -84,13 +84,7 @@ async function main(): Promise<void> {
       allowedOriginsProvider: (): readonly string[] | undefined => settingList(settings, 'mcp_allowed_origins', 'UNIFIED_MPC_MCP_ALLOWED_ORIGINS'),
     }, brokeredHostMutationApprovalProvider)),
     initializeProvider: runtime.initializeThaiRag,
-  });
-  // #174: the gateway reads this row instead of reaching into this process, so a proof from a
-  // previous boot cannot be mistaken for evidence about the process serving now. It is written
-  // only after the bind succeeded: a failed start (for example EADDRINUSE while an older runtime
-  // still owns the port) must not name a generation that never served, or every proof the real
-  // process writes would be rejected as foreign.
-  settings.set(MCP_RUNTIME_GENERATION_SETTINGS_KEY, runtimeAdmissionIdentity.runtimeGeneration);
+  }, settings, runtimeAdmissionIdentity.runtimeGeneration);
   process.stderr.write(`Unified-MPC MCP HTTP ready endpoint=${startup.handle.endpoint.href} identity=${new URL('/_unified-mpc/identity', startup.handle.endpoint).href} thai-rag=starting\n`);
   void runtime.mergeReconciliationPoller.start().then((summary) => {
     const nonOk = summary.repositories.filter((entry) => entry.status !== 'ok');

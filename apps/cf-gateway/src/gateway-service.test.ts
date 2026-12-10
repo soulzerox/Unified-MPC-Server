@@ -186,6 +186,55 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
     // behind would tell the dashboard the projection is unavailable and rehydration is required
     // while the same payload says `healthy`.
     expect(gateway.status().connectorRegistration).toEqual({ state: 'unverified', action: 'none' });
+    // The connect result is serialized by the web layer, so it must project the same way: a fresh
+    // proof already exists, so the connect response must not ask the host to reconnect either.
+    const late = new GatewayService({
+      tunnelProvider: async (): Promise<TunnelHandle> => tunnel(),
+      healthProbe: async (): Promise<number> => 200,
+      hostProjectionProofReader: (): string => freshProof,
+      runtimeGenerationReader: (): string => 'generation-1',
+    });
+    await late.start();
+    const lateConnected = await late.connectSession();
+    expect(lateConnected.ok).toBe(true);
+    if (lateConnected.ok) expect(lateConnected.value.connectorRegistration).toEqual({ state: 'unverified', action: 'none' });
+    await late.stop();
+    await gateway.stop();
+  });
+
+  it('does not carry a stale registration into a ready payload after a backend restart', async () => {
+    let starts = 0;
+    let probes = 0;
+    const gateway = new GatewayService({
+      healthMonitorIntervalMs: 10,
+      healthFailureThreshold: 1,
+      reconnectBaseDelayMs: 5,
+      reconnectMaxDelayMs: 20,
+      reconnectJitterRatio: 0,
+      tunnelProviderFactory: () => async (): Promise<TunnelHandle> => {
+        starts += 1;
+        return tunnel();
+      },
+      healthProbe: async (): Promise<number> => {
+        probes += 1;
+        return probes === 2 ? 503 : 200;
+      },
+      hostProjectionProofReader: (): string => JSON.stringify({ generation: 'generation-1', seenAt: new Date().toISOString() }),
+      runtimeGenerationReader: (): string => 'generation-1',
+    });
+
+    await gateway.start();
+    await gateway.connectSession();
+    await expect.poll(() => starts, { timeout: 500 }).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => gateway.status().state, { timeout: 500 }).toBe('SESSION_CONNECTED');
+
+    // The recovery path leaves the stored registration `stale`; a fresh proof from the generation
+    // serving now must not ship that stale state next to `healthy`/`ready`.
+    expect(gateway.status()).toMatchObject({
+      endToEndState: 'healthy',
+      continuation: { diagnosis: 'ready', action: 'none' },
+    });
+    expect(gateway.status().connectorRegistration).toEqual({ state: 'unverified', action: 'none' });
     await gateway.stop();
   });
 

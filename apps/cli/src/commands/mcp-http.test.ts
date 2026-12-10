@@ -1,8 +1,8 @@
 import { appError, ok } from '@unified-mpc/domain';
 import type { McpServerOptions } from '@unified-mpc/mcp-server';
-import { HOST_PROJECTION_PROOF_SETTINGS_KEY, parseHostProjectionProof } from '@unified-mpc/shared';
+import { HOST_PROJECTION_PROOF_SETTINGS_KEY, MCP_RUNTIME_GENERATION_SETTINGS_KEY, parseHostProjectionProof } from '@unified-mpc/shared';
 import { describe, expect, it, vi } from 'vitest';
-import { configuredLegacySessionTtlMs, createHostProjectionRecorder, createWebMcpHttpServerOptions, desktopFullBypassAllEnabled, runMcpHttpCommand, startMcpHttpBeforeProvider, type McpHttpServerHandle, type McpHttpServerStarter } from './mcp-http.js';
+import { configuredLegacySessionTtlMs, createHostProjectionRecorder, createWebMcpHttpServerOptions, desktopFullBypassAllEnabled, runMcpHttpCommand, startMcpHttpBeforeProvider, startMcpHttpBeforeProviderWithGeneration, type McpHttpServerHandle, type McpHttpServerStarter } from './mcp-http.js';
 
 const workspace = {
   id: 'workspace-http-1',
@@ -30,6 +30,27 @@ describe('mcp http command', () => {
 
     expect(parseHostProjectionProof(written.get(HOST_PROJECTION_PROOF_SETTINGS_KEY) ?? null))
       .toEqual({ generation: 'generation-1', seenAt: '2026-12-09T12:00:00.000Z' });
+  });
+
+  it('persists the boot generation only after the HTTP bind succeeds (#174)', async () => {
+    const written = new Map<string, string>();
+    const settings = { set: (key: string, value: string): void => { written.set(key, value); } };
+    const handle = { address: { host: '127.0.0.1' as const, port: 4000 }, endpoint: new URL('http://127.0.0.1:4000/mcp'), close: async (): Promise<void> => {} };
+
+    // A failed bind (for example EADDRINUSE while an older runtime still owns the port) must not
+    // advance the generation row past the process that is actually serving.
+    await expect(startMcpHttpBeforeProviderWithGeneration({
+      start: async (): Promise<McpHttpServerHandle> => { throw new Error('EADDRINUSE'); },
+      initializeProvider: async (): Promise<void> => {},
+    }, settings, 'generation-1')).rejects.toThrow('EADDRINUSE');
+    expect(written.has(MCP_RUNTIME_GENERATION_SETTINGS_KEY)).toBe(false);
+
+    const startup = await startMcpHttpBeforeProviderWithGeneration({
+      start: async (): Promise<McpHttpServerHandle> => handle,
+      initializeProvider: async (): Promise<void> => {},
+    }, settings, 'generation-1');
+    expect(startup.handle).toBe(handle);
+    expect(written.get(MCP_RUNTIME_GENERATION_SETTINGS_KEY)).toBe('generation-1');
   });
 
   it('defaults Web legacy session retention to one hour and accepts an environment override', () => {

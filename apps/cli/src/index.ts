@@ -188,6 +188,7 @@ import {
   type SkillAuditCommand,
 } from './commands/skill-audit.js';
 import { createCanonicalGitSource } from './runtime/canonical-git-source.js';
+import { runAdmittedCodeIndex } from './runtime/code-index-admission.js';
 import { resolveStructuralIdentity } from './runtime/structural-identity.js';
 import { runStructuralImpact } from './runtime/structural-impact.js';
 import { runStructuralReview } from './runtime/structural-review.js';
@@ -1465,20 +1466,28 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       const identity = await resolveStructuralIdentity(root, input.ref, dataPath);
       if (!identity.ok) throw new Error(identity.error.message);
       const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
-      const indexed = await indexStructuralWorkspace({ repositoryRoot: root, identity: identity.value, store });
-      if (!indexed.ok) throw new Error(indexed.error.message);
+      // #131 item 13 option A: the standalone CLI admits through the durable heavy-job
+      // queue, so a server-side heavy job already running refuses this invocation
+      // instead of overlapping it in a second process.
+      const admitted = await runAdmittedCodeIndex({
+        database: getWorkspaceState().database,
+        workspaceId: identity.value.repository_id,
+        run: (signal) => indexStructuralWorkspace({ repositoryRoot: root, identity: identity.value, store, signal }),
+      });
+      if (!admitted.ok) throw new Error(admitted.error.message);
+      const indexed = admitted.value;
       return {
-        generationId: indexed.value.generation.generationId,
+        generationId: indexed.generation.generationId,
         ref: identity.value.ref,
         commitSha: identity.value.commit_sha,
         repositoryId: identity.value.repository_id,
-        fileCount: indexed.value.generation.fileCount,
-        ...(indexed.value.generation.skippedPaths === undefined
+        fileCount: indexed.generation.fileCount,
+        ...(indexed.generation.skippedPaths === undefined
           ? {}
-          : { skippedPaths: indexed.value.generation.skippedPaths }),
-        ...(indexed.value.generation.skippedTruncated === undefined
+          : { skippedPaths: indexed.generation.skippedPaths }),
+        ...(indexed.generation.skippedTruncated === undefined
           ? {}
-          : { skippedTruncated: indexed.value.generation.skippedTruncated }),
+          : { skippedTruncated: indexed.generation.skippedTruncated }),
       };
     },
     structuralQuery: async (input): Promise<StructuralQueryReport> => {

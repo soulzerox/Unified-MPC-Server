@@ -935,7 +935,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         // Classified after the fence hashed the same candidates, so the check reads the bytes
         // closest to what the child will scan. A writer racing the child scan itself remains
         // a residual window no Unified-side check can close without child cooperation.
-        const viewSecret = await this.secretBearingPath(workspace.rootPath, [...view.keys()]);
+        const viewSecret = await this.secretBearingPath(workspace.rootPath, await this.fullRequestCandidates(workspace.rootPath, [...view.keys()], requestedPaths));
         if (viewSecret !== null) return secretPathRefused(viewSecret);
         // A Goal's worktree may be dirty because the overlay records the
         // changed bytes. When it does not — no entry yet for a change, an
@@ -973,7 +973,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       // request has no view to enumerate; untracked files there remain a documented ceiling
       // (the child walks them; only its own sensitive-path skip answers).
       const postFenceSecret = view !== null
-        ? await this.secretBearingPath(workspace.rootPath, [...view.keys()])
+        ? await this.secretBearingPath(workspace.rootPath, await this.fullRequestCandidates(workspace.rootPath, [...view.keys()], requestedPaths))
         : requestedPaths.length === 0
           ? await this.trackedSecretPath(workspace.rootPath)
           : null;
@@ -1030,9 +1030,37 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
    * child's own skip policy answers, and an untracked secret file remains outside this net.
    */
   private async trackedSecretPath(rootPath: string): Promise<string | null> {
+    const files = await this.trackedFiles(rootPath);
+    return files === null ? null : this.secretBearingPath(rootPath, files);
+  }
+
+  /**
+   * Post-fence candidates for a view branch: the view keys, plus — on a full request — every
+   * tracked file. A staged secret absent from the manifest/view is inside the tracked net
+   * (`git ls-files --cached` includes staged additions) while the plan still returns dirty
+   * and the child walks the whole tree; classifying view keys alone would miss exactly it.
+   * Scoped requests keep to requested ∪ view: the child fences only requested paths there.
+   */
+  private async fullRequestCandidates(
+    rootPath: string,
+    viewKeys: readonly string[],
+    requestedPaths: readonly string[],
+  ): Promise<readonly string[]> {
+    if (requestedPaths.length > 0) return viewKeys;
+    const tracked = await this.trackedFiles(rootPath);
+    if (tracked === null) return viewKeys;
+    return [...new Set([...viewKeys, ...tracked])];
+  }
+
+  /**
+   * Every tracked file (git index), or null when discovery cannot answer. The union of the
+   * discovery halves is the full tracked set, extension-blind: a staged secret with an
+   * innocuous extension is still a candidate.
+   */
+  private async trackedFiles(rootPath: string): Promise<readonly string[] | null> {
     const discovered = await discoverStructuralFiles({ repositoryRoot: rootPath });
     if (!discovered.ok) return null;
-    return this.secretBearingPath(rootPath, [...discovered.value.files, ...discovered.value.skippedPaths]);
+    return [...discovered.value.files, ...discovered.value.skippedPaths];
   }
 
   /**

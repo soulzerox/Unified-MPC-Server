@@ -4770,6 +4770,33 @@ describe('canonical code_index source identity (#210 §13)', () => {
     await driver.stop();
   });
 
+  it('refuses a same-HEAD full index over a staged secret outside the manifest (#137)', async () => {
+    const dataRoot = await tempRoot();
+    const workspaceRoot = await tempRoot();
+    await write(workspaceRoot, 'src/a.ts', HELLO);
+    await write(workspaceRoot, 'src/seeded.ts', 'export const key = "AKIAIOSFODNN7EXAMPLE";\n');
+    await seedSource(dataRoot, [{ path: 'src/a.ts', contentHash: HELLO_HASH }]);
+    await execFileAsync('git', ['init', '-q'], { cwd: workspaceRoot });
+    await execFileAsync('git', ['add', '-A'], { cwd: workspaceRoot });
+    const calls: CapturedCall[] = [];
+    const driver = createCanonicalDriver({ dataRoot, workspaceRoot, calls });
+    await startCanonicalDriver(driver, dataRoot);
+
+    const result = await driver.call('code_index', {
+      workspace_id: workspaceId,
+      workspace_path: workspaceRoot,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe('PERMISSION_DENIED');
+    expect(result.error.details).toMatchObject({
+      reason: 'secret_path_refused',
+      path: 'src/seeded.ts',
+    });
+    expect(demandCalls(calls)).toHaveLength(0);
+    await driver.stop();
+  });
+
   it('does not restart a lost index job over a now-secret file (#137)', async () => {
     const dataRoot = await tempRoot();
     const workspaceRoot = await tempRoot();

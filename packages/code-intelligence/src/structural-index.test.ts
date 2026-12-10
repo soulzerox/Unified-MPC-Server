@@ -508,6 +508,13 @@ describe('structural file discovery', () => {
 
     const refused = await gitListFilesZ('/definitely/not/a/repo', ['ls-files', '-z', '--cached']);
     expect(refused.ok).toBe(false);
+
+    // An existing non-repo directory takes the exit-128 close path, and the refusal
+    // must carry git's own stderr so the cause survives into diagnostics.
+    const nonRepo = await repo({ 'a.ts': 'export const a = 1;\n' });
+    const notARepo = await gitListFilesZ(nonRepo, ['ls-files', '-z', '--cached']);
+    expect(notARepo.ok).toBe(false);
+    if (!notARepo.ok) expect(notARepo.error.message).toContain('not a git repository');
   });
 
   it('answers an empty tree with two empty lists instead of an error', async () => {

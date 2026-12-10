@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { GoalContinuationService } from '@unified-mpc/application';
 import { ScheduledContinuationService } from '@unified-mpc/application';
 import type { FileActor, GoalRequestCancellationPort, GoalTaskCancellationPort } from '@unified-mpc/application';
-import { ok, type GoalTrackedTask, type Result, type ScheduledContinuationWorkerLiveness } from '@unified-mpc/domain';
+import { appError, err, ok, type GoalTrackedTask, type Result, type ScheduledContinuationWorkerLiveness } from '@unified-mpc/domain';
 import { WorkspaceService, type Workspace } from '@unified-mpc/workspace';
 import { SqliteDatabase } from './database.js';
 import { SqliteGoalRepository } from './goal-repository.js';
@@ -1508,6 +1508,53 @@ describe('durable goal continuation persistence', () => {
         `repo-1:${pin2.generationId}:${created.value.goalId}`,
         `repo-1:${pin.generationId}:${created.value.goalId}`,
       ]);
+    } finally {
+      runtime.database.close();
+    }
+  });
+
+  it('surfaces leaked structural pins on the terminal result when release fails (#131)', async () => {
+    const { filename, workspace } = await fixture();
+    const now = new Date('2026-08-26T00:00:00.000Z');
+    const runtime = await open(filename, workspace, () => now);
+    const service = new GoalContinuationService(runtime.workspaces, runtime.repository, {
+      now: (): Date => now,
+      structuralReferences: {
+        acquire: async (): Promise<Result<{ readonly pins: number }>> => ok({ pins: 1 }),
+        release: async (): Promise<Result<{ readonly pins: number }>> => err(appError('INTERNAL_ERROR', 'release down')),
+      },
+    });
+    try {
+      const created = await service.runGoal(actor('session-a'), createRequest);
+      if (!created.ok || created.value.leaseToken === undefined) throw new Error('goal create failed');
+      const pin = { repositoryId: 'repo-1', generationId: `sha256:${'c'.repeat(64)}` };
+      const checkpoint = await service.checkpointGoal(actor('session-a'), {
+        goalId: created.value.goalId,
+        leaseToken: created.value.leaseToken,
+        expectedRevision: created.value.revision,
+        currentPhase: 'implement',
+        summary: 'pin then fail release',
+        stepUpdates: [],
+        nextAction: 'continue',
+        blockers: [],
+        evidence: [],
+        structuralGenerationPins: [pin],
+      });
+      if (!checkpoint.ok) throw new Error('checkpoint failed');
+
+      const finished = await service.finishGoal(actor('session-a'), {
+        goalId: created.value.goalId,
+        leaseToken: created.value.leaseToken,
+        expectedRevision: checkpoint.value.revision,
+        status: 'failed',
+        summary: 'terminal',
+        evidence: [],
+      });
+      if (!finished.ok) throw new Error('finish failed');
+      // The terminal write is durable and reports success for the goal itself, but the
+      // leaked pin is visible on the result instead of silently dropped (#131 review note).
+      expect(finished.value.status).toBe('failed');
+      expect(finished.value.structuralPinsLeaked).toEqual([pin]);
     } finally {
       runtime.database.close();
     }

@@ -1076,7 +1076,47 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       },
     });
     if (!discovered.ok) return null;
-    return [...discovered.value.files, ...discovered.value.skippedPaths];
+    const listed = [...discovered.value.files, ...discovered.value.skippedPaths];
+    return this.expandGitlinkDirs(rootPath, listed);
+  }
+
+  /**
+   * #137: `git ls-files` names a submodule by its gitlink directory alone, but the child
+   * walks straight into it (verified: its scanner descends every non-hidden directory),
+   * so secrets inside submodules need the same candidate net as tracked files. Directory
+   * entries in the listing are gitlinks by construction (ls-files never lists plain
+   * directories); expand each recursively — `.git` segments and symlinks skipped, the
+   * child's own walk does not follow symlinks either — under depth and entry caps beyond
+   * which expansion simply stops (documented ceiling: deeper/wider submodule trees keep
+   * the child's skip policy as their only answer, exactly like an unchecked candidate).
+   */
+  private async expandGitlinkDirs(rootPath: string, listed: readonly string[]): Promise<readonly string[]> {
+    const expanded = [...listed];
+    let budget = 100_000;
+    const walk = async (absoluteDir: string, relativeDir: string, depth: number): Promise<void> => {
+      if (depth > 16 || budget <= 0) return;
+      const entries = await readdir(absoluteDir).catch(() => undefined);
+      if (entries === undefined) return;
+      for (const entry of entries) {
+        if (budget <= 0) return;
+        if (entry === '.git') continue;
+        const relative = `${relativeDir}/${entry}`;
+        const absolute = path.join(absoluteDir, entry);
+        const stats = await lstat(absolute).catch(() => undefined);
+        if (stats === undefined || stats.isSymbolicLink()) continue;
+        budget -= 1;
+        if (stats.isDirectory()) await walk(absolute, relative, depth + 1);
+        else if (stats.isFile()) expanded.push(relative);
+      }
+    };
+    for (const rel of listed) {
+      if (budget <= 0) break;
+      const stats = await lstat(path.resolve(rootPath, rel)).catch(() => undefined);
+      if (stats !== undefined && stats.isDirectory() && !stats.isSymbolicLink()) {
+        await walk(path.resolve(rootPath, rel), rel, 1);
+      }
+    }
+    return expanded;
   }
 
   /**

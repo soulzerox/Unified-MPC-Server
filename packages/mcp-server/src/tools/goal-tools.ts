@@ -100,6 +100,10 @@ const checkpointGoalSchema = z.object({
   evidence: z.array(evidence).max(20),
   activeTaskIds: z.array(z.string().min(1).max(256)).max(50).optional(),
   trackedTasks: z.array(trackedTask).max(50).optional(),
+  structuralGenerationPins: z.array(z.object({
+    repositoryId: z.string().min(1).max(256),
+    generationId: z.string().min(1).max(256),
+  }).strict()).max(50).optional(),
   ponytailMode: ponytailModeOverride.optional(),
   releaseLease: z.boolean().optional(),
 }).strict().refine((value) => value.activeTaskIds !== undefined || value.trackedTasks !== undefined, {
@@ -373,6 +377,7 @@ export function goalTools(context: McpToolContext): McpToolDefinition[] {
         ...(input.activeTaskIds === undefined ? {} : { activeTaskIds: input.activeTaskIds }),
         ...(input.trackedTasks === undefined ? {} : { trackedTasks: input.trackedTasks }),
         ...(input.ponytailMode === undefined ? {} : { ponytailMode: input.ponytailMode }),
+        ...(input.structuralGenerationPins === undefined ? {} : { structuralGenerationPins: input.structuralGenerationPins }),
         ...(input.releaseLease === undefined ? {} : { releaseLease: input.releaseLease }),
       }) ?? missingService(),
     }),

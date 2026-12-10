@@ -228,6 +228,25 @@ describe('SqliteStructuralRecordStore', () => {
     }
   });
 
+  it('stores a secret-bearing skip reason and reads it back', async () => {
+    const { database, store: records } = store();
+    try {
+      const written = await records.writeGeneration({
+        identity,
+        records: [record()],
+        skippedPaths: ['src/seeded.ts'],
+        skippedReasons: { 'src/seeded.ts': 'secret-bearing' },
+      });
+      if (!written.ok) throw new Error(written.error.message);
+
+      const read = await readGeneration(records, identity);
+      if (!read.ok) throw new Error(read.error.message);
+      expect(read.value?.skippedReasons).toEqual({ 'src/seeded.ts': 'secret-bearing' });
+    } finally {
+      database.close();
+    }
+  });
+
   it('keeps a recorded empty reason map distinct from not recorded', async () => {
     const { database, store: records } = store();
     try {

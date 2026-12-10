@@ -16,3 +16,4 @@ export * from './index-handoff.js';
 export * from './dirty-path-hints.js';
 export * from './bounded-input.js';
 export * from './code-graph-evidence.js';
+export * from './secret-classification.js';

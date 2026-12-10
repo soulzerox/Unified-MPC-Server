@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { GoalContinuationService } from '@unified-mpc/application';
 import { ScheduledContinuationService } from '@unified-mpc/application';
 import type { FileActor, GoalRequestCancellationPort, GoalTaskCancellationPort } from '@unified-mpc/application';
-import type { GoalTrackedTask, ScheduledContinuationWorkerLiveness } from '@unified-mpc/domain';
+import { ok, type GoalTrackedTask, type Result, type ScheduledContinuationWorkerLiveness } from '@unified-mpc/domain';
 import { WorkspaceService, type Workspace } from '@unified-mpc/workspace';
 import { SqliteDatabase } from './database.js';
 import { SqliteGoalRepository } from './goal-repository.js';
@@ -1417,6 +1417,97 @@ describe('durable goal continuation persistence', () => {
       if (!lateWake.ok) throw new Error('late cleanup wake failed');
       expect('leaseToken' in lateWake.value).toBe(false);
       expect((await runtime.repository.getById(created.value.goalId))?.status).toBe('cancelled');
+    } finally {
+      runtime.database.close();
+    }
+  });
+
+  it('pins structural generations at checkpoint and releases them at finish (#131)', async () => {
+    const { filename, workspace } = await fixture();
+    const now = new Date('2026-08-26T00:00:00.000Z');
+    const runtime = await open(filename, workspace, () => now);
+    const acquired: string[] = [];
+    const released: string[] = [];
+    const service = new GoalContinuationService(runtime.workspaces, runtime.repository, {
+      now: (): Date => now,
+      structuralReferences: {
+        acquire: async (input): Promise<Result<{ readonly pins: number }>> => {
+          acquired.push(`${input.repositoryId}:${input.generationId}:${input.holder.id}`);
+          return ok({ pins: 1 });
+        },
+        release: async (input): Promise<Result<{ readonly pins: number }>> => {
+          released.push(`${input.repositoryId}:${input.generationId}:${input.holder.id}`);
+          return ok({ pins: 0 });
+        },
+      },
+    });
+    try {
+      const created = await service.runGoal(actor('session-a'), createRequest);
+      if (!created.ok || created.value.leaseToken === undefined) throw new Error('goal create failed');
+      const pin = { repositoryId: 'repo-1', generationId: `sha256:${'a'.repeat(64)}` };
+      const checkpoint = await service.checkpointGoal(actor('session-a'), {
+        goalId: created.value.goalId,
+        leaseToken: created.value.leaseToken,
+        expectedRevision: created.value.revision,
+        currentPhase: 'implement',
+        summary: 'pin the generation this goal reads',
+        stepUpdates: [],
+        nextAction: 'continue',
+        blockers: [],
+        evidence: [],
+        structuralGenerationPins: [pin],
+      });
+      if (!checkpoint.ok) throw new Error('checkpoint failed');
+      expect(acquired).toEqual([`repo-1:${pin.generationId}:${created.value.goalId}`]);
+      expect((await runtime.repository.getById(created.value.goalId))?.structuralGenerationPins).toEqual([pin]);
+
+      // Re-declaring the same pin at the next checkpoint acquires nothing new.
+      const again = await service.checkpointGoal(actor('session-a'), {
+        goalId: created.value.goalId,
+        leaseToken: created.value.leaseToken,
+        expectedRevision: checkpoint.value.revision,
+        currentPhase: 'implement',
+        summary: 'still pinned',
+        stepUpdates: [],
+        nextAction: 'continue',
+        blockers: [],
+        evidence: [],
+        structuralGenerationPins: [pin],
+      });
+      if (!again.ok) throw new Error('second checkpoint failed');
+      expect(acquired).toHaveLength(1);
+
+      // A failed checkpoint write releases only the pins that call newly acquired (#131):
+      // pin2 comes and goes, pin1 (held from earlier checkpoints) stays held.
+      const pin2 = { repositoryId: 'repo-1', generationId: `sha256:${'b'.repeat(64)}` };
+      const stale = await service.checkpointGoal(actor('session-a'), {
+        goalId: created.value.goalId,
+        leaseToken: created.value.leaseToken,
+        expectedRevision: checkpoint.value.revision,
+        currentPhase: 'implement',
+        summary: 'stale revision must fail',
+        stepUpdates: [],
+        nextAction: 'continue',
+        blockers: [],
+        evidence: [],
+        structuralGenerationPins: [pin2],
+      });
+      expect(stale.ok).toBe(false);
+      expect(released).toEqual([`repo-1:${pin2.generationId}:${created.value.goalId}`]);
+
+      const finished = await service.finishGoal(actor('session-a'), {
+        goalId: created.value.goalId,
+        leaseToken: created.value.leaseToken,
+        expectedRevision: again.value.revision,
+        status: 'failed',
+        summary: 'terminal',
+        evidence: [],
+      });
+      expect(finished.ok).toBe(true);
+      expect(released).toEqual([
+        `repo-1:${pin2.generationId}:${created.value.goalId}`,
+        `repo-1:${pin.generationId}:${created.value.goalId}`,
+      ]);
     } finally {
       runtime.database.close();
     }

@@ -2,6 +2,17 @@ export type GoalStatus = 'active' | 'completed' | 'failed' | 'blocked' | 'cancel
 export type GoalTerminalStatus = 'completed' | 'failed' | 'blocked';
 export type GoalStepStatus = 'pending' | 'in_progress' | 'completed' | 'blocked';
 export type GoalEvidenceKind = 'path' | 'hash' | 'task' | 'note';
+
+/**
+ * One structural generation a goal depends on (#131): acquired as a retention pin at
+ * checkpoint time and released when the goal reaches a terminal state, so guarded cleanup
+ * cannot sweep evidence a live goal still reads. Shape only — the pin registry itself lives
+ * in code-intelligence; the application layer reaches it through a port.
+ */
+export interface StructuralGenerationPin {
+  readonly repositoryId: string;
+  readonly generationId: string;
+}
 export type GoalPonytailMode = 'off' | 'lite' | 'full' | 'ultra';
 
 export type GoalTaskProvider = 'process' | 'codex' | 'shell' | 'agent_swarm' | 'legacy_auto';
@@ -93,6 +104,8 @@ export interface GoalRecord {
   readonly blockers: readonly string[];
   readonly activeTaskIds: readonly string[];
   readonly trackedTasks?: readonly GoalTrackedTask[];
+  /** Structural generations this goal has pinned at checkpoint time (#131). Absent on old rows. */
+  readonly structuralGenerationPins?: readonly StructuralGenerationPin[];
   readonly ponytailMode?: GoalPonytailMode;
   readonly leaseOwnerClientId?: string;
   readonly leaseOwnerSessionId?: string;
@@ -179,6 +192,8 @@ export interface CheckpointGoalRecordRequest {
   readonly evidence: readonly GoalEvidence[];
   readonly activeTaskIds: readonly string[];
   readonly trackedTasks?: readonly GoalTrackedTask[];
+  /** Accumulated pins to persist with this checkpoint (#131); written by the service. */
+  readonly structuralGenerationPins?: readonly StructuralGenerationPin[];
   readonly ponytailMode: GoalPonytailMode | null;
   readonly releaseLease: boolean;
   readonly now: string;

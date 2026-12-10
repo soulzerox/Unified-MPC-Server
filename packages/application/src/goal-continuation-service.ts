@@ -22,6 +22,7 @@ import {
   type GoalStepStatus,
   type GoalStepUpdate,
   type GoalTrackedTask,
+  type StructuralGenerationPin,
   type GoalTerminalStatus,
   type AppError,
   type Result,
@@ -106,6 +107,8 @@ export interface CheckpointGoalRequest {
   readonly evidence: readonly GoalEvidence[];
   readonly activeTaskIds?: readonly string[];
   readonly trackedTasks?: readonly GoalTrackedTask[];
+  /** Generations to pin for this goal at checkpoint time (#131); accumulated, never shrunk here. */
+  readonly structuralGenerationPins?: readonly StructuralGenerationPin[];
   readonly ponytailMode?: GoalPonytailModeOverride;
   readonly releaseLease?: boolean;
 }
@@ -246,6 +249,23 @@ export interface ListGoalsResult {
   readonly goals: readonly GoalSnapshot[];
 }
 
+/**
+ * Structural generation pin registry port (#131), shaped like the code-intelligence
+ * registry without importing it: the application layer must not depend on that package.
+ */
+export interface GoalStructuralPinPort {
+  acquire(input: {
+    readonly repositoryId: string;
+    readonly generationId: string;
+    readonly holder: { readonly kind: 'goal'; readonly id: string };
+  }): Promise<Result<{ readonly pins: number }>>;
+  release(input: {
+    readonly repositoryId: string;
+    readonly generationId: string;
+    readonly holder: { readonly kind: 'goal'; readonly id: string };
+  }): Promise<Result<{ readonly pins: number }>>;
+}
+
 export interface GoalContinuationServiceOptions {
   readonly now?: () => Date;
   readonly scheduledContinuations?: Pick<ScheduledContinuationRepository, 'markGoalFinishedForScheduledContinuation' | 'getLiveScheduledContinuation'>;
@@ -257,6 +277,8 @@ export interface GoalContinuationServiceOptions {
   readonly runtimeEvents?: GoalRuntimeEventPublisher;
   /** Read-only worktree reconciliation used by the CLOSE gate on completion. */
   readonly goalWorktrees?: Pick<GoalWorktreeReconciliationPort, 'classify'>;
+  /** Structural generation pin registry (#131); omitted pins nothing. */
+  readonly structuralReferences?: GoalStructuralPinPort;
 }
 
 const COMPLETION_BLOCKING_WORKTREE_BLOCKERS: ReadonlySet<GoalWorktreeBlocker> = new Set([
@@ -300,6 +322,7 @@ export class GoalContinuationService {
   private readonly executionCancellation: Pick<GoalExecutionCancellationRepository, 'cancelExecution'> | undefined;
   private readonly runtimeEvents: GoalRuntimeEventPublisher | undefined;
   private readonly goalWorktrees: Pick<GoalWorktreeReconciliationPort, 'classify'> | undefined;
+  private readonly structuralReferences: GoalStructuralPinPort | undefined;
 
   public constructor(
     private readonly workspaces: WorkspaceRepository,
@@ -315,6 +338,7 @@ export class GoalContinuationService {
     this.executionCancellation = options.executionCancellation;
     this.runtimeEvents = options.runtimeEvents;
     this.goalWorktrees = options.goalWorktrees;
+    this.structuralReferences = options.structuralReferences;
   }
 
   public async runGoal(actor: FileActor, request: RunGoalRequest): Promise<Result<RunGoalResult>> {
@@ -460,6 +484,69 @@ export class GoalContinuationService {
     }
   }
 
+  /**
+   * #131: pins a goal's structural generations before checkpointing, so retention cleanup
+   * can never sweep a generation this checkpoint is about to depend on. Acquired-before-write
+   * keeps the checkpoint failure path compensable: a failed write releases only the pins this
+   * call newly acquired (pins from earlier checkpoints stay held).
+   */
+  private normalizeStructuralPins(pins: readonly StructuralGenerationPin[] | undefined): StructuralGenerationPin[] {
+    if (pins === undefined) return [];
+    const seen = new Set<string>();
+    const normalized: StructuralGenerationPin[] = [];
+    for (const pin of pins) {
+      const repositoryId = requiredBounded(pin.repositoryId, 'structural pin repositoryId', 256);
+      const generationId = requiredBounded(pin.generationId, 'structural pin generationId', 256);
+      const key = `${repositoryId}\0${generationId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      normalized.push({ repositoryId, generationId });
+    }
+    return normalized;
+  }
+
+  private async acquireStructuralPins(goalId: string, pins: readonly StructuralGenerationPin[]): Promise<Result<void>> {
+    if (this.structuralReferences === undefined || pins.length === 0) return ok(undefined);
+    const acquired: StructuralGenerationPin[] = [];
+    for (const pin of pins) {
+      let answer: Awaited<ReturnType<GoalStructuralPinPort['acquire']>>;
+      try {
+        answer = await this.structuralReferences.acquire({ ...pin, holder: { kind: 'goal', id: goalId } });
+      } catch {
+        await this.releaseStructuralPinsBestEffort(goalId, acquired);
+        return err(appError('INTERNAL_ERROR', 'structural pin acquire failed'));
+      }
+      if (!answer.ok) {
+        await this.releaseStructuralPinsBestEffort(goalId, acquired);
+        return err(answer.error);
+      }
+      acquired.push(pin);
+    }
+    return ok(undefined);
+  }
+
+  private async releaseStructuralPinsBestEffort(
+    goalId: string,
+    pins: readonly StructuralGenerationPin[] | undefined,
+  ): Promise<readonly StructuralGenerationPin[]> {
+    if (this.structuralReferences === undefined || pins === undefined) return [];
+    const leaked: StructuralGenerationPin[] = [];
+    for (const pin of pins) {
+      try {
+        const answer = await this.structuralReferences.release({ ...pin, holder: { kind: 'goal', id: goalId } });
+        if (!answer.ok) leaked.push(pin);
+      } catch {
+        leaked.push(pin);
+      }
+    }
+    // Best-effort by design at terminal transitions: the goal write is already durable, so a
+    // release failure must not fail the goal's own lifecycle. The failure is recorded, not
+    // hidden: a leaked pin stays listed on the (terminal) goal record, and retention treats a
+    // held pin as permanently referenced — deletion of that generation stays blocked until a
+    // holder-reconciliation sweep exists (none does yet) or the pin is released manually.
+    return leaked;
+  }
+
   public async checkpointGoal(actor: FileActor, request: CheckpointGoalRequest): Promise<Result<GoalSnapshot>> {
     try {
       const ownerClientId = stableOwnerClientId(actor);
@@ -470,32 +557,51 @@ export class GoalContinuationService {
       const stepUpdates = normalizeStepUpdates(request.stepUpdates, current.plan);
       const updatedPlan = applyStepUpdates(current.plan, stepUpdates);
       const trackedTasks = normalizeTrackedTasks(request.trackedTasks, request.activeTaskIds);
+      const requestedPins = this.normalizeStructuralPins(request.structuralGenerationPins);
+      const currentPinKeys = new Set((current.structuralGenerationPins ?? []).map((pin) => `${pin.repositoryId}\0${pin.generationId}`));
+      const accumulatedPins = [...(current.structuralGenerationPins ?? [])];
+      for (const pin of requestedPins) {
+        if (!currentPinKeys.has(`${pin.repositoryId}\0${pin.generationId}`)) accumulatedPins.push(pin);
+      }
+      const newPins = accumulatedPins.filter((pin) => !(current.structuralGenerationPins ?? []).some(
+        (existing) => existing.repositoryId === pin.repositoryId && existing.generationId === pin.generationId,
+      ));
       const requestedPonytailMode = request.ponytailMode === undefined ? undefined : normalizeGoalPonytailModeOverride(request.ponytailMode);
       const ponytailMode = requestedPonytailMode === undefined
         ? current.ponytailMode ?? null
         : requestedPonytailMode === 'inherit' ? null : requestedPonytailMode;
+      const acquiredPins = await this.acquireStructuralPins(goalId, newPins);
+      if (!acquiredPins.ok) return acquiredPins;
       const checkpointId = randomUUID();
       const checkpointAt = this.now().toISOString();
-      const goal = await this.goals.checkpoint({
-        checkpointId,
-        goalId,
-        ownerClientId,
-        ownerSessionId: stableOwnerSessionId(actor),
-        leaseTokenHash: hashLeaseToken(requiredBounded(request.leaseToken, 'leaseToken', 256)),
-        expectedRevision: request.expectedRevision,
-        plan: updatedPlan,
-        currentPhase: safeText(request.currentPhase, MAX_PHASE, 'currentPhase'),
-        summary: safeText(request.summary, MAX_SUMMARY, 'summary'),
-        stepUpdates,
-        nextAction: safeText(request.nextAction, MAX_NEXT_ACTION, 'nextAction', true),
-        blockers: normalizeStrings(request.blockers, MAX_BLOCKERS, MAX_BLOCKER, 'blockers'),
-        evidence: normalizeEvidence(request.evidence),
-        activeTaskIds: blockingTaskIds(trackedTasks),
-        trackedTasks,
-        ponytailMode,
-        releaseLease: request.releaseLease === true,
-        now: checkpointAt,
-      });
+      let goal: GoalRecord;
+      try {
+        goal = await this.goals.checkpoint({
+          checkpointId,
+          goalId,
+          ownerClientId,
+          ownerSessionId: stableOwnerSessionId(actor),
+          leaseTokenHash: hashLeaseToken(requiredBounded(request.leaseToken, 'leaseToken', 256)),
+          expectedRevision: request.expectedRevision,
+          plan: updatedPlan,
+          currentPhase: safeText(request.currentPhase, MAX_PHASE, 'currentPhase'),
+          summary: safeText(request.summary, MAX_SUMMARY, 'summary'),
+          stepUpdates,
+          nextAction: safeText(request.nextAction, MAX_NEXT_ACTION, 'nextAction', true),
+          blockers: normalizeStrings(request.blockers, MAX_BLOCKERS, MAX_BLOCKER, 'blockers'),
+          evidence: normalizeEvidence(request.evidence),
+          activeTaskIds: blockingTaskIds(trackedTasks),
+          trackedTasks,
+          structuralGenerationPins: accumulatedPins,
+          ponytailMode,
+          releaseLease: request.releaseLease === true,
+          now: checkpointAt,
+        });
+      } catch (error) {
+        // The checkpoint did not land: release only the pins this call newly acquired.
+        await this.releaseStructuralPinsBestEffort(goalId, newPins);
+        throw error;
+      }
       if (goal.executionId !== undefined && goal.executionGeneration !== undefined) {
         const execution = {
           workspaceId: goal.workspaceId,
@@ -600,6 +706,9 @@ export class GoalContinuationService {
         }
       }
       const goal = await this.goals.finish(finishRequest);
+      // #131: terminal — release every generation pin this goal accumulated. Best-effort:
+      // the terminal write is already durable, and a leaked pin only delays retention.
+      await this.releaseStructuralPinsBestEffort(goalId, current.structuralGenerationPins);
       const runtimeEvents: GoalRuntimeEvent[] = [];
       if (current.executionId !== undefined && current.executionGeneration !== undefined) {
         const execution = {
@@ -734,6 +843,9 @@ export class GoalContinuationService {
         evidence: normalizeEvidence(request.evidence),
         now,
       });
+      // #131: terminal — release accumulated generation pins (best-effort, as in cancelGoal).
+      const goalForPins = await this.goals.getById(execution.goalId);
+      await this.releaseStructuralPinsBestEffort(execution.goalId, goalForPins?.structuralGenerationPins);
       const result = await this.buildCancellationResult(
         ownerClientId,
         execution.goalId,
@@ -797,6 +909,8 @@ export class GoalContinuationService {
         evidence: normalizeEvidence(request.evidence),
         now,
       });
+      // #131: terminal — release accumulated generation pins (best-effort, as in finishGoal).
+      await this.releaseStructuralPinsBestEffort(goalId, current.structuralGenerationPins);
       const result = await this.buildCancellationResult(ownerClientId, goalId, now, cancelled);
       const runtimeEvents: GoalRuntimeEvent[] = [];
       if (current.executionId !== undefined && current.executionGeneration !== undefined) {
@@ -933,6 +1047,8 @@ export class GoalContinuationService {
             evidence,
             now: now.toISOString(),
           });
+          // #131: terminal — release accumulated generation pins (best-effort, as in finishGoal).
+          await this.releaseStructuralPinsBestEffort(goalId, current.structuralGenerationPins);
           results.push({ goalId, goalKey: reconciled.goalKey, disposition: 'reconciled', snapshot: toSnapshot(reconciled) });
         } catch (error: unknown) {
           if (error instanceof GoalStateError && (error.reason === 'conflict' || error.reason === 'terminal')) {

@@ -29,6 +29,7 @@ import {
   type GoalStepStatus,
   type GoalStepUpdate,
   type GoalTrackedTask,
+  type StructuralGenerationPin,
   type ListGoalRecordsRequest,
   type ListGoalExecutionsRequest,
   type ClaimScheduledContinuationRecordRequest,
@@ -68,6 +69,7 @@ interface GoalRow {
   readonly blockers_json: string;
   readonly active_task_ids_json: string;
   readonly tracked_tasks_json: string | null;
+  readonly structural_generation_pins_json: string | null;
   readonly ponytail_mode: string | null;
   readonly lease_owner_client_id: string | null;
   readonly lease_owner_session_id: string | null;
@@ -413,7 +415,7 @@ export class SqliteGoalRepository implements GoalRepository, ScheduledContinuati
           : minIso(normalLeaseExpiresAt, liveContinuation.pending_due_at ?? liveContinuation.due_at);
       const changed = this.database.connection.prepare(`
         UPDATE goals
-        SET plan_json = ?, revision = ?, current_phase = ?, next_action = ?, blockers_json = ?, active_task_ids_json = ?, tracked_tasks_json = ?, ponytail_mode = ?,
+        SET plan_json = ?, revision = ?, current_phase = ?, next_action = ?, blockers_json = ?, active_task_ids_json = ?, tracked_tasks_json = ?, structural_generation_pins_json = ?, ponytail_mode = ?,
             lease_owner_client_id = ?, lease_owner_session_id = ?, lease_token_hash = ?, lease_duration_seconds = ?, lease_heartbeat_at = ?, lease_expires_at = ?,
             lease_activity_seq = lease_activity_seq + 1, updated_at = ?
         WHERE id = ? AND revision = ? AND lease_token_hash = ? AND status = 'active'
@@ -425,6 +427,9 @@ export class SqliteGoalRepository implements GoalRepository, ScheduledContinuati
         JSON.stringify(request.blockers),
         JSON.stringify(activeTaskIds),
         JSON.stringify(trackedTasks),
+        request.structuralGenerationPins === undefined
+          ? (current.structuralGenerationPins === undefined ? null : JSON.stringify(current.structuralGenerationPins))
+          : JSON.stringify(request.structuralGenerationPins),
         request.ponytailMode ?? null,
         request.releaseLease ? null : request.ownerClientId,
         request.releaseLease ? null : request.ownerSessionId,
@@ -2446,6 +2451,7 @@ export class SqliteGoalRepository implements GoalRepository, ScheduledContinuati
     const plan = parsePlan(row.plan_json);
     const blockers = parseStringArray(row.blockers_json, 'goal blockers');
     const trackedTasks = parseTrackedTasks(row.tracked_tasks_json, row.active_task_ids_json, 'goal tracked tasks');
+    const structuralGenerationPins = parseStructuralGenerationPins(row.structural_generation_pins_json);
     const activeTaskIds = blockingTaskIds(trackedTasks);
     const terminalEvidence = row.terminal_evidence_json === null ? undefined : parseEvidence(row.terminal_evidence_json, 'terminal evidence');
     // Direct-SQL legacy fixtures and pre-v4.62 databases can temporarily lack
@@ -2480,6 +2486,7 @@ export class SqliteGoalRepository implements GoalRepository, ScheduledContinuati
       blockers,
       activeTaskIds,
       trackedTasks,
+      ...((structuralGenerationPins === undefined) ? {} : { structuralGenerationPins }),
       ...(row.ponytail_mode === null ? {} : { ponytailMode: parseGoalPonytailMode(row.ponytail_mode) }),
       ...(row.lease_owner_client_id === null ? {} : { leaseOwnerClientId: row.lease_owner_client_id }),
       ...(row.lease_owner_session_id === null ? {} : { leaseOwnerSessionId: row.lease_owner_session_id }),
@@ -2557,7 +2564,7 @@ export class SqliteGoalRepository implements GoalRepository, ScheduledContinuati
     if (!isRecord(value)) throw corrupt('Goal row is invalid');
     const requiredStrings = ['id','workspace_id','goal_key','owner_client_id','objective','plan_json','status','current_phase','next_action','blockers_json','active_task_ids_json','created_at','updated_at'];
     if (!requiredStrings.every((key) => typeof value[key] === 'string') || typeof value.revision !== 'number') throw corrupt('Goal row fields are invalid');
-    const nullableStrings = ['tracked_tasks_json','ponytail_mode','lease_owner_client_id','lease_owner_session_id','lease_token_hash','lease_heartbeat_at','lease_expires_at','terminal_summary','terminal_evidence_json','terminal_at'];
+    const nullableStrings = ['tracked_tasks_json','structural_generation_pins_json','ponytail_mode','lease_owner_client_id','lease_owner_session_id','lease_token_hash','lease_heartbeat_at','lease_expires_at','terminal_summary','terminal_evidence_json','terminal_at'];
     if (!nullableStrings.every((key) => value[key] === null || typeof value[key] === 'string')) throw corrupt('Goal nullable fields are invalid');
     if (value.lease_duration_seconds !== null && typeof value.lease_duration_seconds !== 'number') throw corrupt('Goal lease duration is invalid');
     if (typeof value.lease_generation !== 'number' || !Number.isInteger(value.lease_generation) || value.lease_generation < 0) throw corrupt('Goal lease generation is invalid');
@@ -2954,6 +2961,23 @@ function normalizeTrackedTasks(
     });
   }
   return activeTaskIds.map((taskId) => legacyTrackedTask(taskId));
+}
+
+function parseStructuralGenerationPins(
+  serialized: string | null,
+): readonly StructuralGenerationPin[] | undefined {
+  if (serialized === null) return undefined;
+  const value = parseJson(serialized, 'goal structural generation pins');
+  if (!Array.isArray(value)) throw corrupt('goal structural generation pins are invalid');
+  const pins = value.map((entry) => {
+    if (!isRecord(entry)
+      || typeof entry.repositoryId !== 'string' || entry.repositoryId.trim().length === 0 || entry.repositoryId.length > 256
+      || typeof entry.generationId !== 'string' || entry.generationId.trim().length === 0 || entry.generationId.length > 256) {
+      throw corrupt('goal structural generation pin is invalid');
+    }
+    return { repositoryId: entry.repositoryId.trim(), generationId: entry.generationId.trim() };
+  });
+  return pins.length === 0 ? undefined : pins;
 }
 
 function parseTrackedTasks(

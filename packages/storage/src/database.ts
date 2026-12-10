@@ -60,6 +60,7 @@ import { DEFERRED_HANDLE_PROVIDER_MIGRATION_SQL } from './migrations/deferred-ha
 import { WORKSPACE_JOURNAL_MIGRATION_SQL } from './migrations/workspace-journal-migration.js';
 import { STRUCTURAL_RECORD_MIGRATION_SQL } from './migrations/structural-record-migration.js';
 import { STRUCTURAL_GENERATION_REFERENCE_MIGRATION_SQL } from './migrations/structural-generation-reference-migration.js';
+import { GOAL_STRUCTURAL_PINS_MIGRATION_SQL } from './migrations/goal-structural-pins-migration.js';
 import { STRUCTURAL_GENERATION_SKIPPED_MIGRATION_SQL } from './migrations/structural-generation-skipped-migration.js';
 import { STRUCTURAL_GENERATION_RETENTION_INDEX_MIGRATION_SQL } from './migrations/structural-generation-retention-index-migration.js';
 import { STRUCTURAL_GENERATION_SKIP_REASON_MIGRATION_SQL } from './migrations/structural-generation-skip-reason-migration.js';
@@ -225,6 +226,7 @@ export class SqliteDatabase {
       id: '055_structural_generation_references',
       sql: STRUCTURAL_GENERATION_REFERENCE_MIGRATION_SQL,
     });
+    this.applyMigration({ id: '056_goal_structural_generation_pins', sql: GOAL_STRUCTURAL_PINS_MIGRATION_SQL });
   }
 
   private ensureDirectory(): void {

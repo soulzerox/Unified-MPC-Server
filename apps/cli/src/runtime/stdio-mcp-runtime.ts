@@ -1570,6 +1570,8 @@ export function createStdioMcpRuntime(
     goalExecutions: goalRepository,
     executionCancellation: goalRepository,
     runtimeEvents: goalRuntimeControlPlane,
+    // #131: durable goal generation pins ride the same structural store the read tools use.
+    structuralReferences: new SqliteStructuralRecordStore(database),
     // The reconciler is constructed below with the full runtime services; the
     // delegate keeps this seam typed without reordering the runtime graph.
     goalWorktrees: {

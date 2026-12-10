@@ -36,9 +36,9 @@ export interface GatewayStatus {
   readonly connectorRegistration: ConnectorRegistrationStatus;
   readonly endToEndState: 'unverified' | 'healthy';
   /**
-   * #174: why a resumed continuation may not reach the Unified tool surface yet. The gateway holds
-   * no host projection proof, so it never reports `ready`; a down transport is reported as ours
-   * instead of asking the host to reconnect for a Unified-side outage.
+   * #174: why a resumed continuation may not reach the Unified tool surface yet. It reports `ready`
+   * only from a fresh host projection proof written by the generation serving now; a down transport
+   * is reported as ours instead of asking the host to reconnect for a Unified-side outage.
    */
   readonly continuation: ContinuationRecovery;
   readonly tunnelUrl?: string;
@@ -193,10 +193,14 @@ export class GatewayService {
       sessionState: this.leaseToken === undefined ? 'not_leased' : 'leased',
       // #174: a payload must not carry two contradictory instructions. While the transport itself
       // is down, re-registering the host connector cannot fix the outage, so the connector layer
-      // reports no action and the continuation layer owns the retry.
-      connectorRegistration: continuation.action === 'reconnect_host_session'
-        ? { ...this.connectorRegistration }
-        : { ...this.connectorRegistration, action: 'none' },
+      // reports no action and the continuation layer owns the retry. A `ready` diagnosis goes
+      // further: no host problem remains, so the explanatory fields that describe one are dropped
+      // rather than left to contradict `healthy`.
+      connectorRegistration: continuation.diagnosis === 'ready'
+        ? { state: this.connectorRegistration.state, action: 'none' }
+        : continuation.action === 'reconnect_host_session'
+          ? { ...this.connectorRegistration }
+          : { ...this.connectorRegistration, action: 'none' },
       endToEndState,
       continuation,
       ...(this.tunnelUrl ? { tunnelUrl: this.tunnelUrl } : {}),

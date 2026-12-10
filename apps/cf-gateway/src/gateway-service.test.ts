@@ -182,6 +182,10 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
         duplicateWorkAllowed: false,
       },
     });
+    // A ready payload carries no host-problem fields at all: leaving `reason` or `recoveryState`
+    // behind would tell the dashboard the projection is unavailable and rehydration is required
+    // while the same payload says `healthy`.
+    expect(gateway.status().connectorRegistration).toEqual({ state: 'unverified', action: 'none' });
     await gateway.stop();
   });
 

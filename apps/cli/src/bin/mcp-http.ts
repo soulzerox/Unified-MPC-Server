@@ -37,9 +37,6 @@ async function main(): Promise<void> {
 
   const buildProvenance = loadBuildProvenance();
   const runtimeAdmissionIdentity = createRuntimeAdmissionIdentity(buildProvenance);
-  // #174: the gateway reads this row instead of reaching into this process, so a proof from a
-  // previous boot cannot be mistaken for evidence about the process serving now.
-  settings.set(MCP_RUNTIME_GENERATION_SETTINGS_KEY, runtimeAdmissionIdentity.runtimeGeneration);
   const runtime = createStdioMcpRuntime(dataPath, workspace, isUnrestricted(process.env, undefined), {
     persistWorkspaceSelection: true,
     activityDiagnosticsLabel: 'Unified-MPC MCP HTTP',
@@ -88,6 +85,12 @@ async function main(): Promise<void> {
     }, brokeredHostMutationApprovalProvider)),
     initializeProvider: runtime.initializeThaiRag,
   });
+  // #174: the gateway reads this row instead of reaching into this process, so a proof from a
+  // previous boot cannot be mistaken for evidence about the process serving now. It is written
+  // only after the bind succeeded: a failed start (for example EADDRINUSE while an older runtime
+  // still owns the port) must not name a generation that never served, or every proof the real
+  // process writes would be rejected as foreign.
+  settings.set(MCP_RUNTIME_GENERATION_SETTINGS_KEY, runtimeAdmissionIdentity.runtimeGeneration);
   process.stderr.write(`Unified-MPC MCP HTTP ready endpoint=${startup.handle.endpoint.href} identity=${new URL('/_unified-mpc/identity', startup.handle.endpoint).href} thai-rag=starting\n`);
   void runtime.mergeReconciliationPoller.start().then((summary) => {
     const nonOk = summary.repositories.filter((entry) => entry.status !== 'ok');

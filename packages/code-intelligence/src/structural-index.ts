@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
-import { realpath, stat } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 
+import { classifySecretMaterial } from './secret-classification.js';
 import { extractStructuralRecords } from './structural-extractor.js';
 import { STRUCTURAL_SOURCE_EXTENSION } from './structural-source-pattern.js';
 import type {
@@ -121,6 +122,66 @@ export async function applyStructuralSizeGate(
   };
 }
 
+export interface ApplyStructuralSecretGateInput {
+  readonly repositoryRoot: string;
+  readonly files: readonly string[];
+}
+
+export interface StructuralSecretGateResult {
+  readonly files: readonly string[];
+  /** Files left out because they carry secret material, code-unit sorted. */
+  readonly skippedPaths: readonly string[];
+  /** The same paths, each with the reason this gate can give. */
+  readonly skippedReasons: Readonly<Record<string, StructuralSkipReason>>;
+}
+
+/**
+ * Splits the admitted files by secret classification before extraction or the index handoff
+ * sees their contents.
+ *
+ * Runs after the size gate, so every read here is already bounded by
+ * `MAX_STRUCTURAL_FILE_BYTES`. A file that cannot be read, decoded as UTF-8, or named
+ * repo-relatively is admitted: the extractor refuses it with a real message, and turning that
+ * refusal into a silent skip here would hide a broken tree behind a coverage report — the same
+ * rule the size gate follows. A secret-bearing file is not a refusal, though: it is a skip with
+ * the `secret-bearing` reason, exactly like an oversize file, so the generation reports it in
+ * coverage without ever storing or fingerprinting its contents.
+ */
+export async function applyStructuralSecretGate(
+  input: ApplyStructuralSecretGateInput,
+): Promise<StructuralSecretGateResult> {
+  const realRoot = await realpath(input.repositoryRoot).catch(() => undefined);
+  const admitted: string[] = [];
+  const skipped = new Set<string>();
+  const reasonEntries: [string, StructuralSkipReason][] = [];
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  for (const file of input.files) {
+    const reportAs = reportableSkipPath(input.repositoryRoot, file);
+    const resolved = path.resolve(input.repositoryRoot, file);
+    const real = realRoot === undefined ? undefined : await realpath(resolved).catch(() => undefined);
+    const inside = real !== undefined && realRoot !== undefined && (real === realRoot || real.startsWith(`${realRoot}${path.sep}`));
+    // Bounded read, claimed or not: only a regular file at or under the size ceiling is opened.
+    // Anything else (oversize, non-regular, unstatable) is admitted for extraction to answer,
+    // which keeps this gate's reads bounded even when it is called without the size gate first.
+    const stats = inside && real !== undefined ? await stat(real).catch(() => undefined) : undefined;
+    let contents: string | undefined;
+    if (stats !== undefined && stats.isFile() && stats.size <= MAX_STRUCTURAL_FILE_BYTES && real !== undefined) {
+      contents = await readFile(real).then((bytes) => decoder.decode(bytes)).catch(() => undefined);
+    }
+    if (contents !== undefined && reportAs !== undefined && classifySecretMaterial(contents).classification === 'secret-bearing') {
+      skipped.add(reportAs);
+      reasonEntries.push([reportAs, 'secret-bearing']);
+    } else {
+      admitted.push(file);
+    }
+  }
+  return {
+    files: admitted,
+    skippedPaths: [...skipped].sort(),
+    skippedReasons: Object.fromEntries(reasonEntries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))),
+  };
+}
+
 export interface BuildStructuralGenerationInput {
   readonly store: StructuralRecordStore;
   readonly identity: CanonicalSourceIdentity;
@@ -209,20 +270,41 @@ export async function buildStructuralGeneration(
     ));
   }
 
+  // Gate by secret classification next, still before extraction: a secret-bearing file is a
+  // skip with a reason, never stored evidence. A handoff derived from the stored records
+  // therefore excludes it; the production provider fence is built from the plan's expected
+  // paths independently of this store, and wiring this classifier there is the deferred #137
+  // step, not something this gate claims to do.
+  const secretGated = await applyStructuralSecretGate({ repositoryRoot: input.repositoryRoot, files: gated.files });
+  if (secretGated.files.length === 0) {
+    const refusedSkips = [...new Set([...(input.skippedPaths ?? []), ...gated.skippedPaths, ...secretGated.skippedPaths])].sort();
+    const refusedReasons = skipReasonsFor(input.skippedReasons, { ...gated.skippedReasons, ...secretGated.skippedReasons }, refusedSkips);
+    return err(appError(
+      'INVALID_INPUT',
+      'structural generation refused: every admitted file is secret-bearing',
+      false,
+      {
+        files: [],
+        skippedPaths: refusedSkips,
+        ...(refusedReasons === undefined ? {} : { skippedReasons: refusedReasons }),
+      },
+    ));
+  }
+
   const records = await extractStructuralRecords({
     repositoryRoot: input.repositoryRoot,
     identity: input.identity,
-    files: gated.files,
+    files: secretGated.files,
     ...(input.signal === undefined ? {} : { signal: input.signal }),
   });
   if (!records.ok) return records;
 
-  // Two sources of coverage now: what discovery left out by extension, and what this gate
-  // left out by size. Omitted stays omitted — a caller that reported nothing still reports
-  // nothing — but a gate skip must never be dropped, or the generation would claim coverage
-  // it does not have.
-  const skipped = [...new Set([...(input.skippedPaths ?? []), ...gated.skippedPaths])].sort();
-  const reasons = skipReasonsFor(input.skippedReasons, gated.skippedReasons, skipped);
+  // Three sources of coverage now: what discovery left out by extension, what the size gate
+  // left out, and what the secret gate left out. Omitted stays omitted — a caller that
+  // reported nothing still reports nothing — but a gate skip must never be dropped, or the
+  // generation would claim coverage it does not have.
+  const skipped = [...new Set([...(input.skippedPaths ?? []), ...gated.skippedPaths, ...secretGated.skippedPaths])].sort();
+  const reasons = skipReasonsFor(input.skippedReasons, { ...gated.skippedReasons, ...secretGated.skippedReasons }, skipped);
   // A recorded reason map needs a recorded skip list, even an empty one: the store refuses
   // reasons that explain nothing it can point at, so `{}` is paired with `[]` here.
   const coverage = skipped.length === 0 && input.skippedPaths === undefined && reasons === undefined

@@ -12,6 +12,7 @@ import { appError, err, ok } from '@unified-mpc/domain';
 import { extractStructuralRecords } from './structural-extractor.js';
 import {
   MAX_STRUCTURAL_FILE_BYTES,
+  applyStructuralSecretGate,
   applyStructuralSizeGate,
   buildStructuralGeneration,
   discoverStructuralFiles,
@@ -319,6 +320,56 @@ describe('structural size gate', () => {
       skippedPaths: ['README.md', 'src/generated.ts'],
       skippedReasons: { 'src/generated.ts': 'oversize' },
     });
+  });
+});
+
+describe('structural secret gate', () => {
+  const seeded = 'export const key = "AKIAIOSFODNN7EXAMPLE";\n';
+
+  it('leaves a secret-bearing file out of the generation instead of extracting it', async () => {
+    const root = await repo({ 'src/a.ts': 'export const a = 1;\n', 'src/seeded.ts': seeded });
+    const { store, writes } = fakeStore();
+    const built = await buildStructuralGeneration({
+      store,
+      identity,
+      repositoryRoot: root,
+      files: ['src/a.ts', 'src/seeded.ts'],
+    });
+    if (!built.ok) throw new Error(built.error.message);
+
+    expect(writes[0]?.records.map((entry) => entry.path)).toEqual(['src/a.ts']);
+    expect(writes[0]?.skippedPaths).toEqual(['src/seeded.ts']);
+    expect(writes[0]?.skippedReasons).toEqual({ 'src/seeded.ts': 'secret-bearing' });
+  });
+
+  it('admits a file it cannot decode, so extraction keeps its refusal', async () => {
+    const root = await repo({ 'src/a.ts': 'export const a = 1;\n' });
+    await writeFile(join(root, 'src/binary.ts'), Buffer.from([0xff, 0xfe, 0x41]));
+    const gated = await applyStructuralSecretGate({ repositoryRoot: root, files: ['src/a.ts', 'src/binary.ts'] });
+    expect(gated.files).toEqual(['src/a.ts', 'src/binary.ts']);
+    expect(gated.skippedPaths).toEqual([]);
+  });
+
+  it('admits a file over the size ceiling without reading it, so the read stays bounded', async () => {
+    const root = await repo({ 'src/huge.ts': `${seeded}${'x'.repeat(MAX_STRUCTURAL_FILE_BYTES)}` });
+    const gated = await applyStructuralSecretGate({ repositoryRoot: root, files: ['src/huge.ts'] });
+    expect(gated.files).toEqual(['src/huge.ts']);
+    expect(gated.skippedPaths).toEqual([]);
+  });
+
+  it('refuses a generation whose every admitted file is secret-bearing', async () => {
+    const root = await repo({ 'src/seeded.ts': seeded });
+    const { store, writes } = fakeStore();
+    const refused = await buildStructuralGeneration({ store, identity, repositoryRoot: root, files: ['src/seeded.ts'] });
+    expect(refused).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    if (refused.ok) throw new Error('unreachable');
+    expect(refused.error.message).toContain('secret-bearing');
+    expect(refused.error.details).toEqual({
+      files: [],
+      skippedPaths: ['src/seeded.ts'],
+      skippedReasons: { 'src/seeded.ts': 'secret-bearing' },
+    });
+    expect(writes).toEqual([]);
   });
 });
 

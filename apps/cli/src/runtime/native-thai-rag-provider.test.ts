@@ -1,8 +1,10 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { access, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { promisify } from 'node:util';
 import {
   canonicalManifestId,
   computeTreeOid,
@@ -33,6 +35,7 @@ import {
 } from '@unified-mpc/thai-rag';
 import { NativeThaiRagProviderDriver, codeIndexVectorsFromEnv, indexCallTimeoutFromEnv, publicationTiesToPlan, releaseLaneAcrossManagers } from './native-thai-rag-provider.js';
 
+const execFileAsync = promisify(execFile);
 const roots: string[] = [];
 const workspaceId = '11111111-1111-4111-8111-111111111111';
 const recoveredWorkspaceId = '22222222-2222-4222-8222-222222222222';
@@ -4733,6 +4736,95 @@ describe('canonical code_index source identity (#210 §13)', () => {
     expect(demandCalls(calls)[0]).toMatchObject({
       expected_paths: { 'src/a.ts': HELLO_HASH },
     });
+    await driver.stop();
+  });
+
+  it('refuses an absent-binding full index over a tracked secret file (#137)', async () => {
+    const dataRoot = await tempRoot();
+    const workspaceRoot = await tempRoot();
+    await write(workspaceRoot, 'src/a.ts', HELLO);
+    await write(workspaceRoot, 'src/seeded.ts', 'export const key = "AKIAIOSFODNN7EXAMPLE";\n');
+    await execFileAsync('git', ['init', '-q'], { cwd: workspaceRoot });
+    await execFileAsync('git', ['add', '-A'], { cwd: workspaceRoot });
+    const calls: CapturedCall[] = [];
+    const driver = createCanonicalDriver({
+      dataRoot,
+      workspaceRoot,
+      calls,
+      source: null as { readonly canonicalRef: string; readonly expectedRepositoryIds: readonly string[] | null } | null,
+    });
+    await startCanonicalDriver(driver, dataRoot);
+
+    const result = await driver.call('code_index', {
+      workspace_id: workspaceId,
+      workspace_path: workspaceRoot,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe('PERMISSION_DENIED');
+    expect(result.error.details).toMatchObject({
+      reason: 'secret_path_refused',
+      path: 'src/seeded.ts',
+    });
+    expect(demandCalls(calls)).toHaveLength(0);
+    await driver.stop();
+  });
+
+  it('does not restart a lost index job over a now-secret file (#137)', async () => {
+    const dataRoot = await tempRoot();
+    const workspaceRoot = await tempRoot();
+    await write(workspaceRoot, 'src/a.ts', HELLO);
+    await seedSource(dataRoot, [{ path: 'src/a.ts', contentHash: HELLO_HASH }]);
+    const calls: CapturedCall[] = [];
+    const deltaStarts: Readonly<Record<string, unknown>>[] = [];
+    const restartStarts: Readonly<Record<string, unknown>>[] = [];
+    const driver = createCanonicalDriver({
+      dataRoot,
+      workspaceRoot,
+      calls,
+      handshake: { ...cancellableHandshake(), revision_manifest: true, expected_hash_fence: true },
+      includeCancelIndex: true,
+      indexJobPollMs: 10,
+      onCodeIndex: async (args) => {
+        if (args.max_files !== undefined) return success('code_index', { status: 'ok', indexed: 3 });
+        if (args.mode === 'delta') {
+          deltaStarts.push(args);
+          // The secret lands after admission planned cleanly, inside the restart window.
+          await write(workspaceRoot, 'src/a.ts', 'export const key = "AKIAIOSFODNN7EXAMPLE";\n');
+          return success('code_index', {
+            status: 'ok',
+            data: { status: 'running', job_id: 'idx_secret_1', workspace_id: workspaceId },
+          });
+        }
+        restartStarts.push(args);
+        return success('code_index', {
+          status: 'ok',
+          data: { status: 'running', job_id: 'idx_secret_2', workspace_id: workspaceId },
+        });
+      },
+      onTool: (tool, args) => {
+        if (tool !== 'index_status') return success(tool);
+        if (args.job_id === 'idx_secret_1') return structuredFailure('index job is unknown');
+        return success('index_status', {
+          status: 'ok',
+          data: {
+            status: 'done',
+            job_id: args.job_id,
+            workspace_id: workspaceId,
+            result: { status: 'ok', indexed: 1 },
+          },
+        });
+      },
+    });
+    await startCanonicalDriver(driver, dataRoot);
+    await driver.call('pre_edit_context', {
+      workspace_id: workspaceId,
+      file_path: 'src/a.ts',
+    }).catch(() => undefined);
+    await expect.poll(() => deltaStarts.length, { timeout: 2000 }).toBe(1);
+    // The monitor sees the lost job within a poll or two; the restart must refuse instead.
+    await new Promise((resolve) => { setTimeout(resolve, 300); });
+    expect(restartStarts).toHaveLength(0);
     await driver.stop();
   });
 

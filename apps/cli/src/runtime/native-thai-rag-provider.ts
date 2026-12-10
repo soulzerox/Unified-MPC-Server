@@ -18,7 +18,7 @@ import {
 } from '@unified-mpc/extensions';
 import { parseBooleanSetting, parseIntegerSetting } from '@unified-mpc/shared';
 import { redactDiagnosticText } from '@unified-mpc/application';
-import { MAX_STRUCTURAL_FILE_BYTES, buildIndexHandoffRequest, classifySecretMaterial, verifyIndexHandoffPublication } from '@unified-mpc/code-intelligence';
+import { MAX_STRUCTURAL_FILE_BYTES, buildIndexHandoffRequest, classifySecretMaterial, discoverStructuralFiles, verifyIndexHandoffPublication } from '@unified-mpc/code-intelligence';
 import {
   CanonicalManifestStore,
   CanonicalRefStore,
@@ -869,7 +869,16 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         return canonicalSourceInvalid(error);
       }
     }
-    if (source === null) return ok({ binding: 'absent', fence: 'none' });
+    if (source === null) {
+      // Full request with no canonical source: no view will ever enumerate candidates, so the
+      // tracked-file enumeration is the only check that can fire (#137). Scoped paths were
+      // already classified at entry.
+      if (requestedPaths.length === 0) {
+        const trackedSecret = await this.trackedSecretPath(workspace.rootPath);
+        if (trackedSecret !== null) return secretPathRefused(trackedSecret);
+      }
+      return ok({ binding: 'absent', fence: 'none' });
+    }
     let resolution: CanonicalSourceResolution;
     try {
       resolution = await resolveCanonicalSourceIdentity(
@@ -883,13 +892,23 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     } catch (error: unknown) {
       return canonicalSourceInvalid(error);
     }
-    if (resolution.status === 'absent') return ok({ binding: 'absent', fence: 'none' });
+    if (resolution.status === 'absent') {
+      if (requestedPaths.length === 0) {
+        const trackedSecret = await this.trackedSecretPath(workspace.rootPath);
+        if (trackedSecret !== null) return secretPathRefused(trackedSecret);
+      }
+      return ok({ binding: 'absent', fence: 'none' });
+    }
     try {
       if (resolution.status === 'goal_unadmitted') {
         // An unadmitted Goal cannot resolve its logical view (admission fails
         // closed), so a scoped request hashes the live paths and only the
         // overlay tombstones are declared; a full request declares them too.
         const tombstones = goalWorkspaceId === null ? [] : await this.goalTombstones(goalWorkspaceId);
+        if (requestedPaths.length === 0) {
+          const trackedSecret = await this.trackedSecretPath(workspace.rootPath);
+          if (trackedSecret !== null) return secretPathRefused(trackedSecret);
+        }
         const fence = await this.buildCanonicalFence(workspace.rootPath, requestedPaths, null, tombstones);
         return ok({
           binding: 'goal_unadmitted',
@@ -911,10 +930,13 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
           canonicalRef: source.canonicalRef,
           baseEntries: manifest.entries,
         });
-        const viewSecret = await this.secretBearingPath(workspace.rootPath, [...view.keys()]);
-        if (viewSecret !== null) return secretPathRefused(viewSecret);
         const tombstones = await this.goalTombstones(goalWorkspaceId);
         const fence = await this.buildCanonicalFence(workspace.rootPath, requestedPaths, view, tombstones);
+        // Classified after the fence hashed the same candidates, so the check reads the bytes
+        // closest to what the child will scan. A writer racing the child scan itself remains
+        // a residual window no Unified-side check can close without child cooperation.
+        const viewSecret = await this.secretBearingPath(workspace.rootPath, [...view.keys()]);
+        if (viewSecret !== null) return secretPathRefused(viewSecret);
         // A Goal's worktree may be dirty because the overlay records the
         // changed bytes. When it does not — no entry yet for a change, an
         // addition, or a tombstone that was never recorded — the logical view
@@ -940,19 +962,22 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       const view = sameRevision
         ? new Map(manifest.entries.map((entry) => [entry.path, entry.contentHash] as const))
         : null;
-      // A full request on a dirty/different-revision checkout has no view to enumerate; its
-      // candidates are the requested paths only (checked above), and untracked files there
-      // rely on the child's own sensitive-path skip — a documented ceiling, not a claim.
-      if (view !== null) {
-        const viewSecret = await this.secretBearingPath(workspace.rootPath, [...view.keys()]);
-        if (viewSecret !== null) return secretPathRefused(viewSecret);
-      }
       const fence = await this.buildCanonicalFence(
         workspace.rootPath,
         requestedPaths,
         view,
         evidence?.deletedPaths ?? [],
       );
+      // Post-fence classification (see the Goal branch): view candidates when a view exists,
+      // otherwise the tracked enumeration for a full request. A dirty/different-revision full
+      // request has no view to enumerate; untracked files there remain a documented ceiling
+      // (the child walks them; only its own sensitive-path skip answers).
+      const postFenceSecret = view !== null
+        ? await this.secretBearingPath(workspace.rootPath, [...view.keys()])
+        : requestedPaths.length === 0
+          ? await this.trackedSecretPath(workspace.rootPath)
+          : null;
+      if (postFenceSecret !== null) return secretPathRefused(postFenceSecret);
       // Only a clean checkout exactly on the manifest commit contains the
       // revision's bytes. A path that drifted from the manifest between the
       // evidence probe and the fence disproves the same claim, so all three
@@ -995,6 +1020,19 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       // plain checkout; the call still indexes, just unanchored.
       return null;
     }
+  }
+
+  /**
+   * #137: the first tracked file (git index) whose live bytes classify secret-bearing, for
+   * requests that have no view/requested candidate set to enumerate (absent binding,
+   * unadmitted Goal, dirty full request, provider-loss restart). Discovery failing (e.g. a
+   * non-git workspace) is "not checked here", like every other unchecked candidate: the
+   * child's own skip policy answers, and an untracked secret file remains outside this net.
+   */
+  private async trackedSecretPath(rootPath: string): Promise<string | null> {
+    const discovered = await discoverStructuralFiles({ repositoryRoot: rootPath });
+    if (!discovered.ok) return null;
+    return this.secretBearingPath(rootPath, [...discovered.value.files, ...discovered.value.skippedPaths]);
   }
 
   /**
@@ -1414,6 +1452,16 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
   ): Promise<string | undefined> {
     const rootPath = this.workspaceRoots.get(workspaceId);
     if (rootPath === undefined) return undefined;
+    // #137: a restart replays `code_index` with no fence, bypassing the plan funnel entirely.
+    // Re-classify before the child call (stored fence keys, else tracked files) and abandon
+    // the restart on a hit — the monitor then fails the job visibly instead of persisting a
+    // secret the original plan would have refused.
+    const stored = this.canonicalIndexRecords.get(jobId);
+    const storedSecret = stored?.expectedPaths === undefined
+      ? null
+      : await this.secretBearingPath(rootPath, Object.keys(stored.expectedPaths));
+    const restartSecret = storedSecret ?? await this.trackedSecretPath(rootPath);
+    if (restartSecret !== null) return undefined;
     const args = {
       workspace_path: path.resolve(rootPath),
       workspace_id: workspaceId,

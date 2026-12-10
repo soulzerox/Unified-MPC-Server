@@ -47,7 +47,6 @@ import {
 import { GitAdapter, type GitPublishCredentialDeployment } from '@unified-mpc/git';
 import { AuditService, decodeActivityTargetReference } from '@unified-mpc/audit';
 import {
-  CODE_INTELLIGENCE_CAPABILITY_ID,
   createPlatformCapabilitySet,
   type LocalCapabilityService,
   type ShellCapabilityBackend,
@@ -161,6 +160,7 @@ import { startPublishCredentialSweep } from './publish-credential-sweep.js';
 import { resolvePublishCredentialDeployment } from '../commands/publish-credential.js';
 import { DEFAULT_STRUCTURAL_REF } from '../commands/code-intelligence.js';
 import { resolveStructuralIdentity } from './structural-identity.js';
+import { structuralHolderForWorkspace } from './structural-holder.js';
 import { runStructuralImpact } from './structural-impact.js';
 import { runStructuralReview } from './structural-review.js';
 import type { AuthorizationMode, UnifiedRuntimeAdmissionIdentity, HostMutationApprovalRequest, DeferredHandleRecorder, DeferredSettlementRecorder } from '@unified-mpc/mcp-server';
@@ -1897,7 +1897,9 @@ export function createStdioMcpRuntime(
             store,
             references: store,
             identity: identity.value,
-            holder: { kind: 'capability', id: CODE_INTELLIGENCE_CAPABILITY_ID },
+            // #131: a goal workspace's reads pin as the goal, so retention deletion observes
+            // the goal reference instead of an anonymous capability read.
+            holder: structuralHolderForWorkspace(await workspaceRepository.get(input.workspaceId)),
             request,
           });
           if (!answer.ok) {
@@ -2091,7 +2093,7 @@ export function createStdioMcpRuntime(
               store,
               references: store,
               identity: identity.value,
-              holder: { kind: 'capability', id: CODE_INTELLIGENCE_CAPABILITY_ID },
+              holder: structuralHolderForWorkspace(await workspaceRepository.get(input.workspaceId)),
               request,
               // File-scoped: never load a whole generation for three one-file answers,
               // and never trip the store's file cap on a large repository.

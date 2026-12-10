@@ -126,7 +126,7 @@ export interface Migration {
  * than duplicating a migration literal. Adding a newer migration without
  * advancing this value intentionally keeps those tests red.
  */
-export const CURRENT_SCHEMA_MIGRATION_ID = '055_structural_generation_references' as const;
+export const CURRENT_SCHEMA_MIGRATION_ID = '056_goal_structural_generation_pins' as const;
 
 export const INITIAL_MIGRATION_SQL = `
 CREATE TABLE IF NOT EXISTS workspaces (

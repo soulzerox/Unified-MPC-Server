@@ -345,6 +345,7 @@ export interface CliDependencies {
   structuralRetentionSweep?(input: {
     readonly keep: number;
     readonly apply: boolean;
+    readonly deletePolicyStale?: boolean;
   }): Promise<StructuralRetentionSweepReport>;
   structuralImpact?(input: {
     readonly path: string;
@@ -1681,6 +1682,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
         deletion: store,
         keep: input.keep,
         apply: input.apply,
+        ...(input.deletePolicyStale === undefined ? {} : { deletePolicyStale: input.deletePolicyStale }),
         // #131: reconcile orphaned goal pins before planning — terminal or missing
         // goals release, active goals keep, lookup failures keep (recorded by the sweep).
         goalPins: {

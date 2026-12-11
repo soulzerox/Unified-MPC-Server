@@ -360,6 +360,8 @@ export interface StructuralRetentionSweepRepository {
   readonly blocked: number;
   /** In the inspected page with a secret-policy stamp that is not current (#137); informational, deletions unchanged. */
   readonly policyStale: number;
+  /** Policy-stale generations this pass deleted under `deletePolicyStale`. Zero unless opted in and applied. */
+  readonly deletedPolicyStale: number;
   /** Deletions this pass actually completed. Zero on a dry run. */
   readonly deleted: number;
   /** `generationId: message` for every deletion the store or the reference source refused. */
@@ -392,6 +394,14 @@ export interface SweepStructuralGenerationRetentionInput {
   readonly keep: number;
   /** Nothing is removed unless this is exactly `true`. */
   readonly apply: boolean;
+  /**
+   * Opt-in (#137): also delete policy-stale generations the plan did not name droppable —
+   * including inside the keep window — still reference-guarded at delete time. Only takes
+   * effect with `apply: true`. Deleted evidence rebuilds only when its commit is checked
+   * out and re-indexed; the sweep itself walks the store, not checkouts, so it cannot
+   * re-index. Default false: stale generations are only named, never removed, by policy.
+   */
+  readonly deletePolicyStale?: boolean;
   /**
    * Optional orphan-goal-pin reconciliation (#131): when present, pins of terminal
    * or missing goals are released before planning, so a leaked pin a terminal
@@ -527,8 +537,11 @@ export async function sweepStructuralGenerationRetention(
 
     const failures: string[] = [];
     let deleted = 0;
+    let deletedPolicyStale = 0;
     if (input.apply) {
+      const droppableIds = new Set<string>();
       for (const generation of plan.value.droppable) {
+        droppableIds.add(generation.generationId);
         const removal = await deleteStructuralGeneration({
           deletion,
           references: input.references,
@@ -538,6 +551,21 @@ export async function sweepStructuralGenerationRetention(
         if (removal.ok) deleted += 1;
         else failures.push(`${generation.generationId}: ${removal.error.message}`);
       }
+      if (input.deletePolicyStale === true) {
+        // Past-window stale generations are already above (counted as droppable deletions);
+        // this pass only adds the ones the keep window would otherwise have spared.
+        for (const generation of plan.value.policyStale) {
+          if (droppableIds.has(generation.generationId)) continue;
+          const removal = await deleteStructuralGeneration({
+            deletion,
+            references: input.references,
+            repositoryId: repository.repositoryId,
+            generationId: generation.generationId,
+          });
+          if (removal.ok) deletedPolicyStale += 1;
+          else failures.push(`${generation.generationId}: ${removal.error.message}`);
+        }
+      }
     }
 
     repositories.push({
@@ -546,6 +574,7 @@ export async function sweepStructuralGenerationRetention(
       droppable: plan.value.droppable.length,
       blocked: plan.value.blocked.length,
       policyStale: plan.value.policyStale.length,
+      deletedPolicyStale,
       deleted,
       failures,
       truncated: plan.value.truncated,

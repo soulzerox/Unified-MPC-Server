@@ -589,6 +589,42 @@ describe('sweepStructuralGenerationRetention', () => {
     }
   });
 
+  it('deletes policy-stale generations inside the keep window only when opted in and applied (#137)', async () => {
+    // `four` is unstamped, hence entirely policy-stale: kept g0/g1, droppable g2, blocked g3.
+    const run = async (input: { apply: boolean; deletePolicyStale?: boolean }): Promise<{
+      entry: (Awaited<ReturnType<typeof sweepStructuralGenerationRetention>> & { ok: true })['value']['repositories'][number];
+      calls: { repositoryId: string; generationId: string }[];
+    }> => {
+      const { store } = fakeStore(four);
+      const { references } = fakeReferences([generation(3).generationId]);
+      const { inventory: repositories } = inventory(['repo-a']);
+      const { deletion, calls } = fakeDeletionPort();
+      const result = await sweepStructuralGenerationRetention({
+        inventory: repositories, store, references, deletion, keep: 2, ...input,
+      });
+      if (!result.ok) throw new Error(result.error.message);
+      return { entry: result.value.repositories[0]!, calls };
+    };
+
+    const optedIn = await run({ apply: true, deletePolicyStale: true });
+    // g2 deletes as droppable; stale g0/g1 delete under the opt-in; pinned stale g3 is
+    // refused by the reference re-check before the deletion port is ever called, and recorded.
+    expect(optedIn.entry).toMatchObject({ kept: 2, droppable: 1, deleted: 1, deletedPolicyStale: 2 });
+    expect(optedIn.entry.failures).toHaveLength(1);
+    expect(optedIn.entry.failures[0]).toContain(generation(3).generationId);
+    expect(optedIn.calls.map((call) => call.generationId)).toEqual([
+      generation(2).generationId, generation(0).generationId, generation(1).generationId,
+    ]);
+
+    const defaulted = await run({ apply: true });
+    expect(defaulted.entry).toMatchObject({ deleted: 1, deletedPolicyStale: 0 });
+    expect(defaulted.calls.map((call) => call.generationId)).toEqual([generation(2).generationId]);
+
+    const dryRun = await run({ apply: false, deletePolicyStale: true });
+    expect(dryRun.entry).toMatchObject({ deleted: 0, deletedPolicyStale: 0 });
+    expect(dryRun.calls).toEqual([]);
+  });
+
   it('releases terminal-goal pins before planning so their generations delete in the same pass (#131)', async () => {
     const { store } = fakeStore(four);
     // Mutable reference set: the fake registry's release actually unpins, like the SQL store.

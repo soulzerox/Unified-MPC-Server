@@ -355,6 +355,21 @@ describe('structural secret gate', () => {
     expect(gated.skippedReasons).toEqual({ 'src/seeded.ts': 'secret-bearing' });
   });
 
+  it('builds a generation admitting a suppressed secret-shaped file (#137 settings source wired through build)', async () => {
+    const root = await repo({ 'docs/example.ts': seeded });
+    const { store, writes } = fakeStore();
+    const built = await buildStructuralGeneration({
+      store,
+      identity,
+      repositoryRoot: root,
+      files: ['docs/example.ts'],
+      secretSuppressions: [{ path: 'docs/example.ts', kinds: ['aws-access-key'] }],
+    });
+    if (!built.ok) throw new Error(built.error.message);
+    expect(writes[0]?.records.map((entry) => entry.path)).toEqual(['docs/example.ts']);
+    expect(writes[0]?.skippedPaths ?? []).not.toContain('docs/example.ts');
+  });
+
   it('admits a file it cannot decode, so extraction keeps its refusal', async () => {
     const root = await repo({ 'src/a.ts': 'export const a = 1;\n' });
     await writeFile(join(root, 'src/binary.ts'), Buffer.from([0xff, 0xfe, 0x41]));

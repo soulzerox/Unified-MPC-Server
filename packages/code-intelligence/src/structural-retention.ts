@@ -1,6 +1,7 @@
 import type { AppError, Result } from '@unified-mpc/domain';
 import { appError, err, isAppErrorCode, ok } from '@unified-mpc/domain';
 
+import { secretClassificationPolicyFingerprint } from './secret-classification.js';
 import type { StructuralGenerationInventory } from './structural-inventory.js';
 import type { StructuralGeneration, StructuralRecordStore } from './structural-record-store.js';
 
@@ -122,6 +123,15 @@ export interface StructuralRetentionPlan {
   readonly droppable: readonly StructuralGeneration[];
   /** Past the keep window but still referenced, in store order. They stay. */
   readonly blocked: readonly StructuralGeneration[];
+  /**
+   * Generations in the page whose secret-policy stamp is not the current policy's (#137):
+   * stamped under an older policy (SOURCE_POLICY_CHANGED) or not stamped at all — "policy
+   * unknown", never "policy clean". Informational only: a stale generation inside the keep
+   * window stays kept, and droppable/blocked are unchanged. Naming them here makes legacy
+   * and pre-policy-change evidence visible to the sweep instead of silently inheriting
+   * yesterday's secret verdicts; reclassification itself stays with re-indexing.
+   */
+  readonly policyStale: readonly StructuralGeneration[];
   /**
    * True when the store returned a full page, so more generations *may* exist beyond it.
    *
@@ -245,11 +255,13 @@ export async function planStructuralGenerationRetention(
     (answer.value ? blocked : droppable).push(candidate);
   }
 
+  const currentPolicy = secretClassificationPolicyFingerprint();
   return ok({
     repositoryId: input.repositoryId,
     keep: page.value.slice(0, keep.value),
     droppable,
     blocked,
+    policyStale: page.value.filter((generation) => generation.secretPolicyFingerprint !== currentPolicy),
     truncated: page.value.length === limit,
   });
 }
@@ -346,6 +358,8 @@ export interface StructuralRetentionSweepRepository {
   readonly droppable: number;
   /** Past the window but still referenced, so the sweep left them alone. */
   readonly blocked: number;
+  /** In the inspected page with a secret-policy stamp that is not current (#137); informational, deletions unchanged. */
+  readonly policyStale: number;
   /** Deletions this pass actually completed. Zero on a dry run. */
   readonly deleted: number;
   /** `generationId: message` for every deletion the store or the reference source refused. */
@@ -531,6 +545,7 @@ export async function sweepStructuralGenerationRetention(
       kept: plan.value.keep.length,
       droppable: plan.value.droppable.length,
       blocked: plan.value.blocked.length,
+      policyStale: plan.value.policyStale.length,
       deleted,
       failures,
       truncated: plan.value.truncated,

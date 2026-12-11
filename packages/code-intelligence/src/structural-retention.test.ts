@@ -13,6 +13,7 @@ import type {
   StructuralGeneration,
   StructuralRecordStore,
 } from './structural-record-store.js';
+import { secretClassificationPolicyFingerprint } from './secret-classification.js';
 import type { StructuralGenerationDeletion, StructuralReferenceSource } from './structural-retention.js';
 import {
   MAX_RETENTION_KEEP,
@@ -96,6 +97,35 @@ describe('planStructuralGenerationRetention', () => {
     expect(plan.value.blocked).toEqual([]);
     expect(plan.value.truncated).toBe(false);
     expect(calls).toEqual([{ repositoryId: 'repo', limit: 10 }]);
+  });
+
+  it('names generations whose secret-policy stamp is not current as policyStale, without changing keep/droppable (#137)', async () => {
+    const current = { ...generation(3), secretPolicyFingerprint: secretClassificationPolicyFingerprint() };
+    const olderPolicy = { ...generation(2), secretPolicyFingerprint: `sha256:${'a'.repeat(64)}` };
+    const unstamped = generation(1);
+    const { store } = fakeStore([current, olderPolicy, unstamped]);
+    const { references } = fakeReferences();
+    const plan = await planStructuralGenerationRetention({ store, repositoryId: 'repo', keep: 2, limit: 10, references });
+    if (!plan.ok) throw new Error(plan.error.message);
+
+    // Absent stamp = policy unknown (stale); older stamp = SOURCE_POLICY_CHANGED (stale).
+    expect(plan.value.policyStale.map((entry) => entry.generationId)).toEqual([olderPolicy.generationId, unstamped.generationId]);
+    // Informational only: the stale generation inside the keep window stays kept.
+    expect(plan.value.keep.map((entry) => entry.generationId)).toEqual([current.generationId, olderPolicy.generationId]);
+    expect(plan.value.droppable.map((entry) => entry.generationId)).toEqual([unstamped.generationId]);
+  });
+
+  it('reports no policyStale when every generation carries the current stamp (#137)', async () => {
+    const stamped = secretClassificationPolicyFingerprint();
+    const { store } = fakeStore([
+      { ...generation(2), secretPolicyFingerprint: stamped },
+      { ...generation(1), secretPolicyFingerprint: stamped },
+    ]);
+    const { references } = fakeReferences();
+    const plan = await planStructuralGenerationRetention({ store, repositoryId: 'repo', keep: 1, limit: 10, references });
+    if (!plan.ok) throw new Error(plan.error.message);
+
+    expect(plan.value.policyStale).toEqual([]);
   });
 
   it('blocks a candidate that something still references', async () => {

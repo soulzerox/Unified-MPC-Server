@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 /**
  * Pre-persistence secret classification (#131 addendum, #137 seed).
  *
@@ -102,4 +104,30 @@ export function classifySecretMaterial(contents: string): SecretClassification {
   if (hasGenericCredentialAssignment(contents)) kinds.push('generic-credential-assignment');
   if (kinds.length === 0) return { classification: 'clean' };
   return { classification: 'secret-bearing', kinds: [...kinds].sort() };
+}
+
+/**
+ * Classifier policy version (#137): bump on ANY behavior change to the patterns
+ * or the generic-assignment scan — including thresholds that are not part of a
+ * pattern source — so a fingerprint mismatch always means "reclassify".
+ */
+export const SECRET_CLASSIFICATION_POLICY_VERSION = 1;
+
+/**
+ * The fingerprint of the classification policy above: sha256 over the version,
+ * every kind pattern (source + flags) and the generic-assignment constants.
+ * Generations stamp it at write time so a later policy change is detectable
+ * as SOURCE_POLICY_CHANGED instead of silently inheriting yesterday's verdicts
+ * (#137 cross-mode contract). Deterministic: same module → same fingerprint.
+ */
+export function secretClassificationPolicyFingerprint(): string {
+  const material = [
+    'secret-classification-policy',
+    `v${SECRET_CLASSIFICATION_POLICY_VERSION}`,
+    ...SECRET_KIND_PATTERNS.map(([kind, pattern]) => `${kind}\0${pattern.source}\0${pattern.flags}`),
+    `generic-credential-assignment\0${GENERIC_CREDENTIAL_NAME.source}\0${GENERIC_CREDENTIAL_NAME.flags}`,
+    // Algorithm constants the patterns alone do not carry (value floor, type bound).
+    'min-value-length=8;type-bound=40;name-bound=64',
+  ].join('\n');
+  return `sha256:${createHash('sha256').update(material, 'utf8').digest('hex')}`;
 }

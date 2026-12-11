@@ -201,6 +201,7 @@ interface GenerationRow {
   readonly skipped_paths: string | null;
   readonly skipped_truncated: number;
   readonly skipped_reasons: string | null;
+  readonly secret_policy_fingerprint: string | null;
 }
 
 function invalid(message: string): Result<never> {
@@ -764,6 +765,11 @@ export class SqliteStructuralRecordStore
       ? reasons.value
       : Object.fromEntries(Object.entries(reasons.value).filter(([path]) => storedSkipped.includes(path)));
 
+    if (input.secretPolicyFingerprint !== undefined
+      && !/^sha256:[0-9a-f]{64}$/.test(input.secretPolicyFingerprint)) {
+      return invalid('structural secret policy fingerprint is not sha256:<64 hex>');
+    }
+
     const writtenAt = this.now().toISOString();
     const connection = this.database.connection;
     connection.exec('BEGIN IMMEDIATE;');
@@ -782,8 +788,9 @@ export class SqliteStructuralRecordStore
       connection.prepare(`
         INSERT INTO structural_record_generations (
           generation_id, repository_id, manifest_id, revision_id, commit_sha, tree_oid, ref,
-          schema_version, written_at, file_count, skipped_paths, skipped_truncated, skipped_reasons
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          schema_version, written_at, file_count, skipped_paths, skipped_truncated, skipped_reasons,
+          secret_policy_fingerprint
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         generationId,
         input.identity.repository_id,
@@ -798,6 +805,7 @@ export class SqliteStructuralRecordStore
         storedSkipped === undefined ? null : JSON.stringify(storedSkipped),
         skippedTruncated ? 1 : 0,
         storedReasons === undefined ? null : JSON.stringify(storedReasons),
+        input.secretPolicyFingerprint ?? null,
       );
 
       const insert = connection.prepare(`
@@ -828,6 +836,7 @@ export class SqliteStructuralRecordStore
       fileCount: input.records.length,
       ...(storedSkipped === undefined ? {} : { skippedPaths: storedSkipped, skippedTruncated }),
       ...(storedReasons === undefined ? {} : { skippedReasons: storedReasons }),
+      ...(input.secretPolicyFingerprint === undefined ? {} : { secretPolicyFingerprint: input.secretPolicyFingerprint }),
     });
   }
 
@@ -991,5 +1000,8 @@ function toGeneration(
       ? {}
       : { skippedPaths, skippedTruncated: generation.skipped_truncated === 1 }),
     ...(skippedReasons === undefined ? {} : { skippedReasons }),
+    ...(generation.secret_policy_fingerprint === null || generation.secret_policy_fingerprint === undefined
+      ? {}
+      : { secretPolicyFingerprint: generation.secret_policy_fingerprint }),
   };
 }

@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 
-import { classifySecretMaterial } from './secret-classification.js';
+import { classifySecretMaterial, secretClassificationPolicyFingerprint } from './secret-classification.js';
 import { extractStructuralRecords } from './structural-extractor.js';
 import { STRUCTURAL_SOURCE_EXTENSION } from './structural-source-pattern.js';
 import type {
@@ -331,6 +331,8 @@ export async function buildStructuralGeneration(
     identity: input.identity,
     records: records.value,
     ...coverage,
+    // #137: stamp which classifier policy produced this generation's secret skips.
+    secretPolicyFingerprint: secretClassificationPolicyFingerprint(),
   });
 }
 

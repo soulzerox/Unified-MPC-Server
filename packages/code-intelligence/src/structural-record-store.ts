@@ -99,6 +99,13 @@ export interface StructuralGeneration {
    * generation written before reasons existed has no answer.
    */
   readonly skippedReasons?: Readonly<Record<string, StructuralSkipReason>>;
+  /**
+   * Secret-classification policy fingerprint stamped at write (#137): which
+   * classifier version produced the secret skips above. Absent on generations
+   * written before stamping existed — "policy unknown", never "policy clean";
+   * a mismatch against the current fingerprint means SOURCE_POLICY_CHANGED.
+   */
+  readonly secretPolicyFingerprint?: string;
 }
 
 export interface StructuralFingerprint {
@@ -113,6 +120,8 @@ export interface WriteStructuralGenerationInput {
   readonly skippedPaths?: readonly string[];
   /** Why each skipped path was skipped; keys must be a subset of `skippedPaths`. */
   readonly skippedReasons?: Readonly<Record<string, StructuralSkipReason>>;
+  /** Classifier policy fingerprint for this write; `sha256:<64 hex>` when present. */
+  readonly secretPolicyFingerprint?: string;
 }
 
 /** The bounded evidence read, as one request. */

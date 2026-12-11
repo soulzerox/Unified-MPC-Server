@@ -26,6 +26,8 @@ import type {
 } from '@unified-mpc/code-intelligence/structural-inventory';
 import type {
   StructuralGenerationDeletion,
+  StructuralGoalPinHolder,
+  StructuralGoalPinInventory,
   StructuralReferenceHolder,
   StructuralReferenceRegistry,
   StructuralReferenceSource,
@@ -319,6 +321,7 @@ export class SqliteStructuralRecordStore
     StructuralGenerationDeletion,
     StructuralReferenceSource,
     StructuralReferenceRegistry,
+    StructuralGoalPinInventory,
     StructuralGenerationInventory
 {
   private readonly now: () => Date;
@@ -394,6 +397,25 @@ export class SqliteStructuralRecordStore
       return Promise.resolve(ok(Number(row.present) === 1));
     } catch (error) {
       return Promise.resolve(err(appError('INTERNAL_ERROR', `structural reference lookup failed: ${describe(error)}`)));
+    }
+  }
+
+  /** Every durable goal pin currently held, for retention-sweep reconciliation (#131). */
+  public listGoalPinHolders(): Promise<Result<readonly StructuralGoalPinHolder[]>> {
+    try {
+      const rows = this.database.connection.prepare(`
+        SELECT repository_id, generation_id, holder_id
+        FROM structural_generation_references
+        WHERE holder_kind = 'goal'
+        ORDER BY repository_id, generation_id, holder_id
+      `).all() as { readonly repository_id: string; readonly generation_id: string; readonly holder_id: string }[];
+      return Promise.resolve(ok(rows.map((row) => ({
+        repositoryId: row.repository_id,
+        generationId: row.generation_id,
+        goalId: row.holder_id,
+      }))));
+    } catch (error) {
+      return Promise.resolve(err(appError('INTERNAL_ERROR', `structural goal pin listing failed: ${describe(error)}`)));
     }
   }
 

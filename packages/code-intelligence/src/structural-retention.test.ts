@@ -559,6 +559,155 @@ describe('sweepStructuralGenerationRetention', () => {
     }
   });
 
+  it('releases terminal-goal pins before planning so their generations delete in the same pass (#131)', async () => {
+    const { store } = fakeStore(four);
+    // Mutable reference set: the fake registry's release actually unpins, like the SQL store.
+    const referenced = new Set([generation(3).generationId, generation(2).generationId]);
+    const references: StructuralReferenceSource = {
+      async isReferenced(generationId): Promise<Result<boolean>> {
+        return ok(referenced.has(generationId));
+      },
+    };
+    const { inventory: repositories } = inventory(['repo-a']);
+    const { deletion, calls } = fakeDeletionPort();
+    const releases: string[] = [];
+    const goalPins = {
+      inventory: {
+        async listGoalPinHolders(): Promise<Result<readonly { repositoryId: string; generationId: string; goalId: string }[]>> {
+          return ok([
+            { repositoryId: 'repo-a', generationId: generation(3).generationId, goalId: 'goal-terminal' },
+            { repositoryId: 'repo-a', generationId: generation(2).generationId, goalId: 'goal-active' },
+            { repositoryId: 'repo-a', generationId: generation(1).generationId, goalId: 'goal-unknown' },
+          ]);
+        },
+      },
+      dispositions: {
+        async goalPinDisposition(holder: { goalId: string }): Promise<Result<'keep' | 'release'>> {
+          if (holder.goalId === 'goal-terminal') return ok('release');
+          if (holder.goalId === 'goal-active') return ok('keep');
+          return err(appError('INTERNAL_ERROR', 'goal lookup down'));
+        },
+      },
+      registry: {
+        async release(input: { generationId: string; holder: { id: string } }): Promise<Result<{ pins: number }>> {
+          releases.push(`${input.generationId}:${input.holder.id}`);
+          referenced.delete(input.generationId);
+          return ok({ pins: 0 });
+        },
+        async acquire(): Promise<Result<{ pins: number }>> {
+          return ok({ pins: 1 });
+        },
+      },
+    };
+
+    const result = await sweepStructuralGenerationRetention({
+      inventory: repositories,
+      store,
+      references,
+      deletion,
+      keep: 2,
+      apply: true,
+      goalPins,
+    });
+    if (!result.ok) throw new Error(result.error.message);
+
+    expect(result.value.goalPinsReleased).toBe(1);
+    expect(result.value.goalPinsReleasable).toBe(1);
+    // A failed disposition lookup keeps its pin and is recorded, never silently released.
+    expect(result.value.goalPinFailures).toEqual([`${generation(1).generationId}: goal lookup down`]);
+    expect(releases).toEqual([`${generation(3).generationId}:goal-terminal`]);
+    // gen3 became droppable in this same pass; gen2 stays blocked by the active goal.
+    expect(calls).toEqual([{ repositoryId: 'repo-a', generationId: generation(3).generationId }]);
+    expect(result.value.repositories[0]).toMatchObject({ blocked: 1, deleted: 1 });
+  });
+
+  it('counts releasable goal pins on a dry run without releasing them (#131)', async () => {
+    const { store } = fakeStore(four);
+    const { references } = fakeReferences([generation(3).generationId]);
+    const { inventory: repositories } = inventory(['repo-a']);
+    const { deletion, calls } = fakeDeletionPort();
+    const releases: string[] = [];
+    const result = await sweepStructuralGenerationRetention({
+      inventory: repositories,
+      store,
+      references,
+      deletion,
+      keep: 2,
+      apply: false,
+      goalPins: {
+        inventory: {
+          async listGoalPinHolders(): Promise<Result<readonly { repositoryId: string; generationId: string; goalId: string }[]>> {
+            return ok([{ repositoryId: 'repo-a', generationId: generation(3).generationId, goalId: 'goal-terminal' }]);
+          },
+        },
+        dispositions: {
+          async goalPinDisposition(): Promise<Result<'keep' | 'release'>> {
+            return ok('release');
+          },
+        },
+        registry: {
+          async release(input: { generationId: string }): Promise<Result<{ pins: number }>> {
+            releases.push(input.generationId);
+            return ok({ pins: 0 });
+          },
+          async acquire(): Promise<Result<{ pins: number }>> {
+            return ok({ pins: 1 });
+          },
+        },
+      },
+    });
+    if (!result.ok) throw new Error(result.error.message);
+
+    expect(result.value.goalPinsReleased).toBe(0);
+    expect(result.value.goalPinsReleasable).toBe(1);
+    expect(releases).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(result.value.repositories[0]).toMatchObject({ blocked: 1, deleted: 0 });
+  });
+
+  it('records a throwing goal-pin disposition as keep instead of aborting the sweep (#131)', async () => {
+    const { store } = fakeStore(four);
+    const { references } = fakeReferences([generation(3).generationId]);
+    const { inventory: repositories } = inventory(['repo-a']);
+    const { deletion, calls } = fakeDeletionPort();
+    const result = await sweepStructuralGenerationRetention({
+      inventory: repositories,
+      store,
+      references,
+      deletion,
+      keep: 2,
+      apply: true,
+      goalPins: {
+        inventory: {
+          async listGoalPinHolders(): Promise<Result<readonly { repositoryId: string; generationId: string; goalId: string }[]>> {
+            return ok([{ repositoryId: 'repo-a', generationId: generation(3).generationId, goalId: 'goal-corrupt' }]);
+          },
+        },
+        dispositions: {
+          async goalPinDisposition(): Promise<Result<'keep' | 'release'>> {
+            throw new Error('goal row corrupt');
+          },
+        },
+        registry: {
+          async release(): Promise<Result<{ pins: number }>> {
+            throw new Error('release must not be reached');
+          },
+          async acquire(): Promise<Result<{ pins: number }>> {
+            return ok({ pins: 1 });
+          },
+        },
+      },
+    });
+    if (!result.ok) throw new Error(result.error.message);
+
+    expect(result.value.goalPinsReleased).toBe(0);
+    expect(result.value.goalPinFailures).toEqual([
+      `${generation(3).generationId}: goal pin disposition threw: goal row corrupt`,
+    ]);
+    // The pin stayed held: gen3 remained blocked, gen2 (droppable) still deleted.
+    expect(calls).toEqual([{ repositoryId: 'repo-a', generationId: generation(2).generationId }]);
+  });
+
   it('records a refused deletion and carries on with the remaining candidates', async () => {
     const { store } = fakeStore(four);
     const { references } = fakeReferences();

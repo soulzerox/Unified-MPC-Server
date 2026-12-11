@@ -1188,6 +1188,30 @@ describe('SqliteStructuralRecordStore reference registry', () => {
     }
   });
 
+  it('lists only goal holders for sweep reconciliation (#131)', async () => {
+    const { database, records } = registryStore();
+    try {
+      const written = await records.writeGeneration({ identity, records: [record()] });
+      if (!written.ok) throw new Error(written.error.message);
+      const generationId = written.value.generationId;
+      const goalHolder = { kind: 'goal' as const, id: 'goal-1' };
+
+      expect(await records.listGoalPinHolders()).toEqual(ok([]));
+      expect(await records.acquire({ repositoryId: 'repo', generationId, holder })).toEqual(ok({ pins: 1 }));
+      expect(await records.acquire({ repositoryId: 'repo', generationId, holder: goalHolder })).toEqual(ok({ pins: 1 }));
+
+      // Capability/project pins never appear: the sweep reconciles goal holders only.
+      expect(await records.listGoalPinHolders()).toEqual(ok([
+        { repositoryId: 'repo', generationId, goalId: 'goal-1' },
+      ]));
+
+      expect(await records.release({ repositoryId: 'repo', generationId, holder: goalHolder })).toEqual(ok({ pins: 0 }));
+      expect(await records.listGoalPinHolders()).toEqual(ok([]));
+    } finally {
+      database.close();
+    }
+  });
+
   it('refuses a pin on a generation that is not stored, and writes no row', async () => {
     const { database, records } = registryStore();
     try {

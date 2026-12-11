@@ -3,14 +3,16 @@ import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { GoalContinuationService } from '@unified-mpc/application';
+import { GoalContinuationService, type GoalSnapshot, type RunGoalResult } from '@unified-mpc/application';
 import { ScheduledContinuationService } from '@unified-mpc/application';
 import type { FileActor, GoalRequestCancellationPort, GoalTaskCancellationPort } from '@unified-mpc/application';
 import { appError, err, ok, type GoalTrackedTask, type Result, type ScheduledContinuationWorkerLiveness } from '@unified-mpc/domain';
-import { WorkspaceService, type Workspace } from '@unified-mpc/workspace';
+import { WorkspaceService, type CanonicalSourceIdentity, type Workspace } from '@unified-mpc/workspace';
+import { sweepStructuralGenerationRetention, type StructuralRetentionSweepReport } from '@unified-mpc/code-intelligence';
 import { SqliteDatabase } from './database.js';
 import { SqliteGoalRepository } from './goal-repository.js';
 import { SqliteWorkspaceRepository } from './workspace-repository.js';
+import { SqliteStructuralRecordStore } from './structural-record-repository.js';
 
 const temporaryRoots: string[] = [];
 
@@ -1674,6 +1676,120 @@ describe('durable goal continuation persistence', () => {
       });
       expect(cancelled).toMatchObject({ ok: true, value: { status: 'cancelled' } });
       expect(released).toEqual([`repo-1:${pin.generationId}:${created.value.goalId}`]);
+    } finally {
+      runtime.database.close();
+    }
+  });
+
+  it('cleanup of one goal never deletes a generation another goal still pins (#131 §18)', async () => {
+    const { filename, workspace } = await fixture();
+    const now = new Date('2026-08-26T00:00:00.000Z');
+    const runtime = await open(filename, workspace, () => now);
+    const store = new SqliteStructuralRecordStore(runtime.database);
+    // Real registry: checkpoint pins land in the same store retention reads.
+    const service = new GoalContinuationService(runtime.workspaces, runtime.repository, {
+      now: (): Date => now,
+      structuralReferences: store,
+    });
+    const identityFor = (commitChar: string): CanonicalSourceIdentity => ({
+      repository_id: 'repo-1',
+      manifest_id: 'manifest-1',
+      revision_id: `revision-${commitChar}`,
+      commit_sha: commitChar.repeat(40),
+      tree_oid: 'b'.repeat(40),
+      ref: 'refs/heads/main',
+    });
+    const writeGeneration = async (identity: CanonicalSourceIdentity): Promise<string> => {
+      const written = await store.writeGeneration({
+        identity,
+        records: [{
+          path: 'src/a.ts',
+          identity,
+          fingerprint: `sha256:${'c'.repeat(64)}`,
+          language: 'typescript',
+          symbols: [],
+          imports: [],
+        }],
+      });
+      if (!written.ok) throw new Error(written.error.message);
+      return written.value.generationId;
+    };
+    const sweep = async (): Promise<Result<StructuralRetentionSweepReport>> => sweepStructuralGenerationRetention({
+      inventory: store,
+      store,
+      references: store,
+      deletion: store,
+      keep: 1,
+      apply: true,
+      goalPins: {
+        inventory: store,
+        registry: store,
+        dispositions: {
+          goalPinDisposition: async (holder) => {
+            const goal = await runtime.repository.getById(holder.goalId);
+            return ok(goal === null || goal.status !== 'active' ? 'release' as const : 'keep' as const);
+          },
+        },
+      },
+    });
+    try {
+      const pinnedIdentity = identityFor('a');
+      const pinnedGenerationId = await writeGeneration(pinnedIdentity);
+      // A newer generation pushes the pinned one past the keep window.
+      await writeGeneration(identityFor('e'));
+      const pin = { repositoryId: 'repo-1', generationId: pinnedGenerationId };
+
+      const runAndPin = async (goalKey: string): Promise<{ created: RunGoalResult; checkpoint: GoalSnapshot }> => {
+        const created = await service.runGoal(actor('session-a'), { ...createRequest, goalKey });
+        if (!created.ok || created.value.leaseToken === undefined) throw new Error('goal create failed');
+        const checkpoint = await service.checkpointGoal(actor('session-a'), {
+          goalId: created.value.goalId,
+          leaseToken: created.value.leaseToken,
+          expectedRevision: created.value.revision,
+          currentPhase: 'implement',
+          summary: 'pin shared generation',
+          stepUpdates: [],
+          nextAction: 'continue',
+          blockers: [],
+          evidence: [],
+          structuralGenerationPins: [pin],
+        });
+        if (!checkpoint.ok) throw new Error('checkpoint failed');
+        return { created: created.value, checkpoint: checkpoint.value };
+      };
+      const first = await runAndPin(createRequest.goalKey);
+      const second = await runAndPin('second-goal');
+      await expect(store.isReferenced(pinnedGenerationId)).resolves.toEqual(ok(true));
+
+      // Finish the first goal: its pin releases, but the second goal still holds the generation.
+      const finishedFirst = await service.finishGoal(actor('session-a'), {
+        goalId: first.created.goalId,
+        leaseToken: first.created.leaseToken!,
+        expectedRevision: first.checkpoint.revision,
+        status: 'failed',
+        summary: 'terminal',
+        evidence: [],
+      });
+      expect(finishedFirst.ok).toBe(true);
+      const sweepAfterFirst = await sweep();
+      if (!sweepAfterFirst.ok) throw new Error(sweepAfterFirst.error.message);
+      expect(sweepAfterFirst.value.repositories[0]).toMatchObject({ blocked: 1, deleted: 0 });
+      await expect(store.hasGeneration({ identity: pinnedIdentity })).resolves.toEqual(ok(true));
+
+      // Finish the second goal: now unreferenced, the sweep deletes it.
+      const finishedSecond = await service.finishGoal(actor('session-a'), {
+        goalId: second.created.goalId,
+        leaseToken: second.created.leaseToken!,
+        expectedRevision: second.checkpoint.revision,
+        status: 'failed',
+        summary: 'terminal',
+        evidence: [],
+      });
+      expect(finishedSecond.ok).toBe(true);
+      const sweepAfterSecond = await sweep();
+      if (!sweepAfterSecond.ok) throw new Error(sweepAfterSecond.error.message);
+      expect(sweepAfterSecond.value.repositories[0]).toMatchObject({ droppable: 1, deleted: 1 });
+      await expect(store.hasGeneration({ identity: pinnedIdentity })).resolves.toEqual(ok(false));
     } finally {
       runtime.database.close();
     }

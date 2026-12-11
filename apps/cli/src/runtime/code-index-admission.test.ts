@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { err, ok } from '@unified-mpc/domain';
 import { SqliteDatabase, SqliteHeavyJobQueueRepository } from '@unified-mpc/storage';
@@ -14,6 +14,7 @@ const roots: string[] = [];
 const WORKSPACE_ID = 'repo-admission-test';
 
 afterEach(async (): Promise<void> => {
+  vi.restoreAllMocks();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
@@ -128,6 +129,63 @@ describe('runAdmittedCodeIndex (#131 item 13)', () => {
         run: async () => failure,
       });
       expect(result.ok).toBe(false);
+      const store = new SqliteHeavyJobQueueRepository(db, { heartbeatIntervalMs: 0 });
+      expect(store.listLive()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('cancels its queued row when the store throws between enqueue and grant (#131)', async () => {
+    const { db } = await database();
+    try {
+      vi.spyOn(SqliteHeavyJobQueueRepository.prototype, 'listLive').mockImplementation(() => {
+        throw new Error('store down');
+      });
+      await expect(runAdmittedCodeIndex({
+        database: db,
+        workspaceId: WORKSPACE_ID,
+        run: async () => ok('indexed'),
+      })).rejects.toThrow('store down');
+      vi.restoreAllMocks();
+      // Best-effort cleanup removed the queued row instead of stranding it for recovery.
+      const store = new SqliteHeavyJobQueueRepository(db, { heartbeatIntervalMs: 0 });
+      expect(store.listLive()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('does not mask the run outcome or leak the lease when settle throws (#131)', async () => {
+    const { db } = await database();
+    try {
+      vi.spyOn(SqliteHeavyJobQueueRepository.prototype, 'settle').mockImplementation(() => {
+        throw new Error('settle down');
+      });
+      const result = await runAdmittedCodeIndex({
+        database: db,
+        workspaceId: WORKSPACE_ID,
+        run: async () => ok('indexed'),
+      });
+      expect(result).toEqual(ok('indexed'));
+      vi.restoreAllMocks();
+      // The row itself is recovery-bound (heartbeat staleness), documented in the module:
+      // exactly one live row remains because settle never landed.
+      const store = new SqliteHeavyJobQueueRepository(db, { heartbeatIntervalMs: 0 });
+      expect(store.listLive().map((row) => row.state)).toEqual(['running']);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('settles failed and propagates when the run itself throws (#131)', async () => {
+    const { db } = await database();
+    try {
+      await expect(runAdmittedCodeIndex({
+        database: db,
+        workspaceId: WORKSPACE_ID,
+        run: async () => { throw new Error('run boom'); },
+      })).rejects.toThrow('run boom');
       const store = new SqliteHeavyJobQueueRepository(db, { heartbeatIntervalMs: 0 });
       expect(store.listLive()).toEqual([]);
     } finally {

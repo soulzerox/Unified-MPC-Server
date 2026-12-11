@@ -22,7 +22,9 @@ import {
  * The foreign-running check is a list-then-start sequence, so two CLI processes can still race
  * inside the window between the check and `start()` — the same residual class as the secret
  * gate's TOCTOU. What it closes is the sustained-overlap case: a server-side heavy job already
- * running when the CLI starts.
+ * running when the CLI starts. Store throws after enqueue cancel the owned row best-effort,
+ * and a settle throw never skips the in-process lease release or masks the run outcome; the
+ * row then lives only until heartbeat-staleness recovery reaps it.
  */
 export const CODE_INDEX_JOB_KIND = 'structural_code_index';
 
@@ -47,6 +49,7 @@ export async function runAdmittedCodeIndex<T>(input: AdmittedCodeIndexInput<T>):
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
   let settled = false;
+  let ownsQueuedRow = false;
   try {
     const enqueued = queue.enqueue({
       operationId,
@@ -72,6 +75,8 @@ export async function runAdmittedCodeIndex<T>(input: AdmittedCodeIndexInput<T>):
         { reason: 'operation_already_running', depth: enqueued.depth },
       ));
     }
+    ownsQueuedRow = true;
+    try {
     const foreign = store.listLive().find((row) => row.state === 'running'
       && row.operationId !== operationId
       && Date.now() - Date.parse(row.heartbeatAt) <= DEFAULT_HEAVY_JOB_HEARTBEAT_STALE_AFTER_MS);
@@ -98,9 +103,19 @@ export async function runAdmittedCodeIndex<T>(input: AdmittedCodeIndexInput<T>):
       if (settled) return;
       settled = true;
       // Settle the durable row before releasing capacity, so a concurrent CLI can never
-      // observe this job as still running after its slot frees.
-      queue.settle(lease.operationId, outcome, outcome);
-      controller.release(lease);
+      // observe this job as still running after its slot frees. A settle throw must not
+      // skip the in-process release or mask the run's own outcome: the row then lives
+      // only until heartbeat-staleness recovery reaps it (bounded, not silent).
+      try {
+        queue.settle(lease.operationId, outcome, outcome);
+      } catch {
+        // Recovery-bound: the stale-heartbeat sweep settles the row later.
+      }
+      try {
+        controller.release(lease);
+      } catch {
+        // Lease release is in-process bookkeeping; nothing durable to record.
+      }
     };
     try {
       const outcome = await input.run(abort.signal);
@@ -108,6 +123,19 @@ export async function runAdmittedCodeIndex<T>(input: AdmittedCodeIndexInput<T>):
       return outcome;
     } catch (error) {
       settleOnce('failed', grant.lease);
+      throw error;
+    }
+    } catch (error) {
+      // A store throw between enqueue and settle (listLive, drain, cancel) must not
+      // strand our queued row until recovery: cancel it best-effort, then rethrow
+      // the original failure. A settled row is never cancelled.
+      if (ownsQueuedRow && !settled) {
+        try {
+          queue.cancel(operationId);
+        } catch {
+          // Recovery-bound: the stale-heartbeat sweep settles the row later.
+        }
+      }
       throw error;
     }
   } finally {

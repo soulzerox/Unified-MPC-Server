@@ -19,3 +19,4 @@ export * from './bounded-input.js';
 export * from './code-graph-evidence.js';
 export * from './secret-classification.js';
 export * from './structural-overlay.js';
+export * from './structural-source-pattern.js';

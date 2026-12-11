@@ -161,6 +161,7 @@ import { resolvePublishCredentialDeployment } from '../commands/publish-credenti
 import { DEFAULT_STRUCTURAL_REF } from '../commands/code-intelligence.js';
 import { resolveStructuralIdentity } from './structural-identity.js';
 import { structuralHolderForWorkspace } from './structural-holder.js';
+import { structuralOverlayDelta, type ResolvedStructuralOverlayDelta } from './structural-overlay-delta.js';
 import { runStructuralImpact } from './structural-impact.js';
 import { runStructuralReview } from './structural-review.js';
 import type { AuthorizationMode, UnifiedRuntimeAdmissionIdentity, HostMutationApprovalRequest, DeferredHandleRecorder, DeferredSettlementRecorder } from '@unified-mpc/mcp-server';
@@ -1873,6 +1874,22 @@ export function createStdioMcpRuntime(
               message: `no structural generation is stored for ${ref}`,
             };
           }
+          // #131 §4: a goal workspace reads its logical view (shared base + overlay
+          // delta); a stale overlay refuses the query instead of answering from base.
+          const workspaceRow = await workspaceRepository.get(input.workspaceId);
+          let overlay: ResolvedStructuralOverlayDelta | null = null;
+          if (workspaceRow?.lifecycleKind === 'goal' && workspaceRow.goalId) {
+            const delta = await structuralOverlayDelta({
+              overlays: new GoalOverlayStore(path.join(dataPath, 'canonical')),
+              goalWorkspaceId: input.workspaceId,
+              rootPath: root,
+              identity: identity.value,
+            });
+            if (!delta.ok) {
+              return { ok: false as const, reason: 'error' as const, message: delta.error.message };
+            }
+            overlay = delta.value;
+          }
           const request: StructuralQueryRequest = input.query === 'symbols'
             ? {
                 query: 'symbols',
@@ -1901,8 +1918,9 @@ export function createStdioMcpRuntime(
             identity: identity.value,
             // #131: a goal workspace's reads pin as the goal, so retention deletion observes
             // the goal reference instead of an anonymous capability read.
-            holder: structuralHolderForWorkspace(await workspaceRepository.get(input.workspaceId)),
+            holder: structuralHolderForWorkspace(workspaceRow),
             request,
+            ...(overlay === null ? {} : { overlay }),
           });
           if (!answer.ok) {
             return { ok: false as const, reason: 'error' as const, message: answer.error.message };
@@ -2089,17 +2107,33 @@ export function createStdioMcpRuntime(
           if (!present.value) {
             return { ok: false as const, reason: 'no-generation' as const, message: `no structural generation is stored for ${ref}` };
           }
+          // #131 §4: goal workspaces read the overlay-merged logical view (see query site).
+          const workspaceRow = await workspaceRepository.get(input.workspaceId);
+          let overlay: ResolvedStructuralOverlayDelta | null = null;
+          if (workspaceRow?.lifecycleKind === 'goal' && workspaceRow.goalId) {
+            const delta = await structuralOverlayDelta({
+              overlays: new GoalOverlayStore(path.join(dataPath, 'canonical')),
+              goalWorkspaceId: input.workspaceId,
+              rootPath: root,
+              identity: identity.value,
+            });
+            if (!delta.ok) {
+              return { ok: false as const, reason: 'error' as const, message: delta.error.message };
+            }
+            overlay = delta.value;
+          }
           const generationId = structuralGenerationId(identity.value);
           const read = async (request: StructuralQueryRequest): Promise<StructuralQueryReport> => {
             const answer = await runStructuralQuery({
               store,
               references: store,
               identity: identity.value,
-              holder: structuralHolderForWorkspace(await workspaceRepository.get(input.workspaceId)),
+              holder: structuralHolderForWorkspace(workspaceRow),
               request,
               // File-scoped: never load a whole generation for three one-file answers,
               // and never trip the store's file cap on a large repository.
               paths: [normalized],
+              ...(overlay === null ? {} : { overlay }),
             });
             if (!answer.ok) throw new Error(answer.error.message);
             return composeStructuralQueryReport({ request, generationId, answer: answer.value });

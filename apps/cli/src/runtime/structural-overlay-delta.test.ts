@@ -100,7 +100,11 @@ describe('structuralOverlayDelta (#131 §4 step 2b)', () => {
 
     const result = await structuralOverlayDelta({ overlays, goalWorkspaceId: GOAL_WORKSPACE_ID, rootPath, identity });
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.message).toContain('does not match the resolved identity');
+    if (!result.ok) {
+      expect(result.error.message).toContain('does not match the resolved identity');
+      // Diff sites read this reason to skip the overlay for explicit other-ref heads.
+      expect(result.error.details).toMatchObject({ reason: 'overlay_base_mismatch' });
+    }
   });
 
   it('tombstones a secret-bearing changed file instead of extracting it', async () => {

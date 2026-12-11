@@ -41,8 +41,8 @@ export interface ResolvedStructuralOverlayDelta {
   readonly deletedPaths: readonly string[];
 }
 
-function stale(message: string): Result<never> {
-  return err(appError('INVALID_INPUT', `structural overlay refused: ${message}`));
+function stale(message: string, reason?: string): Result<never> {
+  return err(appError('INVALID_INPUT', `structural overlay refused: ${message}`, false, reason === undefined ? undefined : { reason }));
 }
 
 function normalizeOverlayPath(entryPath: string): string {
@@ -65,7 +65,7 @@ export async function structuralOverlayDelta(input: {
   if (overlay.baseCommitSha !== input.identity.commit_sha
     || overlay.baseTreeOid !== input.identity.tree_oid
     || overlay.baseManifestId !== input.identity.manifest_id) {
-    return stale(`overlay base (${overlay.baseCommitSha}/${overlay.baseTreeOid}/${overlay.baseManifestId}) does not match the resolved identity (${input.identity.commit_sha}/${input.identity.tree_oid}/${input.identity.manifest_id})`);
+    return stale(`overlay base (${overlay.baseCommitSha}/${overlay.baseTreeOid}/${overlay.baseManifestId}) does not match the resolved identity (${input.identity.commit_sha}/${input.identity.tree_oid}/${input.identity.manifest_id})`, 'overlay_base_mismatch');
   }
 
   const deletedPaths = new Set<string>();

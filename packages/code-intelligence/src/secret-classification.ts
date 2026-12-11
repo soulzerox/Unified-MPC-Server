@@ -99,6 +99,37 @@ function hasGenericCredentialAssignment(contents: string): boolean {
  * Classify one file's decoded text. Kinds are sorted and deduplicated so the answer is stable
  * regardless of how many times a pattern hits.
  */
+/**
+ * A scoped false-positive suppression (#137): for one exact repo-relative path, ignore the
+ * named kinds. Scoping is the point — a suppression never disables a rule class globally;
+ * the same kind on any other path still verdicts secret-bearing.
+ */
+export interface SecretSuppression {
+  /** Repo-relative path in the same form callers report skips (posix separators), exact match. */
+  readonly path: string;
+  readonly kinds: readonly SecretKind[];
+}
+
+/**
+ * Apply path-scoped suppressions to a verdict. Clean verdicts and non-matching paths
+ * pass through untouched (same object); suppressing every kind yields `clean`.
+ */
+export function suppressSecretKinds(
+  verdict: SecretClassification,
+  path: string,
+  suppressions: readonly SecretSuppression[] | undefined,
+): SecretClassification {
+  if (verdict.classification === 'clean' || suppressions === undefined || suppressions.length === 0) return verdict;
+  const suppressed = new Set<SecretKind>();
+  for (const suppression of suppressions) {
+    if (suppression.path !== path) continue;
+    for (const kind of suppression.kinds) suppressed.add(kind);
+  }
+  if (suppressed.size === 0) return verdict;
+  const kinds = verdict.kinds.filter((kind) => !suppressed.has(kind));
+  return kinds.length === 0 ? { classification: 'clean' } : { classification: 'secret-bearing', kinds };
+}
+
 export function classifySecretMaterial(contents: string): SecretClassification {
   const kinds: SecretKind[] = [];
   for (const [kind, pattern] of SECRET_KIND_PATTERNS) {

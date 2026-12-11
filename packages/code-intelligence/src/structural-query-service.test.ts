@@ -475,4 +475,49 @@ describe('runStructuralQuery', () => {
 
     expect(result).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
+
+  it('answers from the overlay-merged view: delta wins, tombstones vanish (#131 §4)', async () => {
+    const { store } = fakeStore([record('src/a.ts', ['alpha']), record('src/b.ts', ['beta'])]);
+    const { registry } = fakeRegistry();
+
+    const result = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      overlay: {
+        delta: [record('src/a.ts', ['alpha', 'gamma']), record('src/c.ts', ['delta'])],
+        deletedPaths: ['src/b.ts'],
+      },
+      request: { query: 'symbols', limit: 10 },
+    });
+
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toMatchObject({
+      items: [
+        { name: 'alpha', path: 'src/a.ts' },
+        { name: 'gamma', path: 'src/a.ts' },
+        { name: 'delta', path: 'src/c.ts' },
+      ],
+      truncated: false,
+    });
+  });
+
+  it('refuses the query when the overlay delta carries a different identity (#131 §4)', async () => {
+    const { store } = fakeStore([record('src/a.ts', ['alpha'])]);
+    const { registry } = fakeRegistry();
+    const stale = { ...record('src/a.ts', ['alpha']), identity: { ...identity, commit_sha: 'e'.repeat(40) } };
+
+    const result = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      overlay: { delta: [stale], deletedPaths: [] },
+      request: { query: 'symbols', limit: 10 },
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain('different identity');
+  });
 });

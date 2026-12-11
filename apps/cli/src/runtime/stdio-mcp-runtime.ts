@@ -2016,11 +2016,31 @@ export function createStdioMcpRuntime(
           if (!headIdentity.ok) {
             return { ok: false as const, reason: 'error' as const, message: headIdentity.error.message };
           }
+          // #131 §4 step 2c: goal workspaces diff their overlay-merged head; an
+          // explicit other-ref head simply has no overlay to apply.
+          const workspaceRow = await workspaceRepository.get(input.workspaceId);
+          let headOverlay: ResolvedStructuralOverlayDelta | null = null;
+          if (workspaceRow?.lifecycleKind === 'goal' && workspaceRow.goalId) {
+            const delta = await structuralOverlayDelta({
+              overlays: new GoalOverlayStore(path.join(dataPath, 'canonical')),
+              goalWorkspaceId: input.workspaceId,
+              rootPath: root,
+              identity: headIdentity.value,
+            });
+            if (!delta.ok) {
+              if (delta.error.details?.reason !== 'overlay_base_mismatch') {
+                return { ok: false as const, reason: 'error' as const, message: delta.error.message };
+              }
+            } else {
+              headOverlay = delta.value;
+            }
+          }
           const answer = await runStructuralImpact({
             store: new SqliteStructuralRecordStore(database),
             base: baseIdentity.value,
             head: headIdentity.value,
             limit: input.limit,
+            ...(headOverlay === null ? {} : { headOverlay }),
           });
           if (!answer.ok) {
             return { ok: false as const, reason: 'error' as const, message: answer.error.message };
@@ -2053,11 +2073,30 @@ export function createStdioMcpRuntime(
           if (!headIdentity.ok) {
             return { ok: false as const, reason: 'error' as const, message: headIdentity.error.message };
           }
+          // #131 §4 step 2c: goal workspaces review their overlay-merged head (see impact).
+          const workspaceRow = await workspaceRepository.get(input.workspaceId);
+          let headOverlay: ResolvedStructuralOverlayDelta | null = null;
+          if (workspaceRow?.lifecycleKind === 'goal' && workspaceRow.goalId) {
+            const delta = await structuralOverlayDelta({
+              overlays: new GoalOverlayStore(path.join(dataPath, 'canonical')),
+              goalWorkspaceId: input.workspaceId,
+              rootPath: root,
+              identity: headIdentity.value,
+            });
+            if (!delta.ok) {
+              if (delta.error.details?.reason !== 'overlay_base_mismatch') {
+                return { ok: false as const, reason: 'error' as const, message: delta.error.message };
+              }
+            } else {
+              headOverlay = delta.value;
+            }
+          }
           const answer = await runStructuralReview({
             store: new SqliteStructuralRecordStore(database),
             base: baseIdentity.value,
             head: headIdentity.value,
             limit: input.limit,
+            ...(headOverlay === null ? {} : { headOverlay }),
           });
           if (!answer.ok) {
             return { ok: false as const, reason: 'error' as const, message: answer.error.message };

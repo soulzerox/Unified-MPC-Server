@@ -3,10 +3,12 @@ import {
   changedPathsOf,
   diffStructuralGenerations,
   impactOf,
+  mergeStructuralOverlay,
   type ImpactReport,
   type StructuralChangeSet,
   type StructuralRecordStore,
 } from '@unified-mpc/code-intelligence';
+import type { ResolvedStructuralOverlayDelta } from './structural-overlay-delta.js';
 import { MAX_READ_LIMIT } from '@unified-mpc/storage';
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 
@@ -30,6 +32,12 @@ export async function runStructuralImpact(input: {
   readonly base: CanonicalSourceIdentity;
   readonly head: CanonicalSourceIdentity;
   readonly limit: number;
+  /**
+   * Goal-worktree overlay for the head side (#131 §4): merged over the loaded head
+   * generation (fenced to the head identity) before diffing and impact. The base
+   * side is a historical ref and never carries the worktree's overlay.
+   */
+  readonly headOverlay?: ResolvedStructuralOverlayDelta;
 }): Promise<Result<StructuralImpactResult>> {
   // Both sides are read whole: an incomplete page would answer a change set for a tree
   // neither generation claims, so the store's own page refusal is the ceiling here.
@@ -37,7 +45,18 @@ export async function runStructuralImpact(input: {
   if (!base.ok) return err(base.error);
   const head = await input.store.readEvidence({ identity: input.head, limit: MAX_READ_LIMIT });
   if (!head.ok) return err(head.error);
-  const changeSet = diffStructuralGenerations(base.value.records, head.value.records, { limit: input.limit });
+  let headRecords = head.value.records;
+  if (input.headOverlay !== undefined) {
+    const merged = mergeStructuralOverlay({
+      identity: input.head,
+      base: head.value.records,
+      delta: input.headOverlay.delta,
+      deletedPaths: input.headOverlay.deletedPaths,
+    });
+    if (!merged.ok) return err(merged.error);
+    headRecords = merged.value;
+  }
+  const changeSet = diffStructuralGenerations(base.value.records, headRecords, { limit: input.limit });
   if (!changeSet.ok) return err(changeSet.error);
   const changedPaths = changedPathsOf(changeSet.value);
   // No changed path is a valid answer, not a query `impactOf` can carry: it needs one.
@@ -56,7 +75,7 @@ export async function runStructuralImpact(input: {
       },
     });
   }
-  const impact = impactOf(head.value.records, { changedPaths, limit: input.limit });
+  const impact = impactOf(headRecords, { changedPaths, limit: input.limit });
   if (!impact.ok) return err(impact.error);
   return ok({
     baseRef: input.base.ref,

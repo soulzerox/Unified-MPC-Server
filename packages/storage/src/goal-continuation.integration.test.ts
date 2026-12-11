@@ -1685,7 +1685,10 @@ describe('durable goal continuation persistence', () => {
     const { filename, workspace } = await fixture();
     const now = new Date('2026-08-26T00:00:00.000Z');
     const runtime = await open(filename, workspace, () => now);
-    const store = new SqliteStructuralRecordStore(runtime.database);
+    // Injected clock: written_at ordering must not depend on wall-clock ties
+    // between the two generation writes (hash order would break the keep window).
+    let storeNow = new Date('2026-08-26T00:00:00.000Z');
+    const store = new SqliteStructuralRecordStore(runtime.database, { now: (): Date => storeNow });
     // Real registry: checkpoint pins land in the same store retention reads.
     const service = new GoalContinuationService(runtime.workspaces, runtime.repository, {
       now: (): Date => now,
@@ -1736,6 +1739,7 @@ describe('durable goal continuation persistence', () => {
       const pinnedIdentity = identityFor('a');
       const pinnedGenerationId = await writeGeneration(pinnedIdentity);
       // A newer generation pushes the pinned one past the keep window.
+      storeNow = new Date('2026-08-26T00:01:00.000Z');
       await writeGeneration(identityFor('e'));
       const pin = { repositoryId: 'repo-1', generationId: pinnedGenerationId };
 

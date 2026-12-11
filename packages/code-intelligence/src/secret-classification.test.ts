@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { classifySecretMaterial } from './secret-classification.js';
+import { classifySecretMaterial, SECRET_CLASSIFICATION_POLICY_VERSION, secretClassificationPolicyFingerprint } from './secret-classification.js';
 
 // Seeded fakes: shaped like the real thing so the patterns fire, but not real credentials.
 const AWS_KEY = 'AKIAIOSFODNN7EXAMPLE';
@@ -62,6 +62,13 @@ describe('secret classification', () => {
     expect(classifySecretMaterial('a'.repeat(50_000))).toEqual({ classification: 'clean' });
     expect(classifySecretMaterial(`password${' '.repeat(40_000)}"short";\n`)).toEqual({ classification: 'clean' });
     expect(classifySecretMaterial(`password:${' '.repeat(20_000)}"short";\n`)).toEqual({ classification: 'clean' });
+  });
+
+  it('fingerprints the classification policy deterministically (#137)', () => {
+    const fingerprint = secretClassificationPolicyFingerprint();
+    expect(fingerprint).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(secretClassificationPolicyFingerprint()).toBe(fingerprint);
+    expect(SECRET_CLASSIFICATION_POLICY_VERSION).toBeGreaterThanOrEqual(1);
   });
 
   it('never echoes matched text in the verdict', () => {

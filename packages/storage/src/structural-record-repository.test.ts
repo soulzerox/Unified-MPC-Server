@@ -247,6 +247,29 @@ describe('SqliteStructuralRecordStore', () => {
     }
   });
 
+  it('stamps the secret policy fingerprint on write and reads it back (#137)', async () => {
+    const { database, store: records } = store();
+    try {
+      const fingerprint = `sha256:${'d'.repeat(64)}`;
+      const written = await records.writeGeneration({ identity, records: [record()], secretPolicyFingerprint: fingerprint });
+      if (!written.ok) throw new Error(written.error.message);
+      expect(written.value.secretPolicyFingerprint).toBe(fingerprint);
+
+      const read = await readGeneration(records, identity);
+      if (!read.ok) throw new Error(read.error.message);
+      expect(read.value?.secretPolicyFingerprint).toBe(fingerprint);
+
+      const refused = await records.writeGeneration({
+        identity: { ...identity, commit_sha: 'e'.repeat(40) },
+        records: [record({ identity: { ...identity, commit_sha: 'e'.repeat(40) } })],
+        secretPolicyFingerprint: 'not-a-fingerprint',
+      });
+      expect(refused.ok).toBe(false);
+    } finally {
+      database.close();
+    }
+  });
+
   it('keeps a recorded empty reason map distinct from not recorded', async () => {
     const { database, store: records } = store();
     try {

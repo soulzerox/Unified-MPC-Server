@@ -1888,6 +1888,7 @@ export function createStdioMcpRuntime(
               goalWorkspaceId: input.workspaceId,
               rootPath: root,
               identity: identity.value,
+              secretSuppressions: parseSecretSuppressionsSetting(settingsRepository.get(USER_SETTING_KEYS.secretSuppressions)),
             });
             if (!delta.ok) {
               return { ok: false as const, reason: 'error' as const, message: delta.error.message };
@@ -2031,6 +2032,7 @@ export function createStdioMcpRuntime(
               goalWorkspaceId: input.workspaceId,
               rootPath: root,
               identity: headIdentity.value,
+              secretSuppressions: parseSecretSuppressionsSetting(settingsRepository.get(USER_SETTING_KEYS.secretSuppressions)),
             });
             if (!delta.ok) {
               if (delta.error.details?.reason !== 'overlay_base_mismatch') {
@@ -2087,6 +2089,7 @@ export function createStdioMcpRuntime(
               goalWorkspaceId: input.workspaceId,
               rootPath: root,
               identity: headIdentity.value,
+              secretSuppressions: parseSecretSuppressionsSetting(settingsRepository.get(USER_SETTING_KEYS.secretSuppressions)),
             });
             if (!delta.ok) {
               if (delta.error.details?.reason !== 'overlay_base_mismatch') {
@@ -2160,6 +2163,7 @@ export function createStdioMcpRuntime(
               goalWorkspaceId: input.workspaceId,
               rootPath: root,
               identity: identity.value,
+              secretSuppressions: parseSecretSuppressionsSetting(settingsRepository.get(USER_SETTING_KEYS.secretSuppressions)),
             });
             if (!delta.ok) {
               return { ok: false as const, reason: 'error' as const, message: delta.error.message };

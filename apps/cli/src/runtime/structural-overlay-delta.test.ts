@@ -117,4 +117,32 @@ describe('structuralOverlayDelta (#131 §4 step 2b)', () => {
     expect(result.value?.delta).toEqual([]);
     expect(result.value?.deletedPaths).toEqual(['src/keys.ts']);
   });
+
+  it('admits a suppressed secret-bearing changed file to the delta (#137)', async () => {
+    const { rootPath, overlays } = await fixture();
+    await createOverlay(overlays);
+    await writeChanged(rootPath, overlays, 'docs/example.ts', 'export const key = "AKIAIOSFODNN7EXAMPLE";\nexport function sample(): void {}\n');
+
+    const result = await structuralOverlayDelta({
+      overlays, goalWorkspaceId: GOAL_WORKSPACE_ID, rootPath, identity,
+      secretSuppressions: [{ path: 'docs/example.ts', kinds: ['aws-access-key'] }],
+    });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value?.deletedPaths).toEqual([]);
+    expect(result.value?.delta.map((entry) => entry.path)).toEqual(['docs/example.ts']);
+  });
+
+  it('still tombstones when the suppression names a different kind (#137)', async () => {
+    const { rootPath, overlays } = await fixture();
+    await createOverlay(overlays);
+    await writeChanged(rootPath, overlays, 'docs/example.ts', 'export const key = "AKIAIOSFODNN7EXAMPLE";\n');
+
+    const result = await structuralOverlayDelta({
+      overlays, goalWorkspaceId: GOAL_WORKSPACE_ID, rootPath, identity,
+      secretSuppressions: [{ path: 'docs/example.ts', kinds: ['github-token'] }],
+    });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value?.delta).toEqual([]);
+    expect(result.value?.deletedPaths).toEqual(['docs/example.ts']);
+  });
 });

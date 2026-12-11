@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { classifySecretMaterial, SECRET_CLASSIFICATION_POLICY_VERSION, SecretClassificationCache, secretClassificationPolicyFingerprint } from './secret-classification.js';
+import { classifySecretMaterial, SECRET_CLASSIFICATION_POLICY_VERSION, SecretClassificationCache, secretClassificationPolicyFingerprint, suppressSecretKinds } from './secret-classification.js';
 
 // Seeded fakes: shaped like the real thing so the patterns fire, but not real credentials.
 const AWS_KEY = 'AKIAIOSFODNN7EXAMPLE';
@@ -128,10 +128,41 @@ describe('SecretClassificationCache (#137 changed-only reuse)', () => {
       expect(() => (verdict.kinds as string[]).push('aws-access-key')).toThrow(TypeError);
     }
     expect(cache.classify(`const api_key = "${GENERIC_SECRET}";`)).toBe(verdict);
+    // Clean verdicts are frozen too: the freeze is unconditional, not secret-only.
+    expect(Object.isFrozen(cache.classify('const x = 1;\n'))).toBe(true);
   });
 
   it('refuses a non-positive or non-integer bound', () => {
     expect(() => new SecretClassificationCache(0)).toThrow(RangeError);
     expect(() => new SecretClassificationCache(1.5)).toThrow(RangeError);
+  });
+});
+
+describe('suppressSecretKinds (#137 scoped false positives)', () => {
+  const verdict = classifySecretMaterial(`const api_key = "${GENERIC_SECRET}";\n${AWS_KEY}\n`);
+
+  it('cleans a verdict when every kind is suppressed for that path', () => {
+    expect(suppressSecretKinds(verdict, 'docs/example.ts', [
+      { path: 'docs/example.ts', kinds: ['aws-access-key', 'generic-credential-assignment'] },
+    ])).toEqual({ classification: 'clean' });
+  });
+
+  it('keeps unsuppressed kinds secret-bearing', () => {
+    expect(suppressSecretKinds(verdict, 'docs/example.ts', [
+      { path: 'docs/example.ts', kinds: ['aws-access-key'] },
+    ])).toEqual({ classification: 'secret-bearing', kinds: ['generic-credential-assignment'] });
+  });
+
+  it('never suppresses by kind alone: a different path keeps the verdict untouched', () => {
+    expect(suppressSecretKinds(verdict, 'src/real.ts', [
+      { path: 'docs/example.ts', kinds: ['aws-access-key', 'generic-credential-assignment'] },
+    ])).toBe(verdict);
+  });
+
+  it('passes clean verdicts and absent suppressions through untouched', () => {
+    const clean = classifySecretMaterial('const x = 1;\n');
+    expect(suppressSecretKinds(clean, 'src/a.ts', [{ path: 'src/a.ts', kinds: ['aws-access-key'] }])).toBe(clean);
+    expect(suppressSecretKinds(verdict, 'docs/example.ts', undefined)).toBe(verdict);
+    expect(suppressSecretKinds(verdict, 'docs/example.ts', [])).toBe(verdict);
   });
 });

@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 
-import { SecretClassificationCache, secretClassificationPolicyFingerprint } from './secret-classification.js';
+import { SecretClassificationCache, secretClassificationPolicyFingerprint, suppressSecretKinds, type SecretSuppression } from './secret-classification.js';
 import { extractStructuralRecords } from './structural-extractor.js';
 import { STRUCTURAL_SOURCE_EXTENSION } from './structural-source-pattern.js';
 import type {
@@ -131,6 +131,12 @@ export interface ApplyStructuralSecretGateInput {
    * a long-lived caller (the provider) supplies its own to reuse across scans.
    */
   readonly classificationCache?: SecretClassificationCache;
+  /**
+   * Path-scoped false-positive suppressions (#137): exact repo-relative path + kinds.
+   * Applied after classification (and cache lookup), so reuse and suppression compose:
+   * the cache stores the raw verdict, suppression is per-path.
+   */
+  readonly secretSuppressions?: readonly SecretSuppression[];
 }
 
 export interface StructuralSecretGateResult {
@@ -175,7 +181,8 @@ export async function applyStructuralSecretGate(
     if (stats !== undefined && stats.isFile() && stats.size <= MAX_STRUCTURAL_FILE_BYTES && real !== undefined) {
       contents = await readFile(real).then((bytes) => decoder.decode(bytes)).catch(() => undefined);
     }
-    if (contents !== undefined && reportAs !== undefined && classifications.classify(contents).classification === 'secret-bearing') {
+    if (contents !== undefined && reportAs !== undefined
+      && suppressSecretKinds(classifications.classify(contents), reportAs, input.secretSuppressions).classification === 'secret-bearing') {
       skipped.add(reportAs);
       reasonEntries.push([reportAs, 'secret-bearing']);
     } else {

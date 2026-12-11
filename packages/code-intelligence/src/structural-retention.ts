@@ -74,6 +74,29 @@ export interface StructuralReferenceRegistry {
   }): Promise<Result<{ readonly pins: number }>>;
 }
 
+/** One durable goal pin (#131): a generation a goal holder currently pins. */
+export interface StructuralGoalPinHolder {
+  readonly repositoryId: string;
+  readonly generationId: string;
+  readonly goalId: string;
+}
+
+/** Enumerates goal holders so a sweep can reconcile pins their goals no longer need. */
+export interface StructuralGoalPinInventory {
+  listGoalPinHolders(): Promise<Result<readonly StructuralGoalPinHolder[]>>;
+}
+
+/**
+ * Decides one goal pin's fate for the sweep: `release` only when the goal is
+ * terminal or gone — an active goal's pin is kept even when the goal record does
+ * not list it, because a checkpoint that acquired before writing may be about
+ * to persist it. A lookup failure must answer err, which the sweep records and
+ * treats as keep.
+ */
+export interface GoalPinDispositionSource {
+  goalPinDisposition(input: StructuralGoalPinHolder): Promise<Result<'keep' | 'release'>>;
+}
+
 /**
  * The delete half of the cleanup, on a port of its own.
  *
@@ -335,6 +358,12 @@ export interface StructuralRetentionSweepReport {
   readonly keep: number;
   /** False means the plan was reported and nothing was removed. */
   readonly applied: boolean;
+  /** Goal pins released before planning (0 on a dry run or without goal-pin reconciliation). */
+  readonly goalPinsReleased: number;
+  /** Goal pins whose disposition was `release`, whether or not this pass applied them. */
+  readonly goalPinsReleasable: number;
+  /** `generationId: message` for every goal-pin disposition or release the sweep refused. */
+  readonly goalPinFailures: readonly string[];
   readonly repositories: readonly StructuralRetentionSweepRepository[];
   /** The repository page filled up: repositories beyond it were not inspected. */
   readonly repositoryPageTruncated: boolean;
@@ -349,6 +378,16 @@ export interface SweepStructuralGenerationRetentionInput {
   readonly keep: number;
   /** Nothing is removed unless this is exactly `true`. */
   readonly apply: boolean;
+  /**
+   * Optional orphan-goal-pin reconciliation (#131): when present, pins of terminal
+   * or missing goals are released before planning, so a leaked pin a terminal
+   * transition failed to drop does not block deletion in this same pass.
+   */
+  readonly goalPins?: {
+    readonly inventory: StructuralGoalPinInventory;
+    readonly dispositions: GoalPinDispositionSource;
+    readonly registry: StructuralReferenceRegistry;
+  };
 }
 
 function isInventory(value: unknown): value is StructuralGenerationInventory {
@@ -383,6 +422,48 @@ export async function sweepStructuralGenerationRetention(
   if (typeof deletion !== 'object' || deletion === null || typeof deletion.deleteGeneration !== 'function') {
     return invalid('structural retention sweep needs a deletion port');
   }
+  if (input.goalPins !== undefined) {
+    const goalPins = input.goalPins;
+    if (typeof goalPins.inventory?.listGoalPinHolders !== 'function'
+      || typeof goalPins.dispositions?.goalPinDisposition !== 'function'
+      || typeof goalPins.registry?.release !== 'function') {
+      return invalid('structural retention sweep goal-pin reconciliation needs inventory, disposition and registry ports');
+    }
+  }
+
+  // Orphaned goal pins first (#131): a pin leaked by a crashed or failed terminal
+  // release would otherwise block its generation's deletion in this very pass.
+  // Disposition err means keep — the holder row survives for a later sweep.
+  let goalPinsReleased = 0;
+  let goalPinsReleasable = 0;
+  const goalPinFailures: string[] = [];
+  if (input.goalPins !== undefined) {
+    const holders = await input.goalPins.inventory.listGoalPinHolders();
+    if (!holders.ok) {
+      return err(appError(
+        holders.error.code,
+        `structural retention sweep could not list goal pin holders: ${holders.error.message}`,
+        holders.error.recoverable,
+      ));
+    }
+    for (const holder of holders.value) {
+      const disposition = await input.goalPins.dispositions.goalPinDisposition(holder);
+      if (!disposition.ok) {
+        goalPinFailures.push(`${holder.generationId}: ${disposition.error.message}`);
+        continue;
+      }
+      if (disposition.value !== 'release') continue;
+      goalPinsReleasable += 1;
+      if (!input.apply) continue;
+      const released = await input.goalPins.registry.release({
+        repositoryId: holder.repositoryId,
+        generationId: holder.generationId,
+        holder: { kind: 'goal', id: holder.goalId },
+      });
+      if (released.ok) goalPinsReleased += 1;
+      else goalPinFailures.push(`${holder.generationId}: ${released.error.message}`);
+    }
+  }
 
   const listed = await input.inventory.listRepositories({ limit: STRUCTURAL_RETENTION_SWEEP_LIMIT });
   if (!listed.ok) {
@@ -413,7 +494,7 @@ export async function sweepStructuralGenerationRetention(
       return err(appError(
         plan.error.code,
         `structural retention sweep stopped at ${repository.repositoryId}`
-          + ` after ${deletedSoFar} deletion${deletedSoFar === 1 ? '' : 's'}: ${plan.error.message}`,
+          + ` after ${deletedSoFar} deletion${deletedSoFar === 1 ? '' : 's'} and ${goalPinsReleased} goal pin release${goalPinsReleased === 1 ? '' : 's'}: ${plan.error.message}`,
         plan.error.recoverable,
       ));
     }
@@ -448,6 +529,9 @@ export async function sweepStructuralGenerationRetention(
   return ok({
     keep: keep.value,
     applied: input.apply,
+    goalPinsReleased,
+    goalPinsReleasable,
+    goalPinFailures,
     repositories,
     repositoryPageTruncated: listed.value.length === STRUCTURAL_RETENTION_SWEEP_LIMIT,
   });

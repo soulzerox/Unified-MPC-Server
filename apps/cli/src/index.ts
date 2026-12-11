@@ -1673,6 +1673,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       // One store instance implements inventory, reads, references and deletion, so the sweep
       // walks what this installation already has instead of one checkout's identity.
       const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
+      const goals = new SqliteGoalRepository(getWorkspaceState().database);
       const answer = await sweepStructuralGenerationRetention({
         inventory: store,
         store,
@@ -1680,6 +1681,18 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
         deletion: store,
         keep: input.keep,
         apply: input.apply,
+        // #131: reconcile orphaned goal pins before planning — terminal or missing
+        // goals release, active goals keep, lookup failures keep (recorded by the sweep).
+        goalPins: {
+          inventory: store,
+          registry: store,
+          dispositions: {
+            goalPinDisposition: async (holder) => {
+              const goal = await goals.getById(holder.goalId);
+              return ok(goal === null || goal.status !== 'active' ? 'release' as const : 'keep' as const);
+            },
+          },
+        },
       });
       if (!answer.ok) throw new Error(answer.error.message);
       return answer.value;

@@ -1133,6 +1133,15 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
    * the child's environment. Unreadable, non-UTF8 (the child decodes strictly
    * and skips those too), escaping, or oversize candidates classify as "not
    * checked here"; this check never invents an exclusion it did not verify.
+   *
+   * TOCTOU bound, stated precisely: this scan races a writer between here and
+   * the child's walk. On hash-fenced plans the child verifies observed hashes
+   * against `expected_paths` (`fence_violations` in its `source_fence.py`), so
+   * a secret landing after this scan moves the hash and is refused
+   * publication instead of indexing clean. On unfenced plans (absent binding,
+   * no manifest fence to carry) the window between scan and child walk stays
+   * open; closing it needs classification inside the child's scan, not a
+   * rescan here that only moves the window.
    */
   private async secretPathsAmong(rootPath: string, paths: readonly string[]): Promise<readonly string[]> {
     const realRoot = await realpath(rootPath).catch(() => undefined);

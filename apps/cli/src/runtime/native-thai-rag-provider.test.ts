@@ -4959,7 +4959,7 @@ describe('canonical code_index source identity (#210 §13)', () => {
     await write(workspaceRoot, 'src/a.ts', HELLO);
     await execFileAsync('git', ['init', '-q'], { cwd: workspaceRoot });
     await execFileAsync('git', ['add', 'src/a.ts'], { cwd: workspaceRoot });
-    // ~1.5 MiB: past the 1 MiB structural cap, under the child's 2 MiB default
+    // ~1.14 MiB (1,200,051 bytes): past the 1 MiB structural cap, under the child's 2 MiB default
     // max_file_bytes — the band the secret scan must cover to match the child.
     const padding = `// ${'x'.repeat(600_000)}\n`;
     await write(workspaceRoot, 'src/big.ts', `${padding}export const key = "AKIAIOSFODNN7EXAMPLE";\n${padding}`);

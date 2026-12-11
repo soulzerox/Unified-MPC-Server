@@ -34,7 +34,7 @@ const CODE_QUERY_USAGE = 'Usage: unified-mpc code query symbols|summary|callers|
 const CODE_RETENTION_USAGE = 'Usage: unified-mpc code retention plan --keep <n> [--limit <n>]'
   + ' [--path <root>] [--ref <ref>] [--json]'
   + ' | code retention delete <generation-id> [--path <root>] [--ref <ref>] [--json]'
-  + ' | code retention sweep --keep <n> (--dry-run | --apply) [--json]';
+  + ' | code retention sweep --keep <n> (--dry-run | --apply) [--delete-policy-stale] [--json]';
 const CODE_IMPACT_USAGE = 'Usage: unified-mpc code impact --base <ref> [--path <root>] [--ref <ref>]'
   + ' [--limit <n>] [--json]';
 // `code review` shares the parser with `code impact` but not its ceiling: the MCP tool and
@@ -130,6 +130,8 @@ export interface CodeRetentionSweepCommand {
   readonly keep: number;
   /** False is a dry run: the plan is printed and nothing is removed. */
   readonly apply: boolean;
+  /** Also delete policy-stale generations inside the keep window; effective only with `--apply`. */
+  readonly deletePolicyStale?: boolean;
   /** Always absent: the sweep walks the store, and `--path`/`--ref` are usage errors. */
   readonly path?: undefined;
   readonly ref?: undefined;
@@ -175,6 +177,8 @@ export interface StructuralRetentionSweepEntry {
   readonly droppable: number;
   readonly blocked: number;
   readonly deleted: number;
+  /** Policy-stale generations deleted under `--delete-policy-stale` (0 unless opted in and applied). */
+  readonly deletedPolicyStale: number;
   readonly failures: readonly string[];
   readonly truncated: boolean;
 }
@@ -604,6 +608,7 @@ function parseRetentionDelete(args: readonly string[]): Result<CodeRetentionDele
 function parseRetentionSweep(args: readonly string[]): Result<CodeRetentionSweepCommand> {
   let keep: number | undefined;
   let apply: boolean | undefined;
+  let deletePolicyStale: boolean | undefined;
   let json = false;
   let index = 0;
   while (index < args.length) {
@@ -611,6 +616,12 @@ function parseRetentionSweep(args: readonly string[]): Result<CodeRetentionSweep
     if (argument === '--json') {
       if (json) return err(appError('INVALID_INPUT', CODE_RETENTION_USAGE));
       json = true;
+      index += 1;
+      continue;
+    }
+    if (argument === '--delete-policy-stale') {
+      if (deletePolicyStale !== undefined) return err(appError('INVALID_INPUT', CODE_RETENTION_USAGE));
+      deletePolicyStale = true;
       index += 1;
       continue;
     }
@@ -637,7 +648,7 @@ function parseRetentionSweep(args: readonly string[]): Result<CodeRetentionSweep
     return err(appError('INVALID_INPUT', CODE_RETENTION_USAGE));
   }
   if (keep === undefined || apply === undefined) return err(appError('INVALID_INPUT', CODE_RETENTION_USAGE));
-  return ok({ kind: 'code-retention-sweep', keep, apply, json });
+  return ok({ kind: 'code-retention-sweep', keep, apply, ...(deletePolicyStale === undefined ? {} : { deletePolicyStale }), json });
 }
 
 export function parseCodeRetentionArgs(
@@ -839,6 +850,7 @@ export function formatStructuralRetentionSweep(report: StructuralRetentionSweepR
   for (const entry of report.repositories) {
     lines.push(`  ${entry.repositoryId} kept ${entry.kept} droppable ${entry.droppable}`
       + ` blocked ${entry.blocked} deleted ${entry.deleted}`
+      + `${entry.deletedPolicyStale > 0 ? ` deleted-policy-stale ${entry.deletedPolicyStale}` : ''}`
       + `${entry.failures.length === 0 ? '' : ` failures ${entry.failures.length}`}`);
     for (const failure of entry.failures) lines.push(`    failed ${failure}`);
   }
@@ -951,6 +963,7 @@ export interface CodeCommandDependencies {
   retentionSweep?(input: {
     readonly keep: number;
     readonly apply: boolean;
+    readonly deletePolicyStale?: boolean;
   }): Promise<StructuralRetentionSweepReport>;
   impact?(input: {
     readonly path: string;
@@ -1041,7 +1054,11 @@ export async function runCodeCommand(
       return 1;
     }
     try {
-      const report = await dependencies.retentionSweep({ keep: command.keep, apply: command.apply });
+      const report = await dependencies.retentionSweep({
+        keep: command.keep,
+        apply: command.apply,
+        ...(command.deletePolicyStale === undefined ? {} : { deletePolicyStale: command.deletePolicyStale }),
+      });
       write(command.json ? JSON.stringify(report, null, 2) : formatStructuralRetentionSweep(report));
       return report.repositories.every((entry) => entry.failures.length === 0) ? 0 : 1;
     } catch (error) {

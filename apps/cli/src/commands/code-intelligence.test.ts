@@ -217,6 +217,10 @@ describe('parseCodeRetentionArgs', () => {
       ok: true,
       value: { kind: 'code-retention-sweep', keep: 2, apply: true, json: true },
     });
+    expect(parseCodeRetentionArgs(['sweep', '--keep', '2', '--apply', '--delete-policy-stale'])).toEqual({
+      ok: true,
+      value: { kind: 'code-retention-sweep', keep: 2, apply: true, deletePolicyStale: true, json: false },
+    });
     for (const args of [
       ['sweep'],
       ['sweep', '--keep', '2'],
@@ -225,6 +229,7 @@ describe('parseCodeRetentionArgs', () => {
       ['sweep', '--keep', '0', '--dry-run'],
       ['sweep', '--keep', '1001', '--dry-run'],
       ['sweep', '--keep', '2', '--dry-run', '--limit', '5'],
+      ['sweep', '--keep', '2', '--apply', '--delete-policy-stale', '--delete-policy-stale'],
       // The sweep walks every repository, so a checkout-scoped flag is a usage error.
       ['sweep', '--keep', '2', '--dry-run', '--path', '/tmp/repo'],
       ['sweep', '--keep', '2', '--dry-run', '--ref', 'refs/heads/main'],
@@ -305,6 +310,7 @@ describe('code retention output', () => {
         droppable: 1,
         blocked: 0,
         deleted: 0,
+        deletedPolicyStale: 0,
         failures: [],
         truncated: false,
       }],
@@ -323,6 +329,11 @@ describe('code retention output', () => {
       applied: true,
       repositories: [{ ...sweep.repositories[0], deleted: 1, truncated: true }],
     })).toContain('repo:v1:test may hold more generations');
+    expect(formatStructuralRetentionSweep({
+      ...sweep,
+      applied: true,
+      repositories: [{ ...sweep.repositories[0], deletedPolicyStale: 2 }],
+    })).toContain('deleted-policy-stale 2');
 
     const lines: string[] = [];
     const write = (line: string): void => void lines.push(line);
@@ -353,6 +364,15 @@ describe('code retention output', () => {
     // A refused deletion is a nonzero exit even though the other repositories were swept.
     expect(failed).toBe(1);
     expect(lines.at(-1)).toContain('still referenced');
+
+    let received: { keep: number; apply: boolean; deletePolicyStale?: boolean } | undefined;
+    await runCodeCommand(
+      { kind: 'code-retention-sweep', keep: 2, apply: true, deletePolicyStale: true, json: true },
+      { retentionSweep: async (input) => { received = input; return sweep; } },
+      write,
+      write,
+    );
+    expect(received).toEqual({ keep: 2, apply: true, deletePolicyStale: true });
   });
 });
 

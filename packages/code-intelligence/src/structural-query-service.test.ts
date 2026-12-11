@@ -520,4 +520,23 @@ describe('runStructuralQuery', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.message).toContain('different identity');
   });
+
+  it('refuses a foreign-identity delta even when the path-scoped base load is empty (#131 §4)', async () => {
+    const { store } = fakeStore([record('src/a.ts', ['alpha'])]);
+    const { registry } = fakeRegistry();
+    const stale = { ...record('src/new.ts', ['fresh']), identity: { ...identity, commit_sha: 'e'.repeat(40) } };
+
+    const result = await runStructuralQuery({
+      store,
+      references: registry,
+      identity,
+      holder,
+      paths: ['src/new.ts'],
+      overlay: { delta: [stale], deletedPaths: [] },
+      request: { query: 'symbols', limit: 10 },
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain('different identity');
+  });
 });

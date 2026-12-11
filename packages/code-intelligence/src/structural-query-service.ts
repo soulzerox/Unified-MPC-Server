@@ -224,6 +224,7 @@ export async function runStructuralQuery(
     run: (evidence) => {
       if (input.overlay === undefined) return project(evidence.records, input.request);
       const merged = mergeStructuralOverlay({
+        identity: input.identity,
         base: evidence.records,
         delta: input.overlay.delta,
         deletedPaths: input.overlay.deletedPaths,

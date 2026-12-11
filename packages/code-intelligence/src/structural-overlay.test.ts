@@ -110,6 +110,16 @@ describe('mergeStructuralOverlay (#131 §4)', () => {
     if (!duplicated.ok) expect(duplicated.error.message).toContain('appears twice');
   });
 
+  it('checks delta identity against the expected identity even with an empty base', async () => {
+    const foreign = record('only.ts', { identity: { ...identity, commit_sha: 'e'.repeat(40) } });
+    const refused = mergeStructuralOverlay({ identity, base: [], delta: [foreign], deletedPaths: [] });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.error.message).toContain('different identity');
+
+    const accepted = mergeStructuralOverlay({ identity, base: [], delta: [record('only.ts')], deletedPaths: [] });
+    expect(accepted.ok).toBe(true);
+  });
+
   it('accepts a delta-only view with no base records', async () => {
     const merged = mergeStructuralOverlay({
       base: [],

@@ -99,14 +99,35 @@ describe('SecretClassificationCache (#137 changed-only reuse)', () => {
 
   it('evicts oldest-first at the bound and stays correct after eviction', () => {
     const cache = new SecretClassificationCache(2);
-    cache.classify('alpha');
-    cache.classify('bravo');
+    const alpha = cache.classify('alpha');
+    const bravo = cache.classify('bravo');
     expect(cache.size).toBe(2);
     cache.classify('charlie');
     expect(cache.size).toBe(2);
-    // Evicted entries reclassify from scratch; verdicts never change with eviction.
+    // Oldest-first: bravo survives (same stored object on hit), alpha was evicted (fresh object).
+    expect(cache.classify('bravo')).toBe(bravo);
+    expect(cache.classify('alpha')).not.toBe(alpha);
     expect(cache.classify('alpha')).toEqual({ classification: 'clean' });
     expect(cache.size).toBe(2);
+  });
+
+  it('handles a bound of one', () => {
+    const cache = new SecretClassificationCache(1);
+    const alpha = cache.classify('alpha');
+    cache.classify('bravo');
+    expect(cache.size).toBe(1);
+    expect(cache.classify('alpha')).not.toBe(alpha);
+  });
+
+  it('freezes stored verdicts so a caller cannot poison later hits', () => {
+    const cache = new SecretClassificationCache();
+    const verdict = cache.classify(`const api_key = "${GENERIC_SECRET}";`);
+    expect(Object.isFrozen(verdict)).toBe(true);
+    if (verdict.classification === 'secret-bearing') {
+      expect(Object.isFrozen(verdict.kinds)).toBe(true);
+      expect(() => (verdict.kinds as string[]).push('aws-access-key')).toThrow(TypeError);
+    }
+    expect(cache.classify(`const api_key = "${GENERIC_SECRET}";`)).toBe(verdict);
   });
 
   it('refuses a non-positive or non-integer bound', () => {

@@ -153,6 +153,11 @@ export class SecretClassificationCache {
     const hit = this.entries.get(key);
     if (hit !== undefined) return hit;
     const verdict = classifySecretMaterial(contents);
+    // The stored object is shared by every later hit, so freeze it (and its kinds):
+    // a caller mutating a verdict must not poison reuse into flipping a secret-bearing
+    // file clean. The readonly types say this at compile time; freezing enforces it at runtime.
+    if (verdict.classification === 'secret-bearing') Object.freeze(verdict.kinds);
+    Object.freeze(verdict);
     if (this.entries.size >= this.maxEntries) {
       const oldest = this.entries.keys().next().value;
       if (oldest !== undefined) this.entries.delete(oldest);

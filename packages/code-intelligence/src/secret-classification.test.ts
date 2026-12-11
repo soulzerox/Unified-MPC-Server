@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { classifySecretMaterial, SECRET_CLASSIFICATION_POLICY_VERSION, secretClassificationPolicyFingerprint } from './secret-classification.js';
+import { classifySecretMaterial, SECRET_CLASSIFICATION_POLICY_VERSION, SecretClassificationCache, secretClassificationPolicyFingerprint } from './secret-classification.js';
 
 // Seeded fakes: shaped like the real thing so the patterns fire, but not real credentials.
 const AWS_KEY = 'AKIAIOSFODNN7EXAMPLE';
@@ -75,5 +75,42 @@ describe('secret classification', () => {
     const verdict = classifySecretMaterial(`const api_key = "${GENERIC_SECRET}";\n${AWS_KEY}\n`);
     expect(JSON.stringify(verdict)).not.toContain(GENERIC_SECRET);
     expect(JSON.stringify(verdict)).not.toContain(AWS_KEY);
+  });
+});
+
+describe('SecretClassificationCache (#137 changed-only reuse)', () => {
+  it('returns the direct verdict for clean and secret-bearing contents', () => {
+    const cache = new SecretClassificationCache();
+    for (const contents of ['const x = 1;\n', `const api_key = "${GENERIC_SECRET}";\n`, `export const key = "${AWS_KEY}";\n`]) {
+      expect(cache.classify(contents)).toEqual(classifySecretMaterial(contents));
+      // Second call is the reuse path: same verdict, no new entry.
+      expect(cache.classify(contents)).toEqual(classifySecretMaterial(contents));
+    }
+    expect(cache.size).toBe(3);
+  });
+
+  it('keys by content, not by identity of the string', () => {
+    const cache = new SecretClassificationCache();
+    const secret = `password = "${GENERIC_SECRET}";`;
+    cache.classify(secret);
+    cache.classify(['password = ', `"${GENERIC_SECRET}";`].join(''));
+    expect(cache.size).toBe(1);
+  });
+
+  it('evicts oldest-first at the bound and stays correct after eviction', () => {
+    const cache = new SecretClassificationCache(2);
+    cache.classify('alpha');
+    cache.classify('bravo');
+    expect(cache.size).toBe(2);
+    cache.classify('charlie');
+    expect(cache.size).toBe(2);
+    // Evicted entries reclassify from scratch; verdicts never change with eviction.
+    expect(cache.classify('alpha')).toEqual({ classification: 'clean' });
+    expect(cache.size).toBe(2);
+  });
+
+  it('refuses a non-positive or non-integer bound', () => {
+    expect(() => new SecretClassificationCache(0)).toThrow(RangeError);
+    expect(() => new SecretClassificationCache(1.5)).toThrow(RangeError);
   });
 });

@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 
-import { classifySecretMaterial, secretClassificationPolicyFingerprint } from './secret-classification.js';
+import { SecretClassificationCache, secretClassificationPolicyFingerprint } from './secret-classification.js';
 import { extractStructuralRecords } from './structural-extractor.js';
 import { STRUCTURAL_SOURCE_EXTENSION } from './structural-source-pattern.js';
 import type {
@@ -125,6 +125,12 @@ export async function applyStructuralSizeGate(
 export interface ApplyStructuralSecretGateInput {
   readonly repositoryRoot: string;
   readonly files: readonly string[];
+  /**
+   * Verdict reuse by content hash + policy fingerprint (#137). Absent: a fresh
+   * per-call cache, so duplicate contents within one scan still classify once;
+   * a long-lived caller (the provider) supplies its own to reuse across scans.
+   */
+  readonly classificationCache?: SecretClassificationCache;
 }
 
 export interface StructuralSecretGateResult {
@@ -155,6 +161,7 @@ export async function applyStructuralSecretGate(
   const skipped = new Set<string>();
   const reasonEntries: [string, StructuralSkipReason][] = [];
   const decoder = new TextDecoder('utf-8', { fatal: true });
+  const classifications = input.classificationCache ?? new SecretClassificationCache();
   for (const file of input.files) {
     const reportAs = reportableSkipPath(input.repositoryRoot, file);
     const resolved = path.resolve(input.repositoryRoot, file);
@@ -168,7 +175,7 @@ export async function applyStructuralSecretGate(
     if (stats !== undefined && stats.isFile() && stats.size <= MAX_STRUCTURAL_FILE_BYTES && real !== undefined) {
       contents = await readFile(real).then((bytes) => decoder.decode(bytes)).catch(() => undefined);
     }
-    if (contents !== undefined && reportAs !== undefined && classifySecretMaterial(contents).classification === 'secret-bearing') {
+    if (contents !== undefined && reportAs !== undefined && classifications.classify(contents).classification === 'secret-bearing') {
       skipped.add(reportAs);
       reasonEntries.push([reportAs, 'secret-bearing']);
     } else {

@@ -24,7 +24,8 @@ import {
   type SkeletonAnswer,
   type SymbolReport,
 } from './structural-query.js';
-import type { StructuralSymbolKind } from './structural-extractor.js';
+import type { SourceStructuralRecord, StructuralSymbolKind } from './structural-extractor.js';
+import { mergeStructuralOverlay } from './structural-overlay.js';
 
 /**
  * Slice 30 of the Code Intelligence subsystem (#131): the first production reader.
@@ -116,6 +117,17 @@ export interface RunStructuralQueryInput {
    * generation is never loaded, and never trips the store's file cap.
    */
   readonly paths?: readonly string[];
+  /**
+   * Goal-worktree overlay (#131 §4): delta records extracted from changed/added
+   * files plus deletion tombstones, merged over the loaded base generation
+   * inside the pin before projection. Delta records must carry this query's
+   * identity — a mismatch refuses the query instead of answering from a stale
+   * overlay. Omitted reads the base generation exactly as stored.
+   */
+  readonly overlay?: {
+    readonly delta: readonly SourceStructuralRecord[];
+    readonly deletedPaths: readonly string[];
+  };
 }
 
 function project(
@@ -209,6 +221,15 @@ export async function runStructuralQuery(
     identity: input.identity,
     holder: input.holder,
     ...(input.paths === undefined ? {} : { paths: input.paths }),
-    run: (evidence) => project(evidence.records, input.request),
+    run: (evidence) => {
+      if (input.overlay === undefined) return project(evidence.records, input.request);
+      const merged = mergeStructuralOverlay({
+        identity: input.identity,
+        base: evidence.records,
+        delta: input.overlay.delta,
+        deletedPaths: input.overlay.deletedPaths,
+      });
+      return merged.ok ? project(merged.value, input.request) : merged;
+    },
   });
 }

@@ -32,6 +32,12 @@ import type { SourceStructuralRecord } from './structural-extractor.js';
  * held is an added file joining the view.
  */
 export interface StructuralOverlayMergeInput {
+  /**
+   * Expected identity every record must carry. When present, base and delta are
+   * both checked against it — with an empty base (path-scoped miss, delta-only
+   * view) the delta alone would otherwise anchor the identity unchecked.
+   */
+  readonly identity?: CanonicalSourceIdentity;
   /** Immutable base generation records (any order; output is path-sorted). */
   readonly base: readonly SourceStructuralRecord[];
   /** Changed/added files only, extracted under the base identity. */
@@ -66,14 +72,20 @@ export function mergeStructuralOverlay(
     deleted.add(path);
   }
 
-  const byPath = new Map<string, SourceStructuralRecord>();
   let baseIdentity: CanonicalSourceIdentity | undefined;
+  if (input.identity !== undefined) {
+    const expected = snapshotSourceIdentity(input.identity);
+    if (!expected.ok) return expected;
+    baseIdentity = expected.value;
+  }
+
+  const byPath = new Map<string, SourceStructuralRecord>();
   for (const record of input.base) {
     const snapshot = snapshotSourceIdentity(record.identity);
     if (!snapshot.ok) return snapshot;
     if (baseIdentity === undefined) baseIdentity = snapshot.value;
     else if (!sameIdentity(baseIdentity, snapshot.value)) {
-      return invalid(`structural overlay base record ${record.path} carries a different identity than the rest of the base`);
+      return invalid(`structural overlay base record ${record.path} carries a different identity than the expected identity`);
     }
     if (byPath.has(record.path)) return invalid(`structural overlay base record ${record.path} appears twice`);
     byPath.set(record.path, record);
@@ -84,7 +96,7 @@ export function mergeStructuralOverlay(
     const snapshot = snapshotSourceIdentity(record.identity);
     if (!snapshot.ok) return snapshot;
     if (baseIdentity !== undefined && !sameIdentity(baseIdentity, snapshot.value)) {
-      return invalid(`structural overlay delta record ${record.path} was extracted under a different identity than the base`);
+      return invalid(`structural overlay delta record ${record.path} was extracted under a different identity than the expected identity`);
     }
     baseIdentity ??= snapshot.value;
     if (deltaPaths.has(record.path)) return invalid(`structural overlay delta record ${record.path} appears twice`);

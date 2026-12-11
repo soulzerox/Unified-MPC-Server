@@ -665,6 +665,49 @@ describe('sweepStructuralGenerationRetention', () => {
     expect(result.value.repositories[0]).toMatchObject({ blocked: 1, deleted: 0 });
   });
 
+  it('records a throwing goal-pin disposition as keep instead of aborting the sweep (#131)', async () => {
+    const { store } = fakeStore(four);
+    const { references } = fakeReferences([generation(3).generationId]);
+    const { inventory: repositories } = inventory(['repo-a']);
+    const { deletion, calls } = fakeDeletionPort();
+    const result = await sweepStructuralGenerationRetention({
+      inventory: repositories,
+      store,
+      references,
+      deletion,
+      keep: 2,
+      apply: true,
+      goalPins: {
+        inventory: {
+          async listGoalPinHolders(): Promise<Result<readonly { repositoryId: string; generationId: string; goalId: string }[]>> {
+            return ok([{ repositoryId: 'repo-a', generationId: generation(3).generationId, goalId: 'goal-corrupt' }]);
+          },
+        },
+        dispositions: {
+          async goalPinDisposition(): Promise<Result<'keep' | 'release'>> {
+            throw new Error('goal row corrupt');
+          },
+        },
+        registry: {
+          async release(): Promise<Result<{ pins: number }>> {
+            throw new Error('release must not be reached');
+          },
+          async acquire(): Promise<Result<{ pins: number }>> {
+            return ok({ pins: 1 });
+          },
+        },
+      },
+    });
+    if (!result.ok) throw new Error(result.error.message);
+
+    expect(result.value.goalPinsReleased).toBe(0);
+    expect(result.value.goalPinFailures).toEqual([
+      `${generation(3).generationId}: goal pin disposition threw: goal row corrupt`,
+    ]);
+    // The pin stayed held: gen3 remained blocked, gen2 (droppable) still deleted.
+    expect(calls).toEqual([{ repositoryId: 'repo-a', generationId: generation(2).generationId }]);
+  });
+
   it('records a refused deletion and carries on with the remaining candidates', async () => {
     const { store } = fakeStore(four);
     const { references } = fakeReferences();

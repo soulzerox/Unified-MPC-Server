@@ -447,7 +447,14 @@ export async function sweepStructuralGenerationRetention(
       ));
     }
     for (const holder of holders.value) {
-      const disposition = await input.goalPins.dispositions.goalPinDisposition(holder);
+      // A throwing disposition/release is recorded and treated as keep, never fatal
+      // to the sweep: one corrupt goal row must not strand every other pin.
+      let disposition: Result<'keep' | 'release'>;
+      try {
+        disposition = await input.goalPins.dispositions.goalPinDisposition(holder);
+      } catch (error) {
+        disposition = err(appError('INTERNAL_ERROR', `goal pin disposition threw: ${error instanceof Error ? error.message : String(error)}`));
+      }
       if (!disposition.ok) {
         goalPinFailures.push(`${holder.generationId}: ${disposition.error.message}`);
         continue;
@@ -455,11 +462,16 @@ export async function sweepStructuralGenerationRetention(
       if (disposition.value !== 'release') continue;
       goalPinsReleasable += 1;
       if (!input.apply) continue;
-      const released = await input.goalPins.registry.release({
-        repositoryId: holder.repositoryId,
-        generationId: holder.generationId,
-        holder: { kind: 'goal', id: holder.goalId },
-      });
+      let released: Result<{ pins: number }>;
+      try {
+        released = await input.goalPins.registry.release({
+          repositoryId: holder.repositoryId,
+          generationId: holder.generationId,
+          holder: { kind: 'goal', id: holder.goalId },
+        });
+      } catch (error) {
+        released = err(appError('INTERNAL_ERROR', `goal pin release threw: ${error instanceof Error ? error.message : String(error)}`));
+      }
       if (released.ok) goalPinsReleased += 1;
       else goalPinFailures.push(`${holder.generationId}: ${released.error.message}`);
     }

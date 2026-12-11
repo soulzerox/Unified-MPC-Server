@@ -1688,8 +1688,12 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
           registry: store,
           dispositions: {
             goalPinDisposition: async (holder) => {
-              const goal = await goals.getById(holder.goalId);
-              return ok(goal === null || goal.status !== 'active' ? 'release' as const : 'keep' as const);
+              try {
+                const goal = await goals.getById(holder.goalId);
+                return ok(goal === null || goal.status !== 'active' ? 'release' as const : 'keep' as const);
+              } catch (error) {
+                return err(appError('INTERNAL_ERROR', `goal lookup failed for ${holder.goalId}: ${error instanceof Error ? error.message : String(error)}`));
+              }
             },
           },
         },

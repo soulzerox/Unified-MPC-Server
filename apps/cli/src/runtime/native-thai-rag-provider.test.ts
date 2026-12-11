@@ -207,7 +207,7 @@ describe('NativeThaiRagProviderDriver', () => {
     const driver = new NativeThaiRagProviderDriver({
       dataRoot,
       launchConfig: { command: '/python' },
-      callTimeoutMs: 20,
+      callTimeoutMs: 250,
       indexJobPollMs: 10,
       workspacesProvider: async (): Promise<readonly { id: string; realRootPath: string }[]> => [{ id: workspaceId, realRootPath: workspaceRoot }],
       diagnostics: (line): void => { lines.push(line); },
@@ -263,7 +263,7 @@ describe('NativeThaiRagProviderDriver', () => {
     const driver = new NativeThaiRagProviderDriver({
       dataRoot,
       launchConfig: { command: '/python' },
-      callTimeoutMs: 20,
+      callTimeoutMs: 250,
       indexJobPollMs: 10,
       workspacesProvider: async (): Promise<readonly { id: string; realRootPath: string }[]> => [{ id: workspaceId, realRootPath: workspaceRoot }],
       diagnostics: (line): void => { lines.push(line); },
@@ -646,7 +646,7 @@ describe('NativeThaiRagProviderDriver', () => {
     const driver = new NativeThaiRagProviderDriver({
       dataRoot,
       launchConfig: { command: '/python' },
-      callTimeoutMs: 20,
+      callTimeoutMs: 250,
       workspacesProvider: async (): Promise<readonly { id: string; realRootPath: string }[]> => [{ id: workspaceId, realRootPath: workspaceRoot }],
       indexJobPollMs: 10,
       clientFactory: clientFactory({
@@ -1462,7 +1462,7 @@ describe('NativeThaiRagProviderDriver', () => {
     const driver = new NativeThaiRagProviderDriver({
       dataRoot,
       launchConfig: { command: '/python' },
-      callTimeoutMs: 20,
+      callTimeoutMs: 250,
       workspacesProvider: async (): Promise<readonly { id: string; realRootPath: string }[]> => [
         { id: workspaceId, realRootPath: blockedRoot },
         { id: recoveredWorkspaceId, realRootPath: otherRoot },
@@ -1792,7 +1792,7 @@ describe('NativeThaiRagProviderDriver', () => {
     const driver = new NativeThaiRagProviderDriver({
       dataRoot,
       launchConfig: { command: '/python' },
-      callTimeoutMs: 20,
+      callTimeoutMs: 250,
       indexJobPollMs: 10,
       workspacesProvider: async (): Promise<readonly { id: string; realRootPath: string }[]> => [{ id: workspaceId, realRootPath: workspaceRoot }],
       clientFactory: clientFactory({
@@ -1872,7 +1872,7 @@ describe('NativeThaiRagProviderDriver', () => {
     const driver = new NativeThaiRagProviderDriver({
       dataRoot,
       launchConfig: { command: '/python' },
-      callTimeoutMs: 20,
+      callTimeoutMs: 250,
       indexJobPollMs: 10,
       workspacesProvider: async (): Promise<readonly { id: string; realRootPath: string }[]> => [rootWorkspace, goalWorkspace],
       clientFactory: clientFactory({

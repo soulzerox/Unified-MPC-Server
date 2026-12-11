@@ -8,6 +8,7 @@ import {
   applyStructuralSecretGate,
   applyStructuralSizeGate,
   extractStructuralRecords,
+  type SecretSuppression,
   type SourceStructuralRecord,
 } from '@unified-mpc/code-intelligence';
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
@@ -29,7 +30,9 @@ import type { GoalOverlayStore } from '@unified-mpc/workspace';
  *   a file edited after the overlay synced (or between the check and the
  *   extraction read) refuses the overlay rather than joining the view.
  *
- * Changed files pass the same size and secret gates as a generation build;
+ * Changed files pass the same size and secret gates as a generation build,
+ * including the same path-scoped secret suppressions (#137), so a suppressed
+ * false positive is admitted here exactly as in the base generation;
  * gated-out files (oversize, secret-bearing) become tombstones, because the
  * base record would otherwise keep answering for bytes the worktree no longer
  * has. Non-source changed files are not structural evidence and are ignored
@@ -54,6 +57,8 @@ export async function structuralOverlayDelta(input: {
   readonly goalWorkspaceId: string;
   readonly rootPath: string;
   readonly identity: CanonicalSourceIdentity;
+  /** Path-scoped secret suppressions (#137), same entries the build gate receives; absent means none. */
+  readonly secretSuppressions?: readonly SecretSuppression[];
 }): Promise<Result<ResolvedStructuralOverlayDelta | null>> {
   let overlay;
   try {
@@ -110,6 +115,7 @@ export async function structuralOverlayDelta(input: {
   const secretGated = await applyStructuralSecretGate({
     repositoryRoot: input.rootPath,
     files: sizeGated.files,
+    ...(input.secretSuppressions === undefined ? {} : { secretSuppressions: input.secretSuppressions }),
   });
   for (const skipped of secretGated.skippedPaths) deletedPaths.add(skipped);
 

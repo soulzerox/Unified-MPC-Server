@@ -198,4 +198,27 @@ describe('parseSecretSuppressionsSetting (#137 settings source)', () => {
     const many = Array.from({ length: 600 }, (_, index) => ({ path: `f${index}.ts`, kinds: ['aws-access-key'] }));
     expect(parseSecretSuppressionsSetting(JSON.stringify(many))).toHaveLength(512);
   });
+
+  it('accepts every current kind, including generic-credential-assignment', () => {
+    for (const kind of ['private-key-block', 'aws-access-key', 'github-token', 'generic-credential-assignment'] as const) {
+      expect(parseSecretSuppressionsSetting(JSON.stringify([
+        { path: 'a.ts', kinds: [kind] },
+      ]))).toEqual([{ path: 'a.ts', kinds: [kind] }]);
+    }
+  });
+
+  it('drops paths past the 1024-char cap and keeps one at exactly 1024', () => {
+    const exact = 'a'.repeat(1024);
+    const past = 'a'.repeat(1025);
+    expect(parseSecretSuppressionsSetting(JSON.stringify([
+      { path: exact, kinds: ['aws-access-key'] },
+      { path: past, kinds: ['aws-access-key'] },
+    ]))).toEqual([{ path: exact, kinds: ['aws-access-key'] }]);
+  });
+
+  it('trims surrounding whitespace from paths', () => {
+    expect(parseSecretSuppressionsSetting(JSON.stringify([
+      { path: '  docs/example.ts  ', kinds: ['aws-access-key'] },
+    ]))).toEqual([{ path: 'docs/example.ts', kinds: ['aws-access-key'] }]);
+  });
 });

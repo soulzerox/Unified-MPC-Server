@@ -130,10 +130,11 @@ export function suppressSecretKinds(
   return kinds.length === 0 ? { classification: 'clean' } : { classification: 'secret-bearing', kinds };
 }
 
+// Derived from the pattern table so a new patterned kind is suppressable without a second
+// edit here; 'generic-credential-assignment' comes from hasGenericCredentialAssignment, not
+// a pattern, so it stays an explicit suffix. The parser test pins all four current kinds.
 const SECRET_KIND_VALUES: readonly SecretKind[] = [
-  'private-key-block',
-  'aws-access-key',
-  'github-token',
+  ...SECRET_KIND_PATTERNS.map(([kind]) => kind),
   'generic-credential-assignment',
 ];
 

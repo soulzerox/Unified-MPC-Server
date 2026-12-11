@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { classifySecretMaterial, SECRET_CLASSIFICATION_POLICY_VERSION, SecretClassificationCache, secretClassificationPolicyFingerprint, suppressSecretKinds } from './secret-classification.js';
+import { classifySecretMaterial, parseSecretSuppressionsSetting, SECRET_CLASSIFICATION_POLICY_VERSION, SecretClassificationCache, secretClassificationPolicyFingerprint, suppressSecretKinds } from './secret-classification.js';
 
 // Seeded fakes: shaped like the real thing so the patterns fire, but not real credentials.
 const AWS_KEY = 'AKIAIOSFODNN7EXAMPLE';
@@ -164,5 +164,38 @@ describe('suppressSecretKinds (#137 scoped false positives)', () => {
     expect(suppressSecretKinds(clean, 'src/a.ts', [{ path: 'src/a.ts', kinds: ['aws-access-key'] }])).toBe(clean);
     expect(suppressSecretKinds(verdict, 'docs/example.ts', undefined)).toBe(verdict);
     expect(suppressSecretKinds(verdict, 'docs/example.ts', [])).toBe(verdict);
+  });
+});
+
+describe('parseSecretSuppressionsSetting (#137 settings source)', () => {
+  it('parses valid entries and collapses duplicate kinds', () => {
+    expect(parseSecretSuppressionsSetting(JSON.stringify([
+      { path: 'docs/example.ts', kinds: ['aws-access-key', 'aws-access-key'] },
+    ]))).toEqual([{ path: 'docs/example.ts', kinds: ['aws-access-key'] }]);
+  });
+
+  it('fails soft to no suppressions on absent, malformed, or non-array JSON', () => {
+    expect(parseSecretSuppressionsSetting(null)).toEqual([]);
+    expect(parseSecretSuppressionsSetting(undefined)).toEqual([]);
+    expect(parseSecretSuppressionsSetting('')).toEqual([]);
+    expect(parseSecretSuppressionsSetting('not json')).toEqual([]);
+    expect(parseSecretSuppressionsSetting('{"path":"x"}')).toEqual([]);
+  });
+
+  it('drops malformed entries and unknown kinds individually', () => {
+    expect(parseSecretSuppressionsSetting(JSON.stringify([
+      { path: '', kinds: ['aws-access-key'] },
+      { path: 'a.ts' },
+      { path: 'b.ts', kinds: 'aws-access-key' },
+      { path: 'c.ts', kinds: ['no-such-kind'] },
+      { path: 'd.ts', kinds: ['github-token', 'bogus', 42] },
+      'junk',
+      null,
+    ]))).toEqual([{ path: 'd.ts', kinds: ['github-token'] }]);
+  });
+
+  it('caps the entry count', () => {
+    const many = Array.from({ length: 600 }, (_, index) => ({ path: `f${index}.ts`, kinds: ['aws-access-key'] }));
+    expect(parseSecretSuppressionsSetting(JSON.stringify(many))).toHaveLength(512);
   });
 });

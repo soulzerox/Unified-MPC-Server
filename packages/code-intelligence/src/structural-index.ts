@@ -212,6 +212,8 @@ export interface BuildStructuralGenerationInput {
   readonly skippedPaths?: readonly string[];
   /** Why each skipped path was skipped; keys must be a subset of the merged skip list. */
   readonly skippedReasons?: Readonly<Record<string, StructuralSkipReason>>;
+  /** Path-scoped secret suppressions (#137), applied by the secret gate; absent means none. */
+  readonly secretSuppressions?: readonly SecretSuppression[];
   /**
    * Checked between files and again before the store write. A cancelled generation is
    * never written, so a refresh can be abandoned without leaving partial evidence.
@@ -289,7 +291,11 @@ export async function buildStructuralGeneration(
   // therefore excludes it; the production provider fence is built from the plan's expected
   // paths independently of this store, and wiring this classifier there is the deferred #137
   // step, not something this gate claims to do.
-  const secretGated = await applyStructuralSecretGate({ repositoryRoot: input.repositoryRoot, files: gated.files });
+  const secretGated = await applyStructuralSecretGate({
+    repositoryRoot: input.repositoryRoot,
+    files: gated.files,
+    ...(input.secretSuppressions === undefined ? {} : { secretSuppressions: input.secretSuppressions }),
+  });
   if (secretGated.files.length === 0) {
     const refusedSkips = [...new Set([...(input.skippedPaths ?? []), ...gated.skippedPaths, ...secretGated.skippedPaths])].sort();
     const refusedReasons = skipReasonsFor(input.skippedReasons, { ...gated.skippedReasons, ...secretGated.skippedReasons }, refusedSkips);

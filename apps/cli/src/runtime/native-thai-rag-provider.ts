@@ -18,7 +18,7 @@ import {
 } from '@unified-mpc/extensions';
 import { parseBooleanSetting, parseIntegerSetting } from '@unified-mpc/shared';
 import { redactDiagnosticText } from '@unified-mpc/application';
-import { buildIndexHandoffRequest, discoverStructuralFiles, gitListFilesZ, SecretClassificationCache, verifyIndexHandoffPublication } from '@unified-mpc/code-intelligence';
+import { buildIndexHandoffRequest, discoverStructuralFiles, gitListFilesZ, SecretClassificationCache, suppressSecretKinds, verifyIndexHandoffPublication, type SecretSuppression } from '@unified-mpc/code-intelligence';
 import {
   CanonicalManifestStore,
   CanonicalRefStore,
@@ -181,6 +181,11 @@ export interface NativeThaiRagProviderDriverOptions {
   readonly dataRoot: string;
   readonly launchConfig: McpServerLaunchConfig;
   readonly workspacesProvider: () => Promise<readonly NativeThaiRagWorkspace[]>;
+  /**
+   * #137 path-scoped secret suppressions, read fresh for each secret scan.
+   * Absent: no suppressions (every secret-bearing candidate is tombstoned).
+   */
+  readonly secretSuppressionsProvider?: () => Promise<readonly SecretSuppression[]>;
   readonly clientFactory?: McpClientFactory;
   /** Explicit native-only strict FD3 authority. Default remains legacy until security E2E cutover. */
   readonly strictWorkerAuthority?: boolean;
@@ -1149,6 +1154,9 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     const realRoot = await realpath(rootPath).catch(() => undefined);
     if (realRoot === undefined) return [];
     const decoder = new TextDecoder('utf-8', { fatal: true });
+    // #137 suppressions, read once per scan. A throwing source fails closed:
+    // no suppressions means more tombstones, never a secret indexed clean.
+    const suppressions = await this.options.secretSuppressionsProvider?.().catch(() => undefined);
     const secrets: string[] = [];
     for (const rel of paths) {
       const real = await realpath(path.resolve(rootPath, rel)).catch(() => undefined);
@@ -1156,7 +1164,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       const stats = await stat(real).catch(() => undefined);
       if (stats === undefined || !stats.isFile() || stats.size > MAX_SECRET_SCAN_BYTES) continue;
       const contents = await readFile(real).then((bytes) => decoder.decode(bytes)).catch(() => undefined);
-      if (contents !== undefined && this.secretClassifications.classify(contents).classification === 'secret-bearing') secrets.push(rel);
+      if (contents !== undefined && suppressSecretKinds(this.secretClassifications.classify(contents), rel, suppressions).classification === 'secret-bearing') secrets.push(rel);
     }
     return secrets;
   }

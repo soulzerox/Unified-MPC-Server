@@ -29,6 +29,7 @@ export const USER_SETTING_KEYS = Object.freeze({
   tunnelAutoReconnect: 'tunnel_auto_reconnect',
   tunnelMaxAutoRestarts: 'tunnel_max_auto_restarts',
   recoveryRetentionDays: 'recovery_retention_days',
+  secretSuppressions: 'secret_suppressions_v1',
 });
 
 export const DEFAULT_MCP_CALL_TIMEOUT_MS = 60_000;

@@ -130,6 +130,47 @@ export function suppressSecretKinds(
   return kinds.length === 0 ? { classification: 'clean' } : { classification: 'secret-bearing', kinds };
 }
 
+const SECRET_KIND_VALUES: readonly SecretKind[] = [
+  'private-key-block',
+  'aws-access-key',
+  'github-token',
+  'generic-credential-assignment',
+];
+
+/** Bound for settings-sourced suppressions: past this, entries are dropped, never partially trusted silently beyond the cap. */
+const MAX_SECRET_SUPPRESSIONS = 512;
+const MAX_SUPPRESSION_PATH_LENGTH = 1024;
+
+/**
+ * Parse the `secret_suppressions_v1` setting (JSON array of `{path, kinds}`) fail-soft:
+ * invalid JSON or shape yields no suppressions — the safe direction, since a dropped
+ * suppression only means more files are excluded, never fewer. Unknown kinds and
+ * malformed entries are dropped individually; duplicate kinds collapse.
+ */
+export function parseSecretSuppressionsSetting(value: string | null | undefined): readonly SecretSuppression[] {
+  if (value === null || value === undefined || value.trim().length === 0) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const validKinds = new Set<string>(SECRET_KIND_VALUES);
+  const suppressions: SecretSuppression[] = [];
+  for (const entry of parsed) {
+    if (suppressions.length >= MAX_SECRET_SUPPRESSIONS) break;
+    if (typeof entry !== 'object' || entry === null) continue;
+    const { path, kinds } = entry as { readonly path?: unknown; readonly kinds?: unknown };
+    if (typeof path !== 'string' || path.trim().length === 0 || path.length > MAX_SUPPRESSION_PATH_LENGTH) continue;
+    if (!Array.isArray(kinds)) continue;
+    const keptKinds = [...new Set(kinds.filter((kind): kind is SecretKind => typeof kind === 'string' && validKinds.has(kind)))];
+    if (keptKinds.length === 0) continue;
+    suppressions.push({ path: path.trim(), kinds: keptKinds });
+  }
+  return suppressions;
+}
+
 export function classifySecretMaterial(contents: string): SecretClassification {
   const kinds: SecretKind[] = [];
   for (const [kind, pattern] of SECRET_KIND_PATTERNS) {

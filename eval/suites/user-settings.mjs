@@ -337,7 +337,7 @@ export async function run() {
           ? 1
           : 0,
       // The key map is the storage contract: a renamed key silently loses the user's setting, so
-      // every one of the 30 names is pinned, not just the count and a sample.
+      // every one of the 31 names is pinned, not just the count and a sample.
       pinsSettingKeys:
         Object.isFrozen(USER_SETTING_KEYS)
           && same(USER_SETTING_KEYS, {
@@ -371,6 +371,7 @@ export async function run() {
           tunnelAutoReconnect: 'tunnel_auto_reconnect',
           tunnelMaxAutoRestarts: 'tunnel_max_auto_restarts',
           recoveryRetentionDays: 'recovery_retention_days',
+          secretSuppressions: 'secret_suppressions_v1',
         })
           ? 1
           : 0,

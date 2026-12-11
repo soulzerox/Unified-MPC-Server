@@ -54,9 +54,11 @@ import {
 import {
   composeStructuralQueryReport,
   indexStructuralWorkspace,
+  parseSecretSuppressionsSetting,
   isCanonicalSourcePath,
   runStructuralQuery,
   structuralGenerationId,
+  type SecretSuppression,
   type StructuralQueryRequest,
   type StructuralQueryReport,
 } from '@unified-mpc/code-intelligence';
@@ -624,6 +626,8 @@ export function createStdioMcpRuntime(
   };
   const thaiRagDriver = options.thaiRagDriver ?? new NativeThaiRagProviderDriver({
     dataRoot: dataPath,
+    // #137: path-scoped secret suppressions from settings, read fresh per scan.
+    secretSuppressionsProvider: async (): Promise<readonly SecretSuppression[]> => parseSecretSuppressionsSetting(settingsRepository.get(USER_SETTING_KEYS.secretSuppressions)),
     // #766: stderr is this process's diagnostics channel, and the client never
     // sees the transport failure behind a generic `INTERNAL_ERROR`.
     diagnostics: thaiRagDiagnostics,
@@ -1979,6 +1983,7 @@ export function createStdioMcpRuntime(
             repositoryRoot: root,
             identity: identity.value,
             store: new SqliteStructuralRecordStore(database),
+            secretSuppressions: parseSecretSuppressionsSetting(settingsRepository.get(USER_SETTING_KEYS.secretSuppressions)),
             ...(signal === undefined ? {} : { signal }),
           });
           if (!indexed.ok) return err(indexed.error);

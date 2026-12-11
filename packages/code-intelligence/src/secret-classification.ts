@@ -8,8 +8,11 @@ import { createHash } from 'node:crypto';
  * It is deliberately narrow — four closed kinds, matched by fixed patterns — because its job in
  * this slice is to keep obvious credentials out of the store and the index handoff fence, not to
  * be a general secret scanner. The fuller #137 programme (allowlist/suppression config,
- * redaction and restricted-evidence handles, classifying changed files by content hash) is
- * follow-up work; this module is the classification core those follow-ups reuse.
+ * redaction and restricted-evidence handles) is follow-up work; this module is the
+ * classification core those follow-ups reuse. Changed-only reuse by content hash and
+ * rule generation is `SecretClassificationCache` below: process-lifetime only, never
+ * persisted — a verdict cache holds kinds keyed by content hash, which is safe to keep
+ * in memory but is not evidence and must not outlive the policy that produced it.
  *
  * The result names kinds only. It never contains matched text: a verdict that echoed the secret
  * would leak it into logs, receipts and coverage reports, which is the exact harm #137 exists
@@ -120,6 +123,50 @@ export const SECRET_CLASSIFICATION_POLICY_VERSION = 1;
  * as SOURCE_POLICY_CHANGED instead of silently inheriting yesterday's verdicts
  * (#137 cross-mode contract). Deterministic: same module → same fingerprint.
  */
+/**
+ * Bounded reuse of prior verdicts by content hash + rule generation (#137): the key carries
+ * the policy fingerprint, so a policy change can never serve a verdict the new patterns did
+ * not produce — stale entries simply become unreachable and age out. Only kinds are retained,
+ * keyed by sha256 of the contents; the contents themselves are never stored. Eviction is
+ * oldest-first (Map insertion order); there is no TTL because the fingerprint in the key is
+ * the invalidation.
+ */
+export class SecretClassificationCache {
+  private readonly entries = new Map<string, SecretClassification>();
+  private readonly policyFingerprint = secretClassificationPolicyFingerprint();
+  private readonly maxEntries: number;
+
+  constructor(maxEntries = 4096) {
+    if (!Number.isInteger(maxEntries) || maxEntries < 1) {
+      throw new RangeError(`secret classification cache bound must be a positive integer, got ${String(maxEntries)}`);
+    }
+    this.maxEntries = maxEntries;
+  }
+
+  /** How many verdicts are currently retained. */
+  get size(): number {
+    return this.entries.size;
+  }
+
+  classify(contents: string): SecretClassification {
+    const key = `${this.policyFingerprint}\0${createHash('sha256').update(contents, 'utf8').digest('hex')}`;
+    const hit = this.entries.get(key);
+    if (hit !== undefined) return hit;
+    const verdict = classifySecretMaterial(contents);
+    // The stored object is shared by every later hit, so freeze it (and its kinds):
+    // a caller mutating a verdict must not poison reuse into flipping a secret-bearing
+    // file clean. The readonly types say this at compile time; freezing enforces it at runtime.
+    if (verdict.classification === 'secret-bearing') Object.freeze(verdict.kinds);
+    Object.freeze(verdict);
+    if (this.entries.size >= this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest !== undefined) this.entries.delete(oldest);
+    }
+    this.entries.set(key, verdict);
+    return verdict;
+  }
+}
+
 export function secretClassificationPolicyFingerprint(): string {
   const material = [
     'secret-classification-policy',

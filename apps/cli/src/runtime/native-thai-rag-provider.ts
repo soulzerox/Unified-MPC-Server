@@ -18,7 +18,7 @@ import {
 } from '@unified-mpc/extensions';
 import { parseBooleanSetting, parseIntegerSetting } from '@unified-mpc/shared';
 import { redactDiagnosticText } from '@unified-mpc/application';
-import { buildIndexHandoffRequest, classifySecretMaterial, discoverStructuralFiles, gitListFilesZ, verifyIndexHandoffPublication } from '@unified-mpc/code-intelligence';
+import { buildIndexHandoffRequest, discoverStructuralFiles, gitListFilesZ, SecretClassificationCache, verifyIndexHandoffPublication } from '@unified-mpc/code-intelligence';
 import {
   CanonicalManifestStore,
   CanonicalRefStore,
@@ -307,6 +307,8 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
   private readonly providerGenerations: ProviderGenerationLedger;
   /** Binding/fence per Unified job id, merged into the job ledger on completion. */
   private readonly canonicalIndexRecords = new Map<string, CanonicalIndexPlan>();
+  /** #137 changed-only reuse: verdicts by content hash + policy fingerprint, process-lifetime. */
+  private readonly secretClassifications = new SecretClassificationCache();
   private readonly workspaceMetadata = new Map<string, { readonly lifecycleKind?: WorkspaceLifecycleKind; readonly goalId?: string }>();
   private revisionManifestSupported = false;
   private expectedHashFenceSupported = false;
@@ -1154,7 +1156,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       const stats = await stat(real).catch(() => undefined);
       if (stats === undefined || !stats.isFile() || stats.size > MAX_SECRET_SCAN_BYTES) continue;
       const contents = await readFile(real).then((bytes) => decoder.decode(bytes)).catch(() => undefined);
-      if (contents !== undefined && classifySecretMaterial(contents).classification === 'secret-bearing') secrets.push(rel);
+      if (contents !== undefined && this.secretClassifications.classify(contents).classification === 'secret-bearing') secrets.push(rel);
     }
     return secrets;
   }

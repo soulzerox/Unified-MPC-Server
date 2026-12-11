@@ -7,6 +7,8 @@ import { appError, err, ok, type Result } from '@unified-mpc/domain';
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 import ts from 'typescript';
 
+import { symbolEvidenceId } from './symbol-evidence.js';
+
 
 /**
  * Slice 1 of the Code Intelligence subsystem (#131).
@@ -48,6 +50,13 @@ export interface StructuralSymbol {
   /** Dotted owner chain, e.g. `Outer.inner`. Empty for top level. */
   readonly container: string;
   readonly exported: boolean;
+  /**
+   * Symbol-level evidence id (#131): names this declaration under the record's
+   * identity + path, stable across line moves, changed by renames, shared by
+   * overloads. Optional because a generation written before ids were stamped
+   * has no such field; the extractor always sets it.
+   */
+  readonly evidenceId?: string;
 }
 
 /**
@@ -536,12 +545,20 @@ export function extractStructuralRecord(
   const source = ts.createSourceFile(options.path, options.contents, ts.ScriptTarget.Latest, true, known.kind);
   const parseError = parseErrorOf(source);
   const heritage = collectHeritage(source);
+  const symbols: StructuralSymbol[] = [];
+  for (const symbol of collectSymbols(source)) {
+    const evidenceId = symbolEvidenceId(options.identity, toPosix(options.path), symbol);
+    // Anonymous declarations (empty name, e.g. in a file that does not parse) have no
+    // namable evidence id; they stay unstamped rather than refusing the whole record,
+    // whose parseError tolerance is the older contract.
+    symbols.push(evidenceId.ok ? { ...symbol, evidenceId: evidenceId.value } : symbol);
+  }
   return ok({
     path: toPosix(options.path),
     identity: options.identity,
     fingerprint: `sha256:${createHash('sha256').update(options.contents, 'utf8').digest('hex')}`,
     language: known.language,
-    symbols: collectSymbols(source),
+    symbols,
     imports: collectImports(source),
     calls: collectCalls(source),
     heritage: heritage.heritage,

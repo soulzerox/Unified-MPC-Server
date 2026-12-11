@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
 
-import { extractStructuralRecord, extractStructuralRecords } from './structural-extractor.js';
+import { extractStructuralRecord, extractStructuralRecords, type StructuralSymbol } from './structural-extractor.js';
+import { symbolEvidenceId } from './symbol-evidence.js';
 
 const created: string[] = [];
 
@@ -68,7 +69,7 @@ describe('structural extractor', () => {
     const [record] = result.value;
 
     expect(record).toMatchObject({ path: 'sample.ts', language: 'typescript', identity, fingerprint: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) });
-    expect(record.symbols).toEqual([
+    expect(record.symbols.map(({ evidenceId: _evidenceId, ...symbol }) => symbol)).toEqual([
       { name: 'LIMIT', kind: 'const', startLine: 4, endLine: 4, container: '', exported: true },
       { name: 'Outer', kind: 'class', startLine: 5, endLine: 9, container: '', exported: true },
       { name: 'inner', kind: 'method', startLine: 6, endLine: 8, container: 'Outer', exported: true },
@@ -79,6 +80,41 @@ describe('structural extractor', () => {
       { name: 'local', kind: 'const', startLine: 26, endLine: 26, container: '', exported: false },
       { name: 'lazy', kind: 'const', startLine: 27, endLine: 27, container: '', exported: false },
     ]);
+    // Every symbol carries the id symbolEvidenceId computes for its declaration (#131).
+    for (const symbol of record.symbols) {
+      const expected = symbolEvidenceId(identity, 'sample.ts', symbol);
+      if (!expected.ok) throw new Error(expected.error.message);
+      expect(symbol.evidenceId).toBe(expected.value);
+    }
+  });
+
+  it('stamps symbol evidence ids that survive line moves, are shared by overloads, and change on rename (#131)', async () => {
+    const before = [
+      'export function pick(x: number): number;',
+      'export function pick(x: string): string;',
+      'export function pick(x: unknown): unknown { return x; }',
+      'export function keep(): void {}',
+      '',
+    ].join('\n');
+    const moved = `// header comment shifts every line down\n${before.replace('keep', 'kept')}`;
+    const extract = (contents: string): readonly StructuralSymbol[] => {
+      const result = extractStructuralRecord({ path: 'sample.ts', identity, contents });
+      if (!result.ok) throw new Error(result.error.message);
+      return result.value.symbols;
+    };
+    const first = extract(before);
+    const pickIds = first.filter((symbol) => symbol.name === 'pick').map((symbol) => symbol.evidenceId);
+    expect(pickIds).toHaveLength(3);
+    expect(new Set(pickIds).size).toBe(1);
+
+    const second = extract(moved);
+    const keepBefore = first.find((symbol) => symbol.name === 'keep')?.evidenceId;
+    const keptAfter = second.find((symbol) => symbol.name === 'kept')?.evidenceId;
+    const pickAfter = second.find((symbol) => symbol.name === 'pick')?.evidenceId;
+    expect(keepBefore).toBeDefined();
+    expect(keptAfter).toBeDefined();
+    expect(keptAfter).not.toBe(keepBefore);
+    expect(pickAfter).toBe(pickIds[0]);
   });
 
   it('records every import form verbatim, without resolving it', async () => {

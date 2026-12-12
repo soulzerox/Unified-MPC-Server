@@ -1,6 +1,7 @@
 import {
   isPublishCredentialHostFingerprint,
   isPublishCredentialLeaseId,
+  isPublishObjectId,
   isValidPublishBinding,
   type PublishApprovalAuthorityPort,
   type PublishApprovalBinding,
@@ -26,11 +27,12 @@ interface ApprovalRow {
   consumed_at: number | null;
   push_url_fingerprint: string | null;
   lease_id: string | null;
+  expected_remote_sha: string | null;
 }
 
 const SELECT_APPROVAL = `
   SELECT approval_id, workspace_id, remote, branch, expected_sha, approved_by,
-    approved_at, expires_at, consumed_at, push_url_fingerprint, lease_id
+    approved_at, expires_at, consumed_at, push_url_fingerprint, lease_id, expected_remote_sha
   FROM publish_approvals WHERE approval_id = ?
 `;
 
@@ -49,6 +51,8 @@ function validRecord(record: PublishApprovalRecord): boolean {
     && bounded(record.approvedBy, 256)
     && Number.isSafeInteger(record.approvedAt) && record.approvedAt >= 0
     && Number.isSafeInteger(record.expiresAt) && record.expiresAt > record.approvedAt)) return false;
+  // A force-with-lease binding, when present, must name one exact remote head.
+  if (record.expectedRemoteSha !== undefined && !isPublishObjectId(record.expectedRemoteSha)) return false;
   // A credential binding is all-or-nothing: a receipt that names a host set
   // without the lease that answers for it (or the reverse) can never be spent.
   const fingerprint = record.pushUrlFingerprint;
@@ -61,7 +65,8 @@ function sameBinding(row: ApprovalRow, record: PublishApprovalRecord): boolean {
   return row.workspace_id === record.workspaceId
     && row.remote === record.remote
     && row.branch === record.branch
-    && row.expected_sha === record.expectedSha;
+    && row.expected_sha === record.expectedSha
+    && row.expected_remote_sha === (record.expectedRemoteSha ?? null);
 }
 
 function sameApprovalBinding(row: ApprovalRow, binding: PublishApprovalBinding): boolean {
@@ -130,11 +135,11 @@ export class SqlitePublishApprovalRepository implements PublishApprovalLookupPor
       const inserted = conn.prepare(`
         INSERT INTO publish_approvals (
           approval_id, workspace_id, remote, branch, expected_sha, approved_by,
-          approved_at, expires_at, push_url_fingerprint, lease_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          approved_at, expires_at, push_url_fingerprint, lease_id, expected_remote_sha
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(record.approvalId, record.workspaceId, record.remote, record.branch,
         record.expectedSha, record.approvedBy, record.approvedAt, record.expiresAt,
-        record.pushUrlFingerprint ?? null, record.leaseId ?? null);
+        record.pushUrlFingerprint ?? null, record.leaseId ?? null, record.expectedRemoteSha ?? null);
       if (Number(inserted.changes) !== 1) {
         conn.exec('ROLLBACK;');
         return false;
@@ -180,6 +185,7 @@ export class SqlitePublishApprovalRepository implements PublishApprovalLookupPor
         pushUrlFingerprint: row.push_url_fingerprint,
         leaseId: row.lease_id,
       }),
+      ...(row.expected_remote_sha === null ? {} : { expectedRemoteSha: row.expected_remote_sha }),
     };
   }
 

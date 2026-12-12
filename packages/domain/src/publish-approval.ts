@@ -46,6 +46,16 @@ export interface PublishApprovalRecord extends PublishApprovalBinding {
    * and a receipt naming a lease that is no longer live publishes nothing.
    */
   readonly leaseId?: string;
+  /**
+   * Force-with-lease binding (#297): the exact remote branch head the human
+   * approved rewriting from, read at approval time. Present only on a receipt
+   * minted with force intent; the publish path refuses with
+   * `publish-target-changed` when the remote head has moved past it, and the
+   * host-built push carries `--force-with-lease=<ref>:<expectedRemoteSha>`
+   * instead of any caller-supplied force flag. Absent means the ordinary
+   * fast-forward (or new-branch) publish, unchanged.
+   */
+  readonly expectedRemoteSha?: string;
 }
 
 /**

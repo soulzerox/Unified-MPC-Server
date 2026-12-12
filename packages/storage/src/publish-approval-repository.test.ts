@@ -79,6 +79,26 @@ describe('SqlitePublishApprovalRepository', () => {
     await expect(repository.read('approval-1')).resolves.toEqual({ ...approval(), consumedAt: null });
   });
 
+  it('round-trips the force-with-lease remote head binding (#297)', async () => {
+    const { repository } = await setup();
+    const expectedRemoteSha = 'c'.repeat(40);
+    await expect(repository.record(approval({ expectedRemoteSha }))).resolves.toBe(true);
+    await expect(repository.read('approval-1')).resolves.toEqual({
+      ...approval({ expectedRemoteSha }),
+      consumedAt: null,
+    });
+    // A re-record under the same id cannot widen or narrow the lease binding.
+    await expect(repository.record(approval({ expectedRemoteSha: 'd'.repeat(40) }))).resolves.toBe(false);
+    await expect(repository.record(approval())).resolves.toBe(false);
+  });
+
+  it('refuses a malformed force-with-lease remote head without writing (#297)', async () => {
+    const { repository } = await setup();
+    await expect(repository.record(approval({ expectedRemoteSha: 'not-a-sha' }))).resolves.toBe(false);
+    await expect(repository.record(approval({ expectedRemoteSha: 'A'.repeat(40) }))).resolves.toBe(false);
+    await expect(repository.read('approval-1')).resolves.toBeNull();
+  });
+
   it('consumes exactly once and never rewinds the consumption', async () => {
     const { repository } = await setup();
     await repository.record(approval());

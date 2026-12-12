@@ -89,6 +89,12 @@ export interface GitPublishApprovalRequest extends GitPublishBindingRequest {
   readonly userConfirmed?: boolean;
   /** Receipt lifetime. Short by design so a stale approval cannot publish later. */
   readonly ttlSeconds?: number;
+  /**
+   * Force intent (#297): bind the receipt to the remote branch head read now,
+   * so the publish may rewrite that branch with `--force-with-lease` pinned
+   * to this exact head. Refused when the remote branch does not exist yet.
+   */
+  readonly forceWithLease?: boolean;
 }
 
 export interface GitPublishRequest extends GitPublishBindingRequest {
@@ -334,6 +340,24 @@ export class GitService {
       ));
     }
 
+    // Force-with-lease (#297): the human approved rewriting from the remote
+    // head read now. No existing remote branch means there is nothing to
+    // lease against, so force intent refuses instead of minting a plain
+    // receipt that looks forced.
+    let expectedRemoteSha: string | undefined;
+    if (request.forceWithLease === true) {
+      const remoteSha = preflight.value.remoteBranchSha;
+      if (remoteSha === null || remoteSha === undefined) {
+        return err(appError(
+          'PERMISSION_DENIED',
+          'Force-with-lease publish requires an existing remote branch',
+          false,
+          { reason: 'publish-force-target-missing' },
+        ));
+      }
+      expectedRemoteSha = remoteSha;
+    }
+
     let credentialBinding: { readonly pushUrlFingerprint: string; readonly leaseId: string } | undefined;
     if (credential.value !== null) {
       const fingerprint = await this.adapter.publishTargetFingerprint(
@@ -369,6 +393,7 @@ export class GitService {
         ? now + (ttlSeconds * 1000)
         : Math.min(now + (ttlSeconds * 1000), credential.value.lease.expiresAt),
       ...(credentialBinding === undefined ? {} : credentialBinding),
+      ...(expectedRemoteSha === undefined ? {} : { expectedRemoteSha }),
     };
     let recorded: boolean;
     try {
@@ -387,8 +412,9 @@ export class GitService {
   /**
    * Spend one receipt and publish exactly the approved commit to one branch.
    * Every precondition is re-read here; the receipt is spent immediately
-   * before the adapter spawns Git. There is no force, tag, delete, `--all` or
-   * caller-supplied argv, and a moved head invalidates the approval.
+   * before the adapter spawns Git. There is no tag, delete, `--all` or
+   * caller-supplied argv, and the only force form is the receipt-bound
+   * force-with-lease; a moved head invalidates the approval.
    */
   public async publish(
     actor: FileActor,
@@ -497,6 +523,20 @@ export class GitService {
       ));
     }
 
+    // Force-with-lease (#297): a receipt bound to a remote head publishes
+    // only while the remote still sits exactly there. Checked before the
+    // spend (like the fingerprint bind above), so a moved remote leaves the
+    // receipt live for a fresh approval instead of burning it.
+    if (receipt?.expectedRemoteSha !== undefined
+      && preflight.value.remoteBranchSha !== receipt.expectedRemoteSha) {
+      return err(appError(
+        'PERMISSION_DENIED',
+        'Publish remote branch changed after the approval was minted',
+        false,
+        { reason: 'publish-target-changed' },
+      ));
+    }
+
     // The receipt is bound to the fingerprint checked before the credential was
     // opened, so the spend below is exactly the lease the human approved. An
     // unbound receipt never delivers a credential, even when one is live.
@@ -531,6 +571,9 @@ export class GitService {
       remote: binding.value.remote,
       branch: binding.value.branch,
       expectedSha: binding.value.expectedSha,
+      // The lease expectation comes only from the spent receipt, never from
+      // the publish caller: force exists only as far as approval bound it.
+      ...(receipt?.expectedRemoteSha === undefined ? {} : { expectedRemoteSha: receipt.expectedRemoteSha }),
     };
     if (spend === null) {
       const published = await this.adapter.publish(cwd.value, publishRequest, { signal });

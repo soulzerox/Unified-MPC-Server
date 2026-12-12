@@ -1036,6 +1036,9 @@ describe('GitAdapter integration', () => {
         },
       });
       expect(requests).toBe(0);
+      // Blocked runtime made no remote contact, so the lease field is absent
+      // (not null = "branch does not exist"): the contract at GitPublishPreflight.
+      if (preflight.ok) expect('remoteBranchSha' in preflight.value).toBe(false);
       await expect(access(marker)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });

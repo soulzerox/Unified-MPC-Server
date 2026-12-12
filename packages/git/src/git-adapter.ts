@@ -1243,7 +1243,6 @@ export class GitAdapter {
         defaultBranches: [],
         protectedBranch: false,
         targets,
-        remoteBranchSha: null,
         runtime,
         approval: 'missing',
       });

@@ -288,9 +288,9 @@ export async function buildStructuralGeneration(
 
   // Gate by secret classification next, still before extraction: a secret-bearing file is a
   // skip with a reason, never stored evidence. A handoff derived from the stored records
-  // therefore excludes it; the production provider fence is built from the plan's expected
-  // paths independently of this store, and wiring this classifier there is the deferred #137
-  // step, not something this gate claims to do.
+  // therefore excludes it. The production provider fence (secretPathsAmong over the plan's
+  // expected/tracked paths) classifies with the same classifier; this gate does not claim
+  // that fence's work.
   const secretGated = await applyStructuralSecretGate({
     repositoryRoot: input.repositoryRoot,
     files: gated.files,

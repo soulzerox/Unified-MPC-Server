@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@unified-mpc/domain": "workspace:*",
+    "@unified-mpc/code-intelligence": "workspace:*",
     "@unified-mpc/codex": "workspace:*",
     "@unified-mpc/audit": "workspace:*",
     "@unified-mpc/filesystem": "workspace:*",

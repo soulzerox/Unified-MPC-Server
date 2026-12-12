@@ -137,6 +137,9 @@ importers:
       '@unified-mpc/audit':
         specifier: workspace:*
         version: link:../audit
+      '@unified-mpc/code-intelligence':
+        specifier: workspace:*
+        version: link:../code-intelligence
       '@unified-mpc/codex':
         specifier: workspace:*
         version: link:../codex

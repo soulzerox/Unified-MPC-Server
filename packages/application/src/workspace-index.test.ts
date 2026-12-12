@@ -69,6 +69,41 @@ describe('WorkspaceIndexService', () => {
     expect(explicit.value.entries.map((entry) => entry.relativePath)).toEqual(expect.arrayContaining(['node_modules', 'node_modules/fixture/index.js']));
   });
 
+  it('persists no derived evidence for a secret-bearing file (#137)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-secret-'));
+    await writeFile(
+      path.join(root, 'seeded.ts'),
+      'import { x } from "./dep.js";\nexport function leaked(): string { return "AKIAIOSFODNN7EXAMPLE"; }\n',
+    );
+    await writeFile(
+      path.join(root, 'package.json'),
+      `${JSON.stringify({ name: 'fixture', scripts: { deploy: 'echo AKIAIOSFODNN7EXAMPLE' } })}\n`,
+    );
+    await writeFile(path.join(root, 'clean.ts'), 'import { y } from "./dep.js";\nexport function clean(): number { return 1; }\n');
+    const workspace: Workspace = {
+      id: 'workspace-secret', displayName: 'fixture', rootPath: root, realRootPath: root, createdAt: new Date().toISOString(),
+    };
+    const service = new WorkspaceIndexService(fixtureRepository(workspace), new JsonWorkspaceIndexStore(path.join(root, 'index-store')));
+
+    const result = await service.indexWorkspace(workspace.id);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const seeded = result.value.entries.find((entry) => entry.relativePath === 'seeded.ts');
+    expect(seeded).toBeDefined();
+    expect(seeded?.contentHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(seeded?.symbols).toEqual([]);
+    expect(seeded?.functions).toEqual([]);
+    expect(seeded?.imports).toEqual([]);
+    expect(seeded?.exports).toEqual([]);
+    const pkg = result.value.entries.find((entry) => entry.relativePath === 'package.json');
+    expect(pkg).toBeDefined();
+    expect(pkg?.packageMetadata).toBeUndefined();
+    expect(pkg?.symbols).toEqual([]);
+    const clean = result.value.entries.find((entry) => entry.relativePath === 'clean.ts');
+    expect(clean?.functions).toContain('clean');
+    expect(clean?.imports).toContain('./dep.js');
+  });
+
   it('forgets a workspace snapshot when its registration is relinked or archived', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-index-forget-'));
     const workspace: Workspace = {

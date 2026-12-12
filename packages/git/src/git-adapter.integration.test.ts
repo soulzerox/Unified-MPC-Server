@@ -851,6 +851,62 @@ describe('GitAdapter integration', () => {
     });
   }, 20_000);
 
+  it('force-publishes a rewritten commit only behind the exact remote lease (#297 force-with-lease)', async () => {
+    if (!gitAvailable) return;
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-git-'));
+    temporaryRoots.push(root);
+    const remoteRoot = path.join(root, 'remote.git');
+    const workRoot = path.join(root, 'work');
+    await mkdir(remoteRoot, { recursive: true });
+    await execFileAsync('git', ['init', '--bare', '-b', 'main', remoteRoot], { cwd: root, windowsHide: true });
+    await mkdir(workRoot, { recursive: true });
+    await execFileAsync('git', ['init', '-b', 'main'], { cwd: workRoot, windowsHide: true });
+    await execFileAsync('git', ['config', 'user.email', 'test@example.invalid'], { cwd: workRoot, windowsHide: true });
+    await execFileAsync('git', ['config', 'user.name', 'unified-mpc test'], { cwd: workRoot, windowsHide: true });
+    await writeFile(path.join(workRoot, 'readme.txt'), 'one\n', 'utf8');
+    await execFileAsync('git', ['add', '--', 'readme.txt'], { cwd: workRoot, windowsHide: true });
+    await execFileAsync('git', ['commit', '-m', 'one'], { cwd: workRoot, windowsHide: true });
+    await execFileAsync('git', ['remote', 'add', 'origin', remoteRoot], { cwd: workRoot, windowsHide: true });
+    const adapter = new GitAdapter(new DirectGitRunner());
+    const revParse = async (): Promise<string> => (
+      await execFileAsync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: workRoot, windowsHide: true })
+    ).stdout.trim().toLowerCase();
+    const remoteRef = async (): Promise<string> => (
+      await execFileAsync('git', ['ls-remote', '--heads', remoteRoot, 'refs/heads/goal/publish'], { cwd: root, windowsHide: true })
+    ).stdout.trim();
+
+    const first = await revParse();
+    await expect(adapter.publish(workRoot, { remote: 'origin', branch: 'goal/publish', expectedSha: first }))
+      .resolves.toMatchObject({ ok: true });
+
+    // History rewrite: the approved commit no longer descends from the remote head.
+    await writeFile(path.join(workRoot, 'readme.txt'), 'two\n', 'utf8');
+    await execFileAsync('git', ['add', '--', 'readme.txt'], { cwd: workRoot, windowsHide: true });
+    await execFileAsync('git', ['commit', '--amend', '-m', 'two'], { cwd: workRoot, windowsHide: true });
+    const second = await revParse();
+    expect(second).not.toBe(first);
+
+    // Without the lease binding the rewrite is refused and the remote is untouched.
+    await expect(adapter.publish(workRoot, { remote: 'origin', branch: 'goal/publish', expectedSha: second }))
+      .resolves.toMatchObject({ ok: false, error: { details: { reason: 'publish-push-failed' } } });
+    expect(await remoteRef()).toBe(`${first}\trefs/heads/goal/publish`);
+
+    // A stale lease (remote moved past the approved expectation) refuses before spawning.
+    await expect(adapter.publish(workRoot, {
+      remote: 'origin', branch: 'goal/publish', expectedSha: second, expectedRemoteSha: 'b'.repeat(40),
+    })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'PERMISSION_DENIED', details: { reason: 'publish-target-changed' } },
+    });
+    expect(await remoteRef()).toBe(`${first}\trefs/heads/goal/publish`);
+
+    // The exact lease publishes the rewrite and verifies it on the remote.
+    await expect(adapter.publish(workRoot, {
+      remote: 'origin', branch: 'goal/publish', expectedSha: second, expectedRemoteSha: first,
+    })).resolves.toMatchObject({ ok: true, value: { sha: second } });
+    expect(await remoteRef()).toBe(`${second}\trefs/heads/goal/publish`);
+  }, 30_000);
+
   it('does not publish annotated tags when the repository sets push.followTags', async () => {
     if (!gitAvailable) return;
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-git-'));

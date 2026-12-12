@@ -74,6 +74,7 @@ export const publishApproveSchema = z.object({
   branch: z.string().min(1).max(1024),
   expectedSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
   ttlSeconds: z.number().int().min(30).max(900).optional(),
+  forceWithLease: z.boolean().optional(),
   userConfirmed: z.boolean().optional(),
 }).strict();
 export const gitPublishSchema = z.object({

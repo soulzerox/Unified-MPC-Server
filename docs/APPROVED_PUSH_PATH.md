@@ -123,7 +123,7 @@ Two facts make a model-driven `git push` unsupportable even with approval:
 | D1 | Add a dedicated `git_publish` tool. Do not relax `git push`. | The guarded path gets its own approval class, schema and audit row. `git push` keeps failing closed for every transport that can run a credential helper (HTTP/S), including under Full Bypass; the transport scoping in §1 only stops an unrelated helper from denying a transport that never runs one. |
 | D2 | The host builds and executes the Git invocation, not the caller. | The caller supplies `workspaceId`, `remote`, `branch` and an expected commit SHA — never argv, config, or environment. |
 | D3 | Authority is a durable approval receipt, not a boolean. | Mirrors the `guarded_pr_merge` evidence chain: the caller cannot supply the verdict. |
-| D4 | One remote, one branch, one exact SHA per approval. | No force, tags, deletes, `--all`, `--mirror`, or default/protected branches. A moved head invalidates the receipt. |
+| D4 | One remote, one branch, one exact SHA per approval. | No caller-supplied force, tags, deletes, `--all`, `--mirror`, or default/protected branches. The only force form is the receipt-bound `--force-with-lease` described in §6a: `publish_approve` with `forceWithLease: true` pins the exact remote branch head read at approval time, and a moved local or remote head invalidates the publish. |
 | D5 | Credentials for a receipt-bound HTTP(S) lease are injected by the host into the child process only (S2c). S1 injects none because it publishes only credential-free transports. | Secrets stay out of argv, the model context, tool results, and logs. |
 | D6 | `permission_check` stays policy-only; runtime readiness is reported separately. | It is a compatibility shim (`upgrade-catalog.ts`), not a place to grow Git probing. |
 | D7 | No fallback. A failed publish never degrades to `shell`, `gh`, or a disabled helper. | The workaround in #297 (human publishes from their own terminal) stays the only manual escape. |
@@ -277,6 +277,35 @@ authoritative.
 This is what requirement 3 of #297 asks for: a caller can tell a policy-level allow
 from a runtime authentication/credential block *before* attempting to publish.
 
+## 6a. Force-with-lease publish
+
+A rebased branch cannot fast-forward, so the ordinary publish refuses it and plain
+`git push --force` / `--force-with-lease` stays denied on the `git` tool. The approved
+path adds exactly one force form, bound at approval time rather than supplied at
+publish time:
+
+- `publish_approve` accepts `forceWithLease: true`. At mint time the service reads
+  the current remote branch head from preflight (`remoteBranchSha`) and records it
+  on the receipt as `expectedRemoteSha` (migration `058_publish_approval_force_lease`,
+  nullable; receipts minted without force intent carry no lease and publish as
+  before). If the remote branch does not exist yet, or the preflight could not read
+  it, approval refuses with `publish-force-target-missing` instead of minting a
+  receipt that looks forced but leases nothing.
+- `git_publish` accepts no force input. Its schema has no force field; the lease
+  expectation comes only from the spent receipt. The service re-reads the remote
+  branch head before spending and refuses with `publish-target-changed` when it has
+  moved past the bound head, leaving the receipt live for a fresh approval. The
+  adapter then re-reads the remote head again immediately before spawning and
+  refuses with the same reason on any mismatch, narrowing the race window, and only
+  then pushes with the host-built
+  `--force-with-lease=<ref>:<expectedRemoteSha>` argv.
+- Plain `--force` is never expressible from any tool argument, and the
+  default/protected-branch refusal is unchanged: a bound lease cannot publish to a
+  protected branch.
+- Re-recording an existing receipt cannot widen or replace its lease: the storage
+  binding comparison includes `expectedRemoteSha`, so a second approval for the
+  same binding but a different remote head is a distinct receipt, not an edit.
+
 ## 7. Tests that must exist before this ships
 
 Requirements 1–4, 6, 8 and 10 are covered by
@@ -295,7 +324,10 @@ refuses a head that moved, and this PR does not touch it.
 2. Approved publish of `origin` + `goal/*` + exact SHA succeeds against a local bare remote.
 3. A receipt bound to a different SHA is rejected even when the branch name matches.
 4. A protected/default branch is rejected regardless of approval.
-5. `force`, `--all`, tags, deletes and `--mirror` are rejected at the schema level.
+5. The publish schema has no force field — `git_publish` takes no force input at
+   all, so `--all`, tags, deletes and `--mirror` are rejected at the schema level,
+   and force exists only as the approval-time `forceWithLease` binding in §6a
+   (minted receipt lease, double remote-head check, no plain force).
 6. A credential helper configured in the repository does not run during publish.
 7. Serialized results, logs and audit rows contain no token, helper path, or URL userinfo.
 8. Authentication failure returns `publish-authentication-failed` and leaves the remote untouched.

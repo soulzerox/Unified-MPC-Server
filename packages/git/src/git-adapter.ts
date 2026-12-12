@@ -120,15 +120,29 @@ export interface GitPublishPreflight {
   readonly protectedBranch: boolean;
   /** Sanitized transport targets: scheme and host only, never userinfo or path. */
   readonly targets: readonly string[];
+  /** Current remote head of the publish branch, or null when it does not exist yet. Absent when the runtime is blocked and no remote contact was made. */
+  readonly remoteBranchSha?: string | null;
   readonly runtime: GitPublishRuntimeStatus;
   readonly approval: 'missing';
 }
 
-/** One host-built publish invocation: no argv, force, tag, delete or `--all` exists here. */
+/**
+ * One host-built publish invocation: no argv, tag, delete or `--all` exists
+ * here, and the only force form is the receipt-bound lease below.
+ */
 export interface GitPublishRequest {
   readonly remote: string;
   readonly branch: string;
   readonly expectedSha: string;
+  /**
+   * Force-with-lease expectation (#297): the exact remote branch head this
+   * publish may rewrite from, taken by the caller only from the spent
+   * receipt. The adapter re-reads the remote head immediately before
+   * spawning and refuses with `publish-target-changed` on any mismatch, then
+   * pushes with `--force-with-lease=<ref>:<expectedRemoteSha>`. Absent means
+   * the ordinary fast-forward publish; plain force is never expressible.
+   */
+  readonly expectedRemoteSha?: string;
 }
 
 export interface GitPublishResult {
@@ -535,6 +549,23 @@ export class GitAdapter {
     });
     if (!safety.ok) return safety;
 
+    return this.lsRemoteBranchSha(cwd, remote, branchName, scoped, signal);
+  }
+
+  /**
+   * Current remote head of one branch across every resolved push target, or
+   * null when the branch does not exist remotely. Push-safety validation is
+   * the caller's job: the post-push verify validates before calling, and the
+   * publish/preflight flows validate their guard before any scoped read.
+   */
+  private async lsRemoteBranchSha(
+    cwd: string,
+    remote: string,
+    branchName: string,
+    scoped: CredentialScopedInvocation | undefined,
+    signal?: AbortSignal,
+  ): Promise<Result<string | null>> {
+    const ref = `refs/heads/${branchName}`;
     const pushUrls = await this.runner.run(['remote', 'get-url', '--push', '--all', remote], cwd, this.signalOptions(signal));
     const pushUrlError = this.mapError(pushUrls);
     if (pushUrlError !== null) return pushUrlError;
@@ -1212,6 +1243,7 @@ export class GitAdapter {
         defaultBranches: [],
         protectedBranch: false,
         targets,
+        remoteBranchSha: null,
         runtime,
         approval: 'missing',
       });
@@ -1219,6 +1251,7 @@ export class GitAdapter {
 
     const defaults = await this.defaultBranchesScoped(cwd, remote, scoped);
     if (!defaults.ok) return defaults;
+    const remoteBranchSha = await this.lsRemoteBranchSha(cwd, remote, branch, scoped, signal);
 
     return ok({
       remote,
@@ -1227,6 +1260,10 @@ export class GitAdapter {
       defaultBranches: defaults.value,
       protectedBranch: defaults.value.includes(branch),
       targets,
+      // A failed diagnostic read leaves the lease unread (field absent), like
+      // the default-branch lookup above: preflight stays a diagnostic, and the
+      // service/adapter refuse a bound lease they could not re-read.
+      ...(remoteBranchSha.ok ? { remoteBranchSha: remoteBranchSha.value } : {}),
       runtime,
       approval: 'missing',
     });
@@ -1235,9 +1272,10 @@ export class GitAdapter {
   /**
    * Publish exactly one approved commit to one branch, then read the remote ref
    * back. The host builds the entire invocation: the only refspec is
-   * `<sha>:refs/heads/<branch>`, so force, tags, deletes, `--all` and `--mirror`
-   * are not expressible. The runtime guard runs immediately before the spawn,
-   * and no stderr is returned or logged.
+   * `<sha>:refs/heads/<branch>`, so tags, deletes, `--all` and `--mirror` are
+   * not expressible, and the only force form is the receipt-bound
+   * `--force-with-lease` above. The runtime guard runs immediately before the
+   * spawn, and no stderr is returned or logged.
    */
   public async publish(
     cwd: string,
@@ -1255,6 +1293,10 @@ export class GitAdapter {
     const expectedSha = request.expectedSha.toLowerCase();
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedSha)) {
       return err(appError('INVALID_INPUT', 'Git publish requires a full lowercase commit id'));
+    }
+    const expectedRemoteSha = request.expectedRemoteSha?.toLowerCase();
+    if (expectedRemoteSha !== undefined && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedRemoteSha)) {
+      return err(appError('INVALID_INPUT', 'Git publish remote lease requires a full lowercase commit id'));
     }
     const ref = `refs/heads/${request.branch}`;
     const validRef = await this.runner.run(['check-ref-format', ref], cwd, this.signalOptions(signal));
@@ -1286,7 +1328,11 @@ export class GitAdapter {
 
     let scoped: CredentialScopedInvocation | undefined;
     let spendNonce: string | undefined;
-    let spawnArgv: readonly string[] = ['push', '--no-verify', '--no-follow-tags', '--porcelain', request.remote, `${expectedSha}:${ref}`];
+    let spawnArgv: readonly string[] = [
+      'push', '--no-verify', '--no-follow-tags', '--porcelain',
+      ...(expectedRemoteSha === undefined ? [] : [`--force-with-lease=${ref}:${expectedRemoteSha}`]),
+      request.remote, `${expectedSha}:${ref}`,
+    ];
     if (options.credential !== undefined) {
       const helper = await this.resolveCredentialHelperPath();
       if (!helper.ok) return helper;
@@ -1317,6 +1363,22 @@ export class GitAdapter {
         ...(scoped === undefined ? {} : { authorization: scoped.authorization }),
       });
       if (!safety.ok) return safety;
+
+      // Force-with-lease (#297): re-read the remote head after the guard and
+      // immediately before the spawn. A remote that moved past the approved
+      // expectation refuses here even if every earlier check passed.
+      if (expectedRemoteSha !== undefined) {
+        const currentRemoteSha = await this.lsRemoteBranchSha(cwd, request.remote, request.branch, scoped, signal);
+        if (!currentRemoteSha.ok) return currentRemoteSha;
+        if (currentRemoteSha.value !== expectedRemoteSha) {
+          return err(appError(
+            'PERMISSION_DENIED',
+            'Git publish remote branch changed after the approval was minted',
+            false,
+            { reason: 'publish-target-changed' },
+          ));
+        }
+      }
 
       // `--no-follow-tags` keeps the push bound to the single approved refspec even
       // when the user's config sets `push.followTags`, which would otherwise push

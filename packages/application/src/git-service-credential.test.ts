@@ -596,4 +596,123 @@ describe('GitService publish credentials', () => {
     expect(credentials.revoked).toHaveLength(0);
     expect(audit.events).toEqual([]);
   });
+
+  const REMOTE_SHA = 'c'.repeat(40);
+  const MOVED_REMOTE_SHA = 'd'.repeat(40);
+
+  function fakeWithRemoteBranchSha(remoteBranchSha: string | null): ReturnType<typeof adapter> {
+    return adapter({
+      async publishPreflight(): Promise<unknown> {
+        return {
+          ...preflight(),
+          value: { ...(preflight().value as object), remoteBranchSha },
+        };
+      },
+    });
+  }
+
+  it('binds a force-with-lease approval to the remote head read at approval time (#297)', async () => {
+    const workspace = await createWorkspace();
+    const ledger = new FakeApprovalLedger();
+    const fake = fakeWithRemoteBranchSha(REMOTE_SHA);
+    const service = new GitService(repository(workspace), undefined, fake.adapter, {
+      publishApprovals: ledger,
+      publishApprovalAuthority: ledger,
+      now: (): number => NOW,
+    });
+
+    const result = await service.approvePublish(actor, {
+      ...bindingRequest, userConfirmed: true, forceWithLease: true,
+    });
+
+    expect(result).toMatchObject({ ok: true, value: { expectedRemoteSha: REMOTE_SHA } });
+    expect(ledger.records.size).toBe(1);
+  });
+
+  it('refuses a force-with-lease approval when the remote branch does not exist yet (#297)', async () => {
+    const workspace = await createWorkspace();
+    const ledger = new FakeApprovalLedger();
+    const fake = fakeWithRemoteBranchSha(null);
+    const service = new GitService(repository(workspace), undefined, fake.adapter, {
+      publishApprovals: ledger,
+      publishApprovalAuthority: ledger,
+      now: (): number => NOW,
+    });
+
+    await expect(service.approvePublish(actor, {
+      ...bindingRequest, userConfirmed: true, forceWithLease: true,
+    })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'PERMISSION_DENIED', details: { reason: 'publish-force-target-missing' } },
+    });
+    expect(ledger.records.size).toBe(0);
+  });
+
+  it('refuses a force publish when the remote moved past the approved expectation, without spending (#297)', async () => {
+    const workspace = await createWorkspace();
+    const ledger = new FakeApprovalLedger();
+    ledger.records.set('approval-1', {
+      ...bindingRequest,
+      approvalId: 'approval-1',
+      approvedBy: 'host',
+      approvedAt: NOW,
+      expiresAt: NOW + 60_000,
+      expectedRemoteSha: REMOTE_SHA,
+    });
+    const fake = fakeWithRemoteBranchSha(MOVED_REMOTE_SHA);
+    const service = new GitService(repository(workspace), undefined, fake.adapter, {
+      publishApprovals: ledger,
+      publishApprovalAuthority: ledger,
+      now: (): number => NOW,
+    });
+
+    await expect(service.publish(actor, { ...bindingRequest, approvalId: 'approval-1' }))
+      .resolves.toMatchObject({
+        ok: false,
+        error: { code: 'PERMISSION_DENIED', details: { reason: 'publish-target-changed' } },
+      });
+    expect(ledger.consumed).toHaveLength(0);
+    expect(fake.calls.publish).toHaveLength(0);
+  });
+
+  it('hands the receipt-bound remote lease to the adapter on a force publish (#297)', async () => {
+    const workspace = await createWorkspace();
+    const ledger = new FakeApprovalLedger();
+    ledger.records.set('approval-1', {
+      ...bindingRequest,
+      approvalId: 'approval-1',
+      approvedBy: 'host',
+      approvedAt: NOW,
+      expiresAt: NOW + 60_000,
+      expectedRemoteSha: REMOTE_SHA,
+    });
+    const publishRequests: unknown[] = [];
+    const fake = adapter({
+      async publishPreflight(): Promise<unknown> {
+        return {
+          ...preflight(),
+          value: { ...(preflight().value as object), remoteBranchSha: REMOTE_SHA },
+        };
+      },
+      async publish(_cwd: string, request: unknown): Promise<unknown> {
+        publishRequests.push(request);
+        return { ok: true, value: { remote: 'origin', branch: 'goal/publish', sha: HEAD, targets: [`https://${HOST}`] } };
+      },
+    });
+    const service = new GitService(repository(workspace), undefined, fake.adapter, {
+      publishApprovals: ledger,
+      publishApprovalAuthority: ledger,
+      now: (): number => NOW,
+    });
+
+    await expect(service.publish(actor, { ...bindingRequest, approvalId: 'approval-1' }))
+      .resolves.toMatchObject({ ok: true, value: { approvalId: 'approval-1' } });
+    expect(publishRequests).toEqual([{
+      remote: 'origin',
+      branch: 'goal/publish',
+      expectedSha: HEAD,
+      expectedRemoteSha: REMOTE_SHA,
+    }]);
+    expect(ledger.consumed).toHaveLength(1);
+  });
 });

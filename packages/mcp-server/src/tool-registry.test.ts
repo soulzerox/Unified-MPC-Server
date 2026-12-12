@@ -303,6 +303,62 @@ describe('MCP tool registry', () => {
     expect(calls.some((call) => Object.values(call.args).includes(`workspace:${workspaceId}`))).toBe(false);
   });
 
+  it('refuses secret-bearing memory ingest before the provider persists it (#137)', async () => {
+    const calls: Array<{ tool: string; args: Readonly<Record<string, unknown>> }> = [];
+    const workspaceId = '11111111-1111-4111-8111-111111111111';
+    const registry = new ToolRegistry({
+      thaiRag: {
+        async call(tool: string, args: Readonly<Record<string, unknown>>): Promise<ReturnType<typeof ok>> {
+          calls.push({ tool, args });
+          return ok({ accepted: true });
+        },
+      },
+    } as unknown as McpApplicationServices, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: '/tmp/project-directory' }),
+      profileProvider: (): typeof permissionProfiles.full => permissionProfiles.full,
+      hostMutationApprovalProvider: approveMutation,
+    });
+
+    const remember = await registry.invoke('rag_remember', {
+      workspaceId,
+      content: 'deploy key AKIAIOSFODNN7EXAMPLE',
+      userConfirmed: true,
+    });
+    expect(remember.isError).toBe(true);
+    expect(JSON.stringify(remember.structuredContent)).toContain('aws-access-key');
+    expect(JSON.stringify(remember.structuredContent)).not.toContain('AKIAIOSFODNN7EXAMPLE');
+
+    const record = await registry.invoke('workspace_memory_record', {
+      workspaceId,
+      name: 'note',
+      observations: ['token ghp_123456789012345678901234567890ab'],
+      userConfirmed: true,
+    });
+    expect(record.isError).toBe(true);
+    expect(JSON.stringify(record.structuredContent)).toContain('github-token');
+    expect(JSON.stringify(record.structuredContent)).not.toContain('ghp_123456789012345678901234567890ab');
+
+    // A secret in the interpolated `name` is gated too (post-assembly scan).
+    const named = await registry.invoke('workspace_memory_record', {
+      workspaceId,
+      name: 'key AKIAIOSFODNN7EXAMPLE',
+      observations: ['clean observation'],
+      userConfirmed: true,
+    });
+    expect(named.isError).toBe(true);
+
+    // resolve_event persists resolution/evidence free text — same gate.
+    const resolved = await registry.invoke('rag_resolve_constraint', {
+      workspaceId,
+      turnId: 'event-1',
+      resolution: 'retired, see AKIAIOSFODNN7EXAMPLE',
+      userConfirmed: true,
+    });
+    expect(resolved.isError).toBe(true);
+    expect(JSON.stringify(resolved.structuredContent)).toContain('aws-access-key');
+    expect(calls).toEqual([]);
+  });
+
   it('preserves distinct provider memory error semantics at the public RAG boundary', async () => {
     const workspaceId = '11111111-1111-4111-8111-111111111111';
     const reasons = ['memory_not_found', 'scope_denied', 'memory_reconciliation_pending'] as const;

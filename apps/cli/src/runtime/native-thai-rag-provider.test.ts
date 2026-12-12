@@ -1350,6 +1350,33 @@ describe('NativeThaiRagProviderDriver', () => {
     expect(codeIndexArgs.at(-1)).not.toHaveProperty('secret_suppressions');
   });
 
+  it('omits secret suppressions when the provider returns none (#137 fail-closed)', async () => {
+    const dataRoot = await tempRoot();
+    const workspaceRoot = await tempRoot();
+    const codeIndexArgs: Array<Record<string, unknown>> = [];
+    const driver = new NativeThaiRagProviderDriver({
+      dataRoot,
+      launchConfig: { command: '/python' },
+      workspacesProvider: async (): Promise<readonly { id: string; realRootPath: string }[]> => [{ id: workspaceId, realRootPath: workspaceRoot }],
+      secretSuppressionsProvider: async (): Promise<readonly SecretSuppression[]> => [],
+      clientFactory: clientFactory({
+        async onCall(tool, args): Promise<unknown> {
+          if (tool === 'code_index') codeIndexArgs.push({ ...args });
+          return success('ok');
+        },
+      }),
+    });
+
+    expect((await driver.start({ providerRoot: path.join(dataRoot, 'thai-rag'), ownerId: 'owner', providerVersion: '4.61.0', embeddingIndexGeneration: 1 })).ok).toBe(true);
+    await expect(driver.call('code_index', {
+      workspace_path: workspaceRoot,
+      workspace_id: workspaceId,
+    })).resolves.toMatchObject({ ok: true });
+    await driver.stop();
+
+    expect(codeIndexArgs.at(-1)).not.toHaveProperty('secret_suppressions');
+  });
+
   it('serves an already-indexed workspace while another workspace is reindexing', async () => {
     const dataRoot = await tempRoot();
     const readyRoot = await tempRoot();
@@ -3675,6 +3702,7 @@ describe('startup demand-first reindex (issue-202 T8)', () => {
       dataRoot,
       launchConfig: { command: '/python' },
       workspacesProvider: async (): Promise<readonly { id: string; realRootPath: string }[]> => [{ id: workspaceId, realRootPath: workspaceRoot }],
+      secretSuppressionsProvider: async (): Promise<readonly SecretSuppression[]> => [{ path: 'docs/example.ts', kinds: ['aws-access-key'] }],
       clientFactory: clientFactory({
         async onCall(tool, args): Promise<unknown> {
           if (tool === 'code_index') codeIndexArgs.push({ ...args });
@@ -3696,6 +3724,12 @@ describe('startup demand-first reindex (issue-202 T8)', () => {
     for (const args of followups) {
       expect(args.background).toBe(true);
       expect(args.force).not.toBe(true);
+    }
+    // #137: every admission call (trial + delta) forwards the suppressions.
+    for (const args of codeIndexArgs) {
+      expect(args).toMatchObject({
+        secret_suppressions: [{ path: 'docs/example.ts', kinds: ['aws-access-key'] }],
+      });
     }
   });
 });
@@ -3793,12 +3827,14 @@ describe('canonical code_index source identity (#210 §13)', () => {
     readonly onTool?: (tool: string, args: Readonly<Record<string, unknown>>) => unknown;
     readonly includeCancelIndex?: boolean;
     readonly indexJobPollMs?: number;
+    readonly secretSuppressionsProvider?: () => Promise<readonly SecretSuppression[]>;
   }): NativeThaiRagProviderDriver {
     return new NativeThaiRagProviderDriver({
       dataRoot: options.dataRoot,
       launchConfig: { command: '/python' },
       canonicalRoot: path.join(options.dataRoot, 'canonical'),
       ...(options.indexJobPollMs === undefined ? {} : { indexJobPollMs: options.indexJobPollMs }),
+      ...(options.secretSuppressionsProvider === undefined ? {} : { secretSuppressionsProvider: options.secretSuppressionsProvider }),
       workspacesProvider: async (): Promise<readonly {
         id: string;
         rootPath: string;
@@ -4871,6 +4907,7 @@ describe('canonical code_index source identity (#210 §13)', () => {
       handshake: { ...cancellableHandshake(), revision_manifest: true, expected_hash_fence: true },
       includeCancelIndex: true,
       indexJobPollMs: 10,
+      secretSuppressionsProvider: async (): Promise<readonly SecretSuppression[]> => [{ path: 'docs/example.ts', kinds: ['aws-access-key'] }],
       onCodeIndex: async (args) => {
         if (args.max_files !== undefined) return success('code_index', { status: 'ok', indexed: 3 });
         if (args.mode === 'delta') {
@@ -4912,6 +4949,10 @@ describe('canonical code_index source identity (#210 §13)', () => {
     // now-secret file declared deleted instead of indexing it raw.
     await expect.poll(() => restartStarts.length, { timeout: 2000 }).toBe(1);
     expect(restartStarts[0]).toMatchObject({ deleted_paths: ['src/a.ts'] });
+    // #137: the restart replay forwards the suppressions too.
+    expect(restartStarts[0]).toMatchObject({
+      secret_suppressions: [{ path: 'docs/example.ts', kinds: ['aws-access-key'] }],
+    });
     await driver.stop();
   });
 

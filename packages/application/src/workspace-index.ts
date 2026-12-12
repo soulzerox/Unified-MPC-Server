@@ -3,6 +3,7 @@ import { watch } from 'node:fs';
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { SecretClassificationCache } from '@unified-mpc/code-intelligence';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 import { classifyContextPath, type ContextDiscoveryMode } from '@unified-mpc/search';
 import { hostPathApi, isHostPathWithin, resolveHostPath, type Workspace, type WorkspaceRepository } from '@unified-mpc/workspace';
@@ -139,6 +140,8 @@ export interface WorkspaceIndexStatus {
 }
 
 export class WorkspaceIndexService {
+  /** #137: content-hash verdict reuse for the derived-evidence gate in `describePath`. */
+  private readonly secretClassifications = new SecretClassificationCache();
   private readonly watchers = new Map<string, WorkspaceIndexWatcherEntry>();
   /** When each workspace last had a reconcile attempt, so a failed one is not retried per read. */
   private readonly reconcileAttempts = new Map<string, number>();
@@ -375,6 +378,17 @@ export class WorkspaceIndexService {
     const contentHash = createHash('sha256').update(content).digest('hex');
     const gitBlobSha = createHash('sha1').update(`blob ${content.byteLength}\0`).update(content).digest('hex');
     const text = content.includes(0) ? null : content.toString('utf8');
+    // #137: a secret-bearing file keeps its identity/hashes but persists no derived
+    // evidence (symbols, imports, package metadata) — extraction happens only on
+    // text already past the gate. No suppressions here: over-exclusion is the safe
+    // direction, and this service has no settings source to read them from.
+    if (text !== null && this.secretClassifications.classify(text).classification === 'secret-bearing') {
+      return {
+        relativePath, kind: 'file', size: Number(metadata.size), mtimeMs: Number(metadata.mtimeMs),
+        contentHash, gitBlobSha, language: languageFor(relativePath), isTest: isTestPath(relativePath),
+        symbols: [], imports: [], exports: [], functions: [], classes: [], interfaces: [], indexedAt,
+      };
+    }
     const symbols = text === null ? [] : unique([...matchAll(text, /\b(?:function|class|interface|type|const|let|var)\s+([A-Za-z_$][\w$]*)/g)]);
     const functions = text === null ? [] : unique([...matchAll(text, /\bfunction\s+([A-Za-z_$][\w$]*)/g), ...matchAll(text, /\b([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>/g)]);
     const classes = text === null ? [] : unique([...matchAll(text, /\bclass\s+([A-Za-z_$][\w$]*)/g)]);

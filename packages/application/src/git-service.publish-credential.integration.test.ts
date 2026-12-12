@@ -386,4 +386,128 @@ describe('GitService publish credential end to end', () => {
       database.close();
     }
   }, 60_000);
+
+  it('force-publishes a rewritten branch over private HTTPS behind the receipt lease (#297)', async () => {
+    const rawRoot = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-credential-e2e-'));
+    temporaryRoots.push(rawRoot);
+    const root = await realpath(rawRoot);
+    const projectRoot = path.join(root, 'srv');
+    const remoteRoot = path.join(projectRoot, 'remote.git');
+    const workRoot = path.join(root, 'work');
+    const deploymentRoot = path.join(root, 'deployment');
+    const marker = path.join(root, 'helper-answered');
+    const sentinelMarker = path.join(root, 'user-helper-ran');
+    await mkdir(projectRoot, { recursive: true });
+    await mkdir(deploymentRoot, { recursive: true });
+    await mkdir(workRoot, { recursive: true });
+
+    await run('git', ['init', '--bare', '-b', 'main', remoteRoot], { windowsHide: true });
+    await git(workRoot, ['init', '-b', 'main']);
+    await git(workRoot, ['config', 'user.email', 'test@example.invalid']);
+    await git(workRoot, ['config', 'user.name', 'unified-mpc test']);
+    await writeFile(path.join(workRoot, 'readme.txt'), 'initial\n', 'utf8');
+    await git(workRoot, ['add', '--', 'readme.txt']);
+    await git(workRoot, ['commit', '-m', 'initial']);
+    await git(workRoot, ['push', remoteRoot, 'main']);
+    // The remote already holds goal/publish at oldSha; the local branch is then
+    // rewritten (amended) so publishing it needs the force-with-lease path.
+    await git(workRoot, ['checkout', '-b', 'goal/publish']);
+    await writeFile(path.join(workRoot, 'goal.txt'), 'old goal\n', 'utf8');
+    await git(workRoot, ['add', '--', 'goal.txt']);
+    await git(workRoot, ['commit', '-m', 'old goal']);
+    await git(workRoot, ['push', remoteRoot, 'goal/publish']);
+    const oldSha = await git(workRoot, ['rev-parse', '--verify', 'HEAD']);
+    await writeFile(path.join(workRoot, 'goal.txt'), 'rewritten goal\n', 'utf8');
+    await git(workRoot, ['add', '--', 'goal.txt']);
+    await git(workRoot, ['commit', '--amend', '-m', 'rewritten goal']);
+    const rewrittenSha = await git(workRoot, ['rev-parse', '--verify', 'HEAD']);
+    expect(rewrittenSha).not.toBe(oldSha);
+
+    const expectedAuthorization = `Basic ${Buffer.from('git:e2e-secret-token').toString('base64')}`;
+    const { port, authorizations } = await startPrivateRemote(projectRoot, expectedAuthorization);
+    const host = `127.0.0.1:${port}`;
+    await git(workRoot, ['remote', 'add', 'origin', `https://${host}/remote.git`]);
+    await git(workRoot, ['config', 'http.sslVerify', 'false']);
+    const sentinel = path.join(root, 'sentinel.sh');
+    await writeFile(sentinel, `#!/bin/sh\nprintf ran > ${JSON.stringify(sentinelMarker)}\nexit 1\n`, 'utf8');
+    await chmod(sentinel, 0o755);
+    await git(workRoot, ['config', 'credential.helper', `!${sentinel}`]);
+    await makeHelper(deploymentRoot, marker);
+
+    const database = new SqliteDatabase(':memory:');
+    try {
+      const workspaces = new SqliteWorkspaceRepository(database);
+      const workspace = workspaceFor(workRoot);
+      await workspaces.insert({ ...workspace, lifecycleKind: 'goal' });
+      const approvals = new SqlitePublishApprovalRepository(database);
+      const store = new MapSecretStore();
+      const credentials = new SqlitePublishCredentialRepository({ database, secretStore: store });
+      const lease: PublishCredentialLease = {
+        leaseId: 'lease-force-e2e',
+        workspaceId: workspace.id,
+        remote: 'origin',
+        hosts: [host],
+        username: 'git',
+        createdAt: Date.now() - 1_000,
+        expiresAt: Date.now() + 5 * 60_000,
+      };
+      await expect(credentials.grant(lease, 'e2e-secret-token')).resolves.toMatchObject({ ok: true });
+
+      const adapter = new GitAdapter(undefined, {
+        resolvePublishCredentialDeployment: async (): Promise<GitPublishCredentialDeployment> => ({ root: deploymentRoot, promoted: true }),
+        now: (): number => Date.now(),
+      });
+      const auditRows: PublishAuditInput[] = [];
+      const service = new GitService(workspaces, undefined, adapter, {
+        publishApprovals: approvals,
+        publishApprovalAuthority: approvals,
+        publishCredentials: credentials,
+        publishAudit: { recordPublish: async (input: PublishAuditInput): Promise<void> => { auditRows.push(input); } },
+        now: (): number => Date.now(),
+      });
+      const actor = { clientId: 'e2e', clientName: 'e2e' };
+      const request = { workspaceId: workspace.id, remote: 'origin', branch: 'goal/publish', expectedSha: rewrittenSha };
+
+      // The scoped diagnostic read sees the remote head the lease will bind.
+      const preflight = await service.publishPreflight(actor, request);
+      expect(preflight).toMatchObject({
+        ok: true,
+        value: { head: rewrittenSha, remoteBranchSha: oldSha, runtime: { ready: true } },
+      });
+
+      const approved = await service.approvePublish(actor, { ...request, userConfirmed: true, forceWithLease: true });
+      expect(approved).toMatchObject({
+        ok: true,
+        value: { leaseId: 'lease-force-e2e', expectedRemoteSha: oldSha },
+      });
+      if (!approved.ok) return;
+
+      // Exercises the adapter's credential-scoped lease re-read immediately
+      // before the spawn, then the host-built --force-with-lease push.
+      const published = await service.publish(actor, { ...request, approvalId: approved.value.approvalId });
+      expect(published).toMatchObject({ ok: true, value: { sha: rewrittenSha, branch: 'goal/publish' } });
+
+      expect(await git(root, ['ls-remote', remoteRoot, 'refs/heads/goal/publish']))
+        .toBe(`${rewrittenSha}\trefs/heads/goal/publish`);
+      expect(authorizations.length).toBeGreaterThan(0);
+      expect(await readFile(marker, 'utf8')).toContain(host);
+      await expect(stat(sentinelMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      expect(store.values.has('publish-lease-force-e2e')).toBe(false);
+      await expect(credentials.open('lease-force-e2e', Date.now())).resolves.toEqual({ ok: true, value: null });
+      const receipt = await approvals.read(approved.value.approvalId);
+      expect(receipt).toMatchObject({ leaseId: 'lease-force-e2e', expectedRemoteSha: oldSha });
+      expect(receipt?.consumedAt).not.toBeNull();
+      expect(auditRows).toMatchObject([{
+        action: 'publish_credential_use',
+        leaseId: 'lease-force-e2e',
+        approvalId: approved.value.approvalId,
+        expectedSha: rewrittenSha,
+        resultCode: 'SUCCESS',
+      }]);
+      expect(JSON.stringify(auditRows)).not.toContain('e2e-secret-token');
+    } finally {
+      database.close();
+    }
+  }, 60_000);
 });

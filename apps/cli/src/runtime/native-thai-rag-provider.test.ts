@@ -11,6 +11,7 @@ import {
   type WorkspaceSourceEvidenceIdentity,
 } from '@unified-mpc/domain';
 import { McpSessionManager, type McpClientFactory, type McpClientSession, type McpServerLaunchConfig } from '@unified-mpc/extensions';
+import type { SecretSuppression } from '@unified-mpc/code-intelligence';
 import {
   CanonicalManifestStore,
   CanonicalRefStore,
@@ -1291,6 +1292,62 @@ describe('NativeThaiRagProviderDriver', () => {
     expect(args).not.toHaveProperty('paths');
     expect(args).not.toHaveProperty('max_files');
     expect(args).toMatchObject({ vectors: false });
+  });
+
+  it('forwards secret suppressions to the child code_index call (#137)', async () => {
+    const dataRoot = await tempRoot();
+    const workspaceRoot = await tempRoot();
+    const codeIndexArgs: Array<Record<string, unknown>> = [];
+    const driver = new NativeThaiRagProviderDriver({
+      dataRoot,
+      launchConfig: { command: '/python' },
+      workspacesProvider: async (): Promise<readonly { id: string; realRootPath: string }[]> => [{ id: workspaceId, realRootPath: workspaceRoot }],
+      secretSuppressionsProvider: async (): Promise<readonly SecretSuppression[]> => [{ path: 'docs/example.ts', kinds: ['aws-access-key'] }],
+      clientFactory: clientFactory({
+        async onCall(tool, args): Promise<unknown> {
+          if (tool === 'code_index') codeIndexArgs.push({ ...args });
+          return success('ok');
+        },
+      }),
+    });
+
+    expect((await driver.start({ providerRoot: path.join(dataRoot, 'thai-rag'), ownerId: 'owner', providerVersion: '4.61.0', embeddingIndexGeneration: 1 })).ok).toBe(true);
+    await expect(driver.call('code_index', {
+      workspace_path: workspaceRoot,
+      workspace_id: workspaceId,
+    })).resolves.toMatchObject({ ok: true });
+    await driver.stop();
+
+    expect(codeIndexArgs.at(-1)).toMatchObject({
+      secret_suppressions: [{ path: 'docs/example.ts', kinds: ['aws-access-key'] }],
+    });
+  });
+
+  it('omits secret suppressions when the provider throws (#137 fail-closed)', async () => {
+    const dataRoot = await tempRoot();
+    const workspaceRoot = await tempRoot();
+    const codeIndexArgs: Array<Record<string, unknown>> = [];
+    const driver = new NativeThaiRagProviderDriver({
+      dataRoot,
+      launchConfig: { command: '/python' },
+      workspacesProvider: async (): Promise<readonly { id: string; realRootPath: string }[]> => [{ id: workspaceId, realRootPath: workspaceRoot }],
+      secretSuppressionsProvider: async (): Promise<readonly SecretSuppression[]> => { throw new Error('settings unavailable'); },
+      clientFactory: clientFactory({
+        async onCall(tool, args): Promise<unknown> {
+          if (tool === 'code_index') codeIndexArgs.push({ ...args });
+          return success('ok');
+        },
+      }),
+    });
+
+    expect((await driver.start({ providerRoot: path.join(dataRoot, 'thai-rag'), ownerId: 'owner', providerVersion: '4.61.0', embeddingIndexGeneration: 1 })).ok).toBe(true);
+    await expect(driver.call('code_index', {
+      workspace_path: workspaceRoot,
+      workspace_id: workspaceId,
+    })).resolves.toMatchObject({ ok: true });
+    await driver.stop();
+
+    expect(codeIndexArgs.at(-1)).not.toHaveProperty('secret_suppressions');
   });
 
   it('serves an already-indexed workspace while another workspace is reindexing', async () => {

@@ -805,6 +805,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     // `paths`, which correctly falls back to a full scan whose publish is tombstone-hidden.
     const excludedPaths = new Set(plan.value.secretExcludedPaths ?? []);
     const forwardedPaths = requestedPaths.filter((rel) => !excludedPaths.has(rel));
+    const childSecretSuppressions = await this.secretSuppressionsForChild();
     const childArgs = {
       workspace_path: workspace.value.rootPath,
       workspace_id: workspace.value.workspaceId,
@@ -813,6 +814,9 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       vectors: this.codeIndexVectors,
       ...(forwardedPaths.length === 0 ? {} : { paths: forwardedPaths }),
       ...(maxFiles === undefined ? {} : { max_files: maxFiles }),
+      ...(childSecretSuppressions === undefined ? {} : {
+        secret_suppressions: childSecretSuppressions.map((s) => ({ path: s.path, kinds: [...s.kinds] })),
+      }),
       ...canonicalChildArgs(plan.value),
     };
     if (!background) {
@@ -1150,6 +1154,18 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
    * open; closing it needs classification inside the child's scan, not a
    * rescan here that only moves the window.
    */
+  /**
+   * #137: suppressions for the child scan, read once per index entry. The child
+   * classifies inside its own scan (thai-rag #563), so a suppressed false
+   * positive is admitted there instead of only surviving Unified's tombstone
+   * plan. A throwing/absent source yields `undefined` (argument omitted):
+   * fail-closed, the child excludes every secret-bearing file.
+   */
+  private async secretSuppressionsForChild(): Promise<readonly SecretSuppression[] | undefined> {
+    const suppressions = await this.options.secretSuppressionsProvider?.().catch(() => undefined);
+    return suppressions === undefined || suppressions.length === 0 ? undefined : suppressions;
+  }
+
   private async secretPathsAmong(rootPath: string, paths: readonly string[]): Promise<readonly string[]> {
     const realRoot = await realpath(rootPath).catch(() => undefined);
     if (realRoot === undefined) return [];
@@ -1611,6 +1627,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       ...storedSecrets,
       ...(await this.trackedSecretPaths(rootPath)),
     ])].sort();
+    const childSecretSuppressions = await this.secretSuppressionsForChild();
     const args = {
       workspace_path: path.resolve(rootPath),
       workspace_id: workspaceId,
@@ -1620,6 +1637,9 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       background: true,
       vectors: this.codeIndexVectors,
       ...(restartDeletedPaths.length === 0 ? {} : { deleted_paths: restartDeletedPaths }),
+      ...(childSecretSuppressions === undefined ? {} : {
+        secret_suppressions: childSecretSuppressions.map((s) => ({ path: s.path, kinds: [...s.kinds] })),
+      }),
     };
     const started = await this.retryStorageBusy(() => (session === 'admission'
       ? this.callAdmissionWorker('code_index', args)
@@ -2175,6 +2195,11 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         }
         this.canonicalIndexRecords.set(job.jobId, canonical.value);
         const canonicalArgs = canonicalChildArgs(canonical.value);
+        // #137: one suppression read per admission, shared by trial + delta.
+        const admissionSuppressions = await this.secretSuppressionsForChild();
+        const suppressionsArg = admissionSuppressions === undefined ? {} : {
+          secret_suppressions: admissionSuppressions.map((s) => ({ path: s.path, kinds: [...s.kinds] })),
+        };
         let indexed: Result<unknown>;
         // Issue #407 keeps its promise: a pass that actually started and then
         // terminalized already spent its provider work, so failing the read and
@@ -2194,6 +2219,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
               background: false,
               max_files: 3,
               vectors: this.codeIndexVectors,
+              ...suppressionsArg,
               ...canonicalArgs,
             })
             : normalizeWorkerCallResult(
@@ -2205,6 +2231,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
                 background: false,
                 max_files: 3,
                 vectors: this.codeIndexVectors,
+                ...suppressionsArg,
                 ...canonicalArgs,
               }),
             ))));
@@ -2236,6 +2263,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
             background: true,
             mode: 'delta',
             vectors: this.codeIndexVectors,
+            ...suppressionsArg,
             ...canonicalArgs,
           }));
           if (!started.ok) {
@@ -2295,6 +2323,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
             background: true,
             mode: 'delta',
             vectors: this.codeIndexVectors,
+            ...suppressionsArg,
             ...canonicalArgs,
           });
           indexed = normalizeWorkerCallResult('code_index', raw);

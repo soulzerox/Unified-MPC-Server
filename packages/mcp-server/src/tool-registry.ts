@@ -1974,11 +1974,18 @@ export class ToolRegistry {
     }
 
     // #137: memory ingest persists and embeds content in the provider, so the
-    // classification gate runs here, before the provider call. The refusal names
+    // classification gate runs here, before the provider call. It scans every
+    // string field of the persistence-bound tools (content, name, category,
+    // resolution, evidence, resolved_by), not just `content`. The refusal names
     // kinds only — never the matched text.
-    if (providerTool === 'remember' || providerTool === 'record_event') {
-      const content = typeof providerArgs.content === 'string' ? providerArgs.content : '';
-      const verdict = classifySecretMaterial(content);
+    if (providerTool === 'remember' || providerTool === 'record_event' || providerTool === 'resolve_event') {
+      const strings: string[] = [];
+      const collect = (value: unknown): void => {
+        if (typeof value === 'string') strings.push(value);
+        else if (Array.isArray(value)) value.forEach(collect);
+      };
+      Object.values(providerArgs).forEach(collect);
+      const verdict = classifySecretMaterial(strings.join('\n'));
       if (verdict.classification === 'secret-bearing') {
         return err(appError('PERMISSION_DENIED', `Native Thai-RAG ingest refused: content is secret-bearing (${verdict.kinds.join(', ')})`, false, {
           reason: 'secret-bearing-memory',

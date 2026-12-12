@@ -336,6 +336,26 @@ describe('MCP tool registry', () => {
     });
     expect(record.isError).toBe(true);
     expect(JSON.stringify(record.structuredContent)).toContain('github-token');
+    expect(JSON.stringify(record.structuredContent)).not.toContain('ghp_123456789012345678901234567890ab');
+
+    // A secret in the interpolated `name` is gated too (post-assembly scan).
+    const named = await registry.invoke('workspace_memory_record', {
+      workspaceId,
+      name: 'key AKIAIOSFODNN7EXAMPLE',
+      observations: ['clean observation'],
+      userConfirmed: true,
+    });
+    expect(named.isError).toBe(true);
+
+    // resolve_event persists resolution/evidence free text — same gate.
+    const resolved = await registry.invoke('rag_resolve_constraint', {
+      workspaceId,
+      turnId: 'event-1',
+      resolution: 'retired, see AKIAIOSFODNN7EXAMPLE',
+      userConfirmed: true,
+    });
+    expect(resolved.isError).toBe(true);
+    expect(JSON.stringify(resolved.structuredContent)).toContain('aws-access-key');
     expect(calls).toEqual([]);
   });
 

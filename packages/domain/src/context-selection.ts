@@ -1,0 +1,106 @@
+import type { EvidenceRef } from './context-capsule.js';
+
+/**
+ * Deterministic context candidate selection (#132, phase 1): the
+ * budget/select/dedupe/omission-receipt core on top of the shared #131/#143
+ * evidence refs. Candidates are refs with a token cost and a producer-fused
+ * relevance score — the selector never copies source content and never
+ * ranks by anything model-generated at selection time.
+ *
+ * ponytail: score fusion weights, learned/adaptive ranking and the native
+ * worker boundary are later #132 phases — add them behind this receipt
+ * contract once benchmarked, per the issue's experimental-only list.
+ */
+
+export interface ContextCandidate {
+  readonly ref: EvidenceRef;
+  readonly tokenCost: number;
+  /** Producer-fused relevance (structural/semantic/goal); higher is better. */
+  readonly score: number;
+  /** Criticality pin: always selected, even if that exceeds the budget. */
+  readonly pinned?: boolean;
+}
+
+export type OmissionReason = 'duplicate' | 'over-budget' | 'restricted';
+
+export interface OmittedCandidate {
+  readonly refId: string;
+  readonly reason: OmissionReason;
+}
+
+export interface ContextSelectionReceipt {
+  readonly selected: readonly ContextCandidate[];
+  readonly omitted: readonly OmittedCandidate[];
+  readonly totalTokens: number;
+  readonly budget: number;
+  readonly overBudget: boolean;
+}
+
+export function selectContextCandidates(
+  candidates: readonly ContextCandidate[],
+  budget: number,
+): ContextSelectionReceipt {
+  if (!Number.isInteger(budget) || budget <= 0) {
+    throw new RangeError('budget must be a positive integer');
+  }
+  for (const candidate of candidates) {
+    if (candidate.ref.refId.trim().length === 0) throw new TypeError('candidate refId must be non-empty');
+    if (!Number.isInteger(candidate.tokenCost) || candidate.tokenCost <= 0) {
+      throw new RangeError(`candidate ${candidate.ref.refId} tokenCost must be a positive integer`);
+    }
+    if (!Number.isFinite(candidate.score) || candidate.score < 0) {
+      throw new RangeError(`candidate ${candidate.ref.refId} score must be finite and >= 0`);
+    }
+  }
+
+  const omitted: OmittedCandidate[] = [];
+
+  // Dedupe by underlying evidence: keep the best-ranked representative.
+  const bestByRefId = new Map<string, ContextCandidate>();
+  for (const candidate of candidates) {
+    const current = bestByRefId.get(candidate.ref.refId);
+    if (current === undefined) {
+      bestByRefId.set(candidate.ref.refId, candidate);
+    } else if (isBetterRepresentative(candidate, current)) {
+      omitted.push({ refId: current.ref.refId, reason: 'duplicate' });
+      bestByRefId.set(candidate.ref.refId, candidate);
+    } else {
+      omitted.push({ refId: candidate.ref.refId, reason: 'duplicate' });
+    }
+  }
+  const deduped = [...bestByRefId.values()].filter((candidate) => {
+    if (candidate.ref.restricted === true) {
+      omitted.push({ refId: candidate.ref.refId, reason: 'restricted' });
+      return false;
+    }
+    return true;
+  });
+
+  const byRank = (a: ContextCandidate, b: ContextCandidate): number =>
+    (density(b) - density(a)) || (b.score - a.score) || a.ref.refId.localeCompare(b.ref.refId);
+
+  const selected: ContextCandidate[] = deduped.filter((c) => c.pinned === true).sort(byRank);
+  let totalTokens = selected.reduce((sum, c) => sum + c.tokenCost, 0);
+
+  for (const candidate of deduped.filter((c) => c.pinned !== true).sort(byRank)) {
+    if (totalTokens + candidate.tokenCost <= budget) {
+      selected.push(candidate);
+      totalTokens += candidate.tokenCost;
+    } else {
+      omitted.push({ refId: candidate.ref.refId, reason: 'over-budget' });
+    }
+  }
+
+  return { selected, omitted, totalTokens, budget, overBudget: totalTokens > budget };
+}
+
+function density(candidate: ContextCandidate): number {
+  return candidate.score / candidate.tokenCost;
+}
+
+function isBetterRepresentative(candidate: ContextCandidate, current: ContextCandidate): boolean {
+  if (candidate.score !== current.score) return candidate.score > current.score;
+  if (candidate.tokenCost !== current.tokenCost) return candidate.tokenCost < current.tokenCost;
+  // Exact tie: pin wins; otherwise keep the earlier representative deterministically.
+  return candidate.pinned === true && current.pinned !== true;
+}

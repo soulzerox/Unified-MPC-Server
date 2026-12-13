@@ -1,0 +1,125 @@
+/**
+ * Human approval request record (#19 phase 1).
+ *
+ * One frozen exact action awaiting (or holding) a human decision: the
+ * canonical frozen action and its `sha256:<64 hex>` fingerprint, the
+ * policy scope the approval covers (`scopeJson`, revalidated field by
+ * field at the execution gate — never trusted from storage), and the
+ * structured plain-language explanation fields from #19 §6. This
+ * module is the shared record contract only: persistence lives in the
+ * storage repository, single-use consumption behind the permissions
+ * execution gate. A stored record is never authority by itself — only
+ * the gate spending an `approved`, unexpired, exact-fingerprint,
+ * exact-scope record grants execution, exactly once.
+ *
+ * Bounds are fail-closed validation, not formatting convenience:
+ * oversized or malformed records refuse at every boundary that
+ * revalidates them (store write, gate read).
+ */
+
+export type ApprovalRequestState =
+  | 'pending' | 'approved' | 'denied' | 'expired' | 'consumed' | 'cancelled';
+
+export type ApprovalRiskCategory =
+  | 'SAFE_READ' | 'SAFE_BOUNDED_WRITE' | 'BOUNDED_MUTATION' | 'DESTRUCTIVE_FILE'
+  | 'DESTRUCTIVE_GIT' | 'PERMISSION_CHANGE' | 'PACKAGE_INSTALL' | 'SYSTEM_CONFIGURATION'
+  | 'NETWORK_MUTATION' | 'EXTERNAL_SIDE_EFFECT' | 'CREDENTIAL_OR_SECRET_ACCESS'
+  | 'PRIVILEGED_SYSTEM' | 'UNKNOWN_HIGH_RISK';
+
+export interface ApprovalRequestRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly goalId?: string;
+  readonly category: ApprovalRiskCategory;
+  /** Canonical JSON of the frozen exact action. Never rendered as authority by itself. */
+  readonly frozenActionJson: string;
+  /** `sha256:<64 hex>` over the canonical frozen action. */
+  readonly actionFingerprint: string;
+  /** Canonical JSON of the approved policy scope; revalidated at the gate. */
+  readonly scopeJson: string;
+  readonly agentRationale?: string;
+  readonly effectSummary: string;
+  readonly consequenceSummary: string;
+  readonly declineEffect: string;
+  readonly uncertainty?: readonly string[];
+  readonly createdAt: number;
+  readonly expiresAt: number;
+}
+
+export interface StoredApprovalRequest extends ApprovalRequestRecord {
+  readonly state: ApprovalRequestState;
+  readonly decidedAt: number | null;
+  readonly consumedAt: number | null;
+}
+
+/**
+ * Persistence port for the approval lifecycle. Implementations must
+ * make `consume` an atomic single-use spend: true only when the row
+ * was `approved`, unexpired, fingerprint-exact, and unconsumed, and
+ * is consumed by that call.
+ */
+export interface ApprovalRequestStorePort {
+  createPending(record: ApprovalRequestRecord): Promise<boolean>;
+  getById(id: string): Promise<StoredApprovalRequest | null>;
+  decide(id: string, decision: 'approved' | 'denied', now: number): Promise<boolean>;
+  consume(id: string, actionFingerprint: string, now: number): Promise<boolean>;
+  expirePending(now: number): Promise<number>;
+}
+
+const ACTION_FINGERPRINT_PATTERN = /^sha256:[0-9a-f]{64}$/;
+const APPROVAL_CATEGORIES: ReadonlySet<string> = new Set([
+  'SAFE_READ', 'SAFE_BOUNDED_WRITE', 'BOUNDED_MUTATION', 'DESTRUCTIVE_FILE',
+  'DESTRUCTIVE_GIT', 'PERMISSION_CHANGE', 'PACKAGE_INSTALL', 'SYSTEM_CONFIGURATION',
+  'NETWORK_MUTATION', 'EXTERNAL_SIDE_EFFECT', 'CREDENTIAL_OR_SECRET_ACCESS',
+  'PRIVILEGED_SYSTEM', 'UNKNOWN_HIGH_RISK',
+]);
+
+export const MAX_APPROVAL_FROZEN_ACTION_JSON_LENGTH = 65_536;
+export const MAX_APPROVAL_SCOPE_JSON_LENGTH = 8_192;
+export const MAX_APPROVAL_SUMMARY_LENGTH = 2_048;
+export const MAX_APPROVAL_UNCERTAINTY_ENTRIES = 16;
+export const MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH = 512;
+
+export function isActionFingerprint(value: unknown): value is string {
+  return typeof value === 'string' && ACTION_FINGERPRINT_PATTERN.test(value);
+}
+
+function isBoundedId(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 128) return false;
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
+function isBoundedText(value: unknown, max: number, allowEmpty = false): value is string {
+  return typeof value === 'string'
+    && value.length <= max
+    && (allowEmpty || value.trim().length > 0);
+}
+
+export function isValidApprovalRequestRecord(value: unknown): value is ApprovalRequestRecord {
+  if (value === null || typeof value !== 'object') return false;
+  const record = value as ApprovalRequestRecord;
+  if (!isBoundedId(record.id) || !isBoundedId(record.workspaceId)) return false;
+  if (record.goalId !== undefined && !isBoundedId(record.goalId)) return false;
+  if (typeof record.category !== 'string' || !APPROVAL_CATEGORIES.has(record.category)) return false;
+  if (!isBoundedText(record.frozenActionJson, MAX_APPROVAL_FROZEN_ACTION_JSON_LENGTH)) return false;
+  if (!isActionFingerprint(record.actionFingerprint)) return false;
+  if (!isBoundedText(record.scopeJson, MAX_APPROVAL_SCOPE_JSON_LENGTH)) return false;
+  if (!isBoundedText(record.effectSummary, MAX_APPROVAL_SUMMARY_LENGTH)) return false;
+  if (!isBoundedText(record.consequenceSummary, MAX_APPROVAL_SUMMARY_LENGTH)) return false;
+  if (!isBoundedText(record.declineEffect, MAX_APPROVAL_SUMMARY_LENGTH)) return false;
+  if (record.agentRationale !== undefined
+    && !isBoundedText(record.agentRationale, MAX_APPROVAL_SUMMARY_LENGTH, true)) return false;
+  if (record.uncertainty !== undefined) {
+    if (!Array.isArray(record.uncertainty) || record.uncertainty.length > MAX_APPROVAL_UNCERTAINTY_ENTRIES) return false;
+    for (const entry of record.uncertainty) {
+      if (!isBoundedText(entry, MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH, true)) return false;
+    }
+  }
+  if (!Number.isSafeInteger(record.createdAt) || record.createdAt < 0) return false;
+  if (!Number.isSafeInteger(record.expiresAt) || record.expiresAt <= record.createdAt) return false;
+  return true;
+}

@@ -54,6 +54,7 @@ import { PUBLISH_APPROVAL_MIGRATION_SQL } from './migrations/publish-approval-mi
 import { PUBLISH_CREDENTIAL_MIGRATION_SQL } from './migrations/publish-credential-migration.js';
 import { PUBLISH_APPROVAL_FINGERPRINT_MIGRATION_SQL } from './migrations/publish-approval-fingerprint-migration.js';
 import { PUBLISH_APPROVAL_FORCE_LEASE_MIGRATION_SQL } from './migrations/publish-approval-force-lease-migration.js';
+import { APPROVAL_REQUEST_MIGRATION_SQL } from './migrations/approval-request-migration.js';
 import { WORKSPACE_JOURNAL_CLOSURE_MIGRATION_SQL } from './migrations/workspace-journal-closure-migration.js';
 import { WORKSPACE_JOURNAL_GOAL_CORRELATION_MIGRATION_SQL } from './migrations/workspace-journal-goal-correlation-migration.js';
 import { DEFERRED_HANDLE_MIGRATION_SQL } from './migrations/deferred-handle-migration.js';
@@ -128,7 +129,7 @@ export interface Migration {
  * than duplicating a migration literal. Adding a newer migration without
  * advancing this value intentionally keeps those tests red.
  */
-export const CURRENT_SCHEMA_MIGRATION_ID = '058_publish_approval_force_lease' as const;
+export const CURRENT_SCHEMA_MIGRATION_ID = '059_approval_requests' as const;
 
 export const INITIAL_MIGRATION_SQL = `
 CREATE TABLE IF NOT EXISTS workspaces (
@@ -231,6 +232,7 @@ export class SqliteDatabase {
     this.applyMigration({ id: '056_goal_structural_generation_pins', sql: GOAL_STRUCTURAL_PINS_MIGRATION_SQL });
     this.applyMigration({ id: '057_secret_policy_fingerprint', sql: SECRET_POLICY_FINGERPRINT_MIGRATION_SQL });
     this.applyMigration({ id: '058_publish_approval_force_lease', sql: PUBLISH_APPROVAL_FORCE_LEASE_MIGRATION_SQL });
+    this.applyMigration({ id: '059_approval_requests', sql: APPROVAL_REQUEST_MIGRATION_SQL });
   }
 
   private ensureDirectory(): void {

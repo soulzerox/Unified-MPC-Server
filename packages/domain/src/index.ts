@@ -29,3 +29,4 @@ export * from './types.js';
 export * from './context-capsule.js';
 export * from './context-selection.js';
 export * from './secret-broker.js';
+export * from './provenance-gate.js';

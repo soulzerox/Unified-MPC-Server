@@ -28,3 +28,4 @@ export * from './publish-credential-descriptor.js';
 export * from './types.js';
 export * from './context-capsule.js';
 export * from './context-selection.js';
+export * from './secret-broker.js';

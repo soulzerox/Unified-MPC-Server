@@ -5,6 +5,8 @@ import { renderCedarPolicySet } from './cedar-policy-text.js';
 const HEADER = [
   '// Unified #134 policy set rendered for a Cedar evaluator (spike).',
   '// Default-deny: no matching permit means deny; forbid wins over permit.',
+  '// @requires_approval permits are ASK markers for #19: an annotation-aware',
+  '// consumer must intercept them; vanilla Cedar would read them as ALLOW.',
 ].join('\n');
 
 describe('renderCedarPolicySet (#134 Cedar spike)', () => {
@@ -81,8 +83,13 @@ describe('renderCedarPolicySet (#134 Cedar spike)', () => {
     expect(() => renderCedarPolicySet([{ ...base, principalKinds: ['root'] as never }])).toThrow();
     expect(() => renderCedarPolicySet([{ ...base, resourceKinds: ['galaxy'] as never }])).toThrow();
     expect(() => renderCedarPolicySet([{ ...base, workspaceIds: [' '] }])).toThrow();
+    expect(() => renderCedarPolicySet([{ ...base, workspaceIds: 'prod' as never }])).toThrow();
+    expect(() => renderCedarPolicySet([{ ...base, actions: 'edit' as never }])).toThrow();
+    expect(() => renderCedarPolicySet([{ ...base, goalIds: 'goal-1' as never }])).toThrow();
+    expect(() => renderCedarPolicySet([{ ...base, executionGenerations: '3' as never }])).toThrow();
     expect(() => renderCedarPolicySet([{ ...base, executionGenerations: [-1] }])).toThrow();
     expect(() => renderCedarPolicySet([{ ...base, executionGenerations: [1.5] }])).toThrow();
+    expect(() => renderCedarPolicySet([{ ...base, executionGenerations: [1e21] }])).toThrow();
     expect(() => renderCedarPolicySet(undefined as never)).toThrow();
   });
 });

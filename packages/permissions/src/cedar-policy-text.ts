@@ -27,6 +27,8 @@ import type { PolicyRule } from './policy-engine.js';
 const HEADER = [
   '// Unified #134 policy set rendered for a Cedar evaluator (spike).',
   '// Default-deny: no matching permit means deny; forbid wins over permit.',
+  '// @requires_approval permits are ASK markers for #19: an annotation-aware',
+  '// consumer must intercept them; vanilla Cedar would read them as ALLOW.',
 ].join('\n');
 
 const PRINCIPAL_KINDS: ReadonlySet<string> = new Set(['user', 'client', 'agent', 'delegated_agent', 'service']);
@@ -94,12 +96,15 @@ function validateRule(rule: PolicyRule, seenIds: Set<string>): void {
   validateStringDimension(rule.id, 'workspaceIds', rule.workspaceIds);
   validateStringDimension(rule.id, 'goalIds', rule.goalIds);
   if (rule.executionGenerations !== undefined) {
+    if (!Array.isArray(rule.executionGenerations)) {
+      throw new TypeError(`rule ${rule.id} executionGenerations must be an array`);
+    }
     if (rule.executionGenerations.length === 0) {
       throw new TypeError(`rule ${rule.id} executionGenerations must be non-empty when present`);
     }
     for (const generation of rule.executionGenerations) {
-      if (!Number.isInteger(generation) || generation < 0) {
-        throw new RangeError(`rule ${rule.id} executionGenerations must be non-negative integers`);
+      if (!Number.isSafeInteger(generation) || generation < 0) {
+        throw new RangeError(`rule ${rule.id} executionGenerations must be non-negative safe integers`);
       }
     }
   }
@@ -112,6 +117,7 @@ function validateEnumDimension(
   allowed: ReadonlySet<string>,
 ): void {
   if (values === undefined) return;
+  if (!Array.isArray(values)) throw new TypeError(`rule ${ruleId} ${name} must be an array`);
   if (values.length === 0) throw new TypeError(`rule ${ruleId} ${name} must be non-empty when present`);
   for (const value of values) {
     requireRenderableString(`${name} value`, value);
@@ -125,6 +131,7 @@ function validateStringDimension(
   values: readonly string[] | undefined,
 ): void {
   if (values === undefined) return;
+  if (!Array.isArray(values)) throw new TypeError(`rule ${ruleId} ${name} must be an array`);
   if (values.length === 0) throw new TypeError(`rule ${ruleId} ${name} must be non-empty when present`);
   for (const value of values) requireRenderableString(`${name} value`, value);
 }

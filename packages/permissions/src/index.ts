@@ -6,3 +6,4 @@ export * from './permission-v2.js';
 export * from './policy-engine.js';
 export * from './turbo-policy.js';
 export * from './turbo-expiry.js';
+export * from './policy-decision-record.js';

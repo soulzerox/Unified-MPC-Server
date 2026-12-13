@@ -30,6 +30,7 @@ export * from './context-capsule.js';
 export * from './context-capsule-store.js';
 export * from './context-selection.js';
 export * from './secret-broker.js';
+export * from './secret-keyring-seam.js';
 export * from './provenance-gate.js';
 export * from './trace-context.js';
 export * from './trace-buffer.js';

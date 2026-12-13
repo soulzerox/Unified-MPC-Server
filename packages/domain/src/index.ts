@@ -32,6 +32,7 @@ export * from './context-selection.js';
 export * from './secret-broker.js';
 export * from './secret-keyring-seam.js';
 export * from './provenance-gate.js';
+export * from './provenance-verifier-seam.js';
 export * from './trace-context.js';
 export * from './trace-buffer.js';
 export * from './sandbox-profile.js';

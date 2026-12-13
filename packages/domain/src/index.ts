@@ -35,6 +35,7 @@ export * from './provenance-gate.js';
 export * from './provenance-verifier-seam.js';
 export * from './trace-context.js';
 export * from './trace-buffer.js';
+export * from './trace-otlp-batch.js';
 export * from './sandbox-profile.js';
 export * from './sandbox-mount-plan.js';
 export * from './sandbox-bwrap-argv.js';

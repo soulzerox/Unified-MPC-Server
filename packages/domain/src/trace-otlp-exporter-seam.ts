@@ -19,9 +19,12 @@ import {
  * endpoints or credentials). Exporters consume snapshot copies from
  * `formatOtlpBatch`, never live buffer state.
  *
- * ponytail: real HTTP/gRPC transport, retry/backoff and exporter
- * lifecycle are later #136 phases behind this seam — do not fake a
- * collector or an always-on exporter here.
+ * ponytail: retry/backoff and exporter lifecycle are later #136
+ * phases behind this seam — do not fake a collector or an always-on
+ * exporter here. Phase 5 adds the async variant below so a real
+ * HTTP transport (whose fetch is inherently async) composes through
+ * the same fail-closed formatting/counting rules instead of
+ * duplicating them.
  */
 
 /** Injected on-demand transport. Only an exact `true` return counts as delivered. */
@@ -42,18 +45,38 @@ export type OtlpExportFn = (
   options?: OtlpBatchOptions,
 ) => OtlpExportResult;
 
+/** Async-capable transport (#136 phase 5). Only an awaited exact `true` counts as delivered. */
+export type OtlpAsyncTransportFn = (payload: OtlpBatchPayload) => unknown | Promise<unknown>;
+
+export type OtlpAsyncExportFn = (
+  entries: readonly TraceBufferEntry[],
+  options?: OtlpBatchOptions,
+) => Promise<OtlpExportResult>;
+
+const FAILED_WITHOUT_COUNTS: OtlpExportResult = {
+  status: 'failed', spanCount: 0, skippedCount: 0, truncatedCount: 0,
+};
+
+function tryFormat(
+  entries: readonly TraceBufferEntry[],
+  options: OtlpBatchOptions,
+): { readonly formatted: ReturnType<typeof formatOtlpBatch>; readonly spanCount: number } | null {
+  try {
+    const formatted = formatOtlpBatch(entries, options);
+    return { formatted, spanCount: formatted.payload.resourceSpans[0]!.scopeSpans[0]!.spans.length };
+  } catch {
+    return null;
+  }
+}
+
 export function createOtlpExporter(transport: OtlpTransportFn): OtlpExportFn {
   if (typeof transport !== 'function') {
     throw new TypeError('OTLP transport must be a function');
   }
   return (entries: readonly TraceBufferEntry[], options: OtlpBatchOptions = {}): OtlpExportResult => {
-    let formatted: ReturnType<typeof formatOtlpBatch>;
-    try {
-      formatted = formatOtlpBatch(entries, options);
-    } catch {
-      return { status: 'failed', spanCount: 0, skippedCount: 0, truncatedCount: 0 };
-    }
-    const spanCount = formatted.payload.resourceSpans[0]!.scopeSpans[0]!.spans.length;
+    const prepared = tryFormat(entries, options);
+    if (prepared === null) return { ...FAILED_WITHOUT_COUNTS };
+    const { formatted, spanCount } = prepared;
     if (spanCount === 0) {
       return {
         status: 'empty',
@@ -65,6 +88,37 @@ export function createOtlpExporter(transport: OtlpTransportFn): OtlpExportFn {
     let delivered = false;
     try {
       delivered = transport(formatted.payload) === true;
+    } catch {
+      delivered = false;
+    }
+    return {
+      status: delivered ? 'delivered' : 'failed',
+      spanCount,
+      skippedCount: formatted.skippedCount,
+      truncatedCount: formatted.truncatedCount,
+    };
+  };
+}
+
+export function createAsyncOtlpExporter(transport: OtlpAsyncTransportFn): OtlpAsyncExportFn {
+  if (typeof transport !== 'function') {
+    throw new TypeError('OTLP transport must be a function');
+  }
+  return async (entries: readonly TraceBufferEntry[], options: OtlpBatchOptions = {}): Promise<OtlpExportResult> => {
+    const prepared = tryFormat(entries, options);
+    if (prepared === null) return { ...FAILED_WITHOUT_COUNTS };
+    const { formatted, spanCount } = prepared;
+    if (spanCount === 0) {
+      return {
+        status: 'empty',
+        spanCount: 0,
+        skippedCount: formatted.skippedCount,
+        truncatedCount: formatted.truncatedCount,
+      };
+    }
+    let delivered = false;
+    try {
+      delivered = (await transport(formatted.payload)) === true;
     } catch {
       delivered = false;
     }

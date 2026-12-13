@@ -64,5 +64,25 @@ describe('renderSandboxBwrapArgv (#135 bwrap argv)', () => {
     expect(() => renderSandboxBwrapArgv(asPlan({ cwd: 'relative' }))).toThrow();
     expect(() => renderSandboxBwrapArgv(asPlan({ envAllowlist: ['1BAD'] }))).toThrow();
     expect(() => renderSandboxBwrapArgv(asPlan({ network: { mode: 'ambient' } as never }))).toThrow();
+    // Plan-invariant widening: hand-built plans must refuse, not render.
+    expect(() => renderSandboxBwrapArgv(asPlan({
+      mounts: [{ source: '/etc', target: '/work/goal-1', access: 'read-write' }],
+    }))).toThrow();
+    expect(() => renderSandboxBwrapArgv(asPlan({
+      mounts: [{ source: '/etc', target: '/etc', access: 'read-write' }],
+    }))).toThrow(/escapes/);
+    expect(() => renderSandboxBwrapArgv(asPlan({
+      mounts: [{ source: '/work/goal-1/../../etc/passwd', target: '/work/goal-1/../../etc/passwd', access: 'read-only' }],
+    }))).toThrow();
+    expect(() => renderSandboxBwrapArgv(asPlan({
+      mounts: [
+        { source: '/deps', target: '/deps', access: 'read-only' },
+        { source: '/deps', target: '/deps', access: 'read-write' },
+      ],
+    }))).toThrow(/duplicate/);
+    expect(() => renderSandboxBwrapArgv(asPlan({ cwd: '/work/other' }))).toThrow();
+    expect(() => renderSandboxBwrapArgv(asPlan({ workspaceRoot: 'relative' }))).toThrow();
+    expect(() => renderSandboxBwrapArgv(asPlan({ hiddenPaths: ['/work/goal-1/.env'] }))).toThrow();
+    expect(() => renderSandboxBwrapArgv(asPlan({ cwd: '/work/goal-1\u0000' }))).toThrow();
   });
 });

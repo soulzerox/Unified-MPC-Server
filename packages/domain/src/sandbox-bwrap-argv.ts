@@ -1,4 +1,5 @@
 import type { SandboxMountPlan } from './sandbox-mount-plan.js';
+import { isPathWithinRoot } from './sandbox-profile.js';
 
 /**
  * Bubblewrap argv rendering (#135 phase 3): a validated `SandboxMountPlan`
@@ -18,6 +19,13 @@ import type { SandboxMountPlan } from './sandbox-mount-plan.js';
  *   enforced by the #13 governor.
  * - hidden paths render as `--tmpfs` masks after the binds, so they stay
  *   masked even under a read-write mount.
+ * - plan invariants are re-established at this runtime boundary, not
+ *   trusted from the caller: canonical absolute paths only (no control
+ *   characters, no empty/`.`/`..` segments), identity binds
+ *   (`source === target`), read-write mounts inside `workspaceRoot`,
+ *   `cwd === workspaceRoot`, no duplicate targets, and no hidden path
+ *   writable through a read-write mount. A hand-built plan that widens
+ *   access refuses instead of rendering.
  *
  * ponytail: scoped-network proxying, seccomp and the actual launch are
  * later phases behind the #133 worker; add them to the launcher, never
@@ -30,15 +38,31 @@ export function renderSandboxBwrapArgv(plan: SandboxMountPlan): string[] {
   if (!Array.isArray(plan.mounts)) throw new TypeError('sandbox plan mounts must be an array');
   if (!Array.isArray(plan.hiddenPaths)) throw new TypeError('sandbox plan hiddenPaths must be an array');
   if (!Array.isArray(plan.envAllowlist)) throw new TypeError('sandbox plan envAllowlist must be an array');
-  requireAbsolute('cwd', plan.cwd);
+  requireCanonicalAbsolute('workspaceRoot', plan.workspaceRoot);
+  requireCanonicalAbsolute('cwd', plan.cwd);
+  if (plan.cwd !== plan.workspaceRoot) throw new TypeError('cwd must equal workspaceRoot');
+  const targets = new Set<string>();
   for (const mount of plan.mounts) {
     if (mount.access !== 'read-only' && mount.access !== 'read-write') {
       throw new TypeError(`unknown mount access: ${String(mount.access)}`);
     }
-    requireAbsolute('mount source', mount.source);
-    requireAbsolute('mount target', mount.target);
+    requireCanonicalAbsolute('mount source', mount.source);
+    requireCanonicalAbsolute('mount target', mount.target);
+    if (mount.source !== mount.target) throw new TypeError(`mount target must mirror source: ${mount.target}`);
+    if (targets.has(mount.target)) throw new TypeError(`duplicate mount target: ${mount.target}`);
+    targets.add(mount.target);
+    if (mount.access === 'read-write' && !isPathWithinRoot(plan.workspaceRoot, mount.target)) {
+      throw new TypeError(`read-write mount escapes the workspace root: ${mount.target}`);
+    }
   }
-  for (const hidden of plan.hiddenPaths) requireAbsolute('hidden path', hidden);
+  for (const hidden of plan.hiddenPaths) {
+    requireCanonicalAbsolute('hidden path', hidden);
+    for (const mount of plan.mounts) {
+      if (mount.access === 'read-write' && isPathWithinRoot(mount.target, hidden)) {
+        throw new TypeError(`hidden path is writable through mount ${mount.target}: ${hidden}`);
+      }
+    }
+  }
   for (const name of plan.envAllowlist) {
     if (!ENV_NAME_PATTERN.test(name)) throw new TypeError(`invalid env allowlist entry: ${name}`);
   }
@@ -59,8 +83,20 @@ export function renderSandboxBwrapArgv(plan: SandboxMountPlan): string[] {
   return argv;
 }
 
-function requireAbsolute(name: string, value: string): void {
-  if (typeof value !== 'string' || value.trim().length === 0 || !value.startsWith('/')) {
+function requireCanonicalAbsolute(name: string, value: string): void {
+  if (typeof value !== 'string' || !value.startsWith('/')) {
     throw new TypeError(`${name} must be a non-empty absolute path`);
+  }
+  for (const char of value) {
+    const code = char.codePointAt(0) as number;
+    if (code < 0x20 || code === 0x7f) {
+      throw new TypeError(`${name} must not contain control characters`);
+    }
+  }
+  if (value === '/') return;
+  for (const segment of value.split('/').slice(1)) {
+    if (segment.length === 0 || segment === '.' || segment === '..') {
+      throw new TypeError(`${name} must be a canonical absolute path: ${value}`);
+    }
   }
 }

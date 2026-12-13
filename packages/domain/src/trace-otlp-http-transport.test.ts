@@ -68,6 +68,11 @@ describe('OTLP HTTP transport (#136 phase 5)', () => {
     });
     await expect(createOtlpHttpTransport(ENDPOINT, { fetchFn: throwing.fetchFn })(payload())).resolves.toBe(false);
 
+    for (const badResponse of [null, 'ok', 42]) {
+      const malformed = stubFetch(async (): Promise<OtlpHttpResponseLike> => badResponse as never);
+      await expect(createOtlpHttpTransport(ENDPOINT, { fetchFn: malformed.fetchFn })(payload())).resolves.toBe(false);
+    }
+
     const hanging = stubFetch((init: OtlpFetchInit): Promise<OtlpHttpResponseLike> => new Promise<OtlpHttpResponseLike>(
       (_resolve: (value: OtlpHttpResponseLike) => void, reject: (reason: unknown) => void): void => {
         init.signal.addEventListener('abort', (): void => reject(new Error('aborted')));
@@ -89,6 +94,8 @@ describe('OTLP HTTP transport (#136 phase 5)', () => {
     await expect(transport(payload())).resolves.toBe(true);
     expect(calls[0]!.init.headers['X-Unified-Exporter']).toBe('test');
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'content-type': 'text/plain' } }))
+      .toThrow(TypeError);
+    expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { ' Content-Type ': 'text/plain' } }))
       .toThrow(TypeError);
   });
 

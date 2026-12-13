@@ -82,8 +82,8 @@ function validatedHeaders(
   }
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(headers)) {
-    if (key.length === 0 || /[\r\n]/.test(key)) {
-      throw new TypeError('OTLP header names must be non-empty without CR/LF');
+    if (key.length === 0 || key.trim() !== key || /[\r\n]/.test(key)) {
+      throw new TypeError('OTLP header names must be non-empty, unpadded, without CR/LF');
     }
     if (key.toLowerCase() === 'content-type') {
       throw new TypeError('OTLP Content-Type is fixed to application/json');

@@ -141,5 +141,15 @@ describe('context capsule serialization (#143 restart rebuild)', () => {
   it('serialize refuses invalid capsules instead of emitting drift', () => {
     expect(() => serializeContextCapsule({ ...parent, tokenBudget: 0 })).toThrow();
     expect(() => serializeContextCapsule({ ...parent, audience: 'root' as never })).toThrow();
+    expect(() => serializeContextCapsule({ ...parent, constraints: 'no push' as never })).toThrow();
+    expect(() => serializeContextCapsule({ ...parent, authorityActions: new Set(['read']) as never })).toThrow();
+    expect(() => serializeContextCapsule({ ...parent, evidenceRefs: 'e1' as never })).toThrow();
+    expect(() => serializeContextCapsule({ ...child, delegationId: '  ' })).toThrow();
+  });
+
+  it('parse refuses blank optional id fields', () => {
+    const obj = JSON.parse(serializeContextCapsule(child)) as Record<string, unknown>;
+    expect(() => parseContextCapsule(JSON.stringify({ ...obj, parentCapsuleId: ' ' }))).toThrow();
+    expect(() => parseContextCapsule(JSON.stringify({ ...obj, delegationId: '' }))).toThrow();
   });
 });

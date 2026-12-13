@@ -133,8 +133,8 @@ function parseCapsuleRecord(value: unknown): ContextCapsule {
     workspaceId: requireString('workspaceId', record['workspaceId']),
     ...(record['goalId'] !== undefined ? { goalId: requireString('goalId', record['goalId']) } : {}),
     executionGeneration: requireSafeInteger('executionGeneration', record['executionGeneration']),
-    ...(record['delegationId'] !== undefined ? { delegationId: requireString('delegationId', record['delegationId']) } : {}),
-    ...(record['parentCapsuleId'] !== undefined ? { parentCapsuleId: requireString('parentCapsuleId', record['parentCapsuleId']) } : {}),
+    ...(record['delegationId'] !== undefined ? { delegationId: requireIdString('delegationId', record['delegationId']) } : {}),
+    ...(record['parentCapsuleId'] !== undefined ? { parentCapsuleId: requireIdString('parentCapsuleId', record['parentCapsuleId']) } : {}),
     delegationDepth: requireSafeInteger('delegationDepth', record['delegationDepth']),
     objective: requireString('objective', record['objective']),
     constraints,
@@ -164,6 +164,11 @@ function parseRefRecord(value: unknown): EvidenceRef {
 
 /** Canonical fixed-key-order record, mirroring the store's copy order. */
 function toRecord(capsule: ContextCapsule): Record<string, unknown> {
+  // The shared validator never checks list fields are arrays, and a
+  // runtime string would spread per-character; refuse before copying.
+  if (!Array.isArray(capsule.constraints)) throw new TypeError('constraints must be an array');
+  if (!Array.isArray(capsule.authorityActions)) throw new TypeError('authorityActions must be an array');
+  if (!Array.isArray(capsule.evidenceRefs)) throw new TypeError('evidenceRefs must be an array');
   return {
     capsuleId: capsule.capsuleId,
     schemaVersion: capsule.schemaVersion,
@@ -193,6 +198,12 @@ function requireExactKeys(value: object, allowed: ReadonlySet<string>, name: str
   for (const key of Object.keys(value)) {
     if (!allowed.has(key)) throw new TypeError(`${name} has unknown key: ${key}`);
   }
+}
+
+function requireIdString(name: string, value: unknown): string {
+  const text = requireString(name, value);
+  if (text.trim().length === 0) throw new TypeError(`${name} must be non-empty`);
+  return text;
 }
 
 function requireString(name: string, value: unknown): string {

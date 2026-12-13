@@ -1,0 +1,91 @@
+import { describe, expect, it } from 'vitest';
+import {
+  deriveChildTraceContext,
+  sanitizeTraceAttributes,
+  validateTraceContext,
+  MAX_TRACE_ATTRIBUTES,
+  MAX_TRACE_ATTRIBUTE_VALUE_LENGTH,
+  type TraceContext,
+} from './trace-context.js';
+
+const root: TraceContext = {
+  traceId: 'a'.repeat(32),
+  spanId: 'b'.repeat(16),
+  projectId: 'proj-1',
+  workspaceId: 'ws-1',
+  goalId: 'goal-1',
+  executionId: 'exec-1',
+  executionGeneration: 3,
+};
+
+describe('TraceContext (#136 phase 1)', () => {
+  it('validates OTel-shaped ids and rejects malformed contexts', () => {
+    expect(validateTraceContext(root)).toBe(root);
+    expect(() => validateTraceContext({ ...root, traceId: 'xyz' })).toThrow();
+    expect(() => validateTraceContext({ ...root, traceId: '0'.repeat(32) })).toThrow();
+    expect(() => validateTraceContext({ ...root, traceId: 'A'.repeat(32) })).toThrow();
+    expect(() => validateTraceContext({ ...root, spanId: 'b'.repeat(15) })).toThrow();
+    expect(() => validateTraceContext({ ...root, spanId: '0'.repeat(16) })).toThrow();
+    expect(() => validateTraceContext({ ...root, goalId: ' ' })).toThrow();
+    expect(() => validateTraceContext({ ...root, executionGeneration: -1 })).toThrow();
+    expect(() => validateTraceContext({ ...root, executionGeneration: 1.5 })).toThrow();
+  });
+
+  it('derives a child span that inherits trace/project/workspace/goal identity unchanged', () => {
+    const child = deriveChildTraceContext(root, {
+      spanId: 'c'.repeat(16),
+      toolCallId: 'call-1',
+      capabilityId: 'cap-1',
+      workerId: 'worker-1',
+    });
+    expect(child).toMatchObject({
+      traceId: root.traceId,
+      projectId: 'proj-1',
+      workspaceId: 'ws-1',
+      goalId: 'goal-1',
+      executionId: 'exec-1',
+      executionGeneration: 3,
+      parentSpanId: root.spanId,
+      spanId: 'c'.repeat(16),
+      toolCallId: 'call-1',
+      capabilityId: 'cap-1',
+      workerId: 'worker-1',
+    });
+  });
+
+  it('refuses generation regression and malformed child spans', () => {
+    expect(() => deriveChildTraceContext(root, { executionGeneration: 2 })).toThrow();
+    expect(deriveChildTraceContext(root, { executionGeneration: 4 }).executionGeneration).toBe(4);
+    expect(() => deriveChildTraceContext(root, { spanId: 'nope' })).toThrow();
+    expect(() => deriveChildTraceContext(root, { taskId: '' })).toThrow();
+  });
+
+  it('sanitizes attributes: drops secret/raw-content keys and unusable values', () => {
+    const clean = sanitizeTraceAttributes({
+      'goal.id': 'goal-1',
+      api_key: 'supersecret',
+      authorization: 'Bearer x',
+      db_password: 'p',
+      prompt: 'hidden chain text',
+      content: 'raw file body',
+      transcript: 'whole chat',
+      count: 3,
+      ok: true,
+      ratio: Number.NaN,
+      nested: { a: 1 },
+      list: [1, 2],
+    });
+    expect(clean).toEqual({ 'goal.id': 'goal-1', count: 3, ok: true });
+  });
+
+  it('bounds attribute count deterministically and truncates long values', () => {
+    const many: Record<string, string> = {};
+    for (let i = 0; i < MAX_TRACE_ATTRIBUTES + 10; i += 1) {
+      many[`k${String(i).padStart(3, '0')}`] = 'v'.repeat(MAX_TRACE_ATTRIBUTE_VALUE_LENGTH + 50);
+    }
+    const clean = sanitizeTraceAttributes(many);
+    expect(Object.keys(clean)).toHaveLength(MAX_TRACE_ATTRIBUTES);
+    expect(Object.keys(clean)[0]).toBe('k000');
+    expect(clean.k000).toHaveLength(MAX_TRACE_ATTRIBUTE_VALUE_LENGTH);
+  });
+});

@@ -37,5 +37,6 @@ export * from './trace-context.js';
 export * from './trace-buffer.js';
 export * from './sandbox-profile.js';
 export * from './sandbox-mount-plan.js';
+export * from './sandbox-bwrap-argv.js';
 export * from './model-lifecycle.js';
 export * from './evidence-recovery.js';

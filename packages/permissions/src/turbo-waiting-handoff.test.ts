@@ -121,6 +121,11 @@ describe('Turbo waiting handoff (#162/#19)', () => {
     expect(verifyTurboWaitingHandoff(
       { ...handoff, handoffFingerprint: FP_C }, steps, evaluation, frozen, scope,
     )).toEqual({ ok: false, reason: 'handoff-fingerprint-mismatch' });
+    // Forgery: duplicate one entry, omit another, copy the legitimate fingerprint.
+    const askEntry = handoff.entries.find((e) => e.stepId === 'ask')!;
+    expect(verifyTurboWaitingHandoff(
+      { ...handoff, entries: [askEntry, askEntry] }, steps, evaluation, frozen, scope,
+    )).toEqual({ ok: false, reason: 'waiting-set-mismatch' });
   });
 
   it('verify never throws on garbage handoffs, steps, evaluations, frozen actions or scope', () => {

@@ -104,7 +104,10 @@ export function verifyTurboWaitingHandoff(
   }
   const expectedByStep = new Map(expected.entries.map((e) => [e.stepId, e]));
   const actualIds = handoff.entries.map((e) => e.stepId);
+  // Distinct + subset + equal length = set equality; without distinctness a
+  // duplicated entry could hide an omitted waiting step behind a copied fingerprint.
   if (actualIds.length !== expected.entries.length
+    || new Set(actualIds).size !== actualIds.length
     || actualIds.some((id) => !expectedByStep.has(id))) {
     return { ok: false, reason: 'waiting-set-mismatch' };
   }

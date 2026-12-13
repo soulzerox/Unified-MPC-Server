@@ -31,6 +31,7 @@ export * from './context-selection.js';
 export * from './secret-broker.js';
 export * from './provenance-gate.js';
 export * from './trace-context.js';
+export * from './trace-buffer.js';
 export * from './sandbox-profile.js';
 export * from './sandbox-mount-plan.js';
 export * from './model-lifecycle.js';

@@ -35,6 +35,7 @@ export * from './secret-keyring-seam.js';
 export * from './secret-encrypted-file-seam.js';
 export * from './provenance-gate.js';
 export * from './provenance-verifier-seam.js';
+export * from './provenance-signer-rotation.js';
 export * from './trace-context.js';
 export * from './trace-buffer.js';
 export * from './trace-otlp-batch.js';

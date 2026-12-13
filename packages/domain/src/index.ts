@@ -32,3 +32,4 @@ export * from './secret-broker.js';
 export * from './provenance-gate.js';
 export * from './trace-context.js';
 export * from './sandbox-profile.js';
+export * from './model-lifecycle.js';

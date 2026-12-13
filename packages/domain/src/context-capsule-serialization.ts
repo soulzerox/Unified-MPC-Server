@@ -1,0 +1,219 @@
+import {
+  validateContextCapsule,
+  type ContextAudience,
+  type ContextAuthorityAction,
+  type ContextCapsule,
+  type EvidenceRef,
+  type EvidenceRefKind,
+} from './context-capsule.js';
+import {
+  ContextCapsuleStore,
+  DEFAULT_MAX_CONTEXT_CAPSULES,
+  type ContextCapsuleStoreOptions,
+} from './context-capsule-store.js';
+
+/**
+ * Context capsule serialization (#143 phase 3): canonical JSON records
+ * for restart rebuild over the lifecycle store — a store serializes to
+ * one sorted, versioned envelope and parses back through the same
+ * `put()` validation and capacity ceiling, so a rebuilt store carries
+ * exactly the invariants the live one enforced. Text only: durable
+ * persistence (file/object store writes) stays broker wiring, never
+ * faked here.
+ *
+ * Strict at both boundaries:
+ * - serialize validates first (shared capsule validator plus the enum /
+ *   safe-integer checks the validator's TS-typed surface assumes), so
+ *   emitted text always parses back byte-identically.
+ * - parse refuses drift instead of coercing it: malformed JSON,
+ *   unknown keys at capsule/ref/envelope level, wrong schema versions,
+ *   non-array list fields, non-string list entries, unknown
+ *   audience/action/ref-kind values, non-boolean `restricted`,
+ *   non-safe-integer numbers, duplicate capsule ids, and any capsule
+ *   the shared validator rejects (cross-workspace refs, restricted
+ *   evidence in a delegated capsule, duplicate ref ids).
+ *
+ * ponytail: durable write/read of these records (shared evidence
+ * store, file persistence) is the broker wiring phase — add it behind
+ * this record contract, never fake durability with this text.
+ */
+
+const AUDIENCES: ReadonlySet<string> = new Set(['primary', 'delegated']);
+const ACTIONS: ReadonlySet<string> = new Set([
+  'read', 'edit', 'execute', 'network', 'install', 'uninstall',
+  'publish', 'merge', 'delete', 'use_secret',
+]);
+const REF_KINDS: ReadonlySet<string> = new Set([
+  'structural', 'semantic', 'diff', 'test', 'build', 'doc', 'decision', 'checkpoint',
+]);
+const CAPSULE_KEYS: ReadonlySet<string> = new Set([
+  'capsuleId', 'schemaVersion', 'audience', 'projectId', 'workspaceId', 'goalId',
+  'executionGeneration', 'delegationId', 'parentCapsuleId', 'delegationDepth',
+  'objective', 'constraints', 'authorityActions', 'evidenceRefs', 'tokenBudget',
+]);
+const REF_KEYS: ReadonlySet<string> = new Set(['refId', 'kind', 'workspaceId', 'sourceFingerprint', 'restricted']);
+
+export function serializeContextCapsule(capsule: ContextCapsule): string {
+  const valid = parseCapsuleRecord(toRecord(validateContextCapsule(capsule)));
+  return JSON.stringify(valid);
+}
+
+export function parseContextCapsule(text: string): ContextCapsule {
+  return parseCapsuleRecord(parseJson(text));
+}
+
+export function serializeContextCapsuleStore(store: ContextCapsuleStore): string {
+  const capsules = store.list().map((capsule) => parseCapsuleRecord(toRecord(capsule)));
+  return JSON.stringify({ schemaVersion: 1, capsules });
+}
+
+export function parseContextCapsuleStore(
+  text: string,
+  options: ContextCapsuleStoreOptions = {},
+): ContextCapsuleStore {
+  const envelope = parseJson(text);
+  if (envelope === null || typeof envelope !== 'object' || Array.isArray(envelope)) {
+    throw new TypeError('capsule store envelope must be an object');
+  }
+  const record = envelope as Record<string, unknown>;
+  requireExactKeys(record, new Set(['schemaVersion', 'capsules']), 'capsule store envelope');
+  if (record['schemaVersion'] !== 1) throw new TypeError('capsule store schemaVersion must be 1');
+  const records = record['capsules'];
+  if (!Array.isArray(records)) throw new TypeError('capsule store capsules must be an array');
+  const store = new ContextCapsuleStore(options);
+  if (records.length > storeCapacity(options)) {
+    throw new RangeError('capsule store record count exceeds the rebuilt store capacity');
+  }
+  const seen = new Set<string>();
+  for (const record of records) {
+    const capsule = parseCapsuleRecord(record);
+    if (seen.has(capsule.capsuleId)) throw new TypeError(`duplicate capsule in serialization: ${capsule.capsuleId}`);
+    seen.add(capsule.capsuleId);
+    store.put(capsule);
+  }
+  return store;
+}
+
+function storeCapacity(options: ContextCapsuleStoreOptions): number {
+  // The constructor itself re-validates the range; this only bounds
+  // the pre-put count check so oversized rebuilds refuse before work.
+  return options.maxCapsules ?? DEFAULT_MAX_CONTEXT_CAPSULES;
+}
+
+function parseJson(text: string): unknown {
+  if (typeof text !== 'string') throw new TypeError('serialized capsule text must be a string');
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new TypeError('serialized capsule text is not valid JSON');
+  }
+}
+
+function parseCapsuleRecord(value: unknown): ContextCapsule {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError('capsule record must be an object');
+  }
+  const record = value as Record<string, unknown>;
+  requireExactKeys(record, CAPSULE_KEYS, 'capsule');
+  if (record['schemaVersion'] !== 1) throw new TypeError('capsule schemaVersion must be 1');
+  const audience = requireStringEnum('audience', record['audience'], AUDIENCES) as ContextAudience;
+  if (!Array.isArray(record['constraints'])) throw new TypeError('constraints must be an array');
+  const constraints = record['constraints'].map((entry) => requireString('constraints entry', entry));
+  if (!Array.isArray(record['authorityActions'])) throw new TypeError('authorityActions must be an array');
+  const authorityActions = record['authorityActions'].map(
+    (entry) => requireStringEnum('authorityActions entry', entry, ACTIONS) as ContextAuthorityAction,
+  );
+  if (!Array.isArray(record['evidenceRefs'])) throw new TypeError('evidenceRefs must be an array');
+  const evidenceRefs = record['evidenceRefs'].map(parseRefRecord);
+  const capsule: ContextCapsule = {
+    capsuleId: requireString('capsuleId', record['capsuleId']),
+    schemaVersion: 1,
+    audience,
+    projectId: requireString('projectId', record['projectId']),
+    workspaceId: requireString('workspaceId', record['workspaceId']),
+    ...(record['goalId'] !== undefined ? { goalId: requireString('goalId', record['goalId']) } : {}),
+    executionGeneration: requireSafeInteger('executionGeneration', record['executionGeneration']),
+    ...(record['delegationId'] !== undefined ? { delegationId: requireString('delegationId', record['delegationId']) } : {}),
+    ...(record['parentCapsuleId'] !== undefined ? { parentCapsuleId: requireString('parentCapsuleId', record['parentCapsuleId']) } : {}),
+    delegationDepth: requireSafeInteger('delegationDepth', record['delegationDepth']),
+    objective: requireString('objective', record['objective']),
+    constraints,
+    authorityActions,
+    evidenceRefs,
+    tokenBudget: requireSafeInteger('tokenBudget', record['tokenBudget']),
+  };
+  return validateContextCapsule(capsule);
+}
+
+function parseRefRecord(value: unknown): EvidenceRef {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError('evidence ref record must be an object');
+  }
+  const record = value as Record<string, unknown>;
+  requireExactKeys(record, REF_KEYS, 'evidence ref');
+  return {
+    refId: requireString('evidence refId', record['refId']),
+    kind: requireStringEnum('evidence kind', record['kind'], REF_KINDS) as EvidenceRefKind,
+    workspaceId: requireString('evidence workspaceId', record['workspaceId']),
+    sourceFingerprint: requireString('evidence sourceFingerprint', record['sourceFingerprint']),
+    ...(record['restricted'] !== undefined
+      ? { restricted: requireBoolean('evidence restricted', record['restricted']) }
+      : {}),
+  };
+}
+
+/** Canonical fixed-key-order record, mirroring the store's copy order. */
+function toRecord(capsule: ContextCapsule): Record<string, unknown> {
+  return {
+    capsuleId: capsule.capsuleId,
+    schemaVersion: capsule.schemaVersion,
+    audience: capsule.audience,
+    projectId: capsule.projectId,
+    workspaceId: capsule.workspaceId,
+    ...(capsule.goalId !== undefined ? { goalId: capsule.goalId } : {}),
+    executionGeneration: capsule.executionGeneration,
+    ...(capsule.delegationId !== undefined ? { delegationId: capsule.delegationId } : {}),
+    ...(capsule.parentCapsuleId !== undefined ? { parentCapsuleId: capsule.parentCapsuleId } : {}),
+    delegationDepth: capsule.delegationDepth,
+    objective: capsule.objective,
+    constraints: [...capsule.constraints],
+    authorityActions: [...capsule.authorityActions],
+    evidenceRefs: capsule.evidenceRefs.map((ref) => ({
+      refId: ref.refId,
+      kind: ref.kind,
+      workspaceId: ref.workspaceId,
+      sourceFingerprint: ref.sourceFingerprint,
+      ...(ref.restricted !== undefined ? { restricted: ref.restricted } : {}),
+    })),
+    tokenBudget: capsule.tokenBudget,
+  };
+}
+
+function requireExactKeys(value: object, allowed: ReadonlySet<string>, name: string): void {
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw new TypeError(`${name} has unknown key: ${key}`);
+  }
+}
+
+function requireString(name: string, value: unknown): string {
+  if (typeof value !== 'string') throw new TypeError(`${name} must be a string`);
+  return value;
+}
+
+function requireStringEnum(name: string, value: unknown, allowed: ReadonlySet<string>): string {
+  const text = requireString(name, value);
+  if (!allowed.has(text)) throw new TypeError(`${name} has unknown value: ${text}`);
+  return text;
+}
+
+function requireBoolean(name: string, value: unknown): boolean {
+  if (typeof value !== 'boolean') throw new TypeError(`${name} must be a boolean`);
+  return value;
+}
+
+function requireSafeInteger(name: string, value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
+    throw new TypeError(`${name} must be a safe integer`);
+  }
+  return value;
+}

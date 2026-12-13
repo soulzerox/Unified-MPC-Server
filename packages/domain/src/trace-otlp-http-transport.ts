@@ -1,0 +1,149 @@
+import type { OtlpBatchPayload } from './trace-otlp-batch.js';
+import {
+  createAsyncOtlpExporter,
+  type OtlpAsyncExportFn,
+} from './trace-otlp-exporter-seam.js';
+
+/**
+ * Real OTLP/HTTP transport (#136 phase 5): POSTs one formatted batch
+ * as OTLP/JSON to a caller-configured collector endpoint, on demand.
+ *
+ * Honest boundaries, mirroring the seam discipline:
+ * - native `fetch` only (stdlib, no new dependency); the fetch fn is
+ *   injectable for tests/hosts with their own HTTP stack;
+ * - only an `ok` (2xx) response counts as delivered; non-2xx,
+ *   transport throws, timeout aborts, unserializable payloads, and a
+ *   missing global fetch all report `false` — this fn never throws
+ *   and never leaks error text (which may embed endpoint/credentials);
+ * - the endpoint must be http(s) with no embedded credentials
+ *   (credentials belong in caller headers, never in a URL we log or
+ *   echo); timeout is a safe integer in [1, 60000] ms, default 5000;
+ * - caller headers must be a plain string map without CR/LF, and a
+ *   caller `Content-Type` (any case) is refused so the JSON content
+ *   type cannot be silently overridden;
+ * - composition-time misconfiguration throws immediately (fail fast
+ *   at wiring time, fail closed at export time).
+ *
+ * ponytail: no retry/backoff/queue and no gRPC — a lost batch is
+ * reported `failed` and dropped. Add retry only when a collector
+ * SLO actually requires at-least-once delivery.
+ */
+
+export const DEFAULT_OTLP_HTTP_TIMEOUT_MS = 5_000;
+export const MAX_OTLP_HTTP_TIMEOUT_MS = 60_000;
+
+export interface OtlpFetchInit {
+  readonly method: 'POST';
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+  readonly signal: AbortSignal;
+}
+
+export interface OtlpHttpResponseLike {
+  readonly ok: boolean;
+  readonly status: number;
+}
+
+export type OtlpFetchFn = (url: string, init: OtlpFetchInit) => Promise<OtlpHttpResponseLike>;
+
+export interface OtlpHttpTransportOptions {
+  readonly fetchFn?: OtlpFetchFn;
+  readonly timeoutMs?: number;
+  readonly headers?: Readonly<Record<string, string>>;
+}
+
+export type OtlpHttpTransportFn = (payload: OtlpBatchPayload) => Promise<boolean>;
+
+function validatedEndpoint(endpoint: string): string {
+  if (typeof endpoint !== 'string' || endpoint.length === 0) {
+    throw new TypeError('OTLP endpoint must be a non-empty string');
+  }
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    throw new TypeError('OTLP endpoint must be a valid URL');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new TypeError('OTLP endpoint must use http or https');
+  }
+  if (url.username.length > 0 || url.password.length > 0) {
+    throw new TypeError('OTLP endpoint must not embed credentials; use headers instead');
+  }
+  return url.toString();
+}
+
+function validatedHeaders(
+  headers: OtlpHttpTransportOptions['headers'],
+): Readonly<Record<string, string>> {
+  if (headers === undefined) return {};
+  if (headers === null || typeof headers !== 'object' || Array.isArray(headers)) {
+    throw new TypeError('OTLP headers must be a string record');
+  }
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.length === 0 || /[\r\n]/.test(key)) {
+      throw new TypeError('OTLP header names must be non-empty without CR/LF');
+    }
+    if (key.toLowerCase() === 'content-type') {
+      throw new TypeError('OTLP Content-Type is fixed to application/json');
+    }
+    if (typeof value !== 'string' || /[\r\n]/.test(value)) {
+      throw new TypeError('OTLP header values must be strings without CR/LF');
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+export function createOtlpHttpTransport(
+  endpoint: string,
+  options: OtlpHttpTransportOptions = {},
+): OtlpHttpTransportFn {
+  const url = validatedEndpoint(endpoint);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_OTLP_HTTP_TIMEOUT_MS;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_OTLP_HTTP_TIMEOUT_MS) {
+    throw new RangeError(`timeoutMs must be a safe integer in [1, ${MAX_OTLP_HTTP_TIMEOUT_MS}]`);
+  }
+  if (options.fetchFn !== undefined && typeof options.fetchFn !== 'function') {
+    throw new TypeError('OTLP fetchFn must be a function');
+  }
+  const headers = validatedHeaders(options.headers);
+  const injectedFetch = options.fetchFn;
+  return async (payload: OtlpBatchPayload): Promise<boolean> => {
+    const fetchFn: OtlpFetchFn | undefined = injectedFetch
+      ?? (typeof globalThis.fetch === 'function'
+        ? async (u: string, init: OtlpFetchInit): Promise<OtlpHttpResponseLike> => globalThis.fetch(u, init)
+        : undefined);
+    if (fetchFn === undefined) return false;
+    let body: string;
+    try {
+      body = JSON.stringify(payload);
+    } catch {
+      return false;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout((): void => controller.abort(), timeoutMs);
+    try {
+      const response = await fetchFn(url, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body,
+        signal: controller.signal,
+      });
+      return response !== null && typeof response === 'object' && response.ok === true;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
+/** One-call composition: HTTP transport behind the async exporter seam. */
+export function createOtlpHttpExporter(
+  endpoint: string,
+  options: OtlpHttpTransportOptions = {},
+): OtlpAsyncExportFn {
+  return createAsyncOtlpExporter(createOtlpHttpTransport(endpoint, options));
+}

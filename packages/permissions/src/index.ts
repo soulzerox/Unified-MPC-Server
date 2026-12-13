@@ -9,4 +9,5 @@ export * from './turbo-policy.js';
 export * from './turbo-expiry.js';
 export * from './turbo-persistence.js';
 export * from './turbo-waiting-approval.js';
+export * from './turbo-waiting-handoff.js';
 export * from './policy-decision-record.js';

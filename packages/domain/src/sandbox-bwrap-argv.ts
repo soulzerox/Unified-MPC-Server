@@ -25,7 +25,12 @@ import { isPathWithinRoot } from './sandbox-profile.js';
  *   (`source === target`), read-write mounts inside `workspaceRoot`,
  *   `cwd === workspaceRoot`, no duplicate targets, and no hidden path
  *   writable through a read-write mount. A hand-built plan that widens
- *   access refuses instead of rendering.
+ *   access refuses instead of rendering. Mounts render sorted
+ *   parent-before-child by target (the builder's order, re-established
+ *   here) so a read-only child bind is never shadowed by a later
+ *   read-write parent bind. These checks are lexical: symlink
+ *   resolution is a launcher/host concern — the launcher must
+ *   realpath-resolve sources and recheck containment before exec.
  *
  * ponytail: scoped-network proxying, seccomp and the actual launch are
  * later phases behind the #133 worker; add them to the launcher, never
@@ -33,11 +38,15 @@ import { isPathWithinRoot } from './sandbox-profile.js';
  */
 
 const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// Mirrors sandbox-profile's secret-shaped env ban; export one shared
+// pattern when a third consumer needs it.
+const SECRET_ENV_PATTERN = /secret|token|password|passwd|api[-_]?key|credential|private[-_]?key|auth/i;
 
 export function renderSandboxBwrapArgv(plan: SandboxMountPlan): string[] {
   if (!Array.isArray(plan.mounts)) throw new TypeError('sandbox plan mounts must be an array');
   if (!Array.isArray(plan.hiddenPaths)) throw new TypeError('sandbox plan hiddenPaths must be an array');
   if (!Array.isArray(plan.envAllowlist)) throw new TypeError('sandbox plan envAllowlist must be an array');
+  if (!Array.isArray(plan.secretHandleIds)) throw new TypeError('sandbox plan secretHandleIds must be an array');
   requireCanonicalAbsolute('workspaceRoot', plan.workspaceRoot);
   requireCanonicalAbsolute('cwd', plan.cwd);
   if (plan.cwd !== plan.workspaceRoot) throw new TypeError('cwd must equal workspaceRoot');
@@ -63,8 +72,28 @@ export function renderSandboxBwrapArgv(plan: SandboxMountPlan): string[] {
       }
     }
   }
+  const envSeen = new Set<string>();
   for (const name of plan.envAllowlist) {
     if (!ENV_NAME_PATTERN.test(name)) throw new TypeError(`invalid env allowlist entry: ${name}`);
+    if (SECRET_ENV_PATTERN.test(name)) throw new TypeError(`secret-shaped env entries must use secret handles, not env: ${name}`);
+    if (envSeen.has(name)) throw new TypeError(`duplicate env allowlist entry: ${name}`);
+    envSeen.add(name);
+  }
+  const handleSeen = new Set<string>();
+  for (const handleId of plan.secretHandleIds) {
+    if (typeof handleId !== 'string' || handleId.trim().length === 0) {
+      throw new TypeError('secretHandleIds entries must be non-empty');
+    }
+    if (handleSeen.has(handleId)) throw new TypeError(`duplicate secret handle id: ${handleId}`);
+    handleSeen.add(handleId);
+  }
+  if (typeof plan.limits !== 'object' || plan.limits === null) {
+    throw new TypeError('sandbox plan limits must be an object');
+  }
+  for (const [name, value] of Object.entries(plan.limits)) {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) {
+      throw new RangeError(`${name} limit must be a positive safe integer`);
+    }
   }
   const networkMode: string = plan.network.mode;
   if (networkMode === 'scoped') {
@@ -75,7 +104,13 @@ export function renderSandboxBwrapArgv(plan: SandboxMountPlan): string[] {
   }
 
   const argv = ['bwrap', '--die-with-parent', '--unshare-all', '--clearenv'];
-  for (const mount of plan.mounts) {
+  // Parent-before-child by target (mirrors the builder's sort in
+  // sandbox-mount-plan.ts) so overlapping mounts keep declared access.
+  const sortedMounts = [...plan.mounts].sort((a, b) => {
+    if (a.target !== b.target) return a.target < b.target ? -1 : 1;
+    return a.access < b.access ? -1 : a.access > b.access ? 1 : 0;
+  });
+  for (const mount of sortedMounts) {
     argv.push(mount.access === 'read-only' ? '--ro-bind' : '--bind', mount.source, mount.target);
   }
   for (const hidden of plan.hiddenPaths) argv.push('--tmpfs', hidden);

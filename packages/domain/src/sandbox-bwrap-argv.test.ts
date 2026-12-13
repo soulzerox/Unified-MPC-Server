@@ -40,6 +40,22 @@ describe('renderSandboxBwrapArgv (#135 bwrap argv)', () => {
     expect(argv.join(' ')).not.toContain('60000');
   });
 
+  it('renders overlapping mounts parent-before-child so read-only children are never shadowed', () => {
+    const plan = buildSandboxMountPlan(profile);
+    // Hand-built reverse order: read-only child listed before its read-write
+    // parent must still render after the parent bind (declared access kept).
+    const reversed: SandboxMountPlan = {
+      ...plan,
+      mounts: [
+        { source: '/work/goal-1/node_modules', target: '/work/goal-1/node_modules', access: 'read-only' },
+        { source: '/work/goal-1', target: '/work/goal-1', access: 'read-write' },
+      ],
+    };
+    const argv = renderSandboxBwrapArgv(reversed);
+    expect(argv.indexOf('--bind')).toBeLessThan(argv.indexOf('--ro-bind'));
+    expect(argv.indexOf('--ro-bind')).toBeGreaterThan(argv.indexOf('--bind'));
+  });
+
   it('refuses scoped network instead of faking destination filtering', () => {
     const plan = buildSandboxMountPlan({
       ...profile,
@@ -82,6 +98,12 @@ describe('renderSandboxBwrapArgv (#135 bwrap argv)', () => {
     }))).toThrow(/duplicate/);
     expect(() => renderSandboxBwrapArgv(asPlan({ cwd: '/work/other' }))).toThrow();
     expect(() => renderSandboxBwrapArgv(asPlan({ workspaceRoot: 'relative' }))).toThrow();
+    expect(() => renderSandboxBwrapArgv(asPlan({ envAllowlist: ['GITHUB_TOKEN'] }))).toThrow();
+    expect(() => renderSandboxBwrapArgv(asPlan({ envAllowlist: ['PATH', 'PATH'] }))).toThrow();
+    expect(() => renderSandboxBwrapArgv(asPlan({ secretHandleIds: 'secret-handle:1' as never }))).toThrow();
+    expect(() => renderSandboxBwrapArgv(asPlan({ secretHandleIds: [' '] }))).toThrow();
+    expect(() => renderSandboxBwrapArgv(asPlan({ secretHandleIds: ['dup', 'dup'] }))).toThrow();
+    expect(() => renderSandboxBwrapArgv(asPlan({ limits: { timeoutMs: 0 } }))).toThrow();
     expect(() => renderSandboxBwrapArgv(asPlan({ hiddenPaths: ['/work/goal-1/.env'] }))).toThrow();
     expect(() => renderSandboxBwrapArgv(asPlan({ cwd: '/work/goal-1\u0000' }))).toThrow();
   });

@@ -98,6 +98,15 @@ describe('formatOtlpBatch (#136 OTLP batch)', () => {
     expect(attrs.filter((a) => a.key === 'unified.workspace_id')).toEqual([
       { key: 'unified.workspace_id', value: { stringValue: 'real-ws' } },
     ]);
+    // Forged unified.* keys drop even when the context field is undefined.
+    const forged = formatOtlpBatch([{
+      context: { traceId: TRACE_ID, spanId: SPAN_ID },
+      timestampMs: 0,
+      attributes: { 'unified.workspace_id': 'spoofed', 'unified.goal_id': 'spoofed-goal', keep: 'yes' },
+    }]);
+    expect(forged.payload.resourceSpans[0]!.scopeSpans[0]!.spans[0]!.attributes).toEqual([
+      { key: 'keep', value: { stringValue: 'yes' } },
+    ]);
   });
 
   it('bounds long identity refs to the attribute value cap', () => {

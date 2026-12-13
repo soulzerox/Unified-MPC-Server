@@ -27,8 +27,9 @@ import {
  * - attributes re-pass `sanitizeTraceAttributes`, so secret-shaped and
  *   raw-content keys are dropped even for hand-built entries; context
  *   identity refs ride as `unified.*` span attributes and own that
- *   namespace (a user attribute with the same key is overwritten, never
- *   duplicated), truncated to the same 256-char bound. Safe integers
+ *   namespace (user `unified.*` attributes are dropped outright, so
+ *   they cannot shadow, duplicate, or forge identity refs),
+ *   truncated to the same 256-char bound. Safe integers
  *   render as OTLP `intValue` strings; other finite numbers as
  *   `doubleValue`. Timestamps convert ms→ns exactly (fractional ms
  *   preserved) and refuse values beyond the OTLP fixed64 range.
@@ -118,10 +119,11 @@ export function formatOtlpBatch(
     const nano = toUnixNano(entry.timestampMs);
     const byKey = new Map<string, OtlpAttribute>();
     for (const [key, value] of Object.entries(sanitizeTraceAttributes(entry.attributes ?? {}))) {
+      // unified.* is reserved for context identity: forged user keys drop
+      // even when the matching context field is undefined.
+      if (key.toLowerCase().startsWith('unified.')) continue;
       byKey.set(key, { key, value: toOtlpValue(value) });
     }
-    // Identity attributes own the unified.* namespace: later set wins, so a
-    // user attribute can never shadow or duplicate a context identity ref.
     for (const [key, value] of identityAttributes(context)) byKey.set(key, { key, value });
     const attributes = [...byKey.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     spans.push({

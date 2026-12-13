@@ -27,6 +27,7 @@ export * from './publish-credential.js';
 export * from './publish-credential-descriptor.js';
 export * from './types.js';
 export * from './context-capsule.js';
+export * from './context-capsule-store.js';
 export * from './context-selection.js';
 export * from './secret-broker.js';
 export * from './provenance-gate.js';

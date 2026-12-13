@@ -82,6 +82,31 @@ describe('formatOtlpBatch (#136 OTLP batch)', () => {
     expect(attrs).toEqual([{ key: 'big', value: { doubleValue: 1e21 } }]);
   });
 
+  it('converts fractional timestamps to nanoseconds exactly and refuses fixed64 overflow', () => {
+    const result = formatOtlpBatch([{ context: { traceId: TRACE_ID, spanId: SPAN_ID }, timestampMs: 1000.5 }]);
+    expect(result.payload.resourceSpans[0]!.scopeSpans[0]!.spans[0]!.startTimeUnixNano).toBe('1000500000');
+    expect(() => formatOtlpBatch([{ context: { traceId: TRACE_ID, spanId: SPAN_ID }, timestampMs: 1e16 }])).toThrow();
+  });
+
+  it('lets identity attributes own the unified.* namespace without duplicates', () => {
+    const result = formatOtlpBatch([{
+      context: { traceId: TRACE_ID, spanId: SPAN_ID, workspaceId: 'real-ws' },
+      timestampMs: 0,
+      attributes: { 'unified.workspace_id': 'spoofed' },
+    }]);
+    const attrs = result.payload.resourceSpans[0]!.scopeSpans[0]!.spans[0]!.attributes;
+    expect(attrs.filter((a) => a.key === 'unified.workspace_id')).toEqual([
+      { key: 'unified.workspace_id', value: { stringValue: 'real-ws' } },
+    ]);
+  });
+
+  it('bounds long identity refs to the attribute value cap', () => {
+    const result = formatOtlpBatch([entry({ workspaceId: 'w'.repeat(500) })]);
+    const attr = result.payload.resourceSpans[0]!.scopeSpans[0]!.spans[0]!.attributes
+      .find((a) => a.key === 'unified.workspace_id');
+    expect(attr).toEqual({ key: 'unified.workspace_id', value: { stringValue: 'w'.repeat(256) } });
+  });
+
   it('refuses malformed batches at the runtime boundary', () => {
     expect(() => formatOtlpBatch('nope' as never)).toThrow();
     expect(() => formatOtlpBatch([entry()], { maxSpans: 0 })).toThrow();
@@ -90,6 +115,10 @@ describe('formatOtlpBatch (#136 OTLP batch)', () => {
     expect(() => formatOtlpBatch([{ ...entry(), timestampMs: -1 }])).toThrow();
     expect(() => formatOtlpBatch([{ ...entry(), timestampMs: Number.NaN }])).toThrow();
     expect(() => formatOtlpBatch([entry({ traceId: 'short' })])).toThrow();
+    expect(() => formatOtlpBatch([{
+      context: { traceId: TRACE_ID, spanId: 1234567890123456 as never },
+      timestampMs: 0,
+    }])).toThrow();
     expect(() => formatOtlpBatch([null as never])).toThrow();
   });
 });

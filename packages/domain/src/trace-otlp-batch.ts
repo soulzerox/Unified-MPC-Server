@@ -1,5 +1,6 @@
 import type { TraceBufferEntry } from './trace-buffer.js';
 import {
+  MAX_TRACE_ATTRIBUTE_VALUE_LENGTH,
   sanitizeTraceAttributes,
   validateTraceContext,
   type TraceAttributeValue,
@@ -25,9 +26,12 @@ import {
  *   (`truncatedCount`), never silently dropped. Entry order preserved.
  * - attributes re-pass `sanitizeTraceAttributes`, so secret-shaped and
  *   raw-content keys are dropped even for hand-built entries; context
- *   identity refs ride as `unified.*` span attributes. Safe integers
+ *   identity refs ride as `unified.*` span attributes and own that
+ *   namespace (a user attribute with the same key is overwritten, never
+ *   duplicated), truncated to the same 256-char bound. Safe integers
  *   render as OTLP `intValue` strings; other finite numbers as
- *   `doubleValue`.
+ *   `doubleValue`. Timestamps convert ms→ns exactly (fractional ms
+ *   preserved) and refuse values beyond the OTLP fixed64 range.
  *
  * ponytail: OTLP transport (HTTP/gRPC), retry and exporter lifecycle
  * are later phases behind the optional exporter seam; failure there
@@ -92,6 +96,13 @@ export function formatOtlpBatch(
   let truncatedCount = 0;
   for (const entry of entries) {
     if (entry === null || typeof entry !== 'object') throw new TypeError('trace entry must be an object');
+    if (entry.context === null || typeof entry.context !== 'object') throw new TypeError('trace entry context must be an object');
+    // RegExp.test coerces, so numeric ids need explicit typeof checks here.
+    if (typeof entry.context.traceId !== 'string'
+      || (entry.context.spanId !== undefined && typeof entry.context.spanId !== 'string')
+      || (entry.context.parentSpanId !== undefined && typeof entry.context.parentSpanId !== 'string')) {
+      throw new TypeError('traceId/spanId/parentSpanId must be strings');
+    }
     const context = validateTraceContext(entry.context);
     if (typeof entry.timestampMs !== 'number' || !Number.isFinite(entry.timestampMs) || entry.timestampMs < 0) {
       throw new RangeError('timestampMs must be a finite non-negative number');
@@ -104,12 +115,15 @@ export function formatOtlpBatch(
       truncatedCount += 1;
       continue;
     }
-    const nano = (BigInt(Math.round(entry.timestampMs)) * 1_000_000n).toString();
-    const attributes: OtlpAttribute[] = Object.entries(
-      sanitizeTraceAttributes(entry.attributes ?? {}),
-    ).map(([key, value]) => ({ key, value: toOtlpValue(value) }));
-    for (const [key, value] of identityAttributes(context)) attributes.push({ key, value });
-    attributes.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    const nano = toUnixNano(entry.timestampMs);
+    const byKey = new Map<string, OtlpAttribute>();
+    for (const [key, value] of Object.entries(sanitizeTraceAttributes(entry.attributes ?? {}))) {
+      byKey.set(key, { key, value: toOtlpValue(value) });
+    }
+    // Identity attributes own the unified.* namespace: later set wins, so a
+    // user attribute can never shadow or duplicate a context identity ref.
+    for (const [key, value] of identityAttributes(context)) byKey.set(key, { key, value });
+    const attributes = [...byKey.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     spans.push({
       traceId: context.traceId,
       spanId: context.spanId,
@@ -132,6 +146,16 @@ export function formatOtlpBatch(
   };
 }
 
+function toUnixNano(timestampMs: number): string {
+  const wholeMs = Math.trunc(timestampMs);
+  const fracNs = Math.round((timestampMs - wholeMs) * 1_000_000);
+  const nano = BigInt(wholeMs) * 1_000_000n + BigInt(fracNs);
+  if (nano > 18_446_744_073_709_551_615n) {
+    throw new RangeError('timestampMs exceeds the OTLP fixed64 nanosecond range');
+  }
+  return nano.toString();
+}
+
 function toOtlpValue(value: TraceAttributeValue): OtlpAttributeValue {
   if (typeof value === 'string') return { stringValue: value };
   if (typeof value === 'boolean') return { boolValue: value };
@@ -141,7 +165,7 @@ function toOtlpValue(value: TraceAttributeValue): OtlpAttributeValue {
 function identityAttributes(context: ReturnType<typeof validateTraceContext>): Array<readonly [string, OtlpAttributeValue]> {
   const out: Array<readonly [string, OtlpAttributeValue]> = [];
   const add = (key: string, value: string | undefined): void => {
-    if (value !== undefined) out.push([key, { stringValue: value }]);
+    if (value !== undefined) out.push([key, { stringValue: value.slice(0, MAX_TRACE_ATTRIBUTE_VALUE_LENGTH) }]);
   };
   add('unified.project_id', context.projectId);
   add('unified.workspace_id', context.workspaceId);

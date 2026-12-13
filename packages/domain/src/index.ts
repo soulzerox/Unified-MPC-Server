@@ -26,3 +26,4 @@ export * from './publish-approval.js';
 export * from './publish-credential.js';
 export * from './publish-credential-descriptor.js';
 export * from './types.js';
+export * from './context-capsule.js';

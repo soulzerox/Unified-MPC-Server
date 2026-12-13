@@ -1,0 +1,119 @@
+import { describe, expect, it } from 'vitest';
+import {
+  deriveChildCapsule,
+  freshEvidenceRefs,
+  mergeDelegatedResult,
+  validateContextCapsule,
+  MAX_DELEGATION_DEPTH,
+  type ContextCapsule,
+  type EvidenceRef,
+} from './context-capsule.js';
+
+const ref = (refId: string, over: Partial<EvidenceRef> = {}): EvidenceRef => ({
+  refId,
+  kind: 'structural',
+  workspaceId: 'ws-1',
+  sourceFingerprint: `sha256:${refId}`,
+  ...over,
+});
+
+const parent: ContextCapsule = {
+  capsuleId: 'cap-parent',
+  schemaVersion: 1,
+  audience: 'primary',
+  projectId: 'proj-1',
+  workspaceId: 'ws-1',
+  goalId: 'goal-1',
+  executionGeneration: 3,
+  delegationDepth: 0,
+  objective: 'ship the feature',
+  constraints: ['no force push'],
+  authorityActions: ['read', 'edit', 'execute'],
+  evidenceRefs: [ref('e1'), ref('e2'), ref('e-secret', { kind: 'doc', restricted: true })],
+  tokenBudget: 32000,
+};
+
+const childInput = {
+  capsuleId: 'cap-child',
+  delegationId: 'del-1',
+  objective: 'review the diff',
+  authorityActions: ['read'] as const,
+  evidenceRefIds: ['e1'],
+  tokenBudget: 6000,
+};
+
+describe('ContextCapsule (#143 phase 1)', () => {
+  it('validates a primary capsule and refs-only evidence', () => {
+    expect(validateContextCapsule(parent)).toBe(parent);
+    expect(parent.evidenceRefs[0]).not.toHaveProperty('content');
+  });
+
+  it('rejects malformed capsules', () => {
+    expect(() => validateContextCapsule({ ...parent, workspaceId: ' ' })).toThrow();
+    expect(() => validateContextCapsule({ ...parent, executionGeneration: -1 })).toThrow();
+    expect(() => validateContextCapsule({ ...parent, tokenBudget: 0 })).toThrow();
+    expect(() => validateContextCapsule({ ...parent, evidenceRefs: [ref('e1'), ref('e1')] })).toThrow();
+    expect(() => validateContextCapsule({ ...parent, evidenceRefs: [ref('e9', { workspaceId: 'ws-2' })] })).toThrow();
+    // A delegated capsule must never carry restricted evidence by default.
+    expect(() => validateContextCapsule({
+      ...parent, audience: 'delegated', evidenceRefs: [ref('e-secret', { kind: 'doc', restricted: true })],
+    })).toThrow();
+  });
+
+  it('derives a child capsule that only narrows authority, evidence, and budget', () => {
+    const child = deriveChildCapsule(parent, childInput);
+    expect(child).toMatchObject({
+      audience: 'delegated',
+      projectId: 'proj-1',
+      workspaceId: 'ws-1',
+      parentCapsuleId: 'cap-parent',
+      delegationId: 'del-1',
+      delegationDepth: 1,
+      authorityActions: ['read'],
+      tokenBudget: 6000,
+    });
+    expect(child.evidenceRefs.map((r) => r.refId)).toEqual(['e1']);
+  });
+
+  it('refuses to broaden authority, borrow foreign or restricted evidence, or inflate budget', () => {
+    expect(() => deriveChildCapsule(parent, { ...childInput, authorityActions: ['read', 'publish'] })).toThrow();
+    expect(() => deriveChildCapsule(parent, { ...childInput, evidenceRefIds: ['e2', 'nope'] })).toThrow();
+    expect(() => deriveChildCapsule(parent, { ...childInput, evidenceRefIds: ['e-secret'] })).toThrow();
+    expect(() => deriveChildCapsule(parent, { ...childInput, tokenBudget: 32001 })).toThrow();
+  });
+
+  it('caps nested delegation depth', () => {
+    let current = parent;
+    for (let depth = 1; depth <= MAX_DELEGATION_DEPTH; depth += 1) {
+      current = deriveChildCapsule(current, {
+        ...childInput, capsuleId: `cap-${depth}`, evidenceRefIds: ['e1'],
+      });
+    }
+    expect(current.delegationDepth).toBe(MAX_DELEGATION_DEPTH);
+    expect(() => deriveChildCapsule(current, { ...childInput, capsuleId: 'cap-too-deep' })).toThrow();
+  });
+
+  it('drops evidence whose fingerprint no longer matches the current source', () => {
+    const current = new Map([['e1', 'sha256:e1'], ['e2', 'sha256:changed']]);
+    expect(freshEvidenceRefs(parent, current).map((r) => r.refId)).toEqual(['e1']);
+  });
+
+  it('merges a bounded delegated result back by ref, without importing a transcript', () => {
+    const child = deriveChildCapsule(parent, { ...childInput, evidenceRefIds: ['e1', 'e2'] });
+    const merged = mergeDelegatedResult(parent, child, {
+      delegationId: 'del-1',
+      status: 'completed',
+      summary: 'diff reviewed, no issues',
+      evidenceRefs: [ref('e2')],
+      blockers: [],
+    });
+    expect(merged.map((r) => r.refId)).toEqual(['e1', 'e2', 'e-secret']);
+    expect(() => mergeDelegatedResult(parent, child, {
+      delegationId: 'del-1', status: 'completed', summary: 'x',
+      evidenceRefs: [ref('foreign')], blockers: [],
+    })).toThrow();
+    expect(() => mergeDelegatedResult(parent, child, {
+      delegationId: 'del-other', status: 'completed', summary: 'x', evidenceRefs: [], blockers: [],
+    })).toThrow();
+  });
+});

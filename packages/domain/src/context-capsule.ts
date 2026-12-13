@@ -1,0 +1,198 @@
+/**
+ * Agent context capsule contract (#143, phase 1).
+ *
+ * Agents receive a bounded, versioned capsule derived from canonical state
+ * via evidence *refs* — never a copied parent transcript and never source
+ * blobs (shared evidence stays one immutable artifact, referenced by many
+ * capsules). A child capsule can only narrow: authority actions, evidence
+ * refs and token budget are subsets of the parent, workspace/project are
+ * inherited unchanged, restricted (#137) evidence never flows to a delegated
+ * capsule by default, and nesting is depth-capped.
+ *
+ * ponytail: broker persistence/lifecycle, #132 ranking/budgeting selection,
+ * lease pinning and restart rebuild are later #143 phases — add them behind
+ * this contract when the broker service is wired (#6/#82/#133).
+ */
+
+/** Mirrors the #134 action vocabulary; domain stays dependency-free, mapped at the application layer. */
+export type ContextAuthorityAction =
+  | 'read' | 'edit' | 'execute' | 'network' | 'install' | 'uninstall'
+  | 'publish' | 'merge' | 'delete' | 'use_secret';
+
+export type EvidenceRefKind =
+  | 'structural' | 'semantic' | 'diff' | 'test' | 'build' | 'doc' | 'decision' | 'checkpoint';
+
+/** Reference only — deliberately no content/text field; source lives in the shared evidence store. */
+export interface EvidenceRef {
+  readonly refId: string;
+  readonly kind: EvidenceRefKind;
+  readonly workspaceId: string;
+  readonly sourceFingerprint: string;
+  /** #137 secret/restricted evidence: requires explicit policy; never inherited by a child capsule here. */
+  readonly restricted?: boolean;
+}
+
+export type ContextAudience = 'primary' | 'delegated';
+
+export interface ContextCapsule {
+  readonly capsuleId: string;
+  readonly schemaVersion: 1;
+  readonly audience: ContextAudience;
+  readonly projectId: string;
+  readonly workspaceId: string;
+  readonly goalId?: string;
+  readonly executionGeneration: number;
+  readonly delegationId?: string;
+  readonly parentCapsuleId?: string;
+  readonly delegationDepth: number;
+  readonly objective: string;
+  readonly constraints: readonly string[];
+  readonly authorityActions: readonly ContextAuthorityAction[];
+  readonly evidenceRefs: readonly EvidenceRef[];
+  readonly tokenBudget: number;
+}
+
+export const MAX_DELEGATION_DEPTH = 4;
+
+export interface DeriveChildCapsuleInput {
+  readonly capsuleId: string;
+  readonly delegationId: string;
+  readonly objective: string;
+  readonly authorityActions: readonly ContextAuthorityAction[];
+  readonly evidenceRefIds: readonly string[];
+  readonly tokenBudget: number;
+}
+
+export interface DelegatedResult {
+  readonly delegationId: string;
+  readonly status: 'completed' | 'blocked' | 'failed';
+  readonly summary: string;
+  readonly evidenceRefs: readonly EvidenceRef[];
+  readonly changedRevision?: string;
+  readonly blockers: readonly string[];
+}
+
+export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule {
+  requireId('capsuleId', capsule.capsuleId);
+  if (capsule.schemaVersion !== 1) throw new TypeError('capsule schemaVersion must be 1');
+  requireId('projectId', capsule.projectId);
+  requireId('workspaceId', capsule.workspaceId);
+  if (capsule.goalId !== undefined) requireId('goalId', capsule.goalId);
+  if (!Number.isInteger(capsule.executionGeneration) || capsule.executionGeneration < 0) {
+    throw new RangeError('executionGeneration must be a non-negative integer');
+  }
+  if (!Number.isInteger(capsule.delegationDepth) || capsule.delegationDepth < 0) {
+    throw new RangeError('delegationDepth must be a non-negative integer');
+  }
+  if (!capsule.objective.trim()) throw new TypeError('objective must be non-empty');
+  if (!Number.isInteger(capsule.tokenBudget) || capsule.tokenBudget <= 0) {
+    throw new RangeError('tokenBudget must be a positive integer');
+  }
+  const seen = new Set<string>();
+  for (const ref of capsule.evidenceRefs) {
+    requireId('evidence refId', ref.refId);
+    requireId('evidence workspaceId', ref.workspaceId);
+    requireId('evidence sourceFingerprint', ref.sourceFingerprint);
+    if (seen.has(ref.refId)) throw new TypeError(`duplicate evidence ref: ${ref.refId}`);
+    seen.add(ref.refId);
+    if (ref.workspaceId !== capsule.workspaceId) {
+      throw new TypeError(`evidence ${ref.refId} belongs to another workspace`);
+    }
+    if (capsule.audience === 'delegated' && ref.restricted === true) {
+      throw new TypeError(`restricted evidence ${ref.refId} must not enter a delegated capsule by default`);
+    }
+  }
+  return capsule;
+}
+
+/**
+ * Derives a delegated child capsule from its parent. Throws on any
+ * broadening: authority actions outside the parent's, evidence refs not in
+ * the parent (or restricted), a budget above the parent's, or depth beyond
+ * `MAX_DELEGATION_DEPTH`. Project/workspace/goal/generation are inherited
+ * unchanged — there is intentionally no input to redirect them.
+ */
+export function deriveChildCapsule(parent: ContextCapsule, input: DeriveChildCapsuleInput): ContextCapsule {
+  validateContextCapsule(parent);
+  requireId('delegationId', input.delegationId);
+  if (parent.delegationDepth + 1 > MAX_DELEGATION_DEPTH) {
+    throw new RangeError(`delegation depth exceeds ${MAX_DELEGATION_DEPTH}`);
+  }
+  for (const action of input.authorityActions) {
+    if (!parent.authorityActions.includes(action)) {
+      throw new TypeError(`child authority broadens parent: ${action} not granted to parent`);
+    }
+  }
+  if (!Number.isInteger(input.tokenBudget) || input.tokenBudget <= 0 || input.tokenBudget > parent.tokenBudget) {
+    throw new RangeError('child tokenBudget must be positive and <= parent tokenBudget');
+  }
+  const byId = new Map(parent.evidenceRefs.map((ref) => [ref.refId, ref]));
+  const evidenceRefs = input.evidenceRefIds.map((refId) => {
+    const ref = byId.get(refId);
+    if (ref === undefined) throw new TypeError(`evidence ${refId} is not in the parent capsule`);
+    if (ref.restricted === true) throw new TypeError(`restricted evidence ${refId} requires explicit policy`);
+    return ref;
+  });
+  return validateContextCapsule({
+    capsuleId: input.capsuleId,
+    schemaVersion: 1,
+    audience: 'delegated',
+    projectId: parent.projectId,
+    workspaceId: parent.workspaceId,
+    ...(parent.goalId !== undefined ? { goalId: parent.goalId } : {}),
+    executionGeneration: parent.executionGeneration,
+    delegationId: input.delegationId,
+    parentCapsuleId: parent.capsuleId,
+    delegationDepth: parent.delegationDepth + 1,
+    objective: input.objective,
+    constraints: [...parent.constraints],
+    authorityActions: [...input.authorityActions],
+    evidenceRefs,
+    tokenBudget: input.tokenBudget,
+  });
+}
+
+/** Keeps only refs whose source fingerprint still matches the current source; stale/unknown refs are dropped. */
+export function freshEvidenceRefs(
+  capsule: ContextCapsule,
+  currentFingerprintByRefId: ReadonlyMap<string, string>,
+): readonly EvidenceRef[] {
+  return capsule.evidenceRefs.filter((ref) => currentFingerprintByRefId.get(ref.refId) === ref.sourceFingerprint);
+}
+
+/**
+ * Merges a child's bounded structured result into the parent's evidence set
+ * (deduped by refId, parent order preserved). Rejects results addressed to a
+ * different delegation or citing evidence the child never held.
+ */
+export function mergeDelegatedResult(
+  parent: ContextCapsule,
+  child: ContextCapsule,
+  result: DelegatedResult,
+): readonly EvidenceRef[] {
+  if (child.parentCapsuleId !== parent.capsuleId) {
+    throw new TypeError('child capsule does not derive from this parent capsule');
+  }
+  if (result.delegationId !== child.delegationId) {
+    throw new TypeError('delegated result delegationId does not match the child capsule');
+  }
+  const childRefIds = new Set(child.evidenceRefs.map((ref) => ref.refId));
+  for (const ref of result.evidenceRefs) {
+    if (!childRefIds.has(ref.refId)) {
+      throw new TypeError(`result evidence ${ref.refId} was not in the child capsule`);
+    }
+  }
+  const merged = [...parent.evidenceRefs];
+  const seen = new Set(merged.map((ref) => ref.refId));
+  for (const ref of result.evidenceRefs) {
+    if (!seen.has(ref.refId)) {
+      merged.push(ref);
+      seen.add(ref.refId);
+    }
+  }
+  return merged;
+}
+
+function requireId(name: string, value: string): void {
+  if (value.trim().length === 0) throw new TypeError(`${name} must be non-empty`);
+}

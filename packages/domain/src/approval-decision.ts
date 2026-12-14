@@ -26,17 +26,37 @@ function normalizeId(value: string): string {
   return value.trim().toLowerCase();
 }
 
+/** Pending ids with their exact spelling preserved and duplicates removed. */
 function pendingIds(pendingRequestIds: readonly string[]): string[] {
   const seen = new Set<string>();
   const ids: string[] = [];
   for (const candidate of pendingRequestIds) {
     if (typeof candidate !== 'string') continue;
-    const normalized = normalizeId(candidate);
-    if (normalized.length === 0 || seen.has(normalized)) continue;
-    seen.add(normalized);
-    ids.push(candidate.trim());
+    const exact = candidate.trim();
+    if (exact.length === 0 || seen.has(exact)) continue;
+    seen.add(exact);
+    ids.push(exact);
   }
   return ids;
+}
+
+/**
+ * Resolve the typed id against the pending list.
+ *
+ * Ids are stored case-sensitively, so two live requests can differ only by case
+ * (`AP-7F2C` and `ap-7f2c` are distinct rows) and Unicode case folding can also
+ * collide (`K` and the Kelvin sign `U+212A`). An exact match therefore wins, and
+ * a case-insensitive match is accepted only when it is unique; several matches
+ * stay ambiguous instead of silently choosing one request.
+ */
+function resolvePendingId(ids: readonly string[], typed: string): string | 'ambiguous-pending' | undefined {
+  const exact = ids.find((id) => id === typed);
+  if (exact !== undefined) return exact;
+  const wanted = normalizeId(typed);
+  const matches = ids.filter((id) => normalizeId(id) === wanted);
+  if (matches.length === 0) return undefined;
+  if (matches.length > 1) return 'ambiguous-pending';
+  return matches[0] as string;
 }
 
 /**
@@ -56,9 +76,9 @@ export function parseApprovalDecisionReply(
   if (match === null) return { kind: 'absent', reason: 'not-a-command' };
   const decision: ApprovalDecision = match[1]?.toLowerCase() === 'deny' ? 'deny' : 'approve';
   const rest = (match[2] ?? '').trim();
+  const ids = pendingIds(pendingRequestIds);
 
   if (rest.length === 0) {
-    const ids = pendingIds(pendingRequestIds);
     if (ids.length === 0) return { kind: 'absent', reason: 'missing-id' };
     if (ids.length > 1) return { kind: 'absent', reason: 'ambiguous-pending' };
     return { kind: 'decision', decision, requestId: ids[0] as string };
@@ -66,10 +86,10 @@ export function parseApprovalDecisionReply(
 
   // The id is the only thing allowed after the command word.
   if (/\s/u.test(rest)) return { kind: 'absent', reason: 'not-a-command' };
-  const wanted = normalizeId(rest);
-  const matched = pendingIds(pendingRequestIds).find((id) => normalizeId(id) === wanted);
-  if (matched === undefined) {
-    return { kind: 'absent', reason: pendingRequestIds.length === 0 ? 'missing-id' : 'unknown-request' };
+  const resolved = resolvePendingId(ids, rest);
+  if (resolved === undefined) {
+    return { kind: 'absent', reason: ids.length === 0 ? 'missing-id' : 'unknown-request' };
   }
-  return { kind: 'decision', decision, requestId: matched };
+  if (resolved === 'ambiguous-pending') return { kind: 'absent', reason: 'ambiguous-pending' };
+  return { kind: 'decision', decision, requestId: resolved };
 }

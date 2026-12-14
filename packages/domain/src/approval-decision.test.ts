@@ -77,11 +77,63 @@ describe('approval decision reply parsing (#19 §15)', () => {
     }
   });
 
-  it('ignores duplicate and blank entries in the pending list instead of guessing', () => {
-    expect(parseApprovalDecisionReply('Approve', ['AP-7F2C', 'ap-7f2c', '  '])).toEqual({
+  it('keeps requests that differ only by case distinct instead of collapsing them', () => {
+    // Both are live rows: ids are stored case-sensitively.
+    const pending = ['AP-7F2C', 'ap-7f2c'];
+    expect(parseApprovalDecisionReply('Approve ap-7f2c', pending)).toEqual({
+      kind: 'decision',
+      decision: 'approve',
+      requestId: 'ap-7f2c',
+    });
+    // Case-insensitive input that matches both is ambiguous, never the first one.
+    expect(parseApprovalDecisionReply('Approve AP-7f2C', pending)).toEqual({
+      kind: 'absent',
+      reason: 'ambiguous-pending',
+    });
+    // Unicode case folding has the same collision (K and the Kelvin sign).
+    expect(parseApprovalDecisionReply('Approve K-1', ['K-1', '\u212A-1'])).toEqual({
+      kind: 'decision',
+      decision: 'approve',
+      requestId: 'K-1',
+    });
+    expect(parseApprovalDecisionReply('Approve k-1', ['K-1', '\u212A-1'])).toEqual({
+      kind: 'absent',
+      reason: 'ambiguous-pending',
+    });
+    // An id-less command with two pending requests is ambiguous, not a choice.
+    expect(parseApprovalDecisionReply('Approve', pending)).toEqual({
+      kind: 'absent',
+      reason: 'ambiguous-pending',
+    });
+  });
+
+  it('ignores duplicate and blank pending entries instead of skewing the count', () => {
+    expect(parseApprovalDecisionReply('Approve', ['AP-7F2C', 'AP-7F2C', '  '])).toEqual({
       kind: 'decision',
       decision: 'approve',
       requestId: 'AP-7F2C',
+    });
+    // Nothing is pending, so an unknown id is a missing one, not a foreign request.
+    expect(parseApprovalDecisionReply('Approve AP-7F2C', ['  ', ''])).toEqual({
+      kind: 'absent',
+      reason: 'missing-id',
+    });
+  });
+
+  it('refuses negations, double commands and punctuation around the command', () => {
+    for (const reply of [
+      "Don't Approve AP-7F2C",
+      'Deny then Approve AP-7F2C',
+      'Approve AP-7F2C Deny AP-7F2C',
+      'Approve AP-7F2C\rrm -rf /',
+    ]) {
+      expect(parseApprovalDecisionReply(reply, ['AP-7F2C'])).toEqual({ kind: 'absent', reason: 'not-a-command' });
+    }
+    // Trailing punctuation is not a decision either: the id must match a pending
+    // request exactly, so this is reported as an unknown request, never approved.
+    expect(parseApprovalDecisionReply('Approve AP-7F2C!', ['AP-7F2C'])).toEqual({
+      kind: 'absent',
+      reason: 'unknown-request',
     });
   });
 });

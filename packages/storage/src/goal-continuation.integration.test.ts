@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { GoalContinuationService, type GoalSnapshot, type RunGoalResult } from '@unified-mpc/application';
 import { ScheduledContinuationService } from '@unified-mpc/application';
-import type { FileActor, GoalRequestCancellationPort, GoalTaskCancellationPort } from '@unified-mpc/application';
+import type { ApprovalRequestService, FileActor, GoalRequestCancellationPort, GoalTaskCancellationPort } from '@unified-mpc/application';
 import { appError, err, ok, type GoalTrackedTask, type Result, type ScheduledContinuationWorkerLiveness } from '@unified-mpc/domain';
 import { WorkspaceService, type CanonicalSourceIdentity, type Workspace } from '@unified-mpc/workspace';
 import { sweepStructuralGenerationRetention, type StructuralRetentionSweepReport } from '@unified-mpc/code-intelligence';
@@ -42,6 +42,7 @@ async function open(
   now: () => Date,
   taskCancellation?: GoalTaskCancellationPort,
   requestCancellation?: GoalRequestCancellationPort,
+  approvalCancellation?: Pick<ApprovalRequestService, 'cancelGoalApprovals'>,
 ): Promise<{
   database: SqliteDatabase;
   workspaces: SqliteWorkspaceRepository;
@@ -61,6 +62,7 @@ async function open(
     executionCancellation: repository,
     ...(taskCancellation === undefined ? {} : { taskCancellation }),
     ...(requestCancellation === undefined ? {} : { requestCancellation }),
+    ...(approvalCancellation === undefined ? {} : { approvalCancellation }),
   });
   return { database, workspaces, repository, service, scheduledService };
 }
@@ -1333,6 +1335,70 @@ describe('durable goal continuation persistence', () => {
       expect((await runtime.repository.getById(created.value.goalId))?.checkpoints.at(-1)).toMatchObject({
         revision: 2,
         activeTaskIds: ['process-task', 'codex-task', 'shell-task'],
+      });
+    } finally {
+      runtime.database.close();
+    }
+  });
+
+  it('revokes the cancelled goal approvals with exact workspace, goal and clock (#19 §13)', async () => {
+    const { filename, workspace } = await fixture();
+    let now = new Date('2026-08-26T00:00:00.000Z');
+    const calls: Array<{ workspaceId: string; goalId: string; now: number }> = [];
+    const approvalCancellation: Pick<ApprovalRequestService, 'cancelGoalApprovals'> = {
+      async cancelGoalApprovals(input) {
+        calls.push({ workspaceId: input.workspaceId, goalId: input.goalId, now: input.now });
+        return ['approval-1', 'approval-2'];
+      },
+    };
+    const runtime = await open(filename, workspace, () => now, undefined, undefined, approvalCancellation);
+    try {
+      const created = await runtime.service.runGoal(actor('session-a'), createRequest);
+      if (!created.ok) throw new Error('goal create failed');
+
+      now = new Date('2026-08-26T00:00:05.000Z');
+      const cancelled = await runtime.service.cancelGoal(actor('session-a'), {
+        goalId: created.value.goalId,
+        expectedRevision: created.value.revision,
+        summary: 'Cancel the goal and its approvals.',
+        evidence: [],
+      });
+      expect(cancelled).toMatchObject({
+        ok: true,
+        value: { status: 'cancelled', cancelledApprovalIds: ['approval-1', 'approval-2'] },
+      });
+      expect(calls).toEqual([{
+        workspaceId: 'workspace-1',
+        goalId: created.value.goalId,
+        now: now.getTime(),
+      }]);
+    } finally {
+      runtime.database.close();
+    }
+  });
+
+  it('keeps the goal cancellation intact when the approval store fails (#19 §13)', async () => {
+    const { filename, workspace } = await fixture();
+    const now = new Date('2026-08-26T00:00:00.000Z');
+    const approvalCancellation: Pick<ApprovalRequestService, 'cancelGoalApprovals'> = {
+      async cancelGoalApprovals() {
+        throw new Error('approval store unavailable');
+      },
+    };
+    const runtime = await open(filename, workspace, () => now, undefined, undefined, approvalCancellation);
+    try {
+      const created = await runtime.service.runGoal(actor('session-a'), createRequest);
+      if (!created.ok) throw new Error('goal create failed');
+
+      const cancelled = await runtime.service.cancelGoal(actor('session-a'), {
+        goalId: created.value.goalId,
+        expectedRevision: created.value.revision,
+        summary: 'Cancel the goal while the approval store is down.',
+        evidence: [],
+      });
+      expect(cancelled).toMatchObject({
+        ok: true,
+        value: { status: 'cancelled', cancelledApprovalIds: [] },
       });
     } finally {
       runtime.database.close();

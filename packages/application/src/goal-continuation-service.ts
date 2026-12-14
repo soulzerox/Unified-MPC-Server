@@ -41,6 +41,7 @@ import {
   type GoalTaskCancellationResult,
 } from './goal-task-cancellation-service.js';
 import type { GoalRequestCancellationPort, GoalRequestCancellationResult } from './goal-request-cancellation-service.js';
+import type { ApprovalRequestService } from './approval-request-service.js';
 import type { GoalRuntimeEventPublisher } from './goal-runtime-control-plane-service.js';
 import type { GoalWorktreeReconciliationPort } from './goal-worktree-reconciliation-port.js';
 import type {
@@ -241,6 +242,8 @@ export interface CancelGoalResult extends GoalSnapshot {
   readonly allTasksStopped: boolean;
   readonly requestCancellation: GoalRequestCancellationResult;
   readonly allRequestsStopped: boolean;
+  /** #19 §13: approvals this goal registered that the cancellation revoked. */
+  readonly cancelledApprovalIds: readonly string[];
   readonly scheduledTaskCancellation: ScheduledTaskCancellationInstruction;
 }
 
@@ -278,6 +281,8 @@ export interface GoalContinuationServiceOptions {
   readonly workerLiveness?: ScheduledContinuationWorkerLivenessPort;
   readonly taskCancellation?: Pick<GoalTaskCancellationPort, 'cancelForGoal'>;
   readonly requestCancellation?: Pick<GoalRequestCancellationPort, 'cancelForGoal'>;
+  /** #19 §13: revokes the approvals a cancelled goal registered; omitted cancels none. */
+  readonly approvalCancellation?: Pick<ApprovalRequestService, 'cancelGoalApprovals'>;
   readonly goalExecutions?: Pick<GoalExecutionRepository, 'getExecutionById'>;
   readonly executionCancellation?: Pick<GoalExecutionCancellationRepository, 'cancelExecution'>;
   readonly runtimeEvents?: GoalRuntimeEventPublisher;
@@ -324,6 +329,7 @@ export class GoalContinuationService {
   private readonly workerLiveness: ScheduledContinuationWorkerLivenessPort | undefined;
   private readonly taskCancellation: Pick<GoalTaskCancellationPort, 'cancelForGoal'> | undefined;
   private readonly requestCancellation: Pick<GoalRequestCancellationPort, 'cancelForGoal'> | undefined;
+  private readonly approvalCancellation: Pick<ApprovalRequestService, 'cancelGoalApprovals'> | undefined;
   private readonly goalExecutions: Pick<GoalExecutionRepository, 'getExecutionById'> | undefined;
   private readonly executionCancellation: Pick<GoalExecutionCancellationRepository, 'cancelExecution'> | undefined;
   private readonly runtimeEvents: GoalRuntimeEventPublisher | undefined;
@@ -340,6 +346,7 @@ export class GoalContinuationService {
     this.workerLiveness = options.workerLiveness;
     this.taskCancellation = options.taskCancellation;
     this.requestCancellation = options.requestCancellation;
+    this.approvalCancellation = options.approvalCancellation;
     this.goalExecutions = options.goalExecutions;
     this.executionCancellation = options.executionCancellation;
     this.runtimeEvents = options.runtimeEvents;
@@ -1131,13 +1138,14 @@ export class GoalContinuationService {
     now: string,
     cancelled: CancelGoalRecordResult,
   ): Promise<CancelGoalResult> {
-    const [requestCancellation, taskCancellations] = await Promise.all([
+    const [requestCancellation, taskCancellations, cancelledApprovalIds] = await Promise.all([
       this.cancelInFlightRequests(goalId),
       this.cancelTrackedTasks(
         ownerClientId,
         cancelled.goal.workspaceId,
         cancelled.trackedTasks ?? legacyTrackedTasks(cancelled.trackedTaskIds),
       ),
+      this.cancelGoalApprovalsBestEffort(cancelled.goal.workspaceId, goalId, now),
     ]);
     let scheduledTaskCancellation: ScheduledTaskCancellationInstruction = {
       action: 'none',
@@ -1159,6 +1167,7 @@ export class GoalContinuationService {
       allTasksStopped: taskCancellations.every((entry) => isGoalTaskStopped(entry.status)),
       requestCancellation,
       allRequestsStopped: requestCancellation.remaining === 0,
+      cancelledApprovalIds,
       scheduledTaskCancellation,
     };
   }
@@ -1212,6 +1221,25 @@ export class GoalContinuationService {
         // Keep event/projection delivery non-critical. Startup bootstrap and
         // later durable events reconcile the authoritative snapshot.
       }
+    }
+  }
+
+  /**
+   * #19 §13: a cancelled goal must not leave an approval a human could still
+   * spend. Best-effort like every other cancellation consumer: the goal write is
+   * already durable, and a store failure is reported as "nothing cancelled"
+   * rather than turning the cancellation into an error.
+   */
+  private async cancelGoalApprovalsBestEffort(
+    workspaceId: string,
+    goalId: string,
+    now: string,
+  ): Promise<readonly string[]> {
+    if (this.approvalCancellation === undefined) return [];
+    try {
+      return await this.approvalCancellation.cancelGoalApprovals({ workspaceId, goalId, now: Date.parse(now) });
+    } catch {
+      return [];
     }
   }
 

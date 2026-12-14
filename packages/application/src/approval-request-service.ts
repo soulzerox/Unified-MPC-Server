@@ -333,11 +333,17 @@ export class ApprovalRequestService {
     });
   }
 
-  /** A decided or spent row is read back only to describe it; an unreadable row loses the event, never the outcome. */
+  /**
+   * A decided or spent row is read back only to describe it; an unreadable row
+   * loses the event, never the outcome. A row that does not describe the id that
+   * was decided or spent is dropped too, so an event never names another
+   * approval's id, workspace or fingerprint.
+   */
   private async readRecord(id: string): Promise<ApprovalRequestRecord | undefined> {
     try {
       const stored = await this.store.getById(id);
-      return stored !== null && isValidApprovalRequestRecord(stored) ? stored : undefined;
+      if (stored === null || !isValidApprovalRequestRecord(stored) || stored.id !== id) return undefined;
+      return stored;
     } catch {
       return undefined;
     }

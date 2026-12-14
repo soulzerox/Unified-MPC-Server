@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
+
 /**
- * Human approval request record (#19 phase 1).
+ * Human approval request record (#19 phases 1-2).
  *
  * One frozen exact action awaiting (or holding) a human decision: the
  * canonical frozen action and its `sha256:<64 hex>` fingerprint, the
@@ -79,6 +81,87 @@ export const MAX_APPROVAL_SCOPE_JSON_LENGTH = 8_192;
 export const MAX_APPROVAL_SUMMARY_LENGTH = 2_048;
 export const MAX_APPROVAL_UNCERTAINTY_ENTRIES = 16;
 export const MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH = 512;
+
+/**
+ * Deterministic JSON rendering of a frozen action: object keys sorted
+ * recursively, array order preserved, `undefined` object properties
+ * skipped (JSON semantics for optional scope fields). Non-JSON values
+ * (`undefined` at top level or in arrays, functions, symbols, bigint,
+ * non-finite numbers, circular references) throw `TypeError` — a
+ * frozen action must never be fingerprinted through a lossy rendering
+ * that silently drops or coerces parts of what was approved.
+ */
+export function canonicalJsonStringify(value: unknown): string {
+  const seen = new Set<object>();
+  function render(current: unknown): string {
+    if (current === null) return 'null';
+    if (typeof current === 'string') return JSON.stringify(current);
+    if (typeof current === 'boolean') return current ? 'true' : 'false';
+    if (typeof current === 'number') {
+      if (!Number.isFinite(current)) throw new TypeError('canonical JSON cannot render non-finite numbers');
+      return JSON.stringify(current);
+    }
+    if (Array.isArray(current)) {
+      const ownKeys = Reflect.ownKeys(current);
+      const hasIllegalKey = ownKeys.some((key: string | symbol): boolean => {
+        if (typeof key !== 'string') return true;
+        if (key === 'length') return false;
+        const index = Number(key);
+        return !Number.isSafeInteger(index) || index < 0 || index >= current.length || String(index) !== key;
+      });
+      if (ownKeys.length !== current.length + 1 || hasIllegalKey) {
+        throw new TypeError('canonical JSON cannot render sparse or decorated arrays');
+      }
+      if (seen.has(current)) throw new TypeError('canonical JSON cannot render circular structures');
+      seen.add(current);
+      const parts: string[] = [];
+      for (let index = 0; index < current.length; index += 1) {
+        const descriptor = Object.getOwnPropertyDescriptor(current, String(index));
+        if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor)) {
+          throw new TypeError('canonical JSON cannot render sparse or decorated arrays');
+        }
+        parts.push(render(descriptor.value));
+      }
+      seen.delete(current);
+      return `[${parts.join(',')}]`;
+    }
+    if (typeof current === 'object') {
+      const prototype: unknown = Object.getPrototypeOf(current);
+      if (prototype !== Object.prototype && prototype !== null) {
+        throw new TypeError('canonical JSON renders plain objects only');
+      }
+      if (seen.has(current)) throw new TypeError('canonical JSON cannot render circular structures');
+      seen.add(current);
+      const entries: Array<readonly [string, unknown]> = [];
+      for (const key of Reflect.ownKeys(current)) {
+        if (typeof key !== 'string') {
+          throw new TypeError('canonical JSON cannot render symbol-keyed properties');
+        }
+        const descriptor = Object.getOwnPropertyDescriptor(current, key);
+        if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor)) {
+          throw new TypeError('canonical JSON renders enumerable data properties only');
+        }
+        if (descriptor.value !== undefined) entries.push([key, descriptor.value]);
+      }
+      entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      const parts = entries.map(([key, entry]): string => `${JSON.stringify(key)}:${render(entry)}`);
+      seen.delete(current);
+      return `{${parts.join(',')}}`;
+    }
+    throw new TypeError(`canonical JSON cannot render ${typeof current} values`);
+  }
+  return render(value);
+}
+
+/** `sha256:<64 hex>` over the canonical rendering of one frozen action. */
+export function computeApprovalActionFingerprint(frozenAction: unknown): string {
+  return fingerprintCanonicalJson(canonicalJsonStringify(frozenAction));
+}
+
+/** Fingerprint of an already-canonical string, so stored JSON and its fingerprint come from one rendering. */
+export function fingerprintCanonicalJson(canonicalJson: string): string {
+  return `sha256:${createHash('sha256').update(canonicalJson, 'utf8').digest('hex')}`;
+}
 
 export function isActionFingerprint(value: unknown): value is string {
   return typeof value === 'string' && ACTION_FINGERPRINT_PATTERN.test(value);

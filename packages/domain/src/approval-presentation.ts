@@ -64,19 +64,30 @@ function readScopeFacts(scopeJson: string): ScopeFacts {
 }
 
 /**
+ * True for characters that end a line for a renderer: C0 controls, DEL and the
+ * Unicode line/paragraph separators. Ordinary spaces are not included, since a
+ * scope resource is often a path with spaces in it.
+ */
+function hasLineBreakingCharacter(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f || code === 0x2028 || code === 0x2029) return true;
+  }
+  return false;
+}
+
+/**
  * Scope facts are interpolated into a line-based message, so a value carrying a
- * control character could forge a line (for example a second `- Workspace:`).
- * Such a scope is refused instead of being rendered: silently dropping it would
- * hide part of the scope from the human deciding.
+ * line-breaking character could forge a line (for example a second
+ * `- Workspace:`). A present but unsafe value is refused instead of being
+ * dropped: dropping it would hide part of the scope from the human deciding.
+ * Surrounding whitespace is trimmed; an interior line break is never trimmed.
  */
 function requireSingleLine(value: string, field: string): string | undefined {
   const trimmed = value.trim();
   if (trimmed.length === 0) return undefined;
-  for (const char of trimmed) {
-    const code = char.codePointAt(0) ?? 0;
-    if (code <= 0x20 || code === 0x7f) {
-      throw new TypeError(`approval presentation refuses ${field} containing control characters`);
-    }
+  if (hasLineBreakingCharacter(trimmed)) {
+    throw new TypeError(`approval presentation refuses ${field} containing line-breaking characters`);
   }
   return trimmed;
 }

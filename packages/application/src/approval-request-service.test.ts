@@ -180,6 +180,9 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
       cancel: async (): Promise<boolean> => {
         throw new Error('db down token=secret');
       },
+      cancelForGoal: async (): Promise<readonly string[]> => {
+        throw new Error('db down token=secret');
+      },
       consume: async (): Promise<boolean> => {
         throw new Error('db down token=secret');
       },
@@ -196,6 +199,9 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
     await expect(service.expirePendingApprovals(NOW + 10)).resolves.toBe(0);
     await expect(service.executeApproved('ap-1', frozenAction(), scope(), NOW + 10))
       .resolves.toEqual({ ok: false, reason: 'store-failed' });
+    await expect(service.cancelApproval(WORKSPACE, 'ap-1', NOW + 10)).resolves.toBe(false);
+    await expect(service.cancelGoalApprovals({ workspaceId: WORKSPACE, goalId: 'goal-1', now: NOW + 10 }))
+      .resolves.toEqual([]);
 
     const lyingStore: ApprovalRequestStorePort = {
       ...throwingStore,
@@ -204,16 +210,55 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
     await expect(new ApprovalRequestService(lyingStore).expirePendingApprovals(NOW + 10)).resolves.toBe(0);
   });
 
+  it('refuses a store that cannot cancel a goal instead of silently cancelling nothing', async (): Promise<void> => {
+    const store = { cancel: async (): Promise<boolean> => false } as unknown as ApprovalRequestStorePort;
+    expect(() => new ApprovalRequestService(store)).toThrow(TypeError);
+  });
+
   it('cancels an approved request so the execution gate refuses it', async (): Promise<void> => {
     const { store, service } = await setup();
     await service.requestApproval(createInput());
     await expect(service.decideApproval('ap-1', 'approved', NOW + 10)).resolves.toBe(true);
-    await expect(service.cancelApproval('ap-1', NOW + 20)).resolves.toBe(true);
+    await expect(service.cancelApproval(WORKSPACE, 'ap-1', NOW + 20)).resolves.toBe(true);
     await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'cancelled' });
     await expect(service.executeApproved('ap-1', frozenAction(), scope(), NOW + 30))
       .resolves.toEqual({ ok: false, reason: 'not-approved' });
-    await expect(service.cancelApproval('ap-1', NOW + 40)).resolves.toBe(false);
-    await expect(service.cancelApproval('', NOW + 40)).resolves.toBe(false);
+    await expect(service.cancelApproval(WORKSPACE, 'ap-1', NOW + 40)).resolves.toBe(false);
+    await expect(service.cancelApproval(WORKSPACE, '', NOW + 40)).resolves.toBe(false);
+  });
+
+  it('refuses to cancel another workspace\'s grant and leaves a stale pending row for the sweep', async (): Promise<void> => {
+    const { store, service } = await setup();
+    await service.requestApproval(createInput());
+    await expect(service.cancelApproval('ws-other', 'ap-1', NOW + 20)).resolves.toBe(false);
+    await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'pending' });
+
+    await expect(service.cancelApproval(WORKSPACE, 'ap-1', NOW + 900_000)).resolves.toBe(false);
+    await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'pending', decidedAt: null });
+    await expect(service.expirePendingApprovals(NOW + 900_000)).resolves.toBe(1);
+    await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'expired' });
+  });
+
+  it('cancels every live grant of one goal and nothing outside it', async (): Promise<void> => {
+    const { store, service } = await setup();
+    await service.requestApproval(createInput());
+    await service.requestApproval(createInput({ id: 'ap-2', goalId: 'goal-2' }));
+    await service.requestApproval(createInput({ id: 'ap-3' }));
+    await service.decideApproval('ap-1', 'approved', NOW + 10);
+    await service.decideApproval('ap-3', 'approved', NOW + 10);
+    await service.executeApproved('ap-3', frozenAction(), scope(), NOW + 20);
+
+    await expect(service.cancelGoalApprovals({ workspaceId: WORKSPACE, goalId: 'goal-1', now: NOW + 30 }))
+      .resolves.toEqual(['ap-1']);
+    await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'cancelled', decidedAt: NOW + 10 });
+    await expect(store.getById('ap-2')).resolves.toMatchObject({ state: 'pending' });
+    await expect(store.getById('ap-3')).resolves.toMatchObject({ state: 'consumed' });
+
+    await expect(service.cancelGoalApprovals({ workspaceId: 'ws-other', goalId: 'goal-2', now: NOW + 40 }))
+      .resolves.toEqual([]);
+    await expect(store.getById('ap-2')).resolves.toMatchObject({ state: 'pending' });
+    await expect(service.cancelGoalApprovals({ workspaceId: WORKSPACE, goalId: 'goal-1', now: NOW + 50 }))
+      .resolves.toEqual([]);
   });
 
   it('sweeps expired pending approvals and delegates denial once', async (): Promise<void> => {

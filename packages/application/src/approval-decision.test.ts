@@ -60,8 +60,12 @@ class FakeStore implements ApprovalRequestStorePort {
     return this.decideResult;
   }
 
-  public async cancel(_id: string, _now: number): Promise<boolean> {
+  public async cancel(_workspaceId: string, _id: string, _now: number): Promise<boolean> {
     return false;
+  }
+
+  public async cancelForGoal(_workspaceId: string, _goalId: string, _now: number): Promise<readonly string[]> {
+    return [];
   }
 
   public async consume(): Promise<boolean> {

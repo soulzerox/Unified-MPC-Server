@@ -130,23 +130,80 @@ describe('SqliteApprovalRequestRepository (#19)', () => {
   it('cancels an unspent request once, including an approved one, and never rewinds a spent one', async (): Promise<void> => {
     const { repository } = await setup();
     await repository.createPending(requestRecord({ id: 'ap-1' }));
-    await expect(repository.cancel('ap-1', NOW + 10)).resolves.toBe(true);
+    await expect(repository.cancel(WORKSPACE, 'ap-1', NOW + 10)).resolves.toBe(true);
     await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'cancelled', decidedAt: NOW + 10 });
-    await expect(repository.cancel('ap-1', NOW + 20)).resolves.toBe(false);
+    await expect(repository.cancel(WORKSPACE, 'ap-1', NOW + 20)).resolves.toBe(false);
     await expect(repository.decide('ap-1', 'approved', NOW + 30)).resolves.toBe(false);
     await expect(repository.listPendingIds(WORKSPACE)).resolves.toEqual([]);
 
     // The case that matters: a grant must not outlive the goal that justified it.
     await repository.createPending(requestRecord({ id: 'ap-2' }));
     await expect(repository.decide('ap-2', 'approved', NOW + 10)).resolves.toBe(true);
-    await expect(repository.cancel('ap-2', NOW + 20)).resolves.toBe(true);
+    await expect(repository.cancel(WORKSPACE, 'ap-2', NOW + 20)).resolves.toBe(true);
     await expect(repository.getById('ap-2')).resolves.toMatchObject({ state: 'cancelled', decidedAt: NOW + 10 });
 
     await repository.createPending(requestRecord({ id: 'ap-3' }));
     await repository.decide('ap-3', 'approved', NOW + 10);
     await expect(repository.consume('ap-3', FINGERPRINT, NOW + 20)).resolves.toBe(true);
-    await expect(repository.cancel('ap-3', NOW + 30)).resolves.toBe(false);
+    await expect(repository.cancel(WORKSPACE, 'ap-3', NOW + 30)).resolves.toBe(false);
     await expect(repository.getById('ap-3')).resolves.toMatchObject({ state: 'consumed' });
+  });
+
+  it('refuses to cancel through another workspace and leaves a stale pending row to the sweep', async (): Promise<void> => {
+    const { database, repository } = await setup();
+    await new SqliteWorkspaceRepository(database).insert({
+      id: 'ws-approval-2',
+      displayName: 'Other approval workspace',
+      rootPath: '/srv/unified-mpc/approval-2',
+      realRootPath: '/srv/unified-mpc/approval-2',
+      createdAt: '2026-10-29T00:00:00.000Z',
+      lifecycleKind: 'goal',
+    });
+    await repository.createPending(requestRecord({ id: 'ap-1' }));
+    await expect(repository.cancel('ws-approval-2', 'ap-1', NOW + 10)).resolves.toBe(false);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'pending', decidedAt: null });
+
+    // A pending row past `expires_at` is a timeout, not a cancellation: it stays
+    // pending so `expirePending` records it as `expired`.
+    await expect(repository.cancel(WORKSPACE, 'ap-1', NOW + 900_000)).resolves.toBe(false);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'pending', decidedAt: null });
+    await expect(repository.expirePending(NOW + 900_000)).resolves.toBe(1);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'expired' });
+  });
+
+  it('cancels every live grant of one goal in one workspace and nothing else', async (): Promise<void> => {
+    const { database, repository } = await setup();
+    await new SqliteWorkspaceRepository(database).insert({
+      id: 'ws-approval-2',
+      displayName: 'Other approval workspace',
+      rootPath: '/srv/unified-mpc/approval-2',
+      realRootPath: '/srv/unified-mpc/approval-2',
+      createdAt: '2026-10-29T00:00:00.000Z',
+      lifecycleKind: 'goal',
+    });
+    await repository.createPending(requestRecord({ id: 'ap-1' }));
+    await repository.decide('ap-1', 'approved', NOW + 10);
+    await repository.createPending(requestRecord({ id: 'ap-2', createdAt: NOW + 1 }));
+    await repository.createPending(requestRecord({ id: 'ap-3', goalId: 'goal-2', createdAt: NOW + 2 }));
+    await repository.createPending(requestRecord({ id: 'ap-4', workspaceId: 'ws-approval-2', createdAt: NOW + 3 }));
+    await repository.createPending(requestRecord({ id: 'ap-5', createdAt: NOW + 4 }));
+    await repository.decide('ap-5', 'approved', NOW + 10);
+    await repository.consume('ap-5', FINGERPRINT, NOW + 20);
+    // Past expiry, so it is a timeout, not a cancellation: the goal cancel must
+    // leave it for `expirePending`.
+    await repository.createPending(requestRecord({ id: 'ap-6', createdAt: NOW + 5, expiresAt: NOW + 25 }));
+
+    await expect(repository.cancelForGoal(WORKSPACE, 'goal-1', NOW + 30)).resolves.toEqual(['ap-1', 'ap-2']);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'cancelled', decidedAt: NOW + 10 });
+    await expect(repository.getById('ap-2')).resolves.toMatchObject({ state: 'cancelled', decidedAt: NOW + 30 });
+    await expect(repository.getById('ap-3')).resolves.toMatchObject({ state: 'pending' });
+    await expect(repository.getById('ap-4')).resolves.toMatchObject({ state: 'pending' });
+    await expect(repository.getById('ap-5')).resolves.toMatchObject({ state: 'consumed' });
+    await expect(repository.getById('ap-6')).resolves.toMatchObject({ state: 'pending', decidedAt: null });
+    await expect(repository.expirePending(NOW + 30)).resolves.toBe(1);
+    await expect(repository.getById('ap-6')).resolves.toMatchObject({ state: 'expired' });
+    await expect(repository.cancelForGoal(WORKSPACE, 'goal-1', NOW + 40)).resolves.toEqual([]);
+    await expect(repository.cancelForGoal('', 'goal-1', NOW + 40)).resolves.toEqual([]);
   });
 
   it('lists pending ids newest first and only for the requested workspace', async (): Promise<void> => {

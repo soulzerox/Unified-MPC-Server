@@ -82,6 +82,15 @@ describe('approval presentation (#19 phase 4)', () => {
     }
   });
 
+  it('refuses ids whose printed reply command the decision parser would refuse', () => {
+    // `isBoundedId` only rejects code points <= 0x20 and DEL, and creation takes
+    // a caller-supplied id, so these ids are storable. Printing one would hand the
+    // human a line the parser refuses: any whitespace inside the id, or U+0085.
+    for (const id of ['ap\u00a07f2c', 'ap\u30007f2c', 'ap\u00857f2c']) {
+      expect(() => renderApprovalPresentation(record({ id }))).toThrow(TypeError);
+    }
+  });
+
   it('separates agent rationale from the system-derived effect and never presents intent as measured consequence', () => {
     const text = renderApprovalPresentation(record());
     const rationaleIndex = text.indexOf('Reason requested by agent (not system-verified):');

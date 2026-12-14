@@ -123,13 +123,22 @@ function toProse(value: string): string {
 }
 
 /**
- * The record validator only requires safe integers, which include values past
- * the `Date` range. Those refuse like any other malformed record rather than
- * throwing an unrelated `RangeError` out of the presentation path.
+ * The request id is printed twice as a whole bare reply command
+ * (`Approve <id>` / `Deny <id>`). `parseApprovalDecisionReply` refuses any
+ * whitespace inside the id and treats U+0085 as a line break, while
+ * `isBoundedId` only rejects C0 controls and DEL, and creation takes a
+ * caller-supplied id. An id that would print an unusable instruction is
+ * therefore refused here instead of being presented as a command a human cannot
+ * send back.
  */
+const UNPRINTABLE_REPLY_ID = /[\s\u0085]/u;
+
 function requireDisplayableId(value: string, field: string): void {
   if (hasLineBreakingCharacter(value)) {
     throw new TypeError(`approval presentation refuses ${field} containing line-breaking characters`);
+  }
+  if (UNPRINTABLE_REPLY_ID.test(value)) {
+    throw new TypeError(`approval presentation refuses ${field} containing whitespace: its printed reply command would not be a bare command`);
   }
 }
 

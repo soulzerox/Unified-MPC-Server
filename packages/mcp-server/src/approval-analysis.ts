@@ -15,6 +15,7 @@ export interface ToolApprovalBlastRadiusInput {
 
 /** One entry of the list is the "N more targets not listed" note, so a long list still fits the record's bound. */
 const LISTED_TARGETS = MAX_APPROVAL_BLAST_RADIUS_ENTRIES - 1;
+const TRUNCATION_SUFFIX = '...';
 
 /**
  * Concrete targets an approval request would touch, derived from the request's
@@ -27,9 +28,9 @@ export function buildToolApprovalBlastRadius(input: ToolApprovalBlastRadiusInput
   const targets = [...new Set(requestNamedPaths(input.toolName, input.input))];
   if (targets.length === 0) return undefined;
   const listed = targets.length <= MAX_APPROVAL_BLAST_RADIUS_ENTRIES ? targets : targets.slice(0, LISTED_TARGETS);
-  const entries = listed.map((target) => boundedEntry(annotateTarget(target, input.workspaceRoot)));
+  const entries = listed.map((target) => boundedEntry(target, input.workspaceRoot));
   if (targets.length > MAX_APPROVAL_BLAST_RADIUS_ENTRIES) {
-    entries.push(boundedEntry(`${targets.length - LISTED_TARGETS} more targets not listed`));
+    entries.push(boundedEntry(`${targets.length - LISTED_TARGETS} more targets not listed`, undefined));
   }
   return entries;
 }
@@ -37,13 +38,23 @@ export function buildToolApprovalBlastRadius(input: ToolApprovalBlastRadiusInput
 /**
  * Relative targets are already workspace-relative by construction. An absolute
  * one is annotated because the difference between "inside this workspace" and
- * "somewhere else on the machine" is the fact a human needs before approving.
- * The comparison folds separators only; case is left as typed, so an unusual
- * spelling can only mislabel a path's location, never widen what is approved.
+ * "somewhere else on the machine" is the fact a human needs before approving,
+ * so the check resolves the target first: `..` segments and the two spellings
+ * of a Windows root are decided the way the registry's own containment does,
+ * not by a string prefix that a lexical escape can defeat.
  */
-function annotateTarget(target: string, workspaceRoot: string | undefined): string {
-  if (workspaceRoot === undefined || !isAbsoluteTarget(target)) return target;
-  return `${target} (${isWithinRoot(target, workspaceRoot) ? 'inside' : 'outside'} workspace)`;
+function boundedEntry(target: string, workspaceRoot: string | undefined): string {
+  const suffix = annotationSuffix(target, workspaceRoot);
+  const available = MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH - suffix.length;
+  const shown = target.length <= available
+    ? target
+    : `${target.slice(0, available - TRUNCATION_SUFFIX.length)}${TRUNCATION_SUFFIX}`;
+  return `${shown}${suffix}`;
+}
+
+function annotationSuffix(target: string, workspaceRoot: string | undefined): string {
+  if (workspaceRoot === undefined || !isAbsoluteTarget(target)) return '';
+  return isWithinRoot(target, workspaceRoot) ? ' (inside workspace)' : ' (outside workspace)';
 }
 
 function isAbsoluteTarget(value: string): boolean {
@@ -51,13 +62,9 @@ function isAbsoluteTarget(value: string): boolean {
 }
 
 function isWithinRoot(target: string, root: string): boolean {
-  const unifiedTarget = target.replaceAll('\\', '/');
-  const unifiedRoot = root.replaceAll('\\', '/').replace(/\/+$/, '');
-  return unifiedTarget === unifiedRoot || unifiedTarget.startsWith(`${unifiedRoot}/`);
-}
-
-function boundedEntry(value: string): string {
-  return value.length <= MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH
-    ? value
-    : `${value.slice(0, MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH - 3)}...`;
+  const pathApi = path.win32.isAbsolute(root) || path.win32.isAbsolute(target) ? path.win32 : path.posix;
+  const fold = pathApi === path.win32 ? (value: string): string => value.toLowerCase() : (value: string): string => value;
+  const normalizedRoot = fold(pathApi.resolve(root));
+  const relative = pathApi.relative(normalizedRoot, fold(pathApi.resolve(normalizedRoot, target)));
+  return relative === '' || (!pathApi.isAbsolute(relative) && relative.split(pathApi.sep)[0] !== '..');
 }

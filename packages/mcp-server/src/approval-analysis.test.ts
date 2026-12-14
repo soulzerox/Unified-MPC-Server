@@ -61,6 +61,16 @@ describe('buildToolApprovalBlastRadius', () => {
     // A sibling directory sharing the root's prefix is not inside it.
     expect(buildToolApprovalBlastRadius({ toolName: 'write_file', input: { path: '/tmp/workspace-other/a.ts' }, workspaceRoot }))
       .toEqual(['/tmp/workspace-other/a.ts (outside workspace)']);
+    // A lexical escape with `..` resolves outside; a trailing slash on the root still matches.
+    expect(buildToolApprovalBlastRadius({ toolName: 'write_file', input: { path: '/tmp/workspace/../etc/passwd' }, workspaceRoot }))
+      .toEqual(['/tmp/workspace/../etc/passwd (outside workspace)']);
+    expect(buildToolApprovalBlastRadius({ toolName: 'write_file', input: { path: '/tmp/workspace/src/a.ts' }, workspaceRoot: '/tmp/workspace/' }))
+      .toEqual(['/tmp/workspace/src/a.ts (inside workspace)']);
+    // Windows roots are compared case-insensitively by the same path API.
+    expect(buildToolApprovalBlastRadius({ toolName: 'write_file', input: { path: 'e:\\project\\SRC\\A.TS' }, workspaceRoot: 'E:\\Project' }))
+      .toEqual(['e:\\project\\SRC\\A.TS (inside workspace)']);
+    expect(buildToolApprovalBlastRadius({ toolName: 'write_file', input: { path: 'E:\\Project\\..\\outside.ts' }, workspaceRoot: 'E:\\Project' }))
+      .toEqual(['E:\\Project\\..\\outside.ts (outside workspace)']);
   });
 
   it('caps the list and says how many targets it did not list', () => {
@@ -76,5 +86,13 @@ describe('buildToolApprovalBlastRadius', () => {
     const [entry] = buildToolApprovalBlastRadius({ toolName: 'write_file', input: { path: longPath } }) ?? [];
     expect(entry?.length).toBe(MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH);
     expect(entry?.endsWith('...')).toBe(true);
+  });
+
+  it('keeps the location annotation on a long absolute target', () => {
+    const longPath = `/tmp/elsewhere/${'a'.repeat(600)}.ts`;
+    const [entry] = buildToolApprovalBlastRadius({ toolName: 'write_file', input: { path: longPath }, workspaceRoot: '/tmp/workspace' }) ?? [];
+    expect(entry?.length).toBe(MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH);
+    expect(entry?.endsWith(' (outside workspace)')).toBe(true);
+    expect(entry?.includes('...')).toBe(true);
   });
 });

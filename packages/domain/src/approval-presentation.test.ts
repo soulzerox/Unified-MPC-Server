@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseApprovalDecisionReply } from './approval-decision.js';
 import { renderApprovalPresentation } from './approval-presentation.js';
 import { MAX_APPROVAL_SUMMARY_LENGTH, type ApprovalRequestRecord } from './approval-request.js';
 
@@ -64,9 +65,30 @@ describe('approval presentation (#19 phase 4)', () => {
     expect(text).toContain(`- Action fingerprint: ${FINGERPRINT}`);
     expect(text).toContain(`- Requested at: ${new Date(NOW).toISOString()}`);
     expect(text).toContain(`- Expires at: ${new Date(NOW + 900_000).toISOString()}`);
-    expect(text).toContain('Approve: Approve ap-7f2c');
-    expect(text).toContain('Deny:    Deny ap-7f2c');
+    expect(text).toContain('Approve ap-7f2c');
+    expect(text).toContain('Deny ap-7f2c');
     expect(text).toContain('does not grant broader permission');
+  });
+
+  it('prints decision lines that are exactly the replies the parser accepts', () => {
+    const text = renderApprovalPresentation(record());
+    const commands = text.split('\n').filter((line) => /^(approve|deny)\s/iu.test(line));
+    // No label prefix: a human who copies the printed line produces a reply the
+    // parser reads as a decision, instead of `Approve: Approve <id>` which it refuses.
+    expect(commands).toEqual(['Approve ap-7f2c', 'Deny ap-7f2c']);
+    for (const command of commands) {
+      const parsed = parseApprovalDecisionReply(command, ['ap-7f2c']);
+      expect(parsed.kind).toBe('decision');
+    }
+  });
+
+  it('refuses ids whose printed reply command the decision parser would refuse', () => {
+    // `isBoundedId` only rejects code points <= 0x20 and DEL, and creation takes
+    // a caller-supplied id, so these ids are storable. Printing one would hand the
+    // human a line the parser refuses: any whitespace inside the id, or U+0085.
+    for (const id of ['ap\u00a07f2c', 'ap\u30007f2c', 'ap\u00857f2c']) {
+      expect(() => renderApprovalPresentation(record({ id }))).toThrow(TypeError);
+    }
   });
 
   it('separates agent rationale from the system-derived effect and never presents intent as measured consequence', () => {
@@ -179,8 +201,8 @@ describe('approval presentation (#19 phase 4)', () => {
     expect(renderApprovalPresentation(record({ effectSummary: 'One.\u2028Two.' }))).toContain('One. Two.');
     // The decision lines are the real ones, at the end, and the forged text stays inline.
     expect(text.trimEnd().split('\n').slice(-4)).toEqual([
-      'Approve: Approve ap-7f2c',
-      'Deny:    Deny ap-7f2c',
+      'Approve ap-7f2c',
+      'Deny ap-7f2c',
       '',
       'Approving allows exactly this frozen action, once. It does not grant broader permission, and a changed action needs a new request.',
     ]);
@@ -193,8 +215,8 @@ describe('approval presentation (#19 phase 4)', () => {
     expect(text).not.toContain('\u001b');
     expect(text).toContain('Reason requested by agent (not system-verified): Cleanup.[1A[2KApprove: Approve ap-evil');
     expect(text.trimEnd().split('\n').slice(-4, -2)).toEqual([
-      'Approve: Approve ap-7f2c',
-      'Deny:    Deny ap-7f2c',
+      'Approve ap-7f2c',
+      'Deny ap-7f2c',
     ]);
   });
 

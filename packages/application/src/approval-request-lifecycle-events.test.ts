@@ -29,12 +29,22 @@ class MemoryStore implements ApprovalRequestStorePort {
     this.records.set(id, { ...record, state: decision, decidedAt: now });
     return true;
   }
-  public async cancel(id: string, now: number): Promise<boolean> {
+  public async cancel(workspaceId: string, id: string, now: number): Promise<boolean> {
     const record = this.records.get(id);
-    if (record === undefined || record.consumedAt !== null) return false;
-    if (record.state !== 'pending' && record.state !== 'approved') return false;
+    if (record === undefined || record.workspaceId !== workspaceId || record.consumedAt !== null) return false;
+    if (record.state !== 'approved' && !(record.state === 'pending' && record.expiresAt > now)) return false;
     this.records.set(id, { ...record, state: 'cancelled', decidedAt: record.decidedAt ?? now });
     return true;
+  }
+  public async cancelForGoal(workspaceId: string, goalId: string, now: number): Promise<readonly string[]> {
+    const cancelled: string[] = [];
+    for (const [id, record] of this.records) {
+      if (record.workspaceId !== workspaceId || record.goalId !== goalId || record.consumedAt !== null) continue;
+      if (record.state !== 'approved' && !(record.state === 'pending' && record.expiresAt > now)) continue;
+      this.records.set(id, { ...record, state: 'cancelled', decidedAt: record.decidedAt ?? now });
+      cancelled.push(id);
+    }
+    return cancelled;
   }
   public async consume(id: string, actionFingerprint: string, now: number): Promise<boolean> {
     const record = this.records.get(id);
@@ -233,12 +243,12 @@ describe('approval lifecycle events (#19 §20)', () => {
     await subject.decideApproval('ap-1', 'approved', LATER);
     events.length = 0;
 
-    expect(await subject.cancelApproval('ap-1', LATER)).toBe(true);
+    expect(await subject.cancelApproval(WORKSPACE, 'ap-1', LATER)).toBe(true);
     expect(events).toEqual([expect.objectContaining({ type: 'cancelled', at: LATER, approvalId: 'ap-1', category: 'DESTRUCTIVE_FILE' })]);
     expect(store.records.get('ap-1')?.state).toBe('cancelled');
 
     events.length = 0;
-    expect(await subject.cancelApproval('ap-1', LATER)).toBe(false);
+    expect(await subject.cancelApproval(WORKSPACE, 'ap-1', LATER)).toBe(false);
     expect(events).toEqual([]);
 
     const spent = await subject.executeApproved('ap-1', { tool: 'delete_file', input: { path: 'dist/a.js' } }, scope(), LATER);
@@ -246,8 +256,45 @@ describe('approval lifecycle events (#19 §20)', () => {
     expect(events).toEqual([]);
   });
 
-  it('never lets a failing sink change a lifecycle outcome', async () => {
+  it('emits one cancelled event per grant when a goal is cancelled', async () => {
     const store = new MemoryStore();
+    const events: ApprovalLifecycleEvent[] = [];
+    const subject = service(store, events);
+    await subject.requestApproval(createInput());
+    await subject.requestApproval(createInput({ id: 'ap-2', goalId: 'goal-2' }));
+    await subject.decideApproval('ap-1', 'approved', LATER);
+    events.length = 0;
+
+    expect(await subject.cancelGoalApprovals({ workspaceId: WORKSPACE, goalId: 'goal-1', now: LATER }))
+      .toEqual(['ap-1']);
+    expect(events).toEqual([expect.objectContaining({
+      type: 'cancelled', at: LATER, approvalId: 'ap-1', workspaceId: WORKSPACE, goalId: 'goal-1',
+    })]);
+    expect(store.records.get('ap-2')?.state).toBe('pending');
+
+    events.length = 0;
+    expect(await subject.cancelGoalApprovals({ workspaceId: WORKSPACE, goalId: 'goal-1', now: LATER }))
+      .toEqual([]);
+    expect(events).toEqual([]);
+  });
+
+  it('emits nothing and returns no ids when the store refuses the goal cancel', async () => {
+    const store = new MemoryStore();
+    const events: ApprovalLifecycleEvent[] = [];
+    const failing = Object.create(store) as MemoryStore;
+    failing.cancelForGoal = async (): Promise<readonly string[]> => {
+      throw new Error('db down');
+    };
+    await service(store, events).requestApproval(createInput());
+    events.length = 0;
+    expect(await service(failing, events).cancelGoalApprovals({
+      workspaceId: WORKSPACE, goalId: 'goal-1', now: LATER,
+    })).toEqual([]);
+    expect(events).toEqual([]);
+    expect(store.records.get('ap-1')?.state).toBe('pending');
+  });
+
+  it('never lets a failing sink change a lifecycle outcome', async () => {    const store = new MemoryStore();
     const events: ApprovalLifecycleEvent[] = [];
     const subject = service(store, events, true);
 

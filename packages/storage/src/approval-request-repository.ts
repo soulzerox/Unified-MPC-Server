@@ -300,22 +300,67 @@ export class SqliteApprovalRequestRepository implements ApprovalRequestStorePort
   /**
    * Cancels a request that has not been spent. An `approved` row is cancellable
    * on purpose — a grant must not outlive the goal that justified it — while a
-   * `consumed` row is never rewound. The execution gate refuses a `cancelled`
+   * `consumed` row is never rewound. The workspace predicate keeps an id-holder
+   * from cancelling another workspace's grant, and a `pending` row that is
+   * already past expiry stays `pending` for `expirePending`, so a timeout is
+   * never audited as a cancellation. The execution gate refuses a `cancelled`
    * row because it only spends `approved` ones.
    */
-  public async cancel(id: string, now: number): Promise<boolean> {
-    if (!isBoundedId(id) || !validNow(now)) return false;
+  public async cancel(workspaceId: string, id: string, now: number): Promise<boolean> {
+    if (!isBoundedId(workspaceId) || !isBoundedId(id) || !validNow(now)) return false;
     const conn = this.database.connection;
     conn.exec('BEGIN IMMEDIATE;');
     try {
       const cancelled = conn.prepare(`
         UPDATE approval_requests
         SET state = 'cancelled', decided_at = COALESCE(decided_at, ?)
-        WHERE id = ? AND state IN ('pending', 'approved') AND consumed_at IS NULL
-      `).run(now, id);
+        WHERE id = ? AND workspace_id = ? AND consumed_at IS NULL
+          AND (state = 'approved' OR (state = 'pending' AND expires_at > ?))
+      `).run(now, id, workspaceId, now);
       const ok = Number(cancelled.changes) === 1;
       conn.exec(ok ? 'COMMIT;' : 'ROLLBACK;');
       return ok;
+    } catch (error) {
+      conn.exec('ROLLBACK;');
+      throw error;
+    }
+  }
+
+  /**
+   * Cancels every unspent request of one goal in one workspace and returns the
+   * cancelled ids, oldest first. Selection and update share one immediate
+   * transaction, so a concurrent spend either lands before the selection (and
+   * the row is left alone) or after the update (and loses to the gate's
+   * state check). A goal with thousands of live grants is not a shape this
+   * repository produces, so the id list is not additionally capped.
+   */
+  public async cancelForGoal(
+    workspaceId: string,
+    goalId: string,
+    now: number,
+  ): Promise<readonly string[]> {
+    if (!isBoundedId(workspaceId) || !isBoundedId(goalId) || !validNow(now)) return [];
+    const conn = this.database.connection;
+    conn.exec('BEGIN IMMEDIATE;');
+    try {
+      const rows = conn.prepare(`
+        SELECT id FROM approval_requests
+        WHERE workspace_id = ? AND goal_id = ? AND consumed_at IS NULL
+          AND (state = 'approved' OR (state = 'pending' AND expires_at > ?))
+        ORDER BY created_at ASC, id ASC
+      `).all(workspaceId, goalId, now) as Array<{ id: string }>;
+      if (rows.length === 0) {
+        conn.exec('COMMIT;');
+        return [];
+      }
+      conn.prepare(`
+        UPDATE approval_requests
+        SET state = 'cancelled', decided_at = COALESCE(decided_at, ?)
+        WHERE workspace_id = ? AND goal_id = ? AND consumed_at IS NULL
+          AND (state = 'approved' OR (state = 'pending' AND expires_at > ?))
+      `).run(now, workspaceId, goalId, now);
+      conn.exec('COMMIT;');
+      return rows.map((row) => row.id);
     } catch (error) {
       conn.exec('ROLLBACK;');
       throw error;

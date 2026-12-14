@@ -75,8 +75,12 @@ class FakeStore implements ApprovalRequestStorePort {
     return false;
   }
 
-  public async cancel(_id: string, _now: number): Promise<boolean> {
+  public async cancel(_workspaceId: string, _id: string, _now: number): Promise<boolean> {
     return false;
+  }
+
+  public async cancelForGoal(_workspaceId: string, _goalId: string, _now: number): Promise<readonly string[]> {
+    return [];
   }
 
   public async consume(id: string, actionFingerprint: string, now: number): Promise<boolean> {
@@ -148,6 +152,7 @@ describe('consumeApprovalForExecution (#19 execution gate)', () => {
       getById: async (): Promise<StoredApprovalRequest | null> => null,
       decide: async (): Promise<boolean> => false,
       cancel: async (): Promise<boolean> => false,
+      cancelForGoal: async (): Promise<readonly string[]> => [],
       consume: async (): Promise<boolean> => false,
       expirePending: async (): Promise<number> => 0,
       listPendingIds: async (): Promise<readonly string[]> => [],
@@ -163,6 +168,7 @@ describe('consumeApprovalForExecution (#19 execution gate)', () => {
       },
       decide: async (): Promise<boolean> => false,
       cancel: async (): Promise<boolean> => false,
+      cancelForGoal: async (): Promise<readonly string[]> => [],
       consume: async (): Promise<boolean> => false,
       expirePending: async (): Promise<number> => 0,
       listPendingIds: async (): Promise<readonly string[]> => [],
@@ -201,6 +207,7 @@ describe('consumeApprovalForExecution (#19 execution gate)', () => {
       }),
       decide: async (): Promise<boolean> => false,
       cancel: async (): Promise<boolean> => false,
+      cancelForGoal: async (): Promise<readonly string[]> => [],
       consume: async (): Promise<boolean> => false,
       expirePending: async (): Promise<number> => 0,
       listPendingIds: async (): Promise<readonly string[]> => [],

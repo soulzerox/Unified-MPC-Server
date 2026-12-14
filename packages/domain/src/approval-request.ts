@@ -85,10 +85,22 @@ export interface ApprovalRequestStorePort {
   decide(id: string, decision: 'approved' | 'denied', now: number): Promise<boolean>;
   /**
    * Marks a request that has not been spent `cancelled` (#19 §13): a grant must
-   * never outlive the goal or job that justified it. True only when the row was
-   * `pending` or `approved` and unconsumed; a `consumed` row is never rewound.
+   * never outlive the goal or job that justified it. True only when the row
+   * belongs to `workspaceId`, was `approved`, or was `pending` and still
+   * unexpired, and is unconsumed; a `consumed` row is never rewound and an
+   * already-stale `pending` row is left to `expirePending`. The workspace
+   * predicate is the same authorization `decide` gets from its caller: holding
+   * an id is not authority to cancel another workspace's grant.
    */
-  cancel(id: string, now: number): Promise<boolean>;
+  cancel(workspaceId: string, id: string, now: number): Promise<boolean>;
+  /**
+   * Cancels every unspent request one goal registered inside a workspace,
+   * atomically, and returns the ids that were cancelled (#19 §13). Same state
+   * rule as `cancel`: `approved` rows are revocable, `pending` rows only while
+   * unexpired, `consumed` rows never. Ids come from the store, never from a
+   * caller, so a goal cancellation cannot be widened to another workspace.
+   */
+  cancelForGoal(workspaceId: string, goalId: string, now: number): Promise<readonly string[]>;
   consume(id: string, actionFingerprint: string, now: number): Promise<boolean>;
   expirePending(now: number): Promise<number>;
   /**

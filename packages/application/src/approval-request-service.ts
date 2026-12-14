@@ -61,6 +61,13 @@ export interface CreatedApprovalRequest {
   readonly actionFingerprint: string;
 }
 
+export interface CancelGoalApprovalsInput {
+  /** Workspace whose goal is being cancelled; the goal's grants are scoped to it. */
+  readonly workspaceId: string;
+  readonly goalId: string;
+  readonly now: number;
+}
+
 /**
  * One audit fact of the approval lifecycle (#19 §20). Events carry identity and
  * classification only: the frozen action, the policy scope and the human-readable
@@ -202,15 +209,16 @@ export class ApprovalRequestService {
   /**
    * Cancels one request that has not been spent (#19 §13): an approval must never
    * outlive the goal or job that justified it, and cancelling an already
-   * `approved` request is the case that matters. True only when the store
-   * accepted; the `cancelled` event follows the same read-back rule as every
-   * other event, so an unreadable row loses the event, not the outcome. Never
-   * throws.
+   * `approved` request is the case that matters. The workspace is part of the
+   * request, so an id from another workspace refuses instead of cancelling.
+   * True only when the store accepted; the `cancelled` event follows the same
+   * read-back rule as every other event, so an unreadable row loses the event,
+   * not the outcome. Never throws.
    */
-  public async cancelApproval(id: string, now: number): Promise<boolean> {
+  public async cancelApproval(workspaceId: string, id: string, now: number): Promise<boolean> {
     let cancelled = false;
     try {
-      cancelled = (await this.store.cancel(id, now)) === true;
+      cancelled = (await this.store.cancel(workspaceId, id, now)) === true;
     } catch {
       return false;
     }
@@ -218,6 +226,36 @@ export class ApprovalRequestService {
     const record = await this.readRecord(id);
     if (record !== undefined) this.emitRecordEvent('cancelled', record, now);
     return true;
+  }
+
+  /**
+   * Cancels every unspent approval one goal registered in one workspace, the
+   * goal-cancellation half of #19 §13. The ids come from the store, never from
+   * the caller, so cancelling a goal cannot reach another workspace or an
+   * approval that goal never requested. Returns the ids the store cancelled;
+   * each one is followed by the same read-back `cancelled` event every other
+   * lifecycle fact uses, and a failed read-back drops only that event. A store
+   * failure returns an empty list and emits nothing. Never throws.
+   */
+  public async cancelGoalApprovals(input: CancelGoalApprovalsInput): Promise<readonly string[]> {
+    if (input === null || typeof input !== 'object') return [];
+    const { workspaceId, goalId, now } = input;
+    if (typeof workspaceId !== 'string' || workspaceId.length === 0 || workspaceId.length > 128) return [];
+    if (typeof goalId !== 'string' || goalId.length === 0 || goalId.length > 128) return [];
+    if (!Number.isSafeInteger(now) || now < 0) return [];
+    let cancelled: readonly string[] = [];
+    try {
+      cancelled = await this.store.cancelForGoal(workspaceId, goalId, now);
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(cancelled)) return [];
+    for (const id of cancelled) {
+      if (typeof id !== 'string') continue;
+      const record = await this.readRecord(id);
+      if (record !== undefined) this.emitRecordEvent('cancelled', record, now);
+    }
+    return cancelled;
   }
 
   /**

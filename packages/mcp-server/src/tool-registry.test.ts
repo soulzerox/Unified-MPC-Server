@@ -1515,12 +1515,22 @@ describe('MCP tool registry', () => {
         this.records.set(id, { ...record, state: decision, decidedAt: now });
         return true;
       }
-      public async cancel(id: string, now: number): Promise<boolean> {
+      public async cancel(workspaceId: string, id: string, now: number): Promise<boolean> {
         const record = this.records.get(id);
-        if (record === undefined || record.consumedAt !== null) return false;
-        if (record.state !== 'pending' && record.state !== 'approved') return false;
+        if (record === undefined || record.workspaceId !== workspaceId || record.consumedAt !== null) return false;
+        if (record.state !== 'approved' && !(record.state === 'pending' && record.expiresAt > now)) return false;
         this.records.set(id, { ...record, state: 'cancelled', decidedAt: record.decidedAt ?? now });
         return true;
+      }
+      public async cancelForGoal(workspaceId: string, goalId: string, now: number): Promise<readonly string[]> {
+        const cancelled: string[] = [];
+        for (const [id, record] of this.records) {
+          if (record.workspaceId !== workspaceId || record.goalId !== goalId || record.consumedAt !== null) continue;
+          if (record.state !== 'approved' && !(record.state === 'pending' && record.expiresAt > now)) continue;
+          this.records.set(id, { ...record, state: 'cancelled', decidedAt: record.decidedAt ?? now });
+          cancelled.push(id);
+        }
+        return cancelled;
       }
       public async consume(id: string, actionFingerprint: string, now: number): Promise<boolean> {
         const record = this.records.get(id);

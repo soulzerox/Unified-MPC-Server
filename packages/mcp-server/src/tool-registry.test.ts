@@ -1515,6 +1515,13 @@ describe('MCP tool registry', () => {
         this.records.set(id, { ...record, state: decision, decidedAt: now });
         return true;
       }
+      public async cancel(id: string, now: number): Promise<boolean> {
+        const record = this.records.get(id);
+        if (record === undefined || record.consumedAt !== null) return false;
+        if (record.state !== 'pending' && record.state !== 'approved') return false;
+        this.records.set(id, { ...record, state: 'cancelled', decidedAt: record.decidedAt ?? now });
+        return true;
+      }
       public async consume(id: string, actionFingerprint: string, now: number): Promise<boolean> {
         const record = this.records.get(id);
         if (record === undefined || record.state !== 'approved' || record.consumedAt !== null || record.expiresAt <= now || record.actionFingerprint !== actionFingerprint) return false;

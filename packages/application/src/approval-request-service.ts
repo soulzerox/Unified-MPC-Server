@@ -69,7 +69,7 @@ export interface CreatedApprovalRequest {
  */
 export type ApprovalLifecycleEvent =
   | {
-    readonly type: 'requested' | 'approved' | 'denied' | 'consumed';
+    readonly type: 'requested' | 'approved' | 'denied' | 'consumed' | 'cancelled';
     readonly at: number;
     readonly approvalId: string;
     readonly workspaceId: string;
@@ -130,6 +130,7 @@ export class ApprovalRequestService {
     if (store === null || typeof store !== 'object'
       || typeof store.createPending !== 'function'
       || typeof store.decide !== 'function'
+      || typeof store.cancel !== 'function'
       || typeof store.consume !== 'function'
       || typeof store.expirePending !== 'function'
       || typeof store.listPendingIds !== 'function') {
@@ -195,6 +196,27 @@ export class ApprovalRequestService {
     if (!decided) return false;
     const record = await this.readRecord(id);
     if (record !== undefined) this.emitRecordEvent(decision, record, now);
+    return true;
+  }
+
+  /**
+   * Cancels one request that has not been spent (#19 §13): an approval must never
+   * outlive the goal or job that justified it, and cancelling an already
+   * `approved` request is the case that matters. True only when the store
+   * accepted; the `cancelled` event follows the same read-back rule as every
+   * other event, so an unreadable row loses the event, not the outcome. Never
+   * throws.
+   */
+  public async cancelApproval(id: string, now: number): Promise<boolean> {
+    let cancelled = false;
+    try {
+      cancelled = (await this.store.cancel(id, now)) === true;
+    } catch {
+      return false;
+    }
+    if (!cancelled) return false;
+    const record = await this.readRecord(id);
+    if (record !== undefined) this.emitRecordEvent('cancelled', record, now);
     return true;
   }
 
@@ -318,7 +340,7 @@ export class ApprovalRequestService {
   }
 
   private emitRecordEvent(
-    type: 'requested' | 'approved' | 'denied' | 'consumed',
+    type: 'requested' | 'approved' | 'denied' | 'consumed' | 'cancelled',
     record: ApprovalRequestRecord,
     at: number,
   ): void {

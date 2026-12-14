@@ -297,6 +297,31 @@ export class SqliteApprovalRequestRepository implements ApprovalRequestStorePort
     }
   }
 
+  /**
+   * Cancels a request that has not been spent. An `approved` row is cancellable
+   * on purpose — a grant must not outlive the goal that justified it — while a
+   * `consumed` row is never rewound. The execution gate refuses a `cancelled`
+   * row because it only spends `approved` ones.
+   */
+  public async cancel(id: string, now: number): Promise<boolean> {
+    if (!isBoundedId(id) || !validNow(now)) return false;
+    const conn = this.database.connection;
+    conn.exec('BEGIN IMMEDIATE;');
+    try {
+      const cancelled = conn.prepare(`
+        UPDATE approval_requests
+        SET state = 'cancelled', decided_at = COALESCE(decided_at, ?)
+        WHERE id = ? AND state IN ('pending', 'approved') AND consumed_at IS NULL
+      `).run(now, id);
+      const ok = Number(cancelled.changes) === 1;
+      conn.exec(ok ? 'COMMIT;' : 'ROLLBACK;');
+      return ok;
+    } catch (error) {
+      conn.exec('ROLLBACK;');
+      throw error;
+    }
+  }
+
   public async consume(id: string, actionFingerprint: string, now: number): Promise<boolean> {
     if (!validNow(now)) return false;
     const conn = this.database.connection;

@@ -189,6 +189,9 @@ describe('SqliteApprovalRequestRepository (#19)', () => {
     await repository.createPending(requestRecord({ id: 'ap-5', createdAt: NOW + 4 }));
     await repository.decide('ap-5', 'approved', NOW + 10);
     await repository.consume('ap-5', FINGERPRINT, NOW + 20);
+    // Past expiry, so it is a timeout, not a cancellation: the goal cancel must
+    // leave it for `expirePending`.
+    await repository.createPending(requestRecord({ id: 'ap-6', createdAt: NOW + 5, expiresAt: NOW + 25 }));
 
     await expect(repository.cancelForGoal(WORKSPACE, 'goal-1', NOW + 30)).resolves.toEqual(['ap-1', 'ap-2']);
     await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'cancelled', decidedAt: NOW + 10 });
@@ -196,6 +199,9 @@ describe('SqliteApprovalRequestRepository (#19)', () => {
     await expect(repository.getById('ap-3')).resolves.toMatchObject({ state: 'pending' });
     await expect(repository.getById('ap-4')).resolves.toMatchObject({ state: 'pending' });
     await expect(repository.getById('ap-5')).resolves.toMatchObject({ state: 'consumed' });
+    await expect(repository.getById('ap-6')).resolves.toMatchObject({ state: 'pending', decidedAt: null });
+    await expect(repository.expirePending(NOW + 30)).resolves.toBe(1);
+    await expect(repository.getById('ap-6')).resolves.toMatchObject({ state: 'expired' });
     await expect(repository.cancelForGoal(WORKSPACE, 'goal-1', NOW + 40)).resolves.toEqual([]);
     await expect(repository.cancelForGoal('', 'goal-1', NOW + 40)).resolves.toEqual([]);
   });

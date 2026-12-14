@@ -262,14 +262,16 @@ describe('approval lifecycle events (#19 §20)', () => {
     const subject = service(store, events);
     await subject.requestApproval(createInput());
     await subject.requestApproval(createInput({ id: 'ap-2', goalId: 'goal-2' }));
+    await subject.requestApproval(createInput({ id: 'ap-3' }));
     await subject.decideApproval('ap-1', 'approved', LATER);
     events.length = 0;
 
     expect(await subject.cancelGoalApprovals({ workspaceId: WORKSPACE, goalId: 'goal-1', now: LATER }))
-      .toEqual(['ap-1']);
-    expect(events).toEqual([expect.objectContaining({
-      type: 'cancelled', at: LATER, approvalId: 'ap-1', workspaceId: WORKSPACE, goalId: 'goal-1',
-    })]);
+      .toEqual(['ap-1', 'ap-3']);
+    expect(events).toEqual([
+      expect.objectContaining({ type: 'cancelled', at: LATER, approvalId: 'ap-1', workspaceId: WORKSPACE, goalId: 'goal-1' }),
+      expect.objectContaining({ type: 'cancelled', at: LATER, approvalId: 'ap-3', workspaceId: WORKSPACE, goalId: 'goal-1' }),
+    ]);
     expect(store.records.get('ap-2')?.state).toBe('pending');
 
     events.length = 0;

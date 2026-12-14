@@ -138,6 +138,7 @@ export class ApprovalRequestService {
       || typeof store.createPending !== 'function'
       || typeof store.decide !== 'function'
       || typeof store.cancel !== 'function'
+      || typeof store.cancelForGoal !== 'function'
       || typeof store.consume !== 'function'
       || typeof store.expirePending !== 'function'
       || typeof store.listPendingIds !== 'function') {

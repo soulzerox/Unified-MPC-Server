@@ -210,6 +210,11 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
     await expect(new ApprovalRequestService(lyingStore).expirePendingApprovals(NOW + 10)).resolves.toBe(0);
   });
 
+  it('refuses a store that cannot cancel a goal instead of silently cancelling nothing', async (): Promise<void> => {
+    const store = { cancel: async (): Promise<boolean> => false } as unknown as ApprovalRequestStorePort;
+    expect(() => new ApprovalRequestService(store)).toThrow(TypeError);
+  });
+
   it('cancels an approved request so the execution gate refuses it', async (): Promise<void> => {
     const { store, service } = await setup();
     await service.requestApproval(createInput());

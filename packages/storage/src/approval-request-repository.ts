@@ -1,6 +1,7 @@
 import {
   isActionFingerprint,
   isValidApprovalRequestRecord,
+  MAX_PENDING_APPROVAL_IDS,
   type ApprovalRequestRecord,
   type ApprovalRequestState,
   type ApprovalRequestStorePort,
@@ -231,12 +232,27 @@ export class SqliteApprovalRequestRepository implements ApprovalRequestStorePort
   }
 
   /** Sweeps pending rows past expiry. Approved rows are left for the gate's clock check. */
-  public async expirePending(now: number): Promise<number> {
-    if (!validNow(now)) return 0;
+  public async expirePending(now: number): Promise<number> {    if (!validNow(now)) return 0;
     const swept = this.database.connection.prepare(`
       UPDATE approval_requests SET state = 'expired'
       WHERE state = 'pending' AND expires_at <= ?
     `).run(now);
     return Number(swept.changes);
+  }
+
+  /**
+   * Newest-first pending ids for one workspace, capped so a reply never reads an
+   * unbounded list. Ordering is deterministic (`created_at DESC, id ASC`) so two
+   * requests created in the same millisecond still list stably.
+   */
+  public async listPendingIds(workspaceId: string): Promise<readonly string[]> {
+    if (!isBoundedId(workspaceId)) return [];
+    const rows = this.database.connection.prepare(`
+      SELECT id FROM approval_requests
+      WHERE workspace_id = ? AND state = 'pending'
+      ORDER BY created_at DESC, id ASC
+      LIMIT ?
+    `).all(workspaceId, MAX_PENDING_APPROVAL_IDS) as Array<{ id: string }>;
+    return rows.map((row) => row.id);
   }
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ApprovalRequestRecord } from '@unified-mpc/domain';
+import { MAX_PENDING_APPROVAL_IDS } from '@unified-mpc/domain';
 import { SqliteDatabase } from './database.js';
 import { SqliteApprovalRequestRepository } from './approval-request-repository.js';
 import { SqliteWorkspaceRepository } from './workspace-repository.js';
@@ -124,5 +125,42 @@ describe('SqliteApprovalRequestRepository (#19)', () => {
     await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'expired' });
     await expect(repository.getById('ap-2')).resolves.toMatchObject({ state: 'approved' });
     await expect(repository.getById('ap-3')).resolves.toMatchObject({ state: 'pending' });
+  });
+
+  it('lists pending ids newest first and only for the requested workspace', async (): Promise<void> => {
+    const { database, repository } = await setup();
+    await new SqliteWorkspaceRepository(database).insert({
+      id: 'ws-approval-2',
+      displayName: 'Other approval workspace',
+      rootPath: '/srv/unified-mpc/approval-2',
+      realRootPath: '/srv/unified-mpc/approval-2',
+      createdAt: '2026-10-29T00:00:00.000Z',
+      lifecycleKind: 'goal',
+    });
+    await repository.createPending(requestRecord({ id: 'ap-1' }));
+    await repository.createPending(requestRecord({ id: 'ap-2', createdAt: NOW + 1 }));
+    await repository.createPending(requestRecord({ id: 'ap-3', workspaceId: 'ws-approval-2' }));
+
+    await expect(repository.listPendingIds(WORKSPACE)).resolves.toEqual(['ap-2', 'ap-1']);
+    await expect(repository.listPendingIds('ws-approval-2')).resolves.toEqual(['ap-3']);
+    await expect(repository.listPendingIds('')).resolves.toEqual([]);
+
+    // A decided row is no longer an approval a reply may address.
+    await expect(repository.decide('ap-1', 'denied', NOW + 10)).resolves.toBe(true);
+    await expect(repository.listPendingIds(WORKSPACE)).resolves.toEqual(['ap-2']);
+  });
+
+  it('caps the pending listing so one reply never reads an unbounded inbox', async (): Promise<void> => {
+    const { repository } = await setup();
+    for (let index = 0; index < MAX_PENDING_APPROVAL_IDS + 5; index += 1) {
+      await expect(repository.createPending(requestRecord({
+        id: `ap-${index}`, createdAt: NOW + index,
+      }))).resolves.toBe(true);
+    }
+    const ids = await repository.listPendingIds(WORKSPACE);
+    expect(ids).toHaveLength(MAX_PENDING_APPROVAL_IDS);
+    // Newest kept: `created_at DESC` drops the oldest five out of the window.
+    expect(ids[0]).toBe(`ap-${MAX_PENDING_APPROVAL_IDS + 4}`);
+    expect(ids).not.toContain('ap-0');
   });
 });

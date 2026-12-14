@@ -62,6 +62,10 @@ class FakeStore implements ApprovalRequestStorePort {
     return false;
   }
 
+  public async listPendingIds(_workspaceId: string): Promise<readonly string[]> {
+    return [];
+  }
+
   public async getById(_id: string): Promise<StoredApprovalRequest | null> {
     this.getCalls += 1;
     return this.row;
@@ -141,6 +145,7 @@ describe('consumeApprovalForExecution (#19 execution gate)', () => {
       decide: async (): Promise<boolean> => false,
       consume: async (): Promise<boolean> => false,
       expirePending: async (): Promise<number> => 0,
+      listPendingIds: async (): Promise<readonly string[]> => [],
     };
     await expect(consumeApprovalForExecution(nullStore, {
       approvalId: 'ap-1', actionFingerprint: FINGERPRINT, attempt: attempt(), now: NOW + 10,
@@ -154,6 +159,7 @@ describe('consumeApprovalForExecution (#19 execution gate)', () => {
       decide: async (): Promise<boolean> => false,
       consume: async (): Promise<boolean> => false,
       expirePending: async (): Promise<number> => 0,
+      listPendingIds: async (): Promise<readonly string[]> => [],
     };
     const failed = await consumeApprovalForExecution(throwing, {
       approvalId: 'ap-1', actionFingerprint: FINGERPRINT, attempt: attempt(), now: NOW + 10,
@@ -190,6 +196,7 @@ describe('consumeApprovalForExecution (#19 execution gate)', () => {
       decide: async (): Promise<boolean> => false,
       consume: async (): Promise<boolean> => false,
       expirePending: async (): Promise<number> => 0,
+      listPendingIds: async (): Promise<readonly string[]> => [],
     };
     await expect(consumeApprovalForExecution(store, {
       approvalId: 'ap-1', actionFingerprint: FINGERPRINT, attempt: attempt(), now: NOW + 10,

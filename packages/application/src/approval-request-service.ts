@@ -67,6 +67,14 @@ export interface DecideFromReplyInput {
   readonly now: number;
 }
 
+export interface DecideClientReplyInput {
+  /** The human's reply, exactly as received from the client. */
+  readonly reply: string;
+  /** Workspace whose approval inbox the reply came from; the pending list is read from it. */
+  readonly workspaceId: string;
+  readonly now: number;
+}
+
 export type ApprovalReplyRefusalReason =
   | 'malformed-request'
   | 'not-a-command'
@@ -89,7 +97,8 @@ export class ApprovalRequestService {
       || typeof store.createPending !== 'function'
       || typeof store.decide !== 'function'
       || typeof store.consume !== 'function'
-      || typeof store.expirePending !== 'function') {
+      || typeof store.expirePending !== 'function'
+      || typeof store.listPendingIds !== 'function') {
       throw new TypeError('approval request service requires an approval store');
     }
   }
@@ -193,6 +202,37 @@ export class ApprovalRequestService {
       return { ok: false, reason: 'not-pending' };
     }
     return { ok: true, requestId: stored.id, state };
+  }
+
+  /**
+   * Decide one human reply with the pending list read from the store, for a
+   * transport that must not trust a pending list supplied by an agent (#19 §15
+   * `approval_decide`). Same refusals as `decideFromReply`; input is validated
+   * before the store is touched, a listing failure or a non-array listing is
+   * `store-failed`, and nothing is decided on any refusal. Never throws.
+   */
+  public async decideClientReply(input: DecideClientReplyInput): Promise<DecideFromReplyResult> {
+    if (input === null || typeof input !== 'object') return { ok: false, reason: 'malformed-request' };
+    if (typeof input.reply !== 'string') return { ok: false, reason: 'malformed-request' };
+    if (typeof input.workspaceId !== 'string' || input.workspaceId.length === 0 || input.workspaceId.length > 128) {
+      return { ok: false, reason: 'malformed-request' };
+    }
+    if (!Number.isSafeInteger(input.now) || input.now < 0) return { ok: false, reason: 'malformed-request' };
+
+    let pendingRequestIds: readonly string[];
+    try {
+      const listed: unknown = await this.store.listPendingIds(input.workspaceId);
+      if (!Array.isArray(listed)) return { ok: false, reason: 'store-failed' };
+      pendingRequestIds = listed;
+    } catch {
+      return { ok: false, reason: 'store-failed' };
+    }
+    return this.decideFromReply({
+      reply: input.reply,
+      pendingRequestIds,
+      workspaceId: input.workspaceId,
+      now: input.now,
+    });
   }
 
   public async executeApproved(

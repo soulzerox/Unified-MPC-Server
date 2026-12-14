@@ -81,19 +81,22 @@ export const MAX_APPROVAL_SCOPE_JSON_LENGTH = 8_192;
 export const MAX_APPROVAL_SUMMARY_LENGTH = 2_048;
 export const MAX_APPROVAL_UNCERTAINTY_ENTRIES = 16;
 export const MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH = 512;
+/** Nesting cap for `canonicalJsonStringify`: deeper frozen actions refuse with `TypeError` instead of overflowing the stack on untrusted (LLM-supplied) arguments. */
+export const MAX_CANONICAL_JSON_DEPTH = 64;
 
 /**
  * Deterministic JSON rendering of a frozen action: object keys sorted
  * recursively, array order preserved, `undefined` object properties
  * skipped (JSON semantics for optional scope fields). Non-JSON values
  * (`undefined` at top level or in arrays, functions, symbols, bigint,
- * non-finite numbers, circular references) throw `TypeError` — a
+ * non-finite numbers, circular references, nesting deeper than
+ * `MAX_CANONICAL_JSON_DEPTH`) throw `TypeError` — a
  * frozen action must never be fingerprinted through a lossy rendering
  * that silently drops or coerces parts of what was approved.
  */
 export function canonicalJsonStringify(value: unknown): string {
   const seen = new Set<object>();
-  function render(current: unknown): string {
+  function render(current: unknown, depth: number): string {
     if (current === null) return 'null';
     if (typeof current === 'string') return JSON.stringify(current);
     if (typeof current === 'boolean') return current ? 'true' : 'false';
@@ -102,6 +105,7 @@ export function canonicalJsonStringify(value: unknown): string {
       return JSON.stringify(current);
     }
     if (Array.isArray(current)) {
+      if (depth > MAX_CANONICAL_JSON_DEPTH) throw new TypeError('canonical JSON exceeds maximum nesting depth');
       const ownKeys = Reflect.ownKeys(current);
       const hasIllegalKey = ownKeys.some((key: string | symbol): boolean => {
         if (typeof key !== 'string') return true;
@@ -120,12 +124,13 @@ export function canonicalJsonStringify(value: unknown): string {
         if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor)) {
           throw new TypeError('canonical JSON cannot render sparse or decorated arrays');
         }
-        parts.push(render(descriptor.value));
+        parts.push(render(descriptor.value, depth + 1));
       }
       seen.delete(current);
       return `[${parts.join(',')}]`;
     }
     if (typeof current === 'object') {
+      if (depth > MAX_CANONICAL_JSON_DEPTH) throw new TypeError('canonical JSON exceeds maximum nesting depth');
       const prototype: unknown = Object.getPrototypeOf(current);
       if (prototype !== Object.prototype && prototype !== null) {
         throw new TypeError('canonical JSON renders plain objects only');
@@ -144,13 +149,13 @@ export function canonicalJsonStringify(value: unknown): string {
         if (descriptor.value !== undefined) entries.push([key, descriptor.value]);
       }
       entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-      const parts = entries.map(([key, entry]): string => `${JSON.stringify(key)}:${render(entry)}`);
+      const parts = entries.map(([key, entry]): string => `${JSON.stringify(key)}:${render(entry, depth + 1)}`);
       seen.delete(current);
       return `{${parts.join(',')}}`;
     }
     throw new TypeError(`canonical JSON cannot render ${typeof current} values`);
   }
-  return render(value);
+  return render(value, 1);
 }
 
 /** `sha256:<64 hex>` over the canonical rendering of one frozen action. */

@@ -1650,6 +1650,60 @@ describe('MCP tool registry', () => {
     expect(executed).toBe(0);
   });
 
+  it('keeps the legacy chat refusal for recursive batch subcalls without a creation port (#19 phase 3)', async () => {
+    let executed = 0;
+    const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
+      // Full profile makes the DANGEROUS subcall an ordinary profile ALLOW;
+      // only the always-confirm rule keeps it interactive, which a suppressed
+      // subcall must not lose.
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      hostMutationApprovalProvider: approveMutation,
+    });
+    const batched = await registry.invoke('tool_batch', { calls: [
+      { id: 'destructive', tool: 'git', arguments: { workspaceId: 'workspace-1', args: ['clean', '-fd'] } },
+    ] });
+    expect(batched.isError).not.toBe(true);
+    expect(batched.structuredContent).toMatchObject({ results: [
+      { id: 'destructive', status: 'failed', error: { code: 'PERMISSION_REQUIRED' } },
+    ] });
+    expect(JSON.stringify(batched.structuredContent)).toContain('userConfirmed: true');
+    expect(executed).toBe(0);
+  });
+
+  it('skips approval creation when the caller already confirmed explicitly (#19 phase 3)', async () => {
+    let executed = 0;
+    let creations = 0;
+    const port: ApprovalRequestCreationPort = {
+      async requestApproval(): Promise<null> { creations += 1; return null; },
+    };
+    const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      hostMutationApprovalProvider: approveMutation,
+      approvalRequestCreationPort: port,
+    });
+    const confirmed = await registry.invoke('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'], userConfirmed: true });
+    expect(confirmed.isError).not.toBe(true);
+    expect(executed).toBe(1);
+    expect(creations).toBe(0);
+  });
+
+  it('never creates an approval when the profile denies the tool (#19 phase 3)', async () => {
+    let executed = 0;
+    let creations = 0;
+    const port: ApprovalRequestCreationPort = {
+      async requestApproval(): Promise<null> { creations += 1; return null; },
+    };
+    const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.safe,
+      hostMutationApprovalProvider: approveMutation,
+      approvalRequestCreationPort: port,
+    });
+    const denied = await registry.invoke('git', { workspaceId: 'workspace-1', args: ['clean', '-fd'] });
+    expect(denied).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(creations).toBe(0);
+    expect(executed).toBe(0);
+  });
+
   it('allows only scoped delete_file to bypass chat confirmation when the AI delete policy is enabled', async () => {
     let deletes = 0;
     const registry = new ToolRegistry({

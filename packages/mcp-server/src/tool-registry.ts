@@ -4,6 +4,7 @@ import {
   appError,
   classifyWorkspaceSourceEvidence,
   err,
+  MAX_APPROVAL_SUMMARY_LENGTH as MAX_APPROVAL_RECORD_SUMMARY_LENGTH,
   ok,
   type CommandSpec,
   type GoalLeaseProof,
@@ -813,7 +814,7 @@ export class ToolRegistry {
         && !trustedInternalMemoryRag
         && !policyAllowsScopedDestructive
         && (permissionDecision === 'ASK' || hostApprovalRequired);
-      if (chatConfirmationRequired && approvalId === undefined && this.approvalRequestCreationPort === undefined && !approvalCreationSuppressed && !hasExplicitUserConfirmation(activeRoutedInput)) {
+      if (chatConfirmationRequired && approvalId === undefined && this.approvalRequestCreationPort === undefined && !hasExplicitUserConfirmation(activeRoutedInput)) {
         const message = `Mutation requires explicit user confirmation: ${mutationDecision.reason}. Ask the user in chat first, then retry with userConfirmed: true`;
         const response = mapError(appError('PERMISSION_REQUIRED', message, true));
         await this.activity.end(callId, 'PERMISSION_REQUIRED', Date.now() - started, message);
@@ -941,8 +942,8 @@ export class ToolRegistry {
             category,
             frozenAction: buildToolApprovalFrozenAction(tool.name, approvalExecutionInput),
             scope: this.buildCurrentApprovalAttempt(tool.name, mutationDecision.kind, mutationFenceWorkspaceId, goalLease),
-            effectSummary,
-            consequenceSummary: mutationDecision.reason,
+            effectSummary: boundedApprovalRecordSummary(effectSummary),
+            consequenceSummary: boundedApprovalRecordSummary(mutationDecision.reason),
             declineEffect,
             ...(uncertainty === undefined ? {} : { uncertainty }),
             now: Date.now(),
@@ -3889,6 +3890,18 @@ function summarizeMutationForApproval(toolName: string, input: unknown, activeWo
 
 function boundedApprovalSummary(lines: readonly string[]): string {
   return redactApprovalSummary(lines.join('\n')).slice(0, MAX_APPROVAL_SUMMARY_LENGTH);
+}
+
+/**
+ * #19: the approval record has its own (smaller) text cap and the store
+ * refuses an oversized record, so a created request must carry a bounded
+ * copy of the registry summary instead of failing creation for large
+ * actions.
+ */
+function boundedApprovalRecordSummary(value: string): string {
+  return value.length <= MAX_APPROVAL_RECORD_SUMMARY_LENGTH
+    ? value
+    : `${value.slice(0, MAX_APPROVAL_RECORD_SUMMARY_LENGTH - 3)}...`;
 }
 
 function appendApprovalValue(lines: string[], label: string, value: string | undefined): void { if (value !== undefined) lines.push(`${label} = ${value}`); }

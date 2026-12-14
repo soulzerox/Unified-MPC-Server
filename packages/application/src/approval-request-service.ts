@@ -2,9 +2,12 @@ import {
   canonicalJsonStringify,
   computeApprovalActionFingerprint,
   fingerprintCanonicalJson,
+  isValidApprovalRequestRecord,
+  parseApprovalDecisionReply,
   type ApprovalRequestRecord,
   type ApprovalRequestStorePort,
   type ApprovalRiskCategory,
+  type StoredApprovalRequest,
 } from '@unified-mpc/domain';
 import {
   consumeApprovalForExecution,
@@ -53,6 +56,32 @@ export interface CreatedApprovalRequest {
   readonly approvalId: string;
   readonly actionFingerprint: string;
 }
+
+export interface DecideFromReplyInput {
+  /** The human's reply, exactly as received from the client. */
+  readonly reply: string;
+  /** Requests the caller considers pending and visible to that human. */
+  readonly pendingRequestIds: readonly string[];
+  /** Workspace whose approval inbox the reply came from. */
+  readonly workspaceId: string;
+  readonly now: number;
+}
+
+export type ApprovalReplyRefusalReason =
+  | 'malformed-request'
+  | 'not-a-command'
+  | 'missing-id'
+  | 'ambiguous-pending'
+  | 'unknown-request'
+  | 'not-found'
+  | 'workspace-mismatch'
+  | 'not-pending'
+  | 'expired'
+  | 'store-failed';
+
+export type DecideFromReplyResult =
+  | { readonly ok: true; readonly requestId: string; readonly state: 'approved' | 'denied' }
+  | { readonly ok: false; readonly reason: ApprovalReplyRefusalReason };
 
 export class ApprovalRequestService {
   public constructor(private readonly store: ApprovalRequestStorePort) {
@@ -114,6 +143,56 @@ export class ApprovalRequestService {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Route one human reply to a decision on the exact request it names.
+   *
+   * This is the decide half of #19 §15, sitting on `parseApprovalDecisionReply`:
+   * a reply that is not a whole `Approve|Deny <id>` command decides nothing, the
+   * id is resolved against the caller's pending list, and the row must belong to
+   * the calling workspace and still be pending at `now`. It records `approved` or
+   * `denied` and nothing else — execution still needs the permissions gate's
+   * single-use spend of the exact frozen action. Never throws.
+   */
+  public async decideFromReply(input: DecideFromReplyInput): Promise<DecideFromReplyResult> {
+    if (input === null || typeof input !== 'object') return { ok: false, reason: 'malformed-request' };
+    if (typeof input.reply !== 'string') return { ok: false, reason: 'malformed-request' };
+    if (!Array.isArray(input.pendingRequestIds)) return { ok: false, reason: 'malformed-request' };
+    if (typeof input.workspaceId !== 'string' || input.workspaceId.length === 0 || input.workspaceId.length > 128) {
+      return { ok: false, reason: 'malformed-request' };
+    }
+    if (!Number.isSafeInteger(input.now) || input.now < 0) return { ok: false, reason: 'malformed-request' };
+
+    const parsed = parseApprovalDecisionReply(input.reply, input.pendingRequestIds);
+    if (parsed.kind === 'absent') return { ok: false, reason: parsed.reason };
+
+    let stored: StoredApprovalRequest | null;
+    try {
+      stored = await this.store.getById(parsed.requestId);
+    } catch {
+      return { ok: false, reason: 'store-failed' };
+    }
+    if (stored === null || stored === undefined) return { ok: false, reason: 'not-found' };
+    if (!isValidApprovalRequestRecord(stored) || stored.id !== parsed.requestId) {
+      return { ok: false, reason: 'malformed-request' };
+    }
+    if (stored.workspaceId !== input.workspaceId) return { ok: false, reason: 'workspace-mismatch' };
+    if (stored.state !== 'pending') return { ok: false, reason: 'not-pending' };
+    if (stored.expiresAt <= input.now) return { ok: false, reason: 'expired' };
+
+    const state = parsed.decision === 'approve' ? 'approved' : 'denied';
+    let decided: boolean;
+    try {
+      decided = await this.store.decide(stored.id, state, input.now);
+    } catch {
+      return { ok: false, reason: 'store-failed' };
+    }
+    if (decided !== true) {
+      // Another decider won the row, or the store expired it first.
+      return { ok: false, reason: 'not-pending' };
+    }
+    return { ok: true, requestId: stored.id, state };
   }
 
   public async executeApproved(

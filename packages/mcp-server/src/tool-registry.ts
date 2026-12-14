@@ -19,7 +19,7 @@ import { z } from 'zod';
 import { WORKSPACE_RESUME_DEFAULT_LIMIT, redactDiagnosticText, sanitizeException, type DiagnosticLogger, type FileActor, type WorkspaceResumeSnapshot } from '@unified-mpc/application';
 import type { ActivityTargetDetail } from '@unified-mpc/audit';
 import { CAPABILITY_ACTIVE_WORKSPACE_ROOT_METADATA_KEY, CAPABILITY_GOAL_CORRELATION_METADATA_KEY, withCapabilityGoalCorrelation } from '@unified-mpc/capabilities';
-import { DefaultPermissionEngine, permissionProfiles, type PermissionProfile } from '@unified-mpc/permissions';
+import { DefaultPermissionEngine, permissionProfiles, type ApprovalExecutionResult, type PermissionProfile, type PolicyRequest } from '@unified-mpc/permissions';
 import {
   DEFAULT_CHILD_MCP_CALL_ADMISSION_COST,
   DEFAULT_CONTEXT_SCAN_ADMISSION_COST,
@@ -79,7 +79,7 @@ import {
   isCodingMutation,
   type PonytailActivationContext,
 } from './ponytail-runtime.js';
-import { inspectMutationOperation, permissionLevelForMutationDecision, requiresMutationConfirmation, type MutationPolicyDecision } from './mutation-policy.js';
+import { inspectMutationOperation, permissionLevelForMutationDecision, requiresMutationConfirmation, type MutationKind, type MutationPolicyDecision } from './mutation-policy.js';
 import { mapError, mapResult, type McpToolResponse } from './result-mapper.js';
 import { sharedProcessRagIndexAdmissionTracker, type RagIndexAdmissionTracker } from './rag-index-admission.js';
 import { sharedProcessGoalProcessAdmissionTracker, type GoalProcessAdmissionTracker } from './goal-process-admission.js';
@@ -187,6 +187,13 @@ export interface ToolRegistryOptions {
   readonly activeProjectProvider?: () => WorkspaceScope | null;
   /** Host-owned exact-action approval boundary, such as a native desktop confirmation dialog. */
   readonly hostMutationApprovalProvider?: (request: HostMutationApprovalRequest) => boolean | Promise<boolean>;
+  /**
+   * #19 consume-side approval spend port (e.g. `ApprovalRequestService`).
+   * Opt-in: absent, `invokeApproved` fails closed and plain `invoke` is
+   * unchanged. Present, `invokeApproved` spends the approval once via this
+   * port before dispatch instead of accepting chat/host confirmation.
+   */
+  readonly approvalExecutionPort?: ApprovalExecutionPort;
   /** Exposes quota-consuming Codex delegation tools. Disabled unless explicitly enabled. */
   readonly codexToolsEnabled?: boolean;
   /** Current persisted global Ponytail coding policy. Missing or invalid values fail safely to OFF. */
@@ -243,6 +250,60 @@ export interface HostMutationApprovalRequest {
   };
   /** Present only for non-destructive automation actions eligible for one informed trusted-session grant. */
   readonly approvalScope?: HostMutationApprovalScope;
+}
+
+/**
+ * #19 consume-side seam: spend one approved exact action. Structural on
+ * purpose — `ApprovalRequestService.executeApproved` satisfies it without
+ * the mcp-server package depending on the application class.
+ */
+export interface ApprovalExecutionPort {
+  executeApproved(approvalId: string, frozenAction: unknown, attempt: PolicyRequest, now: number): Promise<ApprovalExecutionResult>;
+}
+
+/** Frozen action presented at spend time: the exact tool + routed input about to execute. Creation (`requestApproval`) must derive the identical shape via `buildToolApprovalFrozenAction`. */
+export function buildToolApprovalFrozenAction(toolName: string, input: unknown): { readonly tool: string; readonly input: unknown } {
+  return { tool: toolName, input };
+}
+
+export interface ToolApprovalAttemptInput {
+  readonly toolName: string;
+  readonly mutationKind: MutationKind;
+  readonly principalId: string;
+  readonly workspaceId: string | undefined;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+}
+
+/**
+ * Deterministic #19 attempt scope derived inside the registry at spend
+ * time (never caller-asserted): agent principal, semantic action mapped
+ * from the mutation kind, tool resource, and the routed workspace/goal
+ * identity. Absent goal/generation stay absent so scope containment
+ * compares drift exactly. An unknown workspace renders as `''`, which
+ * the execution gate refuses as malformed — fail closed, never wildcard.
+ */
+export function buildToolApprovalAttempt(input: ToolApprovalAttemptInput): PolicyRequest {
+  const action: PolicyRequest['action'] = ((): PolicyRequest['action'] => {
+    switch (input.mutationKind) {
+      case 'read': return 'read';
+      case 'bounded_write':
+      case 'replace': return 'edit';
+      case 'delete': return 'delete';
+      case 'execute':
+      case 'opaque_mutation': return 'execute';
+    }
+  })();
+  return {
+    principal: { kind: 'agent', id: input.principalId },
+    action,
+    resource: { kind: 'tool', id: input.toolName },
+    context: {
+      workspaceId: input.workspaceId ?? '',
+      ...(input.goalId === undefined ? {} : { goalId: input.goalId }),
+      ...(input.executionGeneration === undefined ? {} : { executionGeneration: input.executionGeneration }),
+    },
+  };
 }
 
 const HEAVY_CONTEXT_ADMISSION_TOOLS = new Set(['workspace_context', 'workspace_full_scan', 'search_all', 'read_many_files']);
@@ -321,6 +382,7 @@ export class ToolRegistry {
   private readonly activeWorkspaceScopeUnavailableProvider: (() => Promise<WorkspaceScopeUnavailable | null>) | undefined;
   private readonly enforceActiveWorkspaceScope: boolean;
   private readonly hostMutationApprovalProvider: ToolRegistryOptions['hostMutationApprovalProvider'];
+  private readonly approvalExecutionPort: ApprovalExecutionPort | undefined;
   private readonly activityWorkspaceResolver: (cwd: string) => Promise<string | undefined>;
   private readonly shellTaskWorkspaces = new Map<string, string>();
   private readonly shellTaskTargets = new Map<string, string>();
@@ -361,6 +423,7 @@ export class ToolRegistry {
       : async (): Promise<WorkspaceScopeUnavailable | null> => options.activeWorkspaceScopeUnavailableProvider!();
     this.enforceActiveWorkspaceScope = options.activeWorkspaceScopesProvider !== undefined || options.activeWorkspaceScopeProvider !== undefined || options.activeProjectProvider !== undefined;
     this.hostMutationApprovalProvider = options.hostMutationApprovalProvider;
+    this.approvalExecutionPort = options.approvalExecutionPort;
     this.activityWorkspaceResolver = normalizeActivityWorkspaceResolver(services, actor);
     this.maxToolDurationMs = normalizeToolResponseBudget(options.maxToolDurationMs);
     this.maxToolResultBytes = normalizeToolResultBudget(options.maxToolResultBytes, DEFAULT_MAX_TOOL_RESULT_BYTES);
@@ -540,6 +603,21 @@ export class ToolRegistry {
   }
 
   public async invoke(name: string, input: unknown, traceContext?: TraceContext, parentSignal?: AbortSignal): Promise<McpToolResponse> {
+    return this.invokeInternal(name, input, traceContext, parentSignal, undefined);
+  }
+
+  /**
+   * #19 phase 3: execute only after the configured approval port spends
+   * `approvalId` once against the exact frozen action + derived attempt
+   * scope. Substitutes chat/host confirmation only — profile DENY, scope
+   * fences, harness and admission gates still apply, and internal
+   * recursive invokes (e.g. batch) never inherit the approval.
+   */
+  public async invokeApproved(name: string, input: unknown, approvalId: string, traceContext?: TraceContext, parentSignal?: AbortSignal): Promise<McpToolResponse> {
+    return this.invokeInternal(name, input, traceContext, parentSignal, approvalId);
+  }
+
+  private async invokeInternal(name: string, input: unknown, traceContext: TraceContext | undefined, parentSignal: AbortSignal | undefined, approvalId: string | undefined): Promise<McpToolResponse> {
     const profile = this.profileProvider();
     const fullBypass = profile.name === 'full' && this.authorizationModeProvider() === 'full_bypass';
     const authorizationMode: AuthorizationMode = fullBypass ? 'full_bypass' : 'standard';
@@ -569,6 +647,12 @@ export class ToolRegistry {
       if (tool === undefined || !this.isEffectivelyExposed(name)) {
         const response = mapError(appError('INVALID_INPUT', 'Unknown MCP tool'));
         await this.activity.end(callId, 'INVALID_INPUT', Date.now() - started, 'Unknown MCP tool');
+        return response;
+      }
+      if (approvalId !== undefined && this.approvalExecutionPort === undefined) {
+        const message = 'Exact-action approval execution is unavailable; no approval port is configured';
+        const response = mapError(appError('PERMISSION_DENIED', message));
+        await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
         return response;
       }
       const parsed = tool.parse(input);
@@ -686,13 +770,16 @@ export class ToolRegistry {
         && !trustedInternalMemoryRag
         && !policyAllowsScopedDestructive
         && (permissionDecision === 'ASK' || hostApprovalRequired);
-      if (chatConfirmationRequired && !hasExplicitUserConfirmation(activeRoutedInput)) {
+      if (chatConfirmationRequired && approvalId === undefined && !hasExplicitUserConfirmation(activeRoutedInput)) {
         const message = `Mutation requires explicit user confirmation: ${mutationDecision.reason}. Ask the user in chat first, then retry with userConfirmed: true`;
         const response = mapError(appError('PERMISSION_REQUIRED', message, true));
         await this.activity.end(callId, 'PERMISSION_REQUIRED', Date.now() - started, message);
         return response;
       }
+      // A spent #19 approval may substitute ASK confirmation only; a profile
+      // DENY is never overridden by an approval.
       const permissionApproved = permissionDecision === 'ALLOW'
+        || (approvalId !== undefined && permissionDecision === 'ASK')
         || (permissionDecision === 'ASK' && (hasExplicitUserConfirmation(activeRoutedInput) || policyAllowsScopedDestructive));
       if (!permissionApproved) {
         const code = permissionDecision === 'DENY' ? 'PERMISSION_DENIED' : 'PERMISSION_REQUIRED';
@@ -788,7 +875,7 @@ export class ToolRegistry {
         return approvalPreparation.response;
       }
       const approvalExecutionInput = approvalPreparation.value;
-      if (hostApprovalRequired && !policyAllowsScopedDestructive) {
+      if (hostApprovalRequired && !policyAllowsScopedDestructive && approvalId === undefined) {
         if (this.hostMutationApprovalProvider === undefined) {
           const message = 'Host exact-action approval is unavailable for this mutation; use Desktop or a trusted host approval adapter';
           const response = mapError(appError('PERMISSION_DENIED', message));
@@ -833,6 +920,43 @@ export class ToolRegistry {
           await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
           return response;
         }
+      }
+      // #19 spend point: after every registry validation above, before the
+      // mutation fence and dispatch. Consumption is the authority and is
+      // single-use — a refused spend executes nothing and burns nothing
+      // beyond the port's own atomic semantics; a passed spend followed by
+      // a later fence/admission/handler failure is not refunded (fail
+      // closed: re-approval is required, never silent replay).
+      let approvalConsumed = false;
+      if (approvalId !== undefined) {
+        const port = this.approvalExecutionPort;
+        if (port === undefined) {
+          const message = 'Exact-action approval execution is unavailable; no approval port is configured';
+          const response = mapError(appError('PERMISSION_DENIED', message));
+          await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
+          return response;
+        }
+        const principalId = this.sessionId?.trim() || this.actor.sessionId?.trim() || this.actor.clientId?.trim() || 'unified-mpc-agent';
+        const attempt = buildToolApprovalAttempt({
+          toolName: tool.name,
+          mutationKind: mutationDecision.kind,
+          principalId,
+          workspaceId: mutationFenceWorkspaceId,
+          ...(goalLease === undefined ? {} : { goalId: goalLease.goalId, executionGeneration: goalLease.leaseGeneration }),
+        });
+        let spend: ApprovalExecutionResult;
+        try {
+          spend = await port.executeApproved(approvalId, buildToolApprovalFrozenAction(tool.name, approvalExecutionInput), attempt, Date.now());
+        } catch {
+          spend = { ok: false, reason: 'store-failed' };
+        }
+        if (!spend.ok) {
+          const message = `Exact-action approval refused: ${spend.reason}`;
+          const response = mapError(appError('PERMISSION_DENIED', message));
+          await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
+          return response;
+        }
+        approvalConsumed = true;
       }
       if (
         mutationFenceProof !== undefined
@@ -1000,7 +1124,7 @@ export class ToolRegistry {
         fullBypass,
         hostApprovalRequired,
         policyAllowsScopedDestructive,
-        explicitUserConfirmation: hasExplicitUserConfirmation(activeRoutedInput),
+        explicitUserConfirmation: hasExplicitUserConfirmation(activeRoutedInput) || approvalConsumed,
       });
       // A durable task started under a rolling goal keeps the goal and the
       // generation it was started under, so a later reader can tell task

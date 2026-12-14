@@ -81,6 +81,41 @@ describe('approval request record (#19)', () => {
       expect(isValidApprovalRequestRecord(bad)).toBe(false);
     }
   });
+
+  it('accepts and bounds optional blast-radius, reversibility and safeguard analysis', () => {
+    const full = record({
+      blastRadius: ['src/a.ts', 'Dist build output'],
+      reversibility: {
+        canUndo: true,
+        summary: 'The edit can be undone from the goal checkpoint.',
+        recovery: 'Restore the workspace checkpoint.',
+      },
+      safeguards: ['Goal Workspace checkpoint', 'Git worktree isolation'],
+    });
+    expect(isValidApprovalRequestRecord(full)).toBe(true);
+    expect(isValidApprovalRequestRecord(record({
+      reversibility: { canUndo: false, summary: 'Untracked file has no backup.' },
+    }))).toBe(true);
+    for (const bad of [
+      record({ blastRadius: 'many' as never }),
+      record({ blastRadius: Array.from({ length: 9 }, () => 'x') }),
+      record({ blastRadius: ['x'.repeat(513)] }),
+      record({ blastRadius: [7 as never] }),
+      record({ safeguards: 'none' as never }),
+      record({ safeguards: Array.from({ length: 9 }, () => 'x') }),
+      record({ safeguards: ['x'.repeat(513)] }),
+      record({ safeguards: [null as never] }),
+      record({ reversibility: 'reversible' as never }),
+      record({ reversibility: { canUndo: 'yes', summary: 'Maybe.' } as never }),
+      record({ reversibility: { canUndo: true, summary: '' } }),
+      record({ reversibility: { canUndo: true, summary: 'x'.repeat(2049) } }),
+      record({ reversibility: { canUndo: true, summary: 'Ok.', recovery: '' } }),
+      record({ reversibility: { canUndo: true, summary: 'Ok.', recovery: 'x'.repeat(2049) } }),
+      record({ reversibility: null as never }),
+    ]) {
+      expect(isValidApprovalRequestRecord(bad)).toBe(false);
+    }
+  });
 });
 
 describe('canonical frozen-action fingerprint (#19 phase 2)', () => {

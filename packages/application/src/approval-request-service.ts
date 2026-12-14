@@ -6,6 +6,7 @@ import {
   parseApprovalDecisionReply,
   type ApprovalRequestRecord,
   type ApprovalRequestStorePort,
+  type ApprovalReversibility,
   type ApprovalRiskCategory,
   type StoredApprovalRequest,
 } from '@unified-mpc/domain';
@@ -47,6 +48,9 @@ export interface CreateApprovalRequestInput {
   readonly effectSummary: string;
   readonly consequenceSummary: string;
   readonly declineEffect: string;
+  readonly blastRadius?: readonly string[];
+  readonly reversibility?: ApprovalReversibility;
+  readonly safeguards?: readonly string[];
   readonly uncertainty?: readonly string[];
   readonly now: number;
   readonly ttlMs: number;
@@ -126,6 +130,9 @@ export class ApprovalRequestService {
         effectSummary: input.effectSummary,
         consequenceSummary: input.consequenceSummary,
         declineEffect: input.declineEffect,
+        ...(input.blastRadius === undefined ? {} : { blastRadius: input.blastRadius }),
+        ...(input.reversibility === undefined ? {} : { reversibility: input.reversibility }),
+        ...(input.safeguards === undefined ? {} : { safeguards: input.safeguards }),
         ...(input.uncertainty === undefined ? {} : { uncertainty: input.uncertainty }),
         createdAt: input.now,
         expiresAt,

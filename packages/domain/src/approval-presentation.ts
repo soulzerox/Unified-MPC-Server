@@ -170,6 +170,17 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
   const uncertainty = (record.uncertainty ?? [])
     .map((entry) => toProse(entry))
     .filter((entry) => entry.length > 0);
+  const blastRadius = (record.blastRadius ?? [])
+    .map((entry) => toProse(entry))
+    .filter((entry) => entry.length > 0);
+  const safeguards = (record.safeguards ?? [])
+    .map((entry) => toProse(entry))
+    .filter((entry) => entry.length > 0);
+  const reversibility = record.reversibility === undefined ? undefined : {
+    canUndo: record.reversibility.canUndo,
+    summary: toProse(record.reversibility.summary),
+    recovery: record.reversibility.recovery === undefined ? undefined : toProse(record.reversibility.recovery),
+  };
   const target = scope.resource === undefined
     ? undefined
     : scope.action === undefined ? scope.resource : `${scope.resource} (${scope.action})`;
@@ -187,10 +198,13 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
     '',
     'What may be affected?',
     toProse(record.consequenceSummary),
+  ];
+  for (const entry of blastRadius) lines.push(`- ${entry}`);
+  lines.push(
     '',
     'Risk',
     `${CATEGORY_EXPLANATIONS[record.category]} (${record.category})`,
-  ];
+  );
 
   if (uncertainty.length > 0) {
     lines.push('', 'Effect confidence', ...uncertainty.map((entry) => `- ${entry}`));
@@ -200,13 +214,23 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
     lines.push('', 'Effect confidence', '- Unified recorded no effect-confidence limits for this action.');
   }
 
+  lines.push('', 'Can it be undone?');
+  if (reversibility === undefined) {
+    lines.push('Unified has no recorded reversibility analysis for this action. Assume it cannot be undone unless you can recover the affected state yourself.');
+  } else {
+    const label = reversibility.canUndo ? 'Undo: possible' : 'Undo: not possible';
+    lines.push(reversibility.summary.length === 0 ? label : `${label} — ${reversibility.summary}`);
+    if (reversibility.recovery !== undefined && reversibility.recovery.length > 0) {
+      lines.push(`Recovery: ${reversibility.recovery}`);
+    }
+  }
+  lines.push('', 'What protection exists?');
+  if (safeguards.length > 0) {
+    for (const entry of safeguards) lines.push(`- ${entry}`);
+  } else {
+    lines.push('Unified has no recorded safeguard (checkpoint, backup, isolation) for this action. Do not treat approving it as recoverable.');
+  }
   lines.push(
-    '',
-    'Can it be undone?',
-    'Unified has no recorded reversibility analysis for this action. Assume it cannot be undone unless you can recover the affected state yourself.',
-    '',
-    'What protection exists?',
-    'Unified has no recorded safeguard (checkpoint, backup, isolation) for this action. Do not treat approving it as recoverable.',
     '',
     'If you do not approve',
     toProse(record.declineEffect),

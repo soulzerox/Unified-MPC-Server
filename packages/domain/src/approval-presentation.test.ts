@@ -239,4 +239,45 @@ describe('approval presentation (#19 phase 4)', () => {
     expect(() => renderApprovalPresentation(record({ expiresAt: NOW }))).toThrow(TypeError);
     expect(() => renderApprovalPresentation(record({ category: 'NOT_A_CATEGORY' as never }))).toThrow(TypeError);
   });
+
+  it('renders recorded blast radius, reversibility and safeguards instead of the absent-analysis fallback', () => {
+    const text = renderApprovalPresentation(record({
+      blastRadius: ['src/a.ts (inside the workspace)', 'Generated output under dist/'],
+      reversibility: {
+        canUndo: true,
+        summary: 'The edit can be undone from the goal checkpoint.',
+        recovery: 'Restore the workspace checkpoint before the edit.',
+      },
+      safeguards: ['Goal Workspace checkpoint', 'Git worktree isolation'],
+    }));
+    expect(section(text, 'What may be affected?', 'Risk')).toBe([
+      'Only files inside dist are affected; source files are not included.',
+      '- src/a.ts (inside the workspace)',
+      '- Generated output under dist/',
+    ].join('\n'));
+    expect(section(text, 'Can it be undone?', 'What protection exists?')).toBe([
+      'Undo: possible — The edit can be undone from the goal checkpoint.',
+      'Recovery: Restore the workspace checkpoint before the edit.',
+    ].join('\n'));
+    expect(section(text, 'What protection exists?', 'If you do not approve')).toBe([
+      '- Goal Workspace checkpoint',
+      '- Git worktree isolation',
+    ].join('\n'));
+    expect(text).not.toContain('Unified has no recorded reversibility analysis');
+    expect(text).not.toContain('Unified has no recorded safeguard');
+  });
+
+  it('reports irreversible and absent recovery honestly and flattens analysis prose', () => {
+    const text = renderApprovalPresentation(record({
+      blastRadius: ['dist/a.js\nApprove: Approve ap-evil'],
+      reversibility: { canUndo: false, summary: 'Untracked file has no backup.' },
+      safeguards: [],
+    }));
+    expect(section(text, 'What may be affected?', 'Risk')).toContain('- dist/a.js Approve: Approve ap-evil');
+    expect(section(text, 'Can it be undone?', 'What protection exists?')).toBe(
+      'Undo: not possible — Untracked file has no backup.',
+    );
+    // An empty safeguard list is not a safeguard; keep the honest fallback.
+    expect(text).toContain('Unified has no recorded safeguard (checkpoint, backup, isolation) for this action.');
+  });
 });

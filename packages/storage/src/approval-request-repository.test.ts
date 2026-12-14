@@ -163,4 +163,26 @@ describe('SqliteApprovalRequestRepository (#19)', () => {
     expect(ids[0]).toBe(`ap-${MAX_PENDING_APPROVAL_IDS + 4}`);
     expect(ids).not.toContain('ap-0');
   });
+
+  it('round-trips and replays the optional blast-radius, reversibility and safeguard analysis', async (): Promise<void> => {
+    const { repository } = await setup();
+    const analysis = {
+      blastRadius: ['dist/a.js (inside the workspace)'],
+      reversibility: {
+        canUndo: false,
+        summary: 'Generated build output can be recreated by the build command.',
+        recovery: 'Run the documented build command.',
+      },
+      safeguards: ['Goal Workspace checkpoint'],
+    };
+    const record = requestRecord(analysis);
+    await expect(repository.createPending(record)).resolves.toBe(true);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject(analysis);
+    // Same record again replays as pending; changed analysis is a different frozen record.
+    await expect(repository.createPending(record)).resolves.toBe(true);
+    await expect(repository.createPending(requestRecord({
+      ...analysis,
+      blastRadius: ['dist/a.js and dist/b.js'],
+    }))).resolves.toBe(false);
+  });
 });

@@ -1,12 +1,15 @@
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import {
   appError,
   classifyWorkspaceSourceEvidence,
   err,
+  MAX_APPROVAL_SUMMARY_LENGTH as MAX_APPROVAL_RECORD_SUMMARY_LENGTH,
   ok,
   type CommandSpec,
   type GoalLeaseProof,
   type AppError,
+  type ApprovalRiskCategory,
   type InvocationAuthorization,
   type InvocationAuthorizationMode,
   type InvocationAuthorizationSource,
@@ -16,7 +19,7 @@ import {
 } from '@unified-mpc/domain';
 import { classifySecretMaterial } from '@unified-mpc/code-intelligence';
 import { z } from 'zod';
-import { WORKSPACE_RESUME_DEFAULT_LIMIT, redactDiagnosticText, sanitizeException, type DiagnosticLogger, type FileActor, type WorkspaceResumeSnapshot } from '@unified-mpc/application';
+import { WORKSPACE_RESUME_DEFAULT_LIMIT, redactDiagnosticText, sanitizeException, type CreateApprovalRequestInput, type CreatedApprovalRequest, type DiagnosticLogger, type FileActor, type WorkspaceResumeSnapshot } from '@unified-mpc/application';
 import type { ActivityTargetDetail } from '@unified-mpc/audit';
 import { CAPABILITY_ACTIVE_WORKSPACE_ROOT_METADATA_KEY, CAPABILITY_GOAL_CORRELATION_METADATA_KEY, withCapabilityGoalCorrelation } from '@unified-mpc/capabilities';
 import { DefaultPermissionEngine, permissionProfiles, type ApprovalExecutionResult, type PermissionProfile, type PolicyRequest } from '@unified-mpc/permissions';
@@ -194,6 +197,17 @@ export interface ToolRegistryOptions {
    * port before dispatch instead of accepting chat/host confirmation.
    */
   readonly approvalExecutionPort?: ApprovalExecutionPort;
+  /**
+   * #19 create-side seam (e.g. `ApprovalRequestService`). Opt-in: absent,
+   * ASK/host confirmation keeps the legacy chat/host flow. Present, a
+   * mutation needing chat/host confirmation (and lacking explicit chat
+   * confirmation) creates a pending approval at the exact-action point
+   * and returns `PERMISSION_REQUIRED` with the approval payload instead
+   * of executing or prompting the host.
+   */
+  readonly approvalRequestCreationPort?: ApprovalRequestCreationPort;
+  /** Pending-approval lifetime for registry-created requests. Service-validated; invalid values fail closed at creation. */
+  readonly approvalRequestTtlMs?: number;
   /** Exposes quota-consuming Codex delegation tools. Disabled unless explicitly enabled. */
   readonly codexToolsEnabled?: boolean;
   /** Current persisted global Ponytail coding policy. Missing or invalid values fail safely to OFF. */
@@ -259,6 +273,25 @@ export interface HostMutationApprovalRequest {
  */
 export interface ApprovalExecutionPort {
   executeApproved(approvalId: string, frozenAction: unknown, attempt: PolicyRequest, now: number): Promise<ApprovalExecutionResult>;
+}
+
+/** #19 create-side seam: persist one pending approval for an exact action. Structural — `ApprovalRequestService` satisfies it. */
+export interface ApprovalRequestCreationPort {
+  requestApproval(input: CreateApprovalRequestInput): Promise<CreatedApprovalRequest | null>;
+}
+
+export const DEFAULT_TOOL_APPROVAL_REQUEST_TTL_MS = 900_000;
+
+/** Conservative semantic risk category for a registry-created approval. Unknown/opaque effects classify high, never safe. */
+export function buildToolApprovalRiskCategory(mutationKind: MutationKind): ApprovalRiskCategory {
+  switch (mutationKind) {
+    case 'read': return 'SAFE_READ';
+    case 'bounded_write':
+    case 'replace': return 'BOUNDED_MUTATION';
+    case 'delete': return 'DESTRUCTIVE_FILE';
+    case 'execute':
+    case 'opaque_mutation': return 'UNKNOWN_HIGH_RISK';
+  }
 }
 
 /** Frozen action presented at spend time: the exact tool + routed input about to execute. Creation (`requestApproval`) must derive the identical shape via `buildToolApprovalFrozenAction`. */
@@ -384,6 +417,8 @@ export class ToolRegistry {
   private readonly enforceActiveWorkspaceScope: boolean;
   private readonly hostMutationApprovalProvider: ToolRegistryOptions['hostMutationApprovalProvider'];
   private readonly approvalExecutionPort: ApprovalExecutionPort | undefined;
+  private readonly approvalRequestCreationPort: ApprovalRequestCreationPort | undefined;
+  private readonly approvalRequestTtlMs: number;
   private readonly activityWorkspaceResolver: (cwd: string) => Promise<string | undefined>;
   private readonly shellTaskWorkspaces = new Map<string, string>();
   private readonly shellTaskTargets = new Map<string, string>();
@@ -425,6 +460,8 @@ export class ToolRegistry {
     this.enforceActiveWorkspaceScope = options.activeWorkspaceScopesProvider !== undefined || options.activeWorkspaceScopeProvider !== undefined || options.activeProjectProvider !== undefined;
     this.hostMutationApprovalProvider = options.hostMutationApprovalProvider;
     this.approvalExecutionPort = options.approvalExecutionPort;
+    this.approvalRequestCreationPort = options.approvalRequestCreationPort;
+    this.approvalRequestTtlMs = options.approvalRequestTtlMs ?? DEFAULT_TOOL_APPROVAL_REQUEST_TTL_MS;
     this.activityWorkspaceResolver = normalizeActivityWorkspaceResolver(services, actor);
     this.maxToolDurationMs = normalizeToolResponseBudget(options.maxToolDurationMs);
     this.maxToolResultBytes = normalizeToolResultBudget(options.maxToolResultBytes, DEFAULT_MAX_TOOL_RESULT_BYTES);
@@ -542,7 +579,10 @@ export class ToolRegistry {
       return true;
     });
     const exposedBatchTools = batchTools({
-      invoke: (name, input, signal) => this.invoke(name, input, undefined, signal),
+      // Recursive batch children never create or spend approvals: each
+      // subcall keeps the legacy chat/host flow, so no orphan pending
+      // records are buried inside a batch result.
+      invoke: (name, input, signal) => this.invokeInternal(name, input, undefined, signal, undefined, true),
       describe: (name) => exposedAllBaseTools.find((tool) => tool.name === name),
     }).map((tool) => withToolEnvelopes(tool));
     this.allTools = [...exposedAllBaseTools, ...exposedBatchTools];
@@ -604,7 +644,7 @@ export class ToolRegistry {
   }
 
   public async invoke(name: string, input: unknown, traceContext?: TraceContext, parentSignal?: AbortSignal): Promise<McpToolResponse> {
-    return this.invokeInternal(name, input, traceContext, parentSignal, undefined);
+    return this.invokeInternal(name, input, traceContext, parentSignal, undefined, false);
   }
 
   /**
@@ -618,10 +658,10 @@ export class ToolRegistry {
    * internal recursive invokes (e.g. batch) never inherit the approval.
    */
   public async invokeApproved(name: string, input: unknown, approvalId: string, traceContext?: TraceContext, parentSignal?: AbortSignal): Promise<McpToolResponse> {
-    return this.invokeInternal(name, input, traceContext, parentSignal, approvalId);
+    return this.invokeInternal(name, input, traceContext, parentSignal, approvalId, false);
   }
 
-  private async invokeInternal(name: string, input: unknown, traceContext: TraceContext | undefined, parentSignal: AbortSignal | undefined, approvalId: string | undefined): Promise<McpToolResponse> {
+  private async invokeInternal(name: string, input: unknown, traceContext: TraceContext | undefined, parentSignal: AbortSignal | undefined, approvalId: string | undefined, approvalCreationSuppressed: boolean): Promise<McpToolResponse> {
     const profile = this.profileProvider();
     const fullBypass = profile.name === 'full' && this.authorizationModeProvider() === 'full_bypass';
     const authorizationMode: AuthorizationMode = fullBypass ? 'full_bypass' : 'standard';
@@ -774,7 +814,7 @@ export class ToolRegistry {
         && !trustedInternalMemoryRag
         && !policyAllowsScopedDestructive
         && (permissionDecision === 'ASK' || hostApprovalRequired);
-      if (chatConfirmationRequired && approvalId === undefined && !hasExplicitUserConfirmation(activeRoutedInput)) {
+      if (chatConfirmationRequired && approvalId === undefined && this.approvalRequestCreationPort === undefined && !hasExplicitUserConfirmation(activeRoutedInput)) {
         const message = `Mutation requires explicit user confirmation: ${mutationDecision.reason}. Ask the user in chat first, then retry with userConfirmed: true`;
         const response = mapError(appError('PERMISSION_REQUIRED', message, true));
         await this.activity.end(callId, 'PERMISSION_REQUIRED', Date.now() - started, message);
@@ -784,6 +824,7 @@ export class ToolRegistry {
       // DENY is never overridden by an approval.
       const permissionApproved = permissionDecision === 'ALLOW'
         || (approvalId !== undefined && permissionDecision === 'ASK')
+        || (this.approvalRequestCreationPort !== undefined && approvalId === undefined && !approvalCreationSuppressed && permissionDecision === 'ASK')
         || (permissionDecision === 'ASK' && (hasExplicitUserConfirmation(activeRoutedInput) || policyAllowsScopedDestructive));
       if (!permissionApproved) {
         const code = permissionDecision === 'DENY' ? 'PERMISSION_DENIED' : 'PERMISSION_REQUIRED';
@@ -879,6 +920,60 @@ export class ToolRegistry {
         return approvalPreparation.response;
       }
       const approvalExecutionInput = approvalPreparation.value;
+      // #19 create point: same post-preparation input the spend side
+      // freezes, so a created fingerprint can match at spend time. Only
+      // when a chat/host prompt would otherwise fire and no explicit chat
+      // confirmation was given; creation refusal fails closed here and
+      // never falls back to executing or prompting the host in this call.
+      if (this.approvalRequestCreationPort !== undefined && approvalId === undefined && !approvalCreationSuppressed
+        && chatConfirmationRequired && !hasExplicitUserConfirmation(activeRoutedInput)) {
+        const category = buildToolApprovalRiskCategory(mutationDecision.kind);
+        const effectSummary = summarizeMutationForApproval(tool.name, approvalExecutionInput, activeWorkspaceScope);
+        const declineEffect = 'If denied, this exact action will not execute; the agent may try a safer alternative or stop this step.';
+        const uncertainty = (mutationDecision.kind === 'execute' || mutationDecision.kind === 'opaque_mutation')
+          ? ['System-derived effect confidence is limited for this action; Unified cannot bound every effect before execution.']
+          : undefined;
+        let created: CreatedApprovalRequest | null = null;
+        try {
+          created = await this.approvalRequestCreationPort.requestApproval({
+            id: `ap_${randomUUID()}`,
+            workspaceId: mutationFenceWorkspaceId ?? '',
+            ...(goalLease === undefined ? {} : { goalId: goalLease.goalId }),
+            category,
+            frozenAction: buildToolApprovalFrozenAction(tool.name, approvalExecutionInput),
+            scope: this.buildCurrentApprovalAttempt(tool.name, mutationDecision.kind, mutationFenceWorkspaceId, goalLease),
+            effectSummary: boundedApprovalRecordSummary(effectSummary),
+            consequenceSummary: boundedApprovalRecordSummary(mutationDecision.reason),
+            declineEffect,
+            ...(uncertainty === undefined ? {} : { uncertainty }),
+            now: Date.now(),
+            ttlMs: this.approvalRequestTtlMs,
+          });
+        } catch {
+          created = null;
+        }
+        if (created === null) {
+          const message = 'Approval request could not be created for this mutation';
+          const response = mapError(appError('PERMISSION_REQUIRED', message, true));
+          await this.activity.end(callId, 'PERMISSION_REQUIRED', Date.now() - started, message);
+          return response;
+        }
+        const message = `Approval required (${created.approvalId}): ${effectSummary} Decide this exact action, then retry via invokeApproved with approvalId ${created.approvalId}.`;
+        const response = mapError(appError('PERMISSION_REQUIRED', message, true, {
+          approval: {
+            approvalId: created.approvalId,
+            actionFingerprint: created.actionFingerprint,
+            tool: tool.name,
+            category,
+            effectSummary,
+            consequenceSummary: mutationDecision.reason,
+            declineEffect,
+            ...(uncertainty === undefined ? {} : { uncertainty }),
+          },
+        }));
+        await this.activity.end(callId, 'PERMISSION_REQUIRED', Date.now() - started, message);
+        return response;
+      }
       if (hostApprovalRequired && !policyAllowsScopedDestructive && approvalId === undefined) {
         if (this.hostMutationApprovalProvider === undefined) {
           const message = 'Host exact-action approval is unavailable for this mutation; use Desktop or a trusted host approval adapter';
@@ -946,17 +1041,7 @@ export class ToolRegistry {
           await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
           return response;
         }
-        // Blank stays blank: the execution gate refuses a blank principal
-        // as malformed instead of collapsing identity-less registries onto
-        // one shared principal (same fail-closed rule as workspaceId '').
-        const principalId = this.sessionId?.trim() || this.actor.sessionId?.trim() || this.actor.clientId?.trim() || '';
-        const attempt = buildToolApprovalAttempt({
-          toolName: tool.name,
-          mutationKind: mutationDecision.kind,
-          principalId,
-          workspaceId: mutationFenceWorkspaceId,
-          ...(goalLease === undefined ? {} : { goalId: goalLease.goalId, executionGeneration: goalLease.leaseGeneration }),
-        });
+        const attempt = this.buildCurrentApprovalAttempt(tool.name, mutationDecision.kind, mutationFenceWorkspaceId, goalLease);
         approvalAttempt = attempt;
         let spend: ApprovalExecutionResult;
         try {
@@ -2652,6 +2737,23 @@ export class ToolRegistry {
     }
   }
 
+  // Blank stays blank: the execution gate refuses a blank principal as
+  // malformed instead of collapsing identity-less registries onto one
+  // shared principal (same fail-closed rule as workspaceId '').
+  private resolveApprovalPrincipalId(): string {
+    return this.sessionId?.trim() || this.actor.sessionId?.trim() || this.actor.clientId?.trim() || '';
+  }
+
+  private buildCurrentApprovalAttempt(toolName: string, mutationKind: MutationKind, workspaceId: string | undefined, goalLease: GoalLeaseProof | undefined): PolicyRequest {
+    return buildToolApprovalAttempt({
+      toolName,
+      mutationKind,
+      principalId: this.resolveApprovalPrincipalId(),
+      workspaceId,
+      ...(goalLease === undefined ? {} : { goalId: goalLease.goalId, executionGeneration: goalLease.leaseGeneration }),
+    });
+  }
+
   private async prepareApprovalInput(toolName: string, input: unknown): Promise<ApprovalPreparation> {
     const kind = projectCommandKind(toolName);
     if (kind === undefined) return { ok: true, value: input };
@@ -3788,6 +3890,18 @@ function summarizeMutationForApproval(toolName: string, input: unknown, activeWo
 
 function boundedApprovalSummary(lines: readonly string[]): string {
   return redactApprovalSummary(lines.join('\n')).slice(0, MAX_APPROVAL_SUMMARY_LENGTH);
+}
+
+/**
+ * #19: the approval record has its own (smaller) text cap and the store
+ * refuses an oversized record, so a created request must carry a bounded
+ * copy of the registry summary instead of failing creation for large
+ * actions.
+ */
+function boundedApprovalRecordSummary(value: string): string {
+  return value.length <= MAX_APPROVAL_RECORD_SUMMARY_LENGTH
+    ? value
+    : `${value.slice(0, MAX_APPROVAL_RECORD_SUMMARY_LENGTH - 3)}...`;
 }
 
 function appendApprovalValue(lines: string[], label: string, value: string | undefined): void { if (value !== undefined) lines.push(`${label} = ${value}`); }

@@ -4,14 +4,14 @@ import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { appError, err, ok } from '@unified-mpc/domain';
+import { appError, err, ok, type ApprovalRequestRecord, type ApprovalRequestStorePort, type StoredApprovalRequest } from '@unified-mpc/domain';
 import { LocalCapabilityService, ShellCapabilityBackend } from '@unified-mpc/capabilities';
 import { permissionProfiles, type ApprovalExecutionResult, type PermissionProfile } from '@unified-mpc/permissions';
 import { ResourceAdmissionController } from '@unified-mpc/workspace';
 import { DEFAULT_DESTRUCTIVE_AUTO_APPROVAL_POLICY, type DestructiveAutoApprovalPolicy, type ToolAvailabilitySnapshot } from '@unified-mpc/shared';
 import type { ActivitySinkEvent } from './activity-tracker.js';
-import { buildToolApprovalAttempt, MANDATORY_HARNESS_TOOL_NAMES, ToolRegistry, type ApprovalExecutionPort, type McpApplicationServices, type ToolRegistryOptions, type WorkspaceScope } from './tool-registry.js';
-import { GoalRequestCancellationService } from '@unified-mpc/application';
+import { buildToolApprovalAttempt, buildToolApprovalRiskCategory, MANDATORY_HARNESS_TOOL_NAMES, ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type ToolRegistryOptions, type WorkspaceScope } from './tool-registry.js';
+import { ApprovalRequestService, GoalRequestCancellationService } from '@unified-mpc/application';
 import { CODEX_TOOL_NAMES } from './tools/codex-tools.js';
 import { isAdvertisedDeliveryState } from './tool-delivery-contract.js';
 import { UPGRADE_TOOL_CATALOG } from './upgrade-catalog.js';
@@ -1498,6 +1498,210 @@ describe('MCP tool registry', () => {
     expect(batched.isError).not.toBe(true);
     expect(reads).toBe(1);
     expect(spends).toBe(0);
+  });
+
+  it('creates a pending approval on ASK and spends it exactly once through the real service (#19 phase 3)', async () => {
+    const store = new (class implements ApprovalRequestStorePort {
+      private readonly records = new Map<string, StoredApprovalRequest>();
+      public async createPending(record: ApprovalRequestRecord): Promise<boolean> {
+        if (this.records.has(record.id)) return false;
+        this.records.set(record.id, { ...record, state: 'pending', decidedAt: null, consumedAt: null });
+        return true;
+      }
+      public async getById(id: string): Promise<StoredApprovalRequest | null> { return this.records.get(id) ?? null; }
+      public async decide(id: string, decision: 'approved' | 'denied', now: number): Promise<boolean> {
+        const record = this.records.get(id);
+        if (record === undefined || record.state !== 'pending' || record.expiresAt <= now) return false;
+        this.records.set(id, { ...record, state: decision, decidedAt: now });
+        return true;
+      }
+      public async consume(id: string, actionFingerprint: string, now: number): Promise<boolean> {
+        const record = this.records.get(id);
+        if (record === undefined || record.state !== 'approved' || record.consumedAt !== null || record.expiresAt <= now || record.actionFingerprint !== actionFingerprint) return false;
+        this.records.set(id, { ...record, state: 'consumed', consumedAt: now });
+        return true;
+      }
+      public async expirePending(now: number): Promise<number> {
+        let swept = 0;
+        for (const [id, record] of this.records) {
+          if (record.state === 'pending' && record.expiresAt <= now) { this.records.set(id, { ...record, state: 'expired' }); swept += 1; }
+        }
+        return swept;
+      }
+    })();
+    const service = new ApprovalRequestService(store);
+    let executed = 0;
+    const hostApproval = vi.fn(async (): Promise<boolean> => true);
+    const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      hostMutationApprovalProvider: hostApproval,
+      approvalExecutionPort: service,
+      approvalRequestCreationPort: service,
+    });
+    const exactInput = { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] };
+
+    const pending = await registry.invoke('git', exactInput);
+    expect(pending).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(executed).toBe(0);
+    expect(hostApproval).not.toHaveBeenCalled();
+    const details = (pending.structuredContent as { error: { details?: { approval?: { approvalId: unknown; actionFingerprint: unknown; tool: unknown; category: unknown } } } }).error.details?.approval;
+    expect(details).toMatchObject({ tool: 'git', category: 'BOUNDED_MUTATION' });
+    expect(details?.actionFingerprint).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
+    const approvalId = details?.approvalId;
+    expect(typeof approvalId).toBe('string');
+    if (typeof approvalId !== 'string') return;
+
+    const stored = await store.getById(approvalId);
+    expect(stored?.state).toBe('pending');
+    expect(JSON.parse(stored!.frozenActionJson)).toMatchObject({ tool: 'git', input: exactInput });
+    expect(JSON.parse(stored!.scopeJson)).toMatchObject({
+      principal: { kind: 'agent', id: 'client-1' }, action: 'edit', resource: { kind: 'tool', id: 'git' }, context: { workspaceId: 'workspace-1' },
+    });
+    expect(stored!.effectSummary.length).toBeGreaterThan(0);
+    expect(stored!.consequenceSummary.length).toBeGreaterThan(0);
+    expect(stored!.declineEffect.length).toBeGreaterThan(0);
+
+    // Not decided yet: spend refuses and consumes nothing.
+    await expect(registry.invokeApproved('git', exactInput, approvalId))
+      .resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(executed).toBe(0);
+
+    expect(await service.decideApproval(approvalId, 'approved', Date.now())).toBe(true);
+
+    // Mutated action after approval: fingerprint mismatch, still unconsumed.
+    await expect(registry.invokeApproved('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/other.ts'] }, approvalId))
+      .resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(executed).toBe(0);
+
+    const spent = await registry.invokeApproved('git', exactInput, approvalId);
+    expect(spent.isError).not.toBe(true);
+    expect(executed).toBe(1);
+
+    // Single-use: replay refuses.
+    await expect(registry.invokeApproved('git', exactInput, approvalId))
+      .resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(executed).toBe(1);
+  });
+
+  it('fails closed when approval creation is refused and keeps the legacy flow without a creation port (#19 phase 3)', async () => {
+    let executed = 0;
+    const git = { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } };
+    const refusingPort: ApprovalRequestCreationPort = {
+      async requestApproval(): Promise<null> { return null; },
+    };
+    const refusing = new ToolRegistry({ git }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      hostMutationApprovalProvider: approveMutation,
+      approvalRequestCreationPort: refusingPort,
+    });
+    const refused = await refusing.invoke('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] });
+    expect(refused).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(JSON.stringify(refused.structuredContent)).toContain('could not be created');
+    expect(executed).toBe(0);
+
+    const throwingPort: ApprovalRequestCreationPort = {
+      async requestApproval(): Promise<never> { throw new Error('store exploded'); },
+    };
+    const throwing = new ToolRegistry({ git }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      hostMutationApprovalProvider: approveMutation,
+      approvalRequestCreationPort: throwingPort,
+    });
+    const thrown = await throwing.invoke('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] });
+    expect(thrown).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(JSON.stringify(thrown.structuredContent)).toContain('could not be created');
+    expect(JSON.stringify(thrown.structuredContent)).not.toContain('store exploded');
+    expect(executed).toBe(0);
+
+    const legacy = new ToolRegistry({ git }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      hostMutationApprovalProvider: approveMutation,
+    });
+    const legacyResponse = await legacy.invoke('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] });
+    expect(legacyResponse).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(JSON.stringify(legacyResponse.structuredContent)).toContain('userConfirmed: true');
+    expect((legacyResponse.structuredContent as { error: Record<string, unknown> }).error).not.toHaveProperty('details');
+    expect(executed).toBe(0);
+    expect(buildToolApprovalRiskCategory('opaque_mutation')).toBe('UNKNOWN_HIGH_RISK');
+    expect(buildToolApprovalRiskCategory('delete')).toBe('DESTRUCTIVE_FILE');
+  });
+
+  it('never creates approvals for recursive batch subcalls (#19 phase 3)', async () => {
+    let executed = 0;
+    let creations = 0;
+    const countingPort: ApprovalRequestCreationPort = {
+      async requestApproval(): Promise<null> { creations += 1; return null; },
+    };
+    const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      // Denying host: a suppressed subcall must follow the legacy host flow
+      // (denied here), never the creation port.
+      hostMutationApprovalProvider: async (): Promise<boolean> => false,
+      approvalRequestCreationPort: countingPort,
+    });
+    const batched = await registry.invoke('tool_batch', { calls: [
+      { id: 'mut', tool: 'git', arguments: { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] } },
+    ] });
+    expect(batched.isError).not.toBe(true);
+    expect(batched.structuredContent).toMatchObject({ results: [
+      { id: 'mut', status: 'failed', error: { code: 'PERMISSION_DENIED' } },
+    ] });
+    expect(creations).toBe(0);
+    expect(executed).toBe(0);
+  });
+
+  it('keeps the legacy chat refusal for recursive batch subcalls without a creation port (#19 phase 3)', async () => {
+    let executed = 0;
+    const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
+      // Full profile makes the DANGEROUS subcall an ordinary profile ALLOW;
+      // only the always-confirm rule keeps it interactive, which a suppressed
+      // subcall must not lose.
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      hostMutationApprovalProvider: approveMutation,
+    });
+    const batched = await registry.invoke('tool_batch', { calls: [
+      { id: 'destructive', tool: 'git', arguments: { workspaceId: 'workspace-1', args: ['clean', '-fd'] } },
+    ] });
+    expect(batched.isError).not.toBe(true);
+    expect(batched.structuredContent).toMatchObject({ results: [
+      { id: 'destructive', status: 'failed', error: { code: 'PERMISSION_REQUIRED' } },
+    ] });
+    expect(JSON.stringify(batched.structuredContent)).toContain('userConfirmed: true');
+    expect(executed).toBe(0);
+  });
+
+  it('skips approval creation when the caller already confirmed explicitly (#19 phase 3)', async () => {
+    let executed = 0;
+    let creations = 0;
+    const port: ApprovalRequestCreationPort = {
+      async requestApproval(): Promise<null> { creations += 1; return null; },
+    };
+    const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      hostMutationApprovalProvider: approveMutation,
+      approvalRequestCreationPort: port,
+    });
+    const confirmed = await registry.invoke('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'], userConfirmed: true });
+    expect(confirmed.isError).not.toBe(true);
+    expect(executed).toBe(1);
+    expect(creations).toBe(0);
+  });
+
+  it('never creates an approval when the profile denies the tool (#19 phase 3)', async () => {
+    let executed = 0;
+    let creations = 0;
+    const port: ApprovalRequestCreationPort = {
+      async requestApproval(): Promise<null> { creations += 1; return null; },
+    };
+    const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.safe,
+      hostMutationApprovalProvider: approveMutation,
+      approvalRequestCreationPort: port,
+    });
+    const denied = await registry.invoke('git', { workspaceId: 'workspace-1', args: ['clean', '-fd'] });
+    expect(denied).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(creations).toBe(0);
+    expect(executed).toBe(0);
   });
 
   it('allows only scoped delete_file to bypass chat confirmation when the AI delete policy is enabled', async () => {

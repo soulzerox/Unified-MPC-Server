@@ -286,14 +286,23 @@ export function isPhaseDecidedMutation(toolName: string): boolean {
   return !DELEGATED_EFFECT_TOOLS.has(toolName);
 }
 
-export function codeMutationPaths(toolName: string, input: unknown): readonly string[] {
+/**
+ * Every path the request names, in request order and unfiltered: the mutate
+ * gate narrows this to development artifacts for its own purposes, while the
+ * approval record reports what the action would actually touch.
+ */
+export function requestNamedPaths(toolName: string, input: unknown): readonly string[] {
   if (!isRecord(input)) return [];
   const extract = isPathExtractorTool(toolName) ? PATH_EXTRACTORS[toolName] : undefined;
   if (extract === undefined) return [];
   const paths: string[] = [];
   const push = (value: unknown): void => { if (typeof value === 'string' && value.trim().length > 0) paths.push(value.trim()); };
   extract(input, push);
-  return paths.filter(isDevelopmentArtifactPath);
+  return paths;
+}
+
+export function codeMutationPaths(toolName: string, input: unknown): readonly string[] {
+  return requestNamedPaths(toolName, input).filter(isDevelopmentArtifactPath);
 }
 
 export function isDevelopmentArtifactPath(value: string): boolean {

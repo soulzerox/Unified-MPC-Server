@@ -1,0 +1,213 @@
+import { describe, expect, it } from 'vitest';
+import {
+  type ApprovalRequestRecord,
+  type ApprovalRequestStorePort,
+  type StoredApprovalRequest,
+} from '@unified-mpc/domain';
+import type { PolicyRequest } from '@unified-mpc/permissions';
+import {
+  ApprovalRequestService,
+  type ApprovalLifecycleEvent,
+  type CreateApprovalRequestInput,
+} from './approval-request-service.js';
+
+const WORKSPACE = 'ws-lifecycle-events';
+const NOW = 1_780_000_000_000;
+const LATER = NOW + 1_000;
+
+class MemoryStore implements ApprovalRequestStorePort {
+  public readonly records = new Map<string, StoredApprovalRequest>();
+  public async createPending(record: ApprovalRequestRecord): Promise<boolean> {
+    if (this.records.has(record.id)) return false;
+    this.records.set(record.id, { ...record, state: 'pending', decidedAt: null, consumedAt: null });
+    return true;
+  }
+  public async getById(id: string): Promise<StoredApprovalRequest | null> { return this.records.get(id) ?? null; }
+  public async decide(id: string, decision: 'approved' | 'denied', now: number): Promise<boolean> {
+    const record = this.records.get(id);
+    if (record === undefined || record.state !== 'pending' || record.expiresAt <= now) return false;
+    this.records.set(id, { ...record, state: decision, decidedAt: now });
+    return true;
+  }
+  public async consume(id: string, actionFingerprint: string, now: number): Promise<boolean> {
+    const record = this.records.get(id);
+    if (record === undefined || record.state !== 'approved' || record.consumedAt !== null
+      || record.expiresAt <= now || record.actionFingerprint !== actionFingerprint) return false;
+    this.records.set(id, { ...record, state: 'consumed', consumedAt: now });
+    return true;
+  }
+  public async expirePending(now: number): Promise<number> {
+    let swept = 0;
+    for (const [id, record] of this.records) {
+      if (record.state === 'pending' && record.expiresAt <= now) {
+        this.records.set(id, { ...record, state: 'expired' });
+        swept += 1;
+      }
+    }
+    return swept;
+  }
+  public async listPendingIds(workspaceId: string): Promise<readonly string[]> {
+    return [...this.records.values()].filter((record) => record.workspaceId === workspaceId && record.state === 'pending').map((record) => record.id);
+  }
+}
+
+function scope(): PolicyRequest {
+  return {
+    principal: { kind: 'agent', id: 'agent-1' },
+    action: 'delete',
+    resource: { kind: 'file', id: 'dist/a.js' },
+    context: { workspaceId: WORKSPACE, goalId: 'goal-1' },
+  };
+}
+
+function createInput(overrides: Partial<CreateApprovalRequestInput> = {}): CreateApprovalRequestInput {
+  return {
+    id: 'ap-1',
+    workspaceId: WORKSPACE,
+    goalId: 'goal-1',
+    category: 'DESTRUCTIVE_FILE',
+    frozenAction: { tool: 'delete_file', input: { path: 'dist/a.js' } },
+    scope: scope(),
+    effectSummary: 'delete dist/a.js',
+    consequenceSummary: 'removes a generated file',
+    declineEffect: 'nothing changes',
+    blastRadius: ['dist/a.js'],
+    now: NOW,
+    ttlMs: 60_000,
+    ...overrides,
+  };
+}
+
+function service(store: ApprovalRequestStorePort, events: ApprovalLifecycleEvent[], throwOnRecord = false): ApprovalRequestService {
+  return new ApprovalRequestService(store, {
+    eventSink: {
+      record(event): void {
+        events.push(event);
+        if (throwOnRecord) throw new Error('sink unavailable');
+      },
+    },
+  });
+}
+
+describe('approval lifecycle events (#19 §20)', () => {
+  it('emits requested with identity but no action body or human summaries', async () => {
+    const store = new MemoryStore();
+    const events: ApprovalLifecycleEvent[] = [];
+    const created = await service(store, events).requestApproval(createInput());
+    expect(created).not.toBeNull();
+    expect(events).toEqual([{
+      type: 'requested',
+      at: NOW,
+      approvalId: 'ap-1',
+      workspaceId: WORKSPACE,
+      goalId: 'goal-1',
+      category: 'DESTRUCTIVE_FILE',
+      actionFingerprint: created?.actionFingerprint,
+    }]);
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain('delete dist/a.js');
+    expect(serialized).not.toContain('dist/a.js');
+  });
+
+  it('emits nothing when creation is refused', async () => {
+    const store = new MemoryStore();
+    const events: ApprovalLifecycleEvent[] = [];
+    const duplicate = await service(store, events).requestApproval(createInput());
+    expect(duplicate).not.toBeNull();
+    events.length = 0;
+    expect(await service(store, events).requestApproval(createInput())).toBeNull();
+    expect(events).toEqual([]);
+  });
+
+  it('emits approved and denied once the store accepts the decision', async () => {
+    const store = new MemoryStore();
+    const events: ApprovalLifecycleEvent[] = [];
+    const subject = service(store, events);
+    await subject.requestApproval(createInput());
+    events.length = 0;
+
+    expect(await subject.decideApproval('ap-1', 'approved', LATER)).toBe(true);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'approved', at: LATER, approvalId: 'ap-1', workspaceId: WORKSPACE, category: 'DESTRUCTIVE_FILE' });
+
+    // Already decided: no second event.
+    events.length = 0;
+    expect(await subject.decideApproval('ap-1', 'denied', LATER)).toBe(false);
+    expect(events).toEqual([]);
+
+    await subject.requestApproval(createInput({ id: 'ap-2' }));
+    events.length = 0;
+    expect(await subject.decideApproval('ap-2', 'denied', LATER)).toBe(true);
+    expect(events).toEqual([expect.objectContaining({ type: 'denied', approvalId: 'ap-2' })]);
+  });
+
+  it('emits from a reply decision with the loaded request context', async () => {
+    const store = new MemoryStore();
+    const events: ApprovalLifecycleEvent[] = [];
+    const subject = service(store, events);
+    await subject.requestApproval(createInput());
+    events.length = 0;
+    const result = await subject.decideFromReply({
+      reply: 'Approve ap-1',
+      pendingRequestIds: ['ap-1'],
+      workspaceId: WORKSPACE,
+      now: LATER,
+    });
+    expect(result).toMatchObject({ ok: true, requestId: 'ap-1', state: 'approved' });
+    expect(events).toEqual([expect.objectContaining({ type: 'approved', at: LATER, approvalId: 'ap-1', category: 'DESTRUCTIVE_FILE' })]);
+  });
+
+  it('emits consumed only when the single-use spend succeeds', async () => {
+    const store = new MemoryStore();
+    const events: ApprovalLifecycleEvent[] = [];
+    const subject = service(store, events);
+    const created = await subject.requestApproval(createInput());
+    if (created === null) throw new Error('creation refused');
+    await subject.decideApproval('ap-1', 'approved', LATER);
+    events.length = 0;
+
+    const mismatch = await subject.executeApproved('ap-1', { tool: 'delete_file', input: { path: 'other.js' } }, scope(), LATER);
+    expect(mismatch.ok).toBe(false);
+    expect(events).toEqual([]);
+
+    const spent = await subject.executeApproved('ap-1', { tool: 'delete_file', input: { path: 'dist/a.js' } }, scope(), LATER);
+    expect(spent.ok).toBe(true);
+    expect(events).toEqual([expect.objectContaining({ type: 'consumed', at: LATER, approvalId: 'ap-1', actionFingerprint: created.actionFingerprint })]);
+  });
+
+  it('emits one aggregate expiry event with the swept count', async () => {
+    const store = new MemoryStore();
+    const events: ApprovalLifecycleEvent[] = [];
+    const subject = service(store, events);
+    await subject.requestApproval(createInput());
+    await subject.requestApproval(createInput({ id: 'ap-2' }));
+    events.length = 0;
+
+    expect(await subject.expirePendingApprovals(NOW + 60_000)).toBe(2);
+    expect(events).toEqual([{ type: 'expired', at: NOW + 60_000, count: 2 }]);
+
+    events.length = 0;
+    expect(await subject.expirePendingApprovals(NOW + 120_000)).toBe(0);
+    expect(events).toEqual([]);
+  });
+
+  it('never lets a failing sink change a lifecycle outcome', async () => {
+    const store = new MemoryStore();
+    const events: ApprovalLifecycleEvent[] = [];
+    const subject = service(store, events, true);
+
+    const created = await subject.requestApproval(createInput());
+    expect(created).not.toBeNull();
+    expect(await subject.decideApproval('ap-1', 'approved', LATER)).toBe(true);
+    const spent = await subject.executeApproved('ap-1', { tool: 'delete_file', input: { path: 'dist/a.js' } }, scope(), LATER);
+    expect(spent.ok).toBe(true);
+    expect(store.records.get('ap-1')?.state).toBe('consumed');
+  });
+
+  it('keeps working without a sink', async () => {
+    const store = new MemoryStore();
+    const plain = new ApprovalRequestService(store);
+    expect(await plain.requestApproval(createInput())).not.toBeNull();
+    expect(await plain.decideApproval('ap-1', 'approved', LATER)).toBe(true);
+  });
+});

@@ -61,6 +61,33 @@ export interface CreatedApprovalRequest {
   readonly actionFingerprint: string;
 }
 
+/**
+ * One audit fact of the approval lifecycle (#19 §20). Events carry identity and
+ * classification only: the frozen action, the policy scope and the human-readable
+ * summaries stay in the approval record, so an audit sink never becomes a second
+ * place where request content (and whatever a caller embedded in it) is stored.
+ */
+export type ApprovalLifecycleEvent =
+  | {
+    readonly type: 'requested' | 'approved' | 'denied' | 'consumed';
+    readonly at: number;
+    readonly approvalId: string;
+    readonly workspaceId: string;
+    readonly goalId?: string;
+    readonly category: ApprovalRiskCategory;
+    readonly actionFingerprint: string;
+  }
+  | { readonly type: 'expired'; readonly at: number; readonly count: number };
+
+/** Audit sink for lifecycle facts. A failing sink never changes a lifecycle outcome. */
+export interface ApprovalLifecycleEventSink {
+  record(event: ApprovalLifecycleEvent): void;
+}
+
+export interface ApprovalRequestServiceOptions {
+  readonly eventSink?: ApprovalLifecycleEventSink;
+}
+
 export interface DecideFromReplyInput {
   /** The human's reply, exactly as received from the client. */
   readonly reply: string;
@@ -96,7 +123,10 @@ export type DecideFromReplyResult =
   | { readonly ok: false; readonly reason: ApprovalReplyRefusalReason };
 
 export class ApprovalRequestService {
-  public constructor(private readonly store: ApprovalRequestStorePort) {
+  public constructor(
+    private readonly store: ApprovalRequestStorePort,
+    private readonly options: ApprovalRequestServiceOptions = {},
+  ) {
     if (store === null || typeof store !== 'object'
       || typeof store.createPending !== 'function'
       || typeof store.decide !== 'function'
@@ -146,7 +176,9 @@ export class ApprovalRequestService {
     } catch {
       return null;
     }
-    return created === true ? { approvalId: record.id, actionFingerprint: record.actionFingerprint } : null;
+    if (created !== true) return null;
+    this.emitRecordEvent('requested', record, input.now);
+    return { approvalId: record.id, actionFingerprint: record.actionFingerprint };
   }
 
   public async decideApproval(
@@ -154,11 +186,16 @@ export class ApprovalRequestService {
     decision: 'approved' | 'denied',
     now: number,
   ): Promise<boolean> {
+    let decided = false;
     try {
-      return (await this.store.decide(id, decision, now)) === true;
+      decided = (await this.store.decide(id, decision, now)) === true;
     } catch {
       return false;
     }
+    if (!decided) return false;
+    const record = await this.readRecord(id);
+    if (record !== undefined) this.emitRecordEvent(decision, record, now);
+    return true;
   }
 
   /**
@@ -208,6 +245,7 @@ export class ApprovalRequestService {
       // Another decider won the row, or the store expired it first.
       return { ok: false, reason: 'not-pending' };
     }
+    this.emitRecordEvent(state, stored, input.now);
     return { ok: true, requestId: stored.id, state };
   }
 
@@ -254,20 +292,64 @@ export class ApprovalRequestService {
     } catch {
       return { ok: false, reason: 'malformed-request' };
     }
-    return consumeApprovalForExecution(this.store, {
+    const result = await consumeApprovalForExecution(this.store, {
       approvalId,
       actionFingerprint,
       attempt,
       now,
     });
+    if (result.ok) {
+      const record = await this.readRecord(approvalId);
+      if (record !== undefined) this.emitRecordEvent('consumed', record, now);
+    }
+    return result;
   }
 
   public async expirePendingApprovals(now: number): Promise<number> {
+    let swept: number;
     try {
-      const swept = await this.store.expirePending(now);
-      return Number.isSafeInteger(swept) && swept >= 0 ? swept : 0;
+      swept = await this.store.expirePending(now);
     } catch {
       return 0;
+    }
+    if (!Number.isSafeInteger(swept) || swept < 0) return 0;
+    if (swept > 0) this.emit({ type: 'expired', at: now, count: swept });
+    return swept;
+  }
+
+  private emitRecordEvent(
+    type: 'requested' | 'approved' | 'denied' | 'consumed',
+    record: ApprovalRequestRecord,
+    at: number,
+  ): void {
+    this.emit({
+      type,
+      at,
+      approvalId: record.id,
+      workspaceId: record.workspaceId,
+      ...(record.goalId === undefined ? {} : { goalId: record.goalId }),
+      category: record.category,
+      actionFingerprint: record.actionFingerprint,
+    });
+  }
+
+  /** A decided or spent row is read back only to describe it; an unreadable row loses the event, never the outcome. */
+  private async readRecord(id: string): Promise<ApprovalRequestRecord | undefined> {
+    try {
+      const stored = await this.store.getById(id);
+      return stored !== null && isValidApprovalRequestRecord(stored) ? stored : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private emit(event: ApprovalLifecycleEvent): void {
+    const sink = this.options.eventSink;
+    if (sink === undefined) return;
+    try {
+      sink.record(event);
+    } catch {
+      // Audit is best-effort: a failing sink must not change an approval outcome.
     }
   }
 }

@@ -54,24 +54,91 @@ function readScopeFacts(scopeJson: string): ScopeFacts {
   const principalId = readIdentity(scope.principal, 'id');
   const resourceId = readIdentity(scope.resource, 'id');
   const workspaceId = readIdentity(scope.context, 'workspaceId');
+  const action = typeof scope.action === 'string' ? requireSingleLine(scope.action, 'scope action') : undefined;
   return {
     ...(principalId === undefined ? {} : { principal: principalId }),
-    ...(typeof scope.action === 'string' && scope.action.trim().length > 0 ? { action: scope.action } : {}),
+    ...(action === undefined ? {} : { action }),
     ...(resourceId === undefined ? {} : { resource: resourceId }),
     ...(workspaceId === undefined ? {} : { workspaceId }),
   };
+}
+
+/**
+ * True for characters that end a line for a renderer: C0 controls, DEL and the
+ * Unicode line/paragraph separators. Ordinary spaces are not included, since a
+ * scope resource is often a path with spaces in it.
+ */
+function hasLineBreakingCharacter(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f || code === 0x2028 || code === 0x2029) return true;
+  }
+  return false;
+}
+
+/**
+ * Scope facts are interpolated into a line-based message, so a value carrying a
+ * line-breaking character could forge a line (for example a second
+ * `- Workspace:`). A present but unsafe value is refused instead of being
+ * dropped: dropping it would hide part of the scope from the human deciding.
+ * Surrounding whitespace is trimmed; an interior line break is never trimmed.
+ */
+function requireSingleLine(value: string, field: string): string | undefined {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return undefined;
+  if (hasLineBreakingCharacter(trimmed)) {
+    throw new TypeError(`approval presentation refuses ${field} containing line-breaking characters`);
+  }
+  return trimmed;
 }
 
 function readIdentity(value: unknown, key: string): string | undefined {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const entry = (value as Record<string, unknown>)[key];
   if (typeof entry !== 'string') return undefined;
-  const trimmed = entry.trim();
-  return trimmed.length === 0 ? undefined : trimmed;
+  return requireSingleLine(entry, `scope ${key}`);
 }
 
-function isoTimestamp(value: number): string {
-  return new Date(value).toISOString();
+/**
+ * Prose fields are rendered as one paragraph each, so embedded line breaks are
+ * flattened. A producer that wrote paragraphs keeps its words; a value carrying
+ * a forged `- Workspace:` or `Approve:` line cannot break out of its paragraph.
+ */
+function toProse(value: string): string {
+  let flattened = '';
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    // Control characters are removed, not just whitespace: a terminal escape
+    // sequence in agent-authored text could otherwise redraw a line. Real line
+    // and paragraph breaks become a space so the words stay separated.
+    if (code === 0x0a || code === 0x0d || code === 0x09 || code === 0x2028 || code === 0x2029) {
+      flattened += ' ';
+    } else if (code < 0x20 || code === 0x7f) {
+      continue;
+    } else {
+      flattened += char;
+    }
+  }
+  return flattened.replace(/\s+/gu, ' ').trim();
+}
+
+/**
+ * The record validator only requires safe integers, which include values past
+ * the `Date` range. Those refuse like any other malformed record rather than
+ * throwing an unrelated `RangeError` out of the presentation path.
+ */
+function requireDisplayableId(value: string, field: string): void {
+  if (hasLineBreakingCharacter(value)) {
+    throw new TypeError(`approval presentation refuses ${field} containing line-breaking characters`);
+  }
+}
+
+function isoTimestamp(value: number, field: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    throw new TypeError(`approval presentation requires a displayable ${field} timestamp`);
+  }
+  return date.toISOString();
 }
 
 /**
@@ -83,10 +150,17 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
   if (!isValidApprovalRequestRecord(record)) {
     throw new TypeError('approval presentation requires a valid approval request record');
   }
+  // The record validator bounds ids but allows the Unicode line separators, so
+  // the renderer refuses them here rather than breaking its own title and reply lines.
+  requireDisplayableId(record.id, 'request id');
+  requireDisplayableId(record.workspaceId, 'workspace id');
+  if (record.goalId !== undefined) requireDisplayableId(record.goalId, 'goal id');
   const scope = readScopeFacts(record.scopeJson);
-  const rationale = record.agentRationale?.trim();
-  const recordedRationale = rationale === undefined || rationale.length === 0 ? undefined : rationale;
-  const uncertainty = (record.uncertainty ?? []).map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+  const rationale = record.agentRationale === undefined ? '' : toProse(record.agentRationale);
+  const recordedRationale = rationale.length === 0 ? undefined : rationale;
+  const uncertainty = (record.uncertainty ?? [])
+    .map((entry) => toProse(entry))
+    .filter((entry) => entry.length > 0);
   const target = scope.resource === undefined
     ? undefined
     : scope.action === undefined ? scope.resource : `${scope.resource} (${scope.action})`;
@@ -95,7 +169,7 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
     `Approval required — ${record.id}`,
     '',
     'What will happen?',
-    record.effectSummary,
+    toProse(record.effectSummary),
     '',
     'Why is this needed?',
     recordedRationale === undefined
@@ -103,7 +177,7 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
       : `Reason requested by agent (not system-verified): ${recordedRationale}`,
     '',
     'What may be affected?',
-    record.consequenceSummary,
+    toProse(record.consequenceSummary),
     '',
     'Risk',
     `${CATEGORY_EXPLANATIONS[record.category]} (${record.category})`,
@@ -111,6 +185,10 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
 
   if (uncertainty.length > 0) {
     lines.push('', 'Effect confidence', ...uncertainty.map((entry) => `- ${entry}`));
+  } else {
+    // Absent confidence is stated, never omitted: a reader must not mistake
+    // "nothing recorded" for "recorded and unqualified".
+    lines.push('', 'Effect confidence', '- Unified recorded no effect-confidence limits for this action.');
   }
 
   lines.push(
@@ -122,7 +200,7 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
     'Unified has no recorded safeguard (checkpoint, backup, isolation) for this action. Do not treat approving it as recoverable.',
     '',
     'If you do not approve',
-    record.declineEffect,
+    toProse(record.declineEffect),
     '',
     'Exact scope',
   );
@@ -133,8 +211,8 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
   if (record.goalId !== undefined) lines.push(`- Goal: ${record.goalId}`);
   lines.push(
     `- Action fingerprint: ${record.actionFingerprint}`,
-    `- Requested at: ${isoTimestamp(record.createdAt)}`,
-    `- Expires at: ${isoTimestamp(record.expiresAt)}`,
+    `- Requested at: ${isoTimestamp(record.createdAt, 'requested')}`,
+    `- Expires at: ${isoTimestamp(record.expiresAt, 'expiry')}`,
     '',
     `Approve: Approve ${record.id}`,
     `Deny:    Deny ${record.id}`,

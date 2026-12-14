@@ -1509,3 +1509,130 @@ describe('InstallerService - Codex home resolution', () => {
   });
 });
 
+
+describe('InstallerService - provenance activation gate (#138 phase 4)', () => {
+  async function skillSource(root: string): Promise<string> {
+    const sourceDir = path.join(root, 'gated-skill');
+    await mkdir(sourceDir, { recursive: true });
+    await writeFile(
+      path.join(sourceDir, 'SKILL.md'),
+      '---\nname: gated-skill\ndescription: Gated skill\n---\n# Gated\n',
+      'utf8',
+    );
+    return sourceDir;
+  }
+
+  it('denies canonical Skill activation when the local source is not allowlisted, before any copy', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'installer-gate-skill-deny-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const sourceDir = await skillSource(root);
+
+    const result = await new InstallerService({
+      homeDir: home,
+      dataDir,
+      provenancePolicy: { trustedSigners: [], allowUnsignedSourceIds: [] },
+    }).installSkill({ name: 'gated-skill', source: sourceDir, targets: ['unified-mpc', 'cursor'] });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe('PERMISSION_DENIED');
+    expect(result.error.message).toContain('unsigned-not-allowed');
+    await expect(readFile(path.join(dataDir, 'extensions', 'skills', 'gated-skill', 'SKILL.md'), 'utf8')).rejects.toThrow();
+    await expect(readFile(path.join(home, '.cursor', 'skills', 'gated-skill', 'SKILL.md'), 'utf8')).rejects.toThrow();
+  });
+
+  it('allows the unsigned local source when its source id is explicitly allowlisted', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'installer-gate-skill-allow-'));
+    temporaryRoots.push(root);
+    const dataDir = path.join(root, 'data');
+    const sourceDir = await skillSource(root);
+    const { realpath } = await import('node:fs/promises');
+
+    const result = await new InstallerService({
+      dataDir,
+      provenancePolicy: { trustedSigners: [], allowUnsignedSourceIds: [await realpath(sourceDir)] },
+    }).installSkill({ name: 'gated-skill', source: sourceDir, targets: ['unified-mpc'] });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(await readFile(result.value.installedPaths[0]!, 'utf8')).toContain('# Gated');
+  });
+
+  it('allows a verified artifact from a trusted signer and denies failed or throwing verifiers', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'installer-gate-skill-verify-'));
+    temporaryRoots.push(root);
+    const dataDir = path.join(root, 'data');
+    const sourceDir = await skillSource(root);
+    const seenHashes: string[] = [];
+    const policy = { trustedSigners: ['signer:ci'], allowUnsignedSourceIds: [await import('node:fs/promises').then((fs) => fs.realpath(sourceDir))] };
+
+    const verified = await new InstallerService({
+      dataDir,
+      provenancePolicy: policy,
+      provenanceSignerIdentity: 'signer:ci',
+      provenanceVerifier: (request: { contentHash: string }): string => {
+        seenHashes.push(request.contentHash);
+        return 'verified';
+      },
+    }).installSkill({ name: 'gated-skill', source: sourceDir, targets: ['unified-mpc'] });
+    expect(verified.ok).toBe(true);
+    expect(seenHashes).toHaveLength(1);
+    expect(seenHashes[0]).toMatch(/^sha256:[0-9a-f]{64}$/);
+
+    const failed = await new InstallerService({
+      dataDir: path.join(root, 'data-failed'),
+      provenancePolicy: policy,
+      provenanceSignerIdentity: 'signer:ci',
+      provenanceVerifier: (): string => 'failed',
+    }).installSkill({ name: 'gated-skill', source: sourceDir, targets: ['unified-mpc'] });
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) expect(failed.error.message).toContain('verification-failed');
+
+    const throwing = await new InstallerService({
+      dataDir: path.join(root, 'data-throwing'),
+      provenancePolicy: policy,
+      provenanceVerifier: (): string => {
+        throw new Error('verifier down token=secret');
+      },
+    }).installSkill({ name: 'gated-skill', source: sourceDir, targets: ['unified-mpc'] });
+    expect(throwing.ok).toBe(false);
+    if (!throwing.ok) {
+      expect(throwing.error.message).toContain('unverifiable');
+      expect(throwing.error.message).not.toContain('token=secret');
+    }
+  });
+
+  it('denies canonical MCP activation under the same gate and allows an allowlisted managed source', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'installer-gate-mcp-'));
+    temporaryRoots.push(root);
+    const dataDir = path.join(root, 'data');
+
+    const denied = await new InstallerService({
+      dataDir,
+      provenancePolicy: { trustedSigners: [], allowUnsignedSourceIds: [] },
+    }).installServer({
+      name: 'gated-child',
+      transport: 'stdio',
+      command: 'node',
+      args: ['server.js'],
+      targets: ['unified-mpc'],
+    });
+    expect(denied.ok).toBe(false);
+    if (!denied.ok) expect(denied.error.code).toBe('PERMISSION_DENIED');
+    await expect(readFile(path.join(dataDir, 'extensions', 'mcp', 'registry.json'), 'utf8')).rejects.toThrow();
+
+    const allowed = await new InstallerService({
+      dataDir,
+      provenancePolicy: { trustedSigners: [], allowUnsignedSourceIds: ['unified-mpc:mcp_install'] },
+    }).installServer({
+      name: 'gated-child',
+      transport: 'stdio',
+      command: 'node',
+      args: ['server.js'],
+      targets: ['unified-mpc'],
+    });
+    expect(allowed.ok).toBe(true);
+  });
+});

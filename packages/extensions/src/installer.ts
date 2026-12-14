@@ -3,7 +3,17 @@ import { constants } from 'node:fs';
 import { access, cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { appError, err, ok, type AppError, type Result } from '@unified-mpc/domain';
+import {
+  appError,
+  decideProvenanceActivation,
+  err,
+  ok,
+  withVerificationOutcome,
+  type AppError,
+  type ProvenanceActivationPolicy,
+  type ProvenanceVerifierFn,
+  type Result,
+} from '@unified-mpc/domain';
 import { DirectGitRunner, type GitRunner } from '@unified-mpc/git';
 import {
   CanonicalExtensionRegistry,
@@ -71,6 +81,19 @@ export interface InstallerServiceOptions {
   readonly platform?: NodeJS.Platform;
   readonly architecture?: string;
   readonly availableCommands?: ReadonlySet<string>;
+  /**
+   * Opt-in provenance activation gate (#138 phase 4). When configured,
+   * canonical registry activation (Skill/MCP) must pass
+   * `decideProvenanceActivation` before anything is materialized;
+   * when absent, installer behavior is unchanged. Client-local target
+   * installs without the canonical target remain the #75 hook layer.
+   */
+  readonly provenancePolicy?: ProvenanceActivationPolicy;
+  /** Injected on-demand verifier behind the domain seam; absent means unsigned/unverifiable by policy. */
+  readonly provenanceVerifier?: ProvenanceVerifierFn;
+  /** Signer identity a `verified` outcome must name; a real Sigstore provider replaces this config later. */
+  readonly provenanceSignerIdentity?: string;
+  readonly provenanceBundleRef?: string;
 }
 
 interface DeclaredCompatibilityEvaluation {
@@ -131,6 +154,10 @@ export class InstallerService {
   private readonly platform: NodeJS.Platform;
   private readonly architecture: string;
   private readonly availableCommands: ReadonlySet<string> | undefined;
+  private readonly provenancePolicy: ProvenanceActivationPolicy | undefined;
+  private readonly provenanceVerifier: ProvenanceVerifierFn | undefined;
+  private readonly provenanceSignerIdentity: string | undefined;
+  private readonly provenanceBundleRef: string | undefined;
 
   public constructor(options: InstallerServiceOptions = {}) {
     this.home = options.homeDir ?? os.homedir();
@@ -142,6 +169,61 @@ export class InstallerService {
     this.platform = options.platform ?? process.platform;
     this.architecture = options.architecture?.trim() || process.arch;
     this.availableCommands = options.availableCommands;
+    this.provenancePolicy = options.provenancePolicy;
+    this.provenanceVerifier = options.provenanceVerifier;
+    this.provenanceSignerIdentity = options.provenanceSignerIdentity?.trim() || undefined;
+    this.provenanceBundleRef = options.provenanceBundleRef?.trim() || undefined;
+  }
+
+  /**
+   * Provenance activation gate for one canonical candidate. Denial is
+   * `PERMISSION_DENIED` with the gate reason in details, raised before
+   * registry upsert/materialization so a denied artifact leaves no
+   * canonical trace. Signer rotation is not evaluated here: the
+   * registry persists no signer identity yet, so no previous record
+   * can be reconstructed (#138 later phase).
+   */
+  private checkProvenanceGate(input: {
+    readonly sourceId: string;
+    readonly contentHashHex: string;
+    readonly artifactVersion: string;
+  }): Result<true> {
+    const policy = this.provenancePolicy;
+    if (policy === undefined) return ok(true);
+    if (!/^[0-9a-f]{64}$/.test(input.contentHashHex)) {
+      return err(appError(
+        'PERMISSION_DENIED',
+        `Provenance activation denied (malformed-record): content hash is not a sha256 hex digest for ${input.sourceId}`,
+        false,
+        { provenanceReason: 'malformed-record' },
+      ));
+    }
+    const record = {
+      sourceId: input.sourceId,
+      contentHash: `sha256:${input.contentHashHex}`,
+      artifactVersion: input.artifactVersion,
+      // Assigned by the registry upsert when the candidate persists;
+      // the gate only shape-checks a non-negative generation.
+      installGeneration: 0,
+      ...(this.provenanceSignerIdentity === undefined ? {} : { signerIdentity: this.provenanceSignerIdentity }),
+      ...(this.provenanceBundleRef === undefined ? {} : { bundleRef: this.provenanceBundleRef }),
+      verification: 'unsigned' as const,
+    };
+    const stamped = this.provenanceVerifier !== undefined
+      ? withVerificationOutcome(record, this.provenanceVerifier)
+      : this.provenanceBundleRef === undefined
+        ? record
+        : { ...record, verification: 'unverifiable' as const };
+    const decision = decideProvenanceActivation(stamped, policy);
+    if (decision.decision === 'deny') {
+      return err(appError(
+        'PERMISSION_DENIED',
+        `Provenance activation denied (${decision.reason}) for ${input.sourceId}`,
+        false,
+        { provenanceReason: decision.reason },
+      ));
+    }
+    return ok(true);
   }
 
   public async installSkill(input: InstallSkillInput): Promise<Result<InstallSkillResult>> {
@@ -344,6 +426,14 @@ export class InstallerService {
 
       const stagedFingerprint = await fingerprintCanonicalSkillDirectory(stagedSkillDir);
       if (!stagedFingerprint.ok) return err(stagedFingerprint.error);
+
+      const remoteSourceForGate = parseHttpsGitSource(inputSource);
+      const gate = this.checkProvenanceGate({
+        sourceId: remoteSourceForGate?.href ?? path.resolve(sourceSkillDir),
+        contentHashHex: stagedFingerprint.value,
+        artifactVersion: provenanceOverride?.version ?? 'unspecified',
+      });
+      if (!gate.ok) return err(gate.error);
 
       const stagedSkillFile = path.join(stagedSkillDir, 'SKILL.md');
       let stagedSkillMarkdown: string;
@@ -760,11 +850,21 @@ export class InstallerService {
               originType: 'url' as const,
               origin: new URL(input.url!).href,
             };
+      const serverFingerprint = fingerprintExternalMcpValue(serverEntry);
+      const gate = this.checkProvenanceGate({
+        sourceId: provenance.origin,
+        contentHashHex: serverFingerprint,
+        artifactVersion: sourceRevision ?? 'unspecified',
+      });
+      if (!gate.ok) {
+        if (managedVersionRoot !== undefined) await rm(managedVersionRoot, { recursive: true, force: true }).catch(() => undefined);
+        return err(gate.error);
+      }
       const candidate: CanonicalExtensionCandidate = {
         kind: 'mcp_server',
         id: `mcp:${serverName}`,
         name: serverName,
-        fingerprint: fingerprintExternalMcpValue(serverEntry),
+        fingerprint: serverFingerprint,
         enabled: true,
         provenance,
         ...(declaredCompatibility === undefined ? {} : { compatibility: declaredCompatibility }),

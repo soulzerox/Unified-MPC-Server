@@ -49,3 +49,4 @@ export * from './sandbox-governor.js';
 export * from './model-lifecycle.js';
 export * from './evidence-recovery.js';
 export * from './approval-presentation.js';
+export * from './approval-decision.js';

@@ -231,13 +231,28 @@ function isBoundedTextList(value: unknown, maxEntries: number, maxEntryLength: n
   return true;
 }
 
+function ownDataProperty(value: object, key: string): unknown {
+  const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  return descriptor !== undefined && descriptor.enumerable && 'value' in descriptor
+    ? descriptor.value
+    : undefined;
+}
+
+/**
+ * Only a plain object with own enumerable data properties is a reversibility
+ * analysis. An object backed by a prototype or accessors can validate here and
+ * then serialize to `{}`, which would silently drop the analysis while two
+ * different analyses replay as the same record.
+ */
 function isApprovalReversibility(value: unknown): value is ApprovalReversibility {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-  const reversibility = value as ApprovalReversibility;
-  if (typeof reversibility.canUndo !== 'boolean') return false;
-  if (!isBoundedText(reversibility.summary, MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH)) return false;
-  return reversibility.recovery === undefined
-    || isBoundedText(reversibility.recovery, MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH);
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  if (typeof ownDataProperty(value, 'canUndo') !== 'boolean') return false;
+  if (!isBoundedText(ownDataProperty(value, 'summary'), MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH)) return false;
+  const recovery = ownDataProperty(value, 'recovery');
+  return recovery === undefined
+    || isBoundedText(recovery, MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH);
 }
 
 export function isValidApprovalRequestRecord(value: unknown): value is ApprovalRequestRecord {

@@ -1,6 +1,15 @@
 import {
+  canonicalJsonStringify,
   isActionFingerprint,
   isValidApprovalRequestRecord,
+  MAX_APPROVAL_BLAST_RADIUS_ENTRIES,
+  MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH,
+  MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH,
+  MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH,
+  MAX_APPROVAL_SAFEGUARD_ENTRIES,
+  MAX_APPROVAL_SAFEGUARD_ENTRY_LENGTH,
+  MAX_APPROVAL_UNCERTAINTY_ENTRIES,
+  MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH,
   MAX_PENDING_APPROVAL_IDS,
   type ApprovalRequestRecord,
   type ApprovalRequestState,
@@ -57,12 +66,17 @@ function validNow(now: number): boolean {
   return Number.isSafeInteger(now) && now >= 0;
 }
 
-function parseStringList(raw: string | null): readonly string[] | undefined {
+function parseStringList(
+  raw: string | null,
+  maxEntries: number,
+  maxEntryLength: number,
+): readonly string[] | undefined {
   if (raw === null) return undefined;
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return undefined;
-    return parsed.every((entry: unknown): boolean => typeof entry === 'string')
+    if (!Array.isArray(parsed) || parsed.length > maxEntries) return undefined;
+    return parsed.every((entry: unknown): boolean =>
+      typeof entry === 'string' && entry.length <= maxEntryLength)
       ? (parsed as string[])
       : undefined;
   } catch {
@@ -71,10 +85,11 @@ function parseStringList(raw: string | null): readonly string[] | undefined {
 }
 
 /**
- * Decode a stored reversibility object. Malformed JSON decodes as absent, so a
- * tampered or half-written row renders the honest "not analysed" fallback
- * instead of a partial claim. Replay comparison still compares the raw column,
- * so a tampered row can never replay as the same frozen record.
+ * Decode a stored reversibility object, refusing values the domain validator
+ * would reject. Malformed, unbounded or tampered JSON decodes as absent, so the
+ * presentation renders the honest "not analysed" fallback instead of throwing
+ * on a row a producer no longer vouches for. Replay comparison still compares
+ * the encoded column, so a tampered row can never replay as the same record.
  */
 function parseReversibility(raw: string | null): ApprovalReversibility | undefined {
   if (raw === null) return undefined;
@@ -82,8 +97,13 @@ function parseReversibility(raw: string | null): ApprovalReversibility | undefin
     const parsed: unknown = JSON.parse(raw);
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
     const entry = parsed as Record<string, unknown>;
-    if (typeof entry.canUndo !== 'boolean' || typeof entry.summary !== 'string') return undefined;
-    if (entry.recovery !== undefined && typeof entry.recovery !== 'string') return undefined;
+    if (typeof entry.canUndo !== 'boolean') return undefined;
+    if (typeof entry.summary !== 'string'
+      || entry.summary.length > MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH
+      || entry.summary.trim().length === 0) return undefined;
+    if (entry.recovery !== undefined && (typeof entry.recovery !== 'string'
+      || entry.recovery.length > MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH
+      || entry.recovery.trim().length === 0)) return undefined;
     return {
       canUndo: entry.canUndo,
       summary: entry.summary,
@@ -95,9 +115,13 @@ function parseReversibility(raw: string | null): ApprovalReversibility | undefin
 }
 
 function toStored(row: ApprovalRequestRow): StoredApprovalRequest {
-  const uncertainty = parseStringList(row.uncertainty_json);
-  const blastRadius = parseStringList(row.blast_radius_json);
-  const safeguards = parseStringList(row.safeguards_json);
+  const uncertainty = parseStringList(row.uncertainty_json, MAX_APPROVAL_UNCERTAINTY_ENTRIES, MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH);
+  const blastRadius = parseStringList(
+    row.blast_radius_json, MAX_APPROVAL_BLAST_RADIUS_ENTRIES, MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH,
+  );
+  const safeguards = parseStringList(
+    row.safeguards_json, MAX_APPROVAL_SAFEGUARD_ENTRIES, MAX_APPROVAL_SAFEGUARD_ENTRY_LENGTH,
+  );
   const reversibility = parseReversibility(row.reversibility_json);
   return {
     id: row.id,
@@ -127,8 +151,14 @@ function encodedList(value: readonly string[] | undefined): string | null {
   return value === undefined ? null : JSON.stringify(value);
 }
 
+/**
+ * Canonical rendering for the reversibility object, so the stored column and
+ * the replay comparison do not depend on producer key order. `canonicalJsonStringify`
+ * also refuses non-plain or accessor-backed objects instead of serializing them
+ * to `{}` and losing the analysis.
+ */
 function encodedReversibility(value: ApprovalReversibility | undefined): string | null {
-  return value === undefined ? null : JSON.stringify(value);
+  return value === undefined ? null : canonicalJsonStringify(value);
 }
 
 function sameFrozenRecord(row: ApprovalRequestRow, record: ApprovalRequestRecord): boolean {

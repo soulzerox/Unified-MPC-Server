@@ -96,6 +96,10 @@ describe('approval request record (#19)', () => {
     expect(isValidApprovalRequestRecord(record({
       reversibility: { canUndo: false, summary: 'Untracked file has no backup.' },
     }))).toBe(true);
+    const protoBacked = Object.create({ canUndo: true, summary: 'Inherited claim.' }) as Record<string, unknown>;
+    const accessorBacked: Record<string, unknown> = {};
+    Object.defineProperty(accessorBacked, 'canUndo', { enumerable: true, get: () => true });
+    Object.defineProperty(accessorBacked, 'summary', { enumerable: true, get: () => 'Accessor claim.' });
     for (const bad of [
       record({ blastRadius: 'many' as never }),
       record({ blastRadius: Array.from({ length: 9 }, () => 'x') }),
@@ -112,6 +116,8 @@ describe('approval request record (#19)', () => {
       record({ reversibility: { canUndo: true, summary: 'Ok.', recovery: '' } }),
       record({ reversibility: { canUndo: true, summary: 'Ok.', recovery: 'x'.repeat(2049) } }),
       record({ reversibility: null as never }),
+      record({ reversibility: protoBacked as never }),
+      record({ reversibility: accessorBacked as never }),
     ]) {
       expect(isValidApprovalRequestRecord(bad)).toBe(false);
     }

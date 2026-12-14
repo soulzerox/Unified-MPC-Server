@@ -64,14 +64,15 @@ function readScopeFacts(scopeJson: string): ScopeFacts {
 }
 
 /**
- * True for characters that end a line for a renderer: C0 controls, DEL and the
- * Unicode line/paragraph separators. Ordinary spaces are not included, since a
- * scope resource is often a path with spaces in it.
+ * True for characters that end or control a rendered line: C0 controls, DEL,
+ * the C1 control block (NEL ends a line, CSI introduces a terminal escape),
+ * and the Unicode line/paragraph separators. Ordinary spaces are not included,
+ * since a scope resource is often a path with spaces in it.
  */
 function hasLineBreakingCharacter(value: string): boolean {
   for (const char of value) {
     const code = char.codePointAt(0) ?? 0;
-    if (code < 0x20 || code === 0x7f || code === 0x2028 || code === 0x2029) return true;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029) return true;
   }
   return false;
 }
@@ -110,10 +111,12 @@ function toProse(value: string): string {
     const code = char.codePointAt(0) ?? 0;
     // Control characters are removed, not just whitespace: a terminal escape
     // sequence in agent-authored text could otherwise redraw a line. Real line
-    // and paragraph breaks become a space so the words stay separated.
-    if (code === 0x0a || code === 0x0d || code === 0x09 || code === 0x2028 || code === 0x2029) {
+    // and paragraph breaks become a space so the words stay separated. The C1
+    // block is handled the same way: NEL (U+0085) ends a line for the reply
+    // parser, and CSI (U+009B) starts a terminal escape.
+    if (code === 0x0a || code === 0x0d || code === 0x09 || code === 0x85 || code === 0x2028 || code === 0x2029) {
       flattened += ' ';
-    } else if (code < 0x20 || code === 0x7f) {
+    } else if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
       continue;
     } else {
       flattened += char;

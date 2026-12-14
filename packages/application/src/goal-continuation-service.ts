@@ -1068,6 +1068,9 @@ export class GoalContinuationService {
           });
           // #131: terminal — release accumulated generation pins (best-effort, as in finishGoal).
           const reconciledLeakedPins = await this.releaseStructuralPinsBestEffort(goalId, current.structuralGenerationPins);
+          // #19 §13: reconciliation writes the same terminal `cancelled` state, so the
+          // goal's unspent approvals must go with it (best-effort, as in cancelGoal).
+          await this.cancelGoalApprovalsBestEffort(current.workspaceId, goalId, now.toISOString());
           results.push({
             goalId,
             goalKey: reconciled.goalKey,

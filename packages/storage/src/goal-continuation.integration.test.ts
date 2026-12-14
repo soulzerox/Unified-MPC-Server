@@ -1633,9 +1633,16 @@ describe('durable goal continuation persistence', () => {
     let now = new Date('2026-08-26T00:00:00.000Z');
     const runtime = await open(filename, workspace, () => now);
     const released: string[] = [];
+    const approvalRevocations: Array<{ workspaceId: string; goalId: string; now: number }> = [];
     const service = new GoalContinuationService(runtime.workspaces, runtime.repository, {
       now: (): Date => now,
       scheduledContinuations: runtime.repository,
+      approvalCancellation: {
+        async cancelGoalApprovals(input): Promise<readonly string[]> {
+          approvalRevocations.push({ workspaceId: input.workspaceId, goalId: input.goalId, now: input.now });
+          return ['approval-reconciled'];
+        },
+      },
       workerLiveness: {
         observe: async (goalId: string): Promise<ScheduledContinuationWorkerLiveness> => {
           const goal = await runtime.repository.getById(goalId);
@@ -1691,6 +1698,11 @@ describe('durable goal continuation persistence', () => {
         expect.objectContaining({ goalId: created.value.goalId, disposition: 'reconciled' }),
       ]);
       expect(released).toEqual([`repo-1:${pin.generationId}:${created.value.goalId}`]);
+      expect(approvalRevocations).toEqual([{
+        workspaceId: workspace.id,
+        goalId: created.value.goalId,
+        now: now.getTime(),
+      }]);
       await expect(runtime.repository.getById(created.value.goalId)).resolves.toMatchObject({ status: 'cancelled' });
     } finally {
       runtime.database.close();

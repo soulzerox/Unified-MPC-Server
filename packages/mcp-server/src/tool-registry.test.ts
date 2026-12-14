@@ -1528,6 +1528,12 @@ describe('MCP tool registry', () => {
         }
         return swept;
       }
+      public async listPendingIds(workspaceId: string): Promise<readonly string[]> {
+        return [...this.records.values()]
+          .filter((record) => record.workspaceId === workspaceId && record.state === 'pending')
+          .sort((a, b) => b.createdAt - a.createdAt)
+          .map((record) => record.id);
+      }
     })();
     const service = new ApprovalRequestService(store);
     let executed = 0;

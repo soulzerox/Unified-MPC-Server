@@ -12,3 +12,4 @@ export * from './turbo-waiting-approval.js';
 export * from './turbo-waiting-handoff.js';
 export * from './policy-decision-record.js';
 export * from './approval-scope.js';
+export * from './approval-execution-gate.js';

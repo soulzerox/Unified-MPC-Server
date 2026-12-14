@@ -1,0 +1,128 @@
+import { describe, expect, it } from 'vitest';
+import type { ApprovalRequestRecord } from '@unified-mpc/domain';
+import { SqliteDatabase } from './database.js';
+import { SqliteApprovalRequestRepository } from './approval-request-repository.js';
+import { SqliteWorkspaceRepository } from './workspace-repository.js';
+
+const WORKSPACE = 'ws-approval-1';
+const NOW = 1_780_000_000_000;
+const FINGERPRINT = `sha256:${'a'.repeat(64)}`;
+const OTHER_FINGERPRINT = `sha256:${'b'.repeat(64)}`;
+
+function requestRecord(overrides: Partial<ApprovalRequestRecord> = {}): ApprovalRequestRecord {
+  return {
+    id: 'ap-1',
+    workspaceId: WORKSPACE,
+    goalId: 'goal-1',
+    category: 'DESTRUCTIVE_FILE',
+    frozenActionJson: '{"tool":"delete","paths":["dist/a.js"]}',
+    actionFingerprint: FINGERPRINT,
+    scopeJson: '{"principal":{"kind":"agent","id":"agent-1"},"action":"delete"}',
+    agentRationale: 'Remove stale build output.',
+    effectSummary: 'Deletes dist/a.js inside the workspace.',
+    consequenceSummary: 'The generated file no longer exists.',
+    declineEffect: 'The cleanup step is skipped.',
+    uncertainty: ['Effect confidence: limited'],
+    createdAt: NOW,
+    expiresAt: NOW + 900_000,
+    ...overrides,
+  };
+}
+
+async function setup(): Promise<{ database: SqliteDatabase; repository: SqliteApprovalRequestRepository }> {
+  const database = new SqliteDatabase(':memory:');
+  const workspaces = new SqliteWorkspaceRepository(database);
+  await workspaces.insert({
+    id: WORKSPACE,
+    displayName: 'Approval workspace',
+    rootPath: '/srv/unified-mpc/approval',
+    realRootPath: '/srv/unified-mpc/approval',
+    createdAt: '2026-10-29T00:00:00.000Z',
+    lifecycleKind: 'goal',
+  });
+  return { database, repository: new SqliteApprovalRequestRepository(database) };
+}
+
+describe('SqliteApprovalRequestRepository (#19)', () => {
+  it('creates a pending request and reads it back with lifecycle fields', async (): Promise<void> => {
+    const { repository } = await setup();
+    await expect(repository.createPending(requestRecord())).resolves.toBe(true);
+    await expect(repository.getById('ap-1')).resolves.toEqual({
+      ...requestRecord(),
+      state: 'pending',
+      decidedAt: null,
+      consumedAt: null,
+    });
+    await expect(repository.getById('missing')).resolves.toBeNull();
+    await expect(repository.getById('')).resolves.toBeNull();
+  });
+
+  it('refuses unknown workspaces and malformed records', async (): Promise<void> => {
+    const { repository } = await setup();
+    await expect(repository.createPending(requestRecord({ workspaceId: 'forged-ws' }))).resolves.toBe(false);
+    await expect(repository.createPending(requestRecord({ actionFingerprint: 'nope' }))).resolves.toBe(false);
+    await expect(repository.createPending(requestRecord({ expiresAt: NOW }))).resolves.toBe(false);
+    await expect(repository.getById('ap-1')).resolves.toBeNull();
+  });
+
+  it('is idempotent for the exact record and never rewinds a decided request', async (): Promise<void> => {
+    const { repository } = await setup();
+    await expect(repository.createPending(requestRecord())).resolves.toBe(true);
+    await expect(repository.createPending(requestRecord())).resolves.toBe(true);
+    await expect(repository.createPending(requestRecord({ actionFingerprint: OTHER_FINGERPRINT }))).resolves.toBe(false);
+    await expect(repository.createPending(requestRecord({ effectSummary: 'Widened scope.' }))).resolves.toBe(false);
+    await expect(repository.createPending(requestRecord({ uncertainty: ['Different uncertainty.'] }))).resolves.toBe(false);
+    await expect(repository.createPending(requestRecord({ uncertainty: undefined }))).resolves.toBe(false);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({ uncertainty: ['Effect confidence: limited'] });
+
+    await expect(repository.decide('ap-1', 'approved', NOW + 1)).resolves.toBe(true);
+    await expect(repository.createPending(requestRecord())).resolves.toBe(false);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'approved', decidedAt: NOW + 1 });
+  });
+
+  it('decides pending requests exactly once and expires stale pending ones', async (): Promise<void> => {
+    const { repository } = await setup();
+    await repository.createPending(requestRecord());
+    await repository.createPending(requestRecord({ id: 'ap-2' }));
+    await expect(repository.decide('ap-1', 'denied', NOW + 10)).resolves.toBe(true);
+    await expect(repository.decide('ap-1', 'approved', NOW + 20)).resolves.toBe(false);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'denied', decidedAt: NOW + 10 });
+
+    const afterExpiry = NOW + 900_000;
+    await expect(repository.decide('ap-2', 'approved', afterExpiry)).resolves.toBe(false);
+    await expect(repository.getById('ap-2')).resolves.toMatchObject({ state: 'expired' });
+  });
+
+  it('consumes an approved exact fingerprint exactly once', async (): Promise<void> => {
+    const { repository } = await setup();
+    await repository.createPending(requestRecord());
+    await expect(repository.consume('ap-1', FINGERPRINT, NOW + 1)).resolves.toBe(false);
+    await repository.decide('ap-1', 'approved', NOW + 2);
+    await expect(repository.consume('ap-1', OTHER_FINGERPRINT, NOW + 3)).resolves.toBe(false);
+    await expect(repository.consume('ap-1', FINGERPRINT, NOW + 4)).resolves.toBe(true);
+    await expect(repository.consume('ap-1', FINGERPRINT, NOW + 5)).resolves.toBe(false);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'consumed', consumedAt: NOW + 4 });
+  });
+
+  it('refuses consumption at or after expiry', async (): Promise<void> => {
+    const { repository } = await setup();
+    await repository.createPending(requestRecord());
+    await repository.decide('ap-1', 'approved', NOW + 1);
+    await expect(repository.consume('ap-1', FINGERPRINT, NOW + 900_000)).resolves.toBe(false);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'approved', consumedAt: null });
+  });
+
+  it('sweeps only pending requests past expiry', async (): Promise<void> => {
+    const { repository } = await setup();
+    await repository.createPending(requestRecord());
+    await repository.createPending(requestRecord({ id: 'ap-2' }));
+    await repository.createPending(requestRecord({
+      id: 'ap-3', createdAt: NOW + 800_000, expiresAt: NOW + 1_700_000,
+    }));
+    await repository.decide('ap-2', 'approved', NOW + 1);
+    await expect(repository.expirePending(NOW + 900_000)).resolves.toBe(1);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'expired' });
+    await expect(repository.getById('ap-2')).resolves.toMatchObject({ state: 'approved' });
+    await expect(repository.getById('ap-3')).resolves.toMatchObject({ state: 'pending' });
+  });
+});

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   canonicalJsonStringify,
   computeApprovalActionFingerprint,
+  MAX_CANONICAL_JSON_DEPTH,
   isActionFingerprint,
   isValidApprovalRequestRecord,
   type ApprovalRequestRecord,
@@ -116,5 +117,22 @@ describe('canonical frozen-action fingerprint (#19 phase 2)', () => {
       expect(() => canonicalJsonStringify(bad)).toThrow(TypeError);
     }
     expect(getterReads).toBe(0);
+  });
+
+  it('caps nesting depth with a TypeError instead of overflowing the stack', () => {
+    const nestedObjectAt = (depth: number): unknown => {
+      let current: unknown = 0;
+      for (let index = 0; index < depth; index += 1) current = { v: current };
+      return current;
+    };
+    const nestedArrayAt = (depth: number): unknown => {
+      let current: unknown = 0;
+      for (let index = 0; index < depth; index += 1) current = [current];
+      return current;
+    };
+    expect(() => canonicalJsonStringify(nestedObjectAt(MAX_CANONICAL_JSON_DEPTH))).not.toThrow();
+    expect(() => canonicalJsonStringify(nestedObjectAt(MAX_CANONICAL_JSON_DEPTH + 1))).toThrow(TypeError);
+    expect(() => canonicalJsonStringify(nestedArrayAt(MAX_CANONICAL_JSON_DEPTH + 1))).toThrow(TypeError);
+    expect(() => canonicalJsonStringify(nestedObjectAt(10_000))).toThrow(TypeError);
   });
 });

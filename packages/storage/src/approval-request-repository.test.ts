@@ -71,6 +71,9 @@ describe('SqliteApprovalRequestRepository (#19)', () => {
     await expect(repository.createPending(requestRecord())).resolves.toBe(true);
     await expect(repository.createPending(requestRecord({ actionFingerprint: OTHER_FINGERPRINT }))).resolves.toBe(false);
     await expect(repository.createPending(requestRecord({ effectSummary: 'Widened scope.' }))).resolves.toBe(false);
+    await expect(repository.createPending(requestRecord({ uncertainty: ['Different uncertainty.'] }))).resolves.toBe(false);
+    await expect(repository.createPending(requestRecord({ uncertainty: undefined }))).resolves.toBe(false);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({ uncertainty: ['Effect confidence: limited'] });
 
     await expect(repository.decide('ap-1', 'approved', NOW + 1)).resolves.toBe(true);
     await expect(repository.createPending(requestRecord())).resolves.toBe(false);

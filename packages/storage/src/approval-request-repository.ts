@@ -98,6 +98,7 @@ function sameFrozenRecord(row: ApprovalRequestRow, record: ApprovalRequestRecord
     && row.effect_summary === record.effectSummary
     && row.consequence_summary === record.consequenceSummary
     && row.decline_effect === record.declineEffect
+    && row.uncertainty_json === (record.uncertainty === undefined ? null : JSON.stringify(record.uncertainty))
     && row.created_at === record.createdAt
     && row.expires_at === record.expiresAt;
 }

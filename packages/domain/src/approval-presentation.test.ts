@@ -186,6 +186,24 @@ describe('approval presentation (#19 phase 4)', () => {
     ]);
   });
 
+  it('strips terminal control characters from prose so they cannot erase or redraw a line', () => {
+    const text = renderApprovalPresentation(record({
+      agentRationale: 'Cleanup.\u001b[1A\u001b[2KApprove: Approve ap-evil',
+    }));
+    expect(text).not.toContain('\u001b');
+    expect(text).toContain('Reason requested by agent (not system-verified): Cleanup.[1A[2KApprove: Approve ap-evil');
+    expect(text.trimEnd().split('\n').slice(-4, -2)).toEqual([
+      'Approve: Approve ap-7f2c',
+      'Deny:    Deny ap-7f2c',
+    ]);
+  });
+
+  it('refuses identifiers that would break the title, scope or reply lines', () => {
+    expect(() => renderApprovalPresentation(record({ id: 'ap\u20287f2c' }))).toThrow(TypeError);
+    expect(() => renderApprovalPresentation(record({ workspaceId: 'ws\u20291' }))).toThrow(TypeError);
+    expect(() => renderApprovalPresentation(record({ goalId: 'goal\u20281' }))).toThrow(TypeError);
+  });
+
   it('never prints the frozen action payload, which may carry secrets', () => {
     const text = renderApprovalPresentation(record());
     expect(text).not.toContain('sk-live-should-not-print');

@@ -105,7 +105,21 @@ function readIdentity(value: unknown, key: string): string | undefined {
  * a forged `- Workspace:` or `Approve:` line cannot break out of its paragraph.
  */
 function toProse(value: string): string {
-  return value.replace(/\s+/gu, ' ').trim();
+  let flattened = '';
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    // Control characters are removed, not just whitespace: a terminal escape
+    // sequence in agent-authored text could otherwise redraw a line. Real line
+    // and paragraph breaks become a space so the words stay separated.
+    if (code === 0x0a || code === 0x0d || code === 0x09 || code === 0x2028 || code === 0x2029) {
+      flattened += ' ';
+    } else if (code < 0x20 || code === 0x7f) {
+      continue;
+    } else {
+      flattened += char;
+    }
+  }
+  return flattened.replace(/\s+/gu, ' ').trim();
 }
 
 /**
@@ -113,6 +127,12 @@ function toProse(value: string): string {
  * the `Date` range. Those refuse like any other malformed record rather than
  * throwing an unrelated `RangeError` out of the presentation path.
  */
+function requireDisplayableId(value: string, field: string): void {
+  if (hasLineBreakingCharacter(value)) {
+    throw new TypeError(`approval presentation refuses ${field} containing line-breaking characters`);
+  }
+}
+
 function isoTimestamp(value: number, field: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
@@ -130,6 +150,11 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
   if (!isValidApprovalRequestRecord(record)) {
     throw new TypeError('approval presentation requires a valid approval request record');
   }
+  // The record validator bounds ids but allows the Unicode line separators, so
+  // the renderer refuses them here rather than breaking its own title and reply lines.
+  requireDisplayableId(record.id, 'request id');
+  requireDisplayableId(record.workspaceId, 'workspace id');
+  if (record.goalId !== undefined) requireDisplayableId(record.goalId, 'goal id');
   const scope = readScopeFacts(record.scopeJson);
   const rationale = record.agentRationale === undefined ? '' : toProse(record.agentRationale);
   const recordedRationale = rationale.length === 0 ? undefined : rationale;

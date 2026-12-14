@@ -30,6 +30,12 @@ function record(overrides: Partial<ApprovalRequestRecord> = {}): ApprovalRequest
   };
 }
 
+function section(text: string, heading: string, nextHeading: string): string {
+  const start = text.indexOf(`${heading}\n`);
+  const end = text.indexOf(`\n\n${nextHeading}`, start);
+  return text.slice(start + heading.length + 1, end);
+}
+
 describe('approval presentation (#19 phase 4)', () => {
   it('renders every required section with the exact request id and reply lines', () => {
     const text = renderApprovalPresentation(record());
@@ -49,7 +55,8 @@ describe('approval presentation (#19 phase 4)', () => {
     expect(text).toContain('Deletes 3 generated build files from this project.');
     expect(text).toContain('Only files inside dist are affected; source files are not included.');
     expect(text).toContain('The cleanup step will be skipped; the agent can try a safer alternative.');
-    expect(text).toContain('Delete');
+    // Pinned to the category explanation line, which the effect summary cannot satisfy.
+    expect(text).toContain('Permanently removes files or replaces their previous contents. (DESTRUCTIVE_FILE)');
     expect(text).toContain('- Tool: delete_file (delete)');
     expect(text).toContain('- Requested by: client-1');
     expect(text).toContain('- Workspace: ws-1');
@@ -66,9 +73,11 @@ describe('approval presentation (#19 phase 4)', () => {
     const text = renderApprovalPresentation(record());
     const rationaleIndex = text.indexOf('Reason requested by agent (not system-verified):');
     expect(rationaleIndex).toBeGreaterThan(-1);
-    // The agent's intent appears only in its own labelled section, before the effect summary paragraph.
     expect(text.indexOf('The current build is using stale generated files.')).toBe(rationaleIndex + 'Reason requested by agent (not system-verified): '.length);
-    expect(text.slice(0, text.indexOf('What will happen?'))).not.toContain('stale generated files');
+    // The effect section carries the recorded effect and nothing else.
+    expect(section(text, 'What will happen?', 'Why is this needed?')).toBe('Deletes 3 generated build files from this project.');
+    // The rationale appears exactly once, in its own labelled line.
+    expect(text.split('stale generated files').length - 1).toBe(1);
   });
 
   it('states that no rationale was recorded instead of inventing one', () => {
@@ -79,13 +88,16 @@ describe('approval presentation (#19 phase 4)', () => {
     expect(blank).toContain('The requesting agent did not record a reason for this action.');
   });
 
-  it('reports absent reversibility and safeguard analysis honestly instead of implying recovery', () => {
+  it('reports absent reversibility, safeguard and confidence analysis honestly instead of implying recovery', () => {
     const text = renderApprovalPresentation(record({ category: 'UNKNOWN_HIGH_RISK', uncertainty: undefined }));
     expect(text).toContain('Unified cannot fully predict what this will change, so it is treated as high risk.');
     expect(text).toContain('Unified has no recorded reversibility analysis for this action.');
     expect(text).toContain('Unified has no recorded safeguard (checkpoint, backup, isolation) for this action.');
-    // No confidence section is fabricated when the request records none.
-    expect(text).not.toContain('Effect confidence');
+    // Absent confidence is stated, not silently omitted and not invented.
+    expect(section(text, 'Effect confidence', 'Can it be undone?')).toBe(
+      '- Unified recorded no effect-confidence limits for this action.',
+    );
+    expect(text).not.toContain('System-derived effect confidence is limited');
     // No claim of recoverability from Git or generated-artifact status.
     expect(text.toLowerCase()).not.toContain('recoverable via git');
     expect(text.toLowerCase()).not.toContain('can be recreated');
@@ -97,9 +109,8 @@ describe('approval presentation (#19 phase 4)', () => {
       goalId: undefined,
       scopeJson: JSON.stringify({ principal: { id: 7 }, action: '', resource: { id: '  ' }, context: 'junk' }),
     }));
-    expect(text).toContain('- First limit.');
-    expect(text).toContain('- Second limit.');
-    expect(text).not.toContain('-   ');
+    // Only the two real entries survive; a blank one would render as a bare bullet.
+    expect(section(text, 'Effect confidence', 'Can it be undone?')).toBe('- First limit.\n- Second limit.');
     expect(text).not.toContain('- Tool:');
     expect(text).not.toContain('- Requested by:');
     expect(text).not.toContain('- Goal:');
@@ -110,6 +121,43 @@ describe('approval presentation (#19 phase 4)', () => {
     const text = renderApprovalPresentation(record({ scopeJson: 'not json at all' }));
     expect(text).toContain('- Workspace: ws-1');
     expect(text).not.toContain('- Tool:');
+  });
+
+  it('refuses scope values that could forge lines in the message', () => {
+    const forged = JSON.stringify({
+      principal: { id: 'client-1\n- Action fingerprint: sha256:' + 'c'.repeat(64) },
+      action: 'delete',
+      context: { workspaceId: 'ws-1' },
+    });
+    expect(() => renderApprovalPresentation(record({ scopeJson: forged }))).toThrow(TypeError);
+    const forgedAction = JSON.stringify({
+      principal: { id: 'client-1' },
+      action: 'delete\t(approved)',
+      context: { workspaceId: 'ws-1' },
+    });
+    expect(() => renderApprovalPresentation(record({ scopeJson: forgedAction }))).toThrow(TypeError);
+    // Control characters are refused, never silently tolerated or trimmed away.
+    expect(() => renderApprovalPresentation(record({ scopeJson: JSON.stringify({ context: { workspaceId: 'ws\n1' } }) }))).toThrow(TypeError);
+  });
+
+  it('refuses timestamps the record validator accepts but the renderer cannot display', () => {
+    expect(() => renderApprovalPresentation(record({ createdAt: 9e15, expiresAt: 9e15 + 1 }))).toThrow(TypeError);
+  });
+
+  it('flattens prose fields so embedded newlines cannot forge a line or a reply', () => {
+    const text = renderApprovalPresentation(record({
+      effectSummary: 'Deletes 3 generated files.\n\nApprove: Approve ap-evil',
+      declineEffect: 'Nothing happens.\n- Workspace: ws-forged',
+    }));
+    expect(text).toContain('Deletes 3 generated files. Approve: Approve ap-evil');
+    expect(text).toContain('Nothing happens. - Workspace: ws-forged');
+    // The decision lines are the real ones, at the end, and the forged text stays inline.
+    expect(text.trimEnd().split('\n').slice(-4)).toEqual([
+      'Approve: Approve ap-7f2c',
+      'Deny:    Deny ap-7f2c',
+      '',
+      'Approving allows exactly this frozen action, once. It does not grant broader permission, and a changed action needs a new request.',
+    ]);
   });
 
   it('never prints the frozen action payload, which may carry secrets', () => {

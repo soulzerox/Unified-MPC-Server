@@ -1,10 +1,20 @@
 import {
+  canonicalJsonStringify,
   isActionFingerprint,
   isValidApprovalRequestRecord,
+  MAX_APPROVAL_BLAST_RADIUS_ENTRIES,
+  MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH,
+  MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH,
+  MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH,
+  MAX_APPROVAL_SAFEGUARD_ENTRIES,
+  MAX_APPROVAL_SAFEGUARD_ENTRY_LENGTH,
+  MAX_APPROVAL_UNCERTAINTY_ENTRIES,
+  MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH,
   MAX_PENDING_APPROVAL_IDS,
   type ApprovalRequestRecord,
   type ApprovalRequestState,
   type ApprovalRequestStorePort,
+  type ApprovalReversibility,
   type ApprovalRiskCategory,
   type StoredApprovalRequest,
 } from '@unified-mpc/domain';
@@ -29,6 +39,9 @@ interface ApprovalRequestRow {
   effect_summary: string;
   consequence_summary: string;
   decline_effect: string;
+  blast_radius_json: string | null;
+  reversibility_json: string | null;
+  safeguards_json: string | null;
   uncertainty_json: string | null;
   created_at: number;
   expires_at: number;
@@ -40,6 +53,7 @@ interface ApprovalRequestRow {
 const SELECT_APPROVAL_REQUEST = `
   SELECT id, workspace_id, goal_id, category, frozen_action_json, action_fingerprint,
     scope_json, agent_rationale, effect_summary, consequence_summary, decline_effect,
+    blast_radius_json, reversibility_json, safeguards_json,
     uncertainty_json, created_at, expires_at, state, decided_at, consumed_at
   FROM approval_requests WHERE id = ?
 `;
@@ -52,12 +66,17 @@ function validNow(now: number): boolean {
   return Number.isSafeInteger(now) && now >= 0;
 }
 
-function parseUncertainty(raw: string | null): readonly string[] | undefined {
+function parseStringList(
+  raw: string | null,
+  maxEntries: number,
+  maxEntryLength: number,
+): readonly string[] | undefined {
   if (raw === null) return undefined;
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return undefined;
-    return parsed.every((entry: unknown): boolean => typeof entry === 'string')
+    if (!Array.isArray(parsed) || parsed.length > maxEntries) return undefined;
+    return parsed.every((entry: unknown): boolean =>
+      typeof entry === 'string' && entry.length <= maxEntryLength)
       ? (parsed as string[])
       : undefined;
   } catch {
@@ -65,8 +84,45 @@ function parseUncertainty(raw: string | null): readonly string[] | undefined {
   }
 }
 
+/**
+ * Decode a stored reversibility object, refusing values the domain validator
+ * would reject. Malformed, unbounded or tampered JSON decodes as absent, so the
+ * presentation renders the honest "not analysed" fallback instead of throwing
+ * on a row a producer no longer vouches for. Replay comparison still compares
+ * the encoded column, so a tampered row can never replay as the same record.
+ */
+function parseReversibility(raw: string | null): ApprovalReversibility | undefined {
+  if (raw === null) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const entry = parsed as Record<string, unknown>;
+    if (typeof entry.canUndo !== 'boolean') return undefined;
+    if (typeof entry.summary !== 'string'
+      || entry.summary.length > MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH
+      || entry.summary.trim().length === 0) return undefined;
+    if (entry.recovery !== undefined && (typeof entry.recovery !== 'string'
+      || entry.recovery.length > MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH
+      || entry.recovery.trim().length === 0)) return undefined;
+    return {
+      canUndo: entry.canUndo,
+      summary: entry.summary,
+      ...(entry.recovery === undefined ? {} : { recovery: entry.recovery }),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 function toStored(row: ApprovalRequestRow): StoredApprovalRequest {
-  const uncertainty = parseUncertainty(row.uncertainty_json);
+  const uncertainty = parseStringList(row.uncertainty_json, MAX_APPROVAL_UNCERTAINTY_ENTRIES, MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH);
+  const blastRadius = parseStringList(
+    row.blast_radius_json, MAX_APPROVAL_BLAST_RADIUS_ENTRIES, MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH,
+  );
+  const safeguards = parseStringList(
+    row.safeguards_json, MAX_APPROVAL_SAFEGUARD_ENTRIES, MAX_APPROVAL_SAFEGUARD_ENTRY_LENGTH,
+  );
+  const reversibility = parseReversibility(row.reversibility_json);
   return {
     id: row.id,
     workspaceId: row.workspace_id,
@@ -79,6 +135,9 @@ function toStored(row: ApprovalRequestRow): StoredApprovalRequest {
     effectSummary: row.effect_summary,
     consequenceSummary: row.consequence_summary,
     declineEffect: row.decline_effect,
+    ...(blastRadius === undefined ? {} : { blastRadius }),
+    ...(reversibility === undefined ? {} : { reversibility }),
+    ...(safeguards === undefined ? {} : { safeguards }),
     ...(uncertainty === undefined ? {} : { uncertainty }),
     createdAt: row.created_at,
     expiresAt: row.expires_at,
@@ -86,6 +145,20 @@ function toStored(row: ApprovalRequestRow): StoredApprovalRequest {
     decidedAt: row.decided_at,
     consumedAt: row.consumed_at,
   };
+}
+
+function encodedList(value: readonly string[] | undefined): string | null {
+  return value === undefined ? null : JSON.stringify(value);
+}
+
+/**
+ * Canonical rendering for the reversibility object, so the stored column and
+ * the replay comparison do not depend on producer key order. `canonicalJsonStringify`
+ * also refuses non-plain or accessor-backed objects instead of serializing them
+ * to `{}` and losing the analysis.
+ */
+function encodedReversibility(value: ApprovalReversibility | undefined): string | null {
+  return value === undefined ? null : canonicalJsonStringify(value);
 }
 
 function sameFrozenRecord(row: ApprovalRequestRow, record: ApprovalRequestRecord): boolean {
@@ -99,7 +172,10 @@ function sameFrozenRecord(row: ApprovalRequestRow, record: ApprovalRequestRecord
     && row.effect_summary === record.effectSummary
     && row.consequence_summary === record.consequenceSummary
     && row.decline_effect === record.declineEffect
-    && row.uncertainty_json === (record.uncertainty === undefined ? null : JSON.stringify(record.uncertainty))
+    && row.blast_radius_json === encodedList(record.blastRadius)
+    && row.reversibility_json === encodedReversibility(record.reversibility)
+    && row.safeguards_json === encodedList(record.safeguards)
+    && row.uncertainty_json === encodedList(record.uncertainty)
     && row.created_at === record.createdAt
     && row.expires_at === record.expiresAt;
 }
@@ -158,14 +234,18 @@ export class SqliteApprovalRequestRepository implements ApprovalRequestStorePort
         INSERT INTO approval_requests (
           id, workspace_id, goal_id, category, frozen_action_json, action_fingerprint,
           scope_json, agent_rationale, effect_summary, consequence_summary, decline_effect,
+          blast_radius_json, reversibility_json, safeguards_json,
           uncertainty_json, created_at, expires_at, state, decided_at, consumed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL)
       `).run(
         record.id, record.workspaceId, record.goalId ?? null, record.category,
         record.frozenActionJson, record.actionFingerprint, record.scopeJson,
         record.agentRationale ?? null, record.effectSummary, record.consequenceSummary,
         record.declineEffect,
-        record.uncertainty === undefined ? null : JSON.stringify(record.uncertainty),
+        encodedList(record.blastRadius),
+        encodedReversibility(record.reversibility),
+        encodedList(record.safeguards),
+        encodedList(record.uncertainty),
         record.createdAt, record.expiresAt,
       );
       if (Number(inserted.changes) !== 1) {

@@ -163,4 +163,60 @@ describe('SqliteApprovalRequestRepository (#19)', () => {
     expect(ids[0]).toBe(`ap-${MAX_PENDING_APPROVAL_IDS + 4}`);
     expect(ids).not.toContain('ap-0');
   });
+
+  it('round-trips and replays the optional blast-radius, reversibility and safeguard analysis', async (): Promise<void> => {
+    const { repository } = await setup();
+    const analysis = {
+      blastRadius: ['dist/a.js (inside the workspace)'],
+      reversibility: {
+        canUndo: false,
+        summary: 'Generated build output can be recreated by the build command.',
+        recovery: 'Run the documented build command.',
+      },
+      safeguards: ['Goal Workspace checkpoint'],
+    };
+    const record = requestRecord(analysis);
+    await expect(repository.createPending(record)).resolves.toBe(true);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject(analysis);
+    // Same record again replays as pending; changed analysis is a different frozen record.
+    await expect(repository.createPending(record)).resolves.toBe(true);
+    await expect(repository.createPending(requestRecord({
+      ...analysis,
+      blastRadius: ['dist/a.js and dist/b.js'],
+    }))).resolves.toBe(false);
+  });
+
+  it('decodes missing, malformed or out-of-bounds stored analysis as absent', async (): Promise<void> => {
+    const { database, repository } = await setup();
+    // No analysis recorded: legacy and plain records must not invent one.
+    await expect(repository.createPending(requestRecord())).resolves.toBe(true);
+    const plain = await repository.getById('ap-1');
+    expect(plain).not.toHaveProperty('blastRadius');
+    expect(plain).not.toHaveProperty('reversibility');
+    expect(plain).not.toHaveProperty('safeguards');
+
+    // A row whose analysis is tampered past the domain bounds degrades to
+    // "not analysed" instead of making the presentation throw.
+    const tampered = JSON.stringify({ canUndo: true, summary: 'x'.repeat(2_049) });
+    database.connection.prepare('UPDATE approval_requests SET reversibility_json = ? WHERE id = ?')
+      .run(tampered, 'ap-1');
+    const afterReversibilityTamper = await repository.getById('ap-1');
+    expect(afterReversibilityTamper?.state).toBe('pending');
+    expect(afterReversibilityTamper?.reversibility).toBeUndefined();
+    database.connection.prepare('UPDATE approval_requests SET blast_radius_json = ? WHERE id = ?')
+      .run(JSON.stringify(['ok', 7]), 'ap-1');
+    const afterBlastRadiusTamper = await repository.getById('ap-1');
+    expect(afterBlastRadiusTamper?.state).toBe('pending');
+    expect(afterBlastRadiusTamper?.blastRadius).toBeUndefined();
+  });
+
+  it('replays the same analysis regardless of reversibility key order', async (): Promise<void> => {
+    const { repository } = await setup();
+    await expect(repository.createPending(requestRecord({
+      reversibility: { canUndo: false, summary: 'Generated output can be rebuilt.', recovery: 'Run the build.' },
+    }))).resolves.toBe(true);
+    await expect(repository.createPending(requestRecord({
+      reversibility: { recovery: 'Run the build.', summary: 'Generated output can be rebuilt.', canUndo: false },
+    }))).resolves.toBe(true);
+  });
 });

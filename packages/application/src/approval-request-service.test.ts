@@ -86,6 +86,20 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
     );
   });
 
+  it('passes recorded blast-radius, reversibility and safeguard analysis through to the stored request', async (): Promise<void> => {
+    const { service, store } = await setup();
+    const analysis = {
+      blastRadius: ['dist/a.js (inside the workspace)'],
+      reversibility: { canUndo: false, summary: 'Generated output can be rebuilt.' },
+      safeguards: ['Goal Workspace checkpoint'],
+    };
+    await expect(service.requestApproval(createInput(analysis))).resolves.toEqual({
+      approvalId: 'ap-1',
+      actionFingerprint: computeApprovalActionFingerprint(frozenAction()),
+    });
+    await expect(store.getById('ap-1')).resolves.toMatchObject(analysis);
+  });
+
   it('is key-order independent: reordered frozen actions share one fingerprint', async (): Promise<void> => {
     const { service } = await setup();
     const first = await service.requestApproval(createInput());

@@ -43,9 +43,28 @@ export interface ApprovalRequestRecord {
   readonly effectSummary: string;
   readonly consequenceSummary: string;
   readonly declineEffect: string;
+  /** Concrete scope facts the action may affect (#19 §8), one per entry. */
+  readonly blastRadius?: readonly string[];
+  /** Whether and how the action can be undone (#19 §9). */
+  readonly reversibility?: ApprovalReversibility;
+  /** Protections that exist before approval (#19 §10). */
+  readonly safeguards?: readonly string[];
   readonly uncertainty?: readonly string[];
   readonly createdAt: number;
   readonly expiresAt: number;
+}
+
+/**
+ * Producer-measured reversibility of one frozen action (#19 §9).
+ *
+ * `canUndo: false` means no undo path is known — never claim recovery merely
+ * because the project uses Git. `recovery` names the concrete recovery step
+ * when one exists; `summary` explains the reasoning in plain language.
+ */
+export interface ApprovalReversibility {
+  readonly canUndo: boolean;
+  readonly summary: string;
+  readonly recovery?: string;
 }
 
 export interface StoredApprovalRequest extends ApprovalRequestRecord {
@@ -92,6 +111,12 @@ export const MAX_APPROVAL_SUMMARY_LENGTH = 2_048;
 export const MAX_PENDING_APPROVAL_IDS = 100;
 export const MAX_APPROVAL_UNCERTAINTY_ENTRIES = 16;
 export const MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH = 512;
+export const MAX_APPROVAL_BLAST_RADIUS_ENTRIES = 8;
+export const MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH = 512;
+export const MAX_APPROVAL_SAFEGUARD_ENTRIES = 8;
+export const MAX_APPROVAL_SAFEGUARD_ENTRY_LENGTH = 512;
+export const MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH = 2_048;
+export const MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH = 2_048;
 /** Nesting cap for `canonicalJsonStringify`: deeper frozen actions refuse with `TypeError` instead of overflowing the stack on untrusted (LLM-supplied) arguments. */
 export const MAX_CANONICAL_JSON_DEPTH = 64;
 
@@ -198,6 +223,38 @@ function isBoundedText(value: unknown, max: number, allowEmpty = false): value i
     && (allowEmpty || value.trim().length > 0);
 }
 
+function isBoundedTextList(value: unknown, maxEntries: number, maxEntryLength: number): value is readonly string[] {
+  if (!Array.isArray(value) || value.length > maxEntries) return false;
+  for (const entry of value) {
+    if (!isBoundedText(entry, maxEntryLength, true)) return false;
+  }
+  return true;
+}
+
+function ownDataProperty(value: object, key: string): unknown {
+  const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  return descriptor !== undefined && descriptor.enumerable && 'value' in descriptor
+    ? descriptor.value
+    : undefined;
+}
+
+/**
+ * Only a plain object with own enumerable data properties is a reversibility
+ * analysis. An object backed by a prototype or accessors can validate here and
+ * then serialize to `{}`, which would silently drop the analysis while two
+ * different analyses replay as the same record.
+ */
+function isApprovalReversibility(value: unknown): value is ApprovalReversibility {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  if (typeof ownDataProperty(value, 'canUndo') !== 'boolean') return false;
+  if (!isBoundedText(ownDataProperty(value, 'summary'), MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH)) return false;
+  const recovery = ownDataProperty(value, 'recovery');
+  return recovery === undefined
+    || isBoundedText(recovery, MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH);
+}
+
 export function isValidApprovalRequestRecord(value: unknown): value is ApprovalRequestRecord {
   if (value === null || typeof value !== 'object') return false;
   const record = value as ApprovalRequestRecord;
@@ -218,6 +275,11 @@ export function isValidApprovalRequestRecord(value: unknown): value is ApprovalR
       if (!isBoundedText(entry, MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH, true)) return false;
     }
   }
+  if (record.blastRadius !== undefined
+    && !isBoundedTextList(record.blastRadius, MAX_APPROVAL_BLAST_RADIUS_ENTRIES, MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH)) return false;
+  if (record.safeguards !== undefined
+    && !isBoundedTextList(record.safeguards, MAX_APPROVAL_SAFEGUARD_ENTRIES, MAX_APPROVAL_SAFEGUARD_ENTRY_LENGTH)) return false;
+  if (record.reversibility !== undefined && !isApprovalReversibility(record.reversibility)) return false;
   if (!Number.isSafeInteger(record.createdAt) || record.createdAt < 0) return false;
   if (!Number.isSafeInteger(record.expiresAt) || record.expiresAt <= record.createdAt) return false;
   return true;

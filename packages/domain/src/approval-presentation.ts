@@ -64,14 +64,15 @@ function readScopeFacts(scopeJson: string): ScopeFacts {
 }
 
 /**
- * True for characters that end a line for a renderer: C0 controls, DEL and the
- * Unicode line/paragraph separators. Ordinary spaces are not included, since a
- * scope resource is often a path with spaces in it.
+ * True for characters that end or control a rendered line: C0 controls, DEL,
+ * the C1 control block (NEL ends a line, CSI introduces a terminal escape),
+ * and the Unicode line/paragraph separators. Ordinary spaces are not included,
+ * since a scope resource is often a path with spaces in it.
  */
 function hasLineBreakingCharacter(value: string): boolean {
   for (const char of value) {
     const code = char.codePointAt(0) ?? 0;
-    if (code < 0x20 || code === 0x7f || code === 0x2028 || code === 0x2029) return true;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029) return true;
   }
   return false;
 }
@@ -110,10 +111,12 @@ function toProse(value: string): string {
     const code = char.codePointAt(0) ?? 0;
     // Control characters are removed, not just whitespace: a terminal escape
     // sequence in agent-authored text could otherwise redraw a line. Real line
-    // and paragraph breaks become a space so the words stay separated.
-    if (code === 0x0a || code === 0x0d || code === 0x09 || code === 0x2028 || code === 0x2029) {
+    // and paragraph breaks become a space so the words stay separated. The C1
+    // block is handled the same way: NEL (U+0085) ends a line for the reply
+    // parser, and CSI (U+009B) starts a terminal escape.
+    if (code === 0x0a || code === 0x0d || code === 0x09 || code === 0x85 || code === 0x2028 || code === 0x2029) {
       flattened += ' ';
-    } else if (code < 0x20 || code === 0x7f) {
+    } else if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
       continue;
     } else {
       flattened += char;
@@ -170,6 +173,17 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
   const uncertainty = (record.uncertainty ?? [])
     .map((entry) => toProse(entry))
     .filter((entry) => entry.length > 0);
+  const blastRadius = (record.blastRadius ?? [])
+    .map((entry) => toProse(entry))
+    .filter((entry) => entry.length > 0);
+  const safeguards = (record.safeguards ?? [])
+    .map((entry) => toProse(entry))
+    .filter((entry) => entry.length > 0);
+  const reversibility = record.reversibility === undefined ? undefined : {
+    canUndo: record.reversibility.canUndo,
+    summary: toProse(record.reversibility.summary),
+    recovery: record.reversibility.recovery === undefined ? undefined : toProse(record.reversibility.recovery),
+  };
   const target = scope.resource === undefined
     ? undefined
     : scope.action === undefined ? scope.resource : `${scope.resource} (${scope.action})`;
@@ -187,10 +201,13 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
     '',
     'What may be affected?',
     toProse(record.consequenceSummary),
+  ];
+  for (const entry of blastRadius) lines.push(`- ${entry}`);
+  lines.push(
     '',
     'Risk',
     `${CATEGORY_EXPLANATIONS[record.category]} (${record.category})`,
-  ];
+  );
 
   if (uncertainty.length > 0) {
     lines.push('', 'Effect confidence', ...uncertainty.map((entry) => `- ${entry}`));
@@ -200,13 +217,23 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
     lines.push('', 'Effect confidence', '- Unified recorded no effect-confidence limits for this action.');
   }
 
+  lines.push('', 'Can it be undone?');
+  if (reversibility === undefined) {
+    lines.push('Unified has no recorded reversibility analysis for this action. Assume it cannot be undone unless you can recover the affected state yourself.');
+  } else {
+    const label = reversibility.canUndo ? 'Undo: possible' : 'Undo: not possible';
+    lines.push(reversibility.summary.length === 0 ? label : `${label} — ${reversibility.summary}`);
+    if (reversibility.recovery !== undefined && reversibility.recovery.length > 0) {
+      lines.push(`Recovery: ${reversibility.recovery}`);
+    }
+  }
+  lines.push('', 'What protection exists?');
+  if (safeguards.length > 0) {
+    for (const entry of safeguards) lines.push(`- ${entry}`);
+  } else {
+    lines.push('Unified has no recorded safeguard (checkpoint, backup, isolation) for this action. Do not treat approving it as recoverable.');
+  }
   lines.push(
-    '',
-    'Can it be undone?',
-    'Unified has no recorded reversibility analysis for this action. Assume it cannot be undone unless you can recover the affected state yourself.',
-    '',
-    'What protection exists?',
-    'Unified has no recorded safeguard (checkpoint, backup, isolation) for this action. Do not treat approving it as recoverable.',
     '',
     'If you do not approve',
     toProse(record.declineEffect),

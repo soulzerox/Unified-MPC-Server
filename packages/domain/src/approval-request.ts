@@ -66,6 +66,15 @@ export interface ApprovalRequestStorePort {
   decide(id: string, decision: 'approved' | 'denied', now: number): Promise<boolean>;
   consume(id: string, actionFingerprint: string, now: number): Promise<boolean>;
   expirePending(now: number): Promise<number>;
+  /**
+   * Ids of the requests still `pending` in one workspace, newest first, at most
+   * `MAX_PENDING_APPROVAL_IDS`. A reply transport resolves a human reply against
+   * this list instead of a pending list supplied by an agent, so a model cannot
+   * widen what a reply may address. Expired rows that are still `pending` may be
+   * listed; deciding one refuses as `expired`, so truncation or staleness can
+   * only cause a refusal, never a wrong decision.
+   */
+  listPendingIds(workspaceId: string): Promise<readonly string[]>;
 }
 
 const ACTION_FINGERPRINT_PATTERN = /^sha256:[0-9a-f]{64}$/;
@@ -79,6 +88,8 @@ const APPROVAL_CATEGORIES: ReadonlySet<string> = new Set([
 export const MAX_APPROVAL_FROZEN_ACTION_JSON_LENGTH = 65_536;
 export const MAX_APPROVAL_SCOPE_JSON_LENGTH = 8_192;
 export const MAX_APPROVAL_SUMMARY_LENGTH = 2_048;
+/** Cap on the pending ids one transport lists per reply: a reply names one id, so a long inbox only costs a refusal, never a wrong decision. */
+export const MAX_PENDING_APPROVAL_IDS = 100;
 export const MAX_APPROVAL_UNCERTAINTY_ENTRIES = 16;
 export const MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH = 512;
 /** Nesting cap for `canonicalJsonStringify`: deeper frozen actions refuse with `TypeError` instead of overflowing the stack on untrusted (LLM-supplied) arguments. */

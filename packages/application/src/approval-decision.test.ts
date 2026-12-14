@@ -32,12 +32,21 @@ function record(overrides: Partial<StoredApprovalRequest> = {}): StoredApprovalR
 class FakeStore implements ApprovalRequestStorePort {
   public readonly rows = new Map<string, StoredApprovalRequest>();
   public readonly decisions: Array<{ id: string; decision: 'approved' | 'denied'; now: number }> = [];
+  public pendingIds: string[] = [];
+  public listCalls: string[] = [];
   public failGet = false;
   public failDecide = false;
+  public failList = false;
   public decideResult = true;
 
   public async createPending(_record: ApprovalRequestRecord): Promise<boolean> {
     return false;
+  }
+
+  public async listPendingIds(workspaceId: string): Promise<readonly string[]> {
+    this.listCalls.push(workspaceId);
+    if (this.failList) throw new Error('boom');
+    return this.pendingIds;
   }
 
   public async getById(id: string): Promise<StoredApprovalRequest | null> {
@@ -186,5 +195,68 @@ describe('deciding an approval from a human reply (#19 §15)', () => {
     ]) {
       expect(await service.decideFromReply(input)).toEqual({ ok: false, reason: 'malformed-request' });
     }
+  });
+});
+
+describe('deciding an approval from a client reply (#19 §15)', () => {
+  function clientService(): { service: ApprovalRequestService; store: FakeStore } {
+    const store = new FakeStore();
+    store.rows.set('AP-7F2C', record());
+    store.pendingIds = ['AP-7F2C'];
+    return { service: new ApprovalRequestService(store), store };
+  }
+
+  it('resolves the reply against the pending list the store reports for the workspace', async () => {
+    const { service, store } = clientService();
+    expect(await service.decideClientReply({ reply: 'Approve AP-7F2C', workspaceId: 'ws-1', now: NOW }))
+      .toEqual({ ok: true, requestId: 'AP-7F2C', state: 'approved' });
+    expect(store.listCalls).toEqual(['ws-1']);
+    expect(store.decisions).toEqual([{ id: 'AP-7F2C', decision: 'approved', now: NOW }]);
+  });
+
+  it('will not decide an id the store does not list as pending in that workspace', async () => {
+    const { service, store } = clientService();
+    store.pendingIds = ['AP-OTHER'];
+    expect(await service.decideClientReply({ reply: 'Approve AP-7F2C', workspaceId: 'ws-1', now: NOW }))
+      .toEqual({ ok: false, reason: 'unknown-request' });
+    // The caller cannot widen the list: the reply names a stored row that is not listed.
+    expect(store.decisions).toEqual([]);
+  });
+
+  it('keeps the expiry and state refusals of the row itself', async () => {
+    const { service, store } = clientService();
+    store.rows.set('AP-7F2C', record({ expiresAt: NOW }));
+    expect(await service.decideClientReply({ reply: 'Approve AP-7F2C', workspaceId: 'ws-1', now: NOW }))
+      .toEqual({ ok: false, reason: 'expired' });
+    expect(store.decisions).toEqual([]);
+  });
+
+  it('fails closed when the pending listing fails or lies, without deciding', async () => {
+    const failing = clientService();
+    failing.store.failList = true;
+    expect(await failing.service.decideClientReply({ reply: 'Approve AP-7F2C', workspaceId: 'ws-1', now: NOW }))
+      .toEqual({ ok: false, reason: 'store-failed' });
+    expect(failing.store.decisions).toEqual([]);
+
+    const lying = clientService();
+    lying.store.pendingIds = 'AP-7F2C' as never;
+    expect(await lying.service.decideClientReply({ reply: 'Approve AP-7F2C', workspaceId: 'ws-1', now: NOW }))
+      .toEqual({ ok: false, reason: 'store-failed' });
+    expect(lying.store.decisions).toEqual([]);
+    expect(lying.store.listCalls).toEqual(['ws-1']);
+  });
+
+  it('rejects malformed input before touching the store', async () => {
+    const { service, store } = clientService();
+    for (const input of [
+      null as never,
+      { reply: 'Approve AP-7F2C', workspaceId: '', now: NOW },
+      { reply: 'Approve AP-7F2C', workspaceId: 'ws-1', now: -1 },
+      { reply: 42 as never, workspaceId: 'ws-1', now: NOW },
+    ]) {
+      expect(await service.decideClientReply(input)).toEqual({ ok: false, reason: 'malformed-request' });
+    }
+    expect(store.listCalls).toEqual([]);
+    expect(store.decisions).toEqual([]);
   });
 });

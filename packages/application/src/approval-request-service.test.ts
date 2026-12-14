@@ -169,6 +169,9 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
       expirePending: async (): Promise<number> => {
         throw new Error('db down token=secret');
       },
+      listPendingIds: async (): Promise<readonly string[]> => {
+        throw new Error('db down token=secret');
+      },
     };
     const service = new ApprovalRequestService(throwingStore);
     await expect(service.requestApproval(createInput())).resolves.toBeNull();

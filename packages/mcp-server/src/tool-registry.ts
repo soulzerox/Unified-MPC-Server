@@ -578,7 +578,10 @@ export class ToolRegistry {
       return true;
     });
     const exposedBatchTools = batchTools({
-      invoke: (name, input, signal) => this.invoke(name, input, undefined, signal),
+      // Recursive batch children never create or spend approvals: each
+      // subcall keeps the legacy chat/host flow, so no orphan pending
+      // records are buried inside a batch result.
+      invoke: (name, input, signal) => this.invokeInternal(name, input, undefined, signal, undefined, true),
       describe: (name) => exposedAllBaseTools.find((tool) => tool.name === name),
     }).map((tool) => withToolEnvelopes(tool));
     this.allTools = [...exposedAllBaseTools, ...exposedBatchTools];
@@ -640,7 +643,7 @@ export class ToolRegistry {
   }
 
   public async invoke(name: string, input: unknown, traceContext?: TraceContext, parentSignal?: AbortSignal): Promise<McpToolResponse> {
-    return this.invokeInternal(name, input, traceContext, parentSignal, undefined);
+    return this.invokeInternal(name, input, traceContext, parentSignal, undefined, false);
   }
 
   /**
@@ -654,10 +657,10 @@ export class ToolRegistry {
    * internal recursive invokes (e.g. batch) never inherit the approval.
    */
   public async invokeApproved(name: string, input: unknown, approvalId: string, traceContext?: TraceContext, parentSignal?: AbortSignal): Promise<McpToolResponse> {
-    return this.invokeInternal(name, input, traceContext, parentSignal, approvalId);
+    return this.invokeInternal(name, input, traceContext, parentSignal, approvalId, false);
   }
 
-  private async invokeInternal(name: string, input: unknown, traceContext: TraceContext | undefined, parentSignal: AbortSignal | undefined, approvalId: string | undefined): Promise<McpToolResponse> {
+  private async invokeInternal(name: string, input: unknown, traceContext: TraceContext | undefined, parentSignal: AbortSignal | undefined, approvalId: string | undefined, approvalCreationSuppressed: boolean): Promise<McpToolResponse> {
     const profile = this.profileProvider();
     const fullBypass = profile.name === 'full' && this.authorizationModeProvider() === 'full_bypass';
     const authorizationMode: AuthorizationMode = fullBypass ? 'full_bypass' : 'standard';
@@ -810,7 +813,7 @@ export class ToolRegistry {
         && !trustedInternalMemoryRag
         && !policyAllowsScopedDestructive
         && (permissionDecision === 'ASK' || hostApprovalRequired);
-      if (chatConfirmationRequired && approvalId === undefined && this.approvalRequestCreationPort === undefined && !hasExplicitUserConfirmation(activeRoutedInput)) {
+      if (chatConfirmationRequired && approvalId === undefined && this.approvalRequestCreationPort === undefined && !approvalCreationSuppressed && !hasExplicitUserConfirmation(activeRoutedInput)) {
         const message = `Mutation requires explicit user confirmation: ${mutationDecision.reason}. Ask the user in chat first, then retry with userConfirmed: true`;
         const response = mapError(appError('PERMISSION_REQUIRED', message, true));
         await this.activity.end(callId, 'PERMISSION_REQUIRED', Date.now() - started, message);
@@ -820,7 +823,7 @@ export class ToolRegistry {
       // DENY is never overridden by an approval.
       const permissionApproved = permissionDecision === 'ALLOW'
         || (approvalId !== undefined && permissionDecision === 'ASK')
-        || (this.approvalRequestCreationPort !== undefined && approvalId === undefined && permissionDecision === 'ASK')
+        || (this.approvalRequestCreationPort !== undefined && approvalId === undefined && !approvalCreationSuppressed && permissionDecision === 'ASK')
         || (permissionDecision === 'ASK' && (hasExplicitUserConfirmation(activeRoutedInput) || policyAllowsScopedDestructive));
       if (!permissionApproved) {
         const code = permissionDecision === 'DENY' ? 'PERMISSION_DENIED' : 'PERMISSION_REQUIRED';
@@ -921,7 +924,7 @@ export class ToolRegistry {
       // when a chat/host prompt would otherwise fire and no explicit chat
       // confirmation was given; creation refusal fails closed here and
       // never falls back to executing or prompting the host in this call.
-      if (this.approvalRequestCreationPort !== undefined && approvalId === undefined
+      if (this.approvalRequestCreationPort !== undefined && approvalId === undefined && !approvalCreationSuppressed
         && chatConfirmationRequired && !hasExplicitUserConfirmation(activeRoutedInput)) {
         const category = buildToolApprovalRiskCategory(mutationDecision.kind);
         const effectSummary = summarizeMutationForApproval(tool.name, approvalExecutionInput, activeWorkspaceScope);

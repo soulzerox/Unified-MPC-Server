@@ -1599,6 +1599,20 @@ describe('MCP tool registry', () => {
     expect(JSON.stringify(refused.structuredContent)).toContain('could not be created');
     expect(executed).toBe(0);
 
+    const throwingPort: ApprovalRequestCreationPort = {
+      async requestApproval(): Promise<never> { throw new Error('store exploded'); },
+    };
+    const throwing = new ToolRegistry({ git }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      hostMutationApprovalProvider: approveMutation,
+      approvalRequestCreationPort: throwingPort,
+    });
+    const thrown = await throwing.invoke('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] });
+    expect(thrown).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(JSON.stringify(thrown.structuredContent)).toContain('could not be created');
+    expect(JSON.stringify(thrown.structuredContent)).not.toContain('store exploded');
+    expect(executed).toBe(0);
+
     const legacy = new ToolRegistry({ git }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
       hostMutationApprovalProvider: approveMutation,
@@ -1610,6 +1624,30 @@ describe('MCP tool registry', () => {
     expect(executed).toBe(0);
     expect(buildToolApprovalRiskCategory('opaque_mutation')).toBe('UNKNOWN_HIGH_RISK');
     expect(buildToolApprovalRiskCategory('delete')).toBe('DESTRUCTIVE_FILE');
+  });
+
+  it('never creates approvals for recursive batch subcalls (#19 phase 3)', async () => {
+    let executed = 0;
+    let creations = 0;
+    const countingPort: ApprovalRequestCreationPort = {
+      async requestApproval(): Promise<null> { creations += 1; return null; },
+    };
+    const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      // Denying host: a suppressed subcall must follow the legacy host flow
+      // (denied here), never the creation port.
+      hostMutationApprovalProvider: async (): Promise<boolean> => false,
+      approvalRequestCreationPort: countingPort,
+    });
+    const batched = await registry.invoke('tool_batch', { calls: [
+      { id: 'mut', tool: 'git', arguments: { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] } },
+    ] });
+    expect(batched.isError).not.toBe(true);
+    expect(batched.structuredContent).toMatchObject({ results: [
+      { id: 'mut', status: 'failed', error: { code: 'PERMISSION_DENIED' } },
+    ] });
+    expect(creations).toBe(0);
+    expect(executed).toBe(0);
   });
 
   it('allows only scoped delete_file to bypass chat confirmation when the AI delete policy is enabled', async () => {

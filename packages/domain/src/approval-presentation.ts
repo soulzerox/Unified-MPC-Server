@@ -214,8 +214,11 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
     `- Requested at: ${isoTimestamp(record.createdAt, 'requested')}`,
     `- Expires at: ${isoTimestamp(record.expiresAt, 'expiry')}`,
     '',
-    `Approve: Approve ${record.id}`,
-    `Deny:    Deny ${record.id}`,
+    // No label prefix. `parseApprovalDecisionReply` accepts only a whole bare
+    // command, so the printed line a human copies back must itself be the reply;
+    // `Approve: Approve <id>` is refused as `not-a-command`.
+    `Approve ${record.id}`,
+    `Deny ${record.id}`,
     '',
     'Approving allows exactly this frozen action, once. It does not grant broader permission, and a changed action needs a new request.',
   );

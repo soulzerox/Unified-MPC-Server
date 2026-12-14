@@ -62,6 +62,7 @@ import { isScopedAutoApprovalAllowed, type WorkspaceScope, type WorkspaceScopeUn
 import { FilePageEngine } from './file-page-engine.js';
 import { IncrementalVerifier } from './incremental-verifier.js';
 import { HarnessActivationLedger, codeMutationPaths, hashHarnessText, isPhaseDecidedMutation, isRestoreMutationTool, requiresActiveWorkspaceScope, type HarnessActivationContext, type PreparationReceipt } from './harness-runtime.js';
+import { buildToolApprovalBlastRadius } from './approval-analysis.js';
 import { resolveMutationSubjects, type MutationSubjectResolvers } from './mutation-subject.js';
 import {
   DEFAULT_MUTATE_MODE,
@@ -929,6 +930,11 @@ export class ToolRegistry {
         && chatConfirmationRequired && !hasExplicitUserConfirmation(activeRoutedInput)) {
         const category = buildToolApprovalRiskCategory(mutationDecision.kind);
         const effectSummary = summarizeMutationForApproval(tool.name, approvalExecutionInput, activeWorkspaceScope);
+        const blastRadius = buildToolApprovalBlastRadius({
+          toolName: tool.name,
+          input: approvalExecutionInput,
+          ...(activeWorkspaceScope === null ? {} : { workspaceRoot: activeWorkspaceScope.rootPath }),
+        });
         const declineEffect = 'If denied, this exact action will not execute; the agent may try a safer alternative or stop this step.';
         const uncertainty = (mutationDecision.kind === 'execute' || mutationDecision.kind === 'opaque_mutation')
           ? ['System-derived effect confidence is limited for this action; Unified cannot bound every effect before execution.']
@@ -945,6 +951,7 @@ export class ToolRegistry {
             effectSummary: boundedApprovalRecordSummary(effectSummary),
             consequenceSummary: boundedApprovalRecordSummary(mutationDecision.reason),
             declineEffect,
+            ...(blastRadius === undefined ? {} : { blastRadius }),
             ...(uncertainty === undefined ? {} : { uncertainty }),
             now: Date.now(),
             ttlMs: this.approvalRequestTtlMs,
@@ -968,6 +975,7 @@ export class ToolRegistry {
             effectSummary,
             consequenceSummary: mutationDecision.reason,
             declineEffect,
+            ...(blastRadius === undefined ? {} : { blastRadius }),
             ...(uncertainty === undefined ? {} : { uncertainty }),
           },
         }));

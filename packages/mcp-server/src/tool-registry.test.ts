@@ -11,7 +11,7 @@ import { ResourceAdmissionController } from '@unified-mpc/workspace';
 import { DEFAULT_DESTRUCTIVE_AUTO_APPROVAL_POLICY, type DestructiveAutoApprovalPolicy, type ToolAvailabilitySnapshot } from '@unified-mpc/shared';
 import type { ActivitySinkEvent } from './activity-tracker.js';
 import { buildToolApprovalAttempt, buildToolApprovalRiskCategory, MANDATORY_HARNESS_TOOL_NAMES, ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type ToolRegistryOptions, type WorkspaceScope } from './tool-registry.js';
-import { ApprovalRequestService, GoalRequestCancellationService } from '@unified-mpc/application';
+import { ApprovalRequestService, GoalRequestCancellationService, type CreateApprovalRequestInput, type CreatedApprovalRequest } from '@unified-mpc/application';
 import { CODEX_TOOL_NAMES } from './tools/codex-tools.js';
 import { isAdvertisedDeliveryState } from './tool-delivery-contract.js';
 import { UPGRADE_TOOL_CATALOG } from './upgrade-catalog.js';
@@ -1587,6 +1587,43 @@ describe('MCP tool registry', () => {
     await expect(registry.invokeApproved('git', exactInput, approvalId))
       .resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
     expect(executed).toBe(1);
+  });
+
+  it('derives the approval blast radius from the request-named paths (#19 phase 4)', async () => {
+    const rootPath = path.resolve(tmpdir(), 'unified-mpc-blast-fixture');
+    const created: CreateApprovalRequestInput[] = [];
+    const port: ApprovalRequestCreationPort = {
+      async requestApproval(input): Promise<CreatedApprovalRequest> {
+        created.push(input);
+        return { approvalId: `ap-${created.length}`, actionFingerprint: `sha256:${'a'.repeat(64)}` };
+      },
+    };
+    const registry = new ToolRegistry({
+      file: { async deleteFile(): Promise<ReturnType<typeof ok>> { return ok(undefined); } } as McpApplicationServices['file'],
+      git: { async run(): Promise<ReturnType<typeof ok>> { return ok({ exitCode: 0, stdout: '', stderr: '' }); } } as McpApplicationServices['git'],
+    }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope | null> => ({ workspaceId: 'workspace-1', rootPath }),
+      hostMutationApprovalProvider: approveMutation,
+      approvalRequestCreationPort: port,
+    });
+
+    const inside = path.join(rootPath, 'notes.md');
+    const pending = await registry.invoke('delete_file', { workspaceId: 'workspace-1', path: inside });
+    expect(pending).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(created).toHaveLength(1);
+    const expected = [`${inside} (inside workspace)`];
+    expect(created[0]?.blastRadius).toEqual(expected);
+    const details = (pending.structuredContent as { error: { details?: { approval?: { blastRadius?: unknown } } } }).error.details?.approval;
+    expect(details).toMatchObject({ blastRadius: expected });
+
+    // A request that names no path reports no blast radius rather than an invented one.
+    const destructive = await registry.invoke('git', { workspaceId: 'workspace-1', args: ['clean', '-fd'] });
+    expect(destructive).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(created).toHaveLength(2);
+    expect(created[1]?.blastRadius).toBeUndefined();
+    const gitDetails = (destructive.structuredContent as { error: { details?: { approval?: Record<string, unknown> } } }).error.details?.approval;
+    expect(gitDetails).not.toHaveProperty('blastRadius');
   });
 
   it('fails closed when approval creation is refused and keeps the legacy flow without a creation port (#19 phase 3)', async () => {

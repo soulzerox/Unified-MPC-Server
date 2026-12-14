@@ -1416,6 +1416,68 @@ describe('MCP tool registry', () => {
     expect(buildToolApprovalAttempt({
       toolName: 'shell', mutationKind: 'opaque_mutation', principalId: 'client-1', workspaceId: 'workspace-1', goalId: 'goal-1', executionGeneration: 3,
     }).context).toEqual({ workspaceId: 'workspace-1', goalId: 'goal-1', executionGeneration: 3 });
+    // Blank principal stays blank (gate refuses malformed) — never a shared fallback identity.
+    expect(buildToolApprovalAttempt({
+      toolName: 'git', mutationKind: 'bounded_write', principalId: '', workspaceId: undefined,
+    }).principal).toEqual({ kind: 'agent', id: '' });
+  });
+
+  it('leaves the approval unspent when no ASK/host substitution is required (#19 phase 3)', async () => {
+    let executed = 0;
+    let spends = 0;
+    const port: ApprovalExecutionPort = {
+      async executeApproved(): Promise<ApprovalExecutionResult> { spends += 1; return { ok: true }; },
+    };
+    const git = { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } };
+    const balanced = new ToolRegistry({ git }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: port,
+    });
+    // Read path is profile-ALLOW: executes with the approval untouched.
+    const read = await balanced.invokeApproved('git', { workspaceId: 'workspace-1', args: ['status'] }, 'ap-1');
+    expect(read.isError).not.toBe(true);
+    expect(executed).toBe(1);
+    expect(spends).toBe(0);
+
+    const bypass = new ToolRegistry({ git }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      approvalExecutionPort: port,
+    });
+    const bypassed = await bypass.invokeApproved('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] }, 'ap-1');
+    expect(bypassed.isError).not.toBe(true);
+    expect(executed).toBe(2);
+    expect(spends).toBe(0);
+  });
+
+  it('never substitutes a profile DENY or batch inheritance for an approval (#19 phase 3)', async () => {
+    let deletes = 0;
+    let spends = 0;
+    const port: ApprovalExecutionPort = {
+      async executeApproved(): Promise<ApprovalExecutionResult> { spends += 1; return { ok: true }; },
+    };
+    const denied = new ToolRegistry({
+      file: { async deleteFile(): Promise<ReturnType<typeof ok>> { deletes += 1; return ok(undefined); } } as McpApplicationServices['file'],
+    }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.safe,
+      approvalExecutionPort: port,
+    });
+    await expect(denied.invokeApproved('delete_file', { workspaceId: 'workspace-1', path: 'tmp.txt' }, 'ap-1'))
+      .resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(deletes).toBe(0);
+    expect(spends).toBe(0);
+
+    let reads = 0;
+    const batch = new ToolRegistry({
+      file: { async readFile(input): Promise<ReturnType<typeof ok>> { reads += 1; return ok({ path: input.path, content: 'ok', truncated: false }); } },
+    }, actor, { approvalExecutionPort: port });
+    const batched = await batch.invokeApproved('tool_batch', { calls: [
+      { id: 'a', tool: 'read_file', arguments: { workspaceId: 'workspace-1', path: 'a.txt' } },
+    ] }, 'ap-1');
+    expect(batched.isError).not.toBe(true);
+    expect(reads).toBe(1);
+    expect(spends).toBe(0);
   });
 
   it('allows only scoped delete_file to bypass chat confirmation when the AI delete policy is enabled', async () => {

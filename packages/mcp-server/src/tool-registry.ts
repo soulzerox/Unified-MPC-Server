@@ -280,8 +280,9 @@ export interface ToolApprovalAttemptInput {
  * time (never caller-asserted): agent principal, semantic action mapped
  * from the mutation kind, tool resource, and the routed workspace/goal
  * identity. Absent goal/generation stay absent so scope containment
- * compares drift exactly. An unknown workspace renders as `''`, which
- * the execution gate refuses as malformed — fail closed, never wildcard.
+ * compares drift exactly. An unknown workspace or blank principal
+ * renders as `''`, which the execution gate refuses as malformed —
+ * fail closed, never wildcard or shared identity.
  */
 export function buildToolApprovalAttempt(input: ToolApprovalAttemptInput): PolicyRequest {
   const action: PolicyRequest['action'] = ((): PolicyRequest['action'] => {
@@ -607,11 +608,14 @@ export class ToolRegistry {
   }
 
   /**
-   * #19 phase 3: execute only after the configured approval port spends
+   * #19 phase 3: when a chat/host confirmation substitution is actually
+   * required, execute only after the configured approval port spends
    * `approvalId` once against the exact frozen action + derived attempt
-   * scope. Substitutes chat/host confirmation only — profile DENY, scope
-   * fences, harness and admission gates still apply, and internal
-   * recursive invokes (e.g. batch) never inherit the approval.
+   * scope. When no substitution is required (profile ALLOW, full bypass,
+   * trusted internal, policy auto-approved), the approval is left unspent
+   * and the call behaves exactly like `invoke`. Profile DENY, scope
+   * fences, harness and admission gates still apply either way, and
+   * internal recursive invokes (e.g. batch) never inherit the approval.
    */
   public async invokeApproved(name: string, input: unknown, approvalId: string, traceContext?: TraceContext, parentSignal?: AbortSignal): Promise<McpToolResponse> {
     return this.invokeInternal(name, input, traceContext, parentSignal, approvalId);
@@ -928,7 +932,8 @@ export class ToolRegistry {
       // a later fence/admission/handler failure is not refunded (fail
       // closed: re-approval is required, never silent replay).
       let approvalConsumed = false;
-      if (approvalId !== undefined) {
+      let approvalAttempt: PolicyRequest | undefined;
+      if (approvalId !== undefined && (chatConfirmationRequired || hostApprovalRequired)) {
         const port = this.approvalExecutionPort;
         if (port === undefined) {
           const message = 'Exact-action approval execution is unavailable; no approval port is configured';
@@ -936,7 +941,10 @@ export class ToolRegistry {
           await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
           return response;
         }
-        const principalId = this.sessionId?.trim() || this.actor.sessionId?.trim() || this.actor.clientId?.trim() || 'unified-mpc-agent';
+        // Blank stays blank: the execution gate refuses a blank principal
+        // as malformed instead of collapsing identity-less registries onto
+        // one shared principal (same fail-closed rule as workspaceId '').
+        const principalId = this.sessionId?.trim() || this.actor.sessionId?.trim() || this.actor.clientId?.trim() || '';
         const attempt = buildToolApprovalAttempt({
           toolName: tool.name,
           mutationKind: mutationDecision.kind,
@@ -944,6 +952,7 @@ export class ToolRegistry {
           workspaceId: mutationFenceWorkspaceId,
           ...(goalLease === undefined ? {} : { goalId: goalLease.goalId, executionGeneration: goalLease.leaseGeneration }),
         });
+        approvalAttempt = attempt;
         let spend: ApprovalExecutionResult;
         try {
           spend = await port.executeApproved(approvalId, buildToolApprovalFrozenAction(tool.name, approvalExecutionInput), attempt, Date.now());
@@ -983,6 +992,21 @@ export class ToolRegistry {
           goalId: admitted.value.goalId,
           executionGeneration: admitted.value.leaseGeneration,
         };
+        // The capability goal-correlation metadata injected into shell
+        // execution below is not part of the spent frozen action, so the
+        // fence-admitted identity must recheck against the spent attempt:
+        // any drift between the caller lease the attempt was derived from
+        // and the lease the fence actually admitted refuses execution.
+        if (approvalConsumed && approvalAttempt !== undefined
+          && (approvalAttempt.context.goalId !== admittedGoalCorrelation.goalId
+            || approvalAttempt.context.executionGeneration !== admittedGoalCorrelation.executionGeneration)) {
+          const message = 'Exact-action approval scope does not match the admitted goal generation';
+          await fencedMutationEnd?.();
+          fencedMutationEnd = undefined;
+          const response = mapError(appError('PERMISSION_DENIED', message));
+          await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
+          return response;
+        }
         // Same proof, recorded on the in-flight call: the completion's journal row then
         // says which generation ran the work, which is what lets a resumed session tell
         // a dead generation's open row from current work.

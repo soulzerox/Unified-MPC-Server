@@ -1,0 +1,145 @@
+import {
+  canonicalJsonStringify,
+  computeApprovalActionFingerprint,
+  type ApprovalRequestRecord,
+  type ApprovalRequestStorePort,
+  type ApprovalRiskCategory,
+} from '@unified-mpc/domain';
+import {
+  consumeApprovalForExecution,
+  type ApprovalExecutionResult,
+  type PolicyRequest,
+} from '@unified-mpc/permissions';
+
+/**
+ * Approval lifecycle service (#19 phase 2): creates pending approval
+ * requests from a frozen action + approved policy scope, records the
+ * human decision, and spends the approval at execution time.
+ *
+ * The fingerprint is always computed here from the canonical frozen
+ * action — callers never assert one — and `executeApproved`
+ * recomputes it from the frozen action presented at execution, so a
+ * mutated action fails the gate's fingerprint check before scope is
+ * even considered. Creation refuses (returns `null`) on non-JSON
+ * frozen actions/scopes, invalid clocks/TTLs, and store refusal;
+ * decision and sweep delegate to the store's once-only semantics and
+ * fail closed on store errors. This service grants nothing by
+ * itself: only the permissions gate spending an approved,
+ * exact-fingerprint, exact-scope record authorizes execution.
+ * ToolRegistry wiring is a later #19 phase.
+ */
+
+export const MAX_APPROVAL_TTL_MS = 86_400_000;
+
+export interface CreateApprovalRequestInput {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly goalId?: string;
+  readonly category: ApprovalRiskCategory;
+  /** Plain JSON data only; canonicalized + fingerprinted by this service. */
+  readonly frozenAction: unknown;
+  readonly scope: PolicyRequest;
+  readonly agentRationale?: string;
+  readonly effectSummary: string;
+  readonly consequenceSummary: string;
+  readonly declineEffect: string;
+  readonly uncertainty?: readonly string[];
+  readonly now: number;
+  readonly ttlMs: number;
+}
+
+export interface CreatedApprovalRequest {
+  readonly approvalId: string;
+  readonly actionFingerprint: string;
+}
+
+export class ApprovalRequestService {
+  public constructor(private readonly store: ApprovalRequestStorePort) {
+    if (store === null || typeof store !== 'object'
+      || typeof store.createPending !== 'function'
+      || typeof store.decide !== 'function'
+      || typeof store.consume !== 'function'
+      || typeof store.expirePending !== 'function') {
+      throw new TypeError('approval request service requires an approval store');
+    }
+  }
+
+  public async requestApproval(
+    input: CreateApprovalRequestInput,
+  ): Promise<CreatedApprovalRequest | null> {
+    if (input === null || typeof input !== 'object') return null;
+    if (!Number.isSafeInteger(input.now) || input.now < 0) return null;
+    if (!Number.isSafeInteger(input.ttlMs) || input.ttlMs < 1 || input.ttlMs > MAX_APPROVAL_TTL_MS) return null;
+    const expiresAt = input.now + input.ttlMs;
+    if (!Number.isSafeInteger(expiresAt)) return null;
+    let record: ApprovalRequestRecord;
+    try {
+      record = {
+        id: input.id,
+        workspaceId: input.workspaceId,
+        ...(input.goalId === undefined ? {} : { goalId: input.goalId }),
+        category: input.category,
+        frozenActionJson: canonicalJsonStringify(input.frozenAction),
+        actionFingerprint: computeApprovalActionFingerprint(input.frozenAction),
+        scopeJson: canonicalJsonStringify(input.scope),
+        ...(input.agentRationale === undefined ? {} : { agentRationale: input.agentRationale }),
+        effectSummary: input.effectSummary,
+        consequenceSummary: input.consequenceSummary,
+        declineEffect: input.declineEffect,
+        ...(input.uncertainty === undefined ? {} : { uncertainty: input.uncertainty }),
+        createdAt: input.now,
+        expiresAt,
+      };
+    } catch {
+      return null;
+    }
+    let created = false;
+    try {
+      created = await this.store.createPending(record);
+    } catch {
+      return null;
+    }
+    return created === true ? { approvalId: record.id, actionFingerprint: record.actionFingerprint } : null;
+  }
+
+  public async decideApproval(
+    id: string,
+    decision: 'approved' | 'denied',
+    now: number,
+  ): Promise<boolean> {
+    try {
+      return (await this.store.decide(id, decision, now)) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  public async executeApproved(
+    approvalId: string,
+    frozenAction: unknown,
+    attempt: PolicyRequest,
+    now: number,
+  ): Promise<ApprovalExecutionResult> {
+    let actionFingerprint: string;
+    try {
+      actionFingerprint = computeApprovalActionFingerprint(frozenAction);
+    } catch {
+      return { ok: false, reason: 'malformed-request' };
+    }
+    return consumeApprovalForExecution(this.store, {
+      approvalId,
+      actionFingerprint,
+      attempt,
+      now,
+    });
+  }
+
+  public async expirePendingApprovals(now: number): Promise<number> {
+    try {
+      const swept = await this.store.expirePending(now);
+      return Number.isSafeInteger(swept) && swept >= 0 ? swept : 0;
+    } catch {
+      return 0;
+    }
+  }
+}

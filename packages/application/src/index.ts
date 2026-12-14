@@ -31,6 +31,7 @@ export * from './managed-resource-recovery-service.js';
 export * from './heavy-job-queue-recovery-service.js';
 export * from './scheduled-continuation-service.js';
 export * from './tool-availability-service.js';
+export * from './approval-request-service.js';
 export * from './machine-root-sync.js';
 export * from './project-service.js';
 export * from './process-service.js';

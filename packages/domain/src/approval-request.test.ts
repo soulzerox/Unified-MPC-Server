@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  canonicalJsonStringify,
+  computeApprovalActionFingerprint,
   isActionFingerprint,
   isValidApprovalRequestRecord,
   type ApprovalRequestRecord,
@@ -76,6 +78,26 @@ describe('approval request record (#19)', () => {
       record({ expiresAt: 1e21 }),
     ]) {
       expect(isValidApprovalRequestRecord(bad)).toBe(false);
+    }
+  });
+});
+
+describe('canonical frozen-action fingerprint (#19 phase 2)', () => {
+  it('is key-order independent, array-order sensitive, and skips undefined object props', () => {
+    expect(canonicalJsonStringify({ b: 1, a: { d: [1, 2], c: null } }))
+      .toBe('{"a":{"c":null,"d":[1,2]},"b":1}');
+    expect(canonicalJsonStringify({ a: undefined, b: 2 })).toBe('{"b":2}');
+    expect(computeApprovalActionFingerprint({ b: 1, a: 2 }))
+      .toBe(computeApprovalActionFingerprint({ a: 2, b: 1 }));
+    expect(computeApprovalActionFingerprint([1, 2])).not.toBe(computeApprovalActionFingerprint([2, 1]));
+    expect(isActionFingerprint(computeApprovalActionFingerprint({ tool: 'delete' }))).toBe(true);
+  });
+
+  it('refuses non-JSON values loudly instead of fingerprinting a lossy rendering', () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    for (const bad of [undefined, Number.NaN, Number.POSITIVE_INFINITY, 10n, Symbol('x'), (): number => 1, circular, { a: [undefined] }, { a: 1n }, new Date(0), { when: new Date(0) }]) {
+      expect(() => canonicalJsonStringify(bad)).toThrow(TypeError);
     }
   });
 });

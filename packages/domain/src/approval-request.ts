@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
+
 /**
- * Human approval request record (#19 phase 1).
+ * Human approval request record (#19 phases 1-2).
  *
  * One frozen exact action awaiting (or holding) a human decision: the
  * canonical frozen action and its `sha256:<64 hex>` fingerprint, the
@@ -79,6 +81,61 @@ export const MAX_APPROVAL_SCOPE_JSON_LENGTH = 8_192;
 export const MAX_APPROVAL_SUMMARY_LENGTH = 2_048;
 export const MAX_APPROVAL_UNCERTAINTY_ENTRIES = 16;
 export const MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH = 512;
+
+/**
+ * Deterministic JSON rendering of a frozen action: object keys sorted
+ * recursively, array order preserved, `undefined` object properties
+ * skipped (JSON semantics for optional scope fields). Non-JSON values
+ * (`undefined` at top level or in arrays, functions, symbols, bigint,
+ * non-finite numbers, circular references) throw `TypeError` — a
+ * frozen action must never be fingerprinted through a lossy rendering
+ * that silently drops or coerces parts of what was approved.
+ */
+export function canonicalJsonStringify(value: unknown): string {
+  const seen = new Set<object>();
+  function render(current: unknown): string {
+    if (current === null) return 'null';
+    if (typeof current === 'string') return JSON.stringify(current);
+    if (typeof current === 'boolean') return current ? 'true' : 'false';
+    if (typeof current === 'number') {
+      if (!Number.isFinite(current)) throw new TypeError('canonical JSON cannot render non-finite numbers');
+      return JSON.stringify(current);
+    }
+    if (Array.isArray(current)) {
+      if (Object.keys(current).length !== current.length) {
+        throw new TypeError('canonical JSON cannot render sparse or decorated arrays');
+      }
+      if (seen.has(current)) throw new TypeError('canonical JSON cannot render circular structures');
+      seen.add(current);
+      const rendered = current.map((item: unknown): string => render(item)).join(',');
+      seen.delete(current);
+      return `[${rendered}]`;
+    }
+    if (typeof current === 'object') {
+      const prototype: unknown = Object.getPrototypeOf(current);
+      if (prototype !== Object.prototype && prototype !== null) {
+        throw new TypeError('canonical JSON renders plain objects only');
+      }
+      if (seen.has(current)) throw new TypeError('canonical JSON cannot render circular structures');
+      seen.add(current);
+      const parts: string[] = [];
+      for (const key of Object.keys(current).sort()) {
+        const entry: unknown = (current as Record<string, unknown>)[key];
+        if (entry === undefined) continue;
+        parts.push(`${JSON.stringify(key)}:${render(entry)}`);
+      }
+      seen.delete(current);
+      return `{${parts.join(',')}}`;
+    }
+    throw new TypeError(`canonical JSON cannot render ${typeof current} values`);
+  }
+  return render(value);
+}
+
+/** `sha256:<64 hex>` over the canonical rendering of one frozen action. */
+export function computeApprovalActionFingerprint(frozenAction: unknown): string {
+  return `sha256:${createHash('sha256').update(canonicalJsonStringify(frozenAction), 'utf8').digest('hex')}`;
+}
 
 export function isActionFingerprint(value: unknown): value is string {
   return typeof value === 'string' && ACTION_FINGERPRINT_PATTERN.test(value);

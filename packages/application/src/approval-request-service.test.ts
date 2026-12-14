@@ -1,0 +1,167 @@
+import { describe, expect, it } from 'vitest';
+import {
+  computeApprovalActionFingerprint,
+  type ApprovalRequestStorePort,
+} from '@unified-mpc/domain';
+import type { PolicyRequest } from '@unified-mpc/permissions';
+import {
+  SqliteApprovalRequestRepository,
+  SqliteDatabase,
+  SqliteWorkspaceRepository,
+} from '@unified-mpc/storage';
+import {
+  ApprovalRequestService,
+  type CreateApprovalRequestInput,
+} from './approval-request-service.js';
+
+const WORKSPACE = 'ws-approval-service';
+const NOW = 1_780_000_000_000;
+
+function scope(overrides: Partial<PolicyRequest> = {}): PolicyRequest {
+  return {
+    principal: { kind: 'agent', id: 'agent-1' },
+    action: 'delete',
+    resource: { kind: 'file', id: 'dist/a.js' },
+    context: { workspaceId: WORKSPACE, goalId: 'goal-1', executionGeneration: 2 },
+    ...overrides,
+  };
+}
+
+function frozenAction(): Record<string, unknown> {
+  return { tool: 'delete', paths: ['dist/a.js'], cwd: '/srv/ws' };
+}
+
+function createInput(overrides: Partial<CreateApprovalRequestInput> = {}): CreateApprovalRequestInput {
+  return {
+    id: 'ap-1',
+    workspaceId: WORKSPACE,
+    goalId: 'goal-1',
+    category: 'DESTRUCTIVE_FILE',
+    frozenAction: frozenAction(),
+    scope: scope(),
+    effectSummary: 'Deletes dist/a.js inside the workspace.',
+    consequenceSummary: 'The generated file no longer exists.',
+    declineEffect: 'The cleanup step is skipped.',
+    now: NOW,
+    ttlMs: 900_000,
+    ...overrides,
+  };
+}
+
+async function setup(): Promise<{
+  database: SqliteDatabase;
+  store: ApprovalRequestStorePort;
+  service: ApprovalRequestService;
+}> {
+  const database = new SqliteDatabase(':memory:');
+  await new SqliteWorkspaceRepository(database).insert({
+    id: WORKSPACE,
+    displayName: 'Approval service workspace',
+    rootPath: '/srv/unified-mpc/approval',
+    realRootPath: '/srv/unified-mpc/approval',
+    createdAt: '2026-10-29T00:00:00.000Z',
+    lifecycleKind: 'goal',
+  });
+  const store = new SqliteApprovalRequestRepository(database);
+  return { database, store, service: new ApprovalRequestService(store) };
+}
+
+describe('ApprovalRequestService (#19 phase 2)', () => {
+  it('requests approval with a computed fingerprint and canonical persisted JSON', async (): Promise<void> => {
+    const { store, service } = await setup();
+    const created = await service.requestApproval(createInput());
+    expect(created).toEqual({
+      approvalId: 'ap-1',
+      actionFingerprint: computeApprovalActionFingerprint(frozenAction()),
+    });
+    const stored = await store.getById('ap-1');
+    expect(stored).toMatchObject({
+      state: 'pending',
+      createdAt: NOW,
+      expiresAt: NOW + 900_000,
+      frozenActionJson: '{"cwd":"/srv/ws","paths":["dist/a.js"],"tool":"delete"}',
+    });
+    expect(stored?.scopeJson).toBe(
+      '{"action":"delete","context":{"executionGeneration":2,"goalId":"goal-1","workspaceId":"ws-approval-service"},"principal":{"id":"agent-1","kind":"agent"},"resource":{"id":"dist/a.js","kind":"file"}}',
+    );
+  });
+
+  it('is key-order independent: reordered frozen actions share one fingerprint', async (): Promise<void> => {
+    const { service } = await setup();
+    const first = await service.requestApproval(createInput());
+    const second = await service.requestApproval(createInput({
+      id: 'ap-2',
+      frozenAction: { cwd: '/srv/ws', paths: ['dist/a.js'], tool: 'delete' },
+    }));
+    expect(first?.actionFingerprint).toBe(second?.actionFingerprint);
+  });
+
+  it('executes an approved action once when frozen action and scope still match', async (): Promise<void> => {
+    const { store, service } = await setup();
+    await service.requestApproval(createInput());
+    await expect(service.executeApproved('ap-1', frozenAction(), scope(), NOW + 10))
+      .resolves.toEqual({ ok: false, reason: 'not-approved' });
+    await expect(service.decideApproval('ap-1', 'approved', NOW + 20)).resolves.toBe(true);
+    await expect(service.executeApproved('ap-1', frozenAction(), scope(), NOW + 30))
+      .resolves.toEqual({ ok: true });
+    await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'consumed', consumedAt: NOW + 30 });
+    await expect(service.executeApproved('ap-1', frozenAction(), scope(), NOW + 40))
+      .resolves.toEqual({ ok: false, reason: 'not-approved' });
+  });
+
+  it('refuses a mutated frozen action by fingerprint and leaves the approval unconsumed', async (): Promise<void> => {
+    const { store, service } = await setup();
+    await service.requestApproval(createInput());
+    await service.decideApproval('ap-1', 'approved', NOW + 20);
+    await expect(service.executeApproved(
+      'ap-1',
+      { tool: 'delete', paths: ['dist/a.js', 'dist/b.js'], cwd: '/srv/ws' },
+      scope(),
+      NOW + 30,
+    )).resolves.toEqual({ ok: false, reason: 'fingerprint-mismatch' });
+    await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'approved', consumedAt: null });
+    await expect(service.executeApproved('ap-1', frozenAction(), scope(), NOW + 40))
+      .resolves.toEqual({ ok: true });
+  });
+
+  it('refuses scope drift through the gate without consuming', async (): Promise<void> => {
+    const { store, service } = await setup();
+    await service.requestApproval(createInput());
+    await service.decideApproval('ap-1', 'approved', NOW + 20);
+    await expect(service.executeApproved(
+      'ap-1', frozenAction(), scope({ context: { workspaceId: 'ws-other', goalId: 'goal-1', executionGeneration: 2 } }), NOW + 30,
+    )).resolves.toEqual({ ok: false, reason: 'workspace-mismatch' });
+    await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'approved', consumedAt: null });
+  });
+
+  it('fails closed on non-JSON frozen actions, bad ttl/clock, and unknown workspaces', async (): Promise<void> => {
+    const { service } = await setup();
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    await expect(service.requestApproval(createInput({ frozenAction: circular }))).resolves.toBeNull();
+    await expect(service.requestApproval(createInput({ frozenAction: { paths: [10n] } }))).resolves.toBeNull();
+    for (const ttlMs of [0, -1, 1.5, 1e21, 86_400_001]) {
+      await expect(service.requestApproval(createInput({ ttlMs }))).resolves.toBeNull();
+    }
+    await expect(service.requestApproval(createInput({ now: -5 }))).resolves.toBeNull();
+    await expect(service.requestApproval(createInput({ workspaceId: 'forged-ws' }))).resolves.toBeNull();
+
+    await service.requestApproval(createInput());
+    await service.decideApproval('ap-1', 'approved', NOW + 20);
+    await expect(service.executeApproved('ap-1', circular, scope(), NOW + 30))
+      .resolves.toEqual({ ok: false, reason: 'malformed-request' });
+  });
+
+  it('sweeps expired pending approvals and delegates denial once', async (): Promise<void> => {
+    const { store, service } = await setup();
+    await service.requestApproval(createInput());
+    await expect(service.decideApproval('ap-1', 'denied', NOW + 10)).resolves.toBe(true);
+    await expect(service.decideApproval('ap-1', 'approved', NOW + 20)).resolves.toBe(false);
+    await expect(service.executeApproved('ap-1', frozenAction(), scope(), NOW + 30))
+      .resolves.toEqual({ ok: false, reason: 'not-approved' });
+
+    await service.requestApproval(createInput({ id: 'ap-2' }));
+    await expect(service.expirePendingApprovals(NOW + 900_000)).resolves.toBe(1);
+    await expect(store.getById('ap-2')).resolves.toMatchObject({ state: 'expired' });
+  });
+});

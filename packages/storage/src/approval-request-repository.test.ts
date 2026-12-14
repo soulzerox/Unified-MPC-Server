@@ -127,6 +127,28 @@ describe('SqliteApprovalRequestRepository (#19)', () => {
     await expect(repository.getById('ap-3')).resolves.toMatchObject({ state: 'pending' });
   });
 
+  it('cancels an unspent request once, including an approved one, and never rewinds a spent one', async (): Promise<void> => {
+    const { repository } = await setup();
+    await repository.createPending(requestRecord({ id: 'ap-1' }));
+    await expect(repository.cancel('ap-1', NOW + 10)).resolves.toBe(true);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'cancelled', decidedAt: NOW + 10 });
+    await expect(repository.cancel('ap-1', NOW + 20)).resolves.toBe(false);
+    await expect(repository.decide('ap-1', 'approved', NOW + 30)).resolves.toBe(false);
+    await expect(repository.listPendingIds(WORKSPACE)).resolves.toEqual([]);
+
+    // The case that matters: a grant must not outlive the goal that justified it.
+    await repository.createPending(requestRecord({ id: 'ap-2' }));
+    await expect(repository.decide('ap-2', 'approved', NOW + 10)).resolves.toBe(true);
+    await expect(repository.cancel('ap-2', NOW + 20)).resolves.toBe(true);
+    await expect(repository.getById('ap-2')).resolves.toMatchObject({ state: 'cancelled', decidedAt: NOW + 10 });
+
+    await repository.createPending(requestRecord({ id: 'ap-3' }));
+    await repository.decide('ap-3', 'approved', NOW + 10);
+    await expect(repository.consume('ap-3', FINGERPRINT, NOW + 20)).resolves.toBe(true);
+    await expect(repository.cancel('ap-3', NOW + 30)).resolves.toBe(false);
+    await expect(repository.getById('ap-3')).resolves.toMatchObject({ state: 'consumed' });
+  });
+
   it('lists pending ids newest first and only for the requested workspace', async (): Promise<void> => {
     const { database, repository } = await setup();
     await new SqliteWorkspaceRepository(database).insert({

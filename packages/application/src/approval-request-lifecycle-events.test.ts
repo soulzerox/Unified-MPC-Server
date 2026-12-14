@@ -29,6 +29,13 @@ class MemoryStore implements ApprovalRequestStorePort {
     this.records.set(id, { ...record, state: decision, decidedAt: now });
     return true;
   }
+  public async cancel(id: string, now: number): Promise<boolean> {
+    const record = this.records.get(id);
+    if (record === undefined || record.consumedAt !== null) return false;
+    if (record.state !== 'pending' && record.state !== 'approved') return false;
+    this.records.set(id, { ...record, state: 'cancelled', decidedAt: record.decidedAt ?? now });
+    return true;
+  }
   public async consume(id: string, actionFingerprint: string, now: number): Promise<boolean> {
     const record = this.records.get(id);
     if (record === undefined || record.state !== 'approved' || record.consumedAt !== null
@@ -215,6 +222,27 @@ describe('approval lifecycle events (#19 §20)', () => {
     store.getById = async (): Promise<StoredApprovalRequest | null> => decoy;
     expect(await subject.decideApproval('ap-1', 'approved', LATER)).toBe(true);
     expect(store.records.get('ap-1')?.state).toBe('approved');
+    expect(events).toEqual([]);
+  });
+
+  it('emits cancelled once and stops the grant', async () => {
+    const store = new MemoryStore();
+    const events: ApprovalLifecycleEvent[] = [];
+    const subject = service(store, events);
+    await subject.requestApproval(createInput());
+    await subject.decideApproval('ap-1', 'approved', LATER);
+    events.length = 0;
+
+    expect(await subject.cancelApproval('ap-1', LATER)).toBe(true);
+    expect(events).toEqual([expect.objectContaining({ type: 'cancelled', at: LATER, approvalId: 'ap-1', category: 'DESTRUCTIVE_FILE' })]);
+    expect(store.records.get('ap-1')?.state).toBe('cancelled');
+
+    events.length = 0;
+    expect(await subject.cancelApproval('ap-1', LATER)).toBe(false);
+    expect(events).toEqual([]);
+
+    const spent = await subject.executeApproved('ap-1', { tool: 'delete_file', input: { path: 'dist/a.js' } }, scope(), LATER);
+    expect(spent).toEqual({ ok: false, reason: 'not-approved' });
     expect(events).toEqual([]);
   });
 

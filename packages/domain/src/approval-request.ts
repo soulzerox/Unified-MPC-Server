@@ -83,6 +83,12 @@ export interface ApprovalRequestStorePort {
   createPending(record: ApprovalRequestRecord): Promise<boolean>;
   getById(id: string): Promise<StoredApprovalRequest | null>;
   decide(id: string, decision: 'approved' | 'denied', now: number): Promise<boolean>;
+  /**
+   * Marks a request that has not been spent `cancelled` (#19 §13): a grant must
+   * never outlive the goal or job that justified it. True only when the row was
+   * `pending` or `approved` and unconsumed; a `consumed` row is never rewound.
+   */
+  cancel(id: string, now: number): Promise<boolean>;
   consume(id: string, actionFingerprint: string, now: number): Promise<boolean>;
   expirePending(now: number): Promise<number>;
   /**

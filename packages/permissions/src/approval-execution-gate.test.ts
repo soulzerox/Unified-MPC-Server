@@ -75,6 +75,10 @@ class FakeStore implements ApprovalRequestStorePort {
     return false;
   }
 
+  public async cancel(_id: string, _now: number): Promise<boolean> {
+    return false;
+  }
+
   public async consume(id: string, actionFingerprint: string, now: number): Promise<boolean> {
     this.consumeCalls += 1;
     if (this.row === null || this.row.id !== id || this.row.state !== 'approved'
@@ -143,6 +147,7 @@ describe('consumeApprovalForExecution (#19 execution gate)', () => {
       createPending: async (): Promise<boolean> => false,
       getById: async (): Promise<StoredApprovalRequest | null> => null,
       decide: async (): Promise<boolean> => false,
+      cancel: async (): Promise<boolean> => false,
       consume: async (): Promise<boolean> => false,
       expirePending: async (): Promise<number> => 0,
       listPendingIds: async (): Promise<readonly string[]> => [],
@@ -157,6 +162,7 @@ describe('consumeApprovalForExecution (#19 execution gate)', () => {
         throw new Error('db down token=secret');
       },
       decide: async (): Promise<boolean> => false,
+      cancel: async (): Promise<boolean> => false,
       consume: async (): Promise<boolean> => false,
       expirePending: async (): Promise<number> => 0,
       listPendingIds: async (): Promise<readonly string[]> => [],
@@ -194,6 +200,7 @@ describe('consumeApprovalForExecution (#19 execution gate)', () => {
         ...storedRecord(), state: 'approved', decidedAt: NOW + 1, consumedAt: null,
       }),
       decide: async (): Promise<boolean> => false,
+      cancel: async (): Promise<boolean> => false,
       consume: async (): Promise<boolean> => false,
       expirePending: async (): Promise<number> => 0,
       listPendingIds: async (): Promise<readonly string[]> => [],

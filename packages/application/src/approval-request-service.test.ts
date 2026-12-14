@@ -177,6 +177,9 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
       decide: async (): Promise<boolean> => {
         throw new Error('db down token=secret');
       },
+      cancel: async (): Promise<boolean> => {
+        throw new Error('db down token=secret');
+      },
       consume: async (): Promise<boolean> => {
         throw new Error('db down token=secret');
       },
@@ -199,6 +202,18 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
       expirePending: async (): Promise<number> => -1,
     };
     await expect(new ApprovalRequestService(lyingStore).expirePendingApprovals(NOW + 10)).resolves.toBe(0);
+  });
+
+  it('cancels an approved request so the execution gate refuses it', async (): Promise<void> => {
+    const { store, service } = await setup();
+    await service.requestApproval(createInput());
+    await expect(service.decideApproval('ap-1', 'approved', NOW + 10)).resolves.toBe(true);
+    await expect(service.cancelApproval('ap-1', NOW + 20)).resolves.toBe(true);
+    await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'cancelled' });
+    await expect(service.executeApproved('ap-1', frozenAction(), scope(), NOW + 30))
+      .resolves.toEqual({ ok: false, reason: 'not-approved' });
+    await expect(service.cancelApproval('ap-1', NOW + 40)).resolves.toBe(false);
+    await expect(service.cancelApproval('', NOW + 40)).resolves.toBe(false);
   });
 
   it('sweeps expired pending approvals and delegates denial once', async (): Promise<void> => {

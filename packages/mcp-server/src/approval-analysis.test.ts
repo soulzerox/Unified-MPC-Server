@@ -71,6 +71,11 @@ describe('buildToolApprovalBlastRadius', () => {
       .toEqual(['e:\\project\\SRC\\A.TS (inside workspace)']);
     expect(buildToolApprovalBlastRadius({ toolName: 'write_file', input: { path: 'E:\\Project\\..\\outside.ts' }, workspaceRoot: 'E:\\Project' }))
       .toEqual(['E:\\Project\\..\\outside.ts (outside workspace)']);
+    // POSIX paths stay case-sensitive: a different-case sibling is outside, not inside.
+    expect(buildToolApprovalBlastRadius({ toolName: 'write_file', input: { path: '/tmp/workspace/secret' }, workspaceRoot: '/tmp/WorkSpace' }))
+      .toEqual(['/tmp/workspace/secret (outside workspace)']);
+    expect(buildToolApprovalBlastRadius({ toolName: 'write_file', input: { path: '/tmp/WorkSpace/src/a.ts' }, workspaceRoot: '/tmp/WorkSpace' }))
+      .toEqual(['/tmp/WorkSpace/src/a.ts (inside workspace)']);
   });
 
   it('caps the list and says how many targets it did not list', () => {

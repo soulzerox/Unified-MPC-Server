@@ -58,11 +58,19 @@ function annotationSuffix(target: string, workspaceRoot: string | undefined): st
 }
 
 function isAbsoluteTarget(value: string): boolean {
-  return path.isAbsolute(value) || path.win32.isAbsolute(value);
+  // win32.isAbsolute also accepts /tmp, so the dialect comes from the spelling first.
+  return approvalPathApi(value).isAbsolute(value);
+}
+
+// Same dialect rule as the registry (workspacePathApi): never ask win32.isAbsolute,
+// which accepts every POSIX absolute path and would make the POSIX branch dead.
+function approvalPathApi(value: string): typeof path.win32 {
+  return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\') || value.startsWith('//') ? path.win32 : path.posix;
 }
 
 function isWithinRoot(target: string, root: string): boolean {
-  const pathApi = path.win32.isAbsolute(root) || path.win32.isAbsolute(target) ? path.win32 : path.posix;
+  const pathApi = approvalPathApi(root);
+  if (approvalPathApi(target) !== pathApi) return false;
   const fold = pathApi === path.win32 ? (value: string): string => value.toLowerCase() : (value: string): string => value;
   const normalizedRoot = fold(pathApi.resolve(root));
   const relative = pathApi.relative(normalizedRoot, fold(pathApi.resolve(normalizedRoot, target)));

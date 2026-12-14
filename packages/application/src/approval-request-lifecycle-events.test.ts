@@ -191,6 +191,33 @@ describe('approval lifecycle events (#19 §20)', () => {
     expect(events).toEqual([]);
   });
 
+  it('loses the event but not the outcome when the decided row cannot be read back', async () => {
+    const events: ApprovalLifecycleEvent[] = [];
+    const unreadable = new MemoryStore();
+    unreadable.getById = async (): Promise<StoredApprovalRequest | null> => { throw new Error('store unavailable'); };
+    const subject = service(unreadable, events);
+    await subject.requestApproval(createInput());
+    events.length = 0;
+    expect(await subject.decideApproval('ap-1', 'approved', LATER)).toBe(true);
+    expect(events).toEqual([]);
+  });
+
+  it('drops an event whose read-back row describes another approval', async () => {
+    const store = new MemoryStore();
+    const events: ApprovalLifecycleEvent[] = [];
+    const subject = service(store, events);
+    await subject.requestApproval(createInput());
+    await subject.requestApproval(createInput({ id: 'ap-2' }));
+    events.length = 0;
+
+    const decoy = store.records.get('ap-2');
+    if (decoy === undefined) throw new Error('ap-2 was not stored');
+    store.getById = async (): Promise<StoredApprovalRequest | null> => decoy;
+    expect(await subject.decideApproval('ap-1', 'approved', LATER)).toBe(true);
+    expect(store.records.get('ap-1')?.state).toBe('approved');
+    expect(events).toEqual([]);
+  });
+
   it('never lets a failing sink change a lifecycle outcome', async () => {
     const store = new MemoryStore();
     const events: ApprovalLifecycleEvent[] = [];

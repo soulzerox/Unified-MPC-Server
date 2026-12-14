@@ -102,14 +102,28 @@ export function canonicalJsonStringify(value: unknown): string {
       return JSON.stringify(current);
     }
     if (Array.isArray(current)) {
-      if (Object.keys(current).length !== current.length) {
+      const ownKeys = Reflect.ownKeys(current);
+      const hasIllegalKey = ownKeys.some((key: string | symbol): boolean => {
+        if (typeof key !== 'string') return true;
+        if (key === 'length') return false;
+        const index = Number(key);
+        return !Number.isSafeInteger(index) || index < 0 || index >= current.length || String(index) !== key;
+      });
+      if (ownKeys.length !== current.length + 1 || hasIllegalKey) {
         throw new TypeError('canonical JSON cannot render sparse or decorated arrays');
       }
       if (seen.has(current)) throw new TypeError('canonical JSON cannot render circular structures');
       seen.add(current);
-      const rendered = current.map((item: unknown): string => render(item)).join(',');
+      const parts: string[] = [];
+      for (let index = 0; index < current.length; index += 1) {
+        const descriptor = Object.getOwnPropertyDescriptor(current, String(index));
+        if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor)) {
+          throw new TypeError('canonical JSON cannot render sparse or decorated arrays');
+        }
+        parts.push(render(descriptor.value));
+      }
       seen.delete(current);
-      return `[${rendered}]`;
+      return `[${parts.join(',')}]`;
     }
     if (typeof current === 'object') {
       const prototype: unknown = Object.getPrototypeOf(current);
@@ -118,12 +132,19 @@ export function canonicalJsonStringify(value: unknown): string {
       }
       if (seen.has(current)) throw new TypeError('canonical JSON cannot render circular structures');
       seen.add(current);
-      const parts: string[] = [];
-      for (const key of Object.keys(current).sort()) {
-        const entry: unknown = (current as Record<string, unknown>)[key];
-        if (entry === undefined) continue;
-        parts.push(`${JSON.stringify(key)}:${render(entry)}`);
+      const entries: Array<readonly [string, unknown]> = [];
+      for (const key of Reflect.ownKeys(current)) {
+        if (typeof key !== 'string') {
+          throw new TypeError('canonical JSON cannot render symbol-keyed properties');
+        }
+        const descriptor = Object.getOwnPropertyDescriptor(current, key);
+        if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor)) {
+          throw new TypeError('canonical JSON renders enumerable data properties only');
+        }
+        if (descriptor.value !== undefined) entries.push([key, descriptor.value]);
       }
+      entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      const parts = entries.map(([key, entry]): string => `${JSON.stringify(key)}:${render(entry)}`);
       seen.delete(current);
       return `{${parts.join(',')}}`;
     }
@@ -134,7 +155,12 @@ export function canonicalJsonStringify(value: unknown): string {
 
 /** `sha256:<64 hex>` over the canonical rendering of one frozen action. */
 export function computeApprovalActionFingerprint(frozenAction: unknown): string {
-  return `sha256:${createHash('sha256').update(canonicalJsonStringify(frozenAction), 'utf8').digest('hex')}`;
+  return fingerprintCanonicalJson(canonicalJsonStringify(frozenAction));
+}
+
+/** Fingerprint of an already-canonical string, so stored JSON and its fingerprint come from one rendering. */
+export function fingerprintCanonicalJson(canonicalJson: string): string {
+  return `sha256:${createHash('sha256').update(canonicalJson, 'utf8').digest('hex')}`;
 }
 
 export function isActionFingerprint(value: unknown): value is string {

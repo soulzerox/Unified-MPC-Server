@@ -1,6 +1,7 @@
 import {
   canonicalJsonStringify,
   computeApprovalActionFingerprint,
+  fingerprintCanonicalJson,
   type ApprovalRequestRecord,
   type ApprovalRequestStorePort,
   type ApprovalRiskCategory,
@@ -74,13 +75,14 @@ export class ApprovalRequestService {
     if (!Number.isSafeInteger(expiresAt)) return null;
     let record: ApprovalRequestRecord;
     try {
+      const frozenActionJson = canonicalJsonStringify(input.frozenAction);
       record = {
         id: input.id,
         workspaceId: input.workspaceId,
         ...(input.goalId === undefined ? {} : { goalId: input.goalId }),
         category: input.category,
-        frozenActionJson: canonicalJsonStringify(input.frozenAction),
-        actionFingerprint: computeApprovalActionFingerprint(input.frozenAction),
+        frozenActionJson,
+        actionFingerprint: fingerprintCanonicalJson(frozenActionJson),
         scopeJson: canonicalJsonStringify(input.scope),
         ...(input.agentRationale === undefined ? {} : { agentRationale: input.agentRationale }),
         effectSummary: input.effectSummary,

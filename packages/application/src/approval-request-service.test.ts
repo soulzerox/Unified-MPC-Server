@@ -152,6 +152,38 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
       .resolves.toEqual({ ok: false, reason: 'malformed-request' });
   });
 
+  it('fails closed on store errors and invalid swept counts without leaking them', async (): Promise<void> => {
+    const throwingStore: ApprovalRequestStorePort = {
+      createPending: async (): Promise<boolean> => {
+        throw new Error('db down token=secret');
+      },
+      getById: async (): Promise<null> => {
+        throw new Error('db down token=secret');
+      },
+      decide: async (): Promise<boolean> => {
+        throw new Error('db down token=secret');
+      },
+      consume: async (): Promise<boolean> => {
+        throw new Error('db down token=secret');
+      },
+      expirePending: async (): Promise<number> => {
+        throw new Error('db down token=secret');
+      },
+    };
+    const service = new ApprovalRequestService(throwingStore);
+    await expect(service.requestApproval(createInput())).resolves.toBeNull();
+    await expect(service.decideApproval('ap-1', 'approved', NOW + 10)).resolves.toBe(false);
+    await expect(service.expirePendingApprovals(NOW + 10)).resolves.toBe(0);
+    await expect(service.executeApproved('ap-1', frozenAction(), scope(), NOW + 10))
+      .resolves.toEqual({ ok: false, reason: 'store-failed' });
+
+    const lyingStore: ApprovalRequestStorePort = {
+      ...throwingStore,
+      expirePending: async (): Promise<number> => -1,
+    };
+    await expect(new ApprovalRequestService(lyingStore).expirePendingApprovals(NOW + 10)).resolves.toBe(0);
+  });
+
   it('sweeps expired pending approvals and delegates denial once', async (): Promise<void> => {
     const { store, service } = await setup();
     await service.requestApproval(createInput());

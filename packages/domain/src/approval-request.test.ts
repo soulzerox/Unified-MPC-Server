@@ -96,8 +96,25 @@ describe('canonical frozen-action fingerprint (#19 phase 2)', () => {
   it('refuses non-JSON values loudly instead of fingerprinting a lossy rendering', () => {
     const circular: Record<string, unknown> = {};
     circular.self = circular;
-    for (const bad of [undefined, Number.NaN, Number.POSITIVE_INFINITY, 10n, Symbol('x'), (): number => 1, circular, { a: [undefined] }, { a: 1n }, new Date(0), { when: new Date(0) }]) {
+    const sparseWithDecoration: unknown[] = [1, 2];
+    delete sparseWithDecoration[0];
+    (sparseWithDecoration as unknown as Record<string, unknown>).extra = 3;
+    const symbolKeyed: Record<string | symbol, unknown> = { a: 1 };
+    symbolKeyed[Symbol('hidden')] = 2;
+    let getterReads = 0;
+    const accessor: Record<string, unknown> = {};
+    Object.defineProperty(accessor, 'v', {
+      enumerable: true,
+      get: (): number => {
+        getterReads += 1;
+        return getterReads;
+      },
+    });
+    const nonEnumerable: Record<string, unknown> = {};
+    Object.defineProperty(nonEnumerable, 'hidden', { enumerable: false, value: 1 });
+    for (const bad of [undefined, Number.NaN, Number.POSITIVE_INFINITY, 10n, Symbol('x'), (): number => 1, circular, { a: [undefined] }, { a: 1n }, new Date(0), { when: new Date(0) }, sparseWithDecoration, symbolKeyed, accessor, nonEnumerable]) {
       expect(() => canonicalJsonStringify(bad)).toThrow(TypeError);
     }
+    expect(getterReads).toBe(0);
   });
 });

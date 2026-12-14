@@ -933,7 +933,12 @@ export class ToolRegistry {
       // closed: re-approval is required, never silent replay).
       let approvalConsumed = false;
       let approvalAttempt: PolicyRequest | undefined;
-      if (approvalId !== undefined && (chatConfirmationRequired || hostApprovalRequired)) {
+      // Mirror the two prompt guards exactly: spend only when a prompt
+      // would actually have fired — chat confirmation still outstanding,
+      // or host approval required without scoped-policy auto-approval.
+      const approvalSubstitutionRequired = (chatConfirmationRequired && !hasExplicitUserConfirmation(activeRoutedInput))
+        || (hostApprovalRequired && !policyAllowsScopedDestructive);
+      if (approvalId !== undefined && approvalSubstitutionRequired) {
         const port = this.approvalExecutionPort;
         if (port === undefined) {
           const message = 'Exact-action approval execution is unavailable; no approval port is configured';

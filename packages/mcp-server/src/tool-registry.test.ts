@@ -1449,6 +1449,26 @@ describe('MCP tool registry', () => {
     expect(bypassed.isError).not.toBe(true);
     expect(executed).toBe(2);
     expect(spends).toBe(0);
+
+    // Chat confirmation already given, but the balanced profile still prompts the
+    // host for this mutation — invokeApproved substitutes that host prompt, so it spends.
+    const confirmed = await balanced.invokeApproved('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'], userConfirmed: true }, 'ap-1');
+    expect(confirmed.isError).not.toBe(true);
+    expect(executed).toBe(3);
+    expect(spends).toBe(1);
+
+    // Scoped-policy auto-approved destructive command: no prompt would fire, no spend.
+    const scoped = new ToolRegistry({
+      capabilities: { async execute(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ ok: true }); } },
+    }, actor, {
+      destructivePolicyProvider: (): DestructiveAutoApprovalPolicy => ({ ...DEFAULT_DESTRUCTIVE_AUTO_APPROVAL_POLICY, approvals: { ...DEFAULT_DESTRUCTIVE_AUTO_APPROVAL_POLICY.approvals, shell_rm_unlink: true } }),
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope | null> => ({ workspaceId: 'workspace-1', rootPath: path.resolve(tmpdir(), 'unified-mpc-policy-fixture') }),
+      approvalExecutionPort: port,
+    });
+    const autoApproved = await scoped.invokeApproved('shell', { workspaceId: 'workspace-1', operation: 'run', executable: 'rm', arguments: ['src/old.tmp'] }, 'ap-1');
+    expect(autoApproved.isError).not.toBe(true);
+    expect(executed).toBe(4);
+    expect(spends).toBe(1);
   });
 
   it('never substitutes a profile DENY or batch inheritance for an approval (#19 phase 3)', async () => {

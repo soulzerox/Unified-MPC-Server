@@ -37,6 +37,38 @@ export type TrustedHostMutationApprovalProvider = ((request: HostMutationApprova
   close(): Promise<void>;
 };
 
+export type NativeApprovalDialogResult = 'approved' | 'denied' | 'unavailable';
+
+export interface NativeApprovalDialogOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly environment?: NodeJS.ProcessEnv;
+  readonly runCommand?: (request: HostApprovalCommandRequest) => Promise<HostApprovalCommandResult>;
+  readonly timeoutMs?: number;
+}
+
+/**
+ * Ask for one native operating-system dialog gesture and return only the
+ * dialog's outcome: no controlling-TTY fallback, so an automated caller that
+ * allocates a pseudo-terminal cannot satisfy it. An explicit denial and an
+ * unavailable desktop both refuse without falling through.
+ */
+export async function requestNativeApprovalDialog(
+  message: string,
+  options: NativeApprovalDialogOptions = {},
+): Promise<NativeApprovalDialogResult> {
+  try {
+    const result = await requestGuiApproval(message, {
+      platform: options.platform ?? process.platform,
+      environment: options.environment ?? process.env,
+      runCommand: options.runCommand ?? defaultRunApprovalCommand,
+      timeoutMs: normalizeTimeout(options.timeoutMs),
+    });
+    return result === true ? 'approved' : result === false ? 'denied' : 'unavailable';
+  } catch {
+    return 'unavailable';
+  }
+}
+
 export function formatHostMutationApprovalMessage(request: HostMutationApprovalRequest): string {
   const lines = [
     'Unified MPC exact-action approval',
@@ -126,12 +158,15 @@ export function createTrustedHostMutationApprovalProvider(
   return provider;
 }
 
-interface ResolvedApprovalOptions {
+interface ResolvedGuiApprovalOptions {
   readonly platform: NodeJS.Platform;
   readonly environment: NodeJS.ProcessEnv;
   readonly runCommand: (request: HostApprovalCommandRequest) => Promise<HostApprovalCommandResult>;
-  readonly ttyPrompt: (message: string, platform: NodeJS.Platform) => Promise<boolean | null>;
   readonly timeoutMs: number;
+}
+
+interface ResolvedApprovalOptions extends ResolvedGuiApprovalOptions {
+  readonly ttyPrompt: (message: string, platform: NodeJS.Platform) => Promise<boolean | null>;
 }
 
 async function requestTrustedApproval(
@@ -148,7 +183,7 @@ async function requestTrustedApproval(
 
 async function requestGuiApproval(
   message: string,
-  options: ResolvedApprovalOptions,
+  options: ResolvedGuiApprovalOptions,
 ): Promise<boolean | null> {
   switch (options.platform) {
     case 'linux':
@@ -169,7 +204,7 @@ async function requestGuiApproval(
 
 async function requestLinuxGuiApproval(
   message: string,
-  options: ResolvedApprovalOptions,
+  options: ResolvedGuiApprovalOptions,
 ): Promise<boolean | null> {
   const hasGuiSession = Boolean(options.environment.DISPLAY?.trim() || options.environment.WAYLAND_DISPLAY?.trim());
   if (!hasGuiSession) return null;

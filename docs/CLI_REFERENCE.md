@@ -1240,12 +1240,13 @@ The operator surface of the #19 approval protocol. These commands list, decide a
 review the stored approval requests of one workspace. They are deliberately on the CLI
 and not on an MCP tool: an agent must never gain approval authority by asserting
 that a user approved something, and no MCP tool can record a decision. `decide`
-additionally requires a terminal **and** the operator secret enrolled with
-`approvals enroll`; together they are an operator identity, not proof of physical
-presence. A decision is still not execution — the exact-action gate spends the
-record once, against the frozen fingerprint, before anything runs — and no
-production runtime installs either approval port yet, so recording a decision
-still executes nothing.
+additionally requires a terminal, the operator secret enrolled with
+`approvals enroll`, and a native operating-system confirmation dialog whose
+Approve/Deny is chosen in the local desktop session; together they are an operator
+identity and a desktop gesture, not proof of physical presence. A decision is still
+not execution — the exact-action gate spends the record once, against the frozen
+fingerprint, before anything runs — and no production runtime installs either
+approval port yet, so recording a decision still executes nothing.
 
 ### `unified-mpc approvals list`
 Prints each pending request with the same plain-language presentation the agent
@@ -1297,8 +1298,10 @@ credential is one ordinary settings row in the same data database, so a caller
 that can already write workspace state can overwrite or delete that row instead —
 and a deleted or unparseable row is read as "nothing enrolled", which enrolls
 again with no current-secret prompt. The first enrollment has no current secret
-to check at all, so it is terminal-gated only. This is a barrier to the ordinary
-command path, not a boundary against a caller with write access to the workspace.
+to check at all, so it is terminal-gated only; enrollment alone decides nothing,
+because `decide` still requires the native OS dialog below. This is a barrier to
+the ordinary command path, not a boundary against a caller with write access to
+the workspace.
 ```bash
 # Syntax
 unified-mpc approvals enroll
@@ -1317,7 +1320,8 @@ pending list, so a reply cannot address another workspace's request. A refusal
 (not a command, unknown, expired, already decided, other workspace, store
 failure) exits `1` and decides nothing.
 
-`decide` is gated three times, in this order, before the store is read:
+`decide` checks its caller before the store is read, then confirms the exact
+pending request with a desktop gesture before anything is written:
 
 1. its standard input must be a terminal, because a TTY is the signal that this
    process was started by someone at a console;
@@ -1328,7 +1332,12 @@ failure) exits `1` and decides nothing.
    A stored row that cannot be verified at all — unparseable, or carrying
    parameters scrypt refuses — is treated as no enrollment: the decision is
    refused with an instruction to re-run `enroll`, which then replaces the row
-   instead of being blocked by it.
+   instead of being blocked by it;
+4. after the pending inbox resolves the reply to one request, a native
+   operating-system dialog must be approved in the local desktop session. It
+   shows the stored request presentation and the exact reply being recorded, with
+   no controlling-TTY fallback: an explicit denial or an unavailable desktop
+   refuses and records nothing.
 
 An automated caller — a shell tool whose stdin is a pipe or `/dev/null` — fails
 at step 1. That step is only a barrier to the ordinary automated path, not a
@@ -1337,9 +1346,13 @@ and 3 are what an automated caller does not have once an operator has enrolled,
 because the secret lives only in the operator's head — but that is a barrier to
 commands, not to write access: the credential is one settings row in the same
 data database, so a caller that can write workspace state can replace or delete
-it, and a deleted row re-opens the unauthenticated first enrollment above. What
-the pair still does not prove once the operator has enrolled: an operator who
-shares the secret, or a caller that can read the operator's keystrokes, can
+it, and a deleted row re-opens the unauthenticated first enrollment above. Step 4
+uses the platform dialog — `zenity` or `kdialog` on Linux (only with a
+`DISPLAY`/`WAYLAND_DISPLAY` desktop session), `osascript` on macOS and PowerShell
+on Windows — so a terminal or pseudo-terminal alone cannot satisfy it. What the
+combination still does not prove: the dialog is a desktop gesture, not physical
+presence, so a caller that controls that desktop session (GUI automation or
+accessibility tools), reads the operator's keystrokes, or shares the secret can
 decide. `list` is not gated, because reading the inbox grants nothing.
 ```bash
 # Syntax

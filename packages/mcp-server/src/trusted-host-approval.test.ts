@@ -3,6 +3,7 @@ import type { HostMutationApprovalRequest } from './tool-registry.js';
 import {
   createTrustedHostMutationApprovalProvider,
   formatHostMutationApprovalMessage,
+  requestNativeApprovalDialog,
   type HostApprovalCommandRequest,
   type HostApprovalCommandResult,
 } from './trusted-host-approval.js';
@@ -197,6 +198,35 @@ describe('trusted host exact-action approval', () => {
     await expect(provider(request)).resolves.toBe(true);
     await expect(provider({ ...request, summary: 'another exact action' })).resolves.toBe(true);
     expect(runCommand).toHaveBeenCalledTimes(2);
+  });
+
+  it('exposes a native dialog with no TTY fallback, mapping explicit denial and unavailable desktop to refusal', async () => {
+    await expect(requestNativeApprovalDialog('Approve exact action', {
+      platform: 'linux',
+      environment: {},
+      runCommand: async () => ({ status: 'approved' }),
+    })).resolves.toBe('unavailable');
+
+    await expect(requestNativeApprovalDialog('Approve exact action', {
+      platform: 'linux',
+      environment: { DISPLAY: ':0' },
+      runCommand: async (command) => {
+        expect(command.command).toBe('zenity');
+        return { status: 'approved' };
+      },
+    })).resolves.toBe('approved');
+
+    await expect(requestNativeApprovalDialog('Approve exact action', {
+      platform: 'linux',
+      environment: { DISPLAY: ':0' },
+      runCommand: async () => ({ status: 'denied' }),
+    })).resolves.toBe('denied');
+
+    await expect(requestNativeApprovalDialog('Approve exact action', {
+      platform: 'linux',
+      environment: { DISPLAY: ':0' },
+      runCommand: async () => { throw new Error('spawn failed'); },
+    })).resolves.toBe('unavailable');
   });
 
   it('renders session-lifetime automation approval boundaries clearly', () => {

@@ -169,6 +169,8 @@ export interface GoalReconciliationEntry {
   readonly snapshot?: GoalSnapshot;
   readonly continuationId?: string;
   readonly nativeTaskId?: string;
+  /** #19 §13: approvals this reconciliation revoked. Present only when it revoked something. */
+  readonly cancelledApprovalIds?: readonly string[];
 }
 
 export interface ReconcileGoalsResult {
@@ -1081,8 +1083,14 @@ export class GoalContinuationService {
           // #131: terminal — release accumulated generation pins (best-effort, as in finishGoal).
           const reconciledLeakedPins = await this.releaseStructuralPinsBestEffort(goalId, current.structuralGenerationPins);
           // #19 §13: reconciliation writes the same terminal `cancelled` state, so the
-          // goal's unspent approvals must go with it (best-effort, as in cancelGoal).
-          await this.cancelGoalApprovalsBestEffort(current.workspaceId, goalId, now.toISOString());
+          // goal's unspent approvals must go with it (best-effort, as in cancelGoal). The
+          // ids are reported like every other terminal path, so an operator can tell a
+          // failed sweep from one that matched nothing.
+          const reconciledCancelledApprovals = await this.cancelGoalApprovalsBestEffort(
+            current.workspaceId,
+            goalId,
+            now.toISOString(),
+          );
           results.push({
             goalId,
             goalKey: reconciled.goalKey,
@@ -1090,6 +1098,9 @@ export class GoalContinuationService {
             snapshot: reconciledLeakedPins.length === 0
               ? toSnapshot(reconciled)
               : { ...toSnapshot(reconciled), structuralPinsLeaked: reconciledLeakedPins },
+            ...(reconciledCancelledApprovals.length === 0
+              ? {}
+              : { cancelledApprovalIds: reconciledCancelledApprovals }),
           });
         } catch (error: unknown) {
           if (error instanceof GoalStateError && (error.reason === 'conflict' || error.reason === 'terminal')) {

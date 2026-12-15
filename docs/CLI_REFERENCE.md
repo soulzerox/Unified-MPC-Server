@@ -1240,11 +1240,11 @@ The operator surface of the #19 approval protocol. These commands read and decid
 the stored approval requests of one workspace. They are deliberately on the CLI
 and not on an MCP tool: an agent must never gain approval authority by asserting
 that a user approved something, and no MCP tool can record a decision. That is a
-boundary on the shape of a tool call, not an enforced human-presence control: an
-agent that can run shell commands can also run these commands, so the surface is
-harmless only while nothing is wired to execution. A decision is still not
-execution — the exact-action gate spends the record once, against the frozen
-fingerprint, before anything runs.
+boundary on the shape of a tool call, plus one presence check on `decide` — not
+proof that a human typed the reply. A decision is still not execution — the
+exact-action gate spends the record once, against the frozen fingerprint, before
+anything runs — and no production runtime installs either approval port yet, so
+recording a decision still executes nothing.
 
 ### `unified-mpc approvals list`
 Prints each pending request with the same plain-language presentation the agent
@@ -1261,6 +1261,14 @@ Records one human reply exactly as typed. Only a whole `Approve <id>` or
 pending list, so a reply cannot address another workspace's request. A refusal
 (not a command, unknown, expired, already decided, other workspace, store
 failure) exits `1` and decides nothing.
+
+`decide` also requires its standard input to be a terminal, because a TTY is the
+only signal this process has that a human is the caller. An automated caller — a
+shell tool whose stdin is a pipe or `/dev/null` — is refused before the store is
+read, with `Deciding an approval requires an interactive terminal …`. This is a
+barrier to the ordinary automated path, not a presence proof: a caller that
+allocates a pseudo-terminal satisfies it. `list` is not gated, because reading
+the inbox grants nothing.
 ```bash
 # Syntax
 unified-mpc approvals decide --workspace <workspace-id> --reply "<Approve|Deny> <id>"

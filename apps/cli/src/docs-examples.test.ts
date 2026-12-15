@@ -201,6 +201,9 @@ function replayDependencies(calls: string[]): CliDependencies {
       calls.push('approvalsDecide');
       return ok({ requestId: 'ap_7f2c', state: 'approved' });
     },
+    // The documented line is what a human at a terminal types; the presence gate
+    // is covered by the approvals command tests, not by a docs replay.
+    isInteractiveTerminal: () => true,
     toolsList: (): readonly ToolSummary[] => {
       calls.push('toolsList');
       return [{ name: 'read_file', description: 'Read file contents' }];

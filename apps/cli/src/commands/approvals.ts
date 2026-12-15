@@ -8,11 +8,15 @@ import { appError, err, ok, type Result } from '@unified-mpc/domain';
  * deciding interprets one whole `Approve|Deny <id>` reply. Both live here, on
  * a transport a human drives, and deliberately not on an MCP tool: an agent
  * must never gain authority by asserting that a user approved something (§2).
- * That is a boundary on the shape of a tool call, not an enforced human-presence
- * control — a shell-capable agent can still run this command — so it stays
- * harmless only while nothing is wired to execution. A decision is still not
- * execution: the exact-action gate spends the record once, against the frozen
- * fingerprint, before anything runs.
+ *
+ * `decide` additionally requires its own standard input to be a terminal. That
+ * is not proof of human presence either — a caller that allocates a
+ * pseudo-terminal can satisfy it — but it refuses the ordinary automated path
+ * (a shell tool whose stdin is a pipe or `/dev/null`), so recording a decision
+ * now takes a deliberate step that reproduces a terminal rather than a command
+ * an agent can already run. A decision is still not execution: the exact-action
+ * gate spends the record once, against the frozen fingerprint, before anything
+ * runs, and no production runtime installs either approval port yet.
  *
  * This module holds no policy and no runtime. It parses argv, formats rows and
  * maps the service's refusal reasons to operator text; the composition root
@@ -46,6 +50,25 @@ export interface DecidedApprovalRow {
 }
 
 export const APPROVALS_USAGE = 'Usage: unified-mpc approvals list|decide --workspace <id> [--json] [--reply "<Approve|Deny> <id>"]';
+
+/**
+ * Presence gate for one decision. A terminal on standard input is the only
+ * signal this command has that a human is the one typing, so a non-terminal
+ * caller is refused before the store is read. It raises the cost of the
+ * automated path; it does not prove a human typed the reply.
+ */
+export function processHasInteractiveTerminal(source: { readonly isTTY?: boolean } = process.stdin): boolean {
+  return source.isTTY === true;
+}
+
+export function approvalDecisionTerminalRefusal(stdinIsTTY: boolean): Result<void> {
+  return stdinIsTTY
+    ? ok(undefined)
+    : err(appError(
+      'PERMISSION_DENIED',
+      'Deciding an approval requires an interactive terminal: standard input is not a TTY, so an automated caller cannot record a decision. Nothing was decided.',
+    ));
+}
 
 export function parseApprovalsArgs(args: readonly string[]): Result<ApprovalsCommand> {
   const verb = args[0];

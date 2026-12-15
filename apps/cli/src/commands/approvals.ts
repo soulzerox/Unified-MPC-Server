@@ -133,8 +133,11 @@ export function approvalDecisionRefusalMessage(reason: ApprovalReplyRefusalReaso
       return 'The approval store could not be read or written. Nothing was decided.';
     default: {
       // Exhaustiveness fence: a new refusal reason must add its own operator text.
+      // The fallback never interpolates the value, so an untyped runtime caller
+      // cannot put a raw token in front of the operator.
       const unexpected: never = reason;
-      return `The decision was refused (${String(unexpected)}). Nothing was decided.`;
+      void unexpected;
+      return 'The decision was refused for an unrecognised reason. Nothing was decided.';
     }
   }
 }

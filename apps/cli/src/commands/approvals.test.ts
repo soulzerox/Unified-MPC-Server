@@ -104,16 +104,25 @@ describe('approvals command output', () => {
   });
 
   it('explains every refusal reason without claiming a decision happened', () => {
-    // Typed as the union so a renamed or missing reason fails this test.
-    const reasons: readonly ApprovalReplyRefusalReason[] = [
-      'malformed-request', 'not-a-command', 'missing-id', 'ambiguous-pending',
-      'unknown-request', 'not-found', 'not-pending', 'expired', 'workspace-mismatch',
-      'store-failed',
-    ];
-    for (const reason of reasons) {
+    // A covered map, not a list: adding a union member fails this test at compile
+    // time until its operator text is written.
+    const covered: Record<ApprovalReplyRefusalReason, true> = {
+      'malformed-request': true,
+      'not-a-command': true,
+      'missing-id': true,
+      'ambiguous-pending': true,
+      'unknown-request': true,
+      'not-found': true,
+      'not-pending': true,
+      'expired': true,
+      'workspace-mismatch': true,
+      'store-failed': true,
+    };
+    for (const reason of Object.keys(covered) as ApprovalReplyRefusalReason[]) {
       const message = approvalDecisionRefusalMessage(reason);
       expect(message.length).toBeGreaterThan(0);
       expect(message).not.toContain('undefined');
+      expect(message).not.toContain('unrecognised reason');
       // Never echo the raw reason token at the operator; the fallback did `(reason)`.
       expect(message).not.toContain(`(${reason})`);
     }

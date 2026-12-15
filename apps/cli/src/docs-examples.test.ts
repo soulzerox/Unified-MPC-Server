@@ -16,6 +16,7 @@ import {
   type WebRunResult,
 } from './index.js';
 import type { ToolSummary } from './commands/tools.js';
+import type { DecidedApprovalRow, PendingApprovalRow } from './commands/approvals.js';
 import type {
   StructuralDeletionReport,
   StructuralImpactReport,
@@ -77,6 +78,8 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc prune skill(?:\s|$)/, kind: 'prune-skill', dispatch: 'pruneSkill' },
   { pattern: /^unified-mpc prune server(?:\s|$)/, kind: 'prune-server', dispatch: 'pruneServer' },
   { pattern: /^unified-mpc web(?:\s|$)/, kind: 'web', dispatch: 'web' },
+  { pattern: /^unified-mpc approvals list(?:\s|$)/, kind: 'approvals-list', dispatch: 'approvalsList' },
+  { pattern: /^unified-mpc approvals decide(?:\s|$)/, kind: 'approvals-decide', dispatch: 'approvalsDecide' },
   { pattern: /^unified-mpc tools list(?:\s|$)/, kind: 'tools-list', dispatch: 'toolsList' },
   { pattern: /^unified-mpc tools call(?:\s|$)/, kind: 'tools-call', dispatch: 'toolsCall' },
   { pattern: /^unified-mpc publish-credential grant(?:\s|$)/, kind: 'publish-credential-grant', dispatch: 'publishCredential' },
@@ -189,6 +192,14 @@ function replayDependencies(calls: string[]): CliDependencies {
     web: async (): Promise<Result<WebRunResult>> => {
       calls.push('web');
       return ok({ handle: { close: async (): Promise<void> => undefined }, url: 'http://127.0.0.1:3000' });
+    },
+    approvalsList: async (): Promise<Result<readonly PendingApprovalRow[]>> => {
+      calls.push('approvalsList');
+      return ok([]);
+    },
+    approvalsDecide: async (): Promise<Result<DecidedApprovalRow>> => {
+      calls.push('approvalsDecide');
+      return ok({ requestId: 'ap_7f2c', state: 'approved' });
     },
     toolsList: (): readonly ToolSummary[] => {
       calls.push('toolsList');

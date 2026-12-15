@@ -1,0 +1,206 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import type { PolicyRequest } from '@unified-mpc/permissions';
+import {
+  SqliteApprovalRequestRepository,
+  SqliteDatabase,
+  SqliteWorkspaceRepository,
+} from '@unified-mpc/storage';
+import { ApprovalRequestService, type CreateApprovalRequestInput } from '@unified-mpc/application';
+import {
+  approvalDecisionRefusalMessage,
+  formatPendingApprovals,
+  parseApprovalsArgs,
+} from './approvals.js';
+import { runCli, type CliDependencies } from '../index.js';
+
+const WORKSPACE = 'ws-approvals-cli';
+
+function scope(): PolicyRequest {
+  return {
+    principal: { kind: 'agent', id: 'agent-1' },
+    action: 'delete',
+    resource: { kind: 'file', id: 'dist/a.js' },
+    context: { workspaceId: WORKSPACE },
+  };
+}
+
+function createInput(now: number, overrides: Partial<CreateApprovalRequestInput> = {}): CreateApprovalRequestInput {
+  return {
+    id: 'ap-cli-1',
+    workspaceId: WORKSPACE,
+    category: 'DESTRUCTIVE_FILE',
+    frozenAction: { tool: 'delete', paths: ['dist/a.js'], cwd: '/srv/ws' },
+    scope: scope(),
+    effectSummary: 'Deletes dist/a.js inside the workspace.',
+    consequenceSummary: 'The generated file no longer exists.',
+    declineEffect: 'The cleanup step is skipped.',
+    now,
+    ttlMs: 900_000,
+    ...overrides,
+  };
+}
+
+describe('approvals command arguments', () => {
+  it('parses list with and without --json', () => {
+    expect(parseApprovalsArgs(['list', '--workspace', 'ws-1']))
+      .toEqual(ok({ kind: 'approvals-list', workspaceId: 'ws-1', json: false }));
+    expect(parseApprovalsArgs(['list', '--workspace', 'ws-1', '--json']))
+      .toEqual(ok({ kind: 'approvals-list', workspaceId: 'ws-1', json: true }));
+  });
+
+  it('parses decide with the reply as one whole argument', () => {
+    expect(parseApprovalsArgs(['decide', '--workspace', 'ws-1', '--reply', 'Approve ap-1']))
+      .toEqual(ok({ kind: 'approvals-decide', workspaceId: 'ws-1', reply: 'Approve ap-1' }));
+  });
+
+  it('refuses a missing workspace, a missing reply, and unknown options', () => {
+    for (const args of [
+      ['list'],
+      ['decide', '--workspace', 'ws-1'],
+      ['decide', '--reply', 'Approve ap-1'],
+      ['list', '--workspace', 'ws-1', '--reply', 'Deny ap-1'],
+      ['decide', '--workspace', 'ws-1', '--json', '--reply', 'Approve ap-1'],
+      ['list', '--workspace', 'ws-1', '--unknown'],
+      ['show', '--workspace', 'ws-1'],
+    ]) {
+      const parsed = parseApprovalsArgs(args);
+      expect(parsed.ok, args.join(' ')).toBe(false);
+    }
+  });
+});
+
+describe('approvals command output', () => {
+  it('says an empty inbox is empty instead of printing nothing', () => {
+    expect(formatPendingApprovals('ws-1', [], 1_000)).toBe('No pending approval requests in workspace ws-1');
+  });
+
+  it('prints the presentation, the copies of the reply line, and the remaining time', () => {
+    const text = formatPendingApprovals('ws-1', [{
+      requestId: 'ap-1',
+      expiresAt: 61_000,
+      presentation: 'Approval required — ap-1\nDeletes dist/a.js.\nApprove ap-1\nDeny ap-1',
+    }], 1_000);
+    expect(text).toContain('1 pending approval request in workspace ws-1');
+    expect(text).toContain('Deletes dist/a.js.');
+    expect(text).toContain('Approve ap-1');
+    expect(text).toContain('expires in 1 minute(s)');
+  });
+
+  it('marks an expired row instead of implying it can still be spent', () => {
+    const text = formatPendingApprovals('ws-1', [{
+      requestId: 'ap-1',
+      expiresAt: 1_000,
+      presentation: 'Approval required — ap-1',
+    }], 121_000);
+    expect(text).toContain('expired 2 minute(s) ago; deciding it will refuse');
+  });
+
+  it('explains every refusal reason without claiming a decision happened', () => {
+    for (const reason of [
+      'not-a-command', 'missing-id', 'ambiguous-pending', 'unknown-request',
+      'not-found', 'not-pending', 'expired', 'workspace-mismatch', 'store-failed',
+    ]) {
+      const message = approvalDecisionRefusalMessage(reason);
+      expect(message.length).toBeGreaterThan(0);
+      expect(message).not.toContain('undefined');
+    }
+    expect(approvalDecisionRefusalMessage('store-failed')).toContain('Nothing was decided');
+  });
+});
+
+describe('approvals command against the real ledger', () => {
+  let directory: string | undefined;
+
+  afterEach(async () => {
+    if (directory !== undefined) await rm(directory, { recursive: true, force: true });
+    directory = undefined;
+  });
+
+  async function openLedger(): Promise<{ database: SqliteDatabase; service: ApprovalRequestService }> {
+    directory = await mkdtemp(path.join(tmpdir(), 'approvals-cli-'));
+    const database = new SqliteDatabase(path.join(directory, 'unified-mpc.sqlite'));
+    await new SqliteWorkspaceRepository(database).insert({
+      id: WORKSPACE,
+      displayName: 'Approvals CLI',
+      rootPath: directory,
+      realRootPath: directory,
+      createdAt: '2026-12-15T00:00:00.000Z',
+    });
+    return { database, service: new ApprovalRequestService(new SqliteApprovalRequestRepository(database)) };
+  }
+
+  function dependencies(service: ApprovalRequestService): CliDependencies {
+    return {
+      status: async () => ({ workspaceCount: 1 }),
+      workspaceAdd: async (): Promise<never> => { throw new Error('not used'); },
+      workspaceList: async () => [],
+      // Same mapping the composition root applies, so a refusal reaches the CLI
+      // as a non-zero exit instead of a silent success.
+      approvalsList: async (input): Promise<Result<readonly { requestId: string; expiresAt: number; presentation: string }[]>> => {
+        const listed = await service.listPendingRequests({ workspaceId: input.workspaceId, now: Date.now() });
+        return listed.ok ? ok(listed.requests) : err(appError('INTERNAL_ERROR', 'approval store could not be read', true));
+      },
+      approvalsDecide: async (input): Promise<Result<{ requestId: string; state: 'approved' | 'denied' }>> => {
+        const decided = await service.decideClientReply({ ...input, now: Date.now() });
+        return decided.ok
+          ? ok({ requestId: decided.requestId, state: decided.state })
+          : err(appError('INVALID_INPUT', approvalDecisionRefusalMessage(decided.reason)));
+      },
+    };
+  }
+
+  it('lists a pending request and then records the decision typed back through the CLI', async () => {
+    const { database, service } = await openLedger();
+    try {
+      const created = await service.requestApproval(createInput(Date.now()));
+      expect(created).not.toBeNull();
+      expect(await service.listPendingRequests({ workspaceId: WORKSPACE, now: Date.now() })).toMatchObject({
+        ok: true,
+        requests: [{ requestId: 'ap-cli-1' }],
+      });
+
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      expect(await runCli(['approvals', 'list', '--workspace', WORKSPACE], { ...dependencies(service), write, writeError: write })).toBe(0);
+      const listed = output.join('\n');
+      expect(listed).toContain('1 pending approval request');
+      expect(listed).toContain('Deletes dist/a.js inside the workspace.');
+      expect(listed).toContain('Approve ap-cli-1');
+
+      output.length = 0;
+      expect(await runCli(
+        ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Approve ap-cli-1'],
+        { ...dependencies(service), write, writeError: write },
+      )).toBe(0);
+      expect(output.join('\n')).toBe('approved ap-cli-1');
+
+      const stored = await new SqliteApprovalRequestRepository(database).getById('ap-cli-1');
+      expect(stored).toMatchObject({ state: 'approved' });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('exits non-zero and decides nothing when the reply is not a command', async () => {
+    const { database, service } = await openLedger();
+    try {
+      await service.requestApproval(createInput(Date.now()));
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      const code = await runCli(
+        ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'yes go ahead'],
+        { ...dependencies(service), write, writeError: write },
+      );
+      expect(code).toBe(1);
+      expect(output.join('\n')).toContain('not a decision command');
+      expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
+        .toMatchObject({ state: 'pending' });
+    } finally {
+      database.close();
+    }
+  });
+});

@@ -54,6 +54,12 @@ describe('approval operator credential (#19 §15)', () => {
       hashB64: 'b',
       cost: { N: 2_000_000, r: 8, p: 1 },
     }))).toBeNull();
+    // A truncated salt or hash can never verify, so it must read as no credential
+    // at all; otherwise `decide` refuses forever and rotation cannot replace it.
+    const credential = createApprovalOperatorCredential(SECRET);
+    if (credential === null) throw new Error('test secret must be long enough');
+    expect(parseApprovalOperatorCredential(JSON.stringify({ ...credential, saltB64: 'c2hvcnQ=' }))).toBeNull();
+    expect(parseApprovalOperatorCredential(JSON.stringify({ ...credential, hashB64: 'c2hvcnQ=' }))).toBeNull();
   });
 
   it('defaults to a cost that is a real hash, not a plain compare', () => {

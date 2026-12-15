@@ -95,6 +95,12 @@ export function parseApprovalOperatorCredential(raw: string | null | undefined):
   // Bound the work a stored document can ask for, so a tampered row cannot turn
   // one decision into an unbounded scrypt run.
   if (N > 1_048_576 || r > 32 || p > 16) return null;
+  // A salt or hash of the wrong length can never verify. Reading it as a
+  // credential would lock `decide` and block the gated rotation path with no CLI
+  // recovery, so it is "no credential at all": the documented first-enrollment path.
+  const salt = Buffer.from(record.saltB64, 'base64');
+  const hash = Buffer.from(record.hashB64, 'base64');
+  if (salt.length !== SALT_BYTES || hash.length !== HASH_BYTES) return null;
   return { version: 1, saltB64: record.saltB64, hashB64: record.hashB64, cost: { N, r, p } };
 }
 

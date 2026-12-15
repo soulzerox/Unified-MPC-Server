@@ -1709,6 +1709,46 @@ describe('durable goal continuation persistence', () => {
     }
   });
 
+  it('revokes the goal approvals when finishGoal reaches a terminal status (#19 §13)', async () => {
+    const { filename, workspace } = await fixture();
+    const now = new Date('2026-08-26T00:00:00.000Z');
+    const runtime = await open(filename, workspace, () => now);
+    const approvalRevocations: Array<{ workspaceId: string; goalId: string; now: number }> = [];
+    const service = new GoalContinuationService(runtime.workspaces, runtime.repository, {
+      now: (): Date => now,
+      approvalCancellation: {
+        async cancelGoalApprovals(input): Promise<readonly string[]> {
+          approvalRevocations.push({ workspaceId: input.workspaceId, goalId: input.goalId, now: input.now });
+          return ['approval-blocked'];
+        },
+      },
+    });
+    try {
+      const created = await service.runGoal(actor('session-a'), createRequest);
+      if (!created.ok || created.value.leaseToken === undefined) throw new Error('goal create failed');
+      // `blocked` is terminal: the goal that justified its approvals is over, and the
+      // grants must not survive it even though this is not the cancellation path.
+      const finished = await service.finishGoal(actor('session-a'), {
+        goalId: created.value.goalId,
+        leaseToken: created.value.leaseToken,
+        expectedRevision: created.value.revision,
+        status: 'blocked',
+        summary: 'blocked on an external dependency',
+        evidence: [],
+      });
+      if (!finished.ok) throw new Error('finish failed');
+      expect(finished.value.status).toBe('blocked');
+      expect(finished.value.cancelledApprovalIds).toEqual(['approval-blocked']);
+      expect(approvalRevocations).toEqual([{
+        workspaceId: workspace.id,
+        goalId: created.value.goalId,
+        now: now.getTime(),
+      }]);
+    } finally {
+      runtime.database.close();
+    }
+  });
+
   it('releases structural pins when cancelGoalExecution terminals the goal (#131)', async () => {
     const { filename, workspace } = await fixture();
     const now = new Date('2026-08-26T00:00:00.000Z');

@@ -9,7 +9,11 @@ import {
   SqliteDatabase,
   SqliteWorkspaceRepository,
 } from '@unified-mpc/storage';
-import { ApprovalRequestService, type CreateApprovalRequestInput } from '@unified-mpc/application';
+import {
+  ApprovalRequestService,
+  type ApprovalReplyRefusalReason,
+  type CreateApprovalRequestInput,
+} from '@unified-mpc/application';
 import {
   approvalDecisionRefusalMessage,
   formatPendingApprovals,
@@ -100,13 +104,27 @@ describe('approvals command output', () => {
   });
 
   it('explains every refusal reason without claiming a decision happened', () => {
-    for (const reason of [
-      'not-a-command', 'missing-id', 'ambiguous-pending', 'unknown-request',
-      'not-found', 'not-pending', 'expired', 'workspace-mismatch', 'store-failed',
-    ]) {
+    // A covered map, not a list: adding a union member fails this test at compile
+    // time until its operator text is written.
+    const covered: Record<ApprovalReplyRefusalReason, true> = {
+      'malformed-request': true,
+      'not-a-command': true,
+      'missing-id': true,
+      'ambiguous-pending': true,
+      'unknown-request': true,
+      'not-found': true,
+      'not-pending': true,
+      'expired': true,
+      'workspace-mismatch': true,
+      'store-failed': true,
+    };
+    for (const reason of Object.keys(covered) as ApprovalReplyRefusalReason[]) {
       const message = approvalDecisionRefusalMessage(reason);
       expect(message.length).toBeGreaterThan(0);
       expect(message).not.toContain('undefined');
+      expect(message).not.toContain('unrecognised reason');
+      // Never echo the raw reason token at the operator; the fallback did `(reason)`.
+      expect(message).not.toContain(`(${reason})`);
     }
     expect(approvalDecisionRefusalMessage('store-failed')).toContain('Nothing was decided');
   });

@@ -1239,9 +1239,12 @@ structural retention sweep planned (dry-run) keep 5 repositories 2
 The operator surface of the #19 approval protocol. These commands read and decide
 the stored approval requests of one workspace. They are deliberately on the CLI
 and not on an MCP tool: an agent must never gain approval authority by asserting
-that a user approved something, so only a surface outside the model's tool list
-can record a decision. A decision is still not execution — the exact-action gate
-spends the record once, against the frozen fingerprint, before anything runs.
+that a user approved something, and no MCP tool can record a decision. That is a
+boundary on the shape of a tool call, not an enforced human-presence control: an
+agent that can run shell commands can also run these commands, so the surface is
+harmless only while nothing is wired to execution. A decision is still not
+execution — the exact-action gate spends the record once, against the frozen
+fingerprint, before anything runs.
 
 ### `unified-mpc approvals list`
 Prints each pending request with the same plain-language presentation the agent

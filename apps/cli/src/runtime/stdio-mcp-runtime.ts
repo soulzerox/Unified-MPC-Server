@@ -21,6 +21,7 @@ import {
   GoalRuntimeReconciliationService,
   GoalWorkspaceService,
   GoalWorkspaceTruthReader,
+  isLiveApprovalGoalStatus,
   ManagedResourceRecoveryService,
   ScheduledContinuationService,
   HeavyJobQueueRecoveryService,
@@ -1578,7 +1579,7 @@ export function createStdioMcpRuntime(
       async isGoalLive(workspaceId: string, goalId: string): Promise<boolean> {
         const goal = await goalRepository.getById(goalId);
         return goal !== null && goal.workspaceId === workspaceId
-          && goal.status !== 'completed' && goal.status !== 'failed' && goal.status !== 'cancelled';
+          && isLiveApprovalGoalStatus(goal.status);
       },
     },
   });

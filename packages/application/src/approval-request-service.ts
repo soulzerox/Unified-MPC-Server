@@ -8,6 +8,7 @@ import {
   type ApprovalRequestStorePort,
   type ApprovalReversibility,
   type ApprovalRiskCategory,
+  type GoalStatus,
   type StoredApprovalRequest,
 } from '@unified-mpc/domain';
 import {
@@ -95,10 +96,21 @@ export interface ApprovalLifecycleEventSink {
  * Goal-liveness seam for the spend side of #19 §13: a grant scoped to a goal must
  * die with that goal, including the window where a request passes the mutation
  * fence just before cancellation and lands after the revocation sweep. Structural;
- * the runtime adapter reads the durable goal and treats only terminal goals as dead.
+ * the runtime adapter reads the durable goal and reports only `active` as live.
  */
 export interface ApprovalGoalLivenessPort {
   isGoalLive(workspaceId: string, goalId: string): Promise<boolean>;
+}
+
+/**
+ * The one mapping from durable `GoalStatus` to spend-side liveness. Only `active`
+ * is live: `blocked` is a `GoalTerminalStatus` (a goal that blocked is finished and
+ * its approvals are revoked like any other terminal goal), and `completed`,
+ * `failed` and `cancelled` are terminal too. Kept here so the adapter and its tests
+ * share one predicate instead of restating the set inline.
+ */
+export function isLiveApprovalGoalStatus(status: GoalStatus): boolean {
+  return status === 'active';
 }
 
 export interface ApprovalRequestServiceOptions {

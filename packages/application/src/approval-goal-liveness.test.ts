@@ -8,6 +8,7 @@ import {
 } from '@unified-mpc/storage';
 import {
   ApprovalRequestService,
+  isLiveApprovalGoalStatus,
   type ApprovalGoalLivenessPort,
   type CreateApprovalRequestInput,
 } from './approval-request-service.js';
@@ -79,6 +80,15 @@ async function setup(liveness?: ApprovalGoalLivenessPort): Promise<{
 }
 
 describe('ApprovalRequestService goal-liveness fence (#19 §13)', () => {
+  it('treats only an active goal as live; blocked is terminal like the rest', (): void => {
+    // `blocked` is a GoalTerminalStatus: a goal that blocked is finished, and
+    // finish_goal('blocked') revokes its approvals the same way cancellation does.
+    expect(isLiveApprovalGoalStatus('active')).toBe(true);
+    for (const status of ['blocked', 'completed', 'failed', 'cancelled'] as const) {
+      expect(isLiveApprovalGoalStatus(status)).toBe(false);
+    }
+  });
+
   it('spends an approval whose goal is still live', async (): Promise<void> => {
     const liveness = new RecordingLiveness();
     const { store, service } = await setup(liveness);

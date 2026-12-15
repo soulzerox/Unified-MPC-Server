@@ -52,6 +52,7 @@ export function getClientScriptJs(): string {
       let cachedWorkspaces = [];
       let workspaceSelection = null;
       let approvalsWorkspaceId = '';
+      let approvalsRequestSeq = 0;
       const workspaceRuntime = new Map();
       let workspaceRuntimeStream = null;
       let workspaceRuntimeStreamWorkspaceKey = '';
@@ -1461,7 +1462,24 @@ export function getClientScriptJs(): string {
       }
 
       async function loadApprovals() {
+        const seq = ++approvalsRequestSeq;
         const status = document.getElementById('approvals-status');
+        // A deep link to #approvals runs before the first workspace load, so read
+        // the workspace list once here instead of showing "no project" until a
+        // manual refresh.
+        if (cachedWorkspaces.length === 0) {
+          try {
+            const workspaceData = await fetchWorkspaceState();
+            if (seq !== approvalsRequestSeq) return;
+            // Cache only: the boot sequence still owns rendering the project table
+            // and opening runtime streams, so this read must not duplicate it.
+            cachedWorkspaces = Array.isArray(workspaceData.workspaces) ? workspaceData.workspaces : [];
+            workspaceSelection = workspaceData.selection || null;
+          } catch (err) {
+            if (seq !== approvalsRequestSeq) return;
+            logEvent('WARN', 'Approval inbox workspace read failed: ' + err.message);
+          }
+        }
         renderApprovalWorkspaceOptions();
         const workspaceId = approvalWorkspaceIdForRead();
         if (!workspaceId) {
@@ -1474,6 +1492,7 @@ export function getClientScriptJs(): string {
         try {
           const res = await fetchWithTimeout('/api/approvals?workspaceId=' + encodeURIComponent(workspaceId));
           const data = await readJsonWithTimeout(res);
+          if (seq !== approvalsRequestSeq) return;
           if (!res.ok) throw new Error(errorMessage(data, 'Approval inbox request failed'));
           if (data.available !== true) throw new Error(errorMessage(data, 'Approval inbox is unavailable'));
           const inbox = data.inbox || {};
@@ -1487,6 +1506,7 @@ export function getClientScriptJs(): string {
               + ' · read-only';
           }
         } catch (err) {
+          if (seq !== approvalsRequestSeq) return;
           if (status) status.textContent = 'Approval inbox unavailable: ' + err.message;
           renderApprovalPending([], 'Approval inbox unavailable.');
           renderApprovalHistory([], 'Approval inbox unavailable');

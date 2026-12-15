@@ -260,6 +260,10 @@ describe('Dashboard HTML Reactive SPA', () => {
     expect(html).toContain('id="approvals-history-body"');
     expect(html).toContain("fetchWithTimeout('/api/approvals?workspaceId=' + encodeURIComponent(workspaceId))");
     expect(html).toContain('This page never grants, revives or spends a request.');
+    // A deep link to #approvals runs before the first workspace load, and a slow
+    // response for a previous project must not overwrite the current inbox.
+    expect(html).toContain('if (cachedWorkspaces.length === 0) {');
+    expect(html).toContain('approvalsRequestSeq');
     expect(html).toContain('unified-mpc approvals decide');
     // No approve/deny control exists here: the decision stays in the operator CLI.
     expect(html).not.toContain("mutationJson('/api/approvals");

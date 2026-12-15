@@ -107,9 +107,9 @@ describe('approval inbox projection', () => {
     });
   });
 
-  it('refuses a missing, repeated or oversized workspaceId', async () => {
+  it('refuses a missing, repeated, empty or oversized workspaceId', async () => {
     await withServer(async () => inbox, async (baseUrl) => {
-      for (const query of ['', '?workspaceId=ws-1&workspaceId=ws-2', '?workspaceId=']) {
+      for (const query of ['', '?workspaceId=ws-1&workspaceId=ws-2', '?workspaceId=', '?workspaceId=' + 'a'.repeat(129)]) {
         const response = await fetch(baseUrl + '/api/approvals' + query);
         expect(response.status).toBe(400);
         expect(await response.json()).toEqual({ error: 'workspaceId must be supplied exactly once' });

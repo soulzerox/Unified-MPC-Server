@@ -6,6 +6,7 @@ import {
   MAX_APPROVAL_HISTORY_ENTRIES,
   parseApprovalDecisionReply,
   renderApprovalPresentation,
+  renderApprovalSummary,
   type ApprovalRequestRecord,
   type ApprovalRequestState,
   type ApprovalRequestStorePort,
@@ -154,6 +155,13 @@ export interface PendingApprovalSummary {
    * printing them grants nothing.
    */
   readonly presentation: string;
+  /**
+   * The same presentation without the exact-scope block, the action fingerprint,
+   * the timestamps or the reply lines. A read-only surface shows this one, so it
+   * cannot hand a client the frozen action's identity or a reply it must never
+   * issue on the operator's behalf.
+   */
+  readonly summary: string;
 }
 
 export type ListPendingApprovalsResult =
@@ -459,12 +467,14 @@ export class ApprovalRequestService {
       if (!isValidApprovalRequestRecord(stored) || stored.id !== id) continue;
       if (stored.workspaceId !== input.workspaceId || stored.state !== 'pending') continue;
       let presentation: string;
+      let summary: string;
       try {
         presentation = renderApprovalPresentation(stored);
+        summary = renderApprovalSummary(stored);
       } catch {
         continue;
       }
-      requests.push({ requestId: stored.id, expiresAt: stored.expiresAt, presentation });
+      requests.push({ requestId: stored.id, expiresAt: stored.expiresAt, presentation, summary });
     }
     return { ok: true, requests };
   }

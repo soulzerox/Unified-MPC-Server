@@ -124,14 +124,15 @@ export type WorkflowGateProbe = (workspaceId: string) => Promise<WebWorkflowGate
 
 /**
  * One pending approval as the inbox read renders it (#19 §15): the id, when it
- * expires, and the same plain-language presentation the operator CLI prints.
- * The frozen action, its fingerprint, the scope and any credential are never
- * part of this projection.
+ * expires, and the plain-language summary the operator CLI explains. The
+ * summary stops before the exact-scope block, so the frozen action, its
+ * fingerprint, the scope and any credential never reach this projection, and
+ * neither does a reply command a client must never issue.
  */
 export interface WebApprovalPendingSummary {
   readonly requestId: string;
   readonly expiresAt: number;
-  readonly presentation: string;
+  readonly summary: string;
 }
 
 /** One decided approval row (#19 observability). Terminal states only. */

@@ -703,7 +703,14 @@ export function createApprovalInboxProbe(database: SqliteDatabase): ApprovalInbo
       ...(input.limit === undefined ? {} : { limit: input.limit }),
     });
     if (!pending.ok || !history.ok) throw new Error('approval inbox unavailable');
-    return { pending: pending.requests, history: history.rows };
+    return {
+      pending: pending.requests.map((request) => ({
+        requestId: request.requestId,
+        expiresAt: request.expiresAt,
+        summary: request.summary,
+      })),
+      history: history.rows,
+    };
   };
 }
 

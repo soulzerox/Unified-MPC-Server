@@ -1193,6 +1193,17 @@ describe('createApprovalInboxProbe', () => {
       expect(before.pending.map((entry) => entry.requestId)).toEqual(['ap-1']);
       expect(before.history).toEqual([]);
       expect(JSON.stringify(before)).not.toContain('frozenAction');
+      // The read-only projection must not carry the exact-scope block, the
+      // fingerprint, the asking principal or a reply command it can never send.
+      const summary = before.pending[0]!.summary;
+      expect(summary).toContain('Deletes dist/a.js inside the workspace.');
+      expect(summary).not.toContain('Exact scope');
+      expect(summary).not.toContain('Action fingerprint');
+      expect(summary).not.toContain('agent-1');
+      expect(summary).not.toContain('/srv/ws');
+      expect(summary).not.toContain('Approve ap-1');
+      expect(summary).not.toContain('Deny ap-1');
+      expect(JSON.stringify(before)).not.toContain('"presentation"');
 
       expect(await ledger.service.decideApproval('ap-1', 'denied', NOW + 2_000)).toBe(true);
 

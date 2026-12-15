@@ -259,6 +259,50 @@ describe('approvals command against the real ledger', () => {
       database.close();
     }
   });
+
+  it('falls back to the real stream when the caller states no presence', async () => {
+    const { database, service } = await openLedger();
+    try {
+      await service.requestApproval(createInput(Date.now()));
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      const { isInteractiveTerminal: _omitted, ...withoutPresence } = dependencies(service);
+      const code = await runCli(
+        ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Approve ap-cli-1'],
+        { ...withoutPresence, write, writeError: write },
+      );
+      // The fallback is the real reader, not an allow: the outcome has to be the
+      // one this test process's own stdin would produce.
+      if (processHasInteractiveTerminal()) {
+        expect(code).toBe(0);
+        expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
+          .toMatchObject({ state: 'approved' });
+      } else {
+        expect(code).toBe(1);
+        expect(output.join('\n')).toContain('interactive terminal');
+        expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
+          .toMatchObject({ state: 'pending' });
+      }
+    } finally {
+      database.close();
+    }
+  });
+
+  it('leaves listing ungated, because reading the inbox grants nothing', async () => {
+    const { database, service } = await openLedger();
+    try {
+      await service.requestApproval(createInput(Date.now()));
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      expect(await runCli(
+        ['approvals', 'list', '--workspace', WORKSPACE],
+        { ...dependencies(service), isInteractiveTerminal: () => false, write, writeError: write },
+      )).toBe(0);
+      expect(output.join('\n')).toContain('Approve ap-cli-1');
+    } finally {
+      database.close();
+    }
+  });
 });
 
 describe('approvals decide presence gate', () => {

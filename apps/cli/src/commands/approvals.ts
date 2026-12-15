@@ -66,7 +66,7 @@ export function approvalDecisionTerminalRefusal(stdinIsTTY: boolean): Result<voi
     ? ok(undefined)
     : err(appError(
       'PERMISSION_DENIED',
-      'Deciding an approval requires an interactive terminal: standard input is not a TTY, so an automated caller cannot record a decision. Nothing was decided.',
+      'Deciding an approval requires an interactive terminal: standard input is not a TTY, so this caller is refused as automated without reading or writing a decision. Nothing was decided.',
     ));
 }
 

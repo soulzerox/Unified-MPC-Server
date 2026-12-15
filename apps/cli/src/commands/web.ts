@@ -8,6 +8,7 @@ import {
   type WorkspaceAdmissionReceipt,
 } from '@unified-mpc/domain';
 import {
+  ApprovalRequestService,
   GitService,
   GoalRuntimeControlPlaneService,
   GoalWorkspaceTruthReader,
@@ -20,6 +21,7 @@ import {
   CANONICAL_STATUS_MAX_LIMIT,
   STRUCTURAL_STATUS_MAX_LIMIT,
   ControlPlaneServer,
+  type ApprovalInboxProbe,
   type CanonicalLifecycleProbe,
   type CanonicalStatusProbe,
   type ControlPlaneServerOptions,
@@ -44,6 +46,7 @@ import {
   SecretToolSecretStore,
   type SecretStore,
   assertStorageIdentitySafe,
+  SqliteApprovalRequestRepository,
   SqliteDatabase,
   SqliteGoalRepository,
   SqliteGoalRuntimeEventRepository,
@@ -244,6 +247,8 @@ export async function runWeb(
       ?? createStructuralStatusProbe(database);
     const workflowGateProbe = serverOptions?.workflowGateProbe
       ?? createWorkflowGateProbe(workspaceService);
+    const approvalInboxProbe = serverOptions?.approvalInboxProbe
+      ?? createApprovalInboxProbe(database);
     const server = new ControlPlaneServer({
       ...serverOptions,
       port: options.port ?? 3000,
@@ -256,6 +261,7 @@ export async function runWeb(
       canonicalLifecycleProbe,
       structuralStatusProbe,
       workflowGateProbe,
+      approvalInboxProbe,
       workspaceControl: serverOptions?.workspaceControl ?? workspaceControl,
       goalControl: serverOptions?.goalControl ?? goalControl,
       goalRuntimeRead,
@@ -674,6 +680,30 @@ export function createWorkflowGateProbe(
         : undefined,
     ].filter((note): note is string => note !== undefined);
     return { phase: 'mutate', mode: gate.mutate, evaluated: false, note: notes.join(' ') };
+  };
+}
+
+/**
+ * Read-only inbox for the WebUI (#19 §15). The pending list is the same
+ * application projection the operator CLI decides from, and the history is the
+ * same bounded terminal record — so the WebUI cannot show a different truth
+ * than the CLI. Nothing here decides, revives, spends or executes an approval,
+ * and no frozen action, fingerprint, scope or credential leaves this probe.
+ */
+export function createApprovalInboxProbe(database: SqliteDatabase): ApprovalInboxProbe {
+  const service = new ApprovalRequestService(new SqliteApprovalRequestRepository(database));
+  return async (input) => {
+    const pending = await service.listPendingRequests({
+      workspaceId: input.workspaceId,
+      now: input.now,
+    });
+    const history = await service.listApprovalHistory({
+      workspaceId: input.workspaceId,
+      now: input.now,
+      ...(input.limit === undefined ? {} : { limit: input.limit }),
+    });
+    if (!pending.ok || !history.ok) throw new Error('approval inbox unavailable');
+    return { pending: pending.requests, history: history.rows };
   };
 }
 

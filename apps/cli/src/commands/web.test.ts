@@ -5,12 +5,14 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { appError, canonicalManifestId, err, type GoalRecord, type WorkspaceAdmissionReceipt } from '@unified-mpc/domain';
 import { GoalWorkspaceTruthReader } from '@unified-mpc/application';
+import { ApprovalRequestService, type CreateApprovalRequestInput } from '@unified-mpc/application';
 import { IdeSyncService, POLICY_BLOCK_END, POLICY_BLOCK_START } from '@unified-mpc/extensions';
-import { CURRENT_SCHEMA_MIGRATION_ID, SqliteDatabase, SqliteStructuralRecordStore } from '@unified-mpc/storage';
+import { CURRENT_SCHEMA_MIGRATION_ID, SqliteApprovalRequestRepository, SqliteDatabase, SqliteStructuralRecordStore, SqliteWorkspaceRepository } from '@unified-mpc/storage';
 import { CanonicalManifestStore, CanonicalRefStore, ArtifactQuarantineStore, IndexJobLedger, ProviderGenerationLedger, type Workspace } from '@unified-mpc/workspace';
 import { ControlPlaneServer } from '@unified-mpc/web';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  createApprovalInboxProbe,
   createCanonicalLifecycleProbe,
   createCanonicalStatusProbe,
   createGoalControl,
@@ -1137,5 +1139,100 @@ describe('createWorkflowGateProbe', () => {
     const probe = createWorkflowGateProbe({ list: async () => [fixtureWorkspace(root)] });
 
     await expect(probe('ws-1')).resolves.toMatchObject({ mode: 'auto_prepare', blocked: false });
+  });
+});
+
+describe('createApprovalInboxProbe', () => {
+  const WORKSPACE = 'ws-approval-inbox';
+  const NOW = 1_700_000_000_000;
+
+  async function openLedger(): Promise<{ directory: string; database: SqliteDatabase; service: ApprovalRequestService }> {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-approval-inbox-'));
+    const database = new SqliteDatabase(path.join(directory, 'unified-mpc.sqlite'));
+    await new SqliteWorkspaceRepository(database).insert({
+      id: WORKSPACE,
+      displayName: 'Approval Inbox',
+      rootPath: directory,
+      realRootPath: directory,
+      createdAt: '2026-12-15T00:00:00.000Z',
+    });
+    return {
+      directory,
+      database,
+      service: new ApprovalRequestService(new SqliteApprovalRequestRepository(database)),
+    };
+  }
+
+  function createInput(id: string, now: number): CreateApprovalRequestInput {
+    return {
+      id,
+      workspaceId: WORKSPACE,
+      category: 'DESTRUCTIVE_FILE',
+      frozenAction: { tool: 'delete', paths: ['dist/a.js'], cwd: '/srv/ws' },
+      scope: {
+        principal: { kind: 'agent', id: 'agent-1' },
+        action: 'delete',
+        resource: { kind: 'file', id: 'dist/a.js' },
+        context: { workspaceId: WORKSPACE },
+      },
+      effectSummary: 'Deletes dist/a.js inside the workspace.',
+      consequenceSummary: 'The generated file no longer exists.',
+      declineEffect: 'The cleanup step is skipped.',
+      now,
+      ttlMs: 900_000,
+    };
+  }
+
+  it('projects pending and terminal rows without the frozen action or fingerprint', async () => {
+    const ledger = await openLedger();
+    try {
+      expect(await ledger.service.requestApproval(createInput('ap-1', NOW))).not.toBeNull();
+      const probe = createApprovalInboxProbe(ledger.database);
+
+      const before = await probe({ workspaceId: WORKSPACE, now: NOW + 1_000 });
+      expect(before.pending.map((entry) => entry.requestId)).toEqual(['ap-1']);
+      expect(before.history).toEqual([]);
+      expect(JSON.stringify(before)).not.toContain('frozenAction');
+
+      expect(await ledger.service.decideApproval('ap-1', 'denied', NOW + 2_000)).toBe(true);
+
+      const after = await probe({ workspaceId: WORKSPACE, now: NOW + 3_000 });
+      expect(after.pending).toEqual([]);
+      expect(after.history).toHaveLength(1);
+      expect(after.history[0]).toMatchObject({ requestId: 'ap-1', state: 'denied' });
+      expect(JSON.stringify(after)).not.toContain('frozenActionJson');
+    } finally {
+      ledger.database.close();
+      await rm(ledger.directory, { recursive: true, force: true });
+    }
+  });
+
+  it('bounds the history it returns with the requested limit', async () => {
+    const ledger = await openLedger();
+    try {
+      for (const id of ['ap-1', 'ap-2']) {
+        expect(await ledger.service.requestApproval(createInput(id, NOW))).not.toBeNull();
+        expect(await ledger.service.decideApproval(id, 'denied', NOW + 1_000)).toBe(true);
+      }
+      const probe = createApprovalInboxProbe(ledger.database);
+
+      const bounded = await probe({ workspaceId: WORKSPACE, now: NOW + 2_000, limit: 1 });
+      expect(bounded.history).toHaveLength(1);
+      expect((await probe({ workspaceId: WORKSPACE, now: NOW + 2_000 })).history).toHaveLength(2);
+    } finally {
+      ledger.database.close();
+      await rm(ledger.directory, { recursive: true, force: true });
+    }
+  });
+
+  it('fails the probe when the store cannot be read, so the route degrades to unavailable', async () => {
+    const ledger = await openLedger();
+    ledger.database.close();
+    try {
+      const probe = createApprovalInboxProbe(ledger.database);
+      await expect(probe({ workspaceId: WORKSPACE, now: NOW })).rejects.toThrow('approval inbox unavailable');
+    } finally {
+      await rm(ledger.directory, { recursive: true, force: true });
+    }
   });
 });

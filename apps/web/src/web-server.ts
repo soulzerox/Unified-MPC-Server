@@ -6,7 +6,7 @@ import { renderDashboardHtml } from './dashboard-html.js';
 import { CloudflareTunnelReconciler, type CloudflareTunnelSetup } from './cloudflare-client.js';
 import { GatewayService } from '@unified-mpc/cf-gateway';
 import type { GatewayTunnelConfiguration } from '@unified-mpc/cf-gateway';
-import { err, ok, type Result } from '@unified-mpc/domain';
+import { err, ok, MAX_APPROVAL_HISTORY_ENTRIES, type Result } from '@unified-mpc/domain';
 import type {
   GoalRuntimeEventReplayPage,
   GoalRuntimeSnapshotRecord,
@@ -121,6 +121,47 @@ export interface WebWorkflowGateProjection {
  * cannot see it and must say so rather than guess.
  */
 export type WorkflowGateProbe = (workspaceId: string) => Promise<WebWorkflowGateProjection | undefined>;
+
+/**
+ * One pending approval as the inbox read renders it (#19 §15): the id, when it
+ * expires, and the same plain-language presentation the operator CLI prints.
+ * The frozen action, its fingerprint, the scope and any credential are never
+ * part of this projection.
+ */
+export interface WebApprovalPendingSummary {
+  readonly requestId: string;
+  readonly expiresAt: number;
+  readonly presentation: string;
+}
+
+/** One decided approval row (#19 observability). Terminal states only. */
+export interface WebApprovalHistoryRow {
+  readonly requestId: string;
+  readonly state: 'approved' | 'denied' | 'expired' | 'cancelled' | 'consumed';
+  readonly category: string;
+  readonly goalId?: string;
+  readonly effectSummary: string;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+  readonly decidedAt: number | null;
+  readonly consumedAt: number | null;
+}
+
+export interface WebApprovalInboxProjection {
+  readonly pending: readonly WebApprovalPendingSummary[];
+  readonly history: readonly WebApprovalHistoryRow[];
+}
+
+/**
+ * Read-only approval inbox for one workspace. The CLI owns the store, so it
+ * supplies this projection; the control plane never decides, revives, spends or
+ * executes an approval, and a probe failure degrades this endpoint only.
+ */
+export type ApprovalInboxProbe = (input: {
+  readonly workspaceId: string;
+  readonly limit?: number;
+  readonly now: number;
+}) => Promise<WebApprovalInboxProjection>;
 
 export interface GoalControlPort {
   countOpen(workspaceId: string): Promise<number>;
@@ -272,6 +313,7 @@ export interface ControlPlaneServerOptions {
   readonly canonicalStatusProbe?: CanonicalStatusProbe;
   readonly structuralStatusProbe?: StructuralStatusProbe;
   readonly workflowGateProbe?: WorkflowGateProbe;
+  readonly approvalInboxProbe?: ApprovalInboxProbe;
   readonly canonicalLifecycleProbe?: CanonicalLifecycleProbe;
   /** Test-only override for persisted Gateway restore retry cadence. */
   readonly gatewayRestoreRetryBaseMs?: number;
@@ -380,6 +422,7 @@ export class ControlPlaneServer {
   private readonly canonicalStatusProbe: CanonicalStatusProbe | undefined;
   private readonly structuralStatusProbe: StructuralStatusProbe | undefined;
   private readonly workflowGateProbe: WorkflowGateProbe | undefined;
+  private readonly approvalInboxProbe: ApprovalInboxProbe | undefined;
   private readonly canonicalLifecycleProbe: CanonicalLifecycleProbe | undefined;
   private readonly gatewayRestoreRetryBaseMs: number;
   private readonly gatewayRestoreRetryMaxMs: number;
@@ -446,6 +489,7 @@ export class ControlPlaneServer {
     this.canonicalStatusProbe = options.canonicalStatusProbe;
     this.structuralStatusProbe = options.structuralStatusProbe;
     this.workflowGateProbe = options.workflowGateProbe;
+    this.approvalInboxProbe = options.approvalInboxProbe;
     this.canonicalLifecycleProbe = options.canonicalLifecycleProbe;
     this.gatewayRestoreRetryBaseMs = options.gatewayRestoreRetryBaseMs ?? 1_000;
     this.gatewayRestoreRetryMaxMs = options.gatewayRestoreRetryMaxMs ?? 30_000;
@@ -844,6 +888,57 @@ export class ControlPlaneServer {
         scope: 'control-plane-process',
         diagnostics,
       }));
+      return;
+    }
+
+    if (pathname === '/api/approvals' && req.method === 'GET') {
+      // Read-only projection of the #19 approval record: the pending inbox and the
+      // bounded decided history for one workspace. The CLI owns the store and
+      // supplies the probe; this endpoint decides, revives, spends and executes
+      // nothing, and exposes no frozen action, fingerprint, scope or credential.
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Type', 'application/json');
+      const rawWorkspaceIds = url.searchParams.getAll('workspaceId');
+      const workspaceId = rawWorkspaceIds[0] ?? null;
+      if (rawWorkspaceIds.length > 1
+        || workspaceId === null
+        || workspaceId.length === 0
+        || workspaceId.length > 128) {
+        sendJsonError(res, 400, 'workspaceId must be supplied exactly once');
+        return;
+      }
+      const rawLimits = url.searchParams.getAll('limit');
+      const rawLimit = rawLimits[0] ?? null;
+      if (rawLimits.length > 1
+        || (rawLimit !== null && (!/^[1-9][0-9]{0,2}$/.test(rawLimit) || Number(rawLimit) > MAX_APPROVAL_HISTORY_ENTRIES))) {
+        sendJsonError(res, 400, `limit must be an integer from 1 to ${MAX_APPROVAL_HISTORY_ENTRIES}`);
+        return;
+      }
+      if (this.approvalInboxProbe === undefined) {
+        res.statusCode = 503;
+        res.end(JSON.stringify({
+          available: false,
+          scope: 'approval-inbox',
+          error: 'Approval inbox unavailable',
+        }));
+        return;
+      }
+      try {
+        const inbox = await this.approvalInboxProbe({
+          workspaceId,
+          ...(rawLimit === null ? {} : { limit: Number(rawLimit) }),
+          now: Date.now(),
+        });
+        res.statusCode = 200;
+        res.end(JSON.stringify({ available: true, scope: 'approval-inbox', workspaceId, inbox }));
+      } catch {
+        res.statusCode = 503;
+        res.end(JSON.stringify({
+          available: false,
+          scope: 'approval-inbox',
+          error: 'Approval inbox unavailable',
+        }));
+      }
       return;
     }
 

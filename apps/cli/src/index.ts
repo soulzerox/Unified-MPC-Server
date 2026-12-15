@@ -112,8 +112,10 @@ import { parseWebArgs, runWeb, type WebCommand, type WebRunOptions, type WebRunR
 import { parseToolsArgs, type ToolsCommand, type ToolSummary } from './commands/tools.js';
 import {
   approvalDecisionRefusalMessage,
+  approvalDecisionTerminalRefusal,
   formatPendingApprovals,
   parseApprovalsArgs,
+  processHasInteractiveTerminal,
   type ApprovalsCommand,
   type DecidedApprovalRow,
   type PendingApprovalRow,
@@ -409,6 +411,11 @@ export interface CliDependencies {
   web?(options?: WebRunOptions): Promise<Result<WebRunResult>>;
   approvalsList?(input: { readonly workspaceId: string }): Promise<Result<readonly PendingApprovalRow[]>>;
   approvalsDecide?(input: { readonly workspaceId: string; readonly reply: string }): Promise<Result<DecidedApprovalRow>>;
+  /**
+   * Whether this process owns a terminal on standard input. Absent, the real
+   * stream decides; the decision gate refuses when it is not a TTY.
+   */
+  isInteractiveTerminal?(): boolean;
   toolsList?(): Promise<readonly ToolSummary[]> | readonly ToolSummary[];
   toolsCall?(name: string, args: Record<string, unknown>): Promise<Result<unknown>>;
   gateCheck?(command: GateCheckCommand): Promise<Result<{ readonly lines: readonly string[]; readonly exitCode: number }>>;
@@ -958,6 +965,16 @@ Commands:
       }
     }
     case 'approvals-decide': {
+      // Presence first: nothing is read or written for a caller that cannot show
+      // this command to a human, which is the ordinary shell-tool case (stdin a
+      // pipe or /dev/null).
+      const terminalRefusal = approvalDecisionTerminalRefusal(
+        dependencies.isInteractiveTerminal?.() ?? processHasInteractiveTerminal(),
+      );
+      if (!terminalRefusal.ok) {
+        writeError(terminalRefusal.error.message);
+        return 1;
+      }
       if (dependencies.approvalsDecide === undefined) {
         writeError('Approval store is not available');
         return 1;

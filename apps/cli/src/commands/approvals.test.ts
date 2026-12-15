@@ -16,8 +16,10 @@ import {
 } from '@unified-mpc/application';
 import {
   approvalDecisionRefusalMessage,
+  approvalDecisionTerminalRefusal,
   formatPendingApprovals,
   parseApprovalsArgs,
+  processHasInteractiveTerminal,
 } from './approvals.js';
 import { runCli, type CliDependencies } from '../index.js';
 
@@ -168,6 +170,9 @@ describe('approvals command against the real ledger', () => {
           ? ok({ requestId: decided.requestId, state: decided.state })
           : err(appError('INVALID_INPUT', approvalDecisionRefusalMessage(decided.reason)));
       },
+      // A human's terminal is the presence signal under test; every other case
+      // in this file exercises what a present human gets.
+      isInteractiveTerminal: () => true,
     };
   }
 
@@ -220,5 +225,100 @@ describe('approvals command against the real ledger', () => {
     } finally {
       database.close();
     }
+  });
+
+  it('exits non-zero and never reaches the store without a terminal', async () => {
+    const { database, service } = await openLedger();
+    try {
+      await service.requestApproval(createInput(Date.now()));
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      let decided = 0;
+      const code = await runCli(
+        ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Approve ap-cli-1'],
+        {
+          ...dependencies(service),
+          isInteractiveTerminal: () => false,
+          approvalsDecide: async (input): Promise<Result<{ requestId: string; state: 'approved' | 'denied' }>> => {
+            decided += 1;
+            const result = await service.decideClientReply({ ...input, now: Date.now() });
+            return result.ok
+              ? ok({ requestId: result.requestId, state: result.state })
+              : err(appError('INVALID_INPUT', approvalDecisionRefusalMessage(result.reason)));
+          },
+          write,
+          writeError: write,
+        },
+      );
+      expect(code).toBe(1);
+      expect(decided).toBe(0);
+      expect(output.join('\n')).toContain('interactive terminal');
+      expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
+        .toMatchObject({ state: 'pending' });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('falls back to the real stream when the caller states no presence', async () => {
+    const { database, service } = await openLedger();
+    try {
+      await service.requestApproval(createInput(Date.now()));
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      const { isInteractiveTerminal: _omitted, ...withoutPresence } = dependencies(service);
+      const code = await runCli(
+        ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Approve ap-cli-1'],
+        { ...withoutPresence, write, writeError: write },
+      );
+      // The fallback is the real reader, not an allow: the outcome has to be the
+      // one this test process's own stdin would produce.
+      if (processHasInteractiveTerminal()) {
+        expect(code).toBe(0);
+        expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
+          .toMatchObject({ state: 'approved' });
+      } else {
+        expect(code).toBe(1);
+        expect(output.join('\n')).toContain('interactive terminal');
+        expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
+          .toMatchObject({ state: 'pending' });
+      }
+    } finally {
+      database.close();
+    }
+  });
+
+  it('leaves listing ungated, because reading the inbox grants nothing', async () => {
+    const { database, service } = await openLedger();
+    try {
+      await service.requestApproval(createInput(Date.now()));
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      expect(await runCli(
+        ['approvals', 'list', '--workspace', WORKSPACE],
+        { ...dependencies(service), isInteractiveTerminal: () => false, write, writeError: write },
+      )).toBe(0);
+      expect(output.join('\n')).toContain('Approve ap-cli-1');
+    } finally {
+      database.close();
+    }
+  });
+});
+
+describe('approvals decide presence gate', () => {
+  it('accepts a terminal and refuses any other standard input', () => {
+    expect(approvalDecisionTerminalRefusal(true)).toEqual(ok(undefined));
+    const refused = approvalDecisionTerminalRefusal(false);
+    expect(refused.ok).toBe(false);
+    if (refused.ok) throw new Error('unreachable');
+    expect(refused.error.code).toBe('PERMISSION_DENIED');
+    expect(refused.error.message).toContain('interactive terminal');
+    expect(refused.error.message).toContain('Nothing was decided');
+  });
+
+  it('reads the real stream strictly, so a missing isTTY is not a terminal', () => {
+    expect(processHasInteractiveTerminal({ isTTY: true })).toBe(true);
+    expect(processHasInteractiveTerminal({ isTTY: false })).toBe(false);
+    expect(processHasInteractiveTerminal({})).toBe(false);
   });
 });

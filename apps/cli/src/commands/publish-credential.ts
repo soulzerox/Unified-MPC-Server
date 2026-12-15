@@ -508,8 +508,9 @@ function readSecretFromPipe(stream: NodeJS.ReadStream): Promise<Result<string>> 
 export function readSecretFromTerminal(
   stream: NodeJS.ReadStream,
   prompt = 'Secret: ',
+  reason = 'publish-credential-invalid',
 ): Promise<Result<string>> {
-  return new Promise<Result<string>>((resolve) => {
+  const refuse = (message: string): AppError => appError('INVALID_INPUT', message, false, { reason });  return new Promise<Result<string>>((resolve) => {
     const chars: string[] = [];
     let bytes = 0;
     let settled = false;
@@ -524,19 +525,19 @@ export function readSecretFromTerminal(
       stream.pause();
       resolve(result);
     };
-    const onEnd = (): void => finish(err(invalidSecret('The secret input ended before a line was entered')));
-    const onError = (): void => finish(err(invalidSecret('The secret input could not be read')));
+    const onEnd = (): void => finish(err(refuse('The secret input ended before a line was entered')));
+    const onError = (): void => finish(err(refuse('The secret input could not be read')));
     const onData = (chunk: string | Buffer): void => {
       const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
       for (const char of text) {
         if (char === '\r' || char === '\n' || char === '\u0004') {
           process.stderr.write('\n');
-          finish(normalizeSecret(chars.join('')));
+          finish(normalizeSecret(chars.join(''), refuse));
           return;
         }
         if (char === '\u0003') {
           process.stderr.write('\n');
-          finish(err(invalidSecret('Secret entry was cancelled')));
+          finish(err(refuse('Secret entry was cancelled')));
           return;
         }
         if (char === '\u007f' || char === '\b') {
@@ -548,7 +549,7 @@ export function readSecretFromTerminal(
         bytes += Buffer.byteLength(char, 'utf8');
         if (bytes > MAX_SECRET_BYTES) {
           process.stderr.write('\n');
-          finish(err(invalidSecret('The secret input is too large')));
+          finish(err(refuse('The secret input is too large')));
           return;
         }
       }
@@ -562,13 +563,16 @@ export function readSecretFromTerminal(
   });
 }
 
-function normalizeSecret(raw: string): Result<string> {
+function normalizeSecret(
+  raw: string,
+  refuse: (message: string) => AppError = invalidSecret,
+): Result<string> {
   const value = raw.replace(/[\r\n]+$/u, '');
   if (value.length === 0 || value.trim().length === 0) {
-    return err(invalidSecret('The secret must not be empty'));
+    return err(refuse('The secret must not be empty'));
   }
   if (value.includes('\n') || value.includes('\r')) {
-    return err(invalidSecret('The secret must be a single line'));
+    return err(refuse('The secret must be a single line'));
   }
   return ok(value);
 }

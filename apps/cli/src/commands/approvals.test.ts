@@ -531,6 +531,70 @@ describe('approvals command against the real ledger', () => {
       database.close();
     }
   });
+
+  it('refuses to enroll at all without a terminal, and never prompts', async () => {
+    const { database, service } = await openLedger();
+    try {
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      let prompted = 0;
+      let stored = 0;
+      const code = await runCli(
+        ['approvals', 'enroll'],
+        {
+          ...dependencies(service),
+          approvalsOperatorCredential: () => null,
+          isInteractiveTerminal: () => false,
+          readOperatorSecret: async (): Promise<Result<string>> => {
+            prompted += 1;
+            return ok(OPERATOR_SECRET);
+          },
+          approvalsEnroll: (): Result<void> => {
+            stored += 1;
+            return ok(undefined);
+          },
+          write,
+          writeError: write,
+        },
+      );
+      expect(code).toBe(1);
+      expect(prompted).toBe(0);
+      expect(stored).toBe(0);
+      expect(output.join('\n')).toContain('requires an interactive terminal');
+    } finally {
+      database.close();
+    }
+  });
+
+  it('treats an unreadable credential row as a first enrollment, as documented', async () => {
+    const { database, service } = await openLedger();
+    try {
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      const answers = ['chosen-operator-secret', 'chosen-operator-secret'];
+      let stored: string | null = null;
+      const code = await runCli(
+        ['approvals', 'enroll'],
+        {
+          ...dependencies(service),
+          approvalsOperatorCredential: () => '{"version":99}',
+          readOperatorSecret: async (): Promise<Result<string>> => nextAnswer(answers),
+          approvalsEnroll: (serialized: string): Result<void> => {
+            stored = serialized;
+            return ok(undefined);
+          },
+          write,
+          writeError: write,
+        },
+      );
+      expect(code).toBe(0);
+      // Two answers means no current-secret prompt: an unparseable row is not a row.
+      expect(answers).toHaveLength(0);
+      expect(stored).not.toBeNull();
+    } finally {
+      database.close();
+    }
+  });
 });
 
 describe('approvals decide presence gate', () => {

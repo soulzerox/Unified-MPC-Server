@@ -10,12 +10,11 @@ import { readSecretFromTerminal } from './publish-credential.js';
  * a transport a human drives, and deliberately not on an MCP tool: an agent
  * must never gain authority by asserting that a user approved something (§2).
  *
- * `decide` additionally requires two things a plain command cannot fake on its
- * own: its standard input must be a terminal, and the operator secret enrolled
- * once by `approvals enroll` must be typed at that terminal. A terminal alone is
- * not presence — a caller that allocates a pseudo-terminal satisfies it — but the
- * secret is a value an automated caller does not have, and it is only ever read
- * from a hidden prompt, never from an argument.
+ * `decide` additionally requires its standard input to be a terminal and the
+ * operator secret enrolled once by `approvals enroll` to be typed there. Those
+ * are two different strengths: a caller that allocates a pseudo-terminal gets
+ * past the terminal check, while the secret is a value a plain command does not
+ * have and is only ever read from a hidden prompt, never from an argument.
  *
  * What this still does not prove, stated rather than implied:
  *
@@ -118,7 +117,7 @@ export function readOperatorSecretFromTerminal(
       'Reading the operator secret requires an interactive terminal. Nothing was read.',
     )));
   }
-  return readSecretFromTerminal(stream, prompt);
+  return readSecretFromTerminal(stream, prompt, 'approval-operator-secret-invalid');
 }
 
 export function approvalDecisionTerminalRefusal(stdinIsTTY: boolean): Result<void> {

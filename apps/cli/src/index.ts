@@ -133,12 +133,14 @@ import {
   APPROVAL_OPERATOR_SECRET_PROMPT,
   approvalDecisionRefusalMessage,
   approvalDecisionTerminalRefusal,
+  formatApprovalHistory,
   formatPendingApprovals,
   parseApprovalsArgs,
   processHasInteractiveTerminal,
   readOperatorSecretFromTerminal,
   type ApprovalsCommand,
   type DecidedApprovalRow,
+  type HistoryApprovalRow,
   type PendingApprovalRow,
 } from './commands/approvals.js';
 import { parseStorageArgs, type StorageCommand } from './commands/storage.js';
@@ -431,6 +433,7 @@ export interface CliDependencies {
   ): Promise<number>;
   web?(options?: WebRunOptions): Promise<Result<WebRunResult>>;
   approvalsList?(input: { readonly workspaceId: string }): Promise<Result<readonly PendingApprovalRow[]>>;
+  approvalsHistory?(input: { readonly workspaceId: string; readonly limit?: number }): Promise<Result<readonly HistoryApprovalRow[]>>;
   approvalsDecide?(input: { readonly workspaceId: string; readonly reply: string }): Promise<Result<DecidedApprovalRow>>;
   /** Stores the serialized operator credential; refuses instead of overwriting a valid row badly. */
   approvalsEnroll?(serialized: string): Result<void>;
@@ -560,6 +563,8 @@ Commands:
   web [--port <p>]                       Start the Local Web Control Plane
   approvals list --workspace <id> [--json]
                                          Show the pending approval requests of one workspace
+  approvals history --workspace <id> [--json] [--limit <n>]
+                                         Show decided approval requests, newest first, without the frozen action
   approvals decide --workspace <id> --reply "<Approve|Deny> <id>"
                                          Record one human decision exactly as typed; it executes nothing
   approvals enroll                       Enroll or rotate the operator secret that decide requires
@@ -986,6 +991,29 @@ Commands:
         write(parsed.value.json
           ? JSON.stringify(rows.value, null, 2)
           : formatPendingApprovals(parsed.value.workspaceId, rows.value, Date.now()));
+        return 0;
+      } catch (error) {
+        writeError(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+    case 'approvals-history': {
+      if (dependencies.approvalsHistory === undefined) {
+        writeError('Approval store is not available');
+        return 1;
+      }
+      try {
+        const rows = await dependencies.approvalsHistory({
+          workspaceId: parsed.value.workspaceId,
+          ...(parsed.value.limit === undefined ? {} : { limit: parsed.value.limit }),
+        });
+        if (!rows.ok) {
+          writeError(rows.error.message);
+          return 1;
+        }
+        write(parsed.value.json
+          ? JSON.stringify(rows.value, null, 2)
+          : formatApprovalHistory(parsed.value.workspaceId, rows.value));
         return 0;
       } catch (error) {
         writeError(error instanceof Error ? error.message : String(error));
@@ -2218,6 +2246,23 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
         ));
       }
       return ok(listed.requests);
+    },
+    approvalsHistory: async (input): Promise<Result<readonly HistoryApprovalRow[]>> => {
+      const listed = await getApprovalService().listApprovalHistory({
+        workspaceId: input.workspaceId,
+        ...(input.limit === undefined ? {} : { limit: input.limit }),
+        now: Date.now(),
+      });
+      if (!listed.ok) {
+        return err(appError(
+          'INTERNAL_ERROR',
+          listed.reason === 'store-failed'
+            ? 'The approval store could not be read, so the decided history is unknown rather than empty'
+            : 'The approval history request was refused as malformed',
+          true,
+        ));
+      }
+      return ok(listed.rows);
     },
     approvalsEnroll: (serialized: string): Result<void> => {
       try {

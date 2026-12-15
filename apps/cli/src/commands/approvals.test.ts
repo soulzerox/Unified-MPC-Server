@@ -26,6 +26,7 @@ import {
 import {
   approvalDecisionRefusalMessage,
   approvalDecisionTerminalRefusal,
+  formatApprovalHistory,
   formatPendingApprovals,
   parseApprovalsArgs,
   processHasInteractiveTerminal,
@@ -107,6 +108,67 @@ describe('approvals command arguments', () => {
       const parsed = parseApprovalsArgs(args);
       expect(parsed.ok, args.join(' ')).toBe(false);
     }
+  });
+});
+
+describe('approvals history arguments', () => {
+  it('parses history with an optional --json and --limit', () => {
+    expect(parseApprovalsArgs(['history', '--workspace', 'ws-1']))
+      .toEqual(ok({ kind: 'approvals-history', workspaceId: 'ws-1', json: false }));
+    expect(parseApprovalsArgs(['history', '--workspace', 'ws-1', '--json', '--limit', '5']))
+      .toEqual(ok({ kind: 'approvals-history', workspaceId: 'ws-1', json: true, limit: 5 }));
+  });
+
+  it('refuses a limit outside the history verb and a limit that is not a positive integer', () => {
+    for (const args of [
+      ['history', '--workspace', 'ws-1', '--limit', '0'],
+      ['history', '--workspace', 'ws-1', '--limit', 'ten'],
+      ['history', '--workspace', 'ws-1', '--limit', '-3'],
+      ['list', '--workspace', 'ws-1', '--limit', '5'],
+      ['decide', '--workspace', 'ws-1', '--reply', 'Approve ap-1', '--limit', '5'],
+      ['history', '--workspace', 'ws-1', '--reply', 'Approve ap-1'],
+      ['history'],
+    ]) {
+      expect(parseApprovalsArgs(args).ok, args.join(' ')).toBe(false);
+    }
+  });
+});
+
+describe('approvals history output', () => {
+  it('says an empty history is empty instead of printing nothing', () => {
+    expect(formatApprovalHistory('ws-1', [])).toBe('No decided approval requests in workspace ws-1');
+  });
+
+  it('prints the state, category, plain-language summary and UTC timestamps', () => {
+    const text = formatApprovalHistory('ws-1', [{
+      requestId: 'ap-1',
+      state: 'consumed',
+      category: 'DESTRUCTIVE_FILE',
+      effectSummary: 'Deletes dist/a.js inside the workspace.',
+      createdAt: 1_000,
+      decidedAt: 2_000,
+      consumedAt: 3_000,
+    }]);
+    expect(text).toContain('1 decided approval request in workspace ws-1 (newest first)');
+    expect(text).toContain('ap-1  consumed  (DESTRUCTIVE_FILE)');
+    expect(text).toContain('Deletes dist/a.js inside the workspace.');
+    expect(text).toContain(`requested ${new Date(1_000).toISOString()}`);
+    expect(text).toContain(`decided ${new Date(2_000).toISOString()}`);
+    expect(text).toContain(`consumed ${new Date(3_000).toISOString()}`);
+  });
+
+  it('omits a decision time a row never had', () => {
+    const text = formatApprovalHistory('ws-1', [{
+      requestId: 'ap-2',
+      state: 'expired',
+      category: 'DESTRUCTIVE_FILE',
+      effectSummary: 'Deletes dist/a.js inside the workspace.',
+      createdAt: 1_000,
+      decidedAt: null,
+      consumedAt: null,
+    }]);
+    expect(text).not.toMatch(/decided \d{4}-/u);
+    expect(text).not.toMatch(/consumed \d{4}-/u);
   });
 });
 
@@ -213,6 +275,20 @@ describe('approvals command against the real ledger', () => {
           ? ok({ requestId: decided.requestId, state: decided.state })
           : err(appError('INVALID_INPUT', approvalDecisionRefusalMessage(decided.reason)));
       },
+      approvalsHistory: async (input): Promise<Result<readonly {
+        requestId: string;
+        state: string;
+        category: string;
+        effectSummary: string;
+        createdAt: number;
+        decidedAt: number | null;
+        consumedAt: number | null;
+      }[]>> => {
+        const listed = await service.listApprovalHistory({ ...input, now: Date.now() });
+        return listed.ok
+          ? ok(listed.rows)
+          : err(appError('INTERNAL_ERROR', 'approval store could not be read', true));
+      },
       // A human's terminal is the presence signal under test; every other case
       // in this file exercises what a present human gets.
       isInteractiveTerminal: () => true,
@@ -251,6 +327,45 @@ describe('approvals command against the real ledger', () => {
 
       const stored = await new SqliteApprovalRequestRepository(database).getById('ap-cli-1');
       expect(stored).toMatchObject({ state: 'approved' });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('shows a decided request in history and keeps a still-pending one out of it', async () => {
+    const { database, service } = await openLedger();
+    try {
+      expect(await service.requestApproval(createInput(Date.now()))).not.toBeNull();
+      expect(await service.requestApproval(createInput(Date.now(), { id: 'ap-cli-2' }))).not.toBeNull();
+      expect(await runCli(
+        ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Approve ap-cli-1'],
+        { ...dependencies(service), write: () => {}, writeError: () => {} },
+      )).toBe(0);
+
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      expect(await runCli(
+        ['approvals', 'history', '--workspace', WORKSPACE],
+        { ...dependencies(service), write, writeError: write },
+      )).toBe(0);
+      const history = output.join('\n');
+      expect(history).toContain('1 decided approval request');
+      expect(history).toContain('ap-cli-1  approved  (DESTRUCTIVE_FILE)');
+      expect(history).toContain('Deletes dist/a.js inside the workspace.');
+      // The still-pending request stays on the inbox read, not in history.
+      expect(history).not.toContain('ap-cli-2');
+
+      output.length = 0;
+      expect(await runCli(
+        ['approvals', 'history', '--workspace', WORKSPACE, '--json'],
+        { ...dependencies(service), write, writeError: write },
+      )).toBe(0);
+      const decoded = JSON.parse(output.join('\n')) as Array<Record<string, unknown>>;
+      expect(decoded).toHaveLength(1);
+      expect(decoded[0]).toMatchObject({ requestId: 'ap-cli-1', state: 'approved' });
+      // History is the record, not the frozen action: no fingerprint reaches the surface.
+      expect(decoded[0]).not.toHaveProperty('actionFingerprint');
+      expect(decoded[0]).not.toHaveProperty('frozenActionJson');
     } finally {
       database.close();
     }

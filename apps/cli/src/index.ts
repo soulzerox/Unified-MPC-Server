@@ -1177,10 +1177,14 @@ Commands:
         writeError('Approval store is not available');
         return 1;
       }
+      // Bind the write to the request the dialog actually showed: an id-less
+      // reply could otherwise re-resolve to a different sole pending request if
+      // the confirmed one disappeared while the dialog was open.
+      const confirmedReply = `${parsedReply.decision === 'approve' ? 'Approve' : 'Deny'} ${parsedReply.requestId}`;
       try {
         const decided = await dependencies.approvalsDecide({
           workspaceId: parsed.value.workspaceId,
-          reply: parsed.value.reply,
+          reply: confirmedReply,
         });
         if (!decided.ok) {
           writeError(decided.error.message);

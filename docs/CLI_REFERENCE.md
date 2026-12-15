@@ -1349,9 +1349,12 @@ data database, so a caller that can write workspace state can replace or delete
 it, and a deleted row re-opens the unauthenticated first enrollment above. The dialog resolves its helper only from fixed system executable paths —
 `/usr/bin/zenity`/`/bin/zenity` or `/usr/bin/kdialog`/`/bin/kdialog` on Linux
 (only with a `DISPLAY`/`WAYLAND_DISPLAY` desktop session), `/usr/bin/osascript`
-on macOS and the `System32` Windows PowerShell path on Windows — with a minimal
-sanitized environment and a fixed system search path, never the caller's `PATH`
-or loader variables (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, and similar). Its
+on macOS and the fixed `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`
+or `C:\Program Files\PowerShell\7\pwsh.exe` paths on Windows (a Windows
+installation elsewhere fails closed) — with a minimal sanitized environment and
+a fixed system search path, never the caller's `PATH`, `SystemRoot`,
+`ProgramFiles`, or loader variables (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, and
+similar). Its
 buttons are labelled `Confirm`/`Cancel` (Yes/No on Windows) for the displayed
 decision, rather than reusing request-approval labels, so a `Deny` reply is
 confirmed by the same gesture as an `Approve` reply. Because the helper is not

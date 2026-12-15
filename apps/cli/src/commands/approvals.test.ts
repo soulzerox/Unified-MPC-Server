@@ -388,6 +388,36 @@ describe('approvals command against the real ledger', () => {
     }
   });
 
+  it('binds the post-dialog write to the shown request id when the reply omitted it', async () => {
+    const { database, service } = await openLedger();
+    try {
+      expect(await service.requestApproval(createInput(Date.now()))).not.toBeNull();
+      const output: string[] = [];
+      const code = await runCli(
+        ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Approve'],
+        {
+          ...dependencies(service),
+          confirmApprovalDecision: async (input): Promise<Result<void>> => {
+            expect(input.requestId).toBe('ap-cli-1');
+            expect(input.reply).toBe('Approve');
+            // Race: confirmed request disappears and another becomes the sole pending row.
+            expect(await service.cancelApproval(WORKSPACE, 'ap-cli-1', Date.now())).toBe(true);
+            expect(await service.requestApproval(createInput(Date.now(), { id: 'ap-cli-2' }))).not.toBeNull();
+            return ok(undefined);
+          },
+          write: (text: string): void => { output.push(text); },
+          writeError: (text: string): void => { output.push(text); },
+        },
+      );
+      expect(code).toBe(1);
+      expect(output.join('\n')).toContain('not pending in this workspace');
+      expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-2'))
+        .toMatchObject({ state: 'pending' });
+    } finally {
+      database.close();
+    }
+  });
+
   it('shows a decided request in history and keeps a still-pending one out of it', async () => {
     const { database, service } = await openLedger();
     try {

@@ -262,19 +262,32 @@ describe('trusted host exact-action approval', () => {
     expect(linuxCommand?.environment?.DYLD_INSERT_LIBRARIES).toBeUndefined();
     expect(linuxCommand?.environment?.SECRET_TOKEN).toBeUndefined();
 
-    const windowsCommand = await new Promise<HostApprovalCommandRequest>((resolve) => {
-      void requestNativeApprovalDialog('Confirm decision', {
-        platform: 'win32',
-        environment: { SystemRoot: '/tmp/attacker-root', ProgramFiles: '/tmp/attacker', PATH: '/tmp/attacker-bin' },
-        runCommand: async (command) => {
-          resolve(command);
-          return { status: 'approved' };
-        },
-      });
-    });
-    expect(windowsCommand.command).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
-    expect(windowsCommand.environment?.SystemRoot).toBe('C:\\Windows');
-    expect(windowsCommand.environment?.PATH).toBe('C:\\Windows\\System32;C:\\Windows');
+    const windowsCommands: HostApprovalCommandRequest[] = [];
+    await expect(requestNativeApprovalDialog('Confirm decision', {
+      platform: 'win32',
+      environment: {
+        SystemRoot: 'D:\\Windows',
+        WINDIR: 'D:\\Windows',
+        ProgramFiles: 'D:\\Program Files',
+        PATH: 'D:\\attacker-bin',
+        LD_PRELOAD: '/tmp/attacker.so',
+      },
+      runCommand: async (command) => {
+        windowsCommands.push(command);
+        return command.command.includes('WindowsPowerShell')
+          ? { status: 'unavailable' }
+          : { status: 'approved' };
+      },
+    })).resolves.toBe('approved');
+    expect(windowsCommands.map((command) => command.command)).toEqual([
+      'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
+    ]);
+    for (const command of windowsCommands) {
+      expect(command.environment?.SystemRoot).toBe('C:\\Windows');
+      expect(command.environment?.PATH).toBe('C:\\Windows\\System32;C:\\Windows');
+      expect(command.environment?.LD_PRELOAD).toBeUndefined();
+    }
   });
 
   it('renders session-lifetime automation approval boundaries clearly', () => {

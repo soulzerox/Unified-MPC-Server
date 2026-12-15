@@ -222,10 +222,9 @@ async function requestGuiApproval(
       ], options.runCommand);
     case 'win32': {
       const environment = dialogChildEnvironment('win32', options.environment);
-      const root = trustedWindowsRoot(options.environment);
       return resolveCommandChain([
-        windowsApprovalCommand(`${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`, message, environment, options.timeoutMs),
-        windowsApprovalCommand(windowsPwshPath(options.environment), message, environment, options.timeoutMs),
+        windowsApprovalCommand('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', message, environment, options.timeoutMs),
+        windowsApprovalCommand('C:\\Program Files\\PowerShell\\7\\pwsh.exe', message, environment, options.timeoutMs),
       ], options.runCommand);
     }
     default:
@@ -328,31 +327,13 @@ function dialogChildEnvironment(platform: NodeJS.Platform, environment: NodeJS.P
     if (value !== undefined) sanitized[key] = value;
   }
   if (platform === 'win32') {
-    const root = trustedWindowsRoot(environment);
-    sanitized.SystemRoot = root;
-    sanitized.WINDIR = root;
-    sanitized.PATH = `${root}\\System32;${root}`;
+    sanitized.SystemRoot = 'C:\\Windows';
+    sanitized.WINDIR = 'C:\\Windows';
+    sanitized.PATH = 'C:\\Windows\\System32;C:\\Windows';
     return sanitized;
   }
   sanitized.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
   return sanitized;
-}
-
-function trustedWindowsRoot(environment: NodeJS.ProcessEnv): string {
-  for (const candidate of [environment.SystemRoot, environment.WINDIR]) {
-    if (candidate !== undefined && /^[A-Za-z]:\\Windows$/iu.test(candidate.trim())) {
-      return candidate.trim();
-    }
-  }
-  return 'C:\\Windows';
-}
-
-function windowsPwshPath(environment: NodeJS.ProcessEnv): string {
-  const programFiles = environment.ProgramFiles?.trim();
-  const base = programFiles !== undefined && /^[A-Za-z]:\\Program Files$/iu.test(programFiles)
-    ? programFiles
-    : 'C:\\Program Files';
-  return `${base}\\PowerShell\\7\\pwsh.exe`;
 }
 
 async function resolveCommandChain(

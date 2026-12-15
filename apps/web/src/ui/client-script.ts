@@ -51,6 +51,7 @@ export function getClientScriptJs(): string {
       let cachedPolicies = [];
       let cachedWorkspaces = [];
       let workspaceSelection = null;
+      let approvalsWorkspaceId = '';
       const workspaceRuntime = new Map();
       let workspaceRuntimeStream = null;
       let workspaceRuntimeStreamWorkspaceKey = '';
@@ -229,7 +230,7 @@ export function getClientScriptJs(): string {
       // Tab Routing
       function setTab(tabId) {
         activeTab = tabId;
-        const tabs = ['dashboard', 'projects', 'servers', 'skills', 'policies', 'chatgpt', 'logs'];
+        const tabs = ['dashboard', 'projects', 'approvals', 'servers', 'skills', 'policies', 'chatgpt', 'logs'];
         for (const t of tabs) {
           const navEl = document.getElementById('nav-' + t);
           const panelEl = document.getElementById('view-' + t);
@@ -245,9 +246,10 @@ export function getClientScriptJs(): string {
         if (window.location.hash !== '#' + tabId) {
           history.replaceState(null, '', '#' + tabId);
         }
+        if (tabId === 'approvals') loadApprovals();
       }
 
-      const tabs = ['dashboard', 'projects', 'servers', 'skills', 'policies', 'chatgpt', 'logs'];
+      const tabs = ['dashboard', 'projects', 'approvals', 'servers', 'skills', 'policies', 'chatgpt', 'logs'];
       for (const t of tabs) {
         const navEl = document.getElementById('nav-' + t);
         if (navEl) {
@@ -1356,6 +1358,142 @@ export function getClientScriptJs(): string {
         }
       }
 
+      /**
+       * Read-only approval inbox (#19). The page renders what the CLI prints
+       * minus the exact-scope block: no fingerprint, scope, credential or reply
+       * command reaches the browser, and nothing here decides or spends.
+       */
+      function approvalWorkspaceIdForRead() {
+        if (approvalsWorkspaceId && cachedWorkspaces.some((workspace) => workspace.id === approvalsWorkspaceId)) {
+          return approvalsWorkspaceId;
+        }
+        const primaryId = workspaceSelection?.primaryWorkspaceId || '';
+        if (primaryId) {
+          approvalsWorkspaceId = primaryId;
+          return primaryId;
+        }
+        const first = cachedWorkspaces[0];
+        approvalsWorkspaceId = first ? first.id : '';
+        return approvalsWorkspaceId;
+      }
+
+      function renderApprovalWorkspaceOptions() {
+        const select = document.getElementById('approval-workspace-select');
+        if (!select) return;
+        const wanted = approvalWorkspaceIdForRead();
+        select.replaceChildren();
+        for (const workspace of cachedWorkspaces) {
+          const option = document.createElement('option');
+          option.value = workspace.id;
+          option.textContent = workspace.displayName || workspace.id;
+          if (workspace.id === wanted) option.selected = true;
+          select.appendChild(option);
+        }
+        select.disabled = cachedWorkspaces.length === 0;
+      }
+
+      function formatApprovalTime(value) {
+        const date = new Date(Number(value));
+        return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString();
+      }
+
+      function renderApprovalPending(pending, emptyMessage) {
+        const list = document.getElementById('approvals-pending');
+        if (!list) return;
+        list.replaceChildren();
+        if (pending.length === 0) {
+          const empty = document.createElement('p');
+          empty.style.color = 'var(--text-muted)';
+          empty.style.fontSize = '12px';
+          empty.textContent = emptyMessage;
+          list.appendChild(empty);
+          return;
+        }
+        for (const request of pending) {
+          const card = document.createElement('article');
+          card.className = 'approval-card';
+          const header = document.createElement('div');
+          header.className = 'approval-card-header';
+          const title = document.createElement('strong');
+          title.className = 'mono';
+          title.textContent = request.requestId || 'unknown request';
+          header.appendChild(title);
+          const expiry = document.createElement('span');
+          expiry.className = 'approval-card-expiry';
+          expiry.textContent = 'Expires ' + formatApprovalTime(request.expiresAt);
+          header.appendChild(expiry);
+          card.appendChild(header);
+          const summary = document.createElement('p');
+          summary.className = 'approval-summary';
+          summary.textContent = typeof request.summary === 'string' && request.summary.length > 0
+            ? request.summary
+            : 'This request carries no explanation. Read it from the CLI before deciding.';
+          card.appendChild(summary);
+          const notice = document.createElement('p');
+          notice.className = 'approval-notice';
+          notice.textContent = 'Decide in a terminal: unified-mpc approvals decide '
+            + (request.requestId || '<id>')
+            + '. This page never grants, revives or spends a request.';
+          card.appendChild(notice);
+          list.appendChild(card);
+        }
+      }
+
+      function renderApprovalHistory(rows, emptyMessage) {
+        const body = document.getElementById('approvals-history-body');
+        if (!body) return;
+        body.replaceChildren();
+        if (rows.length === 0) {
+          body.appendChild(emptyRow(7, emptyMessage));
+          return;
+        }
+        for (const row of rows) {
+          const tr = document.createElement('tr');
+          addCell(tr, row.requestId || '—', 'mono');
+          addCell(tr, row.state || '—');
+          addCell(tr, row.category || '—');
+          addCell(tr, row.goalId || '—', 'mono');
+          addCell(tr, row.effectSummary || '—');
+          addCell(tr, formatApprovalTime(row.createdAt));
+          addCell(tr, row.decidedAt == null ? '—' : formatApprovalTime(row.decidedAt));
+          body.appendChild(tr);
+        }
+      }
+
+      async function loadApprovals() {
+        const status = document.getElementById('approvals-status');
+        renderApprovalWorkspaceOptions();
+        const workspaceId = approvalWorkspaceIdForRead();
+        if (!workspaceId) {
+          if (status) status.textContent = 'Register a project to read its approval inbox.';
+          renderApprovalPending([], 'No registered project to read.');
+          renderApprovalHistory([], 'No registered project');
+          return;
+        }
+        if (status) status.textContent = 'Reading the approval store for ' + workspaceId + '...';
+        try {
+          const res = await fetchWithTimeout('/api/approvals?workspaceId=' + encodeURIComponent(workspaceId));
+          const data = await readJsonWithTimeout(res);
+          if (!res.ok) throw new Error(errorMessage(data, 'Approval inbox request failed'));
+          if (data.available !== true) throw new Error(errorMessage(data, 'Approval inbox is unavailable'));
+          const inbox = data.inbox || {};
+          const pending = Array.isArray(inbox.pending) ? inbox.pending : [];
+          const history = Array.isArray(inbox.history) ? inbox.history : [];
+          renderApprovalPending(pending, 'No pending approval requests for this project.');
+          renderApprovalHistory(history, 'No decided approvals for this project');
+          if (status) {
+            status.textContent = pending.length + (pending.length === 1 ? ' pending request' : ' pending requests')
+              + ' · ' + history.length + (history.length === 1 ? ' decided record' : ' decided records')
+              + ' · read-only';
+          }
+        } catch (err) {
+          if (status) status.textContent = 'Approval inbox unavailable: ' + err.message;
+          renderApprovalPending([], 'Approval inbox unavailable.');
+          renderApprovalHistory([], 'Approval inbox unavailable');
+          logEvent('WARN', 'Approval inbox refresh failed: ' + err.message);
+        }
+      }
+
       function renderWorkspaces() {
         const body = document.getElementById('projects-table-body');
         if (!body) return;
@@ -2428,6 +2566,11 @@ export function getClientScriptJs(): string {
       document.getElementById('skills-view-refresh-btn')?.addEventListener('click', loadInventory);
       document.getElementById('chatgpt-view-refresh-btn')?.addEventListener('click', loadGatewayStatus);
       document.getElementById('projects-refresh-btn')?.addEventListener('click', loadWorkspaces);
+      document.getElementById('approvals-refresh-btn')?.addEventListener('click', loadApprovals);
+      document.getElementById('approval-workspace-select')?.addEventListener('change', (e) => {
+        approvalsWorkspaceId = e.target.value;
+        loadApprovals();
+      });
       document.getElementById('cleanup-evaluations-refresh-btn')?.addEventListener('click', loadCleanupEvaluations);
       document.getElementById('runtime-diagnostics-refresh-btn')?.addEventListener('click', loadRuntimeDiagnostics);
 

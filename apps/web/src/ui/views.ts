@@ -257,6 +257,51 @@ export function renderDashboardViewsHtml(): string {
     </div>
   </div>
 
+  <!-- VIEW: APPROVALS / READ-ONLY INBOX (#19) -->
+  <div class="view-panel" id="view-approvals">
+    <div class="card">
+      <div class="filter-bar">
+        <div>
+          <h2 style="margin-bottom: 4px;">Approvals — Read-only Inbox</h2>
+          <p style="font-size: 12px; color: var(--text-secondary);">What an agent asked a human to approve, explained without command knowledge. This page reads the approval record and never approves, denies, revives or spends it; the decision stays in <span class="mono">unified-mpc approvals decide</span> at a terminal with the native OS dialog.</p>
+        </div>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <label for="approval-workspace-select" style="font-size: 12px; color: var(--text-secondary);">Project</label>
+          <select id="approval-workspace-select" style="max-width: 280px;"></select>
+          <button class="btn btn-secondary btn-sm" id="approvals-refresh-btn" type="button">Refresh</button>
+        </div>
+      </div>
+      <div id="approvals-status" aria-live="polite" style="font-size: 12px; color: var(--text-secondary);">Reading the approval store...</div>
+      <div id="approvals-pending" class="approval-pending-list" style="margin-top: 12px;"></div>
+    </div>
+    <div class="card">
+      <div class="filter-bar">
+        <div>
+          <h2 style="margin-bottom: 4px;">Decided History</h2>
+          <p style="font-size: 12px; color: var(--text-secondary);">Terminal decisions already recorded for this project, newest first. Nothing here can be revived from this page.</p>
+        </div>
+      </div>
+      <div class="table-responsive">
+        <table id="approvals-history-table">
+          <thead>
+            <tr>
+              <th>Request</th>
+              <th>State</th>
+              <th>Risk</th>
+              <th>Goal</th>
+              <th>Effect</th>
+              <th>Created</th>
+              <th>Decided</th>
+            </tr>
+          </thead>
+          <tbody id="approvals-history-body">
+            <tr><td colspan="7" style="color: var(--text-muted); text-align: center;">Loading decided approvals...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
   <!-- VIEW: SERVERS VIEW -->
   <div class="view-panel" id="view-servers">
     <div class="card">

@@ -24,6 +24,7 @@ ${OBSIDIAN_THEME_CSS}
     <nav>
       <a class="active" id="nav-dashboard">Dashboard</a>
       <a id="nav-projects">Projects</a>
+      <a id="nav-approvals">Approvals</a>
       <a id="nav-servers">Servers</a>
       <a id="nav-skills">Skills</a>
       <a id="nav-policies">Policies</a>

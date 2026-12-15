@@ -1714,11 +1714,17 @@ describe('durable goal continuation persistence', () => {
     const now = new Date('2026-08-26T00:00:00.000Z');
     const runtime = await open(filename, workspace, () => now);
     const approvalRevocations: Array<{ workspaceId: string; goalId: string; now: number }> = [];
+    // Reading the stored row from inside the sweep pins the ordering the fix rests on:
+    // revoked only after the terminal write is durable, never while the goal is active.
+    const statusAtRevocation: string[] = [];
     const service = new GoalContinuationService(runtime.workspaces, runtime.repository, {
       now: (): Date => now,
       approvalCancellation: {
         async cancelGoalApprovals(input): Promise<readonly string[]> {
           approvalRevocations.push({ workspaceId: input.workspaceId, goalId: input.goalId, now: input.now });
+          const goal = await runtime.repository.getById(input.goalId);
+          if (goal === null) throw new Error('goal missing at approval revocation');
+          statusAtRevocation.push(goal.status);
           return ['approval-blocked'];
         },
       },
@@ -1744,6 +1750,7 @@ describe('durable goal continuation persistence', () => {
         goalId: created.value.goalId,
         now: now.getTime(),
       }]);
+      expect(statusAtRevocation).toEqual(['blocked']);
     } finally {
       runtime.database.close();
     }

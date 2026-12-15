@@ -283,7 +283,11 @@ export interface GoalContinuationServiceOptions {
   readonly workerLiveness?: ScheduledContinuationWorkerLivenessPort;
   readonly taskCancellation?: Pick<GoalTaskCancellationPort, 'cancelForGoal'>;
   readonly requestCancellation?: Pick<GoalRequestCancellationPort, 'cancelForGoal'>;
-  /** #19 §13: revokes the approvals a cancelled goal registered; omitted cancels none. */
+  /**
+   * #19 §13: revokes the approvals a goal registered once it stops being live —
+   * `cancel_goal`, `cancel_goal_execution`, `finish_goal` (completed/failed/blocked)
+   * and reconciliation all route here; omitted revokes none.
+   */
   readonly approvalCancellation?: Pick<ApprovalRequestService, 'cancelGoalApprovals'>;
   readonly goalExecutions?: Pick<GoalExecutionRepository, 'getExecutionById'>;
   readonly executionCancellation?: Pick<GoalExecutionCancellationRepository, 'cancelExecution'>;

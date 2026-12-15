@@ -352,6 +352,42 @@ describe('approvals command against the real ledger', () => {
     }
   });
 
+  it('records a Deny reply only after the dialog confirms the displayed denial', async () => {
+    const { database, service } = await openLedger();
+    try {
+      expect(await service.requestApproval(createInput(Date.now()))).not.toBeNull();
+      const output: string[] = [];
+      let dialogMessage: string | undefined;
+      let confirmationInput: Parameters<NonNullable<CliDependencies['confirmApprovalDecision']>>[0] | undefined;
+      const code = await runCli(
+        ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Deny ap-cli-1'],
+        {
+          ...dependencies(service),
+          confirmApprovalDecision: async (input): Promise<Result<void>> => {
+            confirmationInput = input;
+            return confirmApprovalDecisionWithOperatingSystemDialog(input, {
+              requestDialog: async (message) => {
+                dialogMessage = message;
+                return 'approved';
+              },
+            });
+          },
+          write: (text: string): void => { output.push(text); },
+          writeError: (text: string): void => { output.push(text); },
+        },
+      );
+      expect(code).toBe(0);
+      expect(confirmationInput?.decision).toBe('deny');
+      expect(dialogMessage).toContain('Decision: Deny ap-cli-1');
+      expect(dialogMessage).toContain('Typed reply: Deny ap-cli-1');
+      expect(output.join('\n')).toBe('denied ap-cli-1');
+      expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
+        .toMatchObject({ state: 'denied' });
+    } finally {
+      database.close();
+    }
+  });
+
   it('shows a decided request in history and keeps a still-pending one out of it', async () => {
     const { database, service } = await openLedger();
     try {
@@ -910,6 +946,15 @@ describe('approvals decide operating-system gesture', () => {
     expect(message).toContain('Decision: Approve ap-1');
     expect(message).toContain('Typed reply: Approve ap-1');
     expect(message).toContain('Deletes dist/a.js.');
+
+    const denial = formatApprovalDecisionDialogMessage({
+      ...input,
+      reply: 'Deny ap-1',
+      decision: 'deny',
+    });
+    expect(denial).toContain('Decision: Deny ap-1');
+    expect(denial).toContain('Typed reply: Deny ap-1');
+    expect(denial).not.toContain('Decision: Approve');
   });
 
   it('accepts only an approved native dialog, and fails closed on denial, unavailability or throw', async () => {

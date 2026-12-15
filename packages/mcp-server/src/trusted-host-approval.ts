@@ -6,6 +6,26 @@ import { startCrossClientHostApprovalWorker, type CrossClientHostApprovalWorker 
 
 const DEFAULT_APPROVAL_TIMEOUT_MS = 5 * 60_000;
 const MAX_COMMAND_STDOUT_BYTES = 4_096;
+const LINUX_ZENITY_COMMANDS = ['/usr/bin/zenity', '/bin/zenity'] as const;
+const LINUX_KDIALOG_COMMANDS = ['/usr/bin/kdialog', '/bin/kdialog'] as const;
+const MACOS_OSASCRIPT_COMMAND = '/usr/bin/osascript';
+const DIALOG_ENVIRONMENT_KEYS = [
+  'DISPLAY',
+  'WAYLAND_DISPLAY',
+  'XAUTHORITY',
+  'XDG_RUNTIME_DIR',
+  'DBUS_SESSION_BUS_ADDRESS',
+  'XDG_SESSION_TYPE',
+  'XDG_CURRENT_DESKTOP',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'LC_MESSAGES',
+  'TZ',
+] as const;
 
 export type HostApprovalCommandStatus = 'approved' | 'denied' | 'unavailable';
 
@@ -44,6 +64,8 @@ export interface NativeApprovalDialogOptions {
   readonly environment?: NodeJS.ProcessEnv;
   readonly runCommand?: (request: HostApprovalCommandRequest) => Promise<HostApprovalCommandResult>;
   readonly timeoutMs?: number;
+  readonly confirmLabel?: string;
+  readonly cancelLabel?: string;
 }
 
 /**
@@ -62,6 +84,8 @@ export async function requestNativeApprovalDialog(
       environment: options.environment ?? process.env,
       runCommand: options.runCommand ?? defaultRunApprovalCommand,
       timeoutMs: normalizeTimeout(options.timeoutMs),
+      confirmLabel: options.confirmLabel?.trim() || 'Approve',
+      cancelLabel: options.cancelLabel?.trim() || 'Deny',
     });
     return result === true ? 'approved' : result === false ? 'denied' : 'unavailable';
   } catch {
@@ -128,6 +152,8 @@ export function createTrustedHostMutationApprovalProvider(
           runCommand,
           ttyPrompt,
           timeoutMs,
+          confirmLabel: 'Approve',
+          cancelLabel: 'Deny',
         });
         if (closed) return false;
         if (approved && scope !== undefined) sessionGrants.add(scope.id);
@@ -163,6 +189,8 @@ interface ResolvedGuiApprovalOptions {
   readonly environment: NodeJS.ProcessEnv;
   readonly runCommand: (request: HostApprovalCommandRequest) => Promise<HostApprovalCommandResult>;
   readonly timeoutMs: number;
+  readonly confirmLabel: string;
+  readonly cancelLabel: string;
 }
 
 interface ResolvedApprovalOptions extends ResolvedGuiApprovalOptions {
@@ -190,13 +218,16 @@ async function requestGuiApproval(
       return requestLinuxGuiApproval(message, options);
     case 'darwin':
       return resolveCommandChain([
-        macOsApprovalCommand(message, options.timeoutMs),
+        macOsApprovalCommand(message, options.environment, options.timeoutMs, options.confirmLabel, options.cancelLabel),
       ], options.runCommand);
-    case 'win32':
+    case 'win32': {
+      const environment = dialogChildEnvironment('win32', options.environment);
+      const root = trustedWindowsRoot(options.environment);
       return resolveCommandChain([
-        windowsApprovalCommand('powershell.exe', message, options.environment, options.timeoutMs),
-        windowsApprovalCommand('pwsh.exe', message, options.environment, options.timeoutMs),
+        windowsApprovalCommand(`${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`, message, environment, options.timeoutMs),
+        windowsApprovalCommand(windowsPwshPath(options.environment), message, environment, options.timeoutMs),
       ], options.runCommand);
+    }
     default:
       return null;
   }
@@ -209,49 +240,61 @@ async function requestLinuxGuiApproval(
   const hasGuiSession = Boolean(options.environment.DISPLAY?.trim() || options.environment.WAYLAND_DISPLAY?.trim());
   if (!hasGuiSession) return null;
 
+  const environment = dialogChildEnvironment('linux', options.environment);
+  const zenityBase = {
+    args: [
+      '--question',
+      '--title=Unified MPC exact-action approval',
+      `--text=${message}`,
+      `--ok-label=${options.confirmLabel}`,
+      `--cancel-label=${options.cancelLabel}`,
+      '--width=560',
+    ],
+    environment,
+    resultMode: 'exit-zero' as const,
+    timeoutMs: options.timeoutMs,
+  };
+  const kdialogBase = {
+    args: [
+      '--title', 'Unified MPC exact-action approval',
+      '--yesno', message,
+      '--yes-label', options.confirmLabel,
+      '--no-label', options.cancelLabel,
+    ],
+    environment,
+    resultMode: 'exit-zero' as const,
+    timeoutMs: options.timeoutMs,
+  };
   return resolveCommandChain([
-    {
-      command: 'zenity',
-      args: [
-        '--question',
-        '--title=Unified MPC exact-action approval',
-        `--text=${message}`,
-        '--ok-label=Approve',
-        '--cancel-label=Deny',
-        '--width=560',
-      ],
-      resultMode: 'exit-zero',
-      timeoutMs: options.timeoutMs,
-    },
-    {
-      command: 'kdialog',
-      args: [
-        '--title', 'Unified MPC exact-action approval',
-        '--yesno', message,
-        '--yes-label', 'Approve',
-        '--no-label', 'Deny',
-      ],
-      resultMode: 'exit-zero',
-      timeoutMs: options.timeoutMs,
-    },
+    ...LINUX_ZENITY_COMMANDS.map((command) => ({ command, ...zenityBase })),
+    ...LINUX_KDIALOG_COMMANDS.map((command) => ({ command, ...kdialogBase })),
   ], options.runCommand);
 }
 
-function macOsApprovalCommand(message: string, timeoutMs: number): HostApprovalCommandRequest {
+function macOsApprovalCommand(
+  message: string,
+  environment: NodeJS.ProcessEnv,
+  timeoutMs: number,
+  confirmLabel: string,
+  cancelLabel: string,
+): HostApprovalCommandRequest {
   const script = [
     'on run argv',
     'set promptText to item 1 of argv',
+    'set confirmLabel to item 2 of argv',
+    'set cancelLabel to item 3 of argv',
     'try',
-    'set answer to display dialog promptText with title "Unified MPC exact-action approval" buttons {"Deny", "Approve"} default button "Deny" cancel button "Deny" with icon caution',
-    'if button returned of answer is "Approve" then return "APPROVE"',
+    'set answer to display dialog promptText with title "Unified MPC exact-action approval" buttons {cancelLabel, confirmLabel} default button cancelLabel cancel button cancelLabel with icon caution',
+    'if button returned of answer is confirmLabel then return "APPROVE"',
     'on error number -128',
     'end try',
     'return "DENY"',
     'end run',
   ].join('\n');
   return {
-    command: 'osascript',
-    args: ['-e', script, '--', message],
+    command: MACOS_OSASCRIPT_COMMAND,
+    args: ['-e', script, '--', message, confirmLabel, cancelLabel],
+    environment: dialogChildEnvironment('darwin', environment),
     resultMode: 'stdout-approve',
     timeoutMs,
   };
@@ -268,13 +311,48 @@ function windowsApprovalCommand(
     "$result = [System.Windows.Forms.MessageBox]::Show($env:UNIFIED_MPC_APPROVAL_MESSAGE, 'Unified MPC exact-action approval', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning, [System.Windows.Forms.MessageBoxDefaultButton]::Button2)",
     "if ($result -eq [System.Windows.Forms.DialogResult]::Yes) { Write-Output 'APPROVE' } else { Write-Output 'DENY' }",
   ].join('; ');
+  const dialogMessage = `${message}\n\nChoose Yes to confirm, No to cancel.`;
   return {
     command,
     args: ['-NoProfile', '-NonInteractive', '-STA', '-Command', script],
-    environment: { ...environment, UNIFIED_MPC_APPROVAL_MESSAGE: message },
+    environment: { ...environment, UNIFIED_MPC_APPROVAL_MESSAGE: dialogMessage },
     resultMode: 'stdout-approve',
     timeoutMs,
   };
+}
+
+function dialogChildEnvironment(platform: NodeJS.Platform, environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = {};
+  for (const key of DIALOG_ENVIRONMENT_KEYS) {
+    const value = environment[key];
+    if (value !== undefined) sanitized[key] = value;
+  }
+  if (platform === 'win32') {
+    const root = trustedWindowsRoot(environment);
+    sanitized.SystemRoot = root;
+    sanitized.WINDIR = root;
+    sanitized.PATH = `${root}\\System32;${root}`;
+    return sanitized;
+  }
+  sanitized.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+  return sanitized;
+}
+
+function trustedWindowsRoot(environment: NodeJS.ProcessEnv): string {
+  for (const candidate of [environment.SystemRoot, environment.WINDIR]) {
+    if (candidate !== undefined && /^[A-Za-z]:\\Windows$/iu.test(candidate.trim())) {
+      return candidate.trim();
+    }
+  }
+  return 'C:\\Windows';
+}
+
+function windowsPwshPath(environment: NodeJS.ProcessEnv): string {
+  const programFiles = environment.ProgramFiles?.trim();
+  const base = programFiles !== undefined && /^[A-Za-z]:\\Program Files$/iu.test(programFiles)
+    ? programFiles
+    : 'C:\\Program Files';
+  return `${base}\\PowerShell\\7\\pwsh.exe`;
 }
 
 async function resolveCommandChain(
@@ -306,7 +384,7 @@ async function defaultRunApprovalCommand(request: HostApprovalCommandRequest): P
       child = spawn(request.command, [...request.args], {
         stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
-        ...(request.environment === undefined ? {} : { env: request.environment }),
+        env: request.environment ?? dialogChildEnvironment(process.platform, {}),
       });
     } catch (error) {
       settle({ status: isMissingExecutable(error) ? 'unavailable' : 'denied' });

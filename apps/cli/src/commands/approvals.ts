@@ -32,7 +32,11 @@ import { readSecretFromTerminal } from './publish-credential.js';
  * - The OS dialog is a user gesture in the local desktop session, not proof of
  *   physical presence: a caller with control of that desktop session (GUI
  *   automation, accessibility tools) or one that reads the operator's
- *   keystrokes and shares the secret can still decide.
+ *   keystrokes and shares the secret can still decide. The helper is resolved
+ *   only from fixed system executable paths with a minimal sanitized
+ *   environment, not from the caller's PATH or loader variables, and asks for
+ *   Confirm/Cancel for the displayed decision rather than reusing the request's
+ *   Approve/Deny labels.
  *
  * This is a barrier to the ordinary command path and to an agent that can only
  * run commands, not a boundary against a caller with write access to workspace
@@ -158,7 +162,8 @@ export async function confirmApprovalDecisionWithOperatingSystemDialog(
   options: { readonly requestDialog?: ApprovalDecisionConfirmationDialog } = {},
 ): Promise<Result<void>> {
   const requestDialog = options.requestDialog
-    ?? ((message: string): Promise<NativeApprovalDialogResult> => requestNativeApprovalDialog(message));
+    ?? ((message: string): Promise<NativeApprovalDialogResult> =>
+      requestNativeApprovalDialog(message, { confirmLabel: 'Confirm', cancelLabel: 'Cancel' }));
   let result: NativeApprovalDialogResult;
   try {
     result = await requestDialog(formatApprovalDecisionDialogMessage(input));

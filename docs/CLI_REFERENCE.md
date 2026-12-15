@@ -1346,14 +1346,21 @@ and 3 are what an automated caller does not have once an operator has enrolled,
 because the secret lives only in the operator's head — but that is a barrier to
 commands, not to write access: the credential is one settings row in the same
 data database, so a caller that can write workspace state can replace or delete
-it, and a deleted row re-opens the unauthenticated first enrollment above. Step 4
-uses the platform dialog — `zenity` or `kdialog` on Linux (only with a
-`DISPLAY`/`WAYLAND_DISPLAY` desktop session), `osascript` on macOS and PowerShell
-on Windows — so a terminal or pseudo-terminal alone cannot satisfy it. What the
-combination still does not prove: the dialog is a desktop gesture, not physical
-presence, so a caller that controls that desktop session (GUI automation or
-accessibility tools), reads the operator's keystrokes, or shares the secret can
-decide. `list` is not gated, because reading the inbox grants nothing.
+it, and a deleted row re-opens the unauthenticated first enrollment above. The dialog resolves its helper only from fixed system executable paths —
+`/usr/bin/zenity`/`/bin/zenity` or `/usr/bin/kdialog`/`/bin/kdialog` on Linux
+(only with a `DISPLAY`/`WAYLAND_DISPLAY` desktop session), `/usr/bin/osascript`
+on macOS and the `System32` Windows PowerShell path on Windows — with a minimal
+sanitized environment and a fixed system search path, never the caller's `PATH`
+or loader variables (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, and similar). Its
+buttons are labelled `Confirm`/`Cancel` (Yes/No on Windows) for the displayed
+decision, rather than reusing request-approval labels, so a `Deny` reply is
+confirmed by the same gesture as an `Approve` reply. Because the helper is not
+searched from the caller environment, a terminal or pseudo-terminal alone cannot
+substitute a fake helper for the desktop dialog. What the combination still does
+not prove: the dialog is a desktop gesture, not physical presence, so a caller
+that controls that desktop session (GUI automation or accessibility tools),
+reads the operator's keystrokes, or shares the secret can decide. `list` is not
+gated, because reading the inbox grants nothing.
 ```bash
 # Syntax
 unified-mpc approvals decide --workspace <workspace-id> --reply "<Approve|Deny> <id>"

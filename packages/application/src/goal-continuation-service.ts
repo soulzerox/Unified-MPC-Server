@@ -169,6 +169,8 @@ export interface GoalReconciliationEntry {
   readonly snapshot?: GoalSnapshot;
   readonly continuationId?: string;
   readonly nativeTaskId?: string;
+  /** #19 §13: approval ids this reconciliation reported revoked. Omitted when the best-effort sweep reported none, which includes a failed sweep. */
+  readonly cancelledApprovalIds?: readonly string[];
 }
 
 export interface ReconcileGoalsResult {
@@ -1082,7 +1084,14 @@ export class GoalContinuationService {
           const reconciledLeakedPins = await this.releaseStructuralPinsBestEffort(goalId, current.structuralGenerationPins);
           // #19 §13: reconciliation writes the same terminal `cancelled` state, so the
           // goal's unspent approvals must go with it (best-effort, as in cancelGoal).
-          await this.cancelGoalApprovalsBestEffort(current.workspaceId, goalId, now.toISOString());
+          // Revoked ids are reported like every other terminal path, so an operator can
+          // see which grants died. An absent field is ambiguous by construction: a sweep
+          // that failed and one that matched nothing both report nothing.
+          const reconciledCancelledApprovals = await this.cancelGoalApprovalsBestEffort(
+            current.workspaceId,
+            goalId,
+            now.toISOString(),
+          );
           results.push({
             goalId,
             goalKey: reconciled.goalKey,
@@ -1090,6 +1099,9 @@ export class GoalContinuationService {
             snapshot: reconciledLeakedPins.length === 0
               ? toSnapshot(reconciled)
               : { ...toSnapshot(reconciled), structuralPinsLeaked: reconciledLeakedPins },
+            ...(reconciledCancelledApprovals.length === 0
+              ? {}
+              : { cancelledApprovalIds: reconciledCancelledApprovals }),
           });
         } catch (error: unknown) {
           if (error instanceof GoalStateError && (error.reason === 'conflict' || error.reason === 'terminal')) {

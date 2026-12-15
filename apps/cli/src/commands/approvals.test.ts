@@ -9,7 +9,11 @@ import {
   SqliteDatabase,
   SqliteWorkspaceRepository,
 } from '@unified-mpc/storage';
-import { ApprovalRequestService, type CreateApprovalRequestInput } from '@unified-mpc/application';
+import {
+  ApprovalRequestService,
+  type ApprovalReplyRefusalReason,
+  type CreateApprovalRequestInput,
+} from '@unified-mpc/application';
 import {
   approvalDecisionRefusalMessage,
   formatPendingApprovals,
@@ -100,13 +104,18 @@ describe('approvals command output', () => {
   });
 
   it('explains every refusal reason without claiming a decision happened', () => {
-    for (const reason of [
-      'not-a-command', 'missing-id', 'ambiguous-pending', 'unknown-request',
-      'not-found', 'not-pending', 'expired', 'workspace-mismatch', 'store-failed',
-    ]) {
+    // Typed as the union so a renamed or missing reason fails this test.
+    const reasons: readonly ApprovalReplyRefusalReason[] = [
+      'malformed-request', 'not-a-command', 'missing-id', 'ambiguous-pending',
+      'unknown-request', 'not-found', 'not-pending', 'expired', 'workspace-mismatch',
+      'store-failed',
+    ];
+    for (const reason of reasons) {
       const message = approvalDecisionRefusalMessage(reason);
       expect(message.length).toBeGreaterThan(0);
       expect(message).not.toContain('undefined');
+      // Never echo the raw reason token at the operator; the fallback did `(reason)`.
+      expect(message).not.toContain(`(${reason})`);
     }
     expect(approvalDecisionRefusalMessage('store-failed')).toContain('Nothing was decided');
   });

@@ -1,3 +1,4 @@
+import type { ApprovalReplyRefusalReason } from '@unified-mpc/application';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 
 /**
@@ -6,10 +7,12 @@ import { appError, err, ok, type Result } from '@unified-mpc/domain';
  * Listing renders what the store actually recorded for one workspace, and
  * deciding interprets one whole `Approve|Deny <id>` reply. Both live here, on
  * a transport a human drives, and deliberately not on an MCP tool: an agent
- * must never gain authority by asserting that a user approved something (§2),
- * so only a surface outside the model's tool list may decided a request. A
- * decision is still not execution: the exact-action gate spends the record
- * once, against the frozen fingerprint, before anything runs.
+ * must never gain authority by asserting that a user approved something (§2).
+ * That is a boundary on the shape of a tool call, not an enforced human-presence
+ * control — a shell-capable agent can still run this command — so it stays
+ * harmless only while nothing is wired to execution. A decision is still not
+ * execution: the exact-action gate spends the record once, against the frozen
+ * fingerprint, before anything runs.
  *
  * This module holds no policy and no runtime. It parses argv, formats rows and
  * maps the service's refusal reasons to operator text; the composition root
@@ -106,8 +109,10 @@ export function formatPendingApprovals(workspaceId: string, rows: readonly Pendi
  * to do next, because a refused reply decides nothing and the row keeps its
  * state.
  */
-export function approvalDecisionRefusalMessage(reason: string): string {
+export function approvalDecisionRefusalMessage(reason: ApprovalReplyRefusalReason): string {
   switch (reason) {
+    case 'malformed-request':
+      return 'The decision could not be attempted: the workspace id or the reply is not acceptable input. Nothing was decided.';
     case 'not-a-command':
       return 'Reply is not a decision command. Copy one whole line exactly as printed, for example: Approve ap_1234';
     case 'missing-id':
@@ -126,7 +131,10 @@ export function approvalDecisionRefusalMessage(reason: string): string {
       return 'That request belongs to another workspace.';
     case 'store-failed':
       return 'The approval store could not be read or written. Nothing was decided.';
-    default:
-      return `The decision was refused (${reason}). Nothing was decided.`;
+    default: {
+      // Exhaustiveness fence: a new refusal reason must add its own operator text.
+      const unexpected: never = reason;
+      return `The decision was refused (${String(unexpected)}). Nothing was decided.`;
+    }
   }
 }

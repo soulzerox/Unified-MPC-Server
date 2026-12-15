@@ -1,7 +1,12 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ok, type Result } from '@unified-mpc/domain';
+import {
+  createApprovalOperatorCredential,
+  ok,
+  serializeApprovalOperatorCredential,
+  type Result,
+} from '@unified-mpc/domain';
 import type { DoctorReport } from '@unified-mpc/application';
 import type { InstallServerResult, InstallSkillResult, PruneServerResult, PruneSkillResult, SkillInventoryAuditReport } from '@unified-mpc/extensions';
 import type { SqlitePhysicalMetrics, StorageRecoveryResult } from '@unified-mpc/storage';
@@ -80,6 +85,7 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc web(?:\s|$)/, kind: 'web', dispatch: 'web' },
   { pattern: /^unified-mpc approvals list(?:\s|$)/, kind: 'approvals-list', dispatch: 'approvalsList' },
   { pattern: /^unified-mpc approvals decide(?:\s|$)/, kind: 'approvals-decide', dispatch: 'approvalsDecide' },
+  { pattern: /^unified-mpc approvals enroll(?:\s|$)/, kind: 'approvals-enroll', dispatch: 'approvalsEnroll' },
   { pattern: /^unified-mpc tools list(?:\s|$)/, kind: 'tools-list', dispatch: 'toolsList' },
   { pattern: /^unified-mpc tools call(?:\s|$)/, kind: 'tools-call', dispatch: 'toolsCall' },
   { pattern: /^unified-mpc publish-credential grant(?:\s|$)/, kind: 'publish-credential-grant', dispatch: 'publishCredential' },
@@ -116,6 +122,13 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
  * method returns a successful, empty result: replaying docs must never touch a
  * real database, config file, child process or port.
  */
+const DOCUMENTED_OPERATOR_SECRET = 'documented-operator-secret';
+const DOCUMENTED_OPERATOR_CREDENTIAL = ((): string => {
+  const credential = createApprovalOperatorCredential(DOCUMENTED_OPERATOR_SECRET);
+  if (credential === null) throw new Error('the documented secret must be long enough to enroll');
+  return serializeApprovalOperatorCredential(credential);
+})();
+
 function replayDependencies(calls: string[]): CliDependencies {
   const unused = async (): Promise<never> => {
     throw new Error('documented example reached a dependency it should not use');
@@ -201,9 +214,16 @@ function replayDependencies(calls: string[]): CliDependencies {
       calls.push('approvalsDecide');
       return ok({ requestId: 'ap_7f2c', state: 'approved' });
     },
-    // The documented line is what a human at a terminal types; the presence gate
-    // is covered by the approvals command tests, not by a docs replay.
+    // The documented line is what a human at a terminal types; the presence and
+    // operator-secret gates are covered by the approvals command tests, not by a
+    // docs replay.
     isInteractiveTerminal: () => true,
+    approvalsOperatorCredential: () => DOCUMENTED_OPERATOR_CREDENTIAL,
+    readOperatorSecret: async (): Promise<string> => DOCUMENTED_OPERATOR_SECRET,
+    approvalsEnroll: (): Result<void> => {
+      calls.push('approvalsEnroll');
+      return ok(undefined);
+    },
     toolsList: (): readonly ToolSummary[] => {
       calls.push('toolsList');
       return [{ name: 'read_file', description: 'Read file contents' }];

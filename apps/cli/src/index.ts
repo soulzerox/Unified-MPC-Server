@@ -3,7 +3,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { appError, err, ok, type GoalRuntimeProjection, type Result } from '@unified-mpc/domain';
+import {
+  appError,
+  createApprovalOperatorCredential,
+  err,
+  ok,
+  parseApprovalOperatorCredential,
+  serializeApprovalOperatorCredential,
+  verifyApprovalOperatorSecret,
+  type GoalRuntimeProjection,
+  type Result,
+} from '@unified-mpc/domain';
 import { AuditService } from '@unified-mpc/audit';
 import { CODE_INTELLIGENCE_CAPABILITY_ID } from '@unified-mpc/capabilities';
 import {
@@ -111,11 +121,17 @@ import { parseSyncArgs, runSync, type SyncCommand } from './commands/sync.js';
 import { parseWebArgs, runWeb, type WebCommand, type WebRunOptions, type WebRunResult } from './commands/web.js';
 import { parseToolsArgs, type ToolsCommand, type ToolSummary } from './commands/tools.js';
 import {
+  APPROVAL_DECISION_ENROLMENT_REQUIRED,
+  APPROVAL_DECISION_SECRET_REFUSED,
+  APPROVAL_OPERATOR_CREDENTIAL_SETTING_KEY,
+  APPROVAL_OPERATOR_SECRET_PROMPT,
   approvalDecisionRefusalMessage,
   approvalDecisionTerminalRefusal,
+  approvalOperatorSecretLengthRefusal,
   formatPendingApprovals,
   parseApprovalsArgs,
   processHasInteractiveTerminal,
+  readHiddenSecret,
   type ApprovalsCommand,
   type DecidedApprovalRow,
   type PendingApprovalRow,
@@ -411,11 +427,17 @@ export interface CliDependencies {
   web?(options?: WebRunOptions): Promise<Result<WebRunResult>>;
   approvalsList?(input: { readonly workspaceId: string }): Promise<Result<readonly PendingApprovalRow[]>>;
   approvalsDecide?(input: { readonly workspaceId: string; readonly reply: string }): Promise<Result<DecidedApprovalRow>>;
+  /** Stores the serialized operator credential; refuses instead of overwriting a valid row badly. */
+  approvalsEnroll?(serialized: string): Result<void>;
+  /** The stored operator credential document, or `null` when nothing is enrolled. */
+  approvalsOperatorCredential?(): string | null;
   /**
    * Whether this process owns a terminal on standard input. Absent, the real
    * stream decides; the decision gate refuses when it is not a TTY.
    */
   isInteractiveTerminal?(): boolean;
+  /** Hidden read of one operator secret. Absent, `readHiddenSecret` prompts the real terminal. */
+  readOperatorSecret?(prompt: string): Promise<string | null>;
   toolsList?(): Promise<readonly ToolSummary[]> | readonly ToolSummary[];
   toolsCall?(name: string, args: Record<string, unknown>): Promise<Result<unknown>>;
   gateCheck?(command: GateCheckCommand): Promise<Result<{ readonly lines: readonly string[]; readonly exitCode: number }>>;
@@ -964,6 +986,57 @@ Commands:
         return 1;
       }
     }
+    case 'approvals-enroll': {
+      const enrollmentTerminalRefusal = approvalDecisionTerminalRefusal(
+        dependencies.isInteractiveTerminal?.() ?? processHasInteractiveTerminal(),
+      );
+      if (!enrollmentTerminalRefusal.ok) {
+        writeError(enrollmentTerminalRefusal.error.message);
+        return 1;
+      }
+      const readSecret = dependencies.readOperatorSecret ?? readHiddenSecret;
+      // Rotating the secret is gated on the current one: otherwise an agent could
+      // replace the operator's credential and keep the path the gate removed.
+      const enrolled = parseApprovalOperatorCredential(dependencies.approvalsOperatorCredential?.() ?? null);
+      if (enrolled !== null) {
+        const current = await readSecret('Current operator secret: ');
+        if (current === null || !verifyApprovalOperatorSecret(current, enrolled)) {
+          writeError('The current operator secret did not match. Nothing was enrolled.');
+          return 1;
+        }
+      }
+      const first = await readSecret('Choose an operator secret (at least 12 characters, not shown): ');
+      const second = await readSecret('Repeat the operator secret: ');
+      if (first === null || second === null) {
+        writeError('No operator secret was read. Nothing was enrolled.');
+        return 1;
+      }
+      if (first !== second) {
+        writeError('The two entries did not match. Nothing was enrolled.');
+        return 1;
+      }
+      const lengthRefusal = approvalOperatorSecretLengthRefusal(first.length);
+      if (!lengthRefusal.ok) {
+        writeError(lengthRefusal.error.message);
+        return 1;
+      }
+      const created = createApprovalOperatorCredential(first);
+      if (created === null) {
+        writeError('The operator secret could not be hashed. Nothing was enrolled.');
+        return 1;
+      }
+      const stored = dependencies.approvalsEnroll?.(serializeApprovalOperatorCredential(created));
+      if (stored === undefined) {
+        writeError('The operator credential store is not available. Nothing was enrolled.');
+        return 1;
+      }
+      if (!stored.ok) {
+        writeError(stored.error.message);
+        return 1;
+      }
+      write('Operator secret enrolled. `unified-mpc approvals decide` now requires it.');
+      return 0;
+    }
     case 'approvals-decide': {
       // Presence first: nothing is read or written for a caller that cannot show
       // this command to a human, which is the ordinary shell-tool case (stdin a
@@ -973,6 +1046,22 @@ Commands:
       );
       if (!terminalRefusal.ok) {
         writeError(terminalRefusal.error.message);
+        return 1;
+      }
+      // Identity next: a terminal is not a human, so the enrolled secret is the
+      // part an automated caller does not have.
+      const credential = parseApprovalOperatorCredential(dependencies.approvalsOperatorCredential?.() ?? null);
+      if (credential === null) {
+        writeError(APPROVAL_DECISION_ENROLMENT_REQUIRED);
+        return 1;
+      }
+      const secret = await (dependencies.readOperatorSecret ?? readHiddenSecret)(APPROVAL_OPERATOR_SECRET_PROMPT);
+      if (secret === null) {
+        writeError('No operator secret was read. Nothing was decided.');
+        return 1;
+      }
+      if (!verifyApprovalOperatorSecret(secret, credential)) {
+        writeError(APPROVAL_DECISION_SECRET_REFUSED);
         return 1;
       }
       if (dependencies.approvalsDecide === undefined) {
@@ -2087,6 +2176,19 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       }
       return ok(listed.requests);
     },
+    approvalsEnroll: (serialized: string): Result<void> => {
+      try {
+        getWorkspaceState().settings.set(APPROVAL_OPERATOR_CREDENTIAL_SETTING_KEY, serialized);
+        return ok(undefined);
+      } catch (error) {
+        return err(appError(
+          'INTERNAL_ERROR',
+          `The operator credential could not be stored (${error instanceof Error ? error.message : String(error)}). Nothing was enrolled.`,
+          true,
+        ));
+      }
+    },
+    approvalsOperatorCredential: (): string | null => getWorkspaceState().settings.get(APPROVAL_OPERATOR_CREDENTIAL_SETTING_KEY),
     approvalsDecide: async (input): Promise<Result<DecidedApprovalRow>> => {
       const decided = await getApprovalService().decideClientReply({
         reply: input.reply,

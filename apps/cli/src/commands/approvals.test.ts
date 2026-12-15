@@ -2,7 +2,16 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import {
+  appError,
+  createApprovalOperatorCredential,
+  err,
+  ok,
+  parseApprovalOperatorCredential,
+  serializeApprovalOperatorCredential,
+  verifyApprovalOperatorSecret,
+  type Result,
+} from '@unified-mpc/domain';
 import type { PolicyRequest } from '@unified-mpc/permissions';
 import {
   SqliteApprovalRequestRepository,
@@ -20,10 +29,19 @@ import {
   formatPendingApprovals,
   parseApprovalsArgs,
   processHasInteractiveTerminal,
+  readHiddenSecret,
 } from './approvals.js';
 import { runCli, type CliDependencies } from '../index.js';
 
 const WORKSPACE = 'ws-approvals-cli';
+const OPERATOR_SECRET = 'operator-secret-1234';
+
+/** The enrolled row every default dependency set reports. */
+function enrolledCredential(): string {
+  const credential = createApprovalOperatorCredential(OPERATOR_SECRET);
+  if (credential === null) throw new Error('test secret must be long enough');
+  return serializeApprovalOperatorCredential(credential);
+}
 
 function scope(): PolicyRequest {
   return {
@@ -76,6 +94,17 @@ describe('approvals command arguments', () => {
       const parsed = parseApprovalsArgs(args);
       expect(parsed.ok, args.join(' ')).toBe(false);
     }
+  });
+});
+
+describe('approvals enrollment argument surface', () => {
+  it('parses enroll with no flags and refuses any flag on it', () => {
+    expect(parseApprovalsArgs(['enroll'])).toEqual(ok({ kind: 'approvals-enroll' }));
+    expect(parseApprovalsArgs(['enroll', '--workspace', 'ws-1']).ok).toBe(false);
+  });
+
+  it('reads no secret from a stream that is not a terminal', async () => {
+    expect(await readHiddenSecret('Operator secret: ', () => undefined, { isTTY: false, on: () => undefined })).toBeNull();
   });
 });
 
@@ -173,6 +202,11 @@ describe('approvals command against the real ledger', () => {
       // A human's terminal is the presence signal under test; every other case
       // in this file exercises what a present human gets.
       isInteractiveTerminal: () => true,
+      // Same default enrollment for every case; the enrolment cases below
+      // override these two to prove the refusals.
+      approvalsOperatorCredential: () => enrolledCredential(),
+      readOperatorSecret: async () => OPERATOR_SECRET,
+      approvalsEnroll: (): Result<void> => ok(undefined),
     };
   }
 
@@ -303,6 +337,160 @@ describe('approvals command against the real ledger', () => {
       database.close();
     }
   });
+
+  it('refuses to decide when no operator secret is enrolled, and never prompts', async () => {
+    const { database, service } = await openLedger();
+    try {
+      await service.requestApproval(createInput(Date.now()));
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      let prompted = 0;
+      const code = await runCli(
+        ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Approve ap-cli-1'],
+        {
+          ...dependencies(service),
+          approvalsOperatorCredential: () => null,
+          readOperatorSecret: async (): Promise<string> => {
+            prompted += 1;
+            return OPERATOR_SECRET;
+          },
+          write,
+          writeError: write,
+        },
+      );
+      expect(code).toBe(1);
+      expect(prompted).toBe(0);
+      expect(output.join('\n')).toContain('approvals enroll');
+      expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
+        .toMatchObject({ state: 'pending' });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses the wrong operator secret and keeps the request pending', async () => {
+    const { database, service } = await openLedger();
+    try {
+      await service.requestApproval(createInput(Date.now()));
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      let decided = 0;
+      const code = await runCli(
+        ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Approve ap-cli-1'],
+        {
+          ...dependencies(service),
+          readOperatorSecret: async () => 'operator-secret-9999',
+          approvalsDecide: async (input): Promise<Result<{ requestId: string; state: 'approved' | 'denied' }>> => {
+            decided += 1;
+            const result = await service.decideClientReply({ ...input, now: Date.now() });
+            return result.ok
+              ? ok({ requestId: result.requestId, state: result.state })
+              : err(appError('INVALID_INPUT', approvalDecisionRefusalMessage(result.reason)));
+          },
+          write,
+          writeError: write,
+        },
+      );
+      expect(code).toBe(1);
+      expect(decided).toBe(0);
+      expect(output.join('\n')).toContain('did not match');
+      expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
+        .toMatchObject({ state: 'pending' });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('enrolls a matching secret pair and stores only a hash of it', async () => {
+    const { database, service } = await openLedger();
+    try {
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      const answers = ['chosen-operator-secret', 'chosen-operator-secret'];
+      let stored: string | null = null;
+      const code = await runCli(
+        ['approvals', 'enroll'],
+        {
+          ...dependencies(service),
+          approvalsOperatorCredential: () => null,
+          readOperatorSecret: async () => answers.shift() ?? null,
+          approvalsEnroll: (serialized: string): Result<void> => {
+            stored = serialized;
+            return ok(undefined);
+          },
+          write,
+          writeError: write,
+        },
+      );
+      expect(code).toBe(0);
+      expect(answers).toHaveLength(0);
+      expect(stored).not.toBeNull();
+      const parsed = parseApprovalOperatorCredential(stored);
+      expect(parsed).not.toBeNull();
+      expect(stored).not.toContain('chosen-operator-secret');
+      expect(parsed === null ? false : verifyApprovalOperatorSecret('chosen-operator-secret', parsed)).toBe(true);
+      expect(output.join('\n')).toContain('Operator secret enrolled');
+    } finally {
+      database.close();
+    }
+  });
+
+  it('enrolls nothing when the two entries differ or the secret is too short', async () => {
+    const { database, service } = await openLedger();
+    try {
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      let stored = 0;
+      const run = async (answers: string[]): Promise<number> => await runCli(
+        ['approvals', 'enroll'],
+        {
+          ...dependencies(service),
+          approvalsOperatorCredential: () => null,
+          readOperatorSecret: async () => answers.shift() ?? null,
+          approvalsEnroll: (): Result<void> => {
+            stored += 1;
+            return ok(undefined);
+          },
+          write,
+          writeError: write,
+        },
+      );
+      expect(await run(['chosen-operator-secret', 'chosen-operator-secrets'])).toBe(1);
+      expect(await run(['short', 'short'])).toBe(1);
+      expect(stored).toBe(0);
+      expect(output.join('\n')).toContain('did not match');
+      expect(output.join('\n')).toContain('at least 12 characters');
+    } finally {
+      database.close();
+    }
+  });
+
+  it('requires the current secret before rotating an enrolled one', async () => {
+    const { database, service } = await openLedger();
+    try {
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      let stored = 0;
+      const code = await runCli(
+        ['approvals', 'enroll'],
+        {
+          ...dependencies(service),
+          readOperatorSecret: async () => 'not-the-enrolled-secret',
+          approvalsEnroll: (): Result<void> => {
+            stored += 1;
+            return ok(undefined);
+          },
+          write,
+          writeError: write,
+        },
+      );
+      expect(code).toBe(1);
+      expect(stored).toBe(0);
+      expect(output.join('\n')).toContain('current operator secret did not match');
+    } finally {
+      database.close();
+    }
+  });
 });
 
 describe('approvals decide presence gate', () => {
@@ -313,7 +501,8 @@ describe('approvals decide presence gate', () => {
     if (refused.ok) throw new Error('unreachable');
     expect(refused.error.code).toBe('PERMISSION_DENIED');
     expect(refused.error.message).toContain('interactive terminal');
-    expect(refused.error.message).toContain('Nothing was decided');
+    expect(refused.error.message).toContain('refused as automated');
+    expect(refused.error.message).toContain('nothing was read or written');
   });
 
   it('reads the real stream strictly, so a missing isTTY is not a terminal', () => {

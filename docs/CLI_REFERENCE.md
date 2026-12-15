@@ -1239,12 +1239,13 @@ structural retention sweep planned (dry-run) keep 5 repositories 2
 The operator surface of the #19 approval protocol. These commands read and decide
 the stored approval requests of one workspace. They are deliberately on the CLI
 and not on an MCP tool: an agent must never gain approval authority by asserting
-that a user approved something, and no MCP tool can record a decision. That is a
-boundary on the shape of a tool call, plus one presence check on `decide` — not
-proof that a human typed the reply. A decision is still not execution — the
-exact-action gate spends the record once, against the frozen fingerprint, before
-anything runs — and no production runtime installs either approval port yet, so
-recording a decision still executes nothing.
+that a user approved something, and no MCP tool can record a decision. `decide`
+additionally requires a terminal **and** the operator secret enrolled with
+`approvals enroll`; together they are an operator identity, not proof of physical
+presence. A decision is still not execution — the exact-action gate spends the
+record once, against the frozen fingerprint, before anything runs — and no
+production runtime installs either approval port yet, so recording a decision
+still executes nothing.
 
 ### `unified-mpc approvals list`
 Prints each pending request with the same plain-language presentation the agent
@@ -1255,6 +1256,27 @@ shows, including the exact `Approve <id>` / `Deny <id>` lines a human copies bac
 unified-mpc approvals list --workspace <workspace-id> [--json]
 ```
 
+### `unified-mpc approvals enroll`
+Enrolls or rotates the operator secret that `decide` requires. The secret is read
+from a hidden prompt, typed twice, at a terminal; it is never a flag, so it does
+not land in shell history or a process argument list, and only a salted scrypt
+hash of it is stored (one settings row, `approvals.operator_credential.v1`).
+Minimum 12 characters. Nothing is enrolled when the two entries differ, when the
+secret is too short, or when no terminal is available.
+
+Rotating an enrolled secret requires the current one: without that check an agent
+could replace the operator credential with its own and keep the decision path.
+```bash
+# Syntax
+unified-mpc approvals enroll
+
+# Example
+$ unified-mpc approvals enroll
+Choose an operator secret (at least 12 characters, not shown):
+Repeat the operator secret:
+Operator secret enrolled. `unified-mpc approvals decide` now requires it.
+```
+
 ### `unified-mpc approvals decide`
 Records one human reply exactly as typed. Only a whole `Approve <id>` or
 `Deny <id>` command decides anything; the id is resolved against the workspace's
@@ -1262,13 +1284,23 @@ pending list, so a reply cannot address another workspace's request. A refusal
 (not a command, unknown, expired, already decided, other workspace, store
 failure) exits `1` and decides nothing.
 
-`decide` also requires its standard input to be a terminal, because a TTY is the
-only signal this process has that a human is the caller. An automated caller — a
-shell tool whose stdin is a pipe or `/dev/null` — is refused before the store is
-read, with `Deciding an approval requires an interactive terminal …`. This is a
-barrier to the ordinary automated path, not a presence proof: a caller that
-allocates a pseudo-terminal satisfies it. `list` is not gated, because reading
-the inbox grants nothing.
+`decide` is gated three times, in this order, before the store is read:
+
+1. its standard input must be a terminal, because a TTY is the signal that this
+   process was started by someone at a console;
+2. an operator secret must be enrolled, otherwise the decision is refused with an
+   instruction to run `approvals enroll` — a decision with no operator identity
+   behind it is exactly the self-approval path #19 §2 forbids;
+3. the enrolled secret must be typed at that terminal and match the stored hash.
+
+An automated caller — a shell tool whose stdin is a pipe or `/dev/null` — fails
+at step 1. That step is only a barrier to the ordinary automated path, not a
+presence proof: a caller that allocates a pseudo-terminal satisfies it. Steps 2
+and 3 are what an automated caller cannot supply on its own, because the secret
+lives only in the operator's head. What the pair still does not prove: an
+operator who shares the secret, or a caller that can read the operator's
+keystrokes, can decide. `list` is not gated, because reading the inbox grants
+nothing.
 ```bash
 # Syntax
 unified-mpc approvals decide --workspace <workspace-id> --reply "<Approve|Deny> <id>"

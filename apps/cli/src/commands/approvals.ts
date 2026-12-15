@@ -1,5 +1,6 @@
 import type { ApprovalReplyRefusalReason } from '@unified-mpc/application';
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { MIN_APPROVAL_OPERATOR_SECRET_LENGTH, appError, err, ok, type Result } from '@unified-mpc/domain';
+import { readSecretFromTerminal } from './publish-credential.js';
 
 /**
  * The `approvals` command: the human surface of the #19 approval protocol.
@@ -9,14 +10,32 @@ import { appError, err, ok, type Result } from '@unified-mpc/domain';
  * a transport a human drives, and deliberately not on an MCP tool: an agent
  * must never gain authority by asserting that a user approved something (§2).
  *
- * `decide` additionally requires its own standard input to be a terminal. That
- * is not proof of human presence either — a caller that allocates a
- * pseudo-terminal can satisfy it — but it refuses the ordinary automated path
- * (a shell tool whose stdin is a pipe or `/dev/null`), so recording a decision
- * now takes a deliberate step that reproduces a terminal rather than a command
- * an agent can already run. A decision is still not execution: the exact-action
- * gate spends the record once, against the frozen fingerprint, before anything
- * runs, and no production runtime installs either approval port yet.
+ * `decide` additionally requires its standard input to be a terminal and the
+ * operator secret enrolled once by `approvals enroll` to be typed there. Those
+ * are two different strengths: a caller that allocates a pseudo-terminal gets
+ * past the terminal check, while the secret is a value a plain command does not
+ * have and is only ever read from a hidden prompt, never from an argument.
+ *
+ * What this still does not prove, stated rather than implied:
+ *
+ * - The *first* enrollment is only terminal-gated. Before an operator enrolls,
+ *   a caller that can allocate a pseudo-terminal could enroll its own secret and
+ *   then decide.
+ * - The credential is one ordinary settings row, so a caller that can already
+ *   write workspace state can overwrite or delete it; a deleted row reads as
+ *   "nothing enrolled" and enrolls again unauthenticated. Rotation through this
+ *   command is gated on the current secret; the row itself is not.
+ * - An operator who shares the secret, or a caller that can read the operator's
+ *   keystrokes, can decide.
+ *
+ * This is a barrier to the ordinary command path and to an agent that can only
+ * run commands, not a boundary against a caller with write access to the
+ * workspace. Closing that needs an identity source outside this process (a
+ * different OS user, or a host gesture), which no local argument can supply.
+ *
+ * A decision is still not execution: the exact-action gate spends the record
+ * once, against the frozen fingerprint, before anything runs, and no production
+ * runtime installs either approval port yet.
  *
  * This module holds no policy and no runtime. It parses argv, formats rows and
  * maps the service's refusal reasons to operator text; the composition root
@@ -36,7 +55,12 @@ export interface ApprovalsDecideCommand {
   readonly reply: string;
 }
 
-export type ApprovalsCommand = ApprovalsListCommand | ApprovalsDecideCommand;
+/** Enrolls or rotates the operator secret. Takes no argument: the secret is read from a hidden prompt. */
+export interface ApprovalsEnrollCommand {
+  readonly kind: 'approvals-enroll';
+}
+
+export type ApprovalsCommand = ApprovalsListCommand | ApprovalsDecideCommand | ApprovalsEnrollCommand;
 
 export interface PendingApprovalRow {
   readonly requestId: string;
@@ -49,7 +73,25 @@ export interface DecidedApprovalRow {
   readonly state: 'approved' | 'denied';
 }
 
-export const APPROVALS_USAGE = 'Usage: unified-mpc approvals list|decide --workspace <id> [--json] [--reply "<Approve|Deny> <id>"]';
+export const APPROVALS_USAGE = 'Usage: unified-mpc approvals list|decide --workspace <id> [--json] [--reply "<Approve|Deny> <id>"] | unified-mpc approvals enroll';
+
+export const APPROVAL_DECISION_ENROLMENT_REQUIRED =
+  'No approval operator secret is enrolled, so this decision has no operator identity behind it. Run `unified-mpc approvals enroll` at a terminal first. Nothing was decided.';
+
+export const APPROVAL_DECISION_SECRET_REFUSED =
+  'The operator secret did not match the enrolled one. Nothing was decided.';
+
+export const APPROVAL_DECISION_CREDENTIAL_UNUSABLE =
+  'The enrolled operator credential cannot be verified, because the stored parameters are unusable. Run `unified-mpc approvals enroll` to replace it. Nothing was decided.';
+
+export const APPROVAL_OPERATOR_SECRET_PROMPT = 'Operator secret: ';
+export const APPROVAL_OPERATOR_ENROLL_PROMPT =
+  `Choose an operator secret (at least ${MIN_APPROVAL_OPERATOR_SECRET_LENGTH} characters, not shown): `;
+export const APPROVAL_OPERATOR_REPEAT_PROMPT = 'Repeat the operator secret: ';
+export const APPROVAL_OPERATOR_CURRENT_PROMPT = 'Current operator secret: ';
+
+/** One settings row holds the salted hash; the secret itself is never stored. */
+export const APPROVAL_OPERATOR_CREDENTIAL_SETTING_KEY = 'approvals.operator_credential.v1';
 
 /**
  * Presence gate for one decision. A terminal on standard input is the only
@@ -61,17 +103,43 @@ export function processHasInteractiveTerminal(source: { readonly isTTY?: boolean
   return source.isTTY === true;
 }
 
+/**
+ * Read one operator secret at the terminal with the echo off, reusing the same
+ * reader the publish credential uses. The prompt goes to stderr: with stdout
+ * redirected the operator still sees it, and the machine-readable result on
+ * stdout stays clean. A non-terminal stream, a cancelled read or an oversized
+ * one is a typed refusal, never a partial value.
+ */
+export function readOperatorSecretFromTerminal(
+  prompt: string,
+  stream: NodeJS.ReadStream = process.stdin,
+): Promise<Result<string>> {
+  if (stream.isTTY !== true) {
+    return Promise.resolve(err(appError(
+      'PERMISSION_DENIED',
+      'Reading the operator secret requires an interactive terminal. Nothing was read.',
+    )));
+  }
+  return readSecretFromTerminal(stream, prompt, 'approval-operator-secret-invalid');
+}
+
 export function approvalDecisionTerminalRefusal(stdinIsTTY: boolean): Result<void> {
   return stdinIsTTY
     ? ok(undefined)
     : err(appError(
       'PERMISSION_DENIED',
-      'Deciding an approval requires an interactive terminal: standard input is not a TTY, so this caller is refused as automated without reading or writing a decision. Nothing was decided.',
+      'This approval command requires an interactive terminal: standard input is not a TTY, so this caller is refused as automated, and nothing was read or written.',
     ));
 }
 
 export function parseApprovalsArgs(args: readonly string[]): Result<ApprovalsCommand> {
   const verb = args[0];
+  if (verb === 'enroll') {
+    // No flags at all: the secret is prompted, so the only valid form is the verb.
+    return args.length === 1
+      ? ok({ kind: 'approvals-enroll' })
+      : err(appError('INVALID_INPUT', APPROVALS_USAGE));
+  }
   if (verb !== 'list' && verb !== 'decide') return err(appError('INVALID_INPUT', APPROVALS_USAGE));
 
   let workspaceId: string | undefined;

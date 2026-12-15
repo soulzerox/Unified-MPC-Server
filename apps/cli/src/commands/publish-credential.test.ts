@@ -588,6 +588,30 @@ describe('publish-credential secret intake from stdin', () => {
     expect(modes).toEqual([true, false]);
   });
 
+  it('refuses a TTY read whose stream ends without a line, and restores the mode', async () => {
+    const stream = terminal();
+    const modes: boolean[] = [];
+    stream.setRawMode = (mode: boolean): void => {
+      modes.push(mode);
+    };
+    const pending = readPublishCredentialSecret(stream as unknown as NodeJS.ReadStream);
+    stream.end('half');
+    await expect(pending).resolves.toMatchObject({ ok: false });
+    expect(modes).toEqual([true, false]);
+  });
+
+  it('refuses TTY input past the size cap without waiting for a newline', async () => {
+    const stream = terminal();
+    const modes: boolean[] = [];
+    stream.setRawMode = (mode: boolean): void => {
+      modes.push(mode);
+    };
+    const pending = readPublishCredentialSecret(stream as unknown as NodeJS.ReadStream);
+    stream.write('a'.repeat(8_193));
+    await expect(pending).resolves.toMatchObject({ ok: false });
+    expect(modes).toEqual([true, false]);
+  });
+
   it('refuses an empty, multi-line or oversized secret', async () => {
     const empty = new PassThrough();
     const emptyPending = readPublishCredentialSecret(empty as unknown as NodeJS.ReadStream);

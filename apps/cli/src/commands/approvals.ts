@@ -13,25 +13,31 @@ import { readSecretFromTerminal } from './publish-credential.js';
  *
  * `decide` additionally requires its standard input to be a terminal, the
  * operator secret enrolled once by `approvals enroll` to be typed there, and a
- * native operating-system approval dialog whose Approve/Deny must be chosen in
- * the local desktop session. The terminal and secret are barriers to the
- * ordinary command path and to a caller that allocates only a pseudo-terminal;
- * the OS dialog has no controlling-TTY fallback, so allocating a terminal does
- * not satisfy it either. It shows the stored request presentation and the exact
- * reply being recorded before any store write.
+ * native operating-system approval dialog whose Confirm/Cancel must be chosen.
+ * The terminal and secret are barriers to the ordinary command path and to a
+ * caller that allocates only a pseudo-terminal. The OS dialog has no
+ * controlling-TTY fallback, so allocating a terminal does not satisfy it, but
+ * the desktop session it connects to is supplied by the caller environment
+ * (`DISPLAY`, `WAYLAND_DISPLAY`, authority/session-bus variables), so a caller
+ * that controls its own virtual display or compositor can still satisfy it. It
+ * shows the stored request presentation and the exact reply being recorded
+ * before any store write.
  *
  * What this still does not prove, stated rather than implied:
  *
  * - The *first* enrollment is only terminal-gated, so a caller that can allocate
- *   a pseudo-terminal could enroll its own secret; enrollment alone grants
- *   nothing because every decision still needs the OS dialog.
+ *   a pseudo-terminal could enroll its own secret. Enrollment alone grants
+ *   nothing, but a caller that can also start or point at its own display,
+ *   authority or session bus and confirm its own dialog can decide without the
+ *   operator's desktop session.
  * - The credential is one ordinary settings row, so a caller that can already
  *   write workspace state can overwrite or delete it; a deleted row reads as
  *   "nothing enrolled" and enrolls again unauthenticated. Rotation through this
  *   command is gated on the current secret; the row itself is not.
- * - The OS dialog is a user gesture in the local desktop session, not proof of
- *   physical presence: a caller with control of that desktop session (GUI
- *   automation, accessibility tools) or one that reads the operator's
+ * - The OS dialog is a user gesture in whatever desktop session the caller
+ *   connects it to, not proof of the operator's desktop or physical presence: a
+ *   caller with control of that display session (GUI automation, accessibility
+ *   tools, a virtual X/Wayland display) or one that reads the operator's
  *   keystrokes and shares the secret can still decide. The helper is resolved
  *   only from fixed system executable paths with a minimal sanitized
  *   environment, not from the caller's PATH or loader variables, and asks for
@@ -40,7 +46,7 @@ import { readSecretFromTerminal } from './publish-credential.js';
  *
  * This is a barrier to the ordinary command path and to an agent that can only
  * run commands, not a boundary against a caller with write access to workspace
- * state or control of the desktop session.
+ * state or control of a display session.
  *
  * A decision is still not execution: the exact-action gate spends the record
  * once, against the frozen fingerprint, before anything runs, and no production

@@ -70,9 +70,11 @@ export interface NativeApprovalDialogOptions {
 
 /**
  * Ask for one native operating-system dialog gesture and return only the
- * dialog's outcome: no controlling-TTY fallback, so an automated caller that
- * allocates a pseudo-terminal cannot satisfy it. An explicit denial and an
- * unavailable desktop both refuse without falling through.
+ * dialog's outcome: no controlling-TTY fallback, so a caller that can only
+ * allocate a pseudo-terminal cannot satisfy it. The desktop session environment
+ * is caller-supplied, so a caller controlling its own display/compositor can
+ * still satisfy it. An explicit denial and an unavailable desktop both refuse
+ * without falling through.
  */
 export async function requestNativeApprovalDialog(
   message: string,

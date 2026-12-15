@@ -1242,8 +1242,9 @@ and not on an MCP tool: an agent must never gain approval authority by asserting
 that a user approved something, and no MCP tool can record a decision. `decide`
 additionally requires a terminal, the operator secret enrolled with
 `approvals enroll`, and a native operating-system confirmation dialog whose
-Approve/Deny is chosen in the local desktop session; together they are an operator
-identity and a desktop gesture, not proof of physical presence. A decision is still
+Confirm/Cancel is chosen in the desktop session the dialog connects to; together
+they raise the cost of the ordinary automated path but are not proof of the
+operator's identity, desktop, or physical presence. A decision is still
 not execution — the exact-action gate spends the record once, against the frozen
 fingerprint, before anything runs — and no production runtime installs either
 approval port yet, so recording a decision still executes nothing.
@@ -1334,10 +1335,10 @@ pending request with a desktop gesture before anything is written:
    refused with an instruction to re-run `enroll`, which then replaces the row
    instead of being blocked by it;
 4. after the pending inbox resolves the reply to one request, a native
-   operating-system dialog must be approved in the local desktop session. It
-   shows the stored request presentation and the exact reply being recorded, with
-   no controlling-TTY fallback: an explicit denial or an unavailable desktop
-   refuses and records nothing.
+   operating-system dialog must be confirmed in the desktop session the helper
+   connects to. It shows the stored request presentation and the exact reply
+   being recorded, with no controlling-TTY fallback: an explicit denial or an
+   unavailable desktop refuses and records nothing.
 
 An automated caller — a shell tool whose stdin is a pipe or `/dev/null` — fails
 at step 1. That step is only a barrier to the ordinary automated path, not a
@@ -1348,7 +1349,8 @@ commands, not to write access: the credential is one settings row in the same
 data database, so a caller that can write workspace state can replace or delete
 it, and a deleted row re-opens the unauthenticated first enrollment above. The dialog resolves its helper only from fixed system executable paths —
 `/usr/bin/zenity`/`/bin/zenity` or `/usr/bin/kdialog`/`/bin/kdialog` on Linux
-(only with a `DISPLAY`/`WAYLAND_DISPLAY` desktop session), `/usr/bin/osascript`
+(only when the caller-supplied environment has a `DISPLAY`/`WAYLAND_DISPLAY`
+desktop session), `/usr/bin/osascript`
 on macOS and the fixed `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`
 or `C:\Program Files\PowerShell\7\pwsh.exe` paths on Windows (a Windows
 installation elsewhere fails closed) — with a minimal sanitized environment and
@@ -1359,11 +1361,19 @@ buttons are labelled `Confirm`/`Cancel` (Yes/No on Windows) for the displayed
 decision, rather than reusing request-approval labels, so a `Deny` reply is
 confirmed by the same gesture as an `Approve` reply. Because the helper is not
 searched from the caller environment, a terminal or pseudo-terminal alone cannot
-substitute a fake helper for the desktop dialog. What the combination still does
-not prove: the dialog is a desktop gesture, not physical presence, so a caller
-that controls that desktop session (GUI automation or accessibility tools),
-reads the operator's keystrokes, or shares the secret can decide. `list` is not
-gated, because reading the inbox grants nothing.
+substitute a fake helper for the desktop dialog. The desktop session itself is
+also caller-supplied: `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`,
+`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` and desktop/session variables are
+inherited from the process environment. A caller that allocates a
+pseudo-terminal, enrolls its own secret and starts or points at its own virtual
+display, X authority or session bus can confirm its own dialog; the OS dialog
+therefore does not prove the gesture came from the operator's desktop. What the
+combination still does not prove: the dialog is a gesture in the
+caller-connected desktop session, not proof of the operator's desktop or
+physical presence, so a caller that controls that desktop session (GUI
+automation, accessibility tools, or its own virtual X/Wayland display), reads
+the operator's keystrokes, or shares the secret can decide. `list` is not gated,
+because reading the inbox grants nothing.
 ```bash
 # Syntax
 unified-mpc approvals decide --workspace <workspace-id> --reply "<Approve|Deny> <id>"

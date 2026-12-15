@@ -1158,8 +1158,10 @@ Commands:
         return 1;
       }
       // User gesture last, once identity, pending state and target are known:
-      // the native dialog shows this exact request and reply, and has no TTY
-      // fallback, so neither this terminal nor a pseudo-terminal can satisfy it.
+      // the native dialog shows this exact request and reply and has no TTY
+      // fallback. Its desktop session comes from the caller environment, so
+      // this raises the cost of the ordinary command path rather than proving
+      // the operator's desktop.
       const confirmation = await (
         dependencies.confirmApprovalDecision ?? confirmApprovalDecisionWithOperatingSystemDialog
       )({

@@ -500,7 +500,15 @@ function readSecretFromPipe(stream: NodeJS.ReadStream): Promise<Result<string>> 
   });
 }
 
-function readSecretFromTerminal(stream: NodeJS.ReadStream): Promise<Result<string>> {
+/**
+ * Raw-mode read of one secret line. Reused by the approval operator credential,
+ * so both surfaces share the echo-off, cancel, size-cap and end-of-stream guards
+ * instead of keeping a second, divergent reader.
+ */
+export function readSecretFromTerminal(
+  stream: NodeJS.ReadStream,
+  prompt = 'Secret: ',
+): Promise<Result<string>> {
   return new Promise<Result<string>>((resolve) => {
     const chars: string[] = [];
     let settled = false;
@@ -534,7 +542,7 @@ function readSecretFromTerminal(stream: NodeJS.ReadStream): Promise<Result<strin
         chars.push(char);
       }
     };
-    process.stderr.write('Secret: ');
+    process.stderr.write(prompt);
     terminal.setRawMode?.(true);
     stream.resume();
     stream.on('data', onData);

@@ -1,5 +1,6 @@
 import type { ApprovalReplyRefusalReason } from '@unified-mpc/application';
 import { MIN_APPROVAL_OPERATOR_SECRET_LENGTH, appError, err, ok, type Result } from '@unified-mpc/domain';
+import { readSecretFromTerminal } from './publish-credential.js';
 
 /**
  * The `approvals` command: the human surface of the #19 approval protocol.
@@ -14,11 +15,20 @@ import { MIN_APPROVAL_OPERATOR_SECRET_LENGTH, appError, err, ok, type Result } f
  * once by `approvals enroll` must be typed at that terminal. A terminal alone is
  * not presence — a caller that allocates a pseudo-terminal satisfies it — but the
  * secret is a value an automated caller does not have, and it is only ever read
- * from a hidden prompt, never from an argument. What the pair still does not
- * prove: an operator who shares the secret, or a caller that can read the
- * operator's keystrokes, can decide. Re-enrolling is gated on the current secret
- * for the same reason — otherwise an agent could replace the operator's
- * credential with its own and keep the path it just lost.
+ * from a hidden prompt, never from an argument.
+ *
+ * What this still does not prove, stated rather than implied:
+ *
+ * - The *first* enrollment is only terminal-gated. Before an operator enrolls,
+ *   a caller that can allocate a pseudo-terminal could enroll its own secret and
+ *   then decide. Rotating an enrolled secret needs the current one, so that
+ *   window closes as soon as the operator enrolls; the guarantee is only
+ *   "whoever enrolled first", not "the human".
+ * - An operator who shares the secret, or a caller that can read the operator's
+ *   keystrokes, can decide.
+ *
+ * Closing the bootstrap window needs an identity source outside this process
+ * (a different OS user, or a host gesture), which no local argument can supply.
  *
  * A decision is still not execution: the exact-action gate spends the record
  * once, against the frozen fingerprint, before anything runs, and no production
@@ -69,19 +79,13 @@ export const APPROVAL_DECISION_SECRET_REFUSED =
   'The operator secret did not match the enrolled one. Nothing was decided.';
 
 export const APPROVAL_OPERATOR_SECRET_PROMPT = 'Operator secret: ';
+export const APPROVAL_OPERATOR_ENROLL_PROMPT =
+  `Choose an operator secret (at least ${MIN_APPROVAL_OPERATOR_SECRET_LENGTH} characters, not shown): `;
+export const APPROVAL_OPERATOR_REPEAT_PROMPT = 'Repeat the operator secret: ';
+export const APPROVAL_OPERATOR_CURRENT_PROMPT = 'Current operator secret: ';
 
 /** One settings row holds the salted hash; the secret itself is never stored. */
 export const APPROVAL_OPERATOR_CREDENTIAL_SETTING_KEY = 'approvals.operator_credential.v1';
-
-/** A secret that never reaches a shell history, a process argument list or a log. */
-export function approvalOperatorSecretLengthRefusal(length: number): Result<void> {
-  return length >= MIN_APPROVAL_OPERATOR_SECRET_LENGTH
-    ? ok(undefined)
-    : err(appError(
-      'INVALID_INPUT',
-      `The operator secret must be at least ${MIN_APPROVAL_OPERATOR_SECRET_LENGTH} characters. Nothing was enrolled.`,
-    ));
-}
 
 /**
  * Presence gate for one decision. A terminal on standard input is the only
@@ -93,60 +97,24 @@ export function processHasInteractiveTerminal(source: { readonly isTTY?: boolean
   return source.isTTY === true;
 }
 
-/** The slice of a terminal stream this reader needs, so a test can drive it without a pty. */
-export interface SecretInputStream {
-  readonly isTTY?: boolean;
-  setRawMode?(mode: boolean): unknown;
-  resume?(): unknown;
-  pause?(): unknown;
-  on(event: 'data', listener: (chunk: Buffer) => void): unknown;
-  off?(event: 'data', listener: (chunk: Buffer) => void): unknown;
-}
-
 /**
- * Read one line with the echo off. Nothing is returned for a stream that is not a
- * terminal or for an interrupted read, and no partial value is ever logged. This
- * is why the secret is not a flag: an argument would be visible in the process
- * list and in shell history.
+ * Read one operator secret at the terminal with the echo off, reusing the same
+ * reader the publish credential uses. The prompt goes to stderr: with stdout
+ * redirected the operator still sees it, and the machine-readable result on
+ * stdout stays clean. A non-terminal stream, a cancelled read or an oversized
+ * one is a typed refusal, never a partial value.
  */
-export async function readHiddenSecret(
+export function readOperatorSecretFromTerminal(
   prompt: string,
-  write: (text: string) => void = (text): void => { process.stdout.write(text); },
-  input: SecretInputStream = process.stdin,
-): Promise<string | null> {
-  if (input.isTTY !== true) return null;
-  write(prompt);
-  return await new Promise<string | null>((resolve) => {
-    let value = '';
-    const finish = (result: string | null): void => {
-      input.off?.('data', onData);
-      input.setRawMode?.(false);
-      input.pause?.();
-      write('\n');
-      resolve(result);
-    };
-    const onData = (chunk: Buffer): void => {
-      for (const byte of chunk) {
-        // Ctrl-C and Ctrl-D abandon the read without echoing what was typed.
-        if (byte === 3 || byte === 4) {
-          finish(null);
-          return;
-        }
-        if (byte === 13 || byte === 10) {
-          finish(value);
-          return;
-        }
-        if (byte === 127 || byte === 8) {
-          value = value.slice(0, -1);
-          continue;
-        }
-        if (byte >= 32) value += String.fromCharCode(byte);
-      }
-    };
-    input.setRawMode?.(true);
-    input.resume?.();
-    input.on('data', onData);
-  });
+  stream: NodeJS.ReadStream = process.stdin,
+): Promise<Result<string>> {
+  if (stream.isTTY !== true) {
+    return Promise.resolve(err(appError(
+      'PERMISSION_DENIED',
+      'Reading the operator secret requires an interactive terminal. Nothing was read.',
+    )));
+  }
+  return readSecretFromTerminal(stream, prompt);
 }
 
 export function approvalDecisionTerminalRefusal(stdinIsTTY: boolean): Result<void> {

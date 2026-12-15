@@ -1266,6 +1266,11 @@ secret is too short, or when no terminal is available.
 
 Rotating an enrolled secret requires the current one: without that check an agent
 could replace the operator credential with its own and keep the decision path.
+The first enrollment has no current secret to check, so it is only terminal-gated:
+until an operator enrolls, a caller that can allocate a pseudo-terminal could
+enroll its own secret and then decide. That window closes when the operator
+enrolls, and rotation cannot reopen it; the guarantee is "whoever enrolled first",
+not "the human".
 ```bash
 # Syntax
 unified-mpc approvals enroll
@@ -1296,11 +1301,14 @@ failure) exits `1` and decides nothing.
 An automated caller — a shell tool whose stdin is a pipe or `/dev/null` — fails
 at step 1. That step is only a barrier to the ordinary automated path, not a
 presence proof: a caller that allocates a pseudo-terminal satisfies it. Steps 2
-and 3 are what an automated caller cannot supply on its own, because the secret
-lives only in the operator's head. What the pair still does not prove: an
-operator who shares the secret, or a caller that can read the operator's
-keystrokes, can decide. `list` is not gated, because reading the inbox grants
-nothing.
+and 3 are what an automated caller does not have once an operator has enrolled,
+because the secret lives only in the operator's head — but step 2 is only as old
+as the enrollment, and `enroll` above has no bootstrap authentication, so a caller
+that reaches this workspace before the operator can enroll its own secret and then
+pass all three steps. What the pair still does not prove once the operator has
+enrolled: an operator who shares the secret, or a caller that can read the
+operator's keystrokes, can decide. `list` is not gated, because reading the inbox
+grants nothing.
 ```bash
 # Syntax
 unified-mpc approvals decide --workspace <workspace-id> --reply "<Approve|Deny> <id>"

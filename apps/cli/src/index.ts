@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  MIN_APPROVAL_OPERATOR_SECRET_LENGTH,
   appError,
   createApprovalOperatorCredential,
   err,
@@ -124,14 +125,16 @@ import {
   APPROVAL_DECISION_ENROLMENT_REQUIRED,
   APPROVAL_DECISION_SECRET_REFUSED,
   APPROVAL_OPERATOR_CREDENTIAL_SETTING_KEY,
+  APPROVAL_OPERATOR_CURRENT_PROMPT,
+  APPROVAL_OPERATOR_ENROLL_PROMPT,
+  APPROVAL_OPERATOR_REPEAT_PROMPT,
   APPROVAL_OPERATOR_SECRET_PROMPT,
   approvalDecisionRefusalMessage,
   approvalDecisionTerminalRefusal,
-  approvalOperatorSecretLengthRefusal,
   formatPendingApprovals,
   parseApprovalsArgs,
   processHasInteractiveTerminal,
-  readHiddenSecret,
+  readOperatorSecretFromTerminal,
   type ApprovalsCommand,
   type DecidedApprovalRow,
   type PendingApprovalRow,
@@ -436,8 +439,8 @@ export interface CliDependencies {
    * stream decides; the decision gate refuses when it is not a TTY.
    */
   isInteractiveTerminal?(): boolean;
-  /** Hidden read of one operator secret. Absent, `readHiddenSecret` prompts the real terminal. */
-  readOperatorSecret?(prompt: string): Promise<string | null>;
+  /** Hidden read of one operator secret. Absent, the terminal itself is prompted. */
+  readOperatorSecret?(prompt: string): Promise<Result<string>>;
   toolsList?(): Promise<readonly ToolSummary[]> | readonly ToolSummary[];
   toolsCall?(name: string, args: Record<string, unknown>): Promise<Result<unknown>>;
   gateCheck?(command: GateCheckCommand): Promise<Result<{ readonly lines: readonly string[]; readonly exitCode: number }>>;
@@ -994,35 +997,43 @@ Commands:
         writeError(enrollmentTerminalRefusal.error.message);
         return 1;
       }
-      const readSecret = dependencies.readOperatorSecret ?? readHiddenSecret;
+      const readSecret = dependencies.readOperatorSecret ?? readOperatorSecretFromTerminal;
       // Rotating the secret is gated on the current one: otherwise an agent could
       // replace the operator's credential and keep the path the gate removed.
+      // Note the limit this leaves: a *first* enrollment has no current secret to
+      // check, so whoever enrolls first owns the credential.
       const enrolled = parseApprovalOperatorCredential(dependencies.approvalsOperatorCredential?.() ?? null);
       if (enrolled !== null) {
-        const current = await readSecret('Current operator secret: ');
-        if (current === null || !verifyApprovalOperatorSecret(current, enrolled)) {
+        const current = await readSecret(APPROVAL_OPERATOR_CURRENT_PROMPT);
+        if (!current.ok) {
+          writeError(current.error.message);
+          writeError('Nothing was enrolled.');
+          return 1;
+        }
+        if (!verifyApprovalOperatorSecret(current.value, enrolled)) {
           writeError('The current operator secret did not match. Nothing was enrolled.');
           return 1;
         }
       }
-      const first = await readSecret('Choose an operator secret (at least 12 characters, not shown): ');
-      const second = await readSecret('Repeat the operator secret: ');
-      if (first === null || second === null) {
-        writeError('No operator secret was read. Nothing was enrolled.');
+      const first = await readSecret(APPROVAL_OPERATOR_ENROLL_PROMPT);
+      if (!first.ok) {
+        writeError(first.error.message);
+        writeError('Nothing was enrolled.');
         return 1;
       }
-      if (first !== second) {
+      const second = await readSecret(APPROVAL_OPERATOR_REPEAT_PROMPT);
+      if (!second.ok) {
+        writeError(second.error.message);
+        writeError('Nothing was enrolled.');
+        return 1;
+      }
+      if (first.value !== second.value) {
         writeError('The two entries did not match. Nothing was enrolled.');
         return 1;
       }
-      const lengthRefusal = approvalOperatorSecretLengthRefusal(first.length);
-      if (!lengthRefusal.ok) {
-        writeError(lengthRefusal.error.message);
-        return 1;
-      }
-      const created = createApprovalOperatorCredential(first);
+      const created = createApprovalOperatorCredential(first.value);
       if (created === null) {
-        writeError('The operator secret could not be hashed. Nothing was enrolled.');
+        writeError(`The operator secret must be at least ${MIN_APPROVAL_OPERATOR_SECRET_LENGTH} characters. Nothing was enrolled.`);
         return 1;
       }
       const stored = dependencies.approvalsEnroll?.(serializeApprovalOperatorCredential(created));
@@ -1055,12 +1066,13 @@ Commands:
         writeError(APPROVAL_DECISION_ENROLMENT_REQUIRED);
         return 1;
       }
-      const secret = await (dependencies.readOperatorSecret ?? readHiddenSecret)(APPROVAL_OPERATOR_SECRET_PROMPT);
-      if (secret === null) {
-        writeError('No operator secret was read. Nothing was decided.');
+      const secret = await (dependencies.readOperatorSecret ?? readOperatorSecretFromTerminal)(APPROVAL_OPERATOR_SECRET_PROMPT);
+      if (!secret.ok) {
+        writeError(secret.error.message);
+        writeError('Nothing was decided.');
         return 1;
       }
-      if (!verifyApprovalOperatorSecret(secret, credential)) {
+      if (!verifyApprovalOperatorSecret(secret.value, credential)) {
         writeError(APPROVAL_DECISION_SECRET_REFUSED);
         return 1;
       }

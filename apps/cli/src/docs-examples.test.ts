@@ -219,7 +219,7 @@ function replayDependencies(calls: string[]): CliDependencies {
     // docs replay.
     isInteractiveTerminal: () => true,
     approvalsOperatorCredential: () => DOCUMENTED_OPERATOR_CREDENTIAL,
-    readOperatorSecret: async (): Promise<string> => DOCUMENTED_OPERATOR_SECRET,
+    readOperatorSecret: async (): Promise<Result<string>> => ok(DOCUMENTED_OPERATOR_SECRET),
     approvalsEnroll: (): Result<void> => {
       calls.push('approvalsEnroll');
       return ok(undefined);

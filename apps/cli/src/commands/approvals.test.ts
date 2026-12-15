@@ -29,7 +29,7 @@ import {
   formatPendingApprovals,
   parseApprovalsArgs,
   processHasInteractiveTerminal,
-  readHiddenSecret,
+  readOperatorSecretFromTerminal,
 } from './approvals.js';
 import { runCli, type CliDependencies } from '../index.js';
 
@@ -37,6 +37,12 @@ const WORKSPACE = 'ws-approvals-cli';
 const OPERATOR_SECRET = 'operator-secret-1234';
 
 /** The enrolled row every default dependency set reports. */
+/** Scripted answers are consumed in order; running out is a read failure, not an empty secret. */
+function nextAnswer(answers: string[]): Result<string> {
+  const next = answers.shift();
+  return next === undefined ? err(appError('INVALID_INPUT', 'no more scripted answers')) : ok(next);
+}
+
 function enrolledCredential(): string {
   const credential = createApprovalOperatorCredential(OPERATOR_SECRET);
   if (credential === null) throw new Error('test secret must be long enough');
@@ -103,8 +109,9 @@ describe('approvals enrollment argument surface', () => {
     expect(parseApprovalsArgs(['enroll', '--workspace', 'ws-1']).ok).toBe(false);
   });
 
-  it('reads no secret from a stream that is not a terminal', async () => {
-    expect(await readHiddenSecret('Operator secret: ', () => undefined, { isTTY: false, on: () => undefined })).toBeNull();
+  it('refuses to read a secret from a stream that is not a terminal', async () => {
+    const refused = await readOperatorSecretFromTerminal('Operator secret: ', { isTTY: false } as NodeJS.ReadStream);
+    expect(refused.ok).toBe(false);
   });
 });
 
@@ -205,7 +212,7 @@ describe('approvals command against the real ledger', () => {
       // Same default enrollment for every case; the enrolment cases below
       // override these two to prove the refusals.
       approvalsOperatorCredential: () => enrolledCredential(),
-      readOperatorSecret: async () => OPERATOR_SECRET,
+      readOperatorSecret: async (): Promise<Result<string>> => ok(OPERATOR_SECRET),
       approvalsEnroll: (): Result<void> => ok(undefined),
     };
   }
@@ -350,9 +357,9 @@ describe('approvals command against the real ledger', () => {
         {
           ...dependencies(service),
           approvalsOperatorCredential: () => null,
-          readOperatorSecret: async (): Promise<string> => {
+          readOperatorSecret: async (): Promise<Result<string>> => {
             prompted += 1;
-            return OPERATOR_SECRET;
+            return ok(OPERATOR_SECRET);
           },
           write,
           writeError: write,
@@ -379,7 +386,7 @@ describe('approvals command against the real ledger', () => {
         ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Approve ap-cli-1'],
         {
           ...dependencies(service),
-          readOperatorSecret: async () => 'operator-secret-9999',
+          readOperatorSecret: async (): Promise<Result<string>> => ok('operator-secret-9999'),
           approvalsDecide: async (input): Promise<Result<{ requestId: string; state: 'approved' | 'denied' }>> => {
             decided += 1;
             const result = await service.decideClientReply({ ...input, now: Date.now() });
@@ -413,7 +420,7 @@ describe('approvals command against the real ledger', () => {
         {
           ...dependencies(service),
           approvalsOperatorCredential: () => null,
-          readOperatorSecret: async () => answers.shift() ?? null,
+          readOperatorSecret: async (): Promise<Result<string>> => nextAnswer(answers),
           approvalsEnroll: (serialized: string): Result<void> => {
             stored = serialized;
             return ok(undefined);
@@ -446,7 +453,7 @@ describe('approvals command against the real ledger', () => {
         {
           ...dependencies(service),
           approvalsOperatorCredential: () => null,
-          readOperatorSecret: async () => answers.shift() ?? null,
+          readOperatorSecret: async (): Promise<Result<string>> => nextAnswer(answers),
           approvalsEnroll: (): Result<void> => {
             stored += 1;
             return ok(undefined);
@@ -475,7 +482,7 @@ describe('approvals command against the real ledger', () => {
         ['approvals', 'enroll'],
         {
           ...dependencies(service),
-          readOperatorSecret: async () => 'not-the-enrolled-secret',
+          readOperatorSecret: async (): Promise<Result<string>> => ok('not-the-enrolled-secret'),
           approvalsEnroll: (): Result<void> => {
             stored += 1;
             return ok(undefined);

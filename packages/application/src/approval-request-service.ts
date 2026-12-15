@@ -4,6 +4,7 @@ import {
   fingerprintCanonicalJson,
   isValidApprovalRequestRecord,
   parseApprovalDecisionReply,
+  renderApprovalPresentation,
   type ApprovalRequestRecord,
   type ApprovalRequestStorePort,
   type ApprovalReversibility,
@@ -135,6 +136,27 @@ export interface DecideClientReplyInput {
   readonly workspaceId: string;
   readonly now: number;
 }
+
+export interface ListPendingApprovalsInput {
+  /** Workspace whose approval inbox is being read. */
+  readonly workspaceId: string;
+  readonly now: number;
+}
+
+export interface PendingApprovalSummary {
+  readonly requestId: string;
+  readonly expiresAt: number;
+  /**
+   * Plain-language presentation of the stored request. The Approve/Deny lines
+   * it prints are interpreted by the decision surface, never by the model, and
+   * printing them grants nothing.
+   */
+  readonly presentation: string;
+}
+
+export type ListPendingApprovalsResult =
+  | { readonly ok: true; readonly requests: readonly PendingApprovalSummary[] }
+  | { readonly ok: false; readonly reason: 'malformed-request' | 'store-failed' };
 
 export type ApprovalReplyRefusalReason =
   | 'malformed-request'
@@ -367,6 +389,57 @@ export class ApprovalRequestService {
       workspaceId: input.workspaceId,
       now: input.now,
     });
+  }
+
+  /**
+   * Read one workspace's pending approval inbox (#19 §15) as human-facing text.
+   *
+   * The ids come from the store, never from a caller, so a surface cannot widen
+   * what a human sees. Each row is re-read and re-validated before it is
+   * rendered: a row that vanished between the listing and the read, belongs to
+   * another workspace, or is no longer `pending` is skipped rather than shown.
+   * Expired-but-still-pending rows are listed because deciding one refuses as
+   * `expired`, so staleness can only cause a refusal. A store read that throws
+   * skips that row; a listing that fails is `store-failed`, never an empty
+   * inbox. Rendering grants nothing: the exact-action gate still spends the
+   * record.
+   */
+  public async listPendingRequests(input: ListPendingApprovalsInput): Promise<ListPendingApprovalsResult> {
+    if (input === null || typeof input !== 'object') return { ok: false, reason: 'malformed-request' };
+    if (typeof input.workspaceId !== 'string' || input.workspaceId.length === 0 || input.workspaceId.length > 128) {
+      return { ok: false, reason: 'malformed-request' };
+    }
+    if (!Number.isSafeInteger(input.now) || input.now < 0) return { ok: false, reason: 'malformed-request' };
+
+    let pendingRequestIds: readonly string[];
+    try {
+      const listed: unknown = await this.store.listPendingIds(input.workspaceId);
+      if (!Array.isArray(listed)) return { ok: false, reason: 'store-failed' };
+      pendingRequestIds = listed;
+    } catch {
+      return { ok: false, reason: 'store-failed' };
+    }
+
+    const requests: PendingApprovalSummary[] = [];
+    for (const id of pendingRequestIds) {
+      let stored: StoredApprovalRequest | null;
+      try {
+        stored = await this.store.getById(id);
+      } catch {
+        continue;
+      }
+      if (stored === null || stored === undefined) continue;
+      if (!isValidApprovalRequestRecord(stored) || stored.id !== id) continue;
+      if (stored.workspaceId !== input.workspaceId || stored.state !== 'pending') continue;
+      let presentation: string;
+      try {
+        presentation = renderApprovalPresentation(stored);
+      } catch {
+        continue;
+      }
+      requests.push({ requestId: stored.id, expiresAt: stored.expiresAt, presentation });
+    }
+    return { ok: true, requests };
   }
 
   public async executeApproved(

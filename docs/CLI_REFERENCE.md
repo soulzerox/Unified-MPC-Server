@@ -1234,7 +1234,42 @@ structural retention sweep planned (dry-run) keep 5 repositories 2
 
 ---
 
-## 13. Exit Code Contract
+## 13. Human Approval Commands
+
+The operator surface of the #19 approval protocol. These commands read and decide
+the stored approval requests of one workspace. They are deliberately on the CLI
+and not on an MCP tool: an agent must never gain approval authority by asserting
+that a user approved something, so only a surface outside the model's tool list
+can record a decision. A decision is still not execution — the exact-action gate
+spends the record once, against the frozen fingerprint, before anything runs.
+
+### `unified-mpc approvals list`
+Prints each pending request with the same plain-language presentation the agent
+shows, including the exact `Approve <id>` / `Deny <id>` lines a human copies back.
+`--json` prints the rows unrendered.
+```bash
+# Syntax
+unified-mpc approvals list --workspace <workspace-id> [--json]
+```
+
+### `unified-mpc approvals decide`
+Records one human reply exactly as typed. Only a whole `Approve <id>` or
+`Deny <id>` command decides anything; the id is resolved against the workspace's
+pending list, so a reply cannot address another workspace's request. A refusal
+(not a command, unknown, expired, already decided, other workspace, store
+failure) exits `1` and decides nothing.
+```bash
+# Syntax
+unified-mpc approvals decide --workspace <workspace-id> --reply "<Approve|Deny> <id>"
+
+# Example
+$ unified-mpc approvals decide --workspace ws-1 --reply "Approve ap_7f2c"
+approved ap_7f2c
+```
+
+---
+
+## 14. Exit Code Contract
 
 The `unified-mpc` CLI adheres to a deterministic exit code contract:
 - `0`: Success / normal termination.

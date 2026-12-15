@@ -18,7 +18,7 @@ import {
   type StructuralQueryRequest,
 } from '@unified-mpc/code-intelligence';
 import { formatCodexDiscoveryError, type CodexDiscoveryResult } from '@unified-mpc/codex';
-import { DoctorService, WorkspaceSelectionService, createGoalWorktreeRemovalPreviewPort, goalCompletionWorktreeBlockers, type DoctorProbes, type DoctorReport, type WorkspaceSelectionSnapshot } from '@unified-mpc/application';
+import { ApprovalRequestService, DoctorService, WorkspaceSelectionService, createGoalWorktreeRemovalPreviewPort, goalCompletionWorktreeBlockers, type DoctorProbes, type DoctorReport, type WorkspaceSelectionSnapshot } from '@unified-mpc/application';
 import {
   advanceRevisionFromGit,
   ArtifactQuarantineStore,
@@ -67,7 +67,7 @@ import { createGoalWorkspaceCleanupPort, goalWorkspaceCleanupInputs } from './co
 import { ThaiRagIndexJobStore, type ThaiRagIndexJobListing } from '@unified-mpc/thai-rag';
 import { recordPublishCredentialSweep } from './runtime/publish-credential-sweep.js';
 import { USER_SETTING_KEYS, resolveDataPath as resolveDataPathFromShared } from '@unified-mpc/shared';
-import { assertStorageIdentitySafe, recoverHistoricalStorageIdentity, SecretToolSecretStore, SqliteAuditRepository, SqliteDatabase, SqliteGoalRepository, SqliteGoalRuntimeSnapshotRepository, SqlitePublishCredentialRepository, SqliteSettingsRepository, SqliteStructuralRecordStore, SqliteWorkspaceJournalRepository, SqliteWorkspaceRepository, type SqlitePhysicalMetrics, type StorageRecoveryResult } from '@unified-mpc/storage';
+import { assertStorageIdentitySafe, recoverHistoricalStorageIdentity, SecretToolSecretStore, SqliteApprovalRequestRepository, SqliteAuditRepository, SqliteDatabase, SqliteGoalRepository, SqliteGoalRuntimeSnapshotRepository, SqlitePublishCredentialRepository, SqliteSettingsRepository, SqliteStructuralRecordStore, SqliteWorkspaceJournalRepository, SqliteWorkspaceRepository, type SqlitePhysicalMetrics, type StorageRecoveryResult } from '@unified-mpc/storage';
 import { HarnessActivationLedger, ToolRegistry } from '@unified-mpc/mcp-server';
 import {
   createLocalExtensionsService,
@@ -110,6 +110,14 @@ import {
 import { parseSyncArgs, runSync, type SyncCommand } from './commands/sync.js';
 import { parseWebArgs, runWeb, type WebCommand, type WebRunOptions, type WebRunResult } from './commands/web.js';
 import { parseToolsArgs, type ToolsCommand, type ToolSummary } from './commands/tools.js';
+import {
+  approvalDecisionRefusalMessage,
+  formatPendingApprovals,
+  parseApprovalsArgs,
+  type ApprovalsCommand,
+  type DecidedApprovalRow,
+  type PendingApprovalRow,
+} from './commands/approvals.js';
 import { parseStorageArgs, type StorageCommand } from './commands/storage.js';
 import { runStorageMetricsCommand } from './commands/storage-metrics.js';
 import {
@@ -230,6 +238,7 @@ export * from './commands/prune.js';
 export * from './commands/sync.js';
 export * from './commands/web.js';
 export * from './commands/tools.js';
+export * from './commands/approvals.js';
 export * from './commands/gate.js';
 export * from './commands/gate-command.js';
 export * from './commands/storage.js';
@@ -279,6 +288,7 @@ export type CliCommand =
   | PublishCredentialCommand
   | WebCommand
   | ToolsCommand
+  | ApprovalsCommand
   | GateCheckCommand;
 
 export interface CliServerHandle {
@@ -397,6 +407,8 @@ export interface CliDependencies {
     writeError: (text: string) => void,
   ): Promise<number>;
   web?(options?: WebRunOptions): Promise<Result<WebRunResult>>;
+  approvalsList?(input: { readonly workspaceId: string }): Promise<Result<readonly PendingApprovalRow[]>>;
+  approvalsDecide?(input: { readonly workspaceId: string; readonly reply: string }): Promise<Result<DecidedApprovalRow>>;
   toolsList?(): Promise<readonly ToolSummary[]> | readonly ToolSummary[];
   toolsCall?(name: string, args: Record<string, unknown>): Promise<Result<unknown>>;
   gateCheck?(command: GateCheckCommand): Promise<Result<{ readonly lines: readonly string[]; readonly exitCode: number }>>;
@@ -458,6 +470,7 @@ export function parseCliArgs(args: readonly string[]): Result<CliCommand> {
   if (args[0] === 'web') return parseWebArgs(args.slice(1));
   if (args[0] === 'gate') return parseGateArgs(args.slice(1));
   if (args[0] === 'tools') return parseToolsArgs(args.slice(1));
+  if (args[0] === 'approvals') return parseApprovalsArgs(args.slice(1));
   return err(appError('INVALID_INPUT', 'Unknown unified-mpc command'));
 }
 
@@ -511,6 +524,10 @@ Commands:
   publish-credential revoke <lease>      Revoke a publish credential lease
   publish-credential status <lease>      Show lease expiry and hosts without the secret
   web [--port <p>]                       Start the Local Web Control Plane
+  approvals list --workspace <id> [--json]
+                                         Show the pending approval requests of one workspace
+  approvals decide --workspace <id> --reply "<Approve|Deny> <id>"
+                                         Record one human decision exactly as typed; it executes nothing
   tools list                             List available downstream MCP tools
   tools call <tool> <args-json>          Call a downstream MCP tool headlessly
   gate check --phase close --workspace <id> [--goal <id>] [--worktree <path>]...
@@ -920,6 +937,47 @@ Commands:
       write(`Control Plane running on ${result.value.url}`);
       return 0;
     }
+    case 'approvals-list': {
+      if (dependencies.approvalsList === undefined) {
+        writeError('Approval store is not available');
+        return 1;
+      }
+      try {
+        const rows = await dependencies.approvalsList({ workspaceId: parsed.value.workspaceId });
+        if (!rows.ok) {
+          writeError(rows.error.message);
+          return 1;
+        }
+        write(parsed.value.json
+          ? JSON.stringify(rows.value, null, 2)
+          : formatPendingApprovals(parsed.value.workspaceId, rows.value, Date.now()));
+        return 0;
+      } catch (error) {
+        writeError(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+    case 'approvals-decide': {
+      if (dependencies.approvalsDecide === undefined) {
+        writeError('Approval store is not available');
+        return 1;
+      }
+      try {
+        const decided = await dependencies.approvalsDecide({
+          workspaceId: parsed.value.workspaceId,
+          reply: parsed.value.reply,
+        });
+        if (!decided.ok) {
+          writeError(decided.error.message);
+          return 1;
+        }
+        write(`${decided.value.state} ${decided.value.requestId}`);
+        return 0;
+      } catch (error) {
+        writeError(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
     case 'tools-list': {
       const listFn = dependencies.toolsList;
       if (listFn === undefined) {
@@ -1248,6 +1306,18 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
     return auditService;
   };
   const getWorkspaceService = (): WorkspaceService => getWorkspaceState().service;
+  /**
+   * The #19 approval store as the human transport sees it. Constructed without a
+   * goal-liveness port because this surface only reads the inbox and records a
+   * decision; the spend fence that needs liveness lives in the runtime.
+   */
+  let approvalService: ApprovalRequestService | undefined;
+  const getApprovalService = (): ApprovalRequestService => {
+    if (approvalService === undefined) {
+      approvalService = new ApprovalRequestService(new SqliteApprovalRequestRepository(getWorkspaceState().database));
+    }
+    return approvalService;
+  };
   const getWorkspaceSelection = async (): Promise<Result<WorkspaceSelectionService>> => {
     const state = getWorkspaceState();
     const workspaces = await state.service.list();
@@ -1984,6 +2054,31 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       }, write, writeError);
     },
     web: async (options?: WebRunOptions): Promise<Result<WebRunResult>> => runWeb(options),
+    approvalsList: async (input): Promise<Result<readonly PendingApprovalRow[]>> => {
+      const listed = await getApprovalService().listPendingRequests({
+        workspaceId: input.workspaceId,
+        now: Date.now(),
+      });
+      if (!listed.ok) {
+        return err(appError(
+          'INTERNAL_ERROR',
+          listed.reason === 'store-failed'
+            ? 'The approval store could not be read, so the pending inbox is unknown rather than empty'
+            : 'The approval inbox request was refused as malformed',
+          true,
+        ));
+      }
+      return ok(listed.requests);
+    },
+    approvalsDecide: async (input): Promise<Result<DecidedApprovalRow>> => {
+      const decided = await getApprovalService().decideClientReply({
+        reply: input.reply,
+        workspaceId: input.workspaceId,
+        now: Date.now(),
+      });
+      if (!decided.ok) return err(appError('INVALID_INPUT', approvalDecisionRefusalMessage(decided.reason)));
+      return ok({ requestId: decided.requestId, state: decided.state });
+    },
     toolsList: async (): Promise<readonly ToolSummary[]> => {
       const registry = await getToolRegistry();
       return registry.listExposedDefinitions().map((tool) => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseApprovalDecisionReply } from './approval-decision.js';
-import { renderApprovalPresentation } from './approval-presentation.js';
+import { renderApprovalPresentation, renderApprovalSummary } from './approval-presentation.js';
 import { MAX_APPROVAL_SUMMARY_LENGTH, type ApprovalRequestRecord } from './approval-request.js';
 
 const FINGERPRINT = `sha256:${'b'.repeat(64)}`;
@@ -36,6 +36,43 @@ function section(text: string, heading: string, nextHeading: string): string {
   const end = text.indexOf(`\n\n${nextHeading}`, start);
   return text.slice(start + heading.length + 1, end);
 }
+
+describe('approval summary (#19 read-only surfaces)', () => {
+  it('keeps every explanatory section but drops the scope block, fingerprint and reply lines', () => {
+    const text = renderApprovalSummary(record());
+
+    expect(text.startsWith('Approval required — ap-7f2c')).toBe(true);
+    for (const heading of [
+      'What will happen?',
+      'Why is this needed?',
+      'What may be affected?',
+      'Risk',
+      'Effect confidence',
+      'Can it be undone?',
+      'What protection exists?',
+      'If you do not approve',
+    ]) {
+      expect(text).toContain(heading);
+    }
+    expect(text).not.toContain('Exact scope');
+    expect(text).not.toContain(FINGERPRINT);
+    expect(text).not.toContain('client-1');
+    expect(text).not.toContain('delete_file');
+    expect(text).not.toContain('sk-live-should-not-print');
+    expect(text).not.toContain('Approve ap-7f2c');
+    expect(text).not.toContain('Deny ap-7f2c');
+  });
+
+  it('is a prefix of the operator presentation so both tell one story', () => {
+    const summary = renderApprovalSummary(record());
+    expect(renderApprovalPresentation(record()).startsWith(summary + '\n\nExact scope')).toBe(true);
+  });
+
+  it('refuses a record the presentation would refuse', () => {
+    expect(() => renderApprovalSummary(record({ id: 'ap 7f2c' }))).toThrow(TypeError);
+    expect(() => renderApprovalSummary(record({ workspaceId: 'ws\u20281' }))).toThrow(TypeError);
+  });
+});
 
 describe('approval presentation (#19 phase 4)', () => {
   it('renders every required section with the exact request id and reply lines', () => {

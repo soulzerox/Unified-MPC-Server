@@ -159,15 +159,48 @@ function isoTimestamp(value: number, field: string): string {
  * malformed record is never presented as if it were a real pending request.
  */
 export function renderApprovalPresentation(record: ApprovalRequestRecord): string {
+  const summary = renderApprovalSummary(record);
+  const scope = readScopeFacts(record.scopeJson);
+  const target = scope.resource === undefined
+    ? undefined
+    : scope.action === undefined ? scope.resource : `${scope.resource} (${scope.action})`;
+  const lines: string[] = [summary, '', 'Exact scope'];
+  if (target !== undefined) lines.push(`- Tool: ${target}`);
+  if (scope.principal !== undefined) lines.push(`- Requested by: ${scope.principal}`);
+  lines.push(`- Workspace: ${scope.workspaceId ?? record.workspaceId}`);
+  if (record.goalId !== undefined) lines.push(`- Goal: ${record.goalId}`);
+  lines.push(
+    `- Action fingerprint: ${record.actionFingerprint}`,
+    `- Requested at: ${isoTimestamp(record.createdAt, 'requested')}`,
+    `- Expires at: ${isoTimestamp(record.expiresAt, 'expiry')}`,
+    '',
+    // No label prefix. `parseApprovalDecisionReply` accepts only a whole bare
+    // command, so the printed line a human copies back must itself be the reply;
+    // `Approve: Approve <id>` is refused as `not-a-command`.
+    `Approve ${record.id}`,
+    `Deny ${record.id}`,
+    '',
+    'Approving allows exactly this frozen action, once. It does not grant broader permission, and a changed action needs a new request.',
+  );
+  return lines.join('\n');
+}
+
+/**
+ * Render the part of the approval message that is safe to show anywhere a
+ * decision is not possible: the plain-language effect, why it was asked, what
+ * may be affected, risk, reversibility and protections. It deliberately omits
+ * the exact-scope block, the action fingerprint, the timestamps and the
+ * `Approve`/`Deny` reply lines, so a read-only surface can present a request
+ * without handing a client the frozen action's identity or a reply command it
+ * must never issue on the operator's behalf.
+ */
+export function renderApprovalSummary(record: ApprovalRequestRecord): string {
   if (!isValidApprovalRequestRecord(record)) {
     throw new TypeError('approval presentation requires a valid approval request record');
   }
-  // The record validator bounds ids but allows the Unicode line separators, so
-  // the renderer refuses them here rather than breaking its own title and reply lines.
   requireDisplayableId(record.id, 'request id');
   requireDisplayableId(record.workspaceId, 'workspace id');
   if (record.goalId !== undefined) requireDisplayableId(record.goalId, 'goal id');
-  const scope = readScopeFacts(record.scopeJson);
   const rationale = record.agentRationale === undefined ? '' : toProse(record.agentRationale);
   const recordedRationale = rationale.length === 0 ? undefined : rationale;
   const uncertainty = (record.uncertainty ?? [])
@@ -184,10 +217,6 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
     summary: toProse(record.reversibility.summary),
     recovery: record.reversibility.recovery === undefined ? undefined : toProse(record.reversibility.recovery),
   };
-  const target = scope.resource === undefined
-    ? undefined
-    : scope.action === undefined ? scope.resource : `${scope.resource} (${scope.action})`;
-
   const lines: string[] = [
     `Approval required — ${record.id}`,
     '',
@@ -207,17 +236,14 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
     '',
     'Risk',
     `${CATEGORY_EXPLANATIONS[record.category]} (${record.category})`,
+    '',
+    'Effect confidence',
+    ...(uncertainty.length > 0
+      ? uncertainty.map((entry) => `- ${entry}`)
+      : ['- Unified recorded no effect-confidence limits for this action.']),
+    '',
+    'Can it be undone?',
   );
-
-  if (uncertainty.length > 0) {
-    lines.push('', 'Effect confidence', ...uncertainty.map((entry) => `- ${entry}`));
-  } else {
-    // Absent confidence is stated, never omitted: a reader must not mistake
-    // "nothing recorded" for "recorded and unqualified".
-    lines.push('', 'Effect confidence', '- Unified recorded no effect-confidence limits for this action.');
-  }
-
-  lines.push('', 'Can it be undone?');
   if (reversibility === undefined) {
     lines.push('Unified has no recorded reversibility analysis for this action. Assume it cannot be undone unless you can recover the affected state yourself.');
   } else {
@@ -233,31 +259,6 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
   } else {
     lines.push('Unified has no recorded safeguard (checkpoint, backup, isolation) for this action. Do not treat approving it as recoverable.');
   }
-  lines.push(
-    '',
-    'If you do not approve',
-    toProse(record.declineEffect),
-    '',
-    'Exact scope',
-  );
-
-  if (target !== undefined) lines.push(`- Tool: ${target}`);
-  if (scope.principal !== undefined) lines.push(`- Requested by: ${scope.principal}`);
-  lines.push(`- Workspace: ${scope.workspaceId ?? record.workspaceId}`);
-  if (record.goalId !== undefined) lines.push(`- Goal: ${record.goalId}`);
-  lines.push(
-    `- Action fingerprint: ${record.actionFingerprint}`,
-    `- Requested at: ${isoTimestamp(record.createdAt, 'requested')}`,
-    `- Expires at: ${isoTimestamp(record.expiresAt, 'expiry')}`,
-    '',
-    // No label prefix. `parseApprovalDecisionReply` accepts only a whole bare
-    // command, so the printed line a human copies back must itself be the reply;
-    // `Approve: Approve <id>` is refused as `not-a-command`.
-    `Approve ${record.id}`,
-    `Deny ${record.id}`,
-    '',
-    'Approving allows exactly this frozen action, once. It does not grant broader permission, and a changed action needs a new request.',
-  );
-
+  lines.push('', 'If you do not approve', toProse(record.declineEffect));
   return lines.join('\n');
 }

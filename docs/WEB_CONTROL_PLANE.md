@@ -87,6 +87,17 @@ The runtime projection is exposed separately from the durable Goal summary so se
 
 ---
 
+### Approval inbox (#19, read-only)
+
+#### `GET /api/approvals?workspaceId=<id>[&limit=<1-100>]`
+Returns the pending approval inbox and the bounded decided history for one registered project, through the same application projection the operator CLI reads. `workspaceId` must be supplied exactly once and `limit` defaults to `MAX_APPROVAL_HISTORY_ENTRIES` (100).
+
+- **Response `200 OK`**: `{ "available": true, "scope": "approval-inbox", "workspaceId": "...", "inbox": { "pending": [...], "history": [...] } }` with `Cache-Control: no-store`. Pending entries carry only `requestId`, `expiresAt` and `summary` — the operator presentation minus the exact-scope block, fingerprint, timestamps and `Approve`/`Deny` reply lines; history rows carry `requestId`, terminal `state` (`approved`, `denied`, `expired`, `cancelled`, `consumed`), `category`, `goalId`, `effectSummary` and the timestamps.
+- **Response `400`** for a missing, repeated or oversized `workspaceId`, or a `limit` outside `1..100`.
+- **Response `404`** `{ "error": "Workspace is not a registered project" }` when the id is not a registered project, matching the sibling workspace-scoped reads.
+- **Response `503`** `{ "available": false, "scope": "approval-inbox", ... }` when no probe is wired or the store cannot be read. A probe failure degrades this endpoint only.
+- This endpoint decides, cancels, revives, spends and executes nothing, and never returns the frozen action, its fingerprint, the scope or any credential. Printing a pending approval grants no authority; a human decision stays in `unified-mpc approvals decide`.
+
 ### 2. Multi-IDE Policy Management
 
 #### `GET /api/policies`

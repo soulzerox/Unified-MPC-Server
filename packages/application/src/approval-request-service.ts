@@ -91,8 +91,19 @@ export interface ApprovalLifecycleEventSink {
   record(event: ApprovalLifecycleEvent): void;
 }
 
+/**
+ * Goal-liveness seam for the spend side of #19 §13: a grant scoped to a goal must
+ * die with that goal, including the window where a request passes the mutation
+ * fence just before cancellation and lands after the revocation sweep. Structural;
+ * the runtime adapter reads the durable goal and treats only terminal goals as dead.
+ */
+export interface ApprovalGoalLivenessPort {
+  isGoalLive(workspaceId: string, goalId: string): Promise<boolean>;
+}
+
 export interface ApprovalRequestServiceOptions {
   readonly eventSink?: ApprovalLifecycleEventSink;
+  readonly goalLiveness?: ApprovalGoalLivenessPort;
 }
 
 export interface DecideFromReplyInput {
@@ -143,6 +154,11 @@ export class ApprovalRequestService {
       || typeof store.expirePending !== 'function'
       || typeof store.listPendingIds !== 'function') {
       throw new TypeError('approval request service requires an approval store');
+    }
+    const liveness = options.goalLiveness;
+    if (liveness !== undefined && (liveness === null || typeof liveness !== 'object'
+      || typeof liveness.isGoalLive !== 'function')) {
+      throw new TypeError('approval request service requires a goal liveness port with isGoalLive');
     }
   }
 
@@ -352,6 +368,27 @@ export class ApprovalRequestService {
       actionFingerprint = computeApprovalActionFingerprint(frozenAction);
     } catch {
       return { ok: false, reason: 'malformed-request' };
+    }
+    // #19 §13 spend-side fence: the record's goal must still be live. Revocation on
+    // cancellation is a sweep, so a request admitted just before cancellation could
+    // otherwise land after it and stay spendable until expiry. A liveness read that
+    // throws refuses rather than spends, matching creation's fail-closed shape.
+    if (this.options.goalLiveness !== undefined) {
+      let stored: StoredApprovalRequest | null;
+      try {
+        stored = await this.store.getById(approvalId);
+      } catch {
+        return { ok: false, reason: 'store-failed' };
+      }
+      if (stored !== null && stored !== undefined && stored.goalId !== undefined) {
+        let live = false;
+        try {
+          live = (await this.options.goalLiveness.isGoalLive(stored.workspaceId, stored.goalId)) === true;
+        } catch {
+          return { ok: false, reason: 'store-failed' };
+        }
+        if (!live) return { ok: false, reason: 'not-approved' };
+      }
     }
     const result = await consumeApprovalForExecution(this.store, {
       approvalId,

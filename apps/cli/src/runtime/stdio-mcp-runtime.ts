@@ -1569,8 +1569,19 @@ export function createStdioMcpRuntime(
     recordSuccessfulMutation: goalRuntimeControlPlane.recordSuccessfulWorkspaceMutation.bind(goalRuntimeControlPlane),
   });
   const goalWorktreeClassifier: { current?: NonNullable<McpApplicationServices['goalWorktrees']> } = {};
-  // #19 §13: goal cancellation revokes the approvals that goal registered.
-  const approvalRequestService = new ApprovalRequestService(new SqliteApprovalRequestRepository(database));
+  // #19 §13: goal cancellation revokes the approvals that goal registered, and a
+  // spend under a goal that has since gone terminal refuses instead of trusting
+  // the row alone — cancellation is a sweep, so a request admitted just before it
+  // could otherwise land after it.
+  const approvalRequestService = new ApprovalRequestService(new SqliteApprovalRequestRepository(database), {
+    goalLiveness: {
+      async isGoalLive(workspaceId: string, goalId: string): Promise<boolean> {
+        const goal = await goalRepository.getById(goalId);
+        return goal !== null && goal.workspaceId === workspaceId
+          && goal.status !== 'completed' && goal.status !== 'failed' && goal.status !== 'cancelled';
+      },
+    },
+  });
   const goalService = new GoalContinuationService(workspaceRepository, goalRepository, {
     scheduledContinuations: goalRepository,
     workerLiveness: goalMutationFence,

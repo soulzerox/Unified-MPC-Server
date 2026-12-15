@@ -246,6 +246,7 @@ async function requestLinuxGuiApproval(
     args: [
       '--question',
       '--title=Unified MPC exact-action approval',
+      '--no-markup',
       `--text=${message}`,
       `--ok-label=${options.confirmLabel}`,
       `--cancel-label=${options.cancelLabel}`,
@@ -258,7 +259,7 @@ async function requestLinuxGuiApproval(
   const kdialogBase = {
     args: [
       '--title', 'Unified MPC exact-action approval',
-      '--yesno', message,
+      '--yesno', kdialogPlainText(message),
       '--yes-label', options.confirmLabel,
       '--no-label', options.cancelLabel,
     ],
@@ -270,6 +271,16 @@ async function requestLinuxGuiApproval(
     ...LINUX_ZENITY_COMMANDS.map((command) => ({ command, ...zenityBase })),
     ...LINUX_KDIALOG_COMMANDS.map((command) => ({ command, ...kdialogBase })),
   ], options.runCommand);
+}
+
+/**
+ * kdialog has no `--no-markup` option and its Qt label auto-detects rich text
+ * from the first line. A leading zero-width character followed by a newline
+ * makes that heuristic stop on a plain first line, so the whole message is
+ * rendered as plain text and any markup characters stay literal.
+ */
+function kdialogPlainText(message: string): string {
+  return `\u200B\n${message}`;
 }
 
 function macOsApprovalCommand(

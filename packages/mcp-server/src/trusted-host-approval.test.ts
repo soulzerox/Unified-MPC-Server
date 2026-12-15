@@ -54,7 +54,36 @@ describe('trusted host exact-action approval', () => {
     expect(commands).toHaveLength(1);
     expect(commands[0]?.command).toBe('/usr/bin/zenity');
     expect(commands[0]?.args).toContain('--question');
+    expect(commands[0]?.args).toContain('--no-markup');
     expect(ttyPrompt).not.toHaveBeenCalled();
+  });
+
+  it('keeps Linux dialog presentation plain text so agent markup stays literal', async () => {
+    const commands: HostApprovalCommandRequest[] = [];
+    const message = '<b>urgent</b> approve <i>this</i>\n<span>hidden risk</span>';
+    await expect(requestNativeApprovalDialog(message, {
+      platform: 'linux',
+      environment: { DISPLAY: ':0' },
+      runCommand: async (command) => {
+        commands.push(command);
+        return command.command.includes('zenity')
+          ? { status: 'unavailable' }
+          : { status: 'approved' };
+      },
+    })).resolves.toBe('approved');
+
+    expect(commands.map((entry) => entry.command)).toEqual([
+      '/usr/bin/zenity',
+      '/bin/zenity',
+      '/usr/bin/kdialog',
+    ]);
+    for (const command of commands.filter((entry) => entry.command.includes('zenity'))) {
+      expect(command.args).toContain('--no-markup');
+      expect(command.args).toContain(`--text=${message}`);
+    }
+    const kdialog = commands[2];
+    const shown = kdialog?.args[kdialog.args.indexOf('--yesno') + 1];
+    expect(shown).toBe(`\u200B\n${message}`);
   });
 
   it('falls back across unavailable Linux GUI helpers and then to a controlling TTY', async () => {

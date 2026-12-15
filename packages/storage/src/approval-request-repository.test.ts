@@ -243,8 +243,38 @@ describe('SqliteApprovalRequestRepository (#19)', () => {
     expect(ids).not.toContain('ap-0');
   });
 
-  it('round-trips and replays the optional blast-radius, reversibility and safeguard analysis', async (): Promise<void> => {
-    const { repository } = await setup();
+  it('lists decided history newest first, excluding pending rows and other workspaces', async (): Promise<void> => {
+    const { database, repository } = await setup();
+    await new SqliteWorkspaceRepository(database).insert({
+      id: 'ws-approval-2',
+      displayName: 'Other approval workspace',
+      rootPath: '/srv/unified-mpc/approval-2',
+      realRootPath: '/srv/unified-mpc/approval-2',
+      createdAt: '2026-10-29T00:00:00.000Z',
+      lifecycleKind: 'goal',
+    });
+    await repository.createPending(requestRecord({ id: 'ap-pending' }));
+    await repository.createPending(requestRecord({ id: 'ap-approved', createdAt: NOW + 1 }));
+    await repository.createPending(requestRecord({ id: 'ap-denied', createdAt: NOW + 2 }));
+    await repository.createPending(requestRecord({ id: 'ap-consumed', createdAt: NOW + 3 }));
+    await expect(repository.decide('ap-approved', 'approved', NOW + 10)).resolves.toBe(true);
+    await expect(repository.decide('ap-denied', 'denied', NOW + 11)).resolves.toBe(true);
+    await expect(repository.decide('ap-consumed', 'approved', NOW + 12)).resolves.toBe(true);
+    await expect(repository.consume('ap-consumed', FINGERPRINT, NOW + 13)).resolves.toBe(true);
+
+    const history = await repository.listHistory(WORKSPACE, 10);
+    // `pending` is the inbox read, not history; ordering is newest-first.
+    expect(history.map((row) => row.id)).toEqual(['ap-consumed', 'ap-denied', 'ap-approved']);
+    expect(history[0]).toMatchObject({ state: 'consumed', consumedAt: NOW + 13 });
+
+    await expect(repository.listHistory(WORKSPACE, 2)).resolves.toHaveLength(2);
+    await expect(repository.listHistory('ws-approval-2', 10)).resolves.toEqual([]);
+    await expect(repository.listHistory('', 10)).resolves.toEqual([]);
+    // A limit no caller can use falls back to the capped default instead of scanning everything.
+    await expect(repository.listHistory(WORKSPACE, 0)).resolves.toHaveLength(3);
+  });
+
+  it('round-trips and replays the optional blast-radius, reversibility and safeguard analysis', async (): Promise<void> => {    const { repository } = await setup();
     const analysis = {
       blastRadius: ['dist/a.js (inside the workspace)'],
       reversibility: {

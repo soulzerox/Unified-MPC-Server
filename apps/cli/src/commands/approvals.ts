@@ -60,7 +60,19 @@ export interface ApprovalsEnrollCommand {
   readonly kind: 'approvals-enroll';
 }
 
-export type ApprovalsCommand = ApprovalsListCommand | ApprovalsDecideCommand | ApprovalsEnrollCommand;
+export interface ApprovalsHistoryCommand {
+  readonly kind: 'approvals-history';
+  readonly workspaceId: string;
+  readonly json: boolean;
+  /** Requested row cap; the service refuses more than `MAX_APPROVAL_HISTORY_ENTRIES`. */
+  readonly limit?: number;
+}
+
+export type ApprovalsCommand =
+  | ApprovalsListCommand
+  | ApprovalsDecideCommand
+  | ApprovalsEnrollCommand
+  | ApprovalsHistoryCommand;
 
 export interface PendingApprovalRow {
   readonly requestId: string;
@@ -73,7 +85,18 @@ export interface DecidedApprovalRow {
   readonly state: 'approved' | 'denied';
 }
 
-export const APPROVALS_USAGE = 'Usage: unified-mpc approvals list|decide --workspace <id> [--json] [--reply "<Approve|Deny> <id>"] | unified-mpc approvals enroll';
+/** One decided row as this surface prints it: no frozen action, no fingerprint, no secret. */
+export interface HistoryApprovalRow {
+  readonly requestId: string;
+  readonly state: string;
+  readonly category: string;
+  readonly effectSummary: string;
+  readonly createdAt: number;
+  readonly decidedAt: number | null;
+  readonly consumedAt: number | null;
+}
+
+export const APPROVALS_USAGE = 'Usage: unified-mpc approvals list|history|decide --workspace <id> [--json] [--limit <n>] [--reply "<Approve|Deny> <id>"] | unified-mpc approvals enroll';
 
 export const APPROVAL_DECISION_ENROLMENT_REQUIRED =
   'No approval operator secret is enrolled, so this decision has no operator identity behind it. Run `unified-mpc approvals enroll` at a terminal first. Nothing was decided.';
@@ -140,14 +163,17 @@ export function parseApprovalsArgs(args: readonly string[]): Result<ApprovalsCom
       ? ok({ kind: 'approvals-enroll' })
       : err(appError('INVALID_INPUT', APPROVALS_USAGE));
   }
-  if (verb !== 'list' && verb !== 'decide') return err(appError('INVALID_INPUT', APPROVALS_USAGE));
+  if (verb !== 'list' && verb !== 'decide' && verb !== 'history') {
+    return err(appError('INVALID_INPUT', APPROVALS_USAGE));
+  }
 
   let workspaceId: string | undefined;
   let reply: string | undefined;
+  let limit: number | undefined;
   let json = false;
   for (let index = 1; index < args.length; index += 1) {
     const argument = args[index]!;
-    if (argument === '--workspace' || argument === '--reply') {
+    if (argument === '--workspace' || argument === '--reply' || argument === '--limit') {
       const value = args[index + 1];
       if (value === undefined || value.startsWith('--') || value.length === 0) {
         return err(appError('INVALID_INPUT', APPROVALS_USAGE));
@@ -155,6 +181,11 @@ export function parseApprovalsArgs(args: readonly string[]): Result<ApprovalsCom
       if (argument === '--workspace') {
         if (workspaceId !== undefined) return err(appError('INVALID_INPUT', APPROVALS_USAGE));
         workspaceId = value;
+      } else if (argument === '--limit') {
+        // History only, and a bare positive integer: the service caps the row count.
+        if (verb !== 'history' || limit !== undefined) return err(appError('INVALID_INPUT', APPROVALS_USAGE));
+        if (!/^[1-9][0-9]{0,3}$/u.test(value)) return err(appError('INVALID_INPUT', APPROVALS_USAGE));
+        limit = Number(value);
       } else {
         if (reply !== undefined) return err(appError('INVALID_INPUT', APPROVALS_USAGE));
         reply = value;
@@ -162,7 +193,7 @@ export function parseApprovalsArgs(args: readonly string[]): Result<ApprovalsCom
       index += 1;
       continue;
     }
-    if (argument === '--json' && verb === 'list') {
+    if (argument === '--json' && verb !== 'decide') {
       if (json) return err(appError('INVALID_INPUT', APPROVALS_USAGE));
       json = true;
       continue;
@@ -172,10 +203,14 @@ export function parseApprovalsArgs(args: readonly string[]): Result<ApprovalsCom
 
   if (workspaceId === undefined) return err(appError('INVALID_INPUT', APPROVALS_USAGE));
   if (verb === 'decide') {
-    if (reply === undefined) return err(appError('INVALID_INPUT', APPROVALS_USAGE));
+    if (reply === undefined || json || limit !== undefined) return err(appError('INVALID_INPUT', APPROVALS_USAGE));
     return ok({ kind: 'approvals-decide', workspaceId, reply });
   }
   if (reply !== undefined) return err(appError('INVALID_INPUT', APPROVALS_USAGE));
+  if (verb === 'history') {
+    return ok({ kind: 'approvals-history', workspaceId, json, ...(limit === undefined ? {} : { limit }) });
+  }
+  if (limit !== undefined) return err(appError('INVALID_INPUT', APPROVALS_USAGE));
   return ok({ kind: 'approvals-list', workspaceId, json });
 }
 
@@ -191,6 +226,31 @@ export function formatPendingApprovals(workspaceId: string, rows: readonly Pendi
       ? `expires in ${Math.ceil(remaining / 60_000)} minute(s)`
       : `expired ${Math.ceil(-remaining / 60_000)} minute(s) ago; deciding it will refuse`;
     return `${row.presentation}\n\n(${expiry})`;
+  });
+  return [header, ...blocks].join('\n\n---\n\n');
+}
+
+/**
+ * Operator text for one decided-history listing (#19 observability). Timestamps
+ * are printed as UTC ISO so a row reads the same in any locale, and only the
+ * record's identity, state, category and plain-language effect summary are shown:
+ * the frozen action, its fingerprint and any credential stay out of terminal
+ * history. An empty history says so instead of printing nothing.
+ */
+export function formatApprovalHistory(workspaceId: string, rows: readonly HistoryApprovalRow[]): string {
+  if (rows.length === 0) {
+    return `No decided approval requests in workspace ${workspaceId}`;
+  }
+  const header = `${rows.length} decided approval request${rows.length === 1 ? '' : 's'} in workspace ${workspaceId} (newest first)`;
+  const blocks = rows.map((row) => {
+    const lines = [
+      `${row.requestId}  ${row.state}  (${row.category})`,
+      `  ${row.effectSummary}`,
+      `  requested ${new Date(row.createdAt).toISOString()}`,
+    ];
+    if (row.decidedAt !== null) lines.push(`  decided ${new Date(row.decidedAt).toISOString()}`);
+    if (row.consumedAt !== null) lines.push(`  consumed ${new Date(row.consumedAt).toISOString()}`);
+    return lines.join('\n');
   });
   return [header, ...blocks].join('\n\n---\n\n');
 }

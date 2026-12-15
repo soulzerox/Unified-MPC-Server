@@ -112,6 +112,20 @@ export interface ApprovalRequestStorePort {
    * only cause a refusal, never a wrong decision.
    */
   listPendingIds(workspaceId: string): Promise<readonly string[]>;
+  /**
+   * Terminal rows only (`approved`, `denied`, `expired`, `cancelled`, `consumed`)
+   * for one workspace, newest first, at most `limit` and never more than
+   * `MAX_APPROVAL_HISTORY_ENTRIES` (#19 observability). Ordering is
+   * `created_at DESC, id ASC` so rows created in the same millisecond still read
+   * stably. A listed row is a record of what happened, never authority: only the
+   * execution gate spends an `approved` row, and a `pending` row is not history.
+   *
+   * Optional because it is a read: a store written before history existed can
+   * still create, decide and spend, and the service reports a missing reader as
+   * `store-failed` instead of showing an empty history that looks like "nothing
+   * was ever decided".
+   */
+  listHistory?(workspaceId: string, limit: number): Promise<readonly StoredApprovalRequest[]>;
 }
 
 const ACTION_FINGERPRINT_PATTERN = /^sha256:[0-9a-f]{64}$/;
@@ -127,6 +141,8 @@ export const MAX_APPROVAL_SCOPE_JSON_LENGTH = 8_192;
 export const MAX_APPROVAL_SUMMARY_LENGTH = 2_048;
 /** Cap on the pending ids one transport lists per reply: a reply names one id, so a long inbox only costs a refusal, never a wrong decision. */
 export const MAX_PENDING_APPROVAL_IDS = 100;
+/** Cap on terminal rows one history read returns, so an audit listing stays bounded. */
+export const MAX_APPROVAL_HISTORY_ENTRIES = 100;
 export const MAX_APPROVAL_UNCERTAINTY_ENTRIES = 16;
 export const MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH = 512;
 export const MAX_APPROVAL_BLAST_RADIUS_ENTRIES = 8;

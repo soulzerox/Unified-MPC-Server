@@ -3,9 +3,11 @@ import {
   computeApprovalActionFingerprint,
   fingerprintCanonicalJson,
   isValidApprovalRequestRecord,
+  MAX_APPROVAL_HISTORY_ENTRIES,
   parseApprovalDecisionReply,
   renderApprovalPresentation,
   type ApprovalRequestRecord,
+  type ApprovalRequestState,
   type ApprovalRequestStorePort,
   type ApprovalReversibility,
   type ApprovalRiskCategory,
@@ -156,6 +158,31 @@ export interface PendingApprovalSummary {
 
 export type ListPendingApprovalsResult =
   | { readonly ok: true; readonly requests: readonly PendingApprovalSummary[] }
+  | { readonly ok: false; readonly reason: 'malformed-request' | 'store-failed' };
+
+export interface ListApprovalHistoryInput {
+  /** Workspace whose decided history is being read. */
+  readonly workspaceId: string;
+  readonly now: number;
+  /** Rows to return; defaults to `MAX_APPROVAL_HISTORY_ENTRIES` and must not exceed it. */
+  readonly limit?: number;
+}
+
+/** One decided row as a human-facing surface reads it: no frozen action, no fingerprint. */
+export interface ApprovalHistoryRow {
+  readonly requestId: string;
+  readonly state: Exclude<ApprovalRequestState, 'pending'>;
+  readonly category: ApprovalRiskCategory;
+  readonly goalId?: string;
+  readonly effectSummary: string;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+  readonly decidedAt: number | null;
+  readonly consumedAt: number | null;
+}
+
+export type ListApprovalHistoryResult =
+  | { readonly ok: true; readonly rows: readonly ApprovalHistoryRow[] }
   | { readonly ok: false; readonly reason: 'malformed-request' | 'store-failed' };
 
 export type ApprovalReplyRefusalReason =
@@ -440,6 +467,62 @@ export class ApprovalRequestService {
       requests.push({ requestId: stored.id, expiresAt: stored.expiresAt, presentation });
     }
     return { ok: true, requests };
+  }
+
+  /**
+   * Read one workspace's decided history (#19 observability): terminal rows only,
+   * newest first, bounded. `pending` stays on the inbox read. Every row is
+   * re-validated and re-scoped before it is returned, so a tampered or foreign row
+   * is skipped instead of rendered, and a store without a history reader is
+   * `store-failed` rather than an empty list that would read as "nothing was ever
+   * decided". History grants nothing: it records decisions already taken, and only
+   * the execution gate spends a grant.
+   */
+  public async listApprovalHistory(input: ListApprovalHistoryInput): Promise<ListApprovalHistoryResult> {
+    if (input === null || typeof input !== 'object') return { ok: false, reason: 'malformed-request' };
+    if (typeof input.workspaceId !== 'string' || input.workspaceId.length === 0 || input.workspaceId.length > 128) {
+      return { ok: false, reason: 'malformed-request' };
+    }
+    if (!Number.isSafeInteger(input.now) || input.now < 0) return { ok: false, reason: 'malformed-request' };
+    if (input.limit !== undefined
+      && (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > MAX_APPROVAL_HISTORY_ENTRIES)) {
+      return { ok: false, reason: 'malformed-request' };
+    }
+    const listHistory = this.store.listHistory;
+    if (typeof listHistory !== 'function') return { ok: false, reason: 'store-failed' };
+
+    let stored: readonly StoredApprovalRequest[];
+    try {
+      const listed: unknown = await listHistory.call(
+        this.store,
+        input.workspaceId,
+        input.limit ?? MAX_APPROVAL_HISTORY_ENTRIES,
+      );
+      if (!Array.isArray(listed)) return { ok: false, reason: 'store-failed' };
+      stored = listed;
+    } catch {
+      return { ok: false, reason: 'store-failed' };
+    }
+
+    const rows: ApprovalHistoryRow[] = [];
+    for (const record of stored) {
+      if (record === null || record === undefined) continue;
+      if (!isValidApprovalRequestRecord(record)) continue;
+      if (record.workspaceId !== input.workspaceId) continue;
+      if (record.state === 'pending') continue;
+      rows.push({
+        requestId: record.id,
+        state: record.state,
+        category: record.category,
+        ...(record.goalId === undefined ? {} : { goalId: record.goalId }),
+        effectSummary: record.effectSummary,
+        createdAt: record.createdAt,
+        expiresAt: record.expiresAt,
+        decidedAt: record.decidedAt,
+        consumedAt: record.consumedAt,
+      });
+    }
+    return { ok: true, rows };
   }
 
   public async executeApproved(

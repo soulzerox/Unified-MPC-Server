@@ -21,7 +21,7 @@ import {
   type WebRunResult,
 } from './index.js';
 import type { ToolSummary } from './commands/tools.js';
-import type { DecidedApprovalRow, PendingApprovalRow } from './commands/approvals.js';
+import type { DecidedApprovalRow, HistoryApprovalRow, PendingApprovalRow } from './commands/approvals.js';
 import type {
   StructuralDeletionReport,
   StructuralImpactReport,
@@ -84,6 +84,7 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc prune server(?:\s|$)/, kind: 'prune-server', dispatch: 'pruneServer' },
   { pattern: /^unified-mpc web(?:\s|$)/, kind: 'web', dispatch: 'web' },
   { pattern: /^unified-mpc approvals list(?:\s|$)/, kind: 'approvals-list', dispatch: 'approvalsList' },
+  { pattern: /^unified-mpc approvals history(?:\s|$)/, kind: 'approvals-history', dispatch: 'approvalsHistory' },
   { pattern: /^unified-mpc approvals decide(?:\s|$)/, kind: 'approvals-decide', dispatch: 'approvalsDecide' },
   { pattern: /^unified-mpc approvals enroll(?:\s|$)/, kind: 'approvals-enroll', dispatch: 'approvalsEnroll' },
   { pattern: /^unified-mpc tools list(?:\s|$)/, kind: 'tools-list', dispatch: 'toolsList' },
@@ -208,6 +209,10 @@ function replayDependencies(calls: string[]): CliDependencies {
     },
     approvalsList: async (): Promise<Result<readonly PendingApprovalRow[]>> => {
       calls.push('approvalsList');
+      return ok([]);
+    },
+    approvalsHistory: async (): Promise<Result<readonly HistoryApprovalRow[]>> => {
+      calls.push('approvalsHistory');
       return ok([]);
     },
     approvalsDecide: async (): Promise<Result<DecidedApprovalRow>> => {

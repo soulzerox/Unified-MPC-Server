@@ -10,6 +10,7 @@ import {
   MAX_APPROVAL_SAFEGUARD_ENTRY_LENGTH,
   MAX_APPROVAL_UNCERTAINTY_ENTRIES,
   MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH,
+  MAX_APPROVAL_HISTORY_ENTRIES,
   MAX_PENDING_APPROVAL_IDS,
   type ApprovalRequestRecord,
   type ApprovalRequestState,
@@ -50,11 +51,15 @@ interface ApprovalRequestRow {
   consumed_at: number | null;
 }
 
+const APPROVAL_REQUEST_COLUMNS = `
+  id, workspace_id, goal_id, category, frozen_action_json, action_fingerprint,
+  scope_json, agent_rationale, effect_summary, consequence_summary, decline_effect,
+  blast_radius_json, reversibility_json, safeguards_json,
+  uncertainty_json, created_at, expires_at, state, decided_at, consumed_at
+`;
+
 const SELECT_APPROVAL_REQUEST = `
-  SELECT id, workspace_id, goal_id, category, frozen_action_json, action_fingerprint,
-    scope_json, agent_rationale, effect_summary, consequence_summary, decline_effect,
-    blast_radius_json, reversibility_json, safeguards_json,
-    uncertainty_json, created_at, expires_at, state, decided_at, consumed_at
+  SELECT ${APPROVAL_REQUEST_COLUMNS}
   FROM approval_requests WHERE id = ?
 `;
 
@@ -404,5 +409,25 @@ export class SqliteApprovalRequestRepository implements ApprovalRequestStorePort
       LIMIT ?
     `).all(workspaceId, MAX_PENDING_APPROVAL_IDS) as Array<{ id: string }>;
     return rows.map((row) => row.id);
+  }
+
+  /**
+   * Terminal rows for one workspace (#19 observability), newest first. `pending`
+   * is excluded because the pending inbox is a separate read; `limit` is clamped
+   * to `MAX_APPROVAL_HISTORY_ENTRIES` so no caller can ask for an unbounded scan.
+   */
+  public async listHistory(workspaceId: string, limit: number): Promise<readonly StoredApprovalRequest[]> {
+    if (!isBoundedId(workspaceId)) return [];
+    const bounded = Number.isSafeInteger(limit) && limit > 0
+      ? Math.min(limit, MAX_APPROVAL_HISTORY_ENTRIES)
+      : MAX_APPROVAL_HISTORY_ENTRIES;
+    const rows = this.database.connection.prepare(`
+      SELECT ${APPROVAL_REQUEST_COLUMNS}
+      FROM approval_requests
+      WHERE workspace_id = ? AND state <> 'pending'
+      ORDER BY created_at DESC, id ASC
+      LIMIT ?
+    `).all(workspaceId, bounded) as unknown as ApprovalRequestRow[];
+    return rows.map(toStored);
   }
 }

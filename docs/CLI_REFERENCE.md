@@ -1236,8 +1236,8 @@ structural retention sweep planned (dry-run) keep 5 repositories 2
 
 ## 13. Human Approval Commands
 
-The operator surface of the #19 approval protocol. These commands read and decide
-the stored approval requests of one workspace. They are deliberately on the CLI
+The operator surface of the #19 approval protocol. These commands list, decide and
+review the stored approval requests of one workspace. They are deliberately on the CLI
 and not on an MCP tool: an agent must never gain approval authority by asserting
 that a user approved something, and no MCP tool can record a decision. `decide`
 additionally requires a terminal **and** the operator secret enrolled with
@@ -1254,6 +1254,30 @@ shows, including the exact `Approve <id>` / `Deny <id>` lines a human copies bac
 ```bash
 # Syntax
 unified-mpc approvals list --workspace <workspace-id> [--json]
+```
+
+### `unified-mpc approvals history`
+Prints the requests that already left the inbox — `approved`, `denied`, `expired`,
+`cancelled` and `consumed` — newest first. `--limit` caps the listing (default and
+maximum 100 rows). Each row shows its id, state, risk category, the stored
+plain-language effect summary and UTC timestamps for request, decision and spend.
+The frozen action, its fingerprint and any credential are never printed. History is
+a record of decisions already taken, never authority: it cannot re-approve, revive
+or spend anything, and a request that is still `pending` stays on the `list` inbox
+instead.
+```bash
+# Syntax
+unified-mpc approvals history --workspace <workspace-id> [--json] [--limit <n>]
+
+# Example
+$ unified-mpc approvals history --workspace ws-1 --limit 1
+1 decided approval request in workspace ws-1 (newest first)
+
+ap_7f2c  consumed  (DESTRUCTIVE_FILE)
+  Deletes 3 generated build files from dist/ inside the workspace.
+  requested 2026-12-15T08:10:02.000Z
+  decided 2026-12-15T08:11:40.000Z
+  consumed 2026-12-15T08:11:44.000Z
 ```
 
 ### `unified-mpc approvals enroll`

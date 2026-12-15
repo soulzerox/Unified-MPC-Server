@@ -3,7 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { GatewayService } from '@unified-mpc/cf-gateway';
-import { ControlPlaneServer, type ApprovalInboxProbe, type WebApprovalInboxProjection } from './web-server.js';
+import {
+  ControlPlaneServer,
+  type ApprovalInboxProbe,
+  type WebApprovalInboxProjection,
+  type WebWorkspaceSelectionSnapshot,
+  type WebWorkspaceSummary,
+  type WorkspaceControlPort,
+} from './web-server.js';
 
 const inbox: WebApprovalInboxProjection = {
   pending: [{
@@ -23,6 +30,27 @@ const inbox: WebApprovalInboxProjection = {
   }],
 };
 
+/** Only `ws-1` is registered, so the route can be exercised through its 404 gate. */
+function workspaceControl(): WorkspaceControlPort {
+  const selection: WebWorkspaceSelectionSnapshot = {
+    primaryWorkspaceId: 'ws-1',
+    activeWorkspaceIds: ['ws-1'],
+  };
+  return {
+    list: async (): Promise<readonly WebWorkspaceSummary[]> => [{
+      id: 'ws-1',
+      displayName: 'Project A',
+      rootPath: '/projects/a',
+      realRootPath: '/projects/a',
+    }],
+    selection: async () => selection,
+    activate: async () => selection,
+    deactivate: async () => selection,
+    setPrimary: async () => selection,
+    remove: async () => selection,
+  };
+}
+
 async function withServer(
   probe: ApprovalInboxProbe | undefined,
   run: (baseUrl: string) => Promise<void>,
@@ -33,6 +61,7 @@ async function withServer(
     dataDir: root,
     gateway: new GatewayService({ localPort: 0 }),
     mcpIdentityProbe: async (): Promise<null> => null,
+    workspaceControl: workspaceControl(),
     ...(probe === undefined ? {} : { approvalInboxProbe: probe }),
   });
   try {
@@ -95,6 +124,19 @@ describe('approval inbox projection', () => {
         expect(response.status).toBe(400);
         expect(await response.json()).toEqual({ error: 'limit must be an integer from 1 to 100' });
       }
+    });
+  });
+
+  it('refuses an unregistered workspace instead of reading its approvals', async () => {
+    let probed = false;
+    await withServer(async () => {
+      probed = true;
+      return inbox;
+    }, async (baseUrl) => {
+      const response = await fetch(baseUrl + '/api/approvals?workspaceId=ws-unknown');
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'Workspace is not a registered project' });
+      expect(probed).toBe(false);
     });
   });
 

@@ -94,6 +94,7 @@ Returns the pending approval inbox and the bounded decided history for one regis
 
 - **Response `200 OK`**: `{ "available": true, "scope": "approval-inbox", "workspaceId": "...", "inbox": { "pending": [...], "history": [...] } }` with `Cache-Control: no-store`. Pending entries carry only `requestId`, `expiresAt` and the operator `presentation`; history rows carry `requestId`, terminal `state` (`approved`, `denied`, `expired`, `cancelled`, `consumed`), `category`, `goalId`, `effectSummary` and the timestamps.
 - **Response `400`** for a missing, repeated or oversized `workspaceId`, or a `limit` outside `1..100`.
+- **Response `404`** `{ "error": "Workspace is not a registered project" }` when the id is not a registered project, matching the sibling workspace-scoped reads.
 - **Response `503`** `{ "available": false, "scope": "approval-inbox", ... }` when no probe is wired or the store cannot be read. A probe failure degrades this endpoint only.
 - This endpoint decides, cancels, revives, spends and executes nothing, and never returns the frozen action, its fingerprint, the scope or any credential. Printing a pending approval grants no authority; a human decision stays in `unified-mpc approvals decide`.
 

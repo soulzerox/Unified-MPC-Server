@@ -923,6 +923,13 @@ export class ControlPlaneServer {
         }));
         return;
       }
+      // Same registration gate as the sibling workspace-scoped reads: an unknown
+      // workspace id must not read another project's approval ids or effect
+      // summaries, and a removed project must not keep an inbox on the wire.
+      if (!(await this.isRegisteredWorkspace(workspaceId))) {
+        sendJsonError(res, 404, 'Workspace is not a registered project');
+        return;
+      }
       try {
         const inbox = await this.approvalInboxProbe({
           workspaceId,

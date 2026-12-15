@@ -1697,8 +1697,8 @@ describe('durable goal continuation persistence', () => {
       expect(reconciled.value.results).toEqual([
         expect.objectContaining({ goalId: created.value.goalId, disposition: 'reconciled' }),
       ]);
-      // The ids are reported, like every other terminal path: a failed sweep must be
-      // distinguishable from one that matched nothing (#19 §13).
+      // Revoked ids are reported, like every other terminal path (#19 §13). Absence stays
+      // ambiguous: the sweep is best-effort, so a failure reports nothing too.
       expect(reconciled.value.results[0]?.cancelledApprovalIds).toEqual(['approval-reconciled']);
       expect(released).toEqual([`repo-1:${pin.generationId}:${created.value.goalId}`]);
       expect(approvalRevocations).toEqual([{

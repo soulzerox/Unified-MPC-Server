@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   AgentSwarmService,
+  ApprovalRequestService,
   CheckpointService,
   CodexService,
   FileService,
@@ -86,6 +87,7 @@ import {
   AesGcmCheckpointCipher,
   SecretToolSecretStore,
   SqliteAgentSwarmRepository,
+  SqliteApprovalRequestRepository,
   SqliteAuditRepository,
   SqliteCheckpointRepository,
   SqliteDatabase,
@@ -1567,11 +1569,14 @@ export function createStdioMcpRuntime(
     recordSuccessfulMutation: goalRuntimeControlPlane.recordSuccessfulWorkspaceMutation.bind(goalRuntimeControlPlane),
   });
   const goalWorktreeClassifier: { current?: NonNullable<McpApplicationServices['goalWorktrees']> } = {};
+  // #19 §13: goal cancellation revokes the approvals that goal registered.
+  const approvalRequestService = new ApprovalRequestService(new SqliteApprovalRequestRepository(database));
   const goalService = new GoalContinuationService(workspaceRepository, goalRepository, {
     scheduledContinuations: goalRepository,
     workerLiveness: goalMutationFence,
     taskCancellation,
     requestCancellation,
+    approvalCancellation: approvalRequestService,
     goalExecutions: goalRepository,
     executionCancellation: goalRepository,
     runtimeEvents: goalRuntimeControlPlane,

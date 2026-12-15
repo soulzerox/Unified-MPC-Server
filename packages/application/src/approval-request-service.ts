@@ -92,7 +92,7 @@ export type ApprovalLifecycleEvent =
 
 /** Audit sink for lifecycle facts. A failing sink never changes a lifecycle outcome. */
 export interface ApprovalLifecycleEventSink {
-  record(event: ApprovalLifecycleEvent): void;
+  record(event: ApprovalLifecycleEvent): void | Promise<void>;
 }
 
 /**
@@ -263,7 +263,7 @@ export class ApprovalRequestService {
       return null;
     }
     if (created !== true) return null;
-    this.emitRecordEvent('requested', record, input.now);
+    await this.emitRecordEvent('requested', record, input.now);
     return { approvalId: record.id, actionFingerprint: record.actionFingerprint };
   }
 
@@ -280,7 +280,7 @@ export class ApprovalRequestService {
     }
     if (!decided) return false;
     const record = await this.readRecord(id);
-    if (record !== undefined) this.emitRecordEvent(decision, record, now);
+    if (record !== undefined) await this.emitRecordEvent(decision, record, now);
     return true;
   }
 
@@ -302,7 +302,7 @@ export class ApprovalRequestService {
     }
     if (!cancelled) return false;
     const record = await this.readRecord(id);
-    if (record !== undefined) this.emitRecordEvent('cancelled', record, now);
+    if (record !== undefined) await this.emitRecordEvent('cancelled', record, now);
     return true;
   }
 
@@ -331,7 +331,7 @@ export class ApprovalRequestService {
     for (const id of cancelled) {
       if (typeof id !== 'string') continue;
       const record = await this.readRecord(id);
-      if (record !== undefined) this.emitRecordEvent('cancelled', record, now);
+      if (record !== undefined) await this.emitRecordEvent('cancelled', record, now);
     }
     return cancelled;
   }
@@ -383,7 +383,7 @@ export class ApprovalRequestService {
       // Another decider won the row, or the store expired it first.
       return { ok: false, reason: 'not-pending' };
     }
-    this.emitRecordEvent(state, stored, input.now);
+    await this.emitRecordEvent(state, stored, input.now);
     return { ok: true, requestId: stored.id, state };
   }
 
@@ -566,7 +566,7 @@ export class ApprovalRequestService {
     });
     if (result.ok) {
       const record = await this.readRecord(approvalId);
-      if (record !== undefined) this.emitRecordEvent('consumed', record, now);
+      if (record !== undefined) await this.emitRecordEvent('consumed', record, now);
     }
     return result;
   }
@@ -579,16 +579,16 @@ export class ApprovalRequestService {
       return 0;
     }
     if (!Number.isSafeInteger(swept) || swept < 0) return 0;
-    if (swept > 0) this.emit({ type: 'expired', at: now, count: swept });
+    if (swept > 0) await this.emit({ type: 'expired', at: now, count: swept });
     return swept;
   }
 
-  private emitRecordEvent(
+  private async emitRecordEvent(
     type: 'requested' | 'approved' | 'denied' | 'consumed' | 'cancelled',
     record: ApprovalRequestRecord,
     at: number,
-  ): void {
-    this.emit({
+  ): Promise<void> {
+    await this.emit({
       type,
       at,
       approvalId: record.id,
@@ -615,11 +615,11 @@ export class ApprovalRequestService {
     }
   }
 
-  private emit(event: ApprovalLifecycleEvent): void {
+  private async emit(event: ApprovalLifecycleEvent): Promise<void> {
     const sink = this.options.eventSink;
     if (sink === undefined) return;
     try {
-      sink.record(event);
+      await sink.record(event);
     } catch {
       // Audit is best-effort: a failing sink must not change an approval outcome.
     }

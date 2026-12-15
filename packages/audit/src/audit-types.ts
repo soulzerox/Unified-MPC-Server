@@ -144,6 +144,34 @@ export interface PublishAuditSink {
   recordPublish(input: PublishAuditInput): Promise<void>;
 }
 
+/** Structured #19 approval lifecycle facts (§20). Closed non-secret fields only. */
+export type ApprovalAuditAction =
+  | 'approval_requested'
+  | 'approval_approved'
+  | 'approval_denied'
+  | 'approval_expired'
+  | 'approval_cancelled'
+  | 'approval_consumed';
+
+export interface ApprovalAuditInput {
+  readonly timestamp?: string;
+  readonly actorId: string;
+  readonly actorName: string;
+  readonly workspaceId?: string;
+  readonly action: ApprovalAuditAction;
+  readonly approvalId?: string;
+  readonly goalId?: string;
+  readonly category?: string;
+  readonly actionFingerprint?: string;
+  readonly count?: number;
+  readonly resultCode: string;
+  readonly durationMs?: number;
+}
+
+export interface ApprovalAuditSink {
+  recordApproval(input: ApprovalAuditInput): Promise<void>;
+}
+
 export interface McpToolAuditInput {
   readonly timestamp?: string;
   readonly actorId: string;

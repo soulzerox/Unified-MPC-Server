@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   AgentSwarmService,
   ApprovalRequestService,
+  createApprovalAuditEventSink,
   CheckpointService,
   CodexService,
   FileService,
@@ -1575,6 +1576,10 @@ export function createStdioMcpRuntime(
   // the row alone — cancellation is a sweep, so a request admitted just before it
   // could otherwise land after it.
   const approvalRequestService = new ApprovalRequestService(new SqliteApprovalRequestRepository(database), {
+    eventSink: createApprovalAuditEventSink(auditService, {
+      actorId: 'approval-runtime',
+      actorName: 'Unified Approval Runtime',
+    }),
     goalLiveness: {
       async isGoalLive(workspaceId: string, goalId: string): Promise<boolean> {
         const goal = await goalRepository.getById(goalId);

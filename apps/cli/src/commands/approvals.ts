@@ -1,5 +1,6 @@
 import type { ApprovalReplyRefusalReason } from '@unified-mpc/application';
 import { MIN_APPROVAL_OPERATOR_SECRET_LENGTH, appError, err, ok, type Result } from '@unified-mpc/domain';
+import { requestNativeApprovalDialog, type NativeApprovalDialogResult } from '@unified-mpc/mcp-server';
 import { readSecretFromTerminal } from './publish-credential.js';
 
 /**
@@ -10,28 +11,42 @@ import { readSecretFromTerminal } from './publish-credential.js';
  * a transport a human drives, and deliberately not on an MCP tool: an agent
  * must never gain authority by asserting that a user approved something (§2).
  *
- * `decide` additionally requires its standard input to be a terminal and the
- * operator secret enrolled once by `approvals enroll` to be typed there. Those
- * are two different strengths: a caller that allocates a pseudo-terminal gets
- * past the terminal check, while the secret is a value a plain command does not
- * have and is only ever read from a hidden prompt, never from an argument.
+ * `decide` additionally requires its standard input to be a terminal, the
+ * operator secret enrolled once by `approvals enroll` to be typed there, and a
+ * native operating-system approval dialog whose Confirm/Cancel must be chosen.
+ * The terminal and secret are barriers to the ordinary command path and to a
+ * caller that allocates only a pseudo-terminal. The OS dialog has no
+ * controlling-TTY fallback, so allocating a terminal does not satisfy it, but
+ * the desktop session it connects to is supplied by the caller environment
+ * (`DISPLAY`, `WAYLAND_DISPLAY`, authority/session-bus variables), so a caller
+ * that controls its own virtual display or compositor can still satisfy it. It
+ * shows the stored request presentation and the exact reply being recorded
+ * before any store write.
  *
  * What this still does not prove, stated rather than implied:
  *
- * - The *first* enrollment is only terminal-gated. Before an operator enrolls,
- *   a caller that can allocate a pseudo-terminal could enroll its own secret and
- *   then decide.
+ * - The *first* enrollment is only terminal-gated, so a caller that can allocate
+ *   a pseudo-terminal could enroll its own secret. Enrollment alone grants
+ *   nothing, but a caller that can also start or point at its own display,
+ *   authority or session bus and confirm its own dialog can decide without the
+ *   operator's desktop session.
  * - The credential is one ordinary settings row, so a caller that can already
  *   write workspace state can overwrite or delete it; a deleted row reads as
  *   "nothing enrolled" and enrolls again unauthenticated. Rotation through this
  *   command is gated on the current secret; the row itself is not.
- * - An operator who shares the secret, or a caller that can read the operator's
- *   keystrokes, can decide.
+ * - The OS dialog is a user gesture in whatever desktop session the caller
+ *   connects it to, not proof of the operator's desktop or physical presence: a
+ *   caller with control of that display session (GUI automation, accessibility
+ *   tools, a virtual X/Wayland display) or one that reads the operator's
+ *   keystrokes and shares the secret can still decide. The helper is resolved
+ *   only from fixed system executable paths with a minimal sanitized
+ *   environment, not from the caller's PATH or loader variables, and asks for
+ *   Confirm/Cancel for the displayed decision rather than reusing the request's
+ *   Approve/Deny labels.
  *
  * This is a barrier to the ordinary command path and to an agent that can only
- * run commands, not a boundary against a caller with write access to the
- * workspace. Closing that needs an identity source outside this process (a
- * different OS user, or a host gesture), which no local argument can supply.
+ * run commands, not a boundary against a caller with write access to workspace
+ * state or control of a display session.
  *
  * A decision is still not execution: the exact-action gate spends the record
  * once, against the frozen fingerprint, before anything runs, and no production
@@ -115,6 +130,64 @@ export const APPROVAL_OPERATOR_CURRENT_PROMPT = 'Current operator secret: ';
 
 /** One settings row holds the salted hash; the secret itself is never stored. */
 export const APPROVAL_OPERATOR_CREDENTIAL_SETTING_KEY = 'approvals.operator_credential.v1';
+
+export interface ApprovalDecisionConfirmationInput {
+  readonly workspaceId: string;
+  readonly reply: string;
+  readonly requestId: string;
+  readonly decision: 'approve' | 'deny';
+  /** The stored request's plain-language explanation, as the list surface prints it. */
+  readonly presentation: string;
+}
+
+export type ApprovalDecisionConfirmationDialog = (message: string) => Promise<NativeApprovalDialogResult>;
+
+export function formatApprovalDecisionDialogMessage(input: ApprovalDecisionConfirmationInput): string {
+  const decision = input.decision === 'approve' ? 'Approve' : 'Deny';
+  return [
+    'Unified MPC approval decision',
+    '',
+    `Workspace: ${input.workspaceId}`,
+    `Decision: ${decision} ${input.requestId}`,
+    `Typed reply: ${input.reply}`,
+    '',
+    'Confirm only if you intend to record this exact decision for this workspace.',
+    '',
+    'Pending request:',
+    input.presentation,
+  ].join('\n');
+}
+
+/**
+ * Require one native OS dialog gesture before a decision is recorded. No TTY
+ * fallback exists here: a denied dialog refuses, and an unavailable desktop
+ * refuses rather than treating a terminal as a human gesture.
+ */
+export async function confirmApprovalDecisionWithOperatingSystemDialog(
+  input: ApprovalDecisionConfirmationInput,
+  options: { readonly requestDialog?: ApprovalDecisionConfirmationDialog } = {},
+): Promise<Result<void>> {
+  const requestDialog = options.requestDialog
+    ?? ((message: string): Promise<NativeApprovalDialogResult> =>
+      requestNativeApprovalDialog(message, { confirmLabel: 'Confirm', cancelLabel: 'Cancel' }));
+  let result: NativeApprovalDialogResult;
+  try {
+    result = await requestDialog(formatApprovalDecisionDialogMessage(input));
+  } catch {
+    result = 'unavailable';
+  }
+  if (result === 'approved') return ok(undefined);
+  if (result === 'denied') {
+    return err(appError(
+      'PERMISSION_DENIED',
+      'The operating-system approval dialog was declined. Nothing was decided.',
+    ));
+  }
+  return err(appError(
+    'PERMISSION_DENIED',
+    'No operating-system approval dialog is available, so this decision has no desktop user gesture behind it. Nothing was decided.',
+  ));
+}
 
 /**
  * Presence gate for one decision. A terminal on standard input is the only

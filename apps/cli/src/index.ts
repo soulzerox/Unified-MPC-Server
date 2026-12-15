@@ -9,6 +9,7 @@ import {
   createApprovalOperatorCredential,
   err,
   ok,
+  parseApprovalDecisionReply,
   parseApprovalOperatorCredential,
   serializeApprovalOperatorCredential,
   evaluateApprovalOperatorSecret,
@@ -133,11 +134,13 @@ import {
   APPROVAL_OPERATOR_SECRET_PROMPT,
   approvalDecisionRefusalMessage,
   approvalDecisionTerminalRefusal,
+  confirmApprovalDecisionWithOperatingSystemDialog,
   formatApprovalHistory,
   formatPendingApprovals,
   parseApprovalsArgs,
   processHasInteractiveTerminal,
   readOperatorSecretFromTerminal,
+  type ApprovalDecisionConfirmationInput,
   type ApprovalsCommand,
   type DecidedApprovalRow,
   type HistoryApprovalRow,
@@ -446,6 +449,12 @@ export interface CliDependencies {
   isInteractiveTerminal?(): boolean;
   /** Hidden read of one operator secret. Absent, the terminal itself is prompted. */
   readOperatorSecret?(prompt: string): Promise<Result<string>>;
+  /**
+   * Native OS dialog gesture confirming the exact pending request before a
+   * decision is recorded. Absent, the platform dialog is requested with no
+   * controlling-TTY fallback.
+   */
+  confirmApprovalDecision?(input: ApprovalDecisionConfirmationInput): Promise<Result<void>>;
   toolsList?(): Promise<readonly ToolSummary[]> | readonly ToolSummary[];
   toolsCall?(name: string, args: Record<string, unknown>): Promise<Result<unknown>>;
   gateCheck?(command: GateCheckCommand): Promise<Result<{ readonly lines: readonly string[]; readonly exitCode: number }>>;
@@ -1119,14 +1128,65 @@ Commands:
         writeError(APPROVAL_DECISION_SECRET_REFUSED);
         return 1;
       }
+      if (dependencies.approvalsList === undefined) {
+        writeError('Approval store is not available');
+        return 1;
+      }
+      let pendingRows: readonly PendingApprovalRow[];
+      try {
+        const listed = await dependencies.approvalsList({ workspaceId: parsed.value.workspaceId });
+        if (!listed.ok) {
+          writeError(listed.error.message);
+          return 1;
+        }
+        pendingRows = listed.value;
+      } catch (error) {
+        writeError(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+      const parsedReply = parseApprovalDecisionReply(
+        parsed.value.reply,
+        pendingRows.map((row) => row.requestId),
+      );
+      if (parsedReply.kind !== 'decision') {
+        writeError(approvalDecisionRefusalMessage(parsedReply.reason));
+        return 1;
+      }
+      const pending = pendingRows.find((row) => row.requestId === parsedReply.requestId);
+      if (pending === undefined) {
+        writeError(approvalDecisionRefusalMessage('unknown-request'));
+        return 1;
+      }
+      // User gesture last, once identity, pending state and target are known:
+      // the native dialog shows this exact request and reply and has no TTY
+      // fallback. Its desktop session comes from the caller environment, so
+      // this raises the cost of the ordinary command path rather than proving
+      // the operator's desktop.
+      const confirmation = await (
+        dependencies.confirmApprovalDecision ?? confirmApprovalDecisionWithOperatingSystemDialog
+      )({
+        workspaceId: parsed.value.workspaceId,
+        reply: parsed.value.reply,
+        requestId: parsedReply.requestId,
+        decision: parsedReply.decision,
+        presentation: pending.presentation,
+      });
+      if (!confirmation.ok) {
+        writeError(confirmation.error.message);
+        return 1;
+      }
       if (dependencies.approvalsDecide === undefined) {
         writeError('Approval store is not available');
         return 1;
       }
+      // Bind the write to the request the dialog actually showed: an id-less
+      // reply could otherwise re-resolve to a different sole pending request if
+      // the confirmed one disappeared while the dialog was open.
+      const confirmedReply = `${parsedReply.decision === 'approve' ? 'Approve' : 'Deny'} ${parsedReply.requestId}`;
       try {
         const decided = await dependencies.approvalsDecide({
           workspaceId: parsed.value.workspaceId,
-          reply: parsed.value.reply,
+          reply: confirmedReply,
         });
         if (!decided.ok) {
           writeError(decided.error.message);

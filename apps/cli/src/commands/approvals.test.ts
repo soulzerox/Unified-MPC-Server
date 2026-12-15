@@ -26,6 +26,8 @@ import {
 import {
   approvalDecisionRefusalMessage,
   approvalDecisionTerminalRefusal,
+  confirmApprovalDecisionWithOperatingSystemDialog,
+  formatApprovalDecisionDialogMessage,
   formatApprovalHistory,
   formatPendingApprovals,
   parseApprovalsArgs,
@@ -296,6 +298,7 @@ describe('approvals command against the real ledger', () => {
       // override these two to prove the refusals.
       approvalsOperatorCredential: () => enrolledCredential(),
       readOperatorSecret: async (): Promise<Result<string>> => ok(OPERATOR_SECRET),
+      confirmApprovalDecision: async (): Promise<Result<void>> => ok(undefined),
       approvalsEnroll: (): Result<void> => ok(undefined),
     };
   }
@@ -319,14 +322,97 @@ describe('approvals command against the real ledger', () => {
       expect(listed).toContain('Approve ap-cli-1');
 
       output.length = 0;
+      const confirmations: Array<Parameters<NonNullable<CliDependencies['confirmApprovalDecision']>>[0]> = [];
       expect(await runCli(
         ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Approve ap-cli-1'],
-        { ...dependencies(service), write, writeError: write },
+        {
+          ...dependencies(service),
+          confirmApprovalDecision: async (input): Promise<Result<void>> => {
+            confirmations.push(input);
+            return ok(undefined);
+          },
+          write,
+          writeError: write,
+        },
       )).toBe(0);
       expect(output.join('\n')).toBe('approved ap-cli-1');
+      expect(confirmations).toHaveLength(1);
+      expect(confirmations[0]).toMatchObject({
+        workspaceId: WORKSPACE,
+        reply: 'Approve ap-cli-1',
+        requestId: 'ap-cli-1',
+        decision: 'approve',
+      });
+      expect(confirmations[0]?.presentation).toContain('Deletes dist/a.js inside the workspace.');
 
       const stored = await new SqliteApprovalRequestRepository(database).getById('ap-cli-1');
       expect(stored).toMatchObject({ state: 'approved' });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('records a Deny reply only after the dialog confirms the displayed denial', async () => {
+    const { database, service } = await openLedger();
+    try {
+      expect(await service.requestApproval(createInput(Date.now()))).not.toBeNull();
+      const output: string[] = [];
+      let dialogMessage: string | undefined;
+      let confirmationInput: Parameters<NonNullable<CliDependencies['confirmApprovalDecision']>>[0] | undefined;
+      const code = await runCli(
+        ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Deny ap-cli-1'],
+        {
+          ...dependencies(service),
+          confirmApprovalDecision: async (input): Promise<Result<void>> => {
+            confirmationInput = input;
+            return confirmApprovalDecisionWithOperatingSystemDialog(input, {
+              requestDialog: async (message) => {
+                dialogMessage = message;
+                return 'approved';
+              },
+            });
+          },
+          write: (text: string): void => { output.push(text); },
+          writeError: (text: string): void => { output.push(text); },
+        },
+      );
+      expect(code).toBe(0);
+      expect(confirmationInput?.decision).toBe('deny');
+      expect(dialogMessage).toContain('Decision: Deny ap-cli-1');
+      expect(dialogMessage).toContain('Typed reply: Deny ap-cli-1');
+      expect(output.join('\n')).toBe('denied ap-cli-1');
+      expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
+        .toMatchObject({ state: 'denied' });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('binds the post-dialog write to the shown request id when the reply omitted it', async () => {
+    const { database, service } = await openLedger();
+    try {
+      expect(await service.requestApproval(createInput(Date.now()))).not.toBeNull();
+      const output: string[] = [];
+      const code = await runCli(
+        ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Approve'],
+        {
+          ...dependencies(service),
+          confirmApprovalDecision: async (input): Promise<Result<void>> => {
+            expect(input.requestId).toBe('ap-cli-1');
+            expect(input.reply).toBe('Approve');
+            // Race: confirmed request disappears and another becomes the sole pending row.
+            expect(await service.cancelApproval(WORKSPACE, 'ap-cli-1', Date.now())).toBe(true);
+            expect(await service.requestApproval(createInput(Date.now(), { id: 'ap-cli-2' }))).not.toBeNull();
+            return ok(undefined);
+          },
+          write: (text: string): void => { output.push(text); },
+          writeError: (text: string): void => { output.push(text); },
+        },
+      );
+      expect(code).toBe(1);
+      expect(output.join('\n')).toContain('not pending in this workspace');
+      expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-2'))
+        .toMatchObject({ state: 'pending' });
     } finally {
       database.close();
     }
@@ -377,11 +463,21 @@ describe('approvals command against the real ledger', () => {
       await service.requestApproval(createInput(Date.now()));
       const output: string[] = [];
       const write = (text: string): void => { output.push(text); };
+      let confirmations = 0;
       const code = await runCli(
         ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'yes go ahead'],
-        { ...dependencies(service), write, writeError: write },
+        {
+          ...dependencies(service),
+          confirmApprovalDecision: async (): Promise<Result<void>> => {
+            confirmations += 1;
+            return ok(undefined);
+          },
+          write,
+          writeError: write,
+        },
       );
       expect(code).toBe(1);
+      expect(confirmations).toBe(0);
       expect(output.join('\n')).toContain('not a decision command');
       expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
         .toMatchObject({ state: 'pending' });
@@ -443,6 +539,39 @@ describe('approvals command against the real ledger', () => {
       } else {
         expect(code).toBe(1);
         expect(output.join('\n')).toContain('interactive terminal');
+        expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
+          .toMatchObject({ state: 'pending' });
+      }
+    } finally {
+      database.close();
+    }
+  });
+
+  it('refuses to record a decision when the operating-system dialog is declined or unavailable', async () => {
+    const { database, service } = await openLedger();
+    try {
+      await service.requestApproval(createInput(Date.now()));
+      for (const result of ['denied', 'unavailable'] as const) {
+        const output: string[] = [];
+        const write = (text: string): void => { output.push(text); };
+        let decided = 0;
+        const code = await runCli(
+          ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Approve ap-cli-1'],
+          {
+            ...dependencies(service),
+            confirmApprovalDecision: async (input): Promise<Result<void>> =>
+              confirmApprovalDecisionWithOperatingSystemDialog(input, { requestDialog: async () => result }),
+            approvalsDecide: async (): Promise<Result<{ requestId: string; state: 'approved' | 'denied' }>> => {
+              decided += 1;
+              return ok({ requestId: 'ap-cli-1', state: 'approved' });
+            },
+            write,
+            writeError: write,
+          },
+        );
+        expect(code, result).toBe(1);
+        expect(decided, result).toBe(0);
+        expect(output.join('\n')).toContain(result === 'denied' ? 'declined' : 'No operating-system approval dialog');
         expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
           .toMatchObject({ state: 'pending' });
       }
@@ -829,5 +958,60 @@ describe('approvals decide presence gate', () => {
     expect(processHasInteractiveTerminal({ isTTY: true })).toBe(true);
     expect(processHasInteractiveTerminal({ isTTY: false })).toBe(false);
     expect(processHasInteractiveTerminal({})).toBe(false);
+  });
+});
+
+describe('approvals decide operating-system gesture', () => {
+  const input = {
+    workspaceId: 'ws-1',
+    reply: 'Approve ap-1',
+    requestId: 'ap-1',
+    decision: 'approve' as const,
+    presentation: 'Approval required — ap-1\nDeletes dist/a.js.',
+  };
+
+  it('formats the dialog message with the exact workspace, reply and request presentation', () => {
+    const message = formatApprovalDecisionDialogMessage(input);
+    expect(message).toContain('Workspace: ws-1');
+    expect(message).toContain('Decision: Approve ap-1');
+    expect(message).toContain('Typed reply: Approve ap-1');
+    expect(message).toContain('Deletes dist/a.js.');
+
+    const denial = formatApprovalDecisionDialogMessage({
+      ...input,
+      reply: 'Deny ap-1',
+      decision: 'deny',
+    });
+    expect(denial).toContain('Decision: Deny ap-1');
+    expect(denial).toContain('Typed reply: Deny ap-1');
+    expect(denial).not.toContain('Decision: Approve');
+  });
+
+  it('accepts only an approved native dialog, and fails closed on denial, unavailability or throw', async () => {
+    let shown: string | undefined;
+    const approved = await confirmApprovalDecisionWithOperatingSystemDialog(input, {
+      requestDialog: async (message) => {
+        shown = message;
+        return 'approved';
+      },
+    });
+    expect(approved).toEqual(ok(undefined));
+    expect(shown).toContain(input.presentation);
+
+    for (const result of ['denied', 'unavailable'] as const) {
+      const refused = await confirmApprovalDecisionWithOperatingSystemDialog(input, {
+        requestDialog: async () => result,
+      });
+      expect(refused.ok).toBe(false);
+      if (refused.ok) throw new Error('unreachable');
+      expect(refused.error.code).toBe('PERMISSION_DENIED');
+      expect(refused.error.message).toContain('Nothing was decided.');
+    }
+    const thrown = await confirmApprovalDecisionWithOperatingSystemDialog(input, {
+      requestDialog: async () => { throw new Error('desktop failed'); },
+    });
+    expect(thrown.ok).toBe(false);
+    if (thrown.ok) throw new Error('unreachable');
+    expect(thrown.error.message).toContain('No operating-system approval dialog');
   });
 });

@@ -3,6 +3,7 @@ import type { HostMutationApprovalRequest } from './tool-registry.js';
 import {
   createTrustedHostMutationApprovalProvider,
   formatHostMutationApprovalMessage,
+  requestNativeApprovalDialog,
   type HostApprovalCommandRequest,
   type HostApprovalCommandResult,
 } from './trusted-host-approval.js';
@@ -51,7 +52,7 @@ describe('trusted host exact-action approval', () => {
 
     await expect(provider(request)).resolves.toBe(false);
     expect(commands).toHaveLength(1);
-    expect(commands[0]?.command).toBe('zenity');
+    expect(commands[0]?.command).toBe('/usr/bin/zenity');
     expect(commands[0]?.args).toContain('--question');
     expect(ttyPrompt).not.toHaveBeenCalled();
   });
@@ -74,7 +75,12 @@ describe('trusted host exact-action approval', () => {
     });
 
     await expect(provider(request)).resolves.toBe(true);
-    expect(commands.map((entry) => entry.command)).toEqual(['zenity', 'kdialog']);
+    expect(commands.map((entry) => entry.command)).toEqual([
+      '/usr/bin/zenity',
+      '/bin/zenity',
+      '/usr/bin/kdialog',
+      '/bin/kdialog',
+    ]);
     expect(ttyPrompt).toHaveBeenCalledTimes(1);
   });
 
@@ -89,7 +95,7 @@ describe('trusted host exact-action approval', () => {
       ttyPrompt: async () => false,
     });
     await expect(macProvider(request)).resolves.toBe(true);
-    expect(macCommands[0]?.command).toBe('osascript');
+    expect(macCommands[0]?.command).toBe('/usr/bin/osascript');
 
     const windowsCommands: HostApprovalCommandRequest[] = [];
     const windowsProvider = createTrustedHostMutationApprovalProvider({
@@ -101,7 +107,7 @@ describe('trusted host exact-action approval', () => {
       ttyPrompt: async () => false,
     });
     await expect(windowsProvider(request)).resolves.toBe(true);
-    expect(windowsCommands[0]?.command).toBe('powershell.exe');
+    expect(windowsCommands[0]?.command).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
   });
 
   it('fails closed when no trusted human approval surface is available', async () => {
@@ -197,6 +203,91 @@ describe('trusted host exact-action approval', () => {
     await expect(provider(request)).resolves.toBe(true);
     await expect(provider({ ...request, summary: 'another exact action' })).resolves.toBe(true);
     expect(runCommand).toHaveBeenCalledTimes(2);
+  });
+
+  it('exposes a native dialog with no TTY fallback, mapping explicit denial and unavailable desktop to refusal', async () => {
+    await expect(requestNativeApprovalDialog('Approve exact action', {
+      platform: 'linux',
+      environment: {},
+      runCommand: async () => ({ status: 'approved' }),
+    })).resolves.toBe('unavailable');
+
+    await expect(requestNativeApprovalDialog('Approve exact action', {
+      platform: 'linux',
+      environment: { DISPLAY: ':0' },
+      runCommand: async (command) => {
+        expect(command.command).toBe('/usr/bin/zenity');
+        return { status: 'approved' };
+      },
+    })).resolves.toBe('approved');
+
+    await expect(requestNativeApprovalDialog('Approve exact action', {
+      platform: 'linux',
+      environment: { DISPLAY: ':0' },
+      runCommand: async () => ({ status: 'denied' }),
+    })).resolves.toBe('denied');
+
+    await expect(requestNativeApprovalDialog('Approve exact action', {
+      platform: 'linux',
+      environment: { DISPLAY: ':0' },
+      runCommand: async () => { throw new Error('spawn failed'); },
+    })).resolves.toBe('unavailable');
+  });
+
+  it('resolves the native dialog from trusted system paths with a sanitized environment and explicit labels', async () => {
+    const captured: HostApprovalCommandRequest[] = [];
+    await expect(requestNativeApprovalDialog('Confirm decision', {
+      platform: 'linux',
+      environment: {
+        DISPLAY: ':0',
+        PATH: '/tmp/attacker-bin',
+        LD_PRELOAD: '/tmp/attacker.so',
+        DYLD_INSERT_LIBRARIES: '/tmp/attacker.dylib',
+        SECRET_TOKEN: 'must-not-be-passed',
+      },
+      confirmLabel: 'Confirm',
+      cancelLabel: 'Cancel',
+      runCommand: async (command) => {
+        captured.push(command);
+        return { status: 'approved' };
+      },
+    })).resolves.toBe('approved');
+
+    const linuxCommand = captured[0];
+    expect(linuxCommand?.command).toBe('/usr/bin/zenity');
+    expect(linuxCommand?.args).toContain('--ok-label=Confirm');
+    expect(linuxCommand?.args).toContain('--cancel-label=Cancel');
+    expect(linuxCommand?.environment?.PATH).toBe('/usr/bin:/bin:/usr/sbin:/sbin');
+    expect(linuxCommand?.environment?.LD_PRELOAD).toBeUndefined();
+    expect(linuxCommand?.environment?.DYLD_INSERT_LIBRARIES).toBeUndefined();
+    expect(linuxCommand?.environment?.SECRET_TOKEN).toBeUndefined();
+
+    const windowsCommands: HostApprovalCommandRequest[] = [];
+    await expect(requestNativeApprovalDialog('Confirm decision', {
+      platform: 'win32',
+      environment: {
+        SystemRoot: 'D:\\Windows',
+        WINDIR: 'D:\\Windows',
+        ProgramFiles: 'D:\\Program Files',
+        PATH: 'D:\\attacker-bin',
+        LD_PRELOAD: '/tmp/attacker.so',
+      },
+      runCommand: async (command) => {
+        windowsCommands.push(command);
+        return command.command.includes('WindowsPowerShell')
+          ? { status: 'unavailable' }
+          : { status: 'approved' };
+      },
+    })).resolves.toBe('approved');
+    expect(windowsCommands.map((command) => command.command)).toEqual([
+      'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
+    ]);
+    for (const command of windowsCommands) {
+      expect(command.environment?.SystemRoot).toBe('C:\\Windows');
+      expect(command.environment?.PATH).toBe('C:\\Windows\\System32;C:\\Windows');
+      expect(command.environment?.LD_PRELOAD).toBeUndefined();
+    }
   });
 
   it('renders session-lifetime automation approval boundaries clearly', () => {

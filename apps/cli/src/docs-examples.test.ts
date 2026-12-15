@@ -67,6 +67,8 @@ interface ExampleExpectation {
   readonly kind: CliCommand['kind'];
   /** Dependency method a correct dispatch calls exactly once. */
   readonly dispatch: string;
+  /** Dependencies a command must read before its dispatch dependency, in order. */
+  readonly beforeDispatch?: readonly string[];
 }
 
 /**
@@ -85,7 +87,7 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc web(?:\s|$)/, kind: 'web', dispatch: 'web' },
   { pattern: /^unified-mpc approvals list(?:\s|$)/, kind: 'approvals-list', dispatch: 'approvalsList' },
   { pattern: /^unified-mpc approvals history(?:\s|$)/, kind: 'approvals-history', dispatch: 'approvalsHistory' },
-  { pattern: /^unified-mpc approvals decide(?:\s|$)/, kind: 'approvals-decide', dispatch: 'approvalsDecide' },
+  { pattern: /^unified-mpc approvals decide(?:\s|$)/, kind: 'approvals-decide', dispatch: 'approvalsDecide', beforeDispatch: ['approvalsList'] },
   { pattern: /^unified-mpc approvals enroll(?:\s|$)/, kind: 'approvals-enroll', dispatch: 'approvalsEnroll' },
   { pattern: /^unified-mpc tools list(?:\s|$)/, kind: 'tools-list', dispatch: 'toolsList' },
   { pattern: /^unified-mpc tools call(?:\s|$)/, kind: 'tools-call', dispatch: 'toolsCall' },
@@ -209,7 +211,11 @@ function replayDependencies(calls: string[]): CliDependencies {
     },
     approvalsList: async (): Promise<Result<readonly PendingApprovalRow[]>> => {
       calls.push('approvalsList');
-      return ok([]);
+      return ok([{
+        requestId: 'ap_7f2c',
+        expiresAt: Date.now() + 900_000,
+        presentation: 'Approval required — ap_7f2c\nApprove ap_7f2c\nDeny ap_7f2c',
+      }]);
     },
     approvalsHistory: async (): Promise<Result<readonly HistoryApprovalRow[]>> => {
       calls.push('approvalsHistory');
@@ -225,6 +231,7 @@ function replayDependencies(calls: string[]): CliDependencies {
     isInteractiveTerminal: () => true,
     approvalsOperatorCredential: () => DOCUMENTED_OPERATOR_CREDENTIAL,
     readOperatorSecret: async (): Promise<Result<string>> => ok(DOCUMENTED_OPERATOR_SECRET),
+    confirmApprovalDecision: async (): Promise<Result<void>> => ok(undefined),
     approvalsEnroll: (): Result<void> => {
       calls.push('approvalsEnroll');
       return ok(undefined);
@@ -590,7 +597,10 @@ describe('documented CLI examples (semantic replay)', () => {
 
           expect(stderr, `stderr for ${example}`).toEqual([]);
           expect(exitCode, `exit code for ${example}`).toBe(0);
-          expect(calls, `dispatch for ${example}`).toEqual([expectation.dispatch]);
+          expect(calls, `dispatch for ${example}`).toEqual([
+            ...(expectation.beforeDispatch ?? []),
+            expectation.dispatch,
+          ]);
           expect(stdout.length, `output for ${example}`).toBeGreaterThan(0);
         });
       }

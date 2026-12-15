@@ -566,6 +566,35 @@ describe('approvals command against the real ledger', () => {
     }
   });
 
+  it('reports an unreadable credential row as a refusal instead of a fatal error', async () => {
+    const { database, service } = await openLedger();
+    try {
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      let prompted = 0;
+      const code = await runCli(
+        ['approvals', 'enroll'],
+        {
+          ...dependencies(service),
+          approvalsOperatorCredential: (): string | null => {
+            throw new Error('storage identity unavailable');
+          },
+          readOperatorSecret: async (): Promise<Result<string>> => {
+            prompted += 1;
+            return ok(OPERATOR_SECRET);
+          },
+          write,
+          writeError: write,
+        },
+      );
+      expect(code).toBe(1);
+      expect(prompted).toBe(0);
+      expect(output.join('\n')).toContain('operator credential could not be read');
+    } finally {
+      database.close();
+    }
+  });
+
   it('treats an unreadable credential row as a first enrollment, as documented', async () => {
     const { database, service } = await openLedger();
     try {

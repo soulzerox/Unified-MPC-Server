@@ -54,6 +54,20 @@ describe('approval operator credential (#19 §15)', () => {
       hashB64: 'b',
       cost: { N: 2_000_000, r: 8, p: 1 },
     }))).toBeNull();
+    // scrypt rejects these triples outright, so a parsed row would refuse every
+    // decision and block rotation: both must read as no credential.
+    for (const cost of [
+      { N: 1_000, r: 8, p: 1 },
+      { N: 1_048_576, r: 1, p: 1 },
+      { N: 1_048_576, r: 32, p: 1 },
+    ]) {
+      expect(parseApprovalOperatorCredential(JSON.stringify({
+        version: 1,
+        saltB64: 'a',
+        hashB64: 'b',
+        cost,
+      }))).toBeNull();
+    }
     // A truncated salt or hash can never verify, so it must read as no credential
     // at all; otherwise `decide` refuses forever and rotation cannot replace it.
     const credential = createApprovalOperatorCredential(SECRET);

@@ -95,6 +95,12 @@ export function parseApprovalOperatorCredential(raw: string | null | undefined):
   // Bound the work a stored document can ask for, so a tampered row cannot turn
   // one decision into an unbounded scrypt run.
   if (N > 1_048_576 || r > 32 || p > 16) return null;
+  // scrypt itself refuses a non-power-of-two N and any triple whose 128*N*r
+  // exceeds the memory ceiling. A parsed row that cannot derive would refuse
+  // every decision and also block the rotation that could replace it, so it reads
+  // as no credential at all, like the wrong-length case below.
+  if ((N & (N - 1)) !== 0) return null;
+  if (128 * N * r >= SCRYPT_MAXMEM) return null;
   // A salt or hash of the wrong length can never verify. Reading it as a
   // credential would lock `decide` and block the gated rotation path with no CLI
   // recovery, so it is "no credential at all": the documented first-enrollment path.

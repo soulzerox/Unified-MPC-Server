@@ -12,6 +12,7 @@ import {
   parseApprovalOperatorCredential,
   serializeApprovalOperatorCredential,
   verifyApprovalOperatorSecret,
+  type ApprovalOperatorCredential,
   type GoalRuntimeProjection,
   type Result,
 } from '@unified-mpc/domain';
@@ -1003,7 +1004,8 @@ Commands:
       // replace an enrolled credential. The row itself is still ordinary
       // settings state: a caller that can write the database can overwrite or
       // delete it, and a missing row is read as a first enrollment.
-      const enrolled = parseApprovalOperatorCredential(dependencies.approvalsOperatorCredential?.() ?? null);
+      const enrolled = readStoredApprovalOperatorCredential(dependencies, writeError);
+      if (enrolled === undefined) return 1;
       if (enrolled !== null) {
         const current = await readSecret(APPROVAL_OPERATOR_CURRENT_PROMPT);
         if (!current.ok) {
@@ -1062,7 +1064,8 @@ Commands:
       }
       // Identity next: a terminal is not a human, so the enrolled secret is the
       // part an automated caller does not have.
-      const credential = parseApprovalOperatorCredential(dependencies.approvalsOperatorCredential?.() ?? null);
+      const credential = readStoredApprovalOperatorCredential(dependencies, writeError);
+      if (credential === undefined) return 1;
       if (credential === null) {
         writeError(APPROVAL_DECISION_ENROLMENT_REQUIRED);
         return 1;
@@ -1141,8 +1144,24 @@ Commands:
   }
 }
 
-function parseWorkspaceArgs(args: readonly string[]): Result<CliCommand> {
-  if (args[1] === 'add' && args.length === 3 && args[2] !== undefined) return ok({ kind: 'workspace-add', rootPath: args[2] });
+/**
+ * The stored credential, `null` when nothing is enrolled or the row is
+ * unreadable, or `undefined` when reading it failed and was reported. A storage
+ * failure is a refusal here, not an escaping fatal CLI error.
+ */
+function readStoredApprovalOperatorCredential(
+  dependencies: CliDependencies,
+  writeError: (text: string) => void,
+): ApprovalOperatorCredential | null | undefined {
+  try {
+    return parseApprovalOperatorCredential(dependencies.approvalsOperatorCredential?.() ?? null);
+  } catch (error) {
+    writeError(`The operator credential could not be read (${error instanceof Error ? error.message : String(error)}). Nothing was read.`);
+    return undefined;
+  }
+}
+
+function parseWorkspaceArgs(args: readonly string[]): Result<CliCommand> {  if (args[1] === 'add' && args.length === 3 && args[2] !== undefined) return ok({ kind: 'workspace-add', rootPath: args[2] });
   if (args[1] === 'list' && args.length === 2) return ok({ kind: 'workspace-list' });
   if (args[1] === 'active' && args.length === 2) return ok({ kind: 'workspace-active' });
   if (args[1] === 'activate' && args.length === 3 && args[2] !== undefined) return ok({ kind: 'workspace-activate', workspaceReference: args[2] });

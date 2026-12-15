@@ -180,4 +180,40 @@ describe('AuditService', () => {
     });
     expect(JSON.stringify(repository.events)).not.toContain('secret');
   });
+
+  it('records approval lifecycle facts with closed identity metadata only', async () => {
+    const repository = new MemoryAuditRepository();
+    const service = new AuditService(repository);
+    await service.recordApproval({
+      timestamp: '2026-12-15T08:00:00.000Z',
+      actorId: 'approval-runtime', actorName: 'Unified Approval Runtime',
+      workspaceId: 'workspace-1', action: 'approval_requested',
+      approvalId: 'ap-1', goalId: 'goal-1', category: 'DESTRUCTIVE_FILE',
+      actionFingerprint: `sha256:${'a'.repeat(64)}`, resultCode: 'REQUESTED',
+    });
+    await service.recordApproval({
+      timestamp: '2026-12-15T08:05:00.000Z',
+      actorId: 'approval-runtime', actorName: 'Unified Approval Runtime',
+      action: 'approval_expired', count: 3, resultCode: 'EXPIRED',
+    });
+
+    expect(repository.events[0]).toMatchObject({
+      timestamp: '2026-12-15T08:00:00.000Z',
+      action: 'approval_requested',
+      workspaceId: 'workspace-1',
+      targetSummary: 'workspace=workspace-1 approval=ap-1',
+      resultCode: 'REQUESTED',
+      durationMs: 0,
+      metadata: {
+        approvalId: 'ap-1', goalId: 'goal-1', category: 'DESTRUCTIVE_FILE',
+        actionFingerprint: `sha256:${'a'.repeat(64)}`,
+      },
+    });
+    expect(repository.events[1]).toMatchObject({
+      action: 'approval_expired',
+      resultCode: 'EXPIRED',
+      metadata: { count: 3 },
+    });
+    expect(repository.events[1]?.targetSummary).toBeUndefined();
+  });
 });

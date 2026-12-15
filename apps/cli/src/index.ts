@@ -31,7 +31,7 @@ import {
   type StructuralQueryRequest,
 } from '@unified-mpc/code-intelligence';
 import { formatCodexDiscoveryError, type CodexDiscoveryResult } from '@unified-mpc/codex';
-import { ApprovalRequestService, DoctorService, WorkspaceSelectionService, createGoalWorktreeRemovalPreviewPort, goalCompletionWorktreeBlockers, type DoctorProbes, type DoctorReport, type WorkspaceSelectionSnapshot } from '@unified-mpc/application';
+import { ApprovalRequestService, DoctorService, WorkspaceSelectionService, createApprovalAuditEventSink, createGoalWorktreeRemovalPreviewPort, goalCompletionWorktreeBlockers, type DoctorProbes, type DoctorReport, type WorkspaceSelectionSnapshot } from '@unified-mpc/application';
 import {
   advanceRevisionFromGit,
   ArtifactQuarantineStore,
@@ -1551,7 +1551,12 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
   let approvalService: ApprovalRequestService | undefined;
   const getApprovalService = (): ApprovalRequestService => {
     if (approvalService === undefined) {
-      approvalService = new ApprovalRequestService(new SqliteApprovalRequestRepository(getWorkspaceState().database));
+      approvalService = new ApprovalRequestService(new SqliteApprovalRequestRepository(getWorkspaceState().database), {
+        eventSink: createApprovalAuditEventSink(getAuditService(), {
+          actorId: 'cli',
+          actorName: 'Unified-MPC CLI',
+        }),
+      });
     }
     return approvalService;
   };

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { codexInstructionSummary, decodeActivityTargetReference, redactActivityTargetDetail, Redactor } from './redactor.js';
 import type {
+  ApprovalAuditInput,
   AuditEvent,
   AuditEventInput,
   AuditEventRepository,
@@ -78,6 +79,32 @@ export class AuditService {
     });
   }
 
+  /**
+   * Record one #19 approval lifecycle fact. Metadata is a closed list of
+   * identity/classification fields; the frozen action and human summaries never
+   * enter this input, so the audit ledger cannot become a second approval store.
+   */
+  public recordApproval(input: ApprovalAuditInput): Promise<void> {
+    const targetSummary = approvalTargetSummary(input);
+    return this.record({
+      ...(input.timestamp === undefined ? {} : { timestamp: input.timestamp }),
+      actorId: input.actorId,
+      actorName: input.actorName,
+      ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
+      action: input.action,
+      ...(targetSummary === undefined ? {} : { targetSummary }),
+      resultCode: input.resultCode,
+      durationMs: input.durationMs ?? 0,
+      metadata: {
+        ...(input.approvalId === undefined ? {} : { approvalId: input.approvalId }),
+        ...(input.goalId === undefined ? {} : { goalId: input.goalId }),
+        ...(input.category === undefined ? {} : { category: input.category }),
+        ...(input.actionFingerprint === undefined ? {} : { actionFingerprint: input.actionFingerprint }),
+        ...(input.count === undefined ? {} : { count: input.count }),
+      },
+    });
+  }
+
   public recordMcpTool(input: McpToolAuditInput): Promise<void> {
     return this.record({
       ...(input.timestamp === undefined ? {} : { timestamp: input.timestamp }),
@@ -116,7 +143,18 @@ function publishTargetSummary(input: PublishAuditInput): string | undefined {
   return parts.length === 0 ? undefined : parts.join(' ').slice(0, 512);
 }
 
+function approvalTargetSummary(input: ApprovalAuditInput): string | undefined {
+  const parts = [
+    input.workspaceId === undefined ? undefined : `workspace=${input.workspaceId}`,
+    input.approvalId === undefined ? undefined : `approval=${input.approvalId}`,
+  ].filter((part): part is string => part !== undefined);
+  return parts.length === 0 ? undefined : parts.join(' ').slice(0, 512);
+}
+
 export type {
+  ApprovalAuditAction,
+  ApprovalAuditInput,
+  ApprovalAuditSink,
   AuditEvent,
   AuditEventInput,
   AuditEventQuery,

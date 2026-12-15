@@ -308,6 +308,26 @@ describe('approval lifecycle events (#19 §20)', () => {
     expect(store.records.get('ap-1')?.state).toBe('consumed');
   });
 
+  it('awaits an async sink and swallows its rejection', async () => {
+    const store = new MemoryStore();
+    const events: ApprovalLifecycleEvent[] = [];
+    const subject = new ApprovalRequestService(store, {
+      eventSink: {
+        async record(event): Promise<void> {
+          await Promise.resolve();
+          events.push(event);
+          throw new Error('audit unavailable');
+        },
+      },
+    });
+    expect(await subject.requestApproval(createInput())).not.toBeNull();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'requested', approvalId: 'ap-1' });
+    expect(store.records.get('ap-1')?.state).toBe('pending');
+    expect(await subject.decideApproval('ap-1', 'approved', LATER)).toBe(true);
+    expect(events).toHaveLength(2);
+  });
+
   it('keeps working without a sink', async () => {
     const store = new MemoryStore();
     const plain = new ApprovalRequestService(store);

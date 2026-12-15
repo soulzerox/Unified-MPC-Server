@@ -233,6 +233,8 @@ export type FinishGoalCompletionState = 'completed' | 'pending_native_cleanup';
 export interface FinishGoalResult extends GoalSnapshot {
   readonly scheduledTaskCancellation: ScheduledTaskCancellationInstruction;
   readonly completionState: FinishGoalCompletionState;
+  /** #19 §13: approvals this goal registered that reaching a terminal status revoked. */
+  readonly cancelledApprovalIds?: readonly string[];
 }
 
 export interface CancelGoalResult extends GoalSnapshot {
@@ -720,6 +722,11 @@ export class GoalContinuationService {
         }
       }
       const goal = await this.goals.finish(finishRequest);
+      // #19 §13: every terminal status — completed, failed and blocked — ends the
+      // goal that justified its approvals, so they are revoked eagerly, not only at
+      // cancellation. Best-effort like the rest: the terminal write is durable and
+      // the spend-side liveness fence refuses a grant whose goal is no longer active.
+      const cancelledApprovalIds = await this.cancelGoalApprovalsBestEffort(current.workspaceId, goalId, now);
       // #131: terminal — release every generation pin this goal accumulated. Best-effort:
       // the terminal write is already durable; failures surface on the result, not as errors.
       const leakedPins = await this.releaseStructuralPinsBestEffort(goalId, current.structuralGenerationPins);
@@ -769,6 +776,7 @@ export class GoalContinuationService {
         completionState: 'completed',
         scheduledTaskCancellation,
         ...(leakedPins.length === 0 ? {} : { structuralPinsLeaked: leakedPins }),
+        ...(cancelledApprovalIds.length === 0 ? {} : { cancelledApprovalIds }),
       });
     } catch (error: unknown) {
       return this.mapError(error);

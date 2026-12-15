@@ -36,13 +36,13 @@ import { runCli, type CliDependencies } from '../index.js';
 const WORKSPACE = 'ws-approvals-cli';
 const OPERATOR_SECRET = 'operator-secret-1234';
 
-/** The enrolled row every default dependency set reports. */
 /** Scripted answers are consumed in order; running out is a read failure, not an empty secret. */
 function nextAnswer(answers: string[]): Result<string> {
   const next = answers.shift();
   return next === undefined ? err(appError('INVALID_INPUT', 'no more scripted answers')) : ok(next);
 }
 
+/** The enrolled row every default dependency set reports. */
 function enrolledCredential(): string {
   const credential = createApprovalOperatorCredential(OPERATOR_SECRET);
   if (credential === null) throw new Error('test secret must be long enough');
@@ -494,6 +494,39 @@ describe('approvals command against the real ledger', () => {
       expect(code).toBe(1);
       expect(stored).toBe(0);
       expect(output.join('\n')).toContain('current operator secret did not match');
+    } finally {
+      database.close();
+    }
+  });
+
+  it('rotates an enrolled secret with the current one, and decides only with the new one', async () => {
+    const { database, service } = await openLedger();
+    try {
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      const answers = [OPERATOR_SECRET, 'rotated-operator-secret', 'rotated-operator-secret'];
+      let stored: string | null = null;
+      const code = await runCli(
+        ['approvals', 'enroll'],
+        {
+          ...dependencies(service),
+          readOperatorSecret: async (): Promise<Result<string>> => nextAnswer(answers),
+          approvalsEnroll: (serialized: string): Result<void> => {
+            stored = serialized;
+            return ok(undefined);
+          },
+          write,
+          writeError: write,
+        },
+      );
+      expect(code).toBe(0);
+      expect(answers).toHaveLength(0);
+      const rotated = parseApprovalOperatorCredential(stored);
+      expect(rotated).not.toBeNull();
+      if (rotated === null) return;
+      expect(verifyApprovalOperatorSecret('rotated-operator-secret', rotated)).toBe(true);
+      expect(verifyApprovalOperatorSecret(OPERATOR_SECRET, rotated)).toBe(false);
+      expect(output.join('\n')).toContain('Operator secret enrolled');
     } finally {
       database.close();
     }

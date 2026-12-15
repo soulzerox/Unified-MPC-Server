@@ -21,14 +21,18 @@ import { readSecretFromTerminal } from './publish-credential.js';
  *
  * - The *first* enrollment is only terminal-gated. Before an operator enrolls,
  *   a caller that can allocate a pseudo-terminal could enroll its own secret and
- *   then decide. Rotating an enrolled secret needs the current one, so that
- *   window closes as soon as the operator enrolls; the guarantee is only
- *   "whoever enrolled first", not "the human".
+ *   then decide.
+ * - The credential is one ordinary settings row, so a caller that can already
+ *   write workspace state can overwrite or delete it; a deleted row reads as
+ *   "nothing enrolled" and enrolls again unauthenticated. Rotation through this
+ *   command is gated on the current secret; the row itself is not.
  * - An operator who shares the secret, or a caller that can read the operator's
  *   keystrokes, can decide.
  *
- * Closing the bootstrap window needs an identity source outside this process
- * (a different OS user, or a host gesture), which no local argument can supply.
+ * This is a barrier to the ordinary command path and to an agent that can only
+ * run commands, not a boundary against a caller with write access to the
+ * workspace. Closing that needs an identity source outside this process (a
+ * different OS user, or a host gesture), which no local argument can supply.
  *
  * A decision is still not execution: the exact-action gate spends the record
  * once, against the frozen fingerprint, before anything runs, and no production

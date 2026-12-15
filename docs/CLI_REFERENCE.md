@@ -1264,13 +1264,15 @@ hash of it is stored (one settings row, `approvals.operator_credential.v1`).
 Minimum 12 characters. Nothing is enrolled when the two entries differ, when the
 secret is too short, or when no terminal is available.
 
-Rotating an enrolled secret requires the current one: without that check an agent
-could replace the operator credential with its own and keep the decision path.
-The first enrollment has no current secret to check, so it is only terminal-gated:
-until an operator enrolls, a caller that can allocate a pseudo-terminal could
-enroll its own secret and then decide. That window closes when the operator
-enrolls, and rotation cannot reopen it; the guarantee is "whoever enrolled first",
-not "the human".
+Rotating an enrolled secret through `enroll` requires the current one: without that
+check the command itself would let an agent replace the operator credential with
+its own and keep the decision path. That gate covers this command only. The
+credential is one ordinary settings row in the same data database, so a caller
+that can already write workspace state can overwrite or delete that row instead —
+and a deleted or unparseable row is read as "nothing enrolled", which enrolls
+again with no current-secret prompt. The first enrollment has no current secret
+to check at all, so it is terminal-gated only. This is a barrier to the ordinary
+command path, not a boundary against a caller with write access to the workspace.
 ```bash
 # Syntax
 unified-mpc approvals enroll
@@ -1302,19 +1304,20 @@ An automated caller — a shell tool whose stdin is a pipe or `/dev/null` — fa
 at step 1. That step is only a barrier to the ordinary automated path, not a
 presence proof: a caller that allocates a pseudo-terminal satisfies it. Steps 2
 and 3 are what an automated caller does not have once an operator has enrolled,
-because the secret lives only in the operator's head — but step 2 is only as old
-as the enrollment, and `enroll` above has no bootstrap authentication, so a caller
-that reaches this workspace before the operator can enroll its own secret and then
-pass all three steps. What the pair still does not prove once the operator has
-enrolled: an operator who shares the secret, or a caller that can read the
-operator's keystrokes, can decide. `list` is not gated, because reading the inbox
-grants nothing.
+because the secret lives only in the operator's head — but that is a barrier to
+commands, not to write access: the credential is one settings row in the same
+data database, so a caller that can write workspace state can replace or delete
+it, and a deleted row re-opens the unauthenticated first enrollment above. What
+the pair still does not prove once the operator has enrolled: an operator who
+shares the secret, or a caller that can read the operator's keystrokes, can
+decide. `list` is not gated, because reading the inbox grants nothing.
 ```bash
 # Syntax
 unified-mpc approvals decide --workspace <workspace-id> --reply "<Approve|Deny> <id>"
 
 # Example
 $ unified-mpc approvals decide --workspace ws-1 --reply "Approve ap_7f2c"
+Operator secret:
 approved ap_7f2c
 ```
 

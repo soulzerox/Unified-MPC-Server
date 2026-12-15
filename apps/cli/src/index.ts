@@ -560,6 +560,7 @@ Commands:
                                          Show the pending approval requests of one workspace
   approvals decide --workspace <id> --reply "<Approve|Deny> <id>"
                                          Record one human decision exactly as typed; it executes nothing
+  approvals enroll                       Enroll or rotate the operator secret that decide requires
   tools list                             List available downstream MCP tools
   tools call <tool> <args-json>          Call a downstream MCP tool headlessly
   gate check --phase close --workspace <id> [--goal <id>] [--worktree <path>]...
@@ -998,10 +999,10 @@ Commands:
         return 1;
       }
       const readSecret = dependencies.readOperatorSecret ?? readOperatorSecretFromTerminal;
-      // Rotating the secret is gated on the current one: otherwise an agent could
-      // replace the operator's credential and keep the path the gate removed.
-      // Note the limit this leaves: a *first* enrollment has no current secret to
-      // check, so whoever enrolls first owns the credential.
+      // Rotating the secret is gated on the current one, so this command cannot
+      // replace an enrolled credential. The row itself is still ordinary
+      // settings state: a caller that can write the database can overwrite or
+      // delete it, and a missing row is read as a first enrollment.
       const enrolled = parseApprovalOperatorCredential(dependencies.approvalsOperatorCredential?.() ?? null);
       if (enrolled !== null) {
         const current = await readSecret(APPROVAL_OPERATOR_CURRENT_PROMPT);

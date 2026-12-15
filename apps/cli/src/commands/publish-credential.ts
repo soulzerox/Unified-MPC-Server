@@ -511,16 +511,21 @@ export function readSecretFromTerminal(
 ): Promise<Result<string>> {
   return new Promise<Result<string>>((resolve) => {
     const chars: string[] = [];
+    let bytes = 0;
     let settled = false;
     const terminal = stream as NodeJS.ReadStream & { setRawMode?: (mode: boolean) => void };
     const finish = (result: Result<string>): void => {
       if (settled) return;
       settled = true;
       stream.off('data', onData);
+      stream.off('end', onEnd);
+      stream.off('error', onError);
       terminal.setRawMode?.(false);
       stream.pause();
       resolve(result);
     };
+    const onEnd = (): void => finish(err(invalidSecret('The secret input ended before a line was entered')));
+    const onError = (): void => finish(err(invalidSecret('The secret input could not be read')));
     const onData = (chunk: string | Buffer): void => {
       const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
       for (const char of text) {
@@ -535,17 +540,25 @@ export function readSecretFromTerminal(
           return;
         }
         if (char === '\u007f' || char === '\b') {
-          chars.pop();
+          bytes -= Buffer.byteLength(chars.pop() ?? '', 'utf8');
           continue;
         }
         if ((char.codePointAt(0) ?? 0) < 0x20) continue;
         chars.push(char);
+        bytes += Buffer.byteLength(char, 'utf8');
+        if (bytes > MAX_SECRET_BYTES) {
+          process.stderr.write('\n');
+          finish(err(invalidSecret('The secret input is too large')));
+          return;
+        }
       }
     };
     process.stderr.write(prompt);
     terminal.setRawMode?.(true);
     stream.resume();
     stream.on('data', onData);
+    stream.once('end', onEnd);
+    stream.once('error', onError);
   });
 }
 

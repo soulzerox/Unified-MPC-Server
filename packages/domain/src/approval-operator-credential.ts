@@ -54,18 +54,37 @@ export function createApprovalOperatorCredential(
   };
 }
 
-/** Constant-time over the derived digests; every malformed input is simply a refusal. */
-export function verifyApprovalOperatorSecret(secret: string, credential: ApprovalOperatorCredential): boolean {
-  if (typeof secret !== 'string' || secret.length === 0) return false;
+/**
+ * How one typed secret relates to a stored credential.
+ *
+ * `unusable` is the third state that matters: a stored row whose salt, hash or
+ * cost scrypt refuses can never verify, so calling it a simple mismatch would
+ * refuse every decision *and* block the rotation that could replace it. The CLI
+ * treats it as no credential, which is the documented recovery path.
+ */
+export type ApprovalOperatorSecretEvaluation = 'match' | 'mismatch' | 'unusable';
+
+/** Constant-time over the derived digests; every malformed input is a refusal, never a match. */
+export function evaluateApprovalOperatorSecret(
+  secret: string,
+  credential: ApprovalOperatorCredential,
+): ApprovalOperatorSecretEvaluation {
+  if (typeof secret !== 'string' || secret.length === 0) return 'mismatch';
   try {
     const salt = Buffer.from(credential.saltB64, 'base64');
     const expected = Buffer.from(credential.hashB64, 'base64');
-    if (salt.length !== SALT_BYTES || expected.length !== HASH_BYTES) return false;
+    if (salt.length !== SALT_BYTES || expected.length !== HASH_BYTES) return 'unusable';
     const actual = derive(secret, salt, credential.cost);
-    return timingSafeEqual(actual, expected);
+    return timingSafeEqual(actual, expected) ? 'match' : 'mismatch';
   } catch {
-    return false;
+    // scrypt rejects some stored cost triples outright, so this is a row that
+    // cannot be used rather than a secret that did not match.
+    return 'unusable';
   }
+}
+
+export function verifyApprovalOperatorSecret(secret: string, credential: ApprovalOperatorCredential): boolean {
+  return evaluateApprovalOperatorSecret(secret, credential) === 'match';
 }
 
 function positiveInteger(value: unknown): number | null {
@@ -93,14 +112,10 @@ export function parseApprovalOperatorCredential(raw: string | null | undefined):
   const p = positiveInteger(cost.p);
   if (N === null || r === null || p === null) return null;
   // Bound the work a stored document can ask for, so a tampered row cannot turn
-  // one decision into an unbounded scrypt run.
+  // one decision into an unbounded scrypt run. Whether the triple is otherwise
+  // acceptable to scrypt is not re-derived here: a triple it refuses surfaces as
+  // `unusable` from the evaluator, which is not a lockout.
   if (N > 1_048_576 || r > 32 || p > 16) return null;
-  // scrypt itself refuses a non-power-of-two N and any triple whose 128*N*r
-  // exceeds the memory ceiling. A parsed row that cannot derive would refuse
-  // every decision and also block the rotation that could replace it, so it reads
-  // as no credential at all, like the wrong-length case below.
-  if ((N & (N - 1)) !== 0) return null;
-  if (128 * N * r >= SCRYPT_MAXMEM) return null;
   // A salt or hash of the wrong length can never verify. Reading it as a
   // credential would lock `decide` and block the gated rotation path with no CLI
   // recovery, so it is "no credential at all": the documented first-enrollment path.

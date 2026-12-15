@@ -3,6 +3,7 @@ import {
   DEFAULT_APPROVAL_OPERATOR_CREDENTIAL_COST,
   MIN_APPROVAL_OPERATOR_SECRET_LENGTH,
   createApprovalOperatorCredential,
+  evaluateApprovalOperatorSecret,
   parseApprovalOperatorCredential,
   serializeApprovalOperatorCredential,
   verifyApprovalOperatorSecret,
@@ -54,19 +55,26 @@ describe('approval operator credential (#19 §15)', () => {
       hashB64: 'b',
       cost: { N: 2_000_000, r: 8, p: 1 },
     }))).toBeNull();
-    // scrypt rejects these triples outright, so a parsed row would refuse every
-    // decision and block rotation: both must read as no credential.
+    // scrypt rejects these triples outright. They still parse (only the outer
+    // bounds are enforced here), so the evaluator must report them as unusable
+    // rather than as a wrong secret, or the row would lock the rotation that can
+    // replace it.
+    const shape = createApprovalOperatorCredential(SECRET);
+    if (shape === null) throw new Error('test secret must be long enough');
     for (const cost of [
+      { N: 1, r: 8, p: 1 },
       { N: 1_000, r: 8, p: 1 },
-      { N: 1_048_576, r: 1, p: 1 },
+      { N: 65_536, r: 1, p: 1 },
       { N: 1_048_576, r: 32, p: 1 },
     ]) {
-      expect(parseApprovalOperatorCredential(JSON.stringify({
+      const credential = parseApprovalOperatorCredential(JSON.stringify({
         version: 1,
-        saltB64: 'a',
-        hashB64: 'b',
+        saltB64: shape.saltB64,
+        hashB64: shape.hashB64,
         cost,
-      }))).toBeNull();
+      }));
+      expect(credential).not.toBeNull();
+      expect(credential === null ? 'none' : evaluateApprovalOperatorSecret(SECRET, credential)).toBe('unusable');
     }
     // A truncated salt or hash can never verify, so it must read as no credential
     // at all; otherwise `decide` refuses forever and rotation cannot replace it.

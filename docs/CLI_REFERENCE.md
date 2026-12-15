@@ -1262,7 +1262,9 @@ from a hidden prompt, typed twice, at a terminal; it is never a flag, so it does
 not land in shell history or a process argument list, and only a salted scrypt
 hash of it is stored (one settings row, `approvals.operator_credential.v1`).
 Minimum 12 characters. Nothing is enrolled when the two entries differ, when the
-secret is too short, or when no terminal is available.
+secret is too short, or when no terminal is available. A stored row that cannot
+be used at all — unparseable, or carrying parameters that can never verify — is
+read as "nothing enrolled", so `enroll` replaces it instead of refusing forever.
 
 Rotating an enrolled secret through `enroll` requires the current one: without that
 check the command itself would let an agent replace the operator credential with
@@ -1299,6 +1301,10 @@ failure) exits `1` and decides nothing.
    instruction to run `approvals enroll` — a decision with no operator identity
    behind it is exactly the self-approval path #19 §2 forbids;
 3. the enrolled secret must be typed at that terminal and match the stored hash.
+   A stored row that cannot be verified at all — unparseable, or carrying
+   parameters scrypt refuses — is treated as no enrollment: the decision is
+   refused with an instruction to re-run `enroll`, which then replaces the row
+   instead of being blocked by it.
 
 An automated caller — a shell tool whose stdin is a pipe or `/dev/null` — fails
 at step 1. That step is only a barrier to the ordinary automated path, not a

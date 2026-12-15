@@ -81,6 +81,9 @@ export const APPROVAL_DECISION_ENROLMENT_REQUIRED =
 export const APPROVAL_DECISION_SECRET_REFUSED =
   'The operator secret did not match the enrolled one. Nothing was decided.';
 
+export const APPROVAL_DECISION_CREDENTIAL_UNUSABLE =
+  'The enrolled operator credential cannot be verified, because the stored parameters are unusable. Run `unified-mpc approvals enroll` to replace it. Nothing was decided.';
+
 export const APPROVAL_OPERATOR_SECRET_PROMPT = 'Operator secret: ';
 export const APPROVAL_OPERATOR_ENROLL_PROMPT =
   `Choose an operator secret (at least ${MIN_APPROVAL_OPERATOR_SECRET_LENGTH} characters, not shown): `;

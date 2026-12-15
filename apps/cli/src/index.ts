@@ -11,7 +11,7 @@ import {
   ok,
   parseApprovalOperatorCredential,
   serializeApprovalOperatorCredential,
-  verifyApprovalOperatorSecret,
+  evaluateApprovalOperatorSecret,
   type ApprovalOperatorCredential,
   type GoalRuntimeProjection,
   type Result,
@@ -123,6 +123,7 @@ import { parseSyncArgs, runSync, type SyncCommand } from './commands/sync.js';
 import { parseWebArgs, runWeb, type WebCommand, type WebRunOptions, type WebRunResult } from './commands/web.js';
 import { parseToolsArgs, type ToolsCommand, type ToolSummary } from './commands/tools.js';
 import {
+  APPROVAL_DECISION_CREDENTIAL_UNUSABLE,
   APPROVAL_DECISION_ENROLMENT_REQUIRED,
   APPROVAL_DECISION_SECRET_REFUSED,
   APPROVAL_OPERATOR_CREDENTIAL_SETTING_KEY,
@@ -1013,7 +1014,12 @@ Commands:
           writeError('Nothing was enrolled.');
           return 1;
         }
-        if (!verifyApprovalOperatorSecret(current.value, enrolled)) {
+        const evaluation = evaluateApprovalOperatorSecret(current.value, enrolled);
+        if (evaluation === 'unusable') {
+          // The stored row cannot be verified at all (bad salt, hash or cost), so it
+          // must not lock the only path that can replace it.
+          writeError('The enrolled operator credential cannot be used, so it is replaced rather than confirmed.');
+        } else if (evaluation === 'mismatch') {
           writeError('The current operator secret did not match. Nothing was enrolled.');
           return 1;
         }
@@ -1076,7 +1082,12 @@ Commands:
         writeError('Nothing was decided.');
         return 1;
       }
-      if (!verifyApprovalOperatorSecret(secret.value, credential)) {
+      const evaluation = evaluateApprovalOperatorSecret(secret.value, credential);
+      if (evaluation === 'unusable') {
+        writeError(APPROVAL_DECISION_CREDENTIAL_UNUSABLE);
+        return 1;
+      }
+      if (evaluation !== 'match') {
         writeError(APPROVAL_DECISION_SECRET_REFUSED);
         return 1;
       }

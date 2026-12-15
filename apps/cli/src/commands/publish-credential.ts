@@ -510,7 +510,8 @@ export function readSecretFromTerminal(
   prompt = 'Secret: ',
   reason = 'publish-credential-invalid',
 ): Promise<Result<string>> {
-  const refuse = (message: string): AppError => appError('INVALID_INPUT', message, false, { reason });  return new Promise<Result<string>>((resolve) => {
+  const refuse = (message: string): AppError => appError('INVALID_INPUT', message, false, { reason });
+  return new Promise<Result<string>>((resolve) => {
     const chars: string[] = [];
     let bytes = 0;
     let settled = false;

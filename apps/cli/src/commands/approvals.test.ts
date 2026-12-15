@@ -42,6 +42,13 @@ function nextAnswer(answers: string[]): Result<string> {
   return next === undefined ? err(appError('INVALID_INPUT', 'no more scripted answers')) : ok(next);
 }
 
+/** A parseable row whose cost scrypt refuses: it can never verify. */
+function unusableCredential(): string {
+  const credential = createApprovalOperatorCredential(OPERATOR_SECRET);
+  if (credential === null) throw new Error('test secret must be long enough');
+  return JSON.stringify({ ...credential, cost: { N: 1, r: 8, p: 1 } });
+}
+
 /** The enrolled row every default dependency set reports. */
 function enrolledCredential(): string {
   const credential = createApprovalOperatorCredential(OPERATOR_SECRET);
@@ -620,6 +627,71 @@ describe('approvals command against the real ledger', () => {
       // Two answers means no current-secret prompt: an unparseable row is not a row.
       expect(answers).toHaveLength(0);
       expect(stored).not.toBeNull();
+    } finally {
+      database.close();
+    }
+  });
+
+  it('reports an unusable credential row as a refusal and points at enroll', async () => {
+    const { database, service } = await openLedger();
+    try {
+      await service.requestApproval(createInput(Date.now()));
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      let decided = 0;
+      const code = await runCli(
+        ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Approve ap-cli-1'],
+        {
+          ...dependencies(service),
+          approvalsOperatorCredential: () => unusableCredential(),
+          approvalsDecide: async (input): Promise<Result<{ requestId: string; state: 'approved' | 'denied' }>> => {
+            decided += 1;
+            const result = await service.decideClientReply({ ...input, now: Date.now() });
+            return result.ok
+              ? ok({ requestId: result.requestId, state: result.state })
+              : err(appError('INVALID_INPUT', approvalDecisionRefusalMessage(result.reason)));
+          },
+          write,
+          writeError: write,
+        },
+      );
+      expect(code).toBe(1);
+      expect(decided).toBe(0);
+      expect(output.join('\n')).toContain('cannot be verified');
+      expect(output.join('\n')).toContain('approvals enroll');
+      expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
+        .toMatchObject({ state: 'pending' });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('replaces an unusable credential row instead of being blocked by it', async () => {
+    const { database, service } = await openLedger();
+    try {
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      const answers = ['whatever-the-operator-types', 'replacement-operator-secret', 'replacement-operator-secret'];
+      let stored: string | null = null;
+      const code = await runCli(
+        ['approvals', 'enroll'],
+        {
+          ...dependencies(service),
+          approvalsOperatorCredential: () => unusableCredential(),
+          readOperatorSecret: async (): Promise<Result<string>> => nextAnswer(answers),
+          approvalsEnroll: (serialized: string): Result<void> => {
+            stored = serialized;
+            return ok(undefined);
+          },
+          write,
+          writeError: write,
+        },
+      );
+      expect(code).toBe(0);
+      expect(answers).toHaveLength(0);
+      const replaced = parseApprovalOperatorCredential(stored);
+      expect(replaced === null ? false : verifyApprovalOperatorSecret('replacement-operator-secret', replaced)).toBe(true);
+      expect(output.join('\n')).toContain('cannot be used');
     } finally {
       database.close();
     }

@@ -264,6 +264,8 @@ describe('Dashboard HTML Reactive SPA', () => {
     // response for a previous project must not overwrite the current inbox.
     expect(html).toContain('if (cachedWorkspaces.length === 0) {');
     expect(html).toContain('approvalsRequestSeq');
+    // An unreadable project list is an error, not "no project registered".
+    expect(html).toContain('Approval inbox unavailable: the project list could not be read.');
     expect(html).toContain('unified-mpc approvals decide');
     // No approve/deny control exists here: the decision stays in the operator CLI.
     expect(html).not.toContain("mutationJson('/api/approvals");

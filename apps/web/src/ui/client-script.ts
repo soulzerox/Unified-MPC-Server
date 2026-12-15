@@ -53,6 +53,7 @@ export function getClientScriptJs(): string {
       let workspaceSelection = null;
       let approvalsWorkspaceId = '';
       let approvalsRequestSeq = 0;
+      let approvalsWorkspaceReadFailed = false;
       const workspaceRuntime = new Map();
       let workspaceRuntimeStream = null;
       let workspaceRuntimeStreamWorkspaceKey = '';
@@ -1475,17 +1476,27 @@ export function getClientScriptJs(): string {
             // and opening runtime streams, so this read must not duplicate it.
             cachedWorkspaces = Array.isArray(workspaceData.workspaces) ? workspaceData.workspaces : [];
             workspaceSelection = workspaceData.selection || null;
+            approvalsWorkspaceReadFailed = false;
           } catch (err) {
             if (seq !== approvalsRequestSeq) return;
+            // An unread project list is not the same claim as "no project is
+            // registered", so the page says it could not read, not that none exists.
+            approvalsWorkspaceReadFailed = true;
             logEvent('WARN', 'Approval inbox workspace read failed: ' + err.message);
           }
         }
         renderApprovalWorkspaceOptions();
         const workspaceId = approvalWorkspaceIdForRead();
         if (!workspaceId) {
-          if (status) status.textContent = 'Register a project to read its approval inbox.';
-          renderApprovalPending([], 'No registered project to read.');
-          renderApprovalHistory([], 'No registered project');
+          const listMessage = approvalsWorkspaceReadFailed
+            ? 'Approval inbox unavailable: the project list could not be read.'
+            : 'Register a project to read its approval inbox.';
+          const emptyMessage = approvalsWorkspaceReadFailed
+            ? 'Project list unavailable.'
+            : 'No registered project to read.';
+          if (status) status.textContent = listMessage;
+          renderApprovalPending([], emptyMessage);
+          renderApprovalHistory([], approvalsWorkspaceReadFailed ? 'Project list unavailable' : 'No registered project');
           return;
         }
         if (status) status.textContent = 'Reading the approval store for ' + workspaceId + '...';

@@ -243,12 +243,32 @@ describe('Dashboard HTML Reactive SPA', () => {
   it('renders modular tab navigation views for management subsystems', () => {
     const html = renderDashboardHtml();
     expect(html).toContain('id="view-dashboard"');
+    expect(html).toContain('id="view-approvals"');
     expect(html).toContain('id="view-servers"');
     expect(html).toContain('id="view-skills"');
     expect(html).toContain('id="view-policies"');
     expect(html).toContain('id="view-chatgpt"');
     expect(html).toContain('id="view-logs"');
     expect(html).not.toContain('id="view-install"');
+  });
+
+  it('offers a read-only approval inbox that never decides in the browser', () => {
+    const html = renderDashboardHtml();
+    expect(html).toContain('id="nav-approvals"');
+    expect(html).toContain('id="approval-workspace-select"');
+    expect(html).toContain('id="approvals-pending"');
+    expect(html).toContain('id="approvals-history-body"');
+    expect(html).toContain("fetchWithTimeout('/api/approvals?workspaceId=' + encodeURIComponent(workspaceId))");
+    expect(html).toContain('This page never grants, revives or spends a request.');
+    // A deep link to #approvals runs before the first workspace load, and a slow
+    // response for a previous project must not overwrite the current inbox.
+    expect(html).toContain('if (cachedWorkspaces.length === 0) {');
+    expect(html).toContain('approvalsRequestSeq');
+    // An unreadable project list is an error, not "no project registered".
+    expect(html).toContain('Approval inbox unavailable: the project list could not be read.');
+    expect(html).toContain('unified-mpc approvals decide');
+    // No approve/deny control exists here: the decision stays in the operator CLI.
+    expect(html).not.toContain("mutationJson('/api/approvals");
   });
 
   it('presents the overview architecture as static architecture and reachability, not subsystem runtime health', () => {

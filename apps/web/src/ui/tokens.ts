@@ -306,6 +306,42 @@ export const OBSIDIAN_THEME_CSS = `
     gap: 4px;
   }
 
+  /* Approval inbox (#19) — read-only presentation of pending and decided requests */
+  .approval-pending-list {
+    display: grid;
+    gap: 12px;
+  }
+  .approval-card {
+    border: 1px solid var(--border-default);
+    border-left: 3px solid rgba(245, 158, 11, 0.55);
+    border-radius: 6px;
+    background: var(--surface-1);
+    padding: 14px;
+  }
+  .approval-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 10px;
+  }
+  .approval-card-expiry {
+    color: var(--text-muted);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .approval-summary {
+    color: var(--text-secondary);
+    line-height: 1.6;
+    font-size: 13px;
+    white-space: pre-line;
+  }
+  .approval-notice {
+    margin-top: 12px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
   .stats-row {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));

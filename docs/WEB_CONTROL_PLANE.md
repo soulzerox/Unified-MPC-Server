@@ -98,6 +98,8 @@ Returns the pending approval inbox and the bounded decided history for one regis
 - **Response `503`** `{ "available": false, "scope": "approval-inbox", ... }` when no probe is wired or the store cannot be read. A probe failure degrades this endpoint only.
 - This endpoint decides, cancels, revives, spends and executes nothing, and never returns the frozen action, its fingerprint, the scope or any credential. Printing a pending approval grants no authority; a human decision stays in `unified-mpc approvals decide`.
 
+The dashboard's **Approvals** tab renders this projection for the selected project: one card per pending request with its plain-language summary, expiry and the exact CLI command that decides it, plus the decided-history table. The page has no approve or deny control by design, because a browser session is not a trust boundary against the caller that created the request; the decision stays at the operator terminal with its native OS dialog.
+
 ### 2. Multi-IDE Policy Management
 
 #### `GET /api/policies`

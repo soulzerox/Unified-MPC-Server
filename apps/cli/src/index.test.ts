@@ -3662,6 +3662,20 @@ describe('CLI execution dispatcher', () => {
         category: 'DESTRUCTIVE_FILE',
         actionFingerprint: `sha256:${'a'.repeat(64)}`,
       });
+
+      // The decision path reads with `sweepExpired: false`, so a timed-out row
+      // stays visible and `approvals decide` can refuse it as `expired` instead
+      // of pretending the request never existed.
+      await expect(approvals.createPending({
+        ...record, id: 'ap-stale-2', createdAt: now - 30_000, expiresAt: now - 500,
+      })).resolves.toBe(true);
+      const unswept = await dependencies.approvalsList!({
+        workspaceId: workspace.value.id,
+        sweepExpired: false,
+      });
+      expect(unswept.ok).toBe(true);
+      if (!unswept.ok) return;
+      expect(unswept.value.map((row) => row.requestId)).toContain('ap-stale-2');
     } finally {
       if (previousDataPath === undefined) delete process.env.UNIFIED_MPC_DATA_PATH;
       else process.env.UNIFIED_MPC_DATA_PATH = previousDataPath;

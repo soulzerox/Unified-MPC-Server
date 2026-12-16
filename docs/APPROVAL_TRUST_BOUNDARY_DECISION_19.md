@@ -67,18 +67,23 @@ broker-owned dialog, and writes only after that dialog confirms and the record i
 revalidated. Any caller-supplied display/session/credential/operator-secret or
 presentation field is refused as `malformed-request`; a missing, unavailable,
 mismatched or unusable credential/secret is refused before any dialog or write.
-The installed service still has no broker-owned operator enrollment path or
-operator desktop session, so the packaged unit currently refuses `decide`; those
-wirings remain for #1308. Linux packaging for the separate uid exists:
+An operator enrollment path now exists for the installed broker:
+`scripts/enroll-approval-broker-operator.sh` validates the broker account and its
+`0700` broker-owned data directory, then runs `approvals enroll` as the broker uid
+with `UNIFIED_MPC_DATA_PATH` set to that directory and the caller's terminal
+attached. The installed service still has no operator desktop session, so the
+packaged unit cannot show the broker-owned decision dialog and currently refuses
+`decide`; that wiring remains for #1308. Linux packaging for the separate uid
+exists:
 `scripts/unified-mpc-approval-broker.service` runs
 `approvals broker --socket /run/unified-mpc-approval/approvals.sock --allow-caller-group`
 as `unified-mpc-broker` in shared caller group `unified-mpc-approval`, and
 `scripts/install-approval-broker.sh` / `scripts/uninstall-approval-broker.sh`
 manage the accounts, broker-owned data and socket directories (`0700`/`0750`),
-environment file and unit with rollback on failed install. Packaging does not
-check any acceptance box below by itself: the broker is still not wired to an
-operator enrollment path or the installed decision surface, and neither approval
-port is wired.
+environment file and unit with rollback on failed install. Packaging and the
+enrollment helper do not check any acceptance box below by themselves: the
+broker is still not wired to an installed decision surface, no test proves
+separate-uid separation, and neither approval port is wired.
 
 ## Recommendation
 

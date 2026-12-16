@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import type { ApprovalReplyRefusalReason } from '@unified-mpc/application';
 import { MIN_APPROVAL_OPERATOR_SECRET_LENGTH, appError, err, ok, type Result } from '@unified-mpc/domain';
 import { requestNativeApprovalDialog, type NativeApprovalDialogResult } from '@unified-mpc/mcp-server';
@@ -83,7 +84,14 @@ export interface ApprovalsHistoryCommand {
   readonly limit?: number;
 }
 
+/** Long-running local broker transport; the socket path is the only argument. */
+export interface ApprovalsBrokerCommand {
+  readonly kind: 'approvals-broker';
+  readonly socketPath: string;
+}
+
 export type ApprovalsCommand =
+  | ApprovalsBrokerCommand
   | ApprovalsListCommand
   | ApprovalsDecideCommand
   | ApprovalsEnrollCommand
@@ -111,7 +119,7 @@ export interface HistoryApprovalRow {
   readonly consumedAt: number | null;
 }
 
-export const APPROVALS_USAGE = 'Usage: unified-mpc approvals list|history|decide --workspace <id> [--json] [--limit <n>] [--reply "<Approve|Deny> <id>"] | unified-mpc approvals enroll';
+export const APPROVALS_USAGE = 'Usage: unified-mpc approvals list|history|decide --workspace <id> [--json] [--limit <n>] [--reply "<Approve|Deny> <id>"] | unified-mpc approvals enroll | unified-mpc approvals broker --socket <path>';
 
 export const APPROVAL_DECISION_ENROLMENT_REQUIRED =
   'No approval operator secret is enrolled, so this decision has no operator identity behind it. Run `unified-mpc approvals enroll` at a terminal first. Nothing was decided.';
@@ -235,6 +243,14 @@ export function parseApprovalsArgs(args: readonly string[]): Result<ApprovalsCom
     return args.length === 1
       ? ok({ kind: 'approvals-enroll' })
       : err(appError('INVALID_INPUT', APPROVALS_USAGE));
+  }
+  if (verb === 'broker') {
+    // Absolute path only: a relative socket would resolve against whoever
+    // started the broker, and the transport's safety is the directory it lands in.
+    if (args.length !== 3 || args[1] !== '--socket') return err(appError('INVALID_INPUT', APPROVALS_USAGE));
+    const socketPath = args[2]!;
+    if (!isAbsolute(socketPath) || socketPath.length > 1024) return err(appError('INVALID_INPUT', APPROVALS_USAGE));
+    return ok({ kind: 'approvals-broker', socketPath });
   }
   if (verb !== 'list' && verb !== 'decide' && verb !== 'history') {
     return err(appError('INVALID_INPUT', APPROVALS_USAGE));

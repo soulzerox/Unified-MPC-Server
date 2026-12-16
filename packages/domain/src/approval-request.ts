@@ -143,6 +143,11 @@ const APPROVAL_CATEGORIES: ReadonlySet<string> = new Set([
   'PRIVILEGED_SYSTEM', 'UNKNOWN_HIGH_RISK',
 ]);
 
+/** Runtime mirror of `ApprovalRiskCategory`, so a transport can refuse an unknown category at its boundary. */
+export function isApprovalRiskCategory(value: unknown): value is ApprovalRiskCategory {
+  return typeof value === 'string' && APPROVAL_CATEGORIES.has(value);
+}
+
 export const MAX_APPROVAL_FROZEN_ACTION_JSON_LENGTH = 65_536;
 export const MAX_APPROVAL_SCOPE_JSON_LENGTH = 8_192;
 export const MAX_APPROVAL_SUMMARY_LENGTH = 2_048;

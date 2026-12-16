@@ -1398,6 +1398,52 @@ Operator secret:
 approved ap_7f2c
 ```
 
+### `unified-mpc approvals broker`
+Serves the local approval broker transport — the #19 prerequisite for running the
+approval store and the operator dialog under a separate uid — until the process is
+interrupted. The only argument is an absolute socket path; a relative path is
+refused, because the socket's safety is the directory it lands in.
+
+This command **grants nothing**. It is transport only: neither approval port is
+installed in any production runtime, so a request created through it still decides
+nothing beyond the stored record and never executes. The protocol is versioned and
+closed:
+
+- `create` freezes one request (workspace, risk category, frozen action, policy
+  scope, the three plain-language summaries, optional TTL) and returns its id and
+  deadline; the default TTL is 15 minutes and no TTL may exceed 24 hours, and each
+  summary is capped at the store's own 2048-character bound;
+- `listPending` and `history` are the read side, scoped to one workspace, mirroring
+  the `list` and `history` commands.
+
+Deciding is deliberately **not** an operation. A caller that could record a decision
+could approve the request it just created, which is exactly the self-approval path
+`docs/APPROVAL_TRUST_BOUNDARY_DECISION_19.md` keeps closed, so `decide` parses as
+`unknown-operation` and a `decide` line over the socket is refused with
+`unknown-operation` before the store is touched. The human decides in the broker
+process, and wiring that dialog is a later slice; until then the only decisions that
+exist are the ones `approvals decide` records.
+
+There is also no `spend` or `execute` operation, no caller-supplied display or
+session variable, and no error text that echoes the frozen action or the credential.
+A request line is capped at 64 KiB; lines pipelined on one connection are answered
+in arrival order, and each connection is request/response with no retry, so a lost
+reply cannot become a second decision.
+
+Where it refuses: the socket path must be absolute; the socket directory must exist
+(it is created `0700`), belong to this process's uid, and not be group- or
+other-accessible; a path that already exists and is not a socket also refuses
+instead of being overwritten. The socket itself is `0600`. Who may connect is
+therefore the directory and socket ownership plus mode — Node cannot read
+`SO_PEERCRED` without a native addon — and that multi-uid separation is a property
+of the installed service, not of this command. The tests run both ends as one uid by
+construction and pin the transport shape and the operation allowlist; they do not
+prove separation between uids.
+```bash
+# Syntax
+unified-mpc approvals broker --socket <absolute-socket-path>
+```
+
 ---
 
 ## 14. Exit Code Contract

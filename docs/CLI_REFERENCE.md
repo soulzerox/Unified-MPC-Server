@@ -1433,9 +1433,12 @@ become a second decision.
 
 A refusal is one of `malformed-request` (unparseable or out of bounds),
 `unknown-operation` (anything outside the three operations), `create-refused` (the
-store would not record the request: invalid input, an uncanonicalisable action or a
-failed write — nothing was stored, and a retry helps only for the last cause) or
-`store-failed` (the read side threw).
+store did not record the request — an invalid deadline or TTL, an uncanonicalisable
+action, a `createPending` that returned false such as an unknown workspace, or a
+write that threw; nothing was stored, and retrying helps only for the last two) or
+`store-failed` (anything thrown out of the request handler: a read-side failure, or a
+`create` that threw before it reached the store — a store write failure is caught by
+the service and comes back as `create-refused`).
 
 Where it refuses: the socket path must be absolute; the socket directory must exist
 (it is created `0700`), belong to this process's uid, and not be group- or

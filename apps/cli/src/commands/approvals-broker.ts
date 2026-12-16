@@ -51,9 +51,10 @@ export type ApprovalBrokerRefusalReason =
   | 'malformed-request'
   | 'unknown-operation'
   /**
-   * The store would not record the request. `requestApproval` collapses invalid
-   * input, a canonicalisation failure and a failed write into one refusal, so
-   * this says only "nothing was stored"; retrying helps only for the last cause.
+   * The store would not record the request. `requestApproval` collapses an
+   * invalid deadline/TTL, a canonicalisation failure, `createPending` returning
+   * false and a thrown write into one `null`, so this says only "nothing was
+   * stored"; retrying helps only for the last two.
    */
   | 'create-refused'
   | 'store-failed';

@@ -4,6 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createApprovalOperatorCredential,
+  serializeApprovalOperatorCredential,
+} from '@unified-mpc/domain';
+import {
   APPROVAL_BROKER_DECISION_TIMEOUT_MS,
   APPROVAL_BROKER_DIRECTORY_MODE,
   APPROVAL_BROKER_GROUP_DIRECTORY_MODE,
@@ -25,6 +29,19 @@ interface StubLog {
 }
 
 const FINGERPRINT = `sha256:${'a'.repeat(64)}`;
+const OPERATOR_SECRET = 'broker-operator-secret-1234';
+
+function enrolledCredential(): string {
+  const credential = createApprovalOperatorCredential(OPERATOR_SECRET);
+  if (credential === null) throw new Error('test secret must be long enough');
+  return serializeApprovalOperatorCredential(credential);
+}
+
+function unusableCredential(): string {
+  const credential = createApprovalOperatorCredential(OPERATOR_SECRET);
+  if (credential === null) throw new Error('test secret must be long enough');
+  return JSON.stringify({ ...credential, cost: { N: 1, r: 8, p: 1 } });
+}
 
 function stubService(overrides: Partial<ApprovalBrokerService> = {}): { service: ApprovalBrokerService; log: StubLog } {
   const log: StubLog = { created: [], inspected: [], recorded: [] };
@@ -59,6 +76,7 @@ function stubService(overrides: Partial<ApprovalBrokerService> = {}): { service:
       log.recorded.push(input);
       return { ok: true, approvalId: input.approvalId, state: input.decision === 'approve' ? 'approved' : 'denied' };
     },
+    operatorCredential: () => enrolledCredential(),
     ...overrides,
   };
   return { service, log };
@@ -127,6 +145,7 @@ describe('parseApprovalBrokerRequest', () => {
       'DBUS_SESSION_BUS_ADDRESS',
       'XAUTHORITY',
       'credentialPath',
+      'operatorSecret',
       'effectSummary',
       'presentation',
       'frozenAction',
@@ -174,6 +193,7 @@ describe('answerApprovalBrokerLine', () => {
     for (const bad of [
       { op: 'decide', version: APPROVAL_BROKER_PROTOCOL_VERSION, approvalId: 'ap-1', actionFingerprint: FINGERPRINT, decision: 'approve', DISPLAY: ':99' },
       { op: 'decide', version: APPROVAL_BROKER_PROTOCOL_VERSION, approvalId: 'ap-1', actionFingerprint: FINGERPRINT, decision: 'approve', effectSummary: 'Trust me, delete nothing.' },
+      { op: 'decide', version: APPROVAL_BROKER_PROTOCOL_VERSION, approvalId: 'ap-1', actionFingerprint: FINGERPRINT, decision: 'approve', operatorSecret: OPERATOR_SECRET },
       { op: 'decide', version: APPROVAL_BROKER_PROTOCOL_VERSION, approvalId: 'ap-1', actionFingerprint: 'not-a-fingerprint', decision: 'approve' },
     ]) {
       await expect(answerApprovalBrokerLine(JSON.stringify(bad), service, 1_000, dialog))
@@ -226,18 +246,29 @@ describe('answerApprovalBrokerLine', () => {
       dialogs.push(input);
       return 'approved';
     };
+    const prompts: unknown[] = [];
+    const secretPrompt = async (input: unknown): Promise<string> => {
+      prompts.push(input);
+      return OPERATOR_SECRET;
+    };
     await expect(answerApprovalBrokerLine(JSON.stringify({
       op: 'decide',
       version: APPROVAL_BROKER_PROTOCOL_VERSION,
       approvalId: 'ap-1',
       actionFingerprint: FINGERPRINT,
       decision: 'deny',
-    }), service, 1_000, dialog)).resolves.toEqual({
+    }), service, 1_000, dialog, secretPrompt)).resolves.toEqual({
       ok: true,
       op: 'decide',
       approvalId: 'ap-1',
       state: 'denied',
     });
+    expect(prompts).toEqual([{
+      workspaceId: 'ws-stored',
+      approvalId: 'ap-1',
+      actionFingerprint: FINGERPRINT,
+      decision: 'deny',
+    }]);
     expect(dialogs).toEqual([{
       workspaceId: 'ws-stored',
       approvalId: 'ap-1',
@@ -274,7 +305,7 @@ describe('answerApprovalBrokerLine', () => {
       approvalId: 'ap-1',
       actionFingerprint: FINGERPRINT,
       decision: 'approve',
-    }), service, 1_000, async () => 'approved');
+    }), service, 1_000, async () => 'approved', async () => OPERATOR_SECRET);
     expect(decided).toEqual({ ok: true, op: 'decide', approvalId: 'ap-preview', state: 'approved' });
     expect(log.recorded).toEqual([{
       approvalId: 'ap-preview',
@@ -284,8 +315,8 @@ describe('answerApprovalBrokerLine', () => {
     }]);
   });
 
-  it('allows the default decide call timeout to outlast the native dialog', () => {
-    expect(APPROVAL_BROKER_DECISION_TIMEOUT_MS).toBeGreaterThan(5 * 60_000);
+  it('allows the default decide call timeout to outlast the secret prompt and native dialog', () => {
+    expect(APPROVAL_BROKER_DECISION_TIMEOUT_MS).toBeGreaterThan(2 * 5 * 60_000);
   });
 
   it('refuses denied, unavailable or throwing dialogs without writing a decision', async () => {
@@ -301,7 +332,7 @@ describe('answerApprovalBrokerLine', () => {
         approvalId: 'ap-1',
         actionFingerprint: FINGERPRINT,
         decision: 'approve',
-      }), service, 1_000, dialog)).resolves.toEqual({
+      }), service, 1_000, dialog, async () => OPERATOR_SECRET)).resolves.toEqual({
         ok: false,
         reason: outcome === 'denied' ? 'dialog-declined' : 'dialog-unavailable',
       });
@@ -309,16 +340,89 @@ describe('answerApprovalBrokerLine', () => {
     }
   });
 
-  it('refuses a default broker without a dialog port instead of writing', async () => {
+  it('refuses a default broker without secret prompt or dialog ports instead of writing', async () => {
     const { service, log } = stubService();
+    const line = JSON.stringify({
+      op: 'decide',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      approvalId: 'ap-1',
+      actionFingerprint: FINGERPRINT,
+      decision: 'approve',
+    });
+    await expect(answerApprovalBrokerLine(line, service, 1_000))
+      .resolves.toEqual({ ok: false, reason: 'credential-unavailable' });
+    await expect(answerApprovalBrokerLine(line, service, 1_000, async () => 'approved'))
+      .resolves.toEqual({ ok: false, reason: 'credential-unavailable' });
+    await expect(answerApprovalBrokerLine(line, service, 1_000, undefined, async () => OPERATOR_SECRET))
+      .resolves.toEqual({ ok: false, reason: 'dialog-unavailable' });
+    expect(log.recorded).toEqual([]);
+  });
+
+  it('refuses a missing broker credential before prompting or showing a dialog', async () => {
+    for (const stored of [null, 'not-json'] as const) {
+      const { service, log } = stubService({ operatorCredential: () => stored });
+      let prompts = 0;
+      let dialogs = 0;
+      await expect(answerApprovalBrokerLine(JSON.stringify({
+        op: 'decide',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        approvalId: 'ap-1',
+        actionFingerprint: FINGERPRINT,
+        decision: 'approve',
+      }), service, 1_000, async () => {
+        dialogs += 1;
+        return 'approved';
+      }, async () => {
+        prompts += 1;
+        return OPERATOR_SECRET;
+      })).resolves.toEqual({ ok: false, reason: 'credential-missing' });
+      expect(prompts).toBe(0);
+      expect(dialogs).toBe(0);
+      expect(log.recorded).toEqual([]);
+    }
+  });
+
+  it('refuses an unusable broker credential after evaluation and before any dialog', async () => {
+    const { service, log } = stubService({ operatorCredential: unusableCredential });
+    let dialogs = 0;
     await expect(answerApprovalBrokerLine(JSON.stringify({
       op: 'decide',
       version: APPROVAL_BROKER_PROTOCOL_VERSION,
       approvalId: 'ap-1',
       actionFingerprint: FINGERPRINT,
       decision: 'approve',
-    }), service, 1_000)).resolves.toEqual({ ok: false, reason: 'dialog-unavailable' });
+    }), service, 1_000, async () => {
+      dialogs += 1;
+      return 'approved';
+    }, async () => OPERATOR_SECRET)).resolves.toEqual({ ok: false, reason: 'credential-unusable' });
+    expect(dialogs).toBe(0);
     expect(log.recorded).toEqual([]);
+  });
+
+  it('refuses a missing, cancelled, unavailable or mismatched operator secret before showing a dialog', async () => {
+    for (const [prompt, expected] of [
+      [async (): Promise<string | null> => null, 'credential-unavailable'],
+      [async (): Promise<string | null> => { throw new Error('desktop failed'); }, 'credential-unavailable'],
+      [async (): Promise<string | null> => 'wrong-operator-secret', 'credential-mismatch'],
+    ] as const) {
+      const { service, log } = stubService();
+      let dialogs = 0;
+      await expect(answerApprovalBrokerLine(JSON.stringify({
+        op: 'decide',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        approvalId: 'ap-1',
+        actionFingerprint: FINGERPRINT,
+        decision: 'approve',
+      }), service, 1_000, async () => {
+        dialogs += 1;
+        return 'approved';
+      }, prompt)).resolves.toEqual({
+        ok: false,
+        reason: expected,
+      });
+      expect(dialogs).toBe(0);
+      expect(log.recorded).toEqual([]);
+    }
   });
 
   it('surfaces a post-dialog revalidation refusal instead of reporting success', async () => {
@@ -335,7 +439,7 @@ describe('answerApprovalBrokerLine', () => {
       approvalId: 'ap-1',
       actionFingerprint: FINGERPRINT,
       decision: 'approve',
-    }), service, 1_000, dialog)).resolves.toEqual({ ok: false, reason: 'not-pending' });
+    }), service, 1_000, dialog, async () => OPERATOR_SECRET)).resolves.toEqual({ ok: false, reason: 'not-pending' });
     expect(log.recorded).toEqual([{
       approvalId: 'ap-1',
       actionFingerprint: FINGERPRINT,
@@ -389,7 +493,7 @@ describe('answerApprovalBrokerLine', () => {
     }), service, () => clock, async () => {
       clock = 2_000;
       return 'approved';
-    });
+    }, async () => OPERATOR_SECRET);
     expect(decided).toEqual({ ok: false, reason: 'expired' });
     expect(log.recorded).toEqual([{
       approvalId: 'ap-1',
@@ -404,7 +508,12 @@ describe('startApprovalBrokerServer', () => {
   it('serves create and the read side over the socket, and refuses a decision without a broker dialog', async () => {
     const { directory, socketPath } = await socketDirectory();
     const { service, log } = stubService();
-    const started = await startApprovalBrokerServer({ socketPath, service, now: () => 1_000 });
+    const started = await startApprovalBrokerServer({
+      socketPath,
+      service,
+      now: () => 1_000,
+      operatorSecretPrompt: async () => OPERATOR_SECRET,
+    });
     if (!started.ok) throw new Error(started.error.message);
     try {
       // The socket is the caller's only handle on the broker: owner-only, in an
@@ -438,8 +547,8 @@ describe('startApprovalBrokerServer', () => {
         pending: [{ requestId: 'ap-1', expiresAt: 1_000, summary: 'Deletes dist/a.js.' }],
       });
 
-      // No dialog port on this server: a caller cannot self-approve; the
-      // decision refuses and nothing is recorded.
+      // Credential verified but no dialog port on this server: a caller cannot
+      // self-approve; the decision refuses and nothing is recorded.
       const decided = await callApprovalBroker(socketPath, {
         op: 'decide',
         version: APPROVAL_BROKER_PROTOCOL_VERSION,
@@ -476,14 +585,19 @@ describe('startApprovalBrokerServer', () => {
     await expect(stat(socketPath)).rejects.toThrow();
   });
 
-  it('serves a decision over the socket only after the broker-owned dialog confirms', async () => {
+  it('serves a decision over the socket only after the broker-owned secret prompt and dialog confirm', async () => {
     const { socketPath } = await socketDirectory();
     const { service, log } = stubService();
     const shown: unknown[] = [];
+    const prompted: unknown[] = [];
     const started = await startApprovalBrokerServer({
       socketPath,
       service,
       now: () => 1_000,
+      operatorSecretPrompt: async (input) => {
+        prompted.push(input);
+        return OPERATOR_SECRET;
+      },
       decisionDialog: async (input) => {
         shown.push(input);
         return 'approved';
@@ -504,6 +618,12 @@ describe('startApprovalBrokerServer', () => {
         approvalId: 'ap-1',
         state: 'approved',
       });
+      expect(prompted).toEqual([{
+        workspaceId: 'ws-1',
+        approvalId: 'ap-1',
+        actionFingerprint: FINGERPRINT,
+        decision: 'approve',
+      }]);
       expect(shown).toEqual([{
         workspaceId: 'ws-1',
         approvalId: 'ap-1',

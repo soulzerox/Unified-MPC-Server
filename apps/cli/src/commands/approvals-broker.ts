@@ -5,9 +5,11 @@ import {
   MAX_APPROVAL_SUMMARY_LENGTH,
   appError,
   err,
+  evaluateApprovalOperatorSecret,
   isActionFingerprint,
   isApprovalRiskCategory,
   ok,
+  parseApprovalOperatorCredential,
   type ApprovalRiskCategory,
   type Result,
 } from '@unified-mpc/domain';
@@ -31,19 +33,21 @@ import { MAX_APPROVAL_TTL_MS, type ApprovalIdentityRefusalReason } from '@unifie
  *
  * Deciding is a broker-owned operation, not a caller-owned one. A `decide`
  * request names only the exact `approvalId`, `actionFingerprint` and requested
- * decision; the broker resolves the stored record, presents the presentation it
- * renders from that record in a broker-injected decision dialog, and only after
- * that dialog confirms does it write the decision bound to the same exact id and
- * fingerprint. A caller cannot supply the displayed summary/action text, a
- * display or session variable, or a credential path: the parser refuses any
- * other field, and the dialog port runs in the broker process environment. No
- * `spend` or `execute` operation exists, and error text never echoes the frozen
- * action or the credential.
+ * decision; the broker resolves the stored record, verifies the operator secret
+ * against the credential stored in its own data directory, presents the
+ * presentation it renders from that record in a broker-injected decision dialog,
+ * and only after that dialog confirms does it write the decision bound to the
+ * same exact id and fingerprint. A caller cannot supply the displayed
+ * summary/action text, a display or session variable, a credential path, or the
+ * operator secret itself: the parser refuses any other field, the secret prompt
+ * and dialog ports run in the broker process environment, and the stored
+ * credential never leaves this process. No `spend` or `execute` operation
+ * exists, and error text never echoes the frozen action or the credential.
  *
- * What this does not yet include: the installed service is not wired to the
- * broker-owned operator credential, and the broker dialog is not yet attached to
- * an operator desktop session under systemd. Until that slice lands, a broker
- * without an injected dialog refuses `decide` as `dialog-unavailable`.
+ * What this does not yet include: the installed Linux service has no operator
+ * desktop session, so its secret prompt and decision dialog are unavailable
+ * under systemd until that wiring slice lands. A broker missing the credential,
+ * the secret prompt port, or the dialog port refuses accordingly.
  *
  * What this cannot prove on its own: that a same-uid caller is a different
  * principal. Here both ends are the same uid by construction, so the tests
@@ -57,8 +61,8 @@ export const APPROVAL_BROKER_PROTOCOL_VERSION = 1;
 export const APPROVAL_BROKER_MAX_REQUEST_BYTES = 64 * 1024;
 /** Default deadline when the caller does not supply one: 15 minutes, the CLI inbox convention. */
 export const APPROVAL_BROKER_DEFAULT_TTL_MS = 15 * 60 * 1000;
-/** The native decision dialog may stay open 5 minutes; allow it plus overhead. */
-export const APPROVAL_BROKER_DECISION_TIMEOUT_MS = 6 * 60 * 1000;
+/** The secret prompt and the native decision dialog may each stay open 5 minutes; allow both plus overhead. */
+export const APPROVAL_BROKER_DECISION_TIMEOUT_MS = 11 * 60 * 1000;
 export const APPROVAL_BROKER_SOCKET_MODE = 0o600;
 export const APPROVAL_BROKER_DIRECTORY_MODE = 0o700;
 /** Socket mode when the broker shares the socket with its effective group. */
@@ -82,6 +86,10 @@ export type ApprovalBrokerRefusalReason =
   | 'fingerprint-mismatch'
   | 'not-pending'
   | 'expired'
+  | 'credential-missing'
+  | 'credential-mismatch'
+  | 'credential-unusable'
+  | 'credential-unavailable'
   | 'dialog-declined'
   | 'dialog-unavailable';
 
@@ -169,7 +177,20 @@ export type ApprovalBrokerDecisionDialog = (
   input: ApprovalBrokerDecisionDialogInput,
 ) => Promise<ApprovalBrokerDecisionDialogResult>;
 
+export interface ApprovalBrokerOperatorSecretPromptInput {
+  readonly workspaceId: string;
+  readonly approvalId: string;
+  readonly actionFingerprint: string;
+  readonly decision: 'approve' | 'deny';
+}
+
+/** Returns the operator secret typed at the broker-owned prompt, or `null` when unavailable/cancelled. */
+export type ApprovalBrokerOperatorSecretPrompt = (
+  input: ApprovalBrokerOperatorSecretPromptInput,
+) => Promise<string | null>;
+
 const unavailableDecisionDialog: ApprovalBrokerDecisionDialog = async () => 'unavailable';
+const unavailableOperatorSecretPrompt: ApprovalBrokerOperatorSecretPrompt = async () => null;
 
 const APPROVAL_BROKER_DECIDE_KEYS: ReadonlySet<string> = new Set([
   'op',
@@ -219,6 +240,11 @@ export interface ApprovalBrokerService {
     | { readonly ok: true; readonly approvalId: string; readonly state: 'approved' | 'denied' }
     | { readonly ok: false; readonly reason: ApprovalIdentityRefusalReason }
   >;
+  /**
+   * Serialized operator credential from the broker-owned store, or `null` when
+   * nothing usable is enrolled. Never sent over the socket.
+   */
+  operatorCredential(): string | null;
 }
 
 export interface ApprovalBrokerServerOptions {
@@ -238,6 +264,12 @@ export interface ApprovalBrokerServerOptions {
    * as `dialog-unavailable`; the caller cannot choose or override this path.
    */
   readonly decisionDialog?: ApprovalBrokerDecisionDialog;
+  /**
+   * Broker-owned secret prompt for `decide`. Absent, throwing, or returning
+   * `null` refuses as `credential-unavailable`; the caller cannot supply the
+   * secret through the protocol.
+   */
+  readonly operatorSecretPrompt?: ApprovalBrokerOperatorSecretPrompt;
 }
 
 export interface ApprovalBrokerServerHandle {
@@ -350,6 +382,7 @@ async function handleRequest(
   initialNow: number,
   clock: () => number,
   decisionDialog: ApprovalBrokerDecisionDialog,
+  operatorSecretPrompt: ApprovalBrokerOperatorSecretPrompt,
 ): Promise<ApprovalBrokerResponse> {
   const now = initialNow;
   try {
@@ -360,6 +393,25 @@ async function handleRequest(
         now,
       });
       if (!inspected.ok) return { ok: false, reason: inspected.reason };
+      // Identity is verified first so a wrong or dead request does not prompt
+      // the operator or reveal anything through the credential dialog.
+      const credential = parseApprovalOperatorCredential(service.operatorCredential());
+      if (credential === null) return { ok: false, reason: 'credential-missing' };
+      let secret: string | null;
+      try {
+        secret = await operatorSecretPrompt({
+          workspaceId: inspected.preview.workspaceId,
+          approvalId: inspected.preview.approvalId,
+          actionFingerprint: inspected.preview.actionFingerprint,
+          decision: request.decision,
+        });
+      } catch {
+        secret = null;
+      }
+      if (secret === null) return { ok: false, reason: 'credential-unavailable' };
+      const evaluation = evaluateApprovalOperatorSecret(secret, credential);
+      if (evaluation === 'unusable') return { ok: false, reason: 'credential-unusable' };
+      if (evaluation !== 'match') return { ok: false, reason: 'credential-mismatch' };
       let outcome: ApprovalBrokerDecisionDialogResult;
       try {
         outcome = await decisionDialog({
@@ -416,6 +468,7 @@ export async function answerApprovalBrokerLine(
   service: ApprovalBrokerService,
   now: number | (() => number),
   decisionDialog: ApprovalBrokerDecisionDialog = unavailableDecisionDialog,
+  operatorSecretPrompt: ApprovalBrokerOperatorSecretPrompt = unavailableOperatorSecretPrompt,
 ): Promise<ApprovalBrokerResponse> {
   let parsed: unknown;
   try {
@@ -426,7 +479,7 @@ export async function answerApprovalBrokerLine(
   const request = parseApprovalBrokerRequest(parsed);
   if (!request.ok) return { ok: false, reason: request.reason };
   const clock: () => number = typeof now === 'function' ? now : (): number => now;
-  return handleRequest(request.value, service, clock(), clock, decisionDialog);
+  return handleRequest(request.value, service, clock(), clock, decisionDialog, operatorSecretPrompt);
 }
 
 /**
@@ -449,6 +502,7 @@ export async function startApprovalBrokerServer(
   const directoryMode = groupAccess ? APPROVAL_BROKER_GROUP_DIRECTORY_MODE : APPROVAL_BROKER_DIRECTORY_MODE;
   const now = options.now ?? Date.now;
   const decisionDialog = options.decisionDialog ?? unavailableDecisionDialog;
+  const operatorSecretPrompt = options.operatorSecretPrompt ?? unavailableOperatorSecretPrompt;
   const uid = process.getuid?.();
   const egid = process.getegid?.();
   if (groupAccess && (uid === undefined || egid === undefined)) {
@@ -544,7 +598,7 @@ export async function startApprovalBrokerServer(
         return;
       }
       for (const line of lines) {
-        queue = queue.then(() => answerApprovalBrokerLine(line, options.service, now, decisionDialog)).then((response) => {
+        queue = queue.then(() => answerApprovalBrokerLine(line, options.service, now, decisionDialog, operatorSecretPrompt)).then((response) => {
           if (!socket.destroyed) socket.write(`${JSON.stringify(response)}\n`);
         });
       }

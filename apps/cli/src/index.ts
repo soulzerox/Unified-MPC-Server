@@ -143,6 +143,7 @@ import {
   processHasInteractiveTerminal,
   readOperatorSecretFromTerminal,
   requestBrokerDecisionWithOperatingSystemDialog,
+  requestBrokerOperatorSecretWithOperatingSystemDialog,
   type ApprovalDecisionConfirmationInput,
   type ApprovalsCommand,
   type DecidedApprovalRow,
@@ -459,8 +460,8 @@ export interface CliDependencies {
    * Serve the local approval broker transport until the process is interrupted.
    * It holds the store handle; callers can create and read requests and request
    * a decision bound to an exact id + fingerprint, which is recorded only after
-   * the broker-owned decision dialog confirms. Resolves when the broker shuts
-   * down.
+   * the broker-owned operator secret prompt verifies the broker-owned credential
+   * and the decision dialog confirms. Resolves when the broker shuts down.
    */
   approvalsBroker?(input: { readonly socketPath: string; readonly groupAccess: boolean }, write: (text: string) => void): Promise<Result<void>>;
   /**
@@ -2470,15 +2471,17 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
           if (!decided.ok) return { ok: false, reason: decided.reason };
           return { ok: true, approvalId: decided.requestId, state: decided.state };
         },
+        operatorCredential: () => getWorkspaceState().settings.get(APPROVAL_OPERATOR_CREDENTIAL_SETTING_KEY),
       };
       const started = await startApprovalBrokerServer({
         socketPath: input.socketPath,
         callerGroupAccess: input.groupAccess,
         service: brokerService,
         decisionDialog: requestBrokerDecisionWithOperatingSystemDialog,
+        operatorSecretPrompt: requestBrokerOperatorSecretWithOperatingSystemDialog,
       });
       if (!started.ok) return started;
-      write(`Approval broker listening on ${started.value.socketPath}. A caller can create and read requests; decisions require the broker-owned dialog. Stop it with Ctrl-C.`);
+      write(`Approval broker listening on ${started.value.socketPath}. A caller can create and read requests; decisions require the broker-owned operator secret prompt and dialog. Stop it with Ctrl-C.`);
       // The broker is a long-running surface: it serves until the operator stops it.
       await new Promise<void>((resolve) => {
         const stop = (): void => resolve();

@@ -59,21 +59,25 @@ allowlist and per-peer uid attribution is not claimed.
 
 The broker now owns a `decide` operation bound to the exact `approvalId` +
 `actionFingerprint`: the caller may name only those two fields and the requested
-decision, the broker renders the stored request's presentation itself (never
-caller-supplied summary/action text), shows it in an injected broker-owned
-dialog, and writes only after that dialog confirms and the record is revalidated.
-Any caller-supplied display/session/credential or presentation field is refused as
-`malformed-request`. The installed service is still not wired to the broker-owned
-store/credential or to an operator desktop session, so the packaged unit currently
-refuses `decide`; those wirings remain for #1308. Linux packaging for the separate
-uid exists: `scripts/unified-mpc-approval-broker.service` runs
+decision, the broker verifies the typed operator secret against the credential
+hash stored in its own data directory (`approvals.operator_credential.v1`)
+through a broker-owned secret prompt, renders the stored request's presentation
+itself (never caller-supplied summary/action text), shows it in an injected
+broker-owned dialog, and writes only after that dialog confirms and the record is
+revalidated. Any caller-supplied display/session/credential/operator-secret or
+presentation field is refused as `malformed-request`; a missing, unavailable,
+mismatched or unusable credential/secret is refused before any dialog or write.
+The installed service still has no broker-owned operator enrollment path or
+operator desktop session, so the packaged unit currently refuses `decide`; those
+wirings remain for #1308. Linux packaging for the separate uid exists:
+`scripts/unified-mpc-approval-broker.service` runs
 `approvals broker --socket /run/unified-mpc-approval/approvals.sock --allow-caller-group`
 as `unified-mpc-broker` in shared caller group `unified-mpc-approval`, and
 `scripts/install-approval-broker.sh` / `scripts/uninstall-approval-broker.sh`
 manage the accounts, broker-owned data and socket directories (`0700`/`0750`),
 environment file and unit with rollback on failed install. Packaging does not
-check any acceptance box below by itself: the broker is still not wired to the
-operator credential or to the installed decision surface, and neither approval
+check any acceptance box below by itself: the broker is still not wired to an
+operator enrollment path or the installed decision surface, and neither approval
 port is wired.
 
 ## Recommendation

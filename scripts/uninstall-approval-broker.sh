@@ -73,6 +73,7 @@ validate_mutable_path "data directory" "$data_dir"
 validate_mutable_path "config directory" "$config_dir"
 validate_mutable_path "environment file" "$env_file"
 validate_mutable_path "unit directory" "$unit_dir"
+validate_mutable_path "unit file" "$unit_dir/$unit_name"
 
 # Preflight every target's type before touching anything.
 if [[ -e "$unit_dir/$unit_name" && ! -f "$unit_dir/$unit_name" ]]; then

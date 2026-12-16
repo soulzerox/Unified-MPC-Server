@@ -100,6 +100,9 @@ case "${1:-}" in
   restart)
     start_service || exit 1
     exit 0;;
+  stop)
+    rm -f "$FAKE_STATE_DIR/active"
+    exit 0;;
   is-enabled)
     if [[ -f "$FAKE_STATE_DIR/enabled" ]]; then printf 'enabled\n'; exit 0; fi
     printf 'disabled\n'
@@ -302,5 +305,51 @@ grep -Fq 'traverses a symlink' <<<"$unlink_out"
 [[ -e "$scenario/run/unified-mpc-approval/approvals.sock" ]]
 [[ -f "$scenario/etc/systemd/system/unified-mpc-approval-broker.service" ]]
 ! grep -Fq 'systemctl' "$scenario/log"
+
+# 11. Install refuses a symlinked unit file before creating any account.
+setup_scenario "symlink-unit-file"
+mkdir -p "$scenario/etc/systemd/system" "$scenario/elsewhere"
+printf 'target\n' > "$scenario/elsewhere/target.service"
+ln -s "$scenario/elsewhere/target.service" "$scenario/etc/systemd/system/unified-mpc-approval-broker.service"
+set +e
+install_link_out="$(broker_env bash "$install_subject" 2>&1)"
+install_link_rc=$?
+set -e
+[[ "$install_link_rc" -eq 2 ]]
+grep -Fq 'traverses a symlink' <<<"$install_link_out"
+[[ ! -e "$scenario/state/user" && ! -e "$scenario/state/group" ]]
+[[ "$(cat "$scenario/elsewhere/target.service")" == "target" ]]
+
+# 12. Uninstall refuses a symlinked unit file before removing anything.
+setup_scenario "uninstall-symlink-unit"
+mkdir -p "$scenario/run/unified-mpc-approval" "$scenario/etc/systemd/system" "$scenario/elsewhere"
+touch "$scenario/run/unified-mpc-approval/approvals.sock"
+printf 'target\n' > "$scenario/elsewhere/target.service"
+ln -s "$scenario/elsewhere/target.service" "$scenario/etc/systemd/system/unified-mpc-approval-broker.service"
+set +e
+uninstall_link_out="$(broker_env bash "$uninstall_subject" 2>&1)"
+uninstall_link_rc=$?
+set -e
+[[ "$uninstall_link_rc" -eq 2 ]]
+grep -Fq 'traverses a symlink' <<<"$uninstall_link_out"
+[[ -e "$scenario/run/unified-mpc-approval/approvals.sock" ]]
+[[ "$(cat "$scenario/elsewhere/target.service")" == "target" ]]
+! grep -Fq 'systemctl' "$scenario/log"
+
+# 13. A failed install over a preexisting active unit stops it first, restores
+# the old unit and re-enables it.
+setup_scenario "rollback-existing-active"
+mkdir -p "$scenario/etc/systemd/system"
+printf 'old unit\n' > "$scenario/etc/systemd/system/unified-mpc-approval-broker.service"
+touch "$scenario/state/enabled" "$scenario/state/active"
+set +e
+rollback_out="$(FAKE_SYSTEMCTL_FAIL=active broker_env bash "$install_subject" 2>&1)"
+rollback_rc=$?
+set -e
+[[ "$rollback_rc" -eq 5 ]]
+grep -Fxq 'systemctl stop unified-mpc-approval-broker.service' "$scenario/log"
+grep -Fxq 'systemctl enable unified-mpc-approval-broker.service' "$scenario/log"
+[[ "$(cat "$scenario/etc/systemd/system/unified-mpc-approval-broker.service")" == "old unit" ]]
+[[ -e "$scenario/state/enabled" ]]
 
 echo "install-approval-broker regression: PASS"

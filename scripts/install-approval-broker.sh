@@ -99,6 +99,7 @@ validate_mutable_path "data directory" "$data_dir"
 validate_mutable_path "config directory" "$config_dir"
 validate_mutable_path "environment file" "$env_file"
 validate_mutable_path "unit directory" "$unit_dir"
+validate_mutable_path "unit file" "$unit_dir/$unit_name"
 validate_path "node binary" "$node_bin"
 validate_path "runtime root" "$runtime_root"
 validate_path "CLI entrypoint" "$entrypoint"
@@ -162,20 +163,13 @@ rollback_install() {
   trap - EXIT
   if [[ "$install_succeeded" -eq 0 ]]; then
     set +e
+    local restore_preexisting_unit=0
     if [[ "$unit_installed" -eq 1 ]]; then
       if [[ "$unit_preexisting" -eq 1 && -f "$work_dir/unit.backup" ]]; then
-        cp -- "$work_dir/unit.backup" "$unit_dir/$unit_name"
-        "$systemctl_bin" daemon-reload >/dev/null 2>&1 || true
-        if [[ "$unit_preexisting_enabled" -eq 1 ]]; then
-          "$systemctl_bin" enable "$unit_name" >/dev/null 2>&1 || true
-        else
-          "$systemctl_bin" disable "$unit_name" >/dev/null 2>&1 || true
-        fi
-        if [[ "$unit_preexisting_active" -eq 1 ]]; then
-          "$systemctl_bin" restart "$unit_name" >/dev/null 2>&1 || true
-        else
-          "$systemctl_bin" stop "$unit_name" >/dev/null 2>&1 || true
-        fi
+        # Stop before restoring env/dirs, then revive the original unit at the
+        # end so it cannot start against state this rollback is about to undo.
+        "$systemctl_bin" stop "$unit_name" >/dev/null 2>&1 || true
+        restore_preexisting_unit=1
       else
         "$systemctl_bin" disable --now "$unit_name" >/dev/null 2>&1 || true
         rm -f -- "$unit_dir/$unit_name"
@@ -198,6 +192,18 @@ rollback_install() {
     if [[ "$created_data_dir" -eq 1 ]]; then rm -rf -- "$data_dir" 2>/dev/null || true; fi
     if [[ "$created_user" -eq 1 ]]; then userdel "$broker_user" >/dev/null 2>&1 || true; fi
     if [[ "$created_group" -eq 1 ]]; then groupdel "$broker_group" >/dev/null 2>&1 || true; fi
+    if [[ "$restore_preexisting_unit" -eq 1 ]]; then
+      cp -- "$work_dir/unit.backup" "$unit_dir/$unit_name"
+      "$systemctl_bin" daemon-reload >/dev/null 2>&1 || true
+      if [[ "$unit_preexisting_enabled" -eq 1 ]]; then
+        "$systemctl_bin" enable "$unit_name" >/dev/null 2>&1 || true
+      else
+        "$systemctl_bin" disable "$unit_name" >/dev/null 2>&1 || true
+      fi
+      if [[ "$unit_preexisting_active" -eq 1 ]]; then
+        "$systemctl_bin" restart "$unit_name" >/dev/null 2>&1 || true
+      fi
+    fi
   fi
   rm -rf -- "$work_dir" 2>/dev/null || true
   exit "$rc"

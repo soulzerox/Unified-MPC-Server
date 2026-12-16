@@ -320,6 +320,29 @@ describe('startApprovalBrokerServer', () => {
     }
   });
 
+  it('refuses a newline-terminated oversized line and closes the socket', async () => {
+    const { socketPath } = await socketDirectory();
+    const { service } = stubService();
+    const started = await startApprovalBrokerServer({ socketPath, service });
+    if (!started.ok) throw new Error(started.error.message);
+    try {
+      // Without the drain's `break` this complete line would be subtracted from
+      // the buffer and answered like any other request, leaving the peer open.
+      const response = await new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('socket stayed open after an oversized line')), 2_000);
+        const socket = createConnection(socketPath);
+        let data = '';
+        socket.setEncoding('utf8');
+        socket.on('connect', () => socket.write(`${'x'.repeat(APPROVAL_BROKER_MAX_REQUEST_BYTES + 1)}\n`));
+        socket.on('data', (chunk: string) => { data += chunk; });
+        socket.on('close', () => { clearTimeout(timer); resolve(data); });
+      });
+      expect(response.trim()).toBe(JSON.stringify({ ok: false, reason: 'malformed-request' }));
+    } finally {
+      await started.value.close();
+    }
+  });
+
   it('caps the line in bytes, so multi-byte text cannot triple the bound', async () => {
     const { socketPath } = await socketDirectory();
     const { service } = stubService();

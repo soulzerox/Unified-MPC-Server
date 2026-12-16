@@ -57,10 +57,17 @@ the kernel refuses non-members at connect before any request byte is parsed. Nod
 cannot read `SO_PEERCRED` without a native addon, so group membership is the
 allowlist and per-peer uid attribution is not claimed.
 
-Remaining for #1308: the systemd service unit and install/uninstall path creating
-the broker uid and caller group, the broker-owned store and enrolled credential,
-and the broker-owned dialog whose decision is bound to the exact `approvalId` +
-`actionFingerprint` it displayed.
+Remaining for #1308: wire the broker-owned store and enrolled credential into
+the installed service, and add the broker-owned dialog whose decision is bound
+to the exact `approvalId` + `actionFingerprint` it displayed. Linux packaging
+for the separate uid now exists: `scripts/unified-mpc-approval-broker.service`
+runs `approvals broker --socket /run/unified-mpc-approval/approvals.sock --allow-caller-group`
+as `unified-mpc-broker` in shared caller group `unified-mpc-approval`, and
+`scripts/install-approval-broker.sh` / `scripts/uninstall-approval-broker.sh`
+manage the accounts, broker-owned data and socket directories (`0700`/`0750`),
+environment file and unit with rollback on failed install. Packaging does not
+check any acceptance box below by itself: the broker is still not wired to the
+operator credential or decision surface.
 
 ## Recommendation
 

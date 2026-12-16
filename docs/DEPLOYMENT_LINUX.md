@@ -367,7 +367,8 @@ Validate the checked-in unit syntax before installation or after edits:
 systemd-analyze verify \
   scripts/unified-mpc.service \
   scripts/unified-mpc-mcp-http.service \
-  scripts/unified-mpc-web.service
+  scripts/unified-mpc-web.service \
+  scripts/unified-mpc-approval-broker.service
 ```
 
 ## 4. Enable boot persistence
@@ -436,3 +437,49 @@ disables rotation for an operator who ships the file elsewhere.
 2. The Cloudflare gateway is the intended remote bridge and keeps the local MCP origin on loopback.
 3. The supplied units use `NoNewPrivileges=true`, `PrivateTmp=true`, and `ProtectSystem=full`. They deliberately do **not** make the user's home read-only because MCP coding/file tools must be able to mutate registered workspaces; application-level workspace containment and mutation policy remain the authorization boundary. The runtime launcher also pins `TMPDIR` and `NODE_COMPILE_CACHE` to a mode-0700 per-service directory under `XDG_RUNTIME_DIR` (falling back to the user cache directory outside systemd), probes that directory before Node starts, and fails with status 78 if it is unsafe or unwritable. This keeps TypeScript/Vitest/Node temp work independent from a stale `PrivateTmp` backing mount while preserving `PrivateTmp=true` as defense in depth.
 4. Remote Skill/MCP repository installation accepts HTTPS Git sources without embedded credentials. Skill repositories reject symlinks and discard Git metadata; MCP repository installation does not run package install scripts and fails closed for packages that still require runtime dependency installation.
+
+## 8. Approval broker system service (#19 / #1308)
+
+The optional approval broker runs under a dedicated system user so an agent-side caller in another uid cannot rewrite its approval state or supply its display session. It is separate from the per-user `unified-mpc` services above and is not required for ordinary MCP/Web operation. Neither approval port is wired in any production runtime yet, so installing it grants no execution authority by itself.
+
+Before installing, provide a complete readable runtime containing `apps/cli/dist/index.js` outside the operator's home directory. The unit sets `ProtectHome=true`, so a checkout under `/home` is not readable to the broker; the default path is `/opt/unified-mpc/current` and the default Node binary is `/usr/bin/node`.
+
+Install as root:
+
+```bash
+sudo bash scripts/install-approval-broker.sh
+```
+
+Defaults installed by the helper:
+
+| Item | Default | Ownership / mode |
+|---|---|---|
+| Broker uid | `unified-mpc-broker` | system user, primary group `unified-mpc-approval` |
+| Shared caller group | `unified-mpc-approval` | members are the only peers the kernel admits to the socket |
+| Broker data directory | `/var/lib/unified-mpc-approval` | `unified-mpc-broker:unified-mpc-approval`, `0700`; exported as `UNIFIED_MPC_DATA_PATH` in the unit environment file |
+| Socket directory | `/run/unified-mpc-approval` | `unified-mpc-broker:unified-mpc-approval`, `0750` |
+| Socket | `/run/unified-mpc-approval/approvals.sock` | created by the broker at startup as `0660` (`--allow-caller-group`); the unit sets `RuntimeDirectory=unified-mpc-approval` and `UMask=0077` so boot recreates the directory and the socket never has a group/other window before its final mode |
+| Unit environment file | `/etc/unified-mpc/approval-broker.env` | `root:unified-mpc-approval`, `0640` |
+| systemd unit | `/etc/systemd/system/unified-mpc-approval-broker.service` | `root:root`, `0644`, installed from `scripts/unified-mpc-approval-broker.service` |
+
+The unit runs `approvals broker --socket /run/unified-mpc-approval/approvals.sock --allow-caller-group` as `User=unified-mpc-broker`, `Group=unified-mpc-approval`, with `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `NoNewPrivileges=true`, and write access only to the socket and data directories. A nonstandard runtime location can be selected with `UNIFIED_MPC_BROKER_RUNTIME_ROOT` or `UNIFIED_MPC_BROKER_ENTRYPOINT` (and the node binary with `UNIFIED_MPC_BROKER_NODE_BIN`) when running the helper.
+
+Add every uid that runs the agent-side runtime to the shared group, then start a fresh login session for that user so the supplementary group is present:
+
+```bash
+sudo usermod -aG unified-mpc-approval <caller-user>
+```
+
+The broker's socket directory ownership and mode are checked at startup; a non-member is refused by kernel permissions at connect, before any request byte is parsed. Node cannot read `SO_PEERCRED` without a native addon, so the group is the allowlist and per-peer uid attribution is not claimed. The install helper validates prerequisites before changing state, refuses paths that contain `.`/`..` components or resolve through a symlink, and rolls back any accounts, directories, environment file, or unit it created if a later step fails, including a service that fails to enable, restart, become active, or create its socket within 90 seconds. Re-running the helper over an existing install enables and restarts the unit, so the running broker is replaced rather than left on the old unit, and a failed re-install restores the previous unit file and its enabled/active state.
+
+Inspect or remove the service:
+
+```bash
+systemctl status unified-mpc-approval-broker.service
+journalctl -u unified-mpc-approval-broker.service -f
+sudo bash scripts/uninstall-approval-broker.sh
+```
+
+Uninstall stops and removes the unit, removes the socket and both broker-owned directories (including approval state in the data directory), removes the environment file, and deletes the broker uid and shared group. It validates every target before removing anything, so a symlinked or non-directory target aborts the uninstall with nothing changed; it also aborts without removing anything if systemd cannot stop and disable an installed unit (or reports the unit active while its unit file is missing). `groupdel` deletes a group even while caller users still list it as a supplementary group, so remove those memberships first if the caller accounts should keep working: `sudo gpasswd -d <caller-user> unified-mpc-approval`.
+
+This packaging slice is transport installation only. `approvals broker` still exposes only `create`, `listPending` and `history`, never `decide`, `spend` or `execute`; the broker-owned store/credential integration and broker-owned decision dialog remain #1308 follow-up slices, and neither approval port is installed in any production runtime. The operator `approvals decide` command and its workspace database stay in the operator uid until then.

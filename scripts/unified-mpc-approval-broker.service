@@ -1,0 +1,30 @@
+[Unit]
+Description=Unified-MPC Approval Broker
+Documentation=https://github.com/soulzerox/Unified-MPC-Server
+After=local-fs.target
+StartLimitIntervalSec=5min
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=unified-mpc-broker
+Group=unified-mpc-approval
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/unified-mpc/approval-broker.env
+RuntimeDirectory=unified-mpc-approval
+RuntimeDirectoryMode=0750
+UMask=0077
+ExecStart=/usr/bin/node /opt/unified-mpc/current/apps/cli/dist/index.js approvals broker --socket /run/unified-mpc-approval/approvals.sock --allow-caller-group
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/run/unified-mpc-approval /var/lib/unified-mpc-approval
+
+[Install]
+WantedBy=multi-user.target

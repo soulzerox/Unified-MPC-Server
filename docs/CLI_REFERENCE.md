@@ -1460,6 +1460,18 @@ refuses instead of being overwritten. The tests run both ends as one uid by
 construction and pin the transport shape, the operation allowlist and the group
 mode rules; they do not prove separation between uids, which is a property of the
 installed service.
+
+Linux packaging for that installed service is provided by
+`scripts/install-approval-broker.sh` and `scripts/uninstall-approval-broker.sh`,
+with unit template `scripts/unified-mpc-approval-broker.service`: the unit runs
+`approvals broker --socket /run/unified-mpc-approval/approvals.sock --allow-caller-group`
+as system user `unified-mpc-broker` and shared caller group `unified-mpc-approval`,
+installs a broker-owned data directory `0700` and socket directory `0750`, and
+the helpers create/remove the accounts, directories, environment file and unit
+(rolling back on a failed install). The caller uid must be added to the shared
+group; see `docs/DEPLOYMENT_LINUX.md`. Installation still grants nothing: no
+approval port is wired, and `decide` remains absent from the protocol.
+
 ```bash
 # Syntax
 unified-mpc approvals broker --socket <absolute-socket-path> [--allow-caller-group]

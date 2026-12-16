@@ -1315,6 +1315,12 @@ to check at all, so it is terminal-gated only; enrollment alone decides nothing,
 because `decide` still requires the native OS dialog below. This is a barrier to
 the ordinary command path, not a boundary against a caller with write access to
 the workspace.
+
+Enrollment writes to the data directory the command runs against. For the
+separate-uid broker that directory is `0700` and owned by the broker uid, so the
+operator runs `scripts/enroll-approval-broker-operator.sh` as root instead; it
+runs this same command as the broker uid with the caller's terminal attached.
+See `docs/DEPLOYMENT_LINUX.md`.
 ```bash
 # Syntax
 unified-mpc approvals enroll
@@ -1442,9 +1448,14 @@ beyond the stored record and never execute. The protocol is versioned and closed
   `credential-unusable`; and a broker without an injected decision dialog refuses
   as `dialog-unavailable`. Each credential refusal happens before any dialog or
   write; the stock CLI supplies both broker-owned ports. The packaged systemd unit
-  still has no operator desktop session and no broker-owned enrollment path into
-  its data directory, so `decide` there currently refuses rather than silently
-  succeeding.
+  still has no operator desktop session, so `decide` there currently refuses rather
+  than silently succeeding. Its operator credential can now be enrolled with
+  `scripts/enroll-approval-broker-operator.sh` (run as root): that helper validates
+  the broker account and its `0700` broker-owned data directory, then runs
+  `approvals enroll` as the broker uid with `UNIFIED_MPC_DATA_PATH` set to that
+  directory and the caller's terminal attached, so the secret never passes through
+  a process argument list. Enrollment does not create the desktop session `decide`
+  needs.
 
 Deciding still grants no execution and there is no `spend` or `execute` operation.
 No error text echoes the frozen action or the credential. A request line is capped
@@ -1497,8 +1508,10 @@ installs a broker-owned data directory `0700` and socket directory `0750`, and
 the helpers create/remove the accounts, directories, environment file and unit
 (rolling back on a failed install). The caller uid must be added to the shared
 group; see `docs/DEPLOYMENT_LINUX.md`. Installation still grants nothing: no
-approval port is wired, and installed-service operator enrollment/desktop-session
-wiring remains a #1308 follow-up.
+approval port is wired. The broker's operator credential is enrolled by
+`scripts/enroll-approval-broker-operator.sh` (root-run; it runs
+`approvals enroll` as the broker uid against the broker data directory), and
+installed-service desktop-session wiring remains a #1308 follow-up.
 
 ```bash
 # Syntax

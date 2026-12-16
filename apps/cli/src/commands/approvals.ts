@@ -84,10 +84,12 @@ export interface ApprovalsHistoryCommand {
   readonly limit?: number;
 }
 
-/** Long-running local broker transport; the socket path is the only argument. */
+/** Long-running local broker transport; the absolute socket path and optional group access flag. */
 export interface ApprovalsBrokerCommand {
   readonly kind: 'approvals-broker';
   readonly socketPath: string;
+  /** Share the socket with the broker process's effective group (`--allow-caller-group`). */
+  readonly groupAccess: boolean;
 }
 
 export type ApprovalsCommand =
@@ -119,7 +121,7 @@ export interface HistoryApprovalRow {
   readonly consumedAt: number | null;
 }
 
-export const APPROVALS_USAGE = 'Usage: unified-mpc approvals list|history|decide --workspace <id> [--json] [--limit <n>] [--reply "<Approve|Deny> <id>"] | unified-mpc approvals enroll | unified-mpc approvals broker --socket <path>';
+export const APPROVALS_USAGE = 'Usage: unified-mpc approvals list|history|decide --workspace <id> [--json] [--limit <n>] [--reply "<Approve|Deny> <id>"] | unified-mpc approvals enroll | unified-mpc approvals broker --socket <path> [--allow-caller-group]';
 
 export const APPROVAL_DECISION_ENROLMENT_REQUIRED =
   'No approval operator secret is enrolled, so this decision has no operator identity behind it. Run `unified-mpc approvals enroll` at a terminal first. Nothing was decided.';
@@ -247,10 +249,28 @@ export function parseApprovalsArgs(args: readonly string[]): Result<ApprovalsCom
   if (verb === 'broker') {
     // Absolute path only: a relative socket would resolve against whoever
     // started the broker, and the transport's safety is the directory it lands in.
-    if (args.length !== 3 || args[1] !== '--socket') return err(appError('INVALID_INPUT', APPROVALS_USAGE));
-    const socketPath = args[2]!;
-    if (!isAbsolute(socketPath) || socketPath.length > 1024) return err(appError('INVALID_INPUT', APPROVALS_USAGE));
-    return ok({ kind: 'approvals-broker', socketPath });
+    let socketPath: string | undefined;
+    let groupAccess = false;
+    for (let index = 1; index < args.length; index += 1) {
+      const argument = args[index]!;
+      if (argument === '--socket') {
+        const value = args[index + 1];
+        if (socketPath !== undefined || value === undefined || !isAbsolute(value) || value.length > 1024) {
+          return err(appError('INVALID_INPUT', APPROVALS_USAGE));
+        }
+        socketPath = value;
+        index += 1;
+        continue;
+      }
+      if (argument === '--allow-caller-group') {
+        if (groupAccess) return err(appError('INVALID_INPUT', APPROVALS_USAGE));
+        groupAccess = true;
+        continue;
+      }
+      return err(appError('INVALID_INPUT', APPROVALS_USAGE));
+    }
+    if (socketPath === undefined) return err(appError('INVALID_INPUT', APPROVALS_USAGE));
+    return ok({ kind: 'approvals-broker', socketPath, groupAccess });
   }
   if (verb !== 'list' && verb !== 'decide' && verb !== 'history') {
     return err(appError('INVALID_INPUT', APPROVALS_USAGE));

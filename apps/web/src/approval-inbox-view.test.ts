@@ -17,6 +17,7 @@ const inbox: WebApprovalInboxProjection = {
     requestId: 'ap-1',
     expiresAt: 1_700_000_500_000,
     summary: 'Request ap-1 is pending.',
+    expired: false,
   }],
   history: [{
     requestId: 'ap-0',

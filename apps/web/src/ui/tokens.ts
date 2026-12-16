@@ -330,6 +330,11 @@ export const OBSIDIAN_THEME_CSS = `
     font-size: 11px;
     white-space: nowrap;
   }
+  /* Past its stored deadline (#19): the gate refuses it, so it is not actionable. */
+  .approval-card-expired {
+    border-left-color: rgba(148, 163, 184, 0.55);
+    opacity: 0.85;
+  }
   .approval-summary {
     color: var(--text-secondary);
     line-height: 1.6;

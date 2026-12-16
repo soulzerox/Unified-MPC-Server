@@ -133,6 +133,14 @@ export interface WebApprovalPendingSummary {
   readonly requestId: string;
   readonly expiresAt: number;
   readonly summary: string;
+  /**
+   * Derived from the stored deadline against the probe's `now`, not from the
+   * stored state: this probe never sweeps, so a past-deadline row stays in this
+   * list until a CLI read or a decision closes it. The decision gate refuses
+   * such a request as `expired` before any store write, so showing it as
+   * actionable here would be the lie. Nothing is written to derive this.
+   */
+  readonly expired: boolean;
 }
 
 /** One decided approval row (#19 observability). Terminal states only. */

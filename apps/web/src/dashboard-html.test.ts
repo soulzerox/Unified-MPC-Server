@@ -267,6 +267,9 @@ describe('Dashboard HTML Reactive SPA', () => {
     // An unreadable project list is an error, not "no project registered".
     expect(html).toContain('Approval inbox unavailable: the project list could not be read.');
     expect(html).toContain('unified-mpc approvals decide');
+    // A past-deadline row is not actionable: the derived expiry has to say so
+    // instead of inviting a decision the gate will refuse.
+    expect(html).toContain('Deadline passed. A decision is refused');
     // No approve/deny control exists here: the decision stays in the operator CLI.
     expect(html).not.toContain("mutationJson('/api/approvals");
   });

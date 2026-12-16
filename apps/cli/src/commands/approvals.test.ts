@@ -28,6 +28,7 @@ import {
   approvalDecisionTerminalRefusal,
   confirmApprovalDecisionWithOperatingSystemDialog,
   formatApprovalBrokerDecisionDialogMessage,
+  formatApprovalBrokerOperatorSecretPromptMessage,
   formatApprovalDecisionDialogMessage,
   formatApprovalHistory,
   formatPendingApprovals,
@@ -35,6 +36,7 @@ import {
   processHasInteractiveTerminal,
   readOperatorSecretFromTerminal,
   requestBrokerDecisionWithOperatingSystemDialog,
+  requestBrokerOperatorSecretWithOperatingSystemDialog,
 } from './approvals.js';
 import { runCli, type CliDependencies } from '../index.js';
 
@@ -1084,6 +1086,49 @@ describe('approvals decide presence gate', () => {
     expect(processHasInteractiveTerminal({ isTTY: true })).toBe(true);
     expect(processHasInteractiveTerminal({ isTTY: false })).toBe(false);
     expect(processHasInteractiveTerminal({})).toBe(false);
+  });
+});
+
+describe('approval broker operator secret prompt', () => {
+  const input = {
+    workspaceId: 'ws-1',
+    approvalId: 'ap-1',
+    actionFingerprint: `sha256:${'a'.repeat(64)}`,
+    decision: 'approve' as const,
+  };
+
+  it('formats the secret prompt with the exact workspace, id, fingerprint and decision', () => {
+    const message = formatApprovalBrokerOperatorSecretPromptMessage(input);
+    expect(message).toContain('Workspace: ws-1');
+    expect(message).toContain('Decision: Approve ap-1');
+    expect(message).toContain(`Action fingerprint: ${input.actionFingerprint}`);
+    expect(message).toContain('enrolled operator secret');
+    expect(message).not.toContain(OPERATOR_SECRET);
+    expect(formatApprovalBrokerOperatorSecretPromptMessage({ ...input, decision: 'deny' }))
+      .toContain('Decision: Deny ap-1');
+  });
+
+  it('returns only the typed secret and fails closed on null, non-string or throw', async () => {
+    await expect(requestBrokerOperatorSecretWithOperatingSystemDialog(input, {
+      requestSecret: async () => OPERATOR_SECRET,
+    })).resolves.toBe(OPERATOR_SECRET);
+    await expect(requestBrokerOperatorSecretWithOperatingSystemDialog(input, {
+      requestSecret: async () => null,
+    })).resolves.toBeNull();
+    await expect(requestBrokerOperatorSecretWithOperatingSystemDialog(input, {
+      requestSecret: async () => { throw new Error('desktop failed'); },
+    })).resolves.toBeNull();
+  });
+
+  it('fails closed when no Linux desktop session is available to the broker process', async () => {
+    await expect(requestBrokerOperatorSecretWithOperatingSystemDialog(input, {
+      platform: 'linux',
+      environment: {},
+    })).resolves.toBeNull();
+    await expect(requestBrokerOperatorSecretWithOperatingSystemDialog(input, {
+      platform: 'darwin',
+      environment: { DISPLAY: ':0' },
+    })).resolves.toBeNull();
   });
 });
 

@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { isAbsolute } from 'node:path';
 import type { ApprovalReplyRefusalReason } from '@unified-mpc/application';
 import { MIN_APPROVAL_OPERATOR_SECRET_LENGTH, appError, err, ok, type Result } from '@unified-mpc/domain';
@@ -6,6 +7,7 @@ import { readSecretFromTerminal } from './publish-credential.js';
 import type {
   ApprovalBrokerDecisionDialogInput,
   ApprovalBrokerDecisionDialogResult,
+  ApprovalBrokerOperatorSecretPromptInput,
 } from './approvals-broker.js';
 
 /**
@@ -240,6 +242,173 @@ export async function requestBrokerDecisionWithOperatingSystemDialog(
     return await requestDialog(formatApprovalBrokerDecisionDialogMessage(input));
   } catch {
     return 'unavailable';
+  }
+}
+
+const OPERATOR_SECRET_DIALOG_TITLE = 'Unified MPC approval operator secret';
+const OPERATOR_SECRET_DIALOG_TIMEOUT_MS = 5 * 60_000;
+const MAX_OPERATOR_SECRET_DIALOG_BYTES = 4_096;
+const OPERATOR_SECRET_DIALOG_ENVIRONMENT_KEYS = [
+  'DISPLAY',
+  'WAYLAND_DISPLAY',
+  'XAUTHORITY',
+  'XDG_RUNTIME_DIR',
+  'DBUS_SESSION_BUS_ADDRESS',
+  'XDG_SESSION_TYPE',
+  'XDG_CURRENT_DESKTOP',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'LC_MESSAGES',
+  'TZ',
+] as const;
+
+export function formatApprovalBrokerOperatorSecretPromptMessage(input: ApprovalBrokerOperatorSecretPromptInput): string {
+  const decision = input.decision === 'approve' ? 'Approve' : 'Deny';
+  return [
+    `Decision: ${decision} ${input.approvalId}`,
+    `Workspace: ${input.workspaceId}`,
+    `Action fingerprint: ${input.actionFingerprint}`,
+    '',
+    'Enter the enrolled operator secret to continue.',
+  ].join('\n');
+}
+
+interface OperatorSecretDialogCommand {
+  readonly command: string;
+  readonly args: readonly string[];
+}
+
+type OperatorSecretDialogCommandResult =
+  | { readonly status: 'value'; readonly value: string }
+  | { readonly status: 'cancelled' }
+  | { readonly status: 'unavailable' };
+
+function operatorSecretDialogEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = {};
+  for (const key of OPERATOR_SECRET_DIALOG_ENVIRONMENT_KEYS) {
+    const value = environment[key];
+    if (value !== undefined) sanitized[key] = value;
+  }
+  sanitized.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+  return sanitized;
+}
+
+function linuxOperatorSecretDialogCommands(message: string): readonly OperatorSecretDialogCommand[] {
+  const zenityArgs = [
+    '--password',
+    `--title=${OPERATOR_SECRET_DIALOG_TITLE}`,
+    `--text=${message}`,
+    '--width=480',
+  ];
+  const kdialogArgs = [
+    '--title', OPERATOR_SECRET_DIALOG_TITLE,
+    '--password', message,
+  ];
+  return [
+    { command: '/usr/bin/zenity', args: zenityArgs },
+    { command: '/bin/zenity', args: zenityArgs },
+    { command: '/usr/bin/kdialog', args: kdialogArgs },
+    { command: '/bin/kdialog', args: kdialogArgs },
+  ];
+}
+
+function runOperatorSecretDialogCommand(
+  request: OperatorSecretDialogCommand,
+  environment: NodeJS.ProcessEnv,
+  timeoutMs: number,
+): Promise<OperatorSecretDialogCommandResult> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let stdout = '';
+    let oversized = false;
+    const timerRef: { current?: NodeJS.Timeout } = {};
+    const settle = (result: OperatorSecretDialogCommandResult): void => {
+      if (settled) return;
+      settled = true;
+      if (timerRef.current !== undefined) clearTimeout(timerRef.current);
+      resolve(result);
+    };
+    let child;
+    try {
+      child = spawn(request.command, [...request.args], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+        env: environment,
+      });
+    } catch (error) {
+      settle({ status: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'unavailable' : 'cancelled' });
+      return;
+    }
+    timerRef.current = setTimeout(() => {
+      child.kill();
+      settle({ status: 'cancelled' });
+    }, timeoutMs);
+    timerRef.current.unref?.();
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      if (oversized) return;
+      const text = chunk.toString();
+      if (Buffer.byteLength(stdout, 'utf8') + Buffer.byteLength(text, 'utf8') > MAX_OPERATOR_SECRET_DIALOG_BYTES) {
+        oversized = true;
+        child.kill();
+        settle({ status: 'unavailable' });
+        return;
+      }
+      stdout += text;
+    });
+    child.once('error', (error) => {
+      settle({ status: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'unavailable' : 'cancelled' });
+    });
+    child.once('close', (code) => {
+      if (oversized) return;
+      if (code !== 0) {
+        settle({ status: 'cancelled' });
+        return;
+      }
+      const value = stdout.endsWith('\r\n')
+        ? stdout.slice(0, -2)
+        : stdout.endsWith('\n') ? stdout.slice(0, -1) : stdout;
+      settle({ status: 'value', value });
+    });
+  });
+}
+
+/**
+ * Read the operator secret at the broker-owned native prompt, or `null` when
+ * no prompt is available. The broker process's own environment selects the
+ * desktop session; the caller cannot pass display, session or secret fields.
+ * Linux-first: other platforms have no broker prompt wired yet.
+ */
+export async function requestBrokerOperatorSecretWithOperatingSystemDialog(
+  input: ApprovalBrokerOperatorSecretPromptInput,
+  options: {
+    readonly requestSecret?: (message: string) => Promise<string | null>;
+    readonly platform?: NodeJS.Platform;
+    readonly environment?: NodeJS.ProcessEnv;
+    readonly timeoutMs?: number;
+  } = {},
+): Promise<string | null> {
+  const requestSecret = options.requestSecret ?? (async (message: string): Promise<string | null> => {
+    if ((options.platform ?? process.platform) !== 'linux') return null;
+    const environment = options.environment ?? process.env;
+    if (!environment.DISPLAY?.trim() && !environment.WAYLAND_DISPLAY?.trim()) return null;
+    const childEnvironment = operatorSecretDialogEnvironment(environment);
+    const timeoutMs = options.timeoutMs ?? OPERATOR_SECRET_DIALOG_TIMEOUT_MS;
+    for (const request of linuxOperatorSecretDialogCommands(message)) {
+      const result = await runOperatorSecretDialogCommand(request, childEnvironment, timeoutMs);
+      if (result.status === 'value') return result.value;
+      if (result.status === 'cancelled') return null;
+    }
+    return null;
+  });
+  try {
+    const secret = await requestSecret(formatApprovalBrokerOperatorSecretPromptMessage(input));
+    return typeof secret === 'string' ? secret : null;
+  } catch {
+    return null;
   }
 }
 

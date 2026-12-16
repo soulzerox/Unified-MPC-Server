@@ -1609,6 +1609,75 @@ describe('MCP tool registry', () => {
     expect(executed).toBe(1);
   });
 
+  it('refuses a spent approval whose generation differs from the fence-admitted one, without running the handler (#19)', async () => {
+    let executed = 0;
+    let spends = 0;
+    const end = vi.fn(async (): Promise<void> => undefined);
+    const port: ApprovalExecutionPort = {
+      async executeApproved(): Promise<ApprovalExecutionResult> { spends += 1; return { ok: true }; },
+    };
+    const registry = new ToolRegistry({
+      git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } },
+      goalMutationFence: {
+        inspectWorkspaceFence: async () => ok({ goalId: 'goal-1', leaseGeneration: 7 }),
+        // The fence admits a generation the caller lease did not name: the spent
+        // frozen action and the admitted execution must not disagree.
+        begin: async () => ok({ goalId: 'goal-1', leaseGeneration: 4 }),
+        heartbeat: async () => undefined,
+        end,
+        observe: async () => ({ trustworthy: true, observedAt: '2026-10-02T00:00:00.000Z', leaseGeneration: 7, leaseActivitySeq: 0, liveFencedCallCount: 0, blockingTaskStates: [], activeTaskStates: [] }),
+      } as unknown as McpApplicationServices['goalMutationFence'],
+    }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: port,
+    });
+
+    const refused = await registry.invokeApproved('git', {
+      workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'],
+      goalLease: { goalId: 'goal-1', leaseToken: 'current-token', leaseGeneration: 3 },
+    }, 'ap-1');
+    expect(refused).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(JSON.stringify(refused.structuredContent)).toContain('does not match the admitted goal generation');
+    expect(executed).toBe(0);
+    // Spent before the fence admitted, and the spend is not refunded: the
+    // approval is gone and a retry needs a fresh one.
+    expect(spends).toBe(1);
+    expect(end).toHaveBeenCalled();
+  });
+
+  it('does not refund an approval when the fence refuses after the spend (#19)', async () => {
+    let executed = 0;
+    let spends = 0;
+    const port: ApprovalExecutionPort = {
+      async executeApproved(): Promise<ApprovalExecutionResult> { spends += 1; return { ok: true }; },
+    };
+    const registry = new ToolRegistry({
+      git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } },
+      goalMutationFence: {
+        inspectWorkspaceFence: async () => ok({ goalId: 'goal-1', leaseGeneration: 7 }),
+        begin: async () => err(appError('WORKSPACE_ADMISSION_STALE', 'WORKSPACE_ADMISSION_STALE: workspace HEAD changed', true)),
+        heartbeat: async () => undefined,
+        end: async () => undefined,
+        observe: async () => ({ trustworthy: true, observedAt: '2026-10-02T00:00:00.000Z', leaseGeneration: 7, leaseActivitySeq: 0, liveFencedCallCount: 0, blockingTaskStates: [], activeTaskStates: [] }),
+      } as unknown as McpApplicationServices['goalMutationFence'],
+    }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: port,
+    });
+
+    await expect(registry.invokeApproved('git', {
+      workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'],
+      goalLease: { goalId: 'goal-1', leaseToken: 'current-token', leaseGeneration: 7 },
+    }, 'ap-1')).resolves.toMatchObject({
+      isError: true, structuredContent: { error: { code: 'WORKSPACE_ADMISSION_STALE' } },
+    });
+    expect(executed).toBe(0);
+    // Fail closed, never silent replay: the grant stays burned.
+    expect(spends).toBe(1);
+  });
+
   it('derives the approval blast radius from the request-named paths (#19 phase 4)', async () => {
     const rootPath = path.resolve(tmpdir(), 'unified-mpc-blast-fixture');
     const created: CreateApprovalRequestInput[] = [];

@@ -2,6 +2,7 @@ import {
   canonicalJsonStringify,
   computeApprovalActionFingerprint,
   fingerprintCanonicalJson,
+  isActionFingerprint,
   isValidApprovalRequestRecord,
   MAX_APPROVAL_HISTORY_ENTRIES,
   parseApprovalDecisionReply,
@@ -207,6 +208,49 @@ export type DecideFromReplyResult =
   | { readonly ok: true; readonly requestId: string; readonly state: 'approved' | 'denied' }
   | { readonly ok: false; readonly reason: ApprovalReplyRefusalReason };
 
+/**
+ * Refusals for a decision addressed by exact `approvalId` + `actionFingerprint`
+ * (#19 approval broker). `fingerprint-mismatch` is separate from `not-found`
+ * and `not-pending` so a caller with a stale action never reaches a dialog or a
+ * write under another record's identity.
+ */
+export type ApprovalIdentityRefusalReason =
+  | 'malformed-request'
+  | 'not-found'
+  | 'fingerprint-mismatch'
+  | 'not-pending'
+  | 'expired'
+  | 'store-failed';
+
+export interface DescribeApprovalDecisionInput {
+  readonly approvalId: string;
+  readonly actionFingerprint: string;
+  readonly now: number;
+}
+
+export interface ApprovalDecisionDescription {
+  readonly requestId: string;
+  readonly workspaceId: string;
+  readonly actionFingerprint: string;
+  /** Presentation rendered from the stored record, never caller-supplied text. */
+  readonly presentation: string;
+}
+
+export type DescribeApprovalDecisionResult =
+  | { readonly ok: true; readonly description: ApprovalDecisionDescription }
+  | { readonly ok: false; readonly reason: ApprovalIdentityRefusalReason };
+
+export interface DecideApprovalByIdentityInput {
+  readonly approvalId: string;
+  readonly actionFingerprint: string;
+  readonly decision: 'approve' | 'deny';
+  readonly now: number;
+}
+
+export type DecideApprovalByIdentityResult =
+  | { readonly ok: true; readonly requestId: string; readonly state: 'approved' | 'denied' }
+  | { readonly ok: false; readonly reason: ApprovalIdentityRefusalReason };
+
 export class ApprovalRequestService {
   public constructor(
     private readonly store: ApprovalRequestStorePort,
@@ -391,6 +435,98 @@ export class ApprovalRequestService {
     }
     await this.emitRecordEvent(state, stored, input.now);
     return { ok: true, requestId: stored.id, state };
+  }
+
+  /**
+   * Resolve one exact `approvalId` + `actionFingerprint` to the broker-owned
+   * presentation of the stored pending record. Refuses before any dialog can be
+   * shown when the input is malformed, the record is missing, the fingerprint
+   * differs, the row is no longer pending or its deadline has passed. Never
+   * throws.
+   */
+  public async describeApprovalDecision(
+    input: DescribeApprovalDecisionInput,
+  ): Promise<DescribeApprovalDecisionResult> {
+    if (input === null || typeof input !== 'object') return { ok: false, reason: 'malformed-request' };
+    if (typeof input.approvalId !== 'string' || input.approvalId.length === 0 || input.approvalId.length > 128) {
+      return { ok: false, reason: 'malformed-request' };
+    }
+    if (!isActionFingerprint(input.actionFingerprint)) return { ok: false, reason: 'malformed-request' };
+    if (!Number.isSafeInteger(input.now) || input.now < 0) return { ok: false, reason: 'malformed-request' };
+    const resolved = await this.readDecisionRecord(input.approvalId, input.actionFingerprint, input.now);
+    if (!resolved.ok) return resolved;
+    let presentation: string;
+    try {
+      presentation = renderApprovalPresentation(resolved.record);
+    } catch {
+      return { ok: false, reason: 'malformed-request' };
+    }
+    return {
+      ok: true,
+      description: {
+        requestId: resolved.record.id,
+        workspaceId: resolved.record.workspaceId,
+        actionFingerprint: resolved.record.actionFingerprint,
+        presentation,
+      },
+    };
+  }
+
+  /**
+   * Record a decision bound to the exact `approvalId` + `actionFingerprint` the
+   * broker dialog displayed. The stored record is re-read and revalidated here,
+   * after the dialog, so a row that changed, expired or left `pending` while
+   * the dialog was open refuses instead of writing. Never throws.
+   */
+  public async decideApprovalByIdentity(
+    input: DecideApprovalByIdentityInput,
+  ): Promise<DecideApprovalByIdentityResult> {
+    if (input === null || typeof input !== 'object') return { ok: false, reason: 'malformed-request' };
+    if (typeof input.approvalId !== 'string' || input.approvalId.length === 0 || input.approvalId.length > 128) {
+      return { ok: false, reason: 'malformed-request' };
+    }
+    if (!isActionFingerprint(input.actionFingerprint)) return { ok: false, reason: 'malformed-request' };
+    if (input.decision !== 'approve' && input.decision !== 'deny') return { ok: false, reason: 'malformed-request' };
+    if (!Number.isSafeInteger(input.now) || input.now < 0) return { ok: false, reason: 'malformed-request' };
+    const resolved = await this.readDecisionRecord(input.approvalId, input.actionFingerprint, input.now);
+    if (!resolved.ok) return resolved;
+    const state = input.decision === 'approve' ? 'approved' : 'denied';
+    let decided: boolean;
+    try {
+      decided = await this.store.decide(resolved.record.id, state, input.now);
+    } catch {
+      return { ok: false, reason: 'store-failed' };
+    }
+    if (decided !== true) {
+      // Another decider won the row, or the store expired it first.
+      return { ok: false, reason: 'not-pending' };
+    }
+    await this.emitRecordEvent(state, resolved.record, input.now);
+    return { ok: true, requestId: resolved.record.id, state };
+  }
+
+  private async readDecisionRecord(
+    approvalId: string,
+    actionFingerprint: string,
+    now: number,
+  ): Promise<
+    | { readonly ok: true; readonly record: StoredApprovalRequest }
+    | { readonly ok: false; readonly reason: ApprovalIdentityRefusalReason }
+  > {
+    let stored: StoredApprovalRequest | null;
+    try {
+      stored = await this.store.getById(approvalId);
+    } catch {
+      return { ok: false, reason: 'store-failed' };
+    }
+    if (stored === null || stored === undefined) return { ok: false, reason: 'not-found' };
+    if (!isValidApprovalRequestRecord(stored) || stored.id !== approvalId) {
+      return { ok: false, reason: 'malformed-request' };
+    }
+    if (stored.actionFingerprint !== actionFingerprint) return { ok: false, reason: 'fingerprint-mismatch' };
+    if (stored.state !== 'pending') return { ok: false, reason: 'not-pending' };
+    if (stored.expiresAt <= now) return { ok: false, reason: 'expired' };
+    return { ok: true, record: stored };
   }
 
   /**

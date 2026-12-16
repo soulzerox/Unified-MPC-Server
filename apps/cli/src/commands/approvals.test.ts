@@ -27,12 +27,14 @@ import {
   approvalDecisionRefusalMessage,
   approvalDecisionTerminalRefusal,
   confirmApprovalDecisionWithOperatingSystemDialog,
+  formatApprovalBrokerDecisionDialogMessage,
   formatApprovalDecisionDialogMessage,
   formatApprovalHistory,
   formatPendingApprovals,
   parseApprovalsArgs,
   processHasInteractiveTerminal,
   readOperatorSecretFromTerminal,
+  requestBrokerDecisionWithOperatingSystemDialog,
 } from './approvals.js';
 import { runCli, type CliDependencies } from '../index.js';
 
@@ -1082,6 +1084,43 @@ describe('approvals decide presence gate', () => {
     expect(processHasInteractiveTerminal({ isTTY: true })).toBe(true);
     expect(processHasInteractiveTerminal({ isTTY: false })).toBe(false);
     expect(processHasInteractiveTerminal({})).toBe(false);
+  });
+});
+
+describe('approval broker operating-system gesture', () => {
+  const input = {
+    workspaceId: 'ws-1',
+    approvalId: 'ap-1',
+    actionFingerprint: `sha256:${'a'.repeat(64)}`,
+    decision: 'approve' as const,
+    presentation: 'Approval required — ap-1\nDeletes dist/a.js.',
+  };
+
+  it('formats the broker dialog message with the exact id, fingerprint and stored presentation', () => {
+    const message = formatApprovalBrokerDecisionDialogMessage(input);
+    expect(message).toContain('Workspace: ws-1');
+    expect(message).toContain('Decision: Approve ap-1');
+    expect(message).toContain(`Action fingerprint: ${input.actionFingerprint}`);
+    expect(message).toContain('Deletes dist/a.js.');
+
+    const denial = formatApprovalBrokerDecisionDialogMessage({ ...input, decision: 'deny' });
+    expect(denial).toContain('Decision: Deny ap-1');
+    expect(denial).not.toContain('Decision: Approve');
+  });
+
+  it('passes through only the native dialog outcome and fails closed on a throw', async () => {
+    await expect(requestBrokerDecisionWithOperatingSystemDialog(input, {
+      requestDialog: async () => 'approved',
+    })).resolves.toBe('approved');
+    await expect(requestBrokerDecisionWithOperatingSystemDialog(input, {
+      requestDialog: async () => 'denied',
+    })).resolves.toBe('denied');
+    await expect(requestBrokerDecisionWithOperatingSystemDialog(input, {
+      requestDialog: async () => 'unavailable',
+    })).resolves.toBe('unavailable');
+    await expect(requestBrokerDecisionWithOperatingSystemDialog(input, {
+      requestDialog: async () => { throw new Error('desktop failed'); },
+    })).resolves.toBe('unavailable');
   });
 });
 

@@ -5,12 +5,13 @@ import {
   MAX_APPROVAL_SUMMARY_LENGTH,
   appError,
   err,
+  isActionFingerprint,
   isApprovalRiskCategory,
   ok,
   type ApprovalRiskCategory,
   type Result,
 } from '@unified-mpc/domain';
-import { MAX_APPROVAL_TTL_MS } from '@unified-mpc/application';
+import { MAX_APPROVAL_TTL_MS, type ApprovalIdentityRefusalReason } from '@unified-mpc/application';
 
 /**
  * Local approval broker transport for the #19 prerequisite issue.
@@ -26,15 +27,21 @@ import { MAX_APPROVAL_TTL_MS } from '@unified-mpc/application';
  * filesystem group is the allowlist; the kernel refuses every non-member before
  * a request byte reaches this process.
  *
- * Deciding is deliberately **not** a transport operation. A caller that can
- * record a decision is a caller that can approve its own request, which is the
- * self-approval path `docs/APPROVAL_TRUST_BOUNDARY_DECISION_19.md` keeps closed:
- * the human decides in the broker process, and the caller can only read the
- * outcome. `decide` therefore parses as `unknown-operation`, like `spend` or
- * `execute`.
+ * Deciding is a broker-owned operation, not a caller-owned one. A `decide`
+ * request names only the exact `approvalId`, `actionFingerprint` and requested
+ * decision; the broker resolves the stored record, presents the presentation it
+ * renders from that record in a broker-injected decision dialog, and only after
+ * that dialog confirms does it write the decision bound to the same exact id and
+ * fingerprint. A caller cannot supply the displayed summary/action text, a
+ * display or session variable, or a credential path: the parser refuses any
+ * other field, and the dialog port runs in the broker process environment. No
+ * `spend` or `execute` operation exists, and error text never echoes the frozen
+ * action or the credential.
  *
- * Also absent: any caller-supplied display/session variable, and any error text
- * that could echo the frozen action or the credential.
+ * What this does not yet include: the installed service is not wired to the
+ * broker-owned operator credential, and the broker dialog is not yet attached to
+ * an operator desktop session under systemd. Until that slice lands, a broker
+ * without an injected dialog refuses `decide` as `dialog-unavailable`.
  *
  * What this cannot prove on its own: that a same-uid caller is a different
  * principal. Here both ends are the same uid by construction, so the tests
@@ -66,7 +73,13 @@ export type ApprovalBrokerRefusalReason =
    * the write.
    */
   | 'create-refused'
-  | 'store-failed';
+  | 'store-failed'
+  | 'not-found'
+  | 'fingerprint-mismatch'
+  | 'not-pending'
+  | 'expired'
+  | 'dialog-declined'
+  | 'dialog-unavailable';
 
 export interface ApprovalBrokerCreateRequest {
   readonly op: 'create';
@@ -94,10 +107,19 @@ export interface ApprovalBrokerHistoryRequest {
   readonly limit?: number;
 }
 
+export interface ApprovalBrokerDecideRequest {
+  readonly op: 'decide';
+  readonly version: typeof APPROVAL_BROKER_PROTOCOL_VERSION;
+  readonly approvalId: string;
+  readonly actionFingerprint: string;
+  readonly decision: 'approve' | 'deny';
+}
+
 export type ApprovalBrokerRequest =
   | ApprovalBrokerCreateRequest
   | ApprovalBrokerListPendingRequest
-  | ApprovalBrokerHistoryRequest;
+  | ApprovalBrokerHistoryRequest
+  | ApprovalBrokerDecideRequest;
 
 export interface ApprovalBrokerPendingRow {
   readonly requestId: string;
@@ -119,7 +141,39 @@ export type ApprovalBrokerResponse =
   | { readonly ok: true; readonly op: 'create'; readonly approvalId: string; readonly expiresAt: number }
   | { readonly ok: true; readonly op: 'listPending'; readonly pending: readonly ApprovalBrokerPendingRow[] }
   | { readonly ok: true; readonly op: 'history'; readonly history: readonly ApprovalBrokerHistoryRow[] }
+  | { readonly ok: true; readonly op: 'decide'; readonly approvalId: string; readonly state: 'approved' | 'denied' }
   | { readonly ok: false; readonly reason: ApprovalBrokerRefusalReason };
+
+export interface ApprovalBrokerDecisionPreview {
+  readonly approvalId: string;
+  readonly workspaceId: string;
+  readonly actionFingerprint: string;
+  /** Presentation rendered by the broker from the stored record. */
+  readonly presentation: string;
+}
+
+export interface ApprovalBrokerDecisionDialogInput {
+  readonly workspaceId: string;
+  readonly approvalId: string;
+  readonly actionFingerprint: string;
+  readonly decision: 'approve' | 'deny';
+  readonly presentation: string;
+}
+
+export type ApprovalBrokerDecisionDialogResult = 'approved' | 'denied' | 'unavailable';
+export type ApprovalBrokerDecisionDialog = (
+  input: ApprovalBrokerDecisionDialogInput,
+) => Promise<ApprovalBrokerDecisionDialogResult>;
+
+const unavailableDecisionDialog: ApprovalBrokerDecisionDialog = async () => 'unavailable';
+
+const APPROVAL_BROKER_DECIDE_KEYS: ReadonlySet<string> = new Set([
+  'op',
+  'version',
+  'approvalId',
+  'actionFingerprint',
+  'decision',
+]);
 
 /**
  * The narrow surface the transport needs. The CLI supplies an adapter over
@@ -144,6 +198,23 @@ export interface ApprovalBrokerService {
     readonly limit?: number;
     readonly now: number;
   }): Promise<readonly ApprovalBrokerHistoryRow[]>;
+  inspectDecision(input: {
+    readonly approvalId: string;
+    readonly actionFingerprint: string;
+    readonly now: number;
+  }): Promise<
+    | { readonly ok: true; readonly preview: ApprovalBrokerDecisionPreview }
+    | { readonly ok: false; readonly reason: ApprovalIdentityRefusalReason }
+  >;
+  recordDecision(input: {
+    readonly approvalId: string;
+    readonly actionFingerprint: string;
+    readonly decision: 'approve' | 'deny';
+    readonly now: number;
+  }): Promise<
+    | { readonly ok: true; readonly approvalId: string; readonly state: 'approved' | 'denied' }
+    | { readonly ok: false; readonly reason: ApprovalIdentityRefusalReason }
+  >;
 }
 
 export interface ApprovalBrokerServerOptions {
@@ -158,6 +229,11 @@ export interface ApprovalBrokerServerOptions {
    * default, when the directory is `0700` and the socket `0600`.
    */
   readonly callerGroupAccess?: boolean;
+  /**
+   * Broker-owned confirmation dialog for `decide`. Absent or throwing refuses
+   * as `dialog-unavailable`; the caller cannot choose or override this path.
+   */
+  readonly decisionDialog?: ApprovalBrokerDecisionDialog;
 }
 
 export interface ApprovalBrokerServerHandle {
@@ -218,6 +294,29 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
       },
     };
   }
+  if (op === 'decide') {
+    // Strict key allowlist: a caller cannot smuggle a display/session/env field,
+    // a credential path, or caller-supplied summary/action text into the dialog.
+    if (Object.keys(record).some((key) => !APPROVAL_BROKER_DECIDE_KEYS.has(key))) {
+      return { ok: false, reason: 'malformed-request' };
+    }
+    const approvalId = boundedString(record.approvalId, 128);
+    const actionFingerprint = isActionFingerprint(record.actionFingerprint) ? record.actionFingerprint : undefined;
+    const decision = record.decision === 'approve' || record.decision === 'deny' ? record.decision : undefined;
+    if (approvalId === undefined || actionFingerprint === undefined || decision === undefined) {
+      return { ok: false, reason: 'malformed-request' };
+    }
+    return {
+      ok: true,
+      value: {
+        op: 'decide',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        approvalId,
+        actionFingerprint,
+        decision,
+      },
+    };
+  }
   if (op === 'listPending' || op === 'history') {
     const workspaceId = boundedString(record.workspaceId, 128);
     if (workspaceId === undefined) return { ok: false, reason: 'malformed-request' };
@@ -245,8 +344,42 @@ async function handleRequest(
   request: ApprovalBrokerRequest,
   service: ApprovalBrokerService,
   now: number,
+  decisionDialog: ApprovalBrokerDecisionDialog,
 ): Promise<ApprovalBrokerResponse> {
   try {
+    if (request.op === 'decide') {
+      const inspected = await service.inspectDecision({
+        approvalId: request.approvalId,
+        actionFingerprint: request.actionFingerprint,
+        now,
+      });
+      if (!inspected.ok) return { ok: false, reason: inspected.reason };
+      let outcome: ApprovalBrokerDecisionDialogResult;
+      try {
+        outcome = await decisionDialog({
+          workspaceId: inspected.preview.workspaceId,
+          approvalId: inspected.preview.approvalId,
+          actionFingerprint: inspected.preview.actionFingerprint,
+          decision: request.decision,
+          presentation: inspected.preview.presentation,
+        });
+      } catch {
+        outcome = 'unavailable';
+      }
+      if (outcome !== 'approved') {
+        return { ok: false, reason: outcome === 'denied' ? 'dialog-declined' : 'dialog-unavailable' };
+      }
+      // Bound to the exact id + fingerprint the dialog displayed, and the
+      // service revalidates the stored record before writing.
+      const decided = await service.recordDecision({
+        approvalId: request.approvalId,
+        actionFingerprint: request.actionFingerprint,
+        decision: request.decision,
+        now,
+      });
+      if (!decided.ok) return { ok: false, reason: decided.reason };
+      return { ok: true, op: 'decide', approvalId: decided.approvalId, state: decided.state };
+    }
     if (request.op === 'create') {
       const created = await service.create({ ...request, now });
       return created === null
@@ -275,6 +408,7 @@ export async function answerApprovalBrokerLine(
   line: string,
   service: ApprovalBrokerService,
   now: number,
+  decisionDialog: ApprovalBrokerDecisionDialog = unavailableDecisionDialog,
 ): Promise<ApprovalBrokerResponse> {
   let parsed: unknown;
   try {
@@ -284,7 +418,7 @@ export async function answerApprovalBrokerLine(
   }
   const request = parseApprovalBrokerRequest(parsed);
   if (!request.ok) return { ok: false, reason: request.reason };
-  return handleRequest(request.value, service, now);
+  return handleRequest(request.value, service, now, decisionDialog);
 }
 
 /**
@@ -306,6 +440,7 @@ export async function startApprovalBrokerServer(
   const socketMode = groupAccess ? APPROVAL_BROKER_GROUP_SOCKET_MODE : APPROVAL_BROKER_SOCKET_MODE;
   const directoryMode = groupAccess ? APPROVAL_BROKER_GROUP_DIRECTORY_MODE : APPROVAL_BROKER_DIRECTORY_MODE;
   const now = options.now ?? Date.now;
+  const decisionDialog = options.decisionDialog ?? unavailableDecisionDialog;
   const uid = process.getuid?.();
   const egid = process.getegid?.();
   if (groupAccess && (uid === undefined || egid === undefined)) {
@@ -401,7 +536,7 @@ export async function startApprovalBrokerServer(
         return;
       }
       for (const line of lines) {
-        queue = queue.then(() => answerApprovalBrokerLine(line, options.service, now())).then((response) => {
+        queue = queue.then(() => answerApprovalBrokerLine(line, options.service, now(), decisionDialog)).then((response) => {
           if (!socket.destroyed) socket.write(`${JSON.stringify(response)}\n`);
         });
       }

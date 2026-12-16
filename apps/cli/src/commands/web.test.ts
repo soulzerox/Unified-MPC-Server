@@ -1254,6 +1254,18 @@ describe('createApprovalInboxProbe', () => {
       const stillPending = await ledger.service.listPendingRequests({ workspaceId: WORKSPACE, now: NOW + 900_001 });
       if (!stillPending.ok) throw new Error('pending read failed');
       expect(stillPending.requests.map((entry) => entry.requestId)).toEqual(['ap-1']);
+
+      // The exact boundary is where this flag can silently disagree with the gate:
+      // both compare `expiresAt <= now`, so the deadline instant itself is expired
+      // for the projection and refused by the decision path alike.
+      const boundary = await probe({ workspaceId: WORKSPACE, now: NOW + 900_000 });
+      expect(boundary.pending[0]).toMatchObject({ requestId: 'ap-1', expired: true });
+      const refused = await ledger.service.decideClientReply({
+        reply: 'Deny ap-1',
+        workspaceId: WORKSPACE,
+        now: NOW + 900_000,
+      });
+      expect(refused).toEqual({ ok: false, reason: 'expired' });
     } finally {
       ledger.database.close();
       await rm(ledger.directory, { recursive: true, force: true });

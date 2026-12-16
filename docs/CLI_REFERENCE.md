@@ -1423,7 +1423,9 @@ stored record and never execute. The protocol is versioned and closed:
   action text), shows it in a broker-owned decision dialog, and records the
   decision only after that dialog confirms. The write is bound to the exact id and
   fingerprint the dialog displayed and is revalidated against the stored record
-  before it lands. A caller-supplied `DISPLAY`, session/authority variable,
+  before it lands; the expiry clock is sampled again after the dialog confirms, so
+  a request that expires while the operator is reading refuses instead of being
+  recorded under a pre-dialog timestamp. A caller-supplied `DISPLAY`, session/authority variable,
   credential path, summary, precedence/action field or any other extra key is
   refused as `malformed-request` before the store or dialog is touched. A broker
   without an injected dialog refuses `decide` as `dialog-unavailable`; the stock

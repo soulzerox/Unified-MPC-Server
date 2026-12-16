@@ -20,7 +20,7 @@ import {
   RevisionPinRegistry,
   type StoredManifest,
 } from '@unified-mpc/workspace';
-import { SqliteDatabase, SqliteStructuralRecordStore, SqliteWorkspaceRepository } from '@unified-mpc/storage';
+import { SqliteApprovalRequestRepository, SqliteDatabase, SqliteStructuralRecordStore, SqliteWorkspaceRepository } from '@unified-mpc/storage';
 import { createDefaultCliDependencies, parseCliArgs, runCli, type CliDependencies } from './index.js';
 import { createCanonicalGitSource } from './runtime/canonical-git-source.js';
 import { createStdioMcpRuntime } from './runtime/stdio-mcp-runtime.js';
@@ -3595,4 +3595,96 @@ describe('CLI execution dispatcher', () => {
     expect(exitCode).toBe(1);
     expect(output).toEqual(['Codex --version check failed (stage=--version, executable=/usr/local/bin/codex, spawnErrorCode=EACCES, exitCode=-1)']);
   });
+
+  it('sweeps past-deadline approvals to expired when the default CLI inbox and history read', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-approval-sweep-'));
+    const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-approval-data-'));
+    const previousDataPath = process.env.UNIFIED_MPC_DATA_PATH;
+    const previousHome = process.env.HOME;
+    const previousXdgDataHome = process.env.XDG_DATA_HOME;
+    process.env.UNIFIED_MPC_DATA_PATH = dataPath;
+    process.env.HOME = dataPath;
+    process.env.XDG_DATA_HOME = path.join(dataPath, 'xdg');
+    try {
+      const dependencies = createDefaultCliDependencies();
+      const workspace = await dependencies.workspaceAdd(root);
+      expect(workspace.ok).toBe(true);
+      if (!workspace.ok) return;
+
+      const database = new SqliteDatabase(path.join(dataPath, 'unified-mpc.sqlite'));
+      const approvals = new SqliteApprovalRequestRepository(database);
+      const now = Date.now();
+      const record = {
+        workspaceId: workspace.value.id,
+        category: 'DESTRUCTIVE_FILE' as const,
+        frozenActionJson: '{"tool":"delete","paths":["dist/a.js"]}',
+        actionFingerprint: `sha256:${'a'.repeat(64)}`,
+        scopeJson: '{"principal":{"kind":"agent","id":"agent-1"},"action":"delete"}',
+        effectSummary: 'Deletes dist/a.js inside the workspace.',
+        consequenceSummary: 'The generated file no longer exists.',
+        declineEffect: 'The cleanup step is skipped.',
+      };
+      await expect(approvals.createPending({
+        ...record, id: 'ap-stale', createdAt: now - 60_000, expiresAt: now - 1_000,
+      })).resolves.toBe(true);
+      await expect(approvals.createPending({
+        ...record, id: 'ap-live', createdAt: now, expiresAt: now + 900_000,
+      })).resolves.toBe(true);
+
+      // The operator inbox read is the production sweep point: the stale row
+      // leaves the pending list and is recorded as a terminal expiry.
+      const listed = await dependencies.approvalsList!({ workspaceId: workspace.value.id });
+      expect(listed.ok).toBe(true);
+      if (!listed.ok) return;
+      expect(listed.value.map((row) => row.requestId)).toEqual(['ap-live']);
+
+      const history = await dependencies.approvalsHistory!({ workspaceId: workspace.value.id });
+      expect(history.ok).toBe(true);
+      if (!history.ok) return;
+      expect(history.value).toContainEqual(expect.objectContaining({ requestId: 'ap-stale', state: 'expired' }));
+
+      const auditRows = database.connection.prepare(
+        "SELECT workspace_id, target_summary, result_code, metadata_json FROM audit_events WHERE action = 'approval_expired'",
+      ).all() as Array<{
+        workspace_id: string;
+        target_summary: string | null;
+        result_code: string;
+        metadata_json: string;
+      }>;
+      expect(auditRows).toHaveLength(1);
+      expect(auditRows[0]).toMatchObject({
+        workspace_id: workspace.value.id,
+        target_summary: `workspace=${workspace.value.id} approval=ap-stale`,
+        result_code: 'EXPIRED',
+      });
+      expect(JSON.parse(auditRows[0]!.metadata_json)).toMatchObject({
+        approvalId: 'ap-stale',
+        category: 'DESTRUCTIVE_FILE',
+        actionFingerprint: `sha256:${'a'.repeat(64)}`,
+      });
+
+      // The decision path reads with `sweepExpired: false`, so a timed-out row
+      // stays visible and `approvals decide` can refuse it as `expired` instead
+      // of pretending the request never existed.
+      await expect(approvals.createPending({
+        ...record, id: 'ap-stale-2', createdAt: now - 30_000, expiresAt: now - 500,
+      })).resolves.toBe(true);
+      const unswept = await dependencies.approvalsList!({
+        workspaceId: workspace.value.id,
+        sweepExpired: false,
+      });
+      expect(unswept.ok).toBe(true);
+      if (!unswept.ok) return;
+      expect(unswept.value.map((row) => row.requestId)).toContain('ap-stale-2');
+    } finally {
+      if (previousDataPath === undefined) delete process.env.UNIFIED_MPC_DATA_PATH;
+      else process.env.UNIFIED_MPC_DATA_PATH = previousDataPath;
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousXdgDataHome;
+      await rm(root, { recursive: true, force: true });
+      await rm(dataPath, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

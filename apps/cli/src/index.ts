@@ -435,7 +435,16 @@ export interface CliDependencies {
     writeError: (text: string) => void,
   ): Promise<number>;
   web?(options?: WebRunOptions): Promise<Result<WebRunResult>>;
-  approvalsList?(input: { readonly workspaceId: string }): Promise<Result<readonly PendingApprovalRow[]>>;
+  approvalsList?(input: {
+    readonly workspaceId: string;
+    /**
+     * Defaults to sweeping past-deadline requests to `expired` first, which is
+     * what the `list` inbox wants. The `decide` path passes `false` so a
+     * timed-out request is still visible and refused as `expired` instead of
+     * vanishing into an `unknown-request` refusal.
+     */
+    readonly sweepExpired?: boolean;
+  }): Promise<Result<readonly PendingApprovalRow[]>>;
   approvalsHistory?(input: { readonly workspaceId: string; readonly limit?: number }): Promise<Result<readonly HistoryApprovalRow[]>>;
   approvalsDecide?(input: { readonly workspaceId: string; readonly reply: string }): Promise<Result<DecidedApprovalRow>>;
   /** Stores the serialized operator credential; refuses instead of overwriting a valid row badly. */
@@ -1134,7 +1143,12 @@ Commands:
       }
       let pendingRows: readonly PendingApprovalRow[];
       try {
-        const listed = await dependencies.approvalsList({ workspaceId: parsed.value.workspaceId });
+        // No sweep here: a past-deadline request must stay visible so the reply
+        // is refused with the documented `expired` reason, not as unknown.
+        const listed = await dependencies.approvalsList({
+          workspaceId: parsed.value.workspaceId,
+          sweepExpired: false,
+        });
         if (!listed.ok) {
           writeError(listed.error.message);
           return 1;
@@ -2297,9 +2311,15 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
     },
     web: async (options?: WebRunOptions): Promise<Result<WebRunResult>> => runWeb(options),
     approvalsList: async (input): Promise<Result<readonly PendingApprovalRow[]>> => {
+      const now = Date.now();
+      // The operator inbox is the production sweep point: a request past its
+      // deadline is terminal, so it leaves the pending list and becomes history.
+      if (input.sweepExpired !== false) {
+        await getApprovalService().expirePendingApprovals(input.workspaceId, now);
+      }
       const listed = await getApprovalService().listPendingRequests({
         workspaceId: input.workspaceId,
-        now: Date.now(),
+        now,
       });
       if (!listed.ok) {
         return err(appError(
@@ -2313,10 +2333,12 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       return ok(listed.requests);
     },
     approvalsHistory: async (input): Promise<Result<readonly HistoryApprovalRow[]>> => {
+      const now = Date.now();
+      await getApprovalService().expirePendingApprovals(input.workspaceId, now);
       const listed = await getApprovalService().listApprovalHistory({
         workspaceId: input.workspaceId,
         ...(input.limit === undefined ? {} : { limit: input.limit }),
-        now: Date.now(),
+        now,
       });
       if (!listed.ok) {
         return err(appError(

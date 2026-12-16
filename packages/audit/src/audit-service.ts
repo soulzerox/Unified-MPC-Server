@@ -100,7 +100,6 @@ export class AuditService {
         ...(input.goalId === undefined ? {} : { goalId: input.goalId }),
         ...(input.category === undefined ? {} : { category: input.category }),
         ...(input.actionFingerprint === undefined ? {} : { actionFingerprint: input.actionFingerprint }),
-        ...(input.count === undefined ? {} : { count: input.count }),
       },
     });
   }

@@ -352,6 +352,43 @@ describe('approvals command against the real ledger', () => {
     }
   });
 
+  it('refuses a timed-out reply as expired because the decide read does not sweep', async () => {
+    const { database, service } = await openLedger();
+    try {
+      expect(await service.requestApproval(createInput(Date.now()))).not.toBeNull();
+      // Already past its deadline before the decide read; the sweep is what
+      // would otherwise remove it from the pending list.
+      database.connection.prepare('UPDATE approval_requests SET created_at = 1, expires_at = 2 WHERE id = ?').run('ap-cli-1');
+
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      const code = await runCli(
+        ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Approve ap-cli-1'],
+        {
+          ...dependencies(service),
+          // Same shape as the composition root: sweep by default, not for `decide`.
+          approvalsList: async (input): Promise<Result<readonly { requestId: string; expiresAt: number; presentation: string }[]>> => {
+            if (input.sweepExpired !== false) {
+              await service.expirePendingApprovals(input.workspaceId, Date.now());
+            }
+            const listed = await service.listPendingRequests({ workspaceId: input.workspaceId, now: Date.now() });
+            return listed.ok ? ok(listed.requests) : err(appError('INTERNAL_ERROR', 'approval store could not be read', true));
+          },
+          write,
+          writeError: write,
+        },
+      );
+
+      expect(code).toBe(1);
+      expect(output.join('\n')).toContain('That request has expired');
+      // The refusal decides nothing: the row is left for the sweep to close.
+      expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
+        .toMatchObject({ state: 'pending' });
+    } finally {
+      database.close();
+    }
+  });
+
   it('records a Deny reply only after the dialog confirms the displayed denial', async () => {
     const { database, service } = await openLedger();
     try {

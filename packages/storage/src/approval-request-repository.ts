@@ -386,13 +386,34 @@ export class SqliteApprovalRequestRepository implements ApprovalRequestStorePort
     }
   }
 
-  /** Sweeps pending rows past expiry. Approved rows are left for the gate's clock check. */
-  public async expirePending(now: number): Promise<number> {    if (!validNow(now)) return 0;
-    const swept = this.database.connection.prepare(`
-      UPDATE approval_requests SET state = 'expired'
-      WHERE state = 'pending' AND expires_at <= ?
-    `).run(now);
-    return Number(swept.changes);
+  /**
+   * Sweeps one workspace's pending rows past expiry and returns their ids,
+   * oldest first. Selection and update share one immediate transaction, so an
+   * id is reported only for a row this call transitioned. Approved rows are
+   * left for the gate's clock check.
+   */
+  public async expirePending(workspaceId: string, now: number): Promise<readonly string[]> {
+    if (!isBoundedId(workspaceId) || !validNow(now)) return [];
+    const conn = this.database.connection;
+    conn.exec('BEGIN IMMEDIATE;');
+    try {
+      const rows = conn.prepare(`
+        SELECT id FROM approval_requests
+        WHERE workspace_id = ? AND state = 'pending' AND expires_at <= ?
+        ORDER BY created_at ASC, id ASC
+      `).all(workspaceId, now) as Array<{ id: string }>;
+      if (rows.length > 0) {
+        conn.prepare(`
+          UPDATE approval_requests SET state = 'expired'
+          WHERE workspace_id = ? AND state = 'pending' AND expires_at <= ?
+        `).run(workspaceId, now);
+      }
+      conn.exec('COMMIT;');
+      return rows.map((row) => row.id);
+    } catch (error) {
+      conn.exec('ROLLBACK;');
+      throw error;
+    }
   }
 
   /**

@@ -79,17 +79,15 @@ export interface CancelGoalApprovalsInput {
  * summaries stay in the approval record, so an audit sink never becomes a second
  * place where request content (and whatever a caller embedded in it) is stored.
  */
-export type ApprovalLifecycleEvent =
-  | {
-    readonly type: 'requested' | 'approved' | 'denied' | 'consumed' | 'cancelled';
-    readonly at: number;
-    readonly approvalId: string;
-    readonly workspaceId: string;
-    readonly goalId?: string;
-    readonly category: ApprovalRiskCategory;
-    readonly actionFingerprint: string;
-  }
-  | { readonly type: 'expired'; readonly at: number; readonly count: number };
+export type ApprovalLifecycleEvent = {
+  readonly type: 'requested' | 'approved' | 'denied' | 'consumed' | 'cancelled' | 'expired';
+  readonly at: number;
+  readonly approvalId: string;
+  readonly workspaceId: string;
+  readonly goalId?: string;
+  readonly category: ApprovalRiskCategory;
+  readonly actionFingerprint: string;
+};
 
 /** Audit sink for lifecycle facts. A failing sink never changes a lifecycle outcome. */
 export interface ApprovalLifecycleEventSink {
@@ -581,20 +579,37 @@ export class ApprovalRequestService {
     return result;
   }
 
-  public async expirePendingApprovals(now: number): Promise<number> {
-    let swept: number;
+  /**
+   * Closes one workspace's pending requests whose deadline has passed (#19 §13)
+   * and emits one `expired` event per row whose read-back still describes that
+   * expired request. A store failure returns an empty list and emits nothing;
+   * never throws. The sweep only moves `pending` rows to a terminal state, so
+   * it can refuse a later decision but never create or revive authority.
+   */
+  public async expirePendingApprovals(workspaceId: string, now: number): Promise<readonly string[]> {
+    if (typeof workspaceId !== 'string' || workspaceId.length === 0 || workspaceId.length > 128) return [];
+    if (!Number.isSafeInteger(now) || now < 0) return [];
+    let swept: readonly unknown[];
     try {
-      swept = await this.store.expirePending(now);
+      const result: unknown = await this.store.expirePending(workspaceId, now);
+      if (!Array.isArray(result)) return [];
+      swept = result;
     } catch {
-      return 0;
+      return [];
     }
-    if (!Number.isSafeInteger(swept) || swept < 0) return 0;
-    if (swept > 0) await this.emit({ type: 'expired', at: now, count: swept });
-    return swept;
+    const expiredIds: string[] = [];
+    for (const id of swept) {
+      if (typeof id !== 'string') continue;
+      const record = await this.readRecord(id);
+      if (record === undefined || record.workspaceId !== workspaceId || record.state !== 'expired') continue;
+      expiredIds.push(id);
+      await this.emitRecordEvent('expired', record, now);
+    }
+    return expiredIds;
   }
 
   private async emitRecordEvent(
-    type: 'requested' | 'approved' | 'denied' | 'consumed' | 'cancelled',
+    type: ApprovalLifecycleEvent['type'],
     record: ApprovalRequestRecord,
     at: number,
   ): Promise<void> {
@@ -615,7 +630,7 @@ export class ApprovalRequestService {
    * was decided or spent is dropped too, so an event never names another
    * approval's id, workspace or fingerprint.
    */
-  private async readRecord(id: string): Promise<ApprovalRequestRecord | undefined> {
+  private async readRecord(id: string): Promise<StoredApprovalRequest | undefined> {
     try {
       const stored = await this.store.getById(id);
       if (stored === null || !isValidApprovalRequestRecord(stored) || stored.id !== id) return undefined;

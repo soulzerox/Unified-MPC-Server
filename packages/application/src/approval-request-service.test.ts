@@ -186,7 +186,7 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
       consume: async (): Promise<boolean> => {
         throw new Error('db down token=secret');
       },
-      expirePending: async (): Promise<number> => {
+      expirePending: async (): Promise<readonly string[]> => {
         throw new Error('db down token=secret');
       },
       listPendingIds: async (): Promise<readonly string[]> => {
@@ -196,7 +196,7 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
     const service = new ApprovalRequestService(throwingStore);
     await expect(service.requestApproval(createInput())).resolves.toBeNull();
     await expect(service.decideApproval('ap-1', 'approved', NOW + 10)).resolves.toBe(false);
-    await expect(service.expirePendingApprovals(NOW + 10)).resolves.toBe(0);
+    await expect(service.expirePendingApprovals(WORKSPACE, NOW + 10)).resolves.toEqual([]);
     await expect(service.executeApproved('ap-1', frozenAction(), scope(), NOW + 10))
       .resolves.toEqual({ ok: false, reason: 'store-failed' });
     await expect(service.cancelApproval(WORKSPACE, 'ap-1', NOW + 10)).resolves.toBe(false);
@@ -205,9 +205,9 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
 
     const lyingStore: ApprovalRequestStorePort = {
       ...throwingStore,
-      expirePending: async (): Promise<number> => -1,
+      expirePending: async (): Promise<readonly string[]> => -1 as unknown as readonly string[],
     };
-    await expect(new ApprovalRequestService(lyingStore).expirePendingApprovals(NOW + 10)).resolves.toBe(0);
+    await expect(new ApprovalRequestService(lyingStore).expirePendingApprovals(WORKSPACE, NOW + 10)).resolves.toEqual([]);
   });
 
   it('refuses a store that cannot cancel a goal instead of silently cancelling nothing', async (): Promise<void> => {
@@ -235,7 +235,7 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
 
     await expect(service.cancelApproval(WORKSPACE, 'ap-1', NOW + 900_000)).resolves.toBe(false);
     await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'pending', decidedAt: null });
-    await expect(service.expirePendingApprovals(NOW + 900_000)).resolves.toBe(1);
+    await expect(service.expirePendingApprovals(WORKSPACE, NOW + 900_000)).resolves.toEqual(['ap-1']);
     await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'expired' });
   });
 
@@ -270,7 +270,7 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
       .resolves.toEqual({ ok: false, reason: 'not-approved' });
 
     await service.requestApproval(createInput({ id: 'ap-2' }));
-    await expect(service.expirePendingApprovals(NOW + 900_000)).resolves.toBe(1);
+    await expect(service.expirePendingApprovals(WORKSPACE, NOW + 900_000)).resolves.toEqual(['ap-2']);
     await expect(store.getById('ap-2')).resolves.toMatchObject({ state: 'expired' });
   });
 });

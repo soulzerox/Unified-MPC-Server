@@ -1252,7 +1252,12 @@ approval port yet, so recording a decision still executes nothing.
 ### `unified-mpc approvals list`
 Prints each pending request with the same plain-language presentation the agent
 shows, including the exact `Approve <id>` / `Deny <id>` lines a human copies back.
-`--json` prints the rows unrendered.
+`--json` prints the rows unrendered. Before reading, `list` sweeps this
+workspace's pending requests whose deadline has already passed to `expired`, so a
+request that timed out leaves the inbox and appears in `history`. The sweep is
+best-effort: if the store refuses it, the read still reports the stored pending
+rows unchanged, and the decision gate still refuses a past-deadline request. Each
+request the sweep closes gets one workspace-scoped `approval_expired` audit event.
 ```bash
 # Syntax
 unified-mpc approvals list --workspace <workspace-id> [--json]
@@ -1266,7 +1271,11 @@ plain-language effect summary and UTC timestamps for request, decision and spend
 The frozen action, its fingerprint and any credential are never printed. History is
 a record of decisions already taken, never authority: it cannot re-approve, revive
 or spend anything, and a request that is still `pending` stays on the `list` inbox
-instead.
+instead. Like `list`, `history` first sweeps this workspace's past-deadline
+pending requests to `expired`, so a request that timed out since the last inbox
+read is reported as `expired` rather than silently staying pending. If that
+best-effort sweep cannot run, the row may still appear pending until a later read
+succeeds.
 ```bash
 # Syntax
 unified-mpc approvals history --workspace <workspace-id> [--json] [--limit <n>]
@@ -1319,7 +1328,9 @@ Records one human reply exactly as typed. Only a whole `Approve <id>` or
 `Deny <id>` command decides anything; the id is resolved against the workspace's
 pending list, so a reply cannot address another workspace's request. A refusal
 (not a command, unknown, expired, already decided, other workspace, store
-failure) exits `1` and decides nothing.
+failure) exits `1` and decides nothing. Unlike `list` and `history`, `decide` reads
+the pending list without sweeping, so a request that timed out is refused as
+`expired` instead of disappearing into an unknown-request refusal.
 
 `decide` checks its caller before the store is read, then confirms the exact
 pending request with a desktop gesture before anything is written:

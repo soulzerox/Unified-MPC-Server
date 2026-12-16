@@ -121,7 +121,7 @@ describe('SqliteApprovalRequestRepository (#19)', () => {
       id: 'ap-3', createdAt: NOW + 800_000, expiresAt: NOW + 1_700_000,
     }));
     await repository.decide('ap-2', 'approved', NOW + 1);
-    await expect(repository.expirePending(NOW + 900_000)).resolves.toBe(1);
+    await expect(repository.expirePending(WORKSPACE, NOW + 900_000)).resolves.toEqual(['ap-1']);
     await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'expired' });
     await expect(repository.getById('ap-2')).resolves.toMatchObject({ state: 'approved' });
     await expect(repository.getById('ap-3')).resolves.toMatchObject({ state: 'pending' });
@@ -160,6 +160,7 @@ describe('SqliteApprovalRequestRepository (#19)', () => {
       lifecycleKind: 'goal',
     });
     await repository.createPending(requestRecord({ id: 'ap-1' }));
+    await repository.createPending(requestRecord({ id: 'ap-2', workspaceId: 'ws-approval-2' }));
     await expect(repository.cancel('ws-approval-2', 'ap-1', NOW + 10)).resolves.toBe(false);
     await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'pending', decidedAt: null });
 
@@ -167,8 +168,10 @@ describe('SqliteApprovalRequestRepository (#19)', () => {
     // pending so `expirePending` records it as `expired`.
     await expect(repository.cancel(WORKSPACE, 'ap-1', NOW + 900_000)).resolves.toBe(false);
     await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'pending', decidedAt: null });
-    await expect(repository.expirePending(NOW + 900_000)).resolves.toBe(1);
+    // The sweep is workspace-scoped, so the other workspace's stale row stays pending.
+    await expect(repository.expirePending(WORKSPACE, NOW + 900_000)).resolves.toEqual(['ap-1']);
     await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'expired' });
+    await expect(repository.getById('ap-2')).resolves.toMatchObject({ state: 'pending' });
   });
 
   it('cancels every live grant of one goal in one workspace and nothing else', async (): Promise<void> => {
@@ -200,7 +203,7 @@ describe('SqliteApprovalRequestRepository (#19)', () => {
     await expect(repository.getById('ap-4')).resolves.toMatchObject({ state: 'pending' });
     await expect(repository.getById('ap-5')).resolves.toMatchObject({ state: 'consumed' });
     await expect(repository.getById('ap-6')).resolves.toMatchObject({ state: 'pending', decidedAt: null });
-    await expect(repository.expirePending(NOW + 30)).resolves.toBe(1);
+    await expect(repository.expirePending(WORKSPACE, NOW + 30)).resolves.toEqual(['ap-6']);
     await expect(repository.getById('ap-6')).resolves.toMatchObject({ state: 'expired' });
     await expect(repository.cancelForGoal(WORKSPACE, 'goal-1', NOW + 40)).resolves.toEqual([]);
     await expect(repository.cancelForGoal('', 'goal-1', NOW + 40)).resolves.toEqual([]);

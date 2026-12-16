@@ -102,7 +102,14 @@ export interface ApprovalRequestStorePort {
    */
   cancelForGoal(workspaceId: string, goalId: string, now: number): Promise<readonly string[]>;
   consume(id: string, actionFingerprint: string, now: number): Promise<boolean>;
-  expirePending(now: number): Promise<number>;
+  /**
+   * Marks every `pending` row of one workspace whose deadline has passed as
+   * `expired`, atomically, and returns the ids that transitioned (#19 §13).
+   * Ids come from the store, so a sweep cannot reach another workspace and the
+   * lifecycle event can name each request instead of one unscoped count.
+   * `approved` rows are left for the execution gate's clock check.
+   */
+  expirePending(workspaceId: string, now: number): Promise<readonly string[]>;
   /**
    * Ids of the requests still `pending` in one workspace, newest first, at most
    * `MAX_PENDING_APPROVAL_IDS`. A reply transport resolves a human reply against

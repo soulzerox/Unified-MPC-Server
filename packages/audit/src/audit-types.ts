@@ -163,7 +163,6 @@ export interface ApprovalAuditInput {
   readonly goalId?: string;
   readonly category?: string;
   readonly actionFingerprint?: string;
-  readonly count?: number;
   readonly resultCode: string;
   readonly durationMs?: number;
 }

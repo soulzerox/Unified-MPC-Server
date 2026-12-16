@@ -57,17 +57,24 @@ the kernel refuses non-members at connect before any request byte is parsed. Nod
 cannot read `SO_PEERCRED` without a native addon, so group membership is the
 allowlist and per-peer uid attribution is not claimed.
 
-Remaining for #1308: wire the broker-owned store and enrolled credential into
-the installed service, and add the broker-owned dialog whose decision is bound
-to the exact `approvalId` + `actionFingerprint` it displayed. Linux packaging
-for the separate uid now exists: `scripts/unified-mpc-approval-broker.service`
-runs `approvals broker --socket /run/unified-mpc-approval/approvals.sock --allow-caller-group`
+The broker now owns a `decide` operation bound to the exact `approvalId` +
+`actionFingerprint`: the caller may name only those two fields and the requested
+decision, the broker renders the stored request's presentation itself (never
+caller-supplied summary/action text), shows it in an injected broker-owned
+dialog, and writes only after that dialog confirms and the record is revalidated.
+Any caller-supplied display/session/credential or presentation field is refused as
+`malformed-request`. The installed service is still not wired to the broker-owned
+store/credential or to an operator desktop session, so the packaged unit currently
+refuses `decide`; those wirings remain for #1308. Linux packaging for the separate
+uid exists: `scripts/unified-mpc-approval-broker.service` runs
+`approvals broker --socket /run/unified-mpc-approval/approvals.sock --allow-caller-group`
 as `unified-mpc-broker` in shared caller group `unified-mpc-approval`, and
 `scripts/install-approval-broker.sh` / `scripts/uninstall-approval-broker.sh`
 manage the accounts, broker-owned data and socket directories (`0700`/`0750`),
 environment file and unit with rollback on failed install. Packaging does not
 check any acceptance box below by itself: the broker is still not wired to the
-operator credential or decision surface.
+operator credential or to the installed decision surface, and neither approval
+port is wired.
 
 ## Recommendation
 

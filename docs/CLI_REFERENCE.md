@@ -1406,42 +1406,56 @@ because the socket's safety is the directory it lands in. The optional
 `--allow-caller-group` flag shares the socket with the broker process's effective
 group for a separate-uid caller (see the refusal rules below).
 
-This command **grants nothing**. It is transport only: neither approval port is
-installed in any production runtime, so a request created through it still decides
-nothing beyond the stored record and never executes. The protocol is versioned and
-closed:
+This command **grants nothing**. It is transport and the broker-owned dialog only:
+neither approval port is installed in any production runtime, so a request created
+through it and a decision recorded through it still decide nothing beyond the
+stored record and never execute. The protocol is versioned and closed:
 
 - `create` freezes one request (workspace, risk category, frozen action, policy
   scope, the three plain-language summaries, optional TTL) and returns its id and
   deadline; the default TTL is 15 minutes and no TTL may exceed 24 hours, and each
   summary is capped at the store's own 2048-character bound;
 - `listPending` and `history` are the read side, scoped to one workspace, mirroring
-  the `list` and `history` commands.
+  the `list` and `history` commands;
+- `decide` names only `approvalId`, `actionFingerprint` and `decision`
+  (`approve` or `deny`). The broker resolves that exact stored record, renders the
+  presentation itself from the stored request (never caller-supplied summary or
+  action text), shows it in a broker-owned decision dialog, and records the
+  decision only after that dialog confirms. The write is bound to the exact id and
+  fingerprint the dialog displayed and is revalidated against the stored record
+  before it lands; the expiry clock is sampled again after the dialog confirms, so
+  a request that expires while the operator is reading refuses instead of being
+  recorded under a pre-dialog timestamp. The client's default `decide` timeout
+  outlasts the native dialog's 5-minute ceiling so a late confirmation is reported
+  rather than reported as an unknown outcome. A caller-supplied `DISPLAY`,
+  session/authority variable,
+  credential path, summary, precedence/action field or any other extra key is
+  refused as `malformed-request` before the store or dialog is touched. A broker
+  without an injected dialog refuses `decide` as `dialog-unavailable`; the stock
+  CLI supplies the broker process's own native OS dialog. This slice does not yet
+  wire the broker-owned operator credential, and the packaged systemd unit has no
+  operator desktop session, so `decide` there currently refuses rather than
+  silently succeeding.
 
-Deciding is deliberately **not** an operation. A caller that could record a decision
-could approve the request it just created, which is exactly the self-approval path
-`docs/APPROVAL_TRUST_BOUNDARY_DECISION_19.md` keeps closed, so `decide` parses as
-`unknown-operation` and a `decide` line over the socket is refused with
-`unknown-operation` before the store is touched. The human decides in the broker
-process, and wiring that dialog is a later slice; until then the only decisions that
-exist are the ones `approvals decide` records.
+Deciding still grants no execution and there is no `spend` or `execute` operation.
+No error text echoes the frozen action or the credential. A request line is capped
+at 64 KiB of UTF-8, so a multi-byte script cannot reach three times the bound; lines
+pipelined on one connection are answered in arrival order, and each connection is
+request/response with no retry, so a lost reply cannot become a second decision.
 
-There is also no `spend` or `execute` operation, no caller-supplied display or
-session variable, and no error text that echoes the frozen action or the credential.
-A request line is capped at 64 KiB of UTF-8, so a multi-byte script cannot reach
-three times the bound; lines pipelined on one connection are answered in arrival
-order, and each connection is request/response with no retry, so a lost reply cannot
-become a second decision.
-
-A refusal is one of `malformed-request` (unparseable or out of bounds),
-`unknown-operation` (anything outside the three operations), `create-refused` (the
-store did not record the request — a deadline it rejects, an action or scope that
-cannot be canonicalised, a `createPending` that returned false such as an unknown
-workspace or a duplicate id, or a write that threw; nothing was stored, and retrying
-helps only when the cause was the write) or `store-failed` (anything thrown out of
-the request handler: a read-side failure, or a `create` that threw before it reached
-the store — a store write failure is caught by the service and comes back as
-`create-refused`).
+A refusal is one of `malformed-request` (unparseable, out of bounds, or a decide
+line carrying an unexpected field), `unknown-operation` (anything outside the four
+operations), `create-refused` (the store did not record the request — a deadline it
+rejects, an action or scope that cannot be canonicalised, a `createPending` that
+returned false such as an unknown workspace or a duplicate id, or a write that
+threw; nothing was stored, and retrying helps only when the cause was the write),
+`not-found`, `fingerprint-mismatch`, `not-pending`, `expired` (a `decide` target
+that is missing, names a different action fingerprint, is no longer pending, or is
+past its deadline — refused before any dialog or write), `dialog-declined` /
+`dialog-unavailable` (the broker dialog denied or could not be shown; nothing was
+written), or `store-failed` (anything thrown out of the request handler: a
+read-side failure, or a `create` that threw before it reached the store — a store
+write failure is caught by the service and comes back as `create-refused`).
 
 Where it refuses: the socket path must be absolute; the socket directory must be a
 real directory owned by this process's uid with no other-user access, and an
@@ -1470,7 +1484,8 @@ installs a broker-owned data directory `0700` and socket directory `0750`, and
 the helpers create/remove the accounts, directories, environment file and unit
 (rolling back on a failed install). The caller uid must be added to the shared
 group; see `docs/DEPLOYMENT_LINUX.md`. Installation still grants nothing: no
-approval port is wired, and `decide` remains absent from the protocol.
+approval port is wired, and broker-owned credential/session wiring remains a #1308
+follow-up.
 
 ```bash
 # Syntax

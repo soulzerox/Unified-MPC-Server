@@ -142,6 +142,7 @@ import {
   parseApprovalsArgs,
   processHasInteractiveTerminal,
   readOperatorSecretFromTerminal,
+  requestBrokerDecisionWithOperatingSystemDialog,
   type ApprovalDecisionConfirmationInput,
   type ApprovalsCommand,
   type DecidedApprovalRow,
@@ -456,8 +457,10 @@ export interface CliDependencies {
   approvalsOperatorCredential?(): string | null;
   /**
    * Serve the local approval broker transport until the process is interrupted.
-   * It holds the store handle; callers may only create and read requests, never
-   * decide one. It resolves when the broker shuts down.
+   * It holds the store handle; callers can create and read requests and request
+   * a decision bound to an exact id + fingerprint, which is recorded only after
+   * the broker-owned decision dialog confirms. Resolves when the broker shuts
+   * down.
    */
   approvalsBroker?(input: { readonly socketPath: string; readonly groupAccess: boolean }, write: (text: string) => void): Promise<Result<void>>;
   /**
@@ -2440,14 +2443,42 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
             consumedAt: row.consumedAt,
           }));
         },
+        inspectDecision: async (request) => {
+          const described = await getApprovalService().describeApprovalDecision({
+            approvalId: request.approvalId,
+            actionFingerprint: request.actionFingerprint,
+            now: request.now,
+          });
+          if (!described.ok) return { ok: false, reason: described.reason };
+          return {
+            ok: true,
+            preview: {
+              approvalId: described.description.requestId,
+              workspaceId: described.description.workspaceId,
+              actionFingerprint: described.description.actionFingerprint,
+              presentation: described.description.presentation,
+            },
+          };
+        },
+        recordDecision: async (request) => {
+          const decided = await getApprovalService().decideApprovalByIdentity({
+            approvalId: request.approvalId,
+            actionFingerprint: request.actionFingerprint,
+            decision: request.decision,
+            now: request.now,
+          });
+          if (!decided.ok) return { ok: false, reason: decided.reason };
+          return { ok: true, approvalId: decided.requestId, state: decided.state };
+        },
       };
       const started = await startApprovalBrokerServer({
         socketPath: input.socketPath,
         callerGroupAccess: input.groupAccess,
         service: brokerService,
+        decisionDialog: requestBrokerDecisionWithOperatingSystemDialog,
       });
       if (!started.ok) return started;
-      write(`Approval broker listening on ${started.value.socketPath}. A caller can create and read requests, never decide one; stop it with Ctrl-C.`);
+      write(`Approval broker listening on ${started.value.socketPath}. A caller can create and read requests; decisions require the broker-owned dialog. Stop it with Ctrl-C.`);
       // The broker is a long-running surface: it serves until the operator stops it.
       await new Promise<void>((resolve) => {
         const stop = (): void => resolve();

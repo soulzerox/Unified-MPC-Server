@@ -261,6 +261,86 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
       .resolves.toEqual([]);
   });
 
+  it('describes a pending request by exact id + fingerprint and refuses mismatches without writing', async (): Promise<void> => {
+    const { store, service } = await setup();
+    await service.requestApproval(createInput());
+    const fingerprint = computeApprovalActionFingerprint(frozenAction());
+
+    const described = await service.describeApprovalDecision({
+      approvalId: 'ap-1',
+      actionFingerprint: fingerprint,
+      now: NOW + 10,
+    });
+    expect(described.ok).toBe(true);
+    if (!described.ok) throw new Error('unreachable');
+    expect(described.description).toMatchObject({
+      requestId: 'ap-1',
+      workspaceId: WORKSPACE,
+      actionFingerprint: fingerprint,
+    });
+    expect(described.description.presentation).toContain('Deletes dist/a.js inside the workspace.');
+
+    const wrongFingerprint = computeApprovalActionFingerprint({ tool: 'delete', paths: ['dist/b.js'] });
+    await expect(service.describeApprovalDecision({
+      approvalId: 'ap-1',
+      actionFingerprint: wrongFingerprint,
+      now: NOW + 10,
+    })).resolves.toEqual({ ok: false, reason: 'fingerprint-mismatch' });
+    await expect(service.describeApprovalDecision({
+      approvalId: 'missing',
+      actionFingerprint: fingerprint,
+      now: NOW + 10,
+    })).resolves.toEqual({ ok: false, reason: 'not-found' });
+    await expect(service.describeApprovalDecision({
+      approvalId: 'ap-1',
+      actionFingerprint: fingerprint,
+      now: NOW + 900_000,
+    })).resolves.toEqual({ ok: false, reason: 'expired' });
+    await expect(service.describeApprovalDecision({
+      approvalId: 'ap-1',
+      actionFingerprint: 'bad',
+      now: NOW + 10,
+    })).resolves.toEqual({ ok: false, reason: 'malformed-request' });
+
+    await expect(service.decideApprovalByIdentity({
+      approvalId: 'ap-1',
+      actionFingerprint: wrongFingerprint,
+      decision: 'approve',
+      now: NOW + 10,
+    })).resolves.toEqual({ ok: false, reason: 'fingerprint-mismatch' });
+    await expect(service.decideApprovalByIdentity({
+      approvalId: 'ap-1',
+      actionFingerprint: fingerprint,
+      decision: 'approve',
+      now: NOW + 900_000,
+    })).resolves.toEqual({ ok: false, reason: 'expired' });
+    await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'pending', decidedAt: null });
+  });
+
+  it('records an identity-bound decision once and refuses a repeat as not-pending', async (): Promise<void> => {
+    const { store, service } = await setup();
+    await service.requestApproval(createInput());
+    const fingerprint = computeApprovalActionFingerprint(frozenAction());
+    await expect(service.decideApprovalByIdentity({
+      approvalId: 'ap-1',
+      actionFingerprint: fingerprint,
+      decision: 'approve',
+      now: NOW + 10,
+    })).resolves.toEqual({ ok: true, requestId: 'ap-1', state: 'approved' });
+    await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'approved', decidedAt: NOW + 10 });
+    await expect(service.decideApprovalByIdentity({
+      approvalId: 'ap-1',
+      actionFingerprint: fingerprint,
+      decision: 'deny',
+      now: NOW + 20,
+    })).resolves.toEqual({ ok: false, reason: 'not-pending' });
+    await expect(service.describeApprovalDecision({
+      approvalId: 'ap-1',
+      actionFingerprint: fingerprint,
+      now: NOW + 20,
+    })).resolves.toEqual({ ok: false, reason: 'not-pending' });
+  });
+
   it('sweeps expired pending approvals and delegates denial once', async (): Promise<void> => {
     const { store, service } = await setup();
     await service.requestApproval(createInput());

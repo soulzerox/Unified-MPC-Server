@@ -3,6 +3,10 @@ import type { ApprovalReplyRefusalReason } from '@unified-mpc/application';
 import { MIN_APPROVAL_OPERATOR_SECRET_LENGTH, appError, err, ok, type Result } from '@unified-mpc/domain';
 import { requestNativeApprovalDialog, type NativeApprovalDialogResult } from '@unified-mpc/mcp-server';
 import { readSecretFromTerminal } from './publish-credential.js';
+import type {
+  ApprovalBrokerDecisionDialogInput,
+  ApprovalBrokerDecisionDialogResult,
+} from './approvals-broker.js';
 
 /**
  * The `approvals` command: the human surface of the #19 approval protocol.
@@ -197,6 +201,46 @@ export async function confirmApprovalDecisionWithOperatingSystemDialog(
     'PERMISSION_DENIED',
     'No operating-system approval dialog is available, so this decision has no desktop user gesture behind it. Nothing was decided.',
   ));
+}
+
+/**
+ * Broker-owned decision dialog message (#1308). It prints the exact workspace,
+ * approval id, action fingerprint and stored presentation the broker resolved,
+ * with no caller-supplied text; the dialog has no TTY fallback.
+ */
+export function formatApprovalBrokerDecisionDialogMessage(input: ApprovalBrokerDecisionDialogInput): string {
+  const decision = input.decision === 'approve' ? 'Approve' : 'Deny';
+  return [
+    'Unified MPC approval decision (broker)',
+    '',
+    `Workspace: ${input.workspaceId}`,
+    `Decision: ${decision} ${input.approvalId}`,
+    `Action fingerprint: ${input.actionFingerprint}`,
+    '',
+    'Confirm only if you intend to record this exact decision for this exact request.',
+    '',
+    'Pending request:',
+    input.presentation,
+  ].join('\n');
+}
+
+/**
+ * Ask for one broker-owned native OS dialog gesture. The broker process's own
+ * environment selects the desktop session; the caller cannot pass DISPLAY,
+ * WAYLAND_DISPLAY, session-bus or authority variables through the protocol.
+ */
+export async function requestBrokerDecisionWithOperatingSystemDialog(
+  input: ApprovalBrokerDecisionDialogInput,
+  options: { readonly requestDialog?: (message: string) => Promise<NativeApprovalDialogResult> } = {},
+): Promise<ApprovalBrokerDecisionDialogResult> {
+  const requestDialog = options.requestDialog
+    ?? ((message: string): Promise<NativeApprovalDialogResult> =>
+      requestNativeApprovalDialog(message, { confirmLabel: 'Confirm', cancelLabel: 'Cancel' }));
+  try {
+    return await requestDialog(formatApprovalBrokerDecisionDialogMessage(input));
+  } catch {
+    return 'unavailable';
+  }
 }
 
 /**

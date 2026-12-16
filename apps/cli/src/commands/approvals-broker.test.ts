@@ -346,8 +346,49 @@ describe('startApprovalBrokerServer', () => {
     }
   });
 
-  it('serves a multi-byte line that fits inside the byte cap', async () => {
+  it('forgets the bytes of lines it already consumed, so a long conversation is not refused', async () => {
     const { socketPath } = await socketDirectory();
+    const { service } = stubService();
+    const started = await startApprovalBrokerServer({ socketPath, service });
+    if (!started.ok) throw new Error(started.error.message);
+    try {
+      const line = JSON.stringify({ op: 'listPending', version: APPROVAL_BROKER_PROTOCOL_VERSION, workspaceId: 'ws-1' });
+      // Each line is far below the cap; together they are well past it. Without
+      // the per-line subtraction a healthy caller would be refused mid-stream.
+      const lines = 2_000;
+      expect(Buffer.byteLength(line, 'utf8') * lines > APPROVAL_BROKER_MAX_REQUEST_BYTES).toBe(true);
+      const answers = await new Promise<string[]>((resolve) => {
+        const socket = createConnection(socketPath);
+        const received: string[] = [];
+        let data = '';
+        socket.setEncoding('utf8');
+        socket.on('connect', () => socket.write(`${line}\n`.repeat(lines)));
+        socket.on('data', (chunk: string) => {
+          data += chunk;
+          let newline = data.indexOf('\n');
+          while (newline !== -1) {
+            received.push(data.slice(0, newline));
+            data = data.slice(newline + 1);
+            newline = data.indexOf('\n');
+          }
+          if (received.length === lines) {
+            socket.destroy();
+            resolve(received);
+          }
+        });
+        // A refusal ends the socket early; resolve with what arrived so the
+        // assertion reports the short count instead of hanging.
+        socket.on('close', () => resolve(received));
+      });
+      expect(answers).toHaveLength(lines);
+      for (const answer of answers) {
+        expect(JSON.parse(answer)).toMatchObject({ ok: true, op: 'listPending' });
+      }
+    } finally {
+      await started.value.close();
+    }
+  });
+  it('serves a multi-byte line that fits inside the byte cap', async () => {    const { socketPath } = await socketDirectory();
     const { service } = stubService();
     const started = await startApprovalBrokerServer({ socketPath, service, now: () => 1_000 });
     if (!started.ok) throw new Error(started.error.message);

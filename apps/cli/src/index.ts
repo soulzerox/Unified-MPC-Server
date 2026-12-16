@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,6 +20,7 @@ import {
 } from '@unified-mpc/domain';
 import { AuditService } from '@unified-mpc/audit';
 import { CODE_INTELLIGENCE_CAPABILITY_ID } from '@unified-mpc/capabilities';
+import type { PolicyRequest } from '@unified-mpc/permissions';
 import {
   deleteStructuralGeneration,
   composeStructuralQueryReport,
@@ -146,6 +148,7 @@ import {
   type HistoryApprovalRow,
   type PendingApprovalRow,
 } from './commands/approvals.js';
+import { APPROVAL_BROKER_DEFAULT_TTL_MS, startApprovalBrokerServer, type ApprovalBrokerService } from './commands/approvals-broker.js';
 import { parseStorageArgs, type StorageCommand } from './commands/storage.js';
 import { runStorageMetricsCommand } from './commands/storage-metrics.js';
 import {
@@ -452,6 +455,12 @@ export interface CliDependencies {
   /** The stored operator credential document, or `null` when nothing is enrolled. */
   approvalsOperatorCredential?(): string | null;
   /**
+   * Serve the local approval broker transport until the process is interrupted.
+   * It holds the store handle and the operator dialog; callers may only create,
+   * read and decide one exact request. It resolves when the broker shuts down.
+   */
+  approvalsBroker?(input: { readonly socketPath: string }, write: (text: string) => void): Promise<Result<void>>;
+  /**
    * Whether this process owns a terminal on standard input. Absent, the real
    * stream decides; the decision gate refuses when it is not a TTY.
    */
@@ -586,6 +595,7 @@ Commands:
   approvals decide --workspace <id> --reply "<Approve|Deny> <id>"
                                          Record one human decision exactly as typed; it executes nothing
   approvals enroll                       Enroll or rotate the operator secret that decide requires
+  approvals broker --socket <path>       Serve the local approval broker transport until interrupted
   tools list                             List available downstream MCP tools
   tools call <tool> <args-json>          Call a downstream MCP tool headlessly
   gate check --phase close --workspace <id> [--goal <id>] [--worktree <path>]...
@@ -1037,6 +1047,18 @@ Commands:
         writeError(error instanceof Error ? error.message : String(error));
         return 1;
       }
+    }
+    case 'approvals-broker': {
+      if (dependencies.approvalsBroker === undefined) {
+        writeError('This build does not include the approval broker transport.');
+        return 1;
+      }
+      const served = await dependencies.approvalsBroker({ socketPath: parsed.value.socketPath }, write);
+      if (!served.ok) {
+        writeError(served.error.message);
+        return 1;
+      }
+      return 0;
     }
     case 'approvals-enroll': {
       const enrollmentTerminalRefusal = approvalDecisionTerminalRefusal(
@@ -2364,6 +2386,79 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       }
     },
     approvalsOperatorCredential: (): string | null => getWorkspaceState().settings.get(APPROVAL_OPERATOR_CREDENTIAL_SETTING_KEY),
+    approvalsBroker: async (input, write): Promise<Result<void>> => {
+      const repository = new SqliteApprovalRequestRepository(getWorkspaceState().database);
+      const brokerService: ApprovalBrokerService = {
+        create: async (request) => {
+          const ttlMs = request.ttlMs ?? APPROVAL_BROKER_DEFAULT_TTL_MS;
+          const record = await getApprovalService().requestApproval({
+            id: randomUUID(),
+            workspaceId: request.workspaceId,
+            category: request.category,
+            frozenAction: request.frozenAction,
+            // The policy scope is revalidated at spend time (`isWithinApprovedScope`)
+            // and never trusted at creation, so the transport does not narrow it.
+            scope: request.scope as PolicyRequest,
+            effectSummary: request.effectSummary,
+            consequenceSummary: request.consequenceSummary,
+            declineEffect: request.declineEffect,
+            now: request.now,
+            ttlMs,
+          });
+          if (record === null || record === undefined) return null;
+          return { approvalId: record.approvalId, expiresAt: request.now + ttlMs };
+        },
+        fingerprint: async (approvalId: string) => (await repository.getById(approvalId))?.actionFingerprint ?? null,
+        decide: async (request) => {
+          const decided = await getApprovalService().decideApproval(
+            request.approvalId,
+            request.decision === 'approve' ? 'approved' : 'denied',
+            request.now,
+          );
+          return decided === true;
+        },
+        listPending: async (request) => {
+          const listed = await getApprovalService().listPendingRequests({
+            workspaceId: request.workspaceId,
+            now: request.now,
+          });
+          if (!listed.ok) throw new Error('approval inbox unavailable');
+          return listed.requests.map((row) => ({
+            requestId: row.requestId,
+            expiresAt: row.expiresAt,
+            summary: row.summary,
+          }));
+        },
+        history: async (request) => {
+          const listed = await getApprovalService().listApprovalHistory({
+            workspaceId: request.workspaceId,
+            ...(request.limit === undefined ? {} : { limit: request.limit }),
+            now: request.now,
+          });
+          if (!listed.ok) throw new Error('approval history unavailable');
+          return listed.rows.map((row) => ({
+            requestId: row.requestId,
+            state: row.state,
+            category: row.category,
+            effectSummary: row.effectSummary,
+            createdAt: row.createdAt,
+            decidedAt: row.decidedAt,
+            consumedAt: row.consumedAt,
+          }));
+        },
+      };
+      const started = await startApprovalBrokerServer({ socketPath: input.socketPath, service: brokerService });
+      if (!started.ok) return started;
+      write(`Approval broker listening on ${started.value.socketPath}. It decides nothing on its own; stop it with Ctrl-C.`);
+      // The broker is a long-running surface: it serves until the operator stops it.
+      await new Promise<void>((resolve) => {
+        const stop = (): void => resolve();
+        process.once('SIGINT', stop);
+        process.once('SIGTERM', stop);
+      });
+      await started.value.close();
+      return ok(undefined);
+    },
     approvalsDecide: async (input): Promise<Result<DecidedApprovalRow>> => {
       const decided = await getApprovalService().decideClientReply({
         reply: input.reply,

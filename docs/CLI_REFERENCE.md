@@ -1398,6 +1398,45 @@ Operator secret:
 approved ap_7f2c
 ```
 
+### `unified-mpc approvals broker`
+Serves the local approval broker transport — the #19 prerequisite for running the
+approval store and the operator dialog under a separate uid — until the process is
+interrupted. The only argument is an absolute socket path; a relative path is
+refused, because the socket's safety is the directory it lands in.
+
+This command **grants nothing**. It is transport only: neither approval port is
+installed in any production runtime, so a broker call still decides nothing beyond
+the stored record and never executes. The protocol is versioned and closed:
+
+- `create` freezes one request (workspace, risk category, frozen action, policy
+  scope, the three plain-language summaries, optional TTL) and returns its id and
+  deadline; the default TTL is 15 minutes;
+- `decide` records `approve` or `deny` for one exact request, and refuses with
+  `fingerprint-mismatch` before any write when the fingerprint supplied is not the
+  stored one;
+- `listPending` and `history` are the read side, scoped to one workspace.
+
+There is deliberately no `spend` or `execute` operation, no caller-supplied display
+or session variable, and no error text that echoes the frozen action or the
+credential. The operator dialog is resolved in the broker process's own environment
+at startup, never per request. A request line is capped at 64 KiB and each
+connection is one request and one response, with no retry, so a lost reply cannot
+become a second decision.
+
+Where it refuses: the socket directory must exist (it is created `0700`), belong to
+this process's uid, and not be group- or other-accessible; a path that already
+exists and is not a socket also refuses instead of being overwritten. The socket
+itself is `0600`. Who may connect is therefore the directory and socket ownership
+plus mode — Node cannot read `SO_PEERCRED` without a native addon — and that
+multi-uid separation is a property of the installed service, not of this command.
+The tests run both ends as one uid by construction and pin the transport shape, the
+operation allowlist, the line cap and the decision binding; they do not prove
+separation between uids.
+```bash
+# Syntax
+unified-mpc approvals broker --socket <absolute-socket-path>
+```
+
 ---
 
 ## 14. Exit Code Contract

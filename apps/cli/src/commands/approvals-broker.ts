@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, stat, unlink } from 'node:fs/promises';
+import { chmod, lstat, mkdir, unlink } from 'node:fs/promises';
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
 import path from 'node:path';
 import {
@@ -18,9 +18,13 @@ import { MAX_APPROVAL_TTL_MS } from '@unified-mpc/application';
  * The broker is the process that owns the approval store and the decision. A
  * caller may only ask it to freeze a request and to read the record. This module
  * is the transport half: a Unix socket with a closed operation set and a bounded
- * line. It decides nothing about *who* may connect — that is the socket
- * directory's ownership and mode, and it is enforced at startup rather than per
- * request.
+ * line. Who may connect is the socket directory's ownership and mode, enforced
+ * at startup: owner-only by default (`0700` directory, `0600` socket), or shared
+ * with the broker process's effective group when the operator opts in
+ * (`0750` directory, `0660` socket) so a separate-uid caller in that group can
+ * connect. Node cannot read `SO_PEERCRED` without a native addon, so the
+ * filesystem group is the allowlist; the kernel refuses every non-member before
+ * a request byte reaches this process.
  *
  * Deciding is deliberately **not** a transport operation. A caller that can
  * record a decision is a caller that can approve its own request, which is the
@@ -46,6 +50,10 @@ export const APPROVAL_BROKER_MAX_REQUEST_BYTES = 64 * 1024;
 export const APPROVAL_BROKER_DEFAULT_TTL_MS = 15 * 60 * 1000;
 export const APPROVAL_BROKER_SOCKET_MODE = 0o600;
 export const APPROVAL_BROKER_DIRECTORY_MODE = 0o700;
+/** Socket mode when the broker shares the socket with its effective group. */
+export const APPROVAL_BROKER_GROUP_SOCKET_MODE = 0o660;
+/** Directory mode when the broker shares the socket with its effective group. */
+export const APPROVAL_BROKER_GROUP_DIRECTORY_MODE = 0o750;
 
 export type ApprovalBrokerRefusalReason =
   | 'malformed-request'
@@ -143,8 +151,13 @@ export interface ApprovalBrokerServerOptions {
   readonly service: ApprovalBrokerService;
   /** Clock seam; defaults to `Date.now`. */
   readonly now?: () => number;
-  readonly socketMode?: number;
-  readonly directoryMode?: number;
+  /**
+   * Opt in to sharing the socket with the broker process's effective group
+   * (`approvals broker --allow-caller-group`): the directory must be `0750` and
+   * the socket `0660`, both owned by the broker uid and effective gid. Off by
+   * default, when the directory is `0700` and the socket `0600`.
+   */
+  readonly callerGroupAccess?: boolean;
 }
 
 export interface ApprovalBrokerServerHandle {
@@ -276,7 +289,7 @@ export async function answerApprovalBrokerLine(
 
 /**
  * Start the broker on `socketPath`. Fails closed before listening: a directory
- * that is not ours or is group/other-accessible, and a socket path occupied by
+ * that is not ours or has the wrong permissions, and a socket path occupied by
  * something that is not a socket, both refuse instead of being overwritten.
  */
 export async function startApprovalBrokerServer(
@@ -289,21 +302,47 @@ export async function startApprovalBrokerServer(
   }
   const socketPath = options.socketPath;
   const directory = path.dirname(socketPath);
-  const socketMode = options.socketMode ?? APPROVAL_BROKER_SOCKET_MODE;
-  const directoryMode = options.directoryMode ?? APPROVAL_BROKER_DIRECTORY_MODE;
+  const groupAccess = options.callerGroupAccess === true;
+  const socketMode = groupAccess ? APPROVAL_BROKER_GROUP_SOCKET_MODE : APPROVAL_BROKER_SOCKET_MODE;
+  const directoryMode = groupAccess ? APPROVAL_BROKER_GROUP_DIRECTORY_MODE : APPROVAL_BROKER_DIRECTORY_MODE;
   const now = options.now ?? Date.now;
   const uid = process.getuid?.();
+  const egid = process.getegid?.();
+  if (groupAccess && (uid === undefined || egid === undefined)) {
+    return err(appError('INVALID_INPUT', 'Approval broker group access is unavailable on this platform. Nothing was started.'));
+  }
 
   try {
+    let createdDirectory = false;
+    try {
+      await lstat(directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      createdDirectory = true;
+    }
     await mkdir(directory, { recursive: true, mode: directoryMode });
-    const directoryStat = await stat(directory);
+    // `mkdir` mode is filtered by the process umask. Only the directory this
+    // start created is corrected; an existing directory is checked as found so
+    // an insecure one is refused rather than silently tightened.
+    if (createdDirectory) await chmod(directory, directoryMode);
+    const directoryStat = await lstat(directory);
     if (!directoryStat.isDirectory()) {
       return err(appError('INVALID_INPUT', `Approval broker socket directory ${directory} is not a directory. Nothing was started.`));
     }
     if (uid !== undefined && directoryStat.uid !== uid) {
       return err(appError('INVALID_INPUT', `Approval broker socket directory ${directory} is owned by uid ${directoryStat.uid}, not this process. Nothing was started.`));
     }
-    if ((directoryStat.mode & 0o077) !== 0) {
+    if ((directoryStat.mode & 0o007) !== 0) {
+      return err(appError('INVALID_INPUT', `Approval broker socket directory ${directory} is accessible to other users (mode ${(directoryStat.mode & 0o777).toString(8)}). Nothing was started.`));
+    }
+    if (groupAccess) {
+      if (directoryStat.gid !== egid) {
+        return err(appError('INVALID_INPUT', `Approval broker socket directory ${directory} is owned by group ${directoryStat.gid}, not this process's effective group ${egid}. Nothing was started.`));
+      }
+      if ((directoryStat.mode & 0o7777) !== directoryMode) {
+        return err(appError('INVALID_INPUT', `Approval broker socket directory ${directory} must be mode ${directoryMode.toString(8)} when caller group access is allowed (found ${(directoryStat.mode & 0o7777).toString(8)}). Nothing was started.`));
+      }
+    } else if ((directoryStat.mode & 0o077) !== 0) {
       return err(appError('INVALID_INPUT', `Approval broker socket directory ${directory} is accessible to other users (mode ${(directoryStat.mode & 0o777).toString(8)}). Nothing was started.`));
     }
     try {
@@ -379,21 +418,30 @@ export async function startApprovalBrokerServer(
   });
   if (!listening.ok) return listening;
 
+  const closeServer = async (): Promise<void> => {
+    // `close()` waits for open connections: an idle peer would hang Ctrl-C.
+    for (const peer of peers) peer.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await unlink(socketPath).catch(() => undefined);
+  };
+
   try {
     await chmod(socketPath, socketMode);
+    if (groupAccess) {
+      const socketStat = await lstat(socketPath);
+      if (!socketStat.isSocket() || socketStat.uid !== uid || socketStat.gid !== egid) {
+        await closeServer();
+        return err(appError('INVALID_INPUT', `Approval broker socket ${socketPath} was not created for uid ${uid} and effective group ${egid}. Nothing was started.`));
+      }
+    }
   } catch (error) {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await closeServer();
     return err(appError('INTERNAL_ERROR', `Approval broker could not restrict ${socketPath} to mode ${socketMode.toString(8)} (${error instanceof Error ? error.message : String(error)}). Nothing was started.`, true));
   }
 
   return ok({
     socketPath,
-    close: async () => {
-      // `close()` waits for open connections: an idle peer would hang Ctrl-C.
-      for (const peer of peers) peer.destroy();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      await unlink(socketPath).catch(() => undefined);
-    },
+    close: closeServer,
   });
 }
 

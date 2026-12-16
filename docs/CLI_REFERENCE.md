@@ -1401,8 +1401,10 @@ approved ap_7f2c
 ### `unified-mpc approvals broker`
 Serves the local approval broker transport — the #19 prerequisite for running the
 approval store and the operator dialog under a separate uid — until the process is
-interrupted. The only argument is an absolute socket path; a relative path is
-refused, because the socket's safety is the directory it lands in.
+interrupted. It requires one absolute socket path; a relative path is refused,
+because the socket's safety is the directory it lands in. The optional
+`--allow-caller-group` flag shares the socket with the broker process's effective
+group for a separate-uid caller (see the refusal rules below).
 
 This command **grants nothing**. It is transport only: neither approval port is
 installed in any production runtime, so a request created through it still decides
@@ -1441,18 +1443,26 @@ the request handler: a read-side failure, or a `create` that threw before it rea
 the store — a store write failure is caught by the service and comes back as
 `create-refused`).
 
-Where it refuses: the socket path must be absolute; the socket directory must exist
-(it is created `0700`), belong to this process's uid, and not be group- or
-other-accessible; a path that already exists and is not a socket also refuses
-instead of being overwritten. The socket itself is `0600`. Who may connect is
-therefore the directory and socket ownership plus mode — Node cannot read
-`SO_PEERCRED` without a native addon — and that multi-uid separation is a property
-of the installed service, not of this command. The tests run both ends as one uid by
-construction and pin the transport shape and the operation allowlist; they do not
-prove separation between uids.
+Where it refuses: the socket path must be absolute; the socket directory must be a
+real directory owned by this process's uid with no other-user access, and an
+existing directory is checked as found (a directory this start creates is set to
+the exact required mode, regardless of umask). Owner-only is the default: directory
+`0700`, socket `0600`. With `--allow-caller-group`, the directory must be exactly
+`0750` and owned by this process's effective gid, and the socket is `0660` and
+verified to be owned by this process's uid and effective gid; the flag is refused
+on platforms without POSIX uid/gid. A caller running under another uid can connect
+only when it is a member of that effective group — kernel file permissions refuse
+every non-member at connect, before any request byte is parsed — which is the
+allowlist for the separate-uid deployment. Node cannot read `SO_PEERCRED` without a
+native addon, so the broker does not attribute a request to a peer uid; group
+membership is the boundary. A path that already exists and is not a socket also
+refuses instead of being overwritten. The tests run both ends as one uid by
+construction and pin the transport shape, the operation allowlist and the group
+mode rules; they do not prove separation between uids, which is a property of the
+installed service.
 ```bash
 # Syntax
-unified-mpc approvals broker --socket <absolute-socket-path>
+unified-mpc approvals broker --socket <absolute-socket-path> [--allow-caller-group]
 ```
 
 ---

@@ -459,7 +459,7 @@ export interface CliDependencies {
    * It holds the store handle; callers may only create and read requests, never
    * decide one. It resolves when the broker shuts down.
    */
-  approvalsBroker?(input: { readonly socketPath: string }, write: (text: string) => void): Promise<Result<void>>;
+  approvalsBroker?(input: { readonly socketPath: string; readonly groupAccess: boolean }, write: (text: string) => void): Promise<Result<void>>;
   /**
    * Whether this process owns a terminal on standard input. Absent, the real
    * stream decides; the decision gate refuses when it is not a TTY.
@@ -1053,7 +1053,10 @@ Commands:
         writeError('This build does not include the approval broker transport.');
         return 1;
       }
-      const served = await dependencies.approvalsBroker({ socketPath: parsed.value.socketPath }, write);
+      const served = await dependencies.approvalsBroker({
+        socketPath: parsed.value.socketPath,
+        groupAccess: parsed.value.groupAccess,
+      }, write);
       if (!served.ok) {
         writeError(served.error.message);
         return 1;
@@ -2437,7 +2440,11 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
           }));
         },
       };
-      const started = await startApprovalBrokerServer({ socketPath: input.socketPath, service: brokerService });
+      const started = await startApprovalBrokerServer({
+        socketPath: input.socketPath,
+        callerGroupAccess: input.groupAccess,
+        service: brokerService,
+      });
       if (!started.ok) return started;
       write(`Approval broker listening on ${started.value.socketPath}. A caller can create and read requests, never decide one; stop it with Ctrl-C.`);
       // The broker is a long-running surface: it serves until the operator stops it.

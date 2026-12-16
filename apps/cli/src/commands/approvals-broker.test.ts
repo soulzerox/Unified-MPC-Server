@@ -2,9 +2,11 @@ import { mkdtemp, chmod, rm, stat, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   APPROVAL_BROKER_DIRECTORY_MODE,
+  APPROVAL_BROKER_GROUP_DIRECTORY_MODE,
+  APPROVAL_BROKER_GROUP_SOCKET_MODE,
   APPROVAL_BROKER_MAX_REQUEST_BYTES,
   APPROVAL_BROKER_PROTOCOL_VERSION,
   APPROVAL_BROKER_SOCKET_MODE,
@@ -288,6 +290,97 @@ describe('startApprovalBrokerServer', () => {
     const started = await startApprovalBrokerServer({ socketPath, service });
     expect(started.ok).toBe(false);
     if (!started.ok) expect(started.error.message).toContain('accessible to other users');
+    await expect(stat(socketPath)).rejects.toThrow();
+  });
+
+  it('shares the socket with the broker effective group when caller group access is allowed', async () => {
+    const { directory, socketPath } = await socketDirectory();
+    await chmod(directory, APPROVAL_BROKER_GROUP_DIRECTORY_MODE);
+    const { service } = stubService();
+    const started = await startApprovalBrokerServer({
+      socketPath,
+      service,
+      callerGroupAccess: true,
+      now: () => 1_000,
+    });
+    if (!started.ok) throw new Error(started.error.message);
+    try {
+      const directoryStat = await stat(directory);
+      const socketStat = await stat(socketPath);
+      expect(directoryStat.mode & 0o7777).toBe(APPROVAL_BROKER_GROUP_DIRECTORY_MODE);
+      expect(socketStat.mode & 0o7777).toBe(APPROVAL_BROKER_GROUP_SOCKET_MODE);
+      expect(directoryStat.gid).toBe(process.getegid?.());
+      expect(socketStat.gid).toBe(process.getegid?.());
+
+      const listed = await callApprovalBroker(socketPath, {
+        op: 'listPending',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        workspaceId: 'ws-1',
+      });
+      expect(listed.ok && listed.value).toMatchObject({ ok: true, op: 'listPending' });
+    } finally {
+      await started.value.close();
+    }
+  });
+
+  it('creates the grouped directory with the exact mode despite the process umask', async () => {
+    const base = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-approval-broker-parent-'));
+    directories.push(base);
+    const directory = path.join(base, 'run');
+    const socketPath = path.join(directory, 'broker.sock');
+    const priorUmask = process.umask(0o077);
+    try {
+      const started = await startApprovalBrokerServer({
+        socketPath,
+        service: stubService().service,
+        callerGroupAccess: true,
+      });
+      if (!started.ok) throw new Error(started.error.message);
+      try {
+        expect((await stat(directory)).mode & 0o7777).toBe(APPROVAL_BROKER_GROUP_DIRECTORY_MODE);
+        expect((await stat(socketPath)).mode & 0o7777).toBe(APPROVAL_BROKER_GROUP_SOCKET_MODE);
+      } finally {
+        await started.value.close();
+      }
+    } finally {
+      process.umask(priorUmask);
+    }
+  });
+
+  it('refuses a group-accessible directory unless caller group access was explicitly allowed', async () => {
+    const { directory, socketPath } = await socketDirectory();
+    await chmod(directory, APPROVAL_BROKER_GROUP_DIRECTORY_MODE);
+    const started = await startApprovalBrokerServer({ socketPath, service: stubService().service });
+    expect(started.ok).toBe(false);
+    if (!started.ok) expect(started.error.message).toContain('accessible to other users');
+    await expect(stat(socketPath)).rejects.toThrow();
+  });
+
+  it('refuses a grouped start unless the directory is exactly 0750 and owned by the effective group', async () => {
+    const { directory, socketPath } = await socketDirectory();
+    const { service } = stubService();
+    for (const mode of [0o700, 0o770]) {
+      await chmod(directory, mode);
+      const started = await startApprovalBrokerServer({ socketPath, service, callerGroupAccess: true });
+      expect(started.ok).toBe(false);
+      if (!started.ok) expect(started.error.message).toContain('must be mode 750');
+    }
+    await chmod(directory, 0o755);
+    const worldReadable = await startApprovalBrokerServer({ socketPath, service, callerGroupAccess: true });
+    expect(worldReadable.ok).toBe(false);
+    if (!worldReadable.ok) expect(worldReadable.error.message).toContain('accessible to other users');
+
+    await chmod(directory, APPROVAL_BROKER_GROUP_DIRECTORY_MODE);
+    const realEgid = process.getegid?.();
+    if (realEgid === undefined) return;
+    const egidSpy = vi.spyOn(process, 'getegid').mockReturnValue(realEgid + 1);
+    try {
+      const wrongGroup = await startApprovalBrokerServer({ socketPath, service, callerGroupAccess: true });
+      expect(wrongGroup.ok).toBe(false);
+      if (!wrongGroup.ok) expect(wrongGroup.error.message).toContain('effective group');
+    } finally {
+      egidSpy.mockRestore();
+    }
     await expect(stat(socketPath)).rejects.toThrow();
   });
 

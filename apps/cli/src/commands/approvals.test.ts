@@ -187,9 +187,13 @@ describe('approvals enrollment argument surface', () => {
 });
 
 describe('approvals broker argument surface', () => {
-  it('parses exactly one absolute --socket path', () => {
+  it('parses exactly one absolute --socket path and the optional caller group flag', () => {
     expect(parseApprovalsArgs(['broker', '--socket', '/run/user/1000/unified-mpc/approvals.sock']))
-      .toEqual(ok({ kind: 'approvals-broker', socketPath: '/run/user/1000/unified-mpc/approvals.sock' }));
+      .toEqual(ok({ kind: 'approvals-broker', socketPath: '/run/user/1000/unified-mpc/approvals.sock', groupAccess: false }));
+    expect(parseApprovalsArgs(['broker', '--socket', '/run/user/1000/unified-mpc/approvals.sock', '--allow-caller-group']))
+      .toEqual(ok({ kind: 'approvals-broker', socketPath: '/run/user/1000/unified-mpc/approvals.sock', groupAccess: true }));
+    expect(parseApprovalsArgs(['broker', '--allow-caller-group', '--socket', '/run/user/1000/unified-mpc/approvals.sock']))
+      .toEqual(ok({ kind: 'approvals-broker', socketPath: '/run/user/1000/unified-mpc/approvals.sock', groupAccess: true }));
   });
 
   it('refuses a relative path, a missing, extra or repeated argument, and any other flag', () => {
@@ -199,6 +203,8 @@ describe('approvals broker argument surface', () => {
     expect(parseApprovalsArgs(['broker', '--socket', '/tmp/a.sock', '--socket', '/tmp/b.sock']).ok).toBe(false);
     expect(parseApprovalsArgs(['broker', '--workspace', 'ws-1']).ok).toBe(false);
     expect(parseApprovalsArgs(['broker', '--socket', '/tmp/a.sock', '--json']).ok).toBe(false);
+    expect(parseApprovalsArgs(['broker', '--socket', '/tmp/a.sock', '--allow-caller-group', '--allow-caller-group']).ok).toBe(false);
+    expect(parseApprovalsArgs(['broker', '--allow-caller-group']).ok).toBe(false);
   });
 
   it('caps the socket path at 1024 characters', () => {
@@ -329,15 +335,15 @@ describe('approvals command against the real ledger', () => {
     try {
       const output: string[] = [];
       const write = (text: string): void => { output.push(text); };
-      const served: string[] = [];
+      const served: { socketPath: string; groupAccess: boolean }[] = [];
       const code = await runCli(
-        ['approvals', 'broker', '--socket', '/run/user/1000/unified-mpc/approvals.sock'],
+        ['approvals', 'broker', '--socket', '/run/user/1000/unified-mpc/approvals.sock', '--allow-caller-group'],
         {
           ...dependencies(service),
           // The transport itself is pinned by approvals-broker.test.ts; here only
           // the wiring is under test.
           approvalsBroker: async (input, brokerWrite): Promise<Result<void>> => {
-            served.push(input.socketPath);
+            served.push({ socketPath: input.socketPath, groupAccess: input.groupAccess });
             brokerWrite(`listening on ${input.socketPath}`);
             return ok(undefined);
           },
@@ -346,7 +352,7 @@ describe('approvals command against the real ledger', () => {
         },
       );
       expect(code).toBe(0);
-      expect(served).toEqual(['/run/user/1000/unified-mpc/approvals.sock']);
+      expect(served).toEqual([{ socketPath: '/run/user/1000/unified-mpc/approvals.sock', groupAccess: true }]);
       expect(output.join('\n')).toContain('listening on /run/user/1000/unified-mpc/approvals.sock');
     } finally {
       database.close();

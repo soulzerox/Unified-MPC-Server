@@ -1,6 +1,6 @@
 # Approval trust boundary decision (#19)
 
-Status: proposed — supersedes no prior decision, constrains `approvalRequestCreationPort` / `approvalExecutionPort` wiring.
+Status: accepted — option 1 (approval broker in a separate uid) was selected by the operator on 2026-12-16. Supersedes no prior decision, constrains `approvalRequestCreationPort` / `approvalExecutionPort` wiring.
 
 ## Problem
 
@@ -34,19 +34,37 @@ None of these is a bug in the current code — they are the honest limit of an i
 
 | # | Option | Separation | Cost | Verdict |
 | --- | --- | --- | --- | --- |
-| 1 | Approval broker in a **different OS user/uid**, owning the store, the credential and the decision UI | kernel-enforced FS/socket permissions | packaging per platform (systemd+polkit, launchd, Windows service), operator onboarding, install/uninstall path | **recommended** |
-| 2 | Out-of-band operator surface (phone/web session with its own auth) writing signed decisions | network + separate auth domain | remote dependency, replay/signature storage, offline story | viable fallback |
+| 1 | Approval broker in a **different OS user/uid**, owning the store, the credential and the decision UI | kernel-enforced FS/socket permissions | packaging per platform (systemd+polkit, launchd, Windows service), operator onboarding, install/uninstall path | **selected** |
+| 2 | Out-of-band operator surface (phone/web session with its own auth) writing signed decisions | network + separate auth domain | remote dependency, replay/signature storage, offline story | not selected; documented fallback |
 | 3 | Operator key in OS keyring guarded by ACL | none under the same uid | little — same uid reads the keyring | rejected |
 | 4 | Add TOTP/second factor to `approvals decide` | none | little — caller reads the factor input | rejected |
-| 5 | Keep both ports unwired; operator CLI decision stays the only human surface | model-level only | zero | **current state, keep until 1 or 2** |
+| 5 | Keep both ports unwired; operator CLI decision stays the only human surface | model-level only | zero | transitional — current state until option 1 lands |
 
-Option 1 is the only one where a Python/Node process of the agent cannot impersonate the operator: `0600` files and a `SO_PEERCRED`-checked local socket owned by a different uid make the decision genuinely out-of-band without adding a network dependency.
+Option 1 is the only one where a Python/Node process of the agent cannot impersonate the operator: broker-owned files and a local socket owned by a different uid whose kernel group permissions admit only the caller group make the decision genuinely out-of-band without adding a network dependency.
 
 Option 2 accepts a network dependency in exchange for zero packaging work; it is the right choice only if the packaged-install burden of option 1 is unacceptable.
 
+## Decision
+
+Option 1 is accepted; option 2 is not pursued. The approval broker (#1308) stays
+the prerequisite, and neither approval port is wired until its checklist is met.
+
+The first transport slice (`approvals broker --allow-caller-group`) lets the broker
+share its Unix socket with its effective group: directory `0750`, socket `0660`,
+both owned by the broker uid and effective gid, while the default stays owner-only
+(`0700`/`0600`). A separate-uid caller in that group can create and read requests;
+the kernel refuses non-members at connect before any request byte is parsed. Node
+cannot read `SO_PEERCRED` without a native addon, so group membership is the
+allowlist and per-peer uid attribution is not claimed.
+
+Remaining for #1308: the systemd service unit and install/uninstall path creating
+the broker uid and caller group, the broker-owned store and enrolled credential,
+and the broker-owned dialog whose decision is bound to the exact `approvalId` +
+`actionFingerprint` it displayed.
+
 ## Recommendation
 
-1. Keep both ports uninstalled. The current safety story — "no live authority, no execution path" — stays true until step 3 lands.
+1. Wire neither approval port. The current safety story — "no live authority, no execution path" — stays true until the checklist below is met.
 2. Treat the approval broker (option 1) as a prerequisite issue of its own: broker process, owned store, decision UI, and a narrow IPC contract that returns only a decision for an exact `approvalId` + fingerprint.
 3. Wire the ports only after the broker can refuse a caller-supplied `DISPLAY`/pty/credential path by construction, and after a test proves a same-uid caller cannot create, decide or rewrite a grant.
 4. Do not weaken the existing controls while waiting: TTY requirement, enrolled secret, native dialog, workspace-scoped rows, single-use consume, goal-liveness spend fence and the terminal sweeps stay as they are.

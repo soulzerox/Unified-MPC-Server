@@ -1254,7 +1254,7 @@ Prints each pending request with the same plain-language presentation the agent
 shows, including the exact `Approve <id>` / `Deny <id>` lines a human copies back.
 `--json` prints the rows unrendered. Before reading, `list` sweeps this
 workspace's pending requests whose deadline has already passed to `expired`, so a
-request that timed out leaves the inbox and appears in `history`. The sweep is
+request that timed out leaves the pending inbox. The sweep is
 best-effort: if the store refuses it, the read still reports the stored pending
 rows unchanged, and the decision gate still refuses a past-deadline request. Each
 request the sweep closes gets one workspace-scoped `approval_expired` audit event.
@@ -1275,7 +1275,10 @@ instead. Like `list`, `history` first sweeps this workspace's past-deadline
 pending requests to `expired`, so a request that timed out since the last inbox
 read is reported as `expired` rather than silently staying pending. If that
 best-effort sweep cannot run, the row may still appear pending until a later read
-succeeds.
+succeeds. History is ranked by request time and capped at `--limit`, so a
+long-lived request that expires now can fall outside the requested window
+instead of appearing in it; its `approval_expired` audit event still records the
+transition even when the row is beyond the listing.
 ```bash
 # Syntax
 unified-mpc approvals history --workspace <workspace-id> [--json] [--limit <n>]

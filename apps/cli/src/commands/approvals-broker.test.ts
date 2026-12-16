@@ -124,6 +124,21 @@ describe('answerApprovalBrokerLine', () => {
       workspaceId: 'ws-1',
     }), service, 1_000)).resolves.toEqual({ ok: false, reason: 'store-failed' });
   });
+
+  it('reports a store refusal of create as create-refused, not bad input', async () => {
+    const { service } = stubService({ create: async () => null });
+    await expect(answerApprovalBrokerLine(JSON.stringify({
+      op: 'create',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      workspaceId: 'ws-1',
+      category: 'DESTRUCTIVE_FILE',
+      frozenAction: {},
+      scope: {},
+      effectSummary: 'Deletes a.js.',
+      consequenceSummary: 'Gone.',
+      declineEffect: 'Kept.',
+    }), service, 1_000)).resolves.toEqual({ ok: false, reason: 'create-refused' });
+  });
 });
 
 describe('startApprovalBrokerServer', () => {
@@ -300,6 +315,100 @@ describe('startApprovalBrokerServer', () => {
         socket.on('close', () => resolve(data));
       });
       expect(response.trim()).toBe(JSON.stringify({ ok: false, reason: 'malformed-request' }));
+    } finally {
+      await started.value.close();
+    }
+  });
+
+  it('caps the line in bytes, so multi-byte text cannot triple the bound', async () => {
+    const { socketPath } = await socketDirectory();
+    const { service } = stubService();
+    const started = await startApprovalBrokerServer({ socketPath, service });
+    if (!started.ok) throw new Error(started.error.message);
+    try {
+      // 22 000 CJK characters: 22 000 UTF-16 code units but 66 000 UTF-8 bytes,
+      // so a code-unit cap would accept this and wait for a newline that never
+      // comes. The byte cap refuses it now.
+      const oversized = '漢'.repeat(22_000);
+      expect(oversized.length < APPROVAL_BROKER_MAX_REQUEST_BYTES).toBe(true);
+      expect(Buffer.byteLength(oversized, 'utf8') > APPROVAL_BROKER_MAX_REQUEST_BYTES).toBe(true);
+      const response = await new Promise<string>((resolve) => {
+        const socket = createConnection(socketPath);
+        let data = '';
+        socket.setEncoding('utf8');
+        socket.on('connect', () => socket.write(oversized));
+        socket.on('data', (chunk: string) => { data += chunk; });
+        socket.on('close', () => resolve(data));
+      });
+      expect(response.trim()).toBe(JSON.stringify({ ok: false, reason: 'malformed-request' }));
+    } finally {
+      await started.value.close();
+    }
+  });
+
+  it('forgets the bytes of lines it already consumed, so a long conversation is not refused', async () => {
+    const { socketPath } = await socketDirectory();
+    const { service } = stubService();
+    const started = await startApprovalBrokerServer({ socketPath, service });
+    if (!started.ok) throw new Error(started.error.message);
+    try {
+      const line = JSON.stringify({ op: 'listPending', version: APPROVAL_BROKER_PROTOCOL_VERSION, workspaceId: 'ws-1' });
+      // Each line is far below the cap; together they are well past it. 3 000
+      // lines is more than two 64 KiB reads, so the third read arrives with a
+      // partial line already buffered: checking the cap before draining the new
+      // complete lines refuses this healthy caller mid-stream.
+      const lines = 3_000;
+      expect(Buffer.byteLength(line, 'utf8') * lines > APPROVAL_BROKER_MAX_REQUEST_BYTES).toBe(true);
+      const answers = await new Promise<string[]>((resolve) => {
+        const socket = createConnection(socketPath);
+        const received: string[] = [];
+        let data = '';
+        socket.setEncoding('utf8');
+        socket.on('connect', () => socket.write(`${line}\n`.repeat(lines)));
+        socket.on('data', (chunk: string) => {
+          data += chunk;
+          let newline = data.indexOf('\n');
+          while (newline !== -1) {
+            received.push(data.slice(0, newline));
+            data = data.slice(newline + 1);
+            newline = data.indexOf('\n');
+          }
+          if (received.length === lines) {
+            socket.destroy();
+            resolve(received);
+          }
+        });
+        // A refusal ends the socket early; resolve with what arrived so the
+        // assertion reports the short count instead of hanging.
+        socket.on('close', () => resolve(received));
+      });
+      expect(answers).toHaveLength(lines);
+      for (const answer of answers) {
+        expect(JSON.parse(answer)).toMatchObject({ ok: true, op: 'listPending' });
+      }
+    } finally {
+      await started.value.close();
+    }
+  });
+
+  it('serves a multi-byte line that fits inside the byte cap', async () => {
+    const { socketPath } = await socketDirectory();
+    const { service } = stubService();
+    const started = await startApprovalBrokerServer({ socketPath, service, now: () => 1_000 });
+    if (!started.ok) throw new Error(started.error.message);
+    try {
+      const created = await callApprovalBroker(socketPath, {
+        op: 'create',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        workspaceId: 'ws-1',
+        category: 'DESTRUCTIVE_FILE',
+        frozenAction: {},
+        scope: {},
+        effectSummary: 'ลบไฟล์ dist/a.js',
+        consequenceSummary: 'ไฟล์หายไป',
+        declineEffect: 'ไม่ลบอะไร',
+      });
+      expect(created.ok && created.value.ok).toBe(true);
     } finally {
       await started.value.close();
     }

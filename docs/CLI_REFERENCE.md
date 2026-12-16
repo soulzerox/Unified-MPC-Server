@@ -1426,9 +1426,20 @@ exist are the ones `approvals decide` records.
 
 There is also no `spend` or `execute` operation, no caller-supplied display or
 session variable, and no error text that echoes the frozen action or the credential.
-A request line is capped at 64 KiB; lines pipelined on one connection are answered
-in arrival order, and each connection is request/response with no retry, so a lost
-reply cannot become a second decision.
+A request line is capped at 64 KiB of UTF-8, so a multi-byte script cannot reach
+three times the bound; lines pipelined on one connection are answered in arrival
+order, and each connection is request/response with no retry, so a lost reply cannot
+become a second decision.
+
+A refusal is one of `malformed-request` (unparseable or out of bounds),
+`unknown-operation` (anything outside the three operations), `create-refused` (the
+store did not record the request — a deadline it rejects, an action or scope that
+cannot be canonicalised, a `createPending` that returned false such as an unknown
+workspace or a duplicate id, or a write that threw; nothing was stored, and retrying
+helps only when the cause was the write) or `store-failed` (anything thrown out of
+the request handler: a read-side failure, or a `create` that threw before it reached
+the store — a store write failure is caught by the service and comes back as
+`create-refused`).
 
 Where it refuses: the socket path must be absolute; the socket directory must exist
 (it is created `0700`), belong to this process's uid, and not be group- or

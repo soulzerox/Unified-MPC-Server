@@ -456,8 +456,8 @@ export interface CliDependencies {
   approvalsOperatorCredential?(): string | null;
   /**
    * Serve the local approval broker transport until the process is interrupted.
-   * It holds the store handle and the operator dialog; callers may only create,
-   * read and decide one exact request. It resolves when the broker shuts down.
+   * It holds the store handle; callers may only create and read requests, never
+   * decide one. It resolves when the broker shuts down.
    */
   approvalsBroker?(input: { readonly socketPath: string }, write: (text: string) => void): Promise<Result<void>>;
   /**
@@ -2387,7 +2387,6 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
     },
     approvalsOperatorCredential: (): string | null => getWorkspaceState().settings.get(APPROVAL_OPERATOR_CREDENTIAL_SETTING_KEY),
     approvalsBroker: async (input, write): Promise<Result<void>> => {
-      const repository = new SqliteApprovalRequestRepository(getWorkspaceState().database);
       const brokerService: ApprovalBrokerService = {
         create: async (request) => {
           const ttlMs = request.ttlMs ?? APPROVAL_BROKER_DEFAULT_TTL_MS;
@@ -2407,15 +2406,6 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
           });
           if (record === null || record === undefined) return null;
           return { approvalId: record.approvalId, expiresAt: request.now + ttlMs };
-        },
-        fingerprint: async (approvalId: string) => (await repository.getById(approvalId))?.actionFingerprint ?? null,
-        decide: async (request) => {
-          const decided = await getApprovalService().decideApproval(
-            request.approvalId,
-            request.decision === 'approve' ? 'approved' : 'denied',
-            request.now,
-          );
-          return decided === true;
         },
         listPending: async (request) => {
           const listed = await getApprovalService().listPendingRequests({
@@ -2449,7 +2439,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       };
       const started = await startApprovalBrokerServer({ socketPath: input.socketPath, service: brokerService });
       if (!started.ok) return started;
-      write(`Approval broker listening on ${started.value.socketPath}. It decides nothing on its own; stop it with Ctrl-C.`);
+      write(`Approval broker listening on ${started.value.socketPath}. A caller can create and read requests, never decide one; stop it with Ctrl-C.`);
       // The broker is a long-running surface: it serves until the operator stops it.
       await new Promise<void>((resolve) => {
         const stop = (): void => resolve();

@@ -15,25 +15,16 @@ import {
   type ApprovalBrokerService,
 } from './approvals-broker.js';
 
-const FINGERPRINT = `sha256:${'a'.repeat(64)}`;
-const OTHER_FINGERPRINT = `sha256:${'b'.repeat(64)}`;
-
 interface StubLog {
   readonly created: unknown[];
-  readonly decided: unknown[];
 }
 
 function stubService(overrides: Partial<ApprovalBrokerService> = {}): { service: ApprovalBrokerService; log: StubLog } {
-  const log: StubLog = { created: [], decided: [] };
+  const log: StubLog = { created: [] };
   const service: ApprovalBrokerService = {
     create: async (input) => {
       log.created.push(input);
       return { approvalId: 'ap-1', expiresAt: 1_000 };
-    },
-    fingerprint: async (approvalId) => (approvalId === 'ap-1' ? FINGERPRINT : null),
-    decide: async (input) => {
-      log.decided.push(input);
-      return true;
     },
     listPending: async () => [{ requestId: 'ap-1', expiresAt: 1_000, summary: 'Deletes dist/a.js.' }],
     history: async () => [{
@@ -75,14 +66,30 @@ describe('parseApprovalBrokerRequest', () => {
       .toEqual({ ok: false, reason: 'unknown-operation' });
     expect(parseApprovalBrokerRequest({ op: 'listPending', version: 2, workspaceId: 'ws-1' }))
       .toEqual({ ok: false, reason: 'malformed-request' });
-    // A decide without a well-formed fingerprint is refused before any lookup.
+    // Deciding is not a transport operation: a caller must never approve itself.
     expect(parseApprovalBrokerRequest({
       op: 'decide',
       version: APPROVAL_BROKER_PROTOCOL_VERSION,
       approvalId: 'ap-1',
-      actionFingerprint: 'sha256:short',
+      actionFingerprint: `sha256:${'a'.repeat(64)}`,
       decision: 'approve',
-    })).toEqual({ ok: false, reason: 'malformed-request' });
+    })).toEqual({ ok: false, reason: 'unknown-operation' });
+  });
+
+  it('refuses transport bounds the store would refuse later', () => {
+    const request = {
+      op: 'create',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      workspaceId: 'ws-1',
+      category: 'DESTRUCTIVE_FILE',
+      frozenAction: { tool: 'delete' },
+      scope: { action: 'delete' },
+      effectSummary: 'Deletes dist/a.js.',
+      consequenceSummary: 'The file is gone.',
+      declineEffect: 'Nothing is deleted.',
+    };
+    expect(parseApprovalBrokerRequest({ ...request, effectSummary: 'x'.repeat(2_049) }).ok).toBe(false);
+    expect(parseApprovalBrokerRequest({ ...request, ttlMs: 86_400_001 }).ok).toBe(false);
   });
 });
 
@@ -93,33 +100,18 @@ describe('answerApprovalBrokerLine', () => {
       .resolves.toEqual({ ok: false, reason: 'malformed-request' });
     await expect(answerApprovalBrokerLine(JSON.stringify({ op: 'execute', version: 1 }), service, 1_000))
       .resolves.toEqual({ ok: false, reason: 'unknown-operation' });
-    expect(log.decided).toEqual([]);
     expect(log.created).toEqual([]);
   });
 
-  it('refuses a decision whose fingerprint is not the stored one, before deciding', async () => {
-    const { service, log } = stubService();
-    const response = await answerApprovalBrokerLine(JSON.stringify({
-      op: 'decide',
-      version: APPROVAL_BROKER_PROTOCOL_VERSION,
-      approvalId: 'ap-1',
-      actionFingerprint: OTHER_FINGERPRINT,
-      decision: 'approve',
-    }), service, 1_000);
-    expect(response).toEqual({ ok: false, reason: 'fingerprint-mismatch' });
-    expect(log.decided).toEqual([]);
-  });
-
-  it('refuses an unknown request instead of deciding it', async () => {
-    const { service, log } = stubService();
+  it('refuses a decision even with a valid fingerprint, without touching the store', async () => {
+    const { service } = stubService();
     await expect(answerApprovalBrokerLine(JSON.stringify({
       op: 'decide',
       version: APPROVAL_BROKER_PROTOCOL_VERSION,
-      approvalId: 'ap-missing',
-      actionFingerprint: FINGERPRINT,
-      decision: 'deny',
-    }), service, 1_000)).resolves.toEqual({ ok: false, reason: 'not-found' });
-    expect(log.decided).toEqual([]);
+      approvalId: 'ap-1',
+      actionFingerprint: `sha256:${'a'.repeat(64)}`,
+      decision: 'approve',
+    }), service, 1_000)).resolves.toEqual({ ok: false, reason: 'unknown-operation' });
   });
 
   it('turns a store failure into a refusal rather than an exception', async () => {
@@ -135,7 +127,7 @@ describe('answerApprovalBrokerLine', () => {
 });
 
 describe('startApprovalBrokerServer', () => {
-  it('serves the closed operation set over the socket and binds a decision to its fingerprint', async () => {
+  it('serves create and the read side over the socket, and refuses a decision', async () => {
     const { directory, socketPath } = await socketDirectory();
     const { service, log } = stubService();
     const started = await startApprovalBrokerServer({ socketPath, service, now: () => 1_000 });
@@ -172,15 +164,15 @@ describe('startApprovalBrokerServer', () => {
         pending: [{ requestId: 'ap-1', expiresAt: 1_000, summary: 'Deletes dist/a.js.' }],
       });
 
+      // The self-approval path: a caller that creates a request cannot decide it.
       const decided = await callApprovalBroker(socketPath, {
         op: 'decide',
         version: APPROVAL_BROKER_PROTOCOL_VERSION,
         approvalId: 'ap-1',
-        actionFingerprint: FINGERPRINT,
+        actionFingerprint: `sha256:${'a'.repeat(64)}`,
         decision: 'approve',
-      });
-      expect(decided.ok && decided.value).toEqual({ ok: true, op: 'decide', approvalId: 'ap-1', decision: 'approve' });
-      expect(log.decided).toEqual([{ approvalId: 'ap-1', decision: 'approve', now: 1_000 }]);
+      } as unknown as Parameters<typeof callApprovalBroker>[1]);
+      expect(decided.ok && decided.value).toEqual({ ok: false, reason: 'unknown-operation' });
 
       const history = await callApprovalBroker(socketPath, {
         op: 'history',
@@ -194,6 +186,84 @@ describe('startApprovalBrokerServer', () => {
     }
     // A closed broker leaves no socket behind for the next start to trip over.
     await expect(stat(socketPath)).rejects.toThrow();
+  });
+
+  it('answers pipelined lines in arrival order', async () => {
+    const { socketPath } = await socketDirectory();
+    let calls = 0;
+    const { service } = stubService({
+      create: async () => {
+        calls += 1;
+        await new Promise((resolve) => setTimeout(resolve, calls === 1 ? 30 : 0));
+        return { approvalId: `ap-${calls}`, expiresAt: 1_000 };
+      },
+    });
+    const started = await startApprovalBrokerServer({ socketPath, service });
+    if (!started.ok) throw new Error(started.error.message);
+    try {
+      const line = JSON.stringify({ op: 'listPending', version: APPROVAL_BROKER_PROTOCOL_VERSION, workspaceId: 'ws-1' });
+      const first = JSON.stringify({
+        op: 'create',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        workspaceId: 'ws-1',
+        category: 'DESTRUCTIVE_FILE',
+        frozenAction: {},
+        scope: {},
+        effectSummary: 'Deletes a.js.',
+        consequenceSummary: 'Gone.',
+        declineEffect: 'Kept.',
+      });
+      const second = first.replace('Deletes a.js.', 'Deletes b.js.');
+      const answers = await new Promise<string[]>((resolve) => {
+        const socket = createConnection(socketPath);
+        const lines: string[] = [];
+        let data = '';
+        socket.setEncoding('utf8');
+        socket.on('connect', () => socket.write(`${first}\n${second}\n${line}\n`));
+        socket.on('data', (chunk: string) => {
+          data += chunk;
+          let newline = data.indexOf('\n');
+          while (newline !== -1) {
+            lines.push(data.slice(0, newline));
+            data = data.slice(newline + 1);
+            newline = data.indexOf('\n');
+          }
+          if (lines.length === 3) {
+            socket.destroy();
+            resolve(lines);
+          }
+        });
+      });
+      const ids = answers.slice(0, 2).map((answer) => (JSON.parse(answer) as { approvalId: string }).approvalId);
+      expect(ids).toEqual(['ap-1', 'ap-2']);
+    } finally {
+      await started.value.close();
+    }
+  });
+
+  it('closes while a peer is still connected', async () => {
+    const { socketPath } = await socketDirectory();
+    const { service } = stubService();
+    const started = await startApprovalBrokerServer({ socketPath, service });
+    if (!started.ok) throw new Error(started.error.message);
+    const idle = createConnection(socketPath);
+    await new Promise<void>((resolve) => idle.on('connect', () => resolve()));
+    await expect(started.value.close()).resolves.toBeUndefined();
+    idle.destroy();
+    await expect(stat(socketPath)).rejects.toThrow();
+  });
+
+  it('refuses a relative socket path', async () => {
+    const { service } = stubService();
+    const started = await startApprovalBrokerServer({ socketPath: 'broker.sock', service });
+    expect(started.ok).toBe(false);
+    if (!started.ok) expect(started.error.message).toContain('is not absolute');
+    const called = await callApprovalBroker('broker.sock', {
+      op: 'listPending',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      workspaceId: 'ws-1',
+    });
+    expect(called.ok).toBe(false);
   });
 
   it('refuses to start in a directory other users can reach', async () => {

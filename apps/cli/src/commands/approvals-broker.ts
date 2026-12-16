@@ -2,36 +2,41 @@ import { chmod, lstat, mkdir, stat, unlink } from 'node:fs/promises';
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
 import path from 'node:path';
 import {
+  MAX_APPROVAL_SUMMARY_LENGTH,
   appError,
   err,
-  isActionFingerprint,
   isApprovalRiskCategory,
   ok,
   type ApprovalRiskCategory,
   type Result,
 } from '@unified-mpc/domain';
+import { MAX_APPROVAL_TTL_MS } from '@unified-mpc/application';
 
 /**
  * Local approval broker transport for the #19 prerequisite issue.
  *
- * The broker is the process that owns the approval store and the operator
- * dialog; a caller may only ask it to freeze a request, read the record, or
- * decide one exact request. This module is the transport half: a Unix socket
- * with a closed operation set, a bounded line, and a decision bound to the
- * fingerprint the caller claims. It decides nothing about *who* may connect —
- * that is the socket directory's ownership and mode, and it is enforced at
- * startup rather than per request.
+ * The broker is the process that owns the approval store and the decision. A
+ * caller may only ask it to freeze a request and to read the record. This module
+ * is the transport half: a Unix socket with a closed operation set and a bounded
+ * line. It decides nothing about *who* may connect — that is the socket
+ * directory's ownership and mode, and it is enforced at startup rather than per
+ * request.
  *
- * Deliberately absent: any `spend`/`execute` operation, any caller-supplied
- * display/session variable, and any error text that could echo the frozen
- * action or the credential. The operator dialog runs in the broker process's
- * own environment, resolved at startup, never per request.
+ * Deciding is deliberately **not** a transport operation. A caller that can
+ * record a decision is a caller that can approve its own request, which is the
+ * self-approval path `docs/APPROVAL_TRUST_BOUNDARY_DECISION_19.md` keeps closed:
+ * the human decides in the broker process, and the caller can only read the
+ * outcome. `decide` therefore parses as `unknown-operation`, like `spend` or
+ * `execute`.
+ *
+ * Also absent: any caller-supplied display/session variable, and any error text
+ * that could echo the frozen action or the credential.
  *
  * What this cannot prove on its own: that a same-uid caller is a different
  * principal. Here both ends are the same uid by construction, so the tests
- * below pin the transport shape, the operation allowlist, the line cap and the
- * decision binding. The multi-uid separation is a property of the installed
- * service (socket group + directory ownership), not of this file.
+ * below pin the transport shape, the operation allowlist and the line cap. The
+ * multi-uid separation is a property of the installed service (socket group +
+ * directory ownership), not of this file.
  */
 
 export const APPROVAL_BROKER_PROTOCOL_VERSION = 1;
@@ -42,15 +47,10 @@ export const APPROVAL_BROKER_DEFAULT_TTL_MS = 15 * 60 * 1000;
 export const APPROVAL_BROKER_SOCKET_MODE = 0o600;
 export const APPROVAL_BROKER_DIRECTORY_MODE = 0o700;
 
-export type ApprovalBrokerDecision = 'approve' | 'deny';
-
 export type ApprovalBrokerRefusalReason =
   | 'malformed-request'
   | 'unknown-operation'
-  | 'not-found'
-  | 'fingerprint-mismatch'
-  | 'store-failed'
-  | 'refused';
+  | 'store-failed';
 
 export interface ApprovalBrokerCreateRequest {
   readonly op: 'create';
@@ -63,15 +63,6 @@ export interface ApprovalBrokerCreateRequest {
   readonly consequenceSummary: string;
   readonly declineEffect: string;
   readonly ttlMs?: number;
-}
-
-export interface ApprovalBrokerDecideRequest {
-  readonly op: 'decide';
-  readonly version: typeof APPROVAL_BROKER_PROTOCOL_VERSION;
-  readonly approvalId: string;
-  /** The fingerprint the dialog showed; a mismatch refuses before any write. */
-  readonly actionFingerprint: string;
-  readonly decision: ApprovalBrokerDecision;
 }
 
 export interface ApprovalBrokerListPendingRequest {
@@ -89,7 +80,6 @@ export interface ApprovalBrokerHistoryRequest {
 
 export type ApprovalBrokerRequest =
   | ApprovalBrokerCreateRequest
-  | ApprovalBrokerDecideRequest
   | ApprovalBrokerListPendingRequest
   | ApprovalBrokerHistoryRequest;
 
@@ -111,7 +101,6 @@ export interface ApprovalBrokerHistoryRow {
 
 export type ApprovalBrokerResponse =
   | { readonly ok: true; readonly op: 'create'; readonly approvalId: string; readonly expiresAt: number }
-  | { readonly ok: true; readonly op: 'decide'; readonly approvalId: string; readonly decision: ApprovalBrokerDecision }
   | { readonly ok: true; readonly op: 'listPending'; readonly pending: readonly ApprovalBrokerPendingRow[] }
   | { readonly ok: true; readonly op: 'history'; readonly history: readonly ApprovalBrokerHistoryRow[] }
   | { readonly ok: false; readonly reason: ApprovalBrokerRefusalReason };
@@ -133,13 +122,6 @@ export interface ApprovalBrokerService {
     readonly ttlMs?: number;
     readonly now: number;
   }): Promise<{ readonly approvalId: string; readonly expiresAt: number } | null>;
-  /** The stored fingerprint for one request, or `null` when it does not exist. */
-  fingerprint(approvalId: string): Promise<string | null>;
-  decide(input: {
-    readonly approvalId: string;
-    readonly decision: ApprovalBrokerDecision;
-    readonly now: number;
-  }): Promise<boolean>;
   listPending(input: { readonly workspaceId: string; readonly now: number }): Promise<readonly ApprovalBrokerPendingRow[]>;
   history(input: {
     readonly workspaceId: string;
@@ -186,16 +168,17 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
   if (op === 'create') {
     const workspaceId = boundedString(record.workspaceId, 128);
     const category = isApprovalRiskCategory(record.category) ? record.category : undefined;
-    const effectSummary = boundedString(record.effectSummary, 4096);
-    const consequenceSummary = boundedString(record.consequenceSummary, 4096);
-    const declineEffect = boundedString(record.declineEffect, 4096);
+    const effectSummary = boundedString(record.effectSummary, MAX_APPROVAL_SUMMARY_LENGTH);
+    const consequenceSummary = boundedString(record.consequenceSummary, MAX_APPROVAL_SUMMARY_LENGTH);
+    const declineEffect = boundedString(record.declineEffect, MAX_APPROVAL_SUMMARY_LENGTH);
     const ttlMs = record.ttlMs;
     if (workspaceId === undefined
       || category === undefined
       || effectSummary === undefined
       || consequenceSummary === undefined
       || declineEffect === undefined
-      || (ttlMs !== undefined && (!Number.isSafeInteger(ttlMs) || (ttlMs as number) <= 0))) {
+      || (ttlMs !== undefined
+        && (!Number.isSafeInteger(ttlMs) || (ttlMs as number) <= 0 || (ttlMs as number) > MAX_APPROVAL_TTL_MS))) {
       return { ok: false, reason: 'malformed-request' };
     }
     return {
@@ -211,25 +194,6 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
         consequenceSummary,
         declineEffect,
         ...(ttlMs === undefined ? {} : { ttlMs: ttlMs as number }),
-      },
-    };
-  }
-  if (op === 'decide') {
-    const approvalId = boundedString(record.approvalId, 128);
-    const decision = record.decision;
-    if (approvalId === undefined
-      || !isActionFingerprint(record.actionFingerprint)
-      || (decision !== 'approve' && decision !== 'deny')) {
-      return { ok: false, reason: 'malformed-request' };
-    }
-    return {
-      ok: true,
-      value: {
-        op: 'decide',
-        version: APPROVAL_BROKER_PROTOCOL_VERSION,
-        approvalId,
-        actionFingerprint: record.actionFingerprint,
-        decision,
       },
     };
   }
@@ -267,21 +231,6 @@ async function handleRequest(
       return created === null
         ? { ok: false, reason: 'malformed-request' }
         : { ok: true, op: 'create', approvalId: created.approvalId, expiresAt: created.expiresAt };
-    }
-    if (request.op === 'decide') {
-      // The binding: the dialog showed one request and one fingerprint, so a
-      // caller that substitutes either is refused before the store is written.
-      const stored = await service.fingerprint(request.approvalId);
-      if (stored === null) return { ok: false, reason: 'not-found' };
-      if (stored !== request.actionFingerprint) return { ok: false, reason: 'fingerprint-mismatch' };
-      const decided = await service.decide({
-        approvalId: request.approvalId,
-        decision: request.decision,
-        now,
-      });
-      return decided
-        ? { ok: true, op: 'decide', approvalId: request.approvalId, decision: request.decision }
-        : { ok: false, reason: 'refused' };
     }
     if (request.op === 'listPending') {
       return { ok: true, op: 'listPending', pending: await service.listPending({ workspaceId: request.workspaceId, now }) };
@@ -325,7 +274,12 @@ export async function answerApprovalBrokerLine(
 export async function startApprovalBrokerServer(
   options: ApprovalBrokerServerOptions,
 ): Promise<Result<ApprovalBrokerServerHandle>> {
-  const socketPath = path.resolve(options.socketPath);
+  if (!path.isAbsolute(options.socketPath)) {
+    // A relative socket would land wherever the broker happened to be started,
+    // so the directory checks below would describe the wrong place.
+    return err(appError('INVALID_INPUT', `Approval broker socket path ${options.socketPath} is not absolute. Nothing was started.`));
+  }
+  const socketPath = options.socketPath;
   const directory = path.dirname(socketPath);
   const socketMode = options.socketMode ?? APPROVAL_BROKER_SOCKET_MODE;
   const directoryMode = options.directoryMode ?? APPROVAL_BROKER_DIRECTORY_MODE;
@@ -359,8 +313,14 @@ export async function startApprovalBrokerServer(
     return err(appError('INTERNAL_ERROR', `Approval broker could not prepare ${directory} (${error instanceof Error ? error.message : String(error)}). Nothing was started.`, true));
   }
 
+  const peers = new Set<Socket>();
   const server: Server = createServer((socket: Socket) => {
+    peers.add(socket);
+    socket.on('close', () => peers.delete(socket));
     let buffer = '';
+    // One line at a time, in arrival order: a pipelined caller must not see the
+    // second answer before the first.
+    let queue: Promise<unknown> = Promise.resolve();
     socket.setEncoding('utf8');
     socket.on('data', (chunk: string) => {
       buffer += chunk;
@@ -374,7 +334,7 @@ export async function startApprovalBrokerServer(
         const line = buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
         if (line.length > 0) {
-          void answerApprovalBrokerLine(line, options.service, now()).then((response) => {
+          queue = queue.then(() => answerApprovalBrokerLine(line, options.service, now())).then((response) => {
             if (!socket.destroyed) socket.write(`${JSON.stringify(response)}\n`);
           });
         }
@@ -403,6 +363,8 @@ export async function startApprovalBrokerServer(
   return ok({
     socketPath,
     close: async () => {
+      // `close()` waits for open connections: an idle peer would hang Ctrl-C.
+      for (const peer of peers) peer.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await unlink(socketPath).catch(() => undefined);
     },
@@ -418,8 +380,11 @@ export async function callApprovalBroker(
   request: ApprovalBrokerRequest,
   timeoutMs = 15_000,
 ): Promise<Result<ApprovalBrokerResponse>> {
+  if (!path.isAbsolute(socketPath)) {
+    return err(appError('INVALID_INPUT', `Approval broker socket path ${socketPath} is not absolute. Nothing was sent.`));
+  }
   return new Promise<Result<ApprovalBrokerResponse>>((resolve) => {
-    const socket = createConnection(path.resolve(socketPath));
+    const socket = createConnection(socketPath);
     let buffer = '';
     let settled = false;
     const finish = (result: Result<ApprovalBrokerResponse>): void => {

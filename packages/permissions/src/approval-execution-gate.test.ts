@@ -140,6 +140,32 @@ describe('consumeApprovalForExecution (#19 execution gate)', () => {
     expect(driftedScope.consumeCalls).toBe(0);
   });
 
+  it('refuses every scope drift dimension without consuming (#19 execution gate)', async (): Promise<void> => {
+    const drifts: ReadonlyArray<readonly [string, Partial<PolicyRequest>]> = [
+      ['principal-mismatch', { principal: { kind: 'agent', id: 'agent-2' } }],
+      ['action-mismatch', { action: 'edit' }],
+      ['workspace-mismatch', { context: { workspaceId: 'ws-2', goalId: 'goal-1', executionGeneration: 2 } }],
+      ['goal-mismatch', { context: { workspaceId: 'ws-1', goalId: 'goal-2', executionGeneration: 2 } }],
+      ['generation-mismatch', { context: { workspaceId: 'ws-1', goalId: 'goal-1', executionGeneration: 3 } }],
+      ['malformed-request', { principal: { kind: 'agent', id: ' ' } }],
+    ];
+    for (const [reason, override] of drifts) {
+      const store = new FakeStore(storedRecord());
+      await expect(consumeApprovalForExecution(store, {
+        approvalId: 'ap-1', actionFingerprint: FINGERPRINT, attempt: attempt(override), now: NOW + 10,
+      })).resolves.toEqual({ ok: false, reason });
+      expect(store.consumeCalls).toBe(0);
+    }
+  });
+
+  it('refuses a stored row whose id differs from the requested one without consuming (#19 execution gate)', async (): Promise<void> => {
+    const store = new FakeStore(storedRecord({ id: 'ap-2' }));
+    await expect(consumeApprovalForExecution(store, {
+      approvalId: 'ap-1', actionFingerprint: FINGERPRINT, attempt: attempt(), now: NOW + 10,
+    })).resolves.toEqual({ ok: false, reason: 'malformed-request' });
+    expect(store.consumeCalls).toBe(0);
+  });
+
   it('fails closed on malformed stored scope, unknown ids, and store errors', async (): Promise<void> => {
     const badScope = new FakeStore(storedRecord({ scopeJson: 'not json' }));
     await expect(consumeApprovalForExecution(badScope, {

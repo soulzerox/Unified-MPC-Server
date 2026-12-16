@@ -285,14 +285,14 @@ escape_sed_replacement() {
   printf '%s' "$1" | sed 's/[&|\\]/\\&/g'
 }
 node_esc="$(escape_sed_replacement "$node_bin")"
-root_esc="$(escape_sed_replacement "$runtime_root")"
+entrypoint_esc="$(escape_sed_replacement "$entrypoint")"
 socket_dir_esc="$(escape_sed_replacement "$socket_dir")"
 data_dir_esc="$(escape_sed_replacement "$data_dir")"
 env_file_esc="$(escape_sed_replacement "$env_file")"
 runtime_dir_esc="$(escape_sed_replacement "$runtime_directory_name")"
 sed \
   -e "s|/usr/bin/node|$node_esc|g" \
-  -e "s|/opt/unified-mpc/current|$root_esc|g" \
+  -e "s|/opt/unified-mpc/current/apps/cli/dist/index.js|$entrypoint_esc|g" \
   -e "s|/run/unified-mpc-approval|$socket_dir_esc|g" \
   -e "s|/var/lib/unified-mpc-approval|$data_dir_esc|g" \
   -e "s|/etc/unified-mpc/approval-broker.env|$env_file_esc|g" \
@@ -320,13 +320,14 @@ if ! "$systemctl_bin" restart "$unit_name"; then
   fail 5 "SERVICE_START_FAILED: could not start $unit_name"
 fi
 # Type=simple reports active before the broker has bound its socket, so wait
-# for the socket before declaring READY.
-for _ in $(seq 1 50); do
+# for the socket before declaring READY. A cold Node start can take tens of
+# seconds, so keep a 90-second budget.
+for _ in $(seq 1 90); do
   [[ -S "$socket_path" ]] && break
-  sleep 0.1
+  sleep 1
 done
 if [[ ! -S "$socket_path" ]]; then
-  fail 5 "SERVICE_START_FAILED: $socket_path was not created within 5s"
+  fail 5 "SERVICE_START_FAILED: $socket_path was not created within 90s"
 fi
 if ! "$systemctl_bin" is-enabled "$unit_name" >/dev/null; then
   fail 5 "SERVICE_START_FAILED: $unit_name is not enabled"

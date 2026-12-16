@@ -110,11 +110,15 @@ remove_directory() {
 }
 
 if [[ -f "$unit_dir/$unit_name" ]]; then
-  "$systemctl_bin" disable --now "$unit_name" >/dev/null 2>&1 || true
+  if ! "$systemctl_bin" disable --now "$unit_name"; then
+    fail 5 "REMOVE_FAILED: could not stop/disable $unit_name; nothing removed"
+  fi
   remove_file "$unit_dir/$unit_name"
   if ! "$systemctl_bin" daemon-reload; then
     fail 5 "REMOVE_FAILED: systemctl daemon-reload failed"
   fi
+elif "$systemctl_bin" is-active "$unit_name" >/dev/null 2>&1; then
+  fail 5 "REMOVE_FAILED: $unit_name is active but its unit file is missing; stop it first"
 fi
 
 if [[ -e "$socket_path" || -S "$socket_path" ]]; then

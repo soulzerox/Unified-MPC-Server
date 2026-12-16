@@ -94,6 +94,7 @@ case "${1:-}" in
     if [[ "${2:-}" == "--now" ]]; then start_service || exit 1; fi
     exit 0;;
   disable)
+    [[ "${FAKE_SYSTEMCTL_FAIL:-}" == "disable" ]] && exit 1
     rm -f "$FAKE_STATE_DIR/enabled"
     if [[ "${2:-}" == "--now" ]]; then rm -f "$FAKE_STATE_DIR/active"; fi
     exit 0;;
@@ -193,7 +194,7 @@ grep -Fq 'groupdel unified-mpc-approval' "$scenario/log"
 [[ ! -e "$scenario/state/user" && ! -e "$scenario/state/group" ]]
 : > "$scenario/log"
 broker_env bash "$uninstall_subject" >/dev/null
-! grep -Fq 'systemctl' "$scenario/log"
+! grep -Eq 'systemctl (disable|daemon-reload|stop|restart|enable)' "$scenario/log"
 ! grep -Fq 'userdel' "$scenario/log"
 ! grep -Fq 'groupdel' "$scenario/log"
 
@@ -351,5 +352,30 @@ grep -Fxq 'systemctl stop unified-mpc-approval-broker.service' "$scenario/log"
 grep -Fxq 'systemctl enable unified-mpc-approval-broker.service' "$scenario/log"
 [[ "$(cat "$scenario/etc/systemd/system/unified-mpc-approval-broker.service")" == "old unit" ]]
 [[ -e "$scenario/state/enabled" ]]
+
+# 14. A custom entrypoint is written into the installed unit.
+setup_scenario "custom-entrypoint"
+printf '// custom entrypoint\n' > "$scenario/custom-entry.js"
+UNIFIED_MPC_BROKER_ENTRYPOINT="$scenario/custom-entry.js" broker_env bash "$install_subject" >/dev/null
+grep -Fq "ExecStart=$scenario/node-bin $scenario/custom-entry.js approvals broker --socket $scenario/run/unified-mpc-approval/approvals.sock --allow-caller-group" "$scenario/etc/systemd/system/unified-mpc-approval-broker.service"
+
+# 15. Uninstall aborts with nothing removed when the service cannot be disabled.
+setup_scenario "uninstall-disable-fails"
+mkdir -p "$scenario/run/unified-mpc-approval" "$scenario/var/lib/unified-mpc-approval" "$scenario/etc/unified-mpc" "$scenario/etc/systemd/system"
+touch "$scenario/run/unified-mpc-approval/approvals.sock" "$scenario/etc/unified-mpc/approval-broker.env" "$scenario/state/user" "$scenario/state/group"
+printf 'unit\n' > "$scenario/etc/systemd/system/unified-mpc-approval-broker.service"
+set +e
+out="$(FAKE_SYSTEMCTL_FAIL=disable broker_env bash "$uninstall_subject" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -eq 5 ]]
+grep -Fq 'could not stop/disable' <<<"$out"
+[[ -e "$scenario/run/unified-mpc-approval/approvals.sock" ]]
+[[ -d "$scenario/var/lib/unified-mpc-approval" ]]
+[[ -e "$scenario/etc/unified-mpc/approval-broker.env" ]]
+[[ -f "$scenario/etc/systemd/system/unified-mpc-approval-broker.service" ]]
+[[ -e "$scenario/state/user" && -e "$scenario/state/group" ]]
+! grep -Fq 'userdel' "$scenario/log"
+! grep -Fq 'groupdel' "$scenario/log"
 
 echo "install-approval-broker regression: PASS"

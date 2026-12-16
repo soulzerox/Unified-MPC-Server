@@ -333,6 +333,35 @@ describe('answerApprovalBrokerLine', () => {
       declineEffect: 'Kept.',
     }), service, 1_000)).resolves.toEqual({ ok: false, reason: 'create-refused' });
   });
+
+  it('resamples the clock after the dialog so an approval that expires while the dialog is open refuses', async () => {
+    let clock = 1_000;
+    const { service, log } = stubService({
+      recordDecision: async (input) => {
+        log.recorded.push(input);
+        return input.now >= 1_900
+          ? { ok: false, reason: 'expired' }
+          : { ok: true, approvalId: input.approvalId, state: input.decision === 'approve' ? 'approved' : 'denied' };
+      },
+    });
+    const decided = await answerApprovalBrokerLine(JSON.stringify({
+      op: 'decide',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      approvalId: 'ap-1',
+      actionFingerprint: FINGERPRINT,
+      decision: 'approve',
+    }), service, () => clock, async () => {
+      clock = 2_000;
+      return 'approved';
+    });
+    expect(decided).toEqual({ ok: false, reason: 'expired' });
+    expect(log.recorded).toEqual([{
+      approvalId: 'ap-1',
+      actionFingerprint: FINGERPRINT,
+      decision: 'approve',
+      now: 2_000,
+    }]);
+  });
 });
 
 describe('startApprovalBrokerServer', () => {

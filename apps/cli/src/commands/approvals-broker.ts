@@ -17,9 +17,11 @@ import { MAX_APPROVAL_TTL_MS, type ApprovalIdentityRefusalReason } from '@unifie
  * Local approval broker transport for the #19 prerequisite issue.
  *
  * The broker is the process that owns the approval store and the decision. A
- * caller may only ask it to freeze a request and to read the record. This module
- * is the transport half: a Unix socket with a closed operation set and a bounded
- * line. Who may connect is the socket directory's ownership and mode, enforced
+ * caller may ask it to freeze a request, read the pending/history side, or
+ * request a broker-dialog-confirmed decision bound to an exact id and
+ * fingerprint. This module is the transport half: a Unix socket with a closed
+ * operation set and a bounded line. Who may connect is the socket directory's
+ * ownership and mode, enforced
  * at startup: owner-only by default (`0700` directory, `0600` socket), or shared
  * with the broker process's effective group when the operator opts in
  * (`0750` directory, `0660` socket) so a separate-uid caller in that group can
@@ -343,9 +345,11 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
 async function handleRequest(
   request: ApprovalBrokerRequest,
   service: ApprovalBrokerService,
-  now: number,
+  initialNow: number,
+  clock: () => number,
   decisionDialog: ApprovalBrokerDecisionDialog,
 ): Promise<ApprovalBrokerResponse> {
+  const now = initialNow;
   try {
     if (request.op === 'decide') {
       const inspected = await service.inspectDecision({
@@ -369,13 +373,14 @@ async function handleRequest(
       if (outcome !== 'approved') {
         return { ok: false, reason: outcome === 'denied' ? 'dialog-declined' : 'dialog-unavailable' };
       }
-      // Bound to the exact id + fingerprint the dialog displayed, and the
-      // service revalidates the stored record before writing.
+      // Bound to the exact id + fingerprint the dialog displayed. The clock is
+      // sampled again after the dialog so a row that expired while the operator
+      // was reading refuses instead of being decided under the pre-dialog time.
       const decided = await service.recordDecision({
         approvalId: request.approvalId,
         actionFingerprint: request.actionFingerprint,
         decision: request.decision,
-        now,
+        now: clock(),
       });
       if (!decided.ok) return { ok: false, reason: decided.reason };
       return { ok: true, op: 'decide', approvalId: decided.approvalId, state: decided.state };
@@ -407,7 +412,7 @@ async function handleRequest(
 export async function answerApprovalBrokerLine(
   line: string,
   service: ApprovalBrokerService,
-  now: number,
+  now: number | (() => number),
   decisionDialog: ApprovalBrokerDecisionDialog = unavailableDecisionDialog,
 ): Promise<ApprovalBrokerResponse> {
   let parsed: unknown;
@@ -418,7 +423,8 @@ export async function answerApprovalBrokerLine(
   }
   const request = parseApprovalBrokerRequest(parsed);
   if (!request.ok) return { ok: false, reason: request.reason };
-  return handleRequest(request.value, service, now, decisionDialog);
+  const clock: () => number = typeof now === 'function' ? now : (): number => now;
+  return handleRequest(request.value, service, clock(), clock, decisionDialog);
 }
 
 /**
@@ -536,7 +542,7 @@ export async function startApprovalBrokerServer(
         return;
       }
       for (const line of lines) {
-        queue = queue.then(() => answerApprovalBrokerLine(line, options.service, now(), decisionDialog)).then((response) => {
+        queue = queue.then(() => answerApprovalBrokerLine(line, options.service, now, decisionDialog)).then((response) => {
           if (!socket.destroyed) socket.write(`${JSON.stringify(response)}\n`);
         });
       }

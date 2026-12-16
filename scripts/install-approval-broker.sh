@@ -50,6 +50,35 @@ validate_path() {
   if [[ "$value" == "/" ]]; then
     fail 2 "CONFIG_INVALID: $label must not be the filesystem root"
   fi
+  if [[ "$value" == */ ]]; then
+    fail 2 "CONFIG_INVALID: $label must not have a trailing slash: $value"
+  fi
+  local part
+  local -a parts
+  IFS='/' read -r -a parts <<<"$value"
+  for part in "${parts[@]}"; do
+    if [[ "$part" == "." || "$part" == ".." ]]; then
+      fail 2 "CONFIG_INVALID: $label must not contain '.' or '..' components: $value"
+    fi
+  done
+}
+
+# Paths this script creates, changes the mode/owner of, or removes must not
+# resolve through a symlinked component, otherwise a root-run install would
+# mutate a directory the operator did not name.
+validate_mutable_path() {
+  local label="$1" value="$2"
+  validate_path "$label" "$value"
+  local part prefix=""
+  local -a parts
+  IFS='/' read -r -a parts <<<"$value"
+  for part in "${parts[@]}"; do
+    [[ -z "$part" ]] && continue
+    prefix="$prefix/$part"
+    if [[ -L "$prefix" ]]; then
+      fail 2 "CONFIG_INVALID: $label traverses a symlink: $prefix"
+    fi
+  done
 }
 
 validate_target_directory() {
@@ -64,12 +93,12 @@ validate_target_directory() {
 
 validate_name "broker user" "$broker_user"
 validate_name "caller group" "$broker_group"
-validate_path "socket directory" "$socket_dir"
-validate_path "socket path" "$socket_path"
-validate_path "data directory" "$data_dir"
-validate_path "config directory" "$config_dir"
-validate_path "environment file" "$env_file"
-validate_path "unit directory" "$unit_dir"
+validate_mutable_path "socket directory" "$socket_dir"
+validate_mutable_path "socket path" "$socket_path"
+validate_mutable_path "data directory" "$data_dir"
+validate_mutable_path "config directory" "$config_dir"
+validate_mutable_path "environment file" "$env_file"
+validate_mutable_path "unit directory" "$unit_dir"
 validate_path "node binary" "$node_bin"
 validate_path "runtime root" "$runtime_root"
 validate_path "CLI entrypoint" "$entrypoint"
@@ -93,14 +122,11 @@ validate_target_directory "config directory" "$config_dir"
 validate_target_directory "socket directory" "$socket_dir"
 validate_target_directory "data directory" "$data_dir"
 validate_target_directory "unit directory" "$unit_dir"
-if [[ -L "$env_file" || (-e "$env_file" && ! -f "$env_file") ]]; then
-  fail 2 "CONFIG_INVALID: environment file must be a regular file and not a symlink: $env_file"
+if [[ -e "$env_file" && ! -f "$env_file" ]]; then
+  fail 2 "CONFIG_INVALID: environment file must be a regular file: $env_file"
 fi
-if [[ -L "$unit_dir/$unit_name" || (-e "$unit_dir/$unit_name" && ! -f "$unit_dir/$unit_name") ]]; then
-  fail 2 "CONFIG_INVALID: existing unit path must be a regular file and not a symlink: $unit_dir/$unit_name"
-fi
-if [[ -L "$socket_path" ]]; then
-  fail 2 "CONFIG_INVALID: socket path is a symlink: $socket_path"
+if [[ -e "$unit_dir/$unit_name" && ! -f "$unit_dir/$unit_name" ]]; then
+  fail 2 "CONFIG_INVALID: existing unit path must be a regular file: $unit_dir/$unit_name"
 fi
 if [[ -e "$socket_path" && ! -S "$socket_path" ]]; then
   fail 2 "CONFIG_INVALID: socket path exists and is not a socket: $socket_path"
@@ -116,12 +142,16 @@ created_data_dir=0
 env_preexisting=0
 env_written=0
 unit_preexisting=0
+unit_preexisting_enabled=0
 unit_preexisting_active=0
 unit_installed=0
 install_succeeded=0
 
 if [[ -f "$unit_dir/$unit_name" ]]; then
   unit_preexisting=1
+  if "$systemctl_bin" is-enabled "$unit_name" >/dev/null 2>&1; then
+    unit_preexisting_enabled=1
+  fi
   if "$systemctl_bin" is-active "$unit_name" >/dev/null 2>&1; then
     unit_preexisting_active=1
   fi
@@ -136,6 +166,11 @@ rollback_install() {
       if [[ "$unit_preexisting" -eq 1 && -f "$work_dir/unit.backup" ]]; then
         cp -- "$work_dir/unit.backup" "$unit_dir/$unit_name"
         "$systemctl_bin" daemon-reload >/dev/null 2>&1 || true
+        if [[ "$unit_preexisting_enabled" -eq 1 ]]; then
+          "$systemctl_bin" enable "$unit_name" >/dev/null 2>&1 || true
+        else
+          "$systemctl_bin" disable "$unit_name" >/dev/null 2>&1 || true
+        fi
         if [[ "$unit_preexisting_active" -eq 1 ]]; then
           "$systemctl_bin" restart "$unit_name" >/dev/null 2>&1 || true
         else
@@ -270,8 +305,22 @@ fi
 if ! "$systemctl_bin" daemon-reload; then
   fail 5 "SERVICE_START_FAILED: systemctl daemon-reload failed"
 fi
-if ! "$systemctl_bin" enable --now "$unit_name"; then
-  fail 5 "SERVICE_START_FAILED: could not enable/start $unit_name"
+# enable + restart handles both a fresh install and a preexisting active unit;
+# `enable --now` alone would leave an old process running against the old unit.
+if ! "$systemctl_bin" enable "$unit_name"; then
+  fail 5 "SERVICE_START_FAILED: could not enable $unit_name"
+fi
+if ! "$systemctl_bin" restart "$unit_name"; then
+  fail 5 "SERVICE_START_FAILED: could not start $unit_name"
+fi
+# Type=simple reports active before the broker has bound its socket, so wait
+# for the socket before declaring READY.
+for _ in $(seq 1 50); do
+  [[ -S "$socket_path" ]] && break
+  sleep 0.1
+done
+if [[ ! -S "$socket_path" ]]; then
+  fail 5 "SERVICE_START_FAILED: $socket_path was not created within 5s"
 fi
 if ! "$systemctl_bin" is-enabled "$unit_name" >/dev/null; then
   fail 5 "SERVICE_START_FAILED: $unit_name is not enabled"

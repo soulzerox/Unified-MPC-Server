@@ -76,12 +76,38 @@ cat > "$fake_bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'systemctl %s\n' "$*" >> "$FAKE_COMMAND_LOG"
-case "$*" in
-  *"daemon-reload"*) exit 0;;
-  *"enable --now "*) [[ "${FAKE_SYSTEMCTL_FAIL:-}" == "enable" ]] && exit 1; exit 0;;
-  *"disable --now "*) exit 0;;
-  *"is-enabled "*) printf 'enabled\n'; exit 0;;
-  *"is-active "*) [[ "${FAKE_SYSTEMCTL_FAIL:-}" == "active" ]] && exit 1; printf 'active\n'; exit 0;;
+start_service() {
+  if [[ "${FAKE_SYSTEMCTL_FAIL:-}" == "active" ]]; then
+    rm -f "$FAKE_STATE_DIR/active"
+    return 1
+  fi
+  touch "$FAKE_STATE_DIR/active"
+  if [[ -n "${FAKE_SOCKET_PATH:-}" && "${FAKE_SYSTEMCTL_FAIL:-}" != "socket" ]]; then
+    node -e 'const net=require("node:net");const s=net.createServer();s.listen(process.argv[1],()=>process.exit(0));' "$FAKE_SOCKET_PATH" >/dev/null 2>&1 || true
+  fi
+}
+case "${1:-}" in
+  daemon-reload) exit 0;;
+  enable)
+    [[ "${FAKE_SYSTEMCTL_FAIL:-}" == "enable" ]] && exit 1
+    touch "$FAKE_STATE_DIR/enabled"
+    if [[ "${2:-}" == "--now" ]]; then start_service || exit 1; fi
+    exit 0;;
+  disable)
+    rm -f "$FAKE_STATE_DIR/enabled"
+    if [[ "${2:-}" == "--now" ]]; then rm -f "$FAKE_STATE_DIR/active"; fi
+    exit 0;;
+  restart)
+    start_service || exit 1
+    exit 0;;
+  is-enabled)
+    if [[ -f "$FAKE_STATE_DIR/enabled" ]]; then printf 'enabled\n'; exit 0; fi
+    printf 'disabled\n'
+    exit 1;;
+  is-active)
+    if [[ -f "$FAKE_STATE_DIR/active" ]]; then printf 'active\n'; exit 0; fi
+    printf 'inactive\n'
+    exit 1;;
 esac
 exit 0
 EOF
@@ -102,15 +128,16 @@ broker_env() {
   PATH="$fake_bin:$PATH" \
   FAKE_COMMAND_LOG="$scenario/log" \
   FAKE_STATE_DIR="$scenario/state" \
+  FAKE_SOCKET_PATH="$scenario/run/unified-mpc-approval/approvals.sock" \
   FAKE_FAIL="${FAKE_FAIL:-}" \
   FAKE_SYSTEMCTL_FAIL="${FAKE_SYSTEMCTL_FAIL:-}" \
-  UNIFIED_MPC_BROKER_SOCKET_DIR="$scenario/run/unified-mpc-approval" \
-  UNIFIED_MPC_BROKER_DATA_DIR="$scenario/var/lib/unified-mpc-approval" \
-  UNIFIED_MPC_BROKER_CONFIG_DIR="$scenario/etc/unified-mpc" \
-  UNIFIED_MPC_BROKER_ENV_FILE="$scenario/etc/unified-mpc/approval-broker.env" \
-  UNIFIED_MPC_BROKER_UNIT_DIR="$scenario/etc/systemd/system" \
-  UNIFIED_MPC_BROKER_NODE_BIN="$scenario/node-bin" \
-  UNIFIED_MPC_BROKER_RUNTIME_ROOT="$scenario/runtime" \
+  UNIFIED_MPC_BROKER_SOCKET_DIR="${UNIFIED_MPC_BROKER_SOCKET_DIR:-$scenario/run/unified-mpc-approval}" \
+  UNIFIED_MPC_BROKER_DATA_DIR="${UNIFIED_MPC_BROKER_DATA_DIR:-$scenario/var/lib/unified-mpc-approval}" \
+  UNIFIED_MPC_BROKER_CONFIG_DIR="${UNIFIED_MPC_BROKER_CONFIG_DIR:-$scenario/etc/unified-mpc}" \
+  UNIFIED_MPC_BROKER_ENV_FILE="${UNIFIED_MPC_BROKER_ENV_FILE:-$scenario/etc/unified-mpc/approval-broker.env}" \
+  UNIFIED_MPC_BROKER_UNIT_DIR="${UNIFIED_MPC_BROKER_UNIT_DIR:-$scenario/etc/systemd/system}" \
+  UNIFIED_MPC_BROKER_NODE_BIN="${UNIFIED_MPC_BROKER_NODE_BIN:-$scenario/node-bin}" \
+  UNIFIED_MPC_BROKER_RUNTIME_ROOT="${UNIFIED_MPC_BROKER_RUNTIME_ROOT:-$scenario/runtime}" \
   "$@"
 }
 
@@ -125,9 +152,12 @@ grep -Fq "chown unified-mpc-broker:unified-mpc-approval -- $scenario/run/unified
 grep -Fq "chown root:unified-mpc-approval -- $scenario/etc/unified-mpc/approval-broker.env" "$scenario/log"
 grep -Fq "chown root:root -- $scenario/etc/systemd/system/unified-mpc-approval-broker.service" "$scenario/log"
 grep -Fq 'systemctl daemon-reload' "$scenario/log"
-grep -Fq 'systemctl enable --now unified-mpc-approval-broker.service' "$scenario/log"
+grep -Fxq 'systemctl enable unified-mpc-approval-broker.service' "$scenario/log"
+grep -Fxq 'systemctl restart unified-mpc-approval-broker.service' "$scenario/log"
 grep -Fq 'systemctl is-enabled unified-mpc-approval-broker.service' "$scenario/log"
 grep -Fq 'systemctl is-active unified-mpc-approval-broker.service' "$scenario/log"
+! grep -Fq 'systemctl enable --now' "$scenario/log"
+[[ -S "$scenario/run/unified-mpc-approval/approvals.sock" ]]
 [[ -f "$scenario/state/group" && -f "$scenario/state/user" ]]
 [[ "$(stat -c %a "$scenario/run/unified-mpc-approval")" == "750" ]]
 [[ "$(stat -c %a "$scenario/var/lib/unified-mpc-approval")" == "700" ]]
@@ -143,7 +173,6 @@ grep -Fq "ExecStart=$scenario/node-bin $scenario/runtime/apps/cli/dist/index.js 
 grep -Fq "ReadWritePaths=$scenario/run/unified-mpc-approval $scenario/var/lib/unified-mpc-approval" "$unit"
 
 # 2. Uninstall removes socket, store data, config, unit and accounts, and is idempotent.
-touch "$scenario/run/unified-mpc-approval/approvals.sock"
 mkdir -p "$scenario/var/lib/unified-mpc-approval/state"
 touch "$scenario/var/lib/unified-mpc-approval/state/approvals.sqlite"
 : > "$scenario/log"
@@ -205,8 +234,73 @@ symlink_out="$(broker_env bash "$install_subject" 2>&1)"
 symlink_rc=$?
 set -e
 [[ "$symlink_rc" -eq 2 ]]
-grep -Fq 'CONFIG_INVALID' <<<"$symlink_out"
+grep -Fq 'traverses a symlink' <<<"$symlink_out"
 [[ ! -e "$scenario/state/user" && ! -e "$scenario/state/group" ]]
 [[ -L "$scenario/run/unified-mpc-approval" ]]
+
+# 6. A path with '.'/'..' components is refused before any account is created.
+setup_scenario "dotdot"
+set +e
+dotdot_out="$(UNIFIED_MPC_BROKER_DATA_DIR="$scenario/var/lib/../etc" broker_env bash "$install_subject" 2>&1)"
+dotdot_rc=$?
+set -e
+[[ "$dotdot_rc" -eq 2 ]]
+grep -Fq "must not contain '.' or '..' components" <<<"$dotdot_out"
+[[ ! -e "$scenario/state/user" && ! -e "$scenario/state/group" ]]
+
+# 7. Re-install over an already enabled and active unit restarts it instead of
+# leaving the old process running.
+setup_scenario "existing-active"
+mkdir -p "$scenario/etc/systemd/system"
+printf 'old unit\n' > "$scenario/etc/systemd/system/unified-mpc-approval-broker.service"
+touch "$scenario/state/enabled" "$scenario/state/active"
+out="$(broker_env bash "$install_subject")"
+grep -Fq 'APPROVAL_BROKER_READY' <<<"$out"
+grep -Fxq 'systemctl restart unified-mpc-approval-broker.service' "$scenario/log"
+! grep -Fq 'systemctl enable --now' "$scenario/log"
+
+# 8. A failed install over a preexisting disabled unit restores it and leaves it
+# disabled, so a wants symlink from the failed attempt is not left behind.
+setup_scenario "rollback-existing-disabled"
+mkdir -p "$scenario/etc/systemd/system"
+printf 'old unit\n' > "$scenario/etc/systemd/system/unified-mpc-approval-broker.service"
+set +e
+rollback_out="$(FAKE_SYSTEMCTL_FAIL=active broker_env bash "$install_subject" 2>&1)"
+rollback_rc=$?
+set -e
+[[ "$rollback_rc" -eq 5 ]]
+grep -Fxq 'systemctl disable unified-mpc-approval-broker.service' "$scenario/log"
+[[ ! -e "$scenario/state/enabled" ]]
+[[ "$(cat "$scenario/etc/systemd/system/unified-mpc-approval-broker.service")" == "old unit" ]]
+
+# 9. A failed install over a preexisting enabled unit restores the enabled state.
+setup_scenario "rollback-existing-enabled"
+mkdir -p "$scenario/etc/systemd/system"
+printf 'old unit\n' > "$scenario/etc/systemd/system/unified-mpc-approval-broker.service"
+touch "$scenario/state/enabled"
+set +e
+rollback_out="$(FAKE_SYSTEMCTL_FAIL=active broker_env bash "$install_subject" 2>&1)"
+rollback_rc=$?
+set -e
+[[ "$rollback_rc" -eq 5 ]]
+grep -Fxq 'systemctl enable unified-mpc-approval-broker.service' "$scenario/log"
+[[ -e "$scenario/state/enabled" ]]
+[[ "$(cat "$scenario/etc/systemd/system/unified-mpc-approval-broker.service")" == "old unit" ]]
+
+# 10. Uninstall refuses a symlinked target before removing anything.
+setup_scenario "uninstall-symlink-parent"
+mkdir -p "$scenario/run/unified-mpc-approval" "$scenario/etc/systemd/system"
+touch "$scenario/run/unified-mpc-approval/approvals.sock"
+printf 'unit\n' > "$scenario/etc/systemd/system/unified-mpc-approval-broker.service"
+ln -s "$scenario/elsewhere" "$scenario/etc/unified-mpc"
+set +e
+unlink_out="$(broker_env bash "$uninstall_subject" 2>&1)"
+unlink_rc=$?
+set -e
+[[ "$unlink_rc" -eq 2 ]]
+grep -Fq 'traverses a symlink' <<<"$unlink_out"
+[[ -e "$scenario/run/unified-mpc-approval/approvals.sock" ]]
+[[ -f "$scenario/etc/systemd/system/unified-mpc-approval-broker.service" ]]
+! grep -Fq 'systemctl' "$scenario/log"
 
 echo "install-approval-broker regression: PASS"

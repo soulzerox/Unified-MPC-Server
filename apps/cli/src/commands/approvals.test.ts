@@ -186,6 +186,27 @@ describe('approvals enrollment argument surface', () => {
   });
 });
 
+describe('approvals broker argument surface', () => {
+  it('parses exactly one absolute --socket path', () => {
+    expect(parseApprovalsArgs(['broker', '--socket', '/run/user/1000/unified-mpc/approvals.sock']))
+      .toEqual(ok({ kind: 'approvals-broker', socketPath: '/run/user/1000/unified-mpc/approvals.sock' }));
+  });
+
+  it('refuses a relative path, a missing, extra or repeated argument, and any other flag', () => {
+    expect(parseApprovalsArgs(['broker', '--socket', 'approvals.sock']).ok).toBe(false);
+    expect(parseApprovalsArgs(['broker']).ok).toBe(false);
+    expect(parseApprovalsArgs(['broker', '--socket']).ok).toBe(false);
+    expect(parseApprovalsArgs(['broker', '--socket', '/tmp/a.sock', '--socket', '/tmp/b.sock']).ok).toBe(false);
+    expect(parseApprovalsArgs(['broker', '--workspace', 'ws-1']).ok).toBe(false);
+    expect(parseApprovalsArgs(['broker', '--socket', '/tmp/a.sock', '--json']).ok).toBe(false);
+  });
+
+  it('caps the socket path at 1024 characters', () => {
+    expect(parseApprovalsArgs(['broker', '--socket', `/${'a'.repeat(1_023)}`]).ok).toBe(true);
+    expect(parseApprovalsArgs(['broker', '--socket', `/${'a'.repeat(1_024)}`]).ok).toBe(false);
+  });
+});
+
 describe('approvals command output', () => {
   it('says an empty inbox is empty instead of printing nothing', () => {
     expect(formatPendingApprovals('ws-1', [], 1_000)).toBe('No pending approval requests in workspace ws-1');
@@ -302,6 +323,66 @@ describe('approvals command against the real ledger', () => {
       approvalsEnroll: (): Result<void> => ok(undefined),
     };
   }
+
+  it('dispatches the broker verb to the transport, forwards its output, and exits zero', async () => {
+    const { database, service } = await openLedger();
+    try {
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      const served: string[] = [];
+      const code = await runCli(
+        ['approvals', 'broker', '--socket', '/run/user/1000/unified-mpc/approvals.sock'],
+        {
+          ...dependencies(service),
+          // The transport itself is pinned by approvals-broker.test.ts; here only
+          // the wiring is under test.
+          approvalsBroker: async (input, brokerWrite): Promise<Result<void>> => {
+            served.push(input.socketPath);
+            brokerWrite(`listening on ${input.socketPath}`);
+            return ok(undefined);
+          },
+          write,
+          writeError: write,
+        },
+      );
+      expect(code).toBe(0);
+      expect(served).toEqual(['/run/user/1000/unified-mpc/approvals.sock']);
+      expect(output.join('\n')).toContain('listening on /run/user/1000/unified-mpc/approvals.sock');
+    } finally {
+      database.close();
+    }
+  });
+
+  it('exits non-zero when the transport refuses to start or the build has none', async () => {
+    const { database, service } = await openLedger();
+    try {
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+
+      const refused = await runCli(
+        ['approvals', 'broker', '--socket', '/run/user/1000/unified-mpc/approvals.sock'],
+        {
+          ...dependencies(service),
+          approvalsBroker: async (): Promise<Result<void>> => err(appError('INVALID_INPUT', 'the socket directory is not yours')),
+          write,
+          writeError: write,
+        },
+      );
+      expect(refused).toBe(1);
+      expect(output.join('\n')).toContain('the socket directory is not yours');
+
+      output.length = 0;
+      // No `approvalsBroker` dependency: the verb must not silently succeed.
+      const missing = await runCli(
+        ['approvals', 'broker', '--socket', '/run/user/1000/unified-mpc/approvals.sock'],
+        { ...dependencies(service), write, writeError: write },
+      );
+      expect(missing).toBe(1);
+      expect(output.join('\n')).toContain('does not include the approval broker transport');
+    } finally {
+      database.close();
+    }
+  });
 
   it('lists a pending request and then records the decision typed back through the CLI', async () => {
     const { database, service } = await openLedger();

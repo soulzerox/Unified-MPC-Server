@@ -50,6 +50,12 @@ export const APPROVAL_BROKER_DIRECTORY_MODE = 0o700;
 export type ApprovalBrokerRefusalReason =
   | 'malformed-request'
   | 'unknown-operation'
+  /**
+   * The store would not record the request. `requestApproval` collapses invalid
+   * input, a canonicalisation failure and a failed write into one refusal, so
+   * this says only "nothing was stored"; retrying helps only for the last cause.
+   */
+  | 'create-refused'
   | 'store-failed';
 
 export interface ApprovalBrokerCreateRequest {
@@ -229,7 +235,7 @@ async function handleRequest(
     if (request.op === 'create') {
       const created = await service.create({ ...request, now });
       return created === null
-        ? { ok: false, reason: 'malformed-request' }
+        ? { ok: false, reason: 'create-refused' }
         : { ok: true, op: 'create', approvalId: created.approvalId, expiresAt: created.expiresAt };
     }
     if (request.op === 'listPending') {
@@ -318,21 +324,29 @@ export async function startApprovalBrokerServer(
     peers.add(socket);
     socket.on('close', () => peers.delete(socket));
     let buffer = '';
+    // Bytes, not UTF-16 code units: `setEncoding('utf8')` hands over decoded
+    // strings, so `buffer.length` would let 3-byte text through at three times
+    // the documented cap. The decoder only emits whole sequences, so summing
+    // each chunk's byte length counts the same bytes the peer sent.
+    let bufferedBytes = 0;
     // One line at a time, in arrival order: a pipelined caller must not see the
     // second answer before the first.
     let queue: Promise<unknown> = Promise.resolve();
     socket.setEncoding('utf8');
     socket.on('data', (chunk: string) => {
       buffer += chunk;
-      if (buffer.length > APPROVAL_BROKER_MAX_REQUEST_BYTES) {
+      bufferedBytes += Buffer.byteLength(chunk, 'utf8');
+      if (bufferedBytes > APPROVAL_BROKER_MAX_REQUEST_BYTES) {
         socket.end(`${JSON.stringify({ ok: false, reason: 'malformed-request' })}\n`);
         buffer = '';
+        bufferedBytes = 0;
         return;
       }
       let newline = buffer.indexOf('\n');
       while (newline !== -1) {
         const line = buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
+        bufferedBytes -= Buffer.byteLength(line, 'utf8') + 1;
         if (line.length > 0) {
           queue = queue.then(() => answerApprovalBrokerLine(line, options.service, now())).then((response) => {
             if (!socket.destroyed) socket.write(`${JSON.stringify(response)}\n`);

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  APPROVAL_BROKER_DECISION_TIMEOUT_MS,
   APPROVAL_BROKER_DIRECTORY_MODE,
   APPROVAL_BROKER_GROUP_DIRECTORY_MODE,
   APPROVAL_BROKER_GROUP_SOCKET_MODE,
@@ -250,6 +251,41 @@ describe('answerApprovalBrokerLine', () => {
       decision: 'deny',
       now: 1_000,
     }]);
+  });
+
+  it('binds the write to the exact identity shown in the dialog preview', async () => {
+    const { service, log } = stubService({
+      inspectDecision: async (input) => {
+        log.inspected.push(input);
+        return {
+          ok: true,
+          preview: {
+            approvalId: 'ap-preview',
+            workspaceId: 'ws-stored',
+            actionFingerprint: `sha256:${'b'.repeat(64)}`,
+            presentation: 'BROKER-OWNED PRESENTATION',
+          },
+        };
+      },
+    });
+    const decided = await answerApprovalBrokerLine(JSON.stringify({
+      op: 'decide',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      approvalId: 'ap-1',
+      actionFingerprint: FINGERPRINT,
+      decision: 'approve',
+    }), service, 1_000, async () => 'approved');
+    expect(decided).toEqual({ ok: true, op: 'decide', approvalId: 'ap-preview', state: 'approved' });
+    expect(log.recorded).toEqual([{
+      approvalId: 'ap-preview',
+      actionFingerprint: `sha256:${'b'.repeat(64)}`,
+      decision: 'approve',
+      now: 1_000,
+    }]);
+  });
+
+  it('allows the default decide call timeout to outlast the native dialog', () => {
+    expect(APPROVAL_BROKER_DECISION_TIMEOUT_MS).toBeGreaterThan(5 * 60_000);
   });
 
   it('refuses denied, unavailable or throwing dialogs without writing a decision', async () => {

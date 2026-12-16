@@ -1425,7 +1425,10 @@ stored record and never execute. The protocol is versioned and closed:
   fingerprint the dialog displayed and is revalidated against the stored record
   before it lands; the expiry clock is sampled again after the dialog confirms, so
   a request that expires while the operator is reading refuses instead of being
-  recorded under a pre-dialog timestamp. A caller-supplied `DISPLAY`, session/authority variable,
+  recorded under a pre-dialog timestamp. The client's default `decide` timeout
+  outlasts the native dialog's 5-minute ceiling so a late confirmation is reported
+  rather than reported as an unknown outcome. A caller-supplied `DISPLAY`,
+  session/authority variable,
   credential path, summary, precedence/action field or any other extra key is
   refused as `malformed-request` before the store or dialog is touched. A broker
   without an injected dialog refuses `decide` as `dialog-unavailable`; the stock

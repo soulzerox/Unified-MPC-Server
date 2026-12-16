@@ -57,6 +57,8 @@ export const APPROVAL_BROKER_PROTOCOL_VERSION = 1;
 export const APPROVAL_BROKER_MAX_REQUEST_BYTES = 64 * 1024;
 /** Default deadline when the caller does not supply one: 15 minutes, the CLI inbox convention. */
 export const APPROVAL_BROKER_DEFAULT_TTL_MS = 15 * 60 * 1000;
+/** The native decision dialog may stay open 5 minutes; allow it plus overhead. */
+export const APPROVAL_BROKER_DECISION_TIMEOUT_MS = 6 * 60 * 1000;
 export const APPROVAL_BROKER_SOCKET_MODE = 0o600;
 export const APPROVAL_BROKER_DIRECTORY_MODE = 0o700;
 /** Socket mode when the broker shares the socket with its effective group. */
@@ -377,8 +379,8 @@ async function handleRequest(
       // sampled again after the dialog so a row that expired while the operator
       // was reading refuses instead of being decided under the pre-dialog time.
       const decided = await service.recordDecision({
-        approvalId: request.approvalId,
-        actionFingerprint: request.actionFingerprint,
+        approvalId: inspected.preview.approvalId,
+        actionFingerprint: inspected.preview.actionFingerprint,
         decision: request.decision,
         now: clock(),
       });
@@ -593,7 +595,7 @@ export async function startApprovalBrokerServer(
 export async function callApprovalBroker(
   socketPath: string,
   request: ApprovalBrokerRequest,
-  timeoutMs = 15_000,
+  timeoutMs = request.op === 'decide' ? APPROVAL_BROKER_DECISION_TIMEOUT_MS : 15_000,
 ): Promise<Result<ApprovalBrokerResponse>> {
   if (!path.isAbsolute(socketPath)) {
     return err(appError('INVALID_INPUT', `Approval broker socket path ${socketPath} is not absolute. Nothing was sent.`));

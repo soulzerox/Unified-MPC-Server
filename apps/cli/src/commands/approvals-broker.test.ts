@@ -1,4 +1,4 @@
-import { mkdtemp, chmod, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, chmod, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -382,6 +382,38 @@ describe('startApprovalBrokerServer', () => {
       egidSpy.mockRestore();
     }
     await expect(stat(socketPath)).rejects.toThrow();
+  });
+
+  it('refuses a symlink as the socket directory instead of following it', async () => {
+    const { directory } = await socketDirectory();
+    const base = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-approval-broker-link-'));
+    directories.push(base);
+    const link = path.join(base, 'run');
+    await symlink(directory, link);
+    const socketPath = path.join(link, 'broker.sock');
+    const started = await startApprovalBrokerServer({ socketPath, service: stubService().service });
+    expect(started.ok).toBe(false);
+    if (!started.ok) expect(started.error.message).toContain('is not a directory');
+    await expect(stat(socketPath)).rejects.toThrow();
+  });
+
+  it('refuses caller group access on a platform without POSIX uid/gid', async () => {
+    const { socketPath } = await socketDirectory();
+    const uidSpy = vi.spyOn(process, 'getuid').mockImplementation(() => undefined as unknown as number);
+    const egidSpy = vi.spyOn(process, 'getegid').mockImplementation(() => undefined as unknown as number);
+    try {
+      const started = await startApprovalBrokerServer({
+        socketPath,
+        service: stubService().service,
+        callerGroupAccess: true,
+      });
+      expect(started.ok).toBe(false);
+      if (!started.ok) expect(started.error.message).toContain('unavailable on this platform');
+      await expect(stat(socketPath)).rejects.toThrow();
+    } finally {
+      uidSpy.mockRestore();
+      egidSpy.mockRestore();
+    }
   });
 
   it('refuses to overwrite a path that is not a socket', async () => {

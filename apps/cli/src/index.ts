@@ -595,7 +595,8 @@ Commands:
   approvals decide --workspace <id> --reply "<Approve|Deny> <id>"
                                          Record one human decision exactly as typed; it executes nothing
   approvals enroll                       Enroll or rotate the operator secret that decide requires
-  approvals broker --socket <path>       Serve the local approval broker transport until interrupted
+  approvals broker --socket <path> [--allow-caller-group]
+                                         Serve the local approval broker transport until interrupted
   tools list                             List available downstream MCP tools
   tools call <tool> <args-json>          Call a downstream MCP tool headlessly
   gate check --phase close --workspace <id> [--goal <id>] [--worktree <path>]...

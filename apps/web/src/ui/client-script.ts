@@ -1413,7 +1413,7 @@ export function getClientScriptJs(): string {
         }
         for (const request of pending) {
           const card = document.createElement('article');
-          card.className = 'approval-card';
+          card.className = request.expired === true ? 'approval-card approval-card-expired' : 'approval-card';
           const header = document.createElement('div');
           header.className = 'approval-card-header';
           const title = document.createElement('strong');
@@ -1422,7 +1422,8 @@ export function getClientScriptJs(): string {
           header.appendChild(title);
           const expiry = document.createElement('span');
           expiry.className = 'approval-card-expiry';
-          expiry.textContent = 'Expires ' + formatApprovalTime(request.expiresAt);
+          expiry.textContent = (request.expired === true ? 'Expired ' : 'Expires ')
+            + formatApprovalTime(request.expiresAt);
           header.appendChild(expiry);
           card.appendChild(header);
           const summary = document.createElement('p');
@@ -1433,9 +1434,12 @@ export function getClientScriptJs(): string {
           card.appendChild(summary);
           const notice = document.createElement('p');
           notice.className = 'approval-notice';
-          notice.textContent = 'Decide in a terminal: unified-mpc approvals decide '
-            + (request.requestId || '<id>')
-            + '. This page never grants, revives or spends a request.';
+          notice.textContent = request.expired === true
+            ? 'Deadline passed. A decision is refused until a CLI read closes this row. '
+              + 'This page never grants, revives or spends a request.'
+            : 'Decide in a terminal: unified-mpc approvals decide '
+              + (request.requestId || '<id>')
+              + '. This page never grants, revives or spends a request.';
           card.appendChild(notice);
           list.appendChild(card);
         }

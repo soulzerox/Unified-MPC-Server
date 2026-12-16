@@ -687,11 +687,12 @@ export function createWorkflowGateProbe(
  * Read-only inbox for the WebUI (#19 §15). The pending list is the same
  * application projection the operator CLI decides from, and the history is the
  * same bounded terminal record. This probe deliberately does not sweep, unlike
- * the CLI `approvals list`/`history` reads, so until a CLI read or a decision
- * closes them, past-deadline requests can still appear pending here while the
- * CLI already reports them as expired history. Nothing here decides, revives,
- * spends or executes an approval, and no frozen action, fingerprint, scope or
- * credential leaves this probe.
+ * the CLI `approvals list`/`history` reads, so a past-deadline request stays in
+ * the pending list here until a CLI read or a decision closes it; each pending
+ * row therefore carries a derived `expired` flag from the stored deadline
+ * against `now`, which is what the decision gate already answers for it.
+ * Nothing here decides, revives, spends or executes an approval, and no frozen
+ * action, fingerprint, scope or credential leaves this probe.
  */
 export function createApprovalInboxProbe(database: SqliteDatabase): ApprovalInboxProbe {
   const service = new ApprovalRequestService(new SqliteApprovalRequestRepository(database));
@@ -711,6 +712,9 @@ export function createApprovalInboxProbe(database: SqliteDatabase): ApprovalInbo
         requestId: request.requestId,
         expiresAt: request.expiresAt,
         summary: request.summary,
+        // Derived, never written: the row stays `pending` in the store until a
+        // CLI read sweeps it, but the gate already refuses it as expired.
+        expired: request.expiresAt <= input.now,
       })),
       history: history.rows,
     };

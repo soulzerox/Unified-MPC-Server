@@ -1236,6 +1236,30 @@ describe('createApprovalInboxProbe', () => {
     }
   });
 
+  it('derives the expired flag from the deadline without sweeping the row', async () => {
+    const ledger = await openLedger();
+    try {
+      expect(await ledger.service.requestApproval(createInput('ap-1', NOW))).not.toBeNull();
+      const probe = createApprovalInboxProbe(ledger.database);
+
+      const live = await probe({ workspaceId: WORKSPACE, now: NOW + 1_000 });
+      expect(live.pending[0]).toMatchObject({ requestId: 'ap-1', expired: false });
+
+      // Past the TTL of 15 minutes: the projection says expired, the store still
+      // holds `pending` because this probe must not sweep, and history stays empty
+      // until a CLI read closes the row.
+      const stale = await probe({ workspaceId: WORKSPACE, now: NOW + 900_001 });
+      expect(stale.pending[0]).toMatchObject({ requestId: 'ap-1', expired: true });
+      expect(stale.history).toEqual([]);
+      const stillPending = await ledger.service.listPendingRequests({ workspaceId: WORKSPACE, now: NOW + 900_001 });
+      if (!stillPending.ok) throw new Error('pending read failed');
+      expect(stillPending.requests.map((entry) => entry.requestId)).toEqual(['ap-1']);
+    } finally {
+      ledger.database.close();
+      await rm(ledger.directory, { recursive: true, force: true });
+    }
+  });
+
   it('fails the probe when the store cannot be read, so the route degrades to unavailable', async () => {
     const ledger = await openLedger();
     ledger.database.close();

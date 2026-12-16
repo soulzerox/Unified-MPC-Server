@@ -182,4 +182,13 @@ rc=$?
 set -e
 [[ "$rc" -eq 7 ]]
 
+# 11. A symlinked runtime root accepted by the install helper still enrolls.
+setup_scenario "symlink-runtime-root"
+touch "$scenario/state/user"
+mkdir -p "$scenario/var/lib/unified-mpc-approval"
+chmod 0700 "$scenario/var/lib/unified-mpc-approval"
+ln -s "$scenario/runtime" "$scenario/current"
+UNIFIED_MPC_BROKER_RUNTIME_ROOT="$scenario/current" broker_env bash "$subject" >/dev/null
+grep -Fxq "runuser -u unified-mpc-broker -- /usr/bin/env UNIFIED_MPC_DATA_PATH=$scenario/var/lib/unified-mpc-approval NODE_ENV=production $scenario/node-bin $scenario/current/apps/cli/dist/index.js approvals enroll" "$scenario/log"
+
 echo "enroll-approval-broker-operator regression: PASS"

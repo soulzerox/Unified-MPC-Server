@@ -34,9 +34,6 @@ validate_name() {
   fi
 }
 
-# The data directory is read and written as the broker uid, so a root-run helper
-# must not follow a symlink an operator did not name. Components are checked
-# rather than only the final path, matching the install helper.
 validate_path() {
   local label="$1" value="$2"
   if [[ -z "$value" || "$value" != /* ]]; then
@@ -48,14 +45,29 @@ validate_path() {
   if [[ "$value" == "/" || "$value" == */ ]]; then
     fail 2 "CONFIG_INVALID: $label must be a named absolute path: $value"
   fi
+  local part
+  local -a parts
+  IFS='/' read -r -a parts <<<"$value"
+  for part in "${parts[@]}"; do
+    if [[ "$part" == "." || "$part" == ".." ]]; then
+      fail 2 "CONFIG_INVALID: $label must not contain '.' or '..' components: $value"
+    fi
+  done
+}
+
+# The data directory is read and written as the broker uid, so a root-run helper
+# must not follow a symlink an operator did not name. Components are checked
+# rather than only the final path, matching the install helper. Read-only
+# runtime paths use validate_path instead, so a symlinked runtime root the
+# install helper accepted, such as `current -> releases/<id>`, still enrolls.
+validate_mutable_path() {
+  local label="$1" value="$2"
+  validate_path "$label" "$value"
   local part prefix=""
   local -a parts
   IFS='/' read -r -a parts <<<"$value"
   for part in "${parts[@]}"; do
     [[ -z "$part" ]] && continue
-    if [[ "$part" == "." || "$part" == ".." ]]; then
-      fail 2 "CONFIG_INVALID: $label must not contain '.' or '..' components: $value"
-    fi
     prefix="$prefix/$part"
     if [[ -L "$prefix" ]]; then
       fail 2 "CONFIG_INVALID: $label traverses a symlink: $prefix"
@@ -68,7 +80,7 @@ if [[ "$("$id_bin" -u)" != "0" ]]; then
 fi
 
 validate_name "broker user" "$broker_user"
-validate_path "data directory" "$data_dir"
+validate_mutable_path "data directory" "$data_dir"
 validate_path "node binary" "$node_bin"
 validate_path "runtime root" "$runtime_root"
 validate_path "CLI entrypoint" "$entrypoint"

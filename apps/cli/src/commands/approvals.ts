@@ -282,7 +282,14 @@ interface OperatorSecretDialogCommand {
   readonly args: readonly string[];
 }
 
-type OperatorSecretDialogCommandResult =
+export interface ApprovalBrokerOperatorSecretCommandRequest {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly environment: NodeJS.ProcessEnv;
+  readonly timeoutMs: number;
+}
+
+export type ApprovalBrokerOperatorSecretCommandResult =
   | { readonly status: 'value'; readonly value: string }
   | { readonly status: 'cancelled' }
   | { readonly status: 'unavailable' };
@@ -317,16 +324,14 @@ function linuxOperatorSecretDialogCommands(message: string): readonly OperatorSe
 }
 
 function runOperatorSecretDialogCommand(
-  request: OperatorSecretDialogCommand,
-  environment: NodeJS.ProcessEnv,
-  timeoutMs: number,
-): Promise<OperatorSecretDialogCommandResult> {
+  request: ApprovalBrokerOperatorSecretCommandRequest,
+): Promise<ApprovalBrokerOperatorSecretCommandResult> {
   return new Promise((resolve) => {
     let settled = false;
     let stdout = '';
     let oversized = false;
     const timerRef: { current?: NodeJS.Timeout } = {};
-    const settle = (result: OperatorSecretDialogCommandResult): void => {
+    const settle = (result: ApprovalBrokerOperatorSecretCommandResult): void => {
       if (settled) return;
       settled = true;
       if (timerRef.current !== undefined) clearTimeout(timerRef.current);
@@ -337,7 +342,7 @@ function runOperatorSecretDialogCommand(
       child = spawn(request.command, [...request.args], {
         stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
-        env: environment,
+        env: request.environment,
       });
     } catch (error) {
       settle({ status: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'unavailable' : 'cancelled' });
@@ -346,7 +351,7 @@ function runOperatorSecretDialogCommand(
     timerRef.current = setTimeout(() => {
       child.kill();
       settle({ status: 'cancelled' });
-    }, timeoutMs);
+    }, request.timeoutMs);
     timerRef.current.unref?.();
     child.stdout?.on('data', (chunk: Buffer | string) => {
       if (oversized) return;
@@ -386,6 +391,9 @@ export async function requestBrokerOperatorSecretWithOperatingSystemDialog(
   input: ApprovalBrokerOperatorSecretPromptInput,
   options: {
     readonly requestSecret?: (message: string) => Promise<string | null>;
+    readonly runCommand?: (
+      request: ApprovalBrokerOperatorSecretCommandRequest,
+    ) => Promise<ApprovalBrokerOperatorSecretCommandResult>;
     readonly platform?: NodeJS.Platform;
     readonly environment?: NodeJS.ProcessEnv;
     readonly timeoutMs?: number;
@@ -396,9 +404,15 @@ export async function requestBrokerOperatorSecretWithOperatingSystemDialog(
     const environment = options.environment ?? process.env;
     if (!environment.DISPLAY?.trim() && !environment.WAYLAND_DISPLAY?.trim()) return null;
     const childEnvironment = operatorSecretDialogEnvironment(environment);
+    const runCommand = options.runCommand ?? runOperatorSecretDialogCommand;
     const timeoutMs = options.timeoutMs ?? OPERATOR_SECRET_DIALOG_TIMEOUT_MS;
     for (const request of linuxOperatorSecretDialogCommands(message)) {
-      const result = await runOperatorSecretDialogCommand(request, childEnvironment, timeoutMs);
+      const result = await runCommand({
+        command: request.command,
+        args: request.args,
+        environment: childEnvironment,
+        timeoutMs,
+      });
       if (result.status === 'value') return result.value;
       if (result.status === 'cancelled') return null;
     }

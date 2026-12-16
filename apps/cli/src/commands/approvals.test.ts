@@ -37,6 +37,8 @@ import {
   readOperatorSecretFromTerminal,
   requestBrokerDecisionWithOperatingSystemDialog,
   requestBrokerOperatorSecretWithOperatingSystemDialog,
+  type ApprovalBrokerOperatorSecretCommandRequest,
+  type ApprovalBrokerOperatorSecretCommandResult,
 } from './approvals.js';
 import { runCli, type CliDependencies } from '../index.js';
 
@@ -1128,6 +1130,85 @@ describe('approval broker operator secret prompt', () => {
     await expect(requestBrokerOperatorSecretWithOperatingSystemDialog(input, {
       platform: 'darwin',
       environment: { DISPLAY: ':0' },
+    })).resolves.toBeNull();
+  });
+
+  it('tries the fixed prompt helpers with a sanitized environment and the formatted message', async () => {
+    const commands: ApprovalBrokerOperatorSecretCommandRequest[] = [];
+    await expect(requestBrokerOperatorSecretWithOperatingSystemDialog(input, {
+      platform: 'linux',
+      environment: {
+        WAYLAND_DISPLAY: 'wayland-0',
+        PATH: '/tmp/untrusted',
+        LD_PRELOAD: '/tmp/evil.so',
+        DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+        SECRET_TOKEN: 'not-for-the-helper',
+      },
+      runCommand: async (command) => {
+        commands.push(command);
+        return { status: 'value', value: OPERATOR_SECRET };
+      },
+    })).resolves.toBe(OPERATOR_SECRET);
+    expect(commands).toHaveLength(1);
+    const first = commands[0]!;
+    expect(first.command).toBe('/usr/bin/zenity');
+    expect(first.args).toContain('--password');
+    expect(first.args).toContain(`--title=Unified MPC approval operator secret`);
+    expect(first.args).toContain(`--text=${formatApprovalBrokerOperatorSecretPromptMessage(input)}`);
+    expect(first.args).toContain('--width=480');
+    expect(first.environment).toEqual({
+      WAYLAND_DISPLAY: 'wayland-0',
+      DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+      PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
+    });
+    expect(first.timeoutMs).toBe(5 * 60_000);
+  });
+
+  it('falls through unavailable helpers, stops at a cancelled prompt and fails closed on throw', async () => {
+    const commands: string[] = [];
+    const runUnavailable = async (
+      command: ApprovalBrokerOperatorSecretCommandRequest,
+    ): Promise<ApprovalBrokerOperatorSecretCommandResult> => {
+      commands.push(command.command);
+      return { status: 'unavailable' };
+    };
+    await expect(requestBrokerOperatorSecretWithOperatingSystemDialog(input, {
+      platform: 'linux',
+      environment: { DISPLAY: ':0' },
+      runCommand: runUnavailable,
+    })).resolves.toBeNull();
+    expect(commands).toEqual(['/usr/bin/zenity', '/bin/zenity', '/usr/bin/kdialog', '/bin/kdialog']);
+
+    commands.length = 0;
+    await expect(requestBrokerOperatorSecretWithOperatingSystemDialog(input, {
+      platform: 'linux',
+      environment: { DISPLAY: ':0' },
+      runCommand: async (command) => {
+        commands.push(command.command);
+        return command.command === '/bin/zenity'
+          ? { status: 'cancelled' }
+          : { status: 'unavailable' };
+      },
+    })).resolves.toBeNull();
+    expect(commands).toEqual(['/usr/bin/zenity', '/bin/zenity']);
+
+    commands.length = 0;
+    await expect(requestBrokerOperatorSecretWithOperatingSystemDialog(input, {
+      platform: 'linux',
+      environment: { DISPLAY: ':0' },
+      runCommand: async (command) => {
+        commands.push(command.command);
+        return command.command.includes('kdialog')
+          ? { status: 'value', value: OPERATOR_SECRET }
+          : { status: 'unavailable' };
+      },
+    })).resolves.toBe(OPERATOR_SECRET);
+    expect(commands).toEqual(['/usr/bin/zenity', '/bin/zenity', '/usr/bin/kdialog']);
+
+    await expect(requestBrokerOperatorSecretWithOperatingSystemDialog(input, {
+      platform: 'linux',
+      environment: { DISPLAY: ':0' },
+      runCommand: async () => { throw new Error('spawn failed'); },
     })).resolves.toBeNull();
   });
 });

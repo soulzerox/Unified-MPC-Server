@@ -338,23 +338,33 @@ export async function startApprovalBrokerServer(
     socket.on('data', (chunk: string) => {
       buffer += chunk;
       bufferedBytes += Buffer.byteLength(chunk, 'utf8');
+      // The cap is per line, so the complete lines in this read are taken out
+      // before it is checked: a caller pipelining many small lines past 64 KiB
+      // of burst traffic is answered, not refused. Only the unfinished tail
+      // still counts as buffered once the drain ends.
+      const lines: string[] = [];
+      let newline = buffer.indexOf('\n');
+      while (newline !== -1) {
+        const line = buffer.slice(0, newline);
+        const lineBytes = Buffer.byteLength(line, 'utf8');
+        // Stop before an oversized line so the check below still sees it: it
+        // keeps `bufferedBytes` over the cap and is refused there.
+        if (lineBytes > APPROVAL_BROKER_MAX_REQUEST_BYTES) break;
+        bufferedBytes -= lineBytes + 1;
+        buffer = buffer.slice(newline + 1);
+        if (line.length > 0) lines.push(line);
+        newline = buffer.indexOf('\n');
+      }
       if (bufferedBytes > APPROVAL_BROKER_MAX_REQUEST_BYTES) {
         socket.end(`${JSON.stringify({ ok: false, reason: 'malformed-request' })}\n`);
         buffer = '';
         bufferedBytes = 0;
         return;
       }
-      let newline = buffer.indexOf('\n');
-      while (newline !== -1) {
-        const line = buffer.slice(0, newline);
-        buffer = buffer.slice(newline + 1);
-        bufferedBytes -= Buffer.byteLength(line, 'utf8') + 1;
-        if (line.length > 0) {
-          queue = queue.then(() => answerApprovalBrokerLine(line, options.service, now())).then((response) => {
-            if (!socket.destroyed) socket.write(`${JSON.stringify(response)}\n`);
-          });
-        }
-        newline = buffer.indexOf('\n');
+      for (const line of lines) {
+        queue = queue.then(() => answerApprovalBrokerLine(line, options.service, now())).then((response) => {
+          if (!socket.destroyed) socket.write(`${JSON.stringify(response)}\n`);
+        });
       }
     });
     // A peer that only half-writes must not keep the broker's buffer alive.

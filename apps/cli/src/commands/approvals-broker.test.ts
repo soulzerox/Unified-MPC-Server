@@ -353,9 +353,11 @@ describe('startApprovalBrokerServer', () => {
     if (!started.ok) throw new Error(started.error.message);
     try {
       const line = JSON.stringify({ op: 'listPending', version: APPROVAL_BROKER_PROTOCOL_VERSION, workspaceId: 'ws-1' });
-      // Each line is far below the cap; together they are well past it. Without
-      // the per-line subtraction a healthy caller would be refused mid-stream.
-      const lines = 2_000;
+      // Each line is far below the cap; together they are well past it. 3 000
+      // lines is more than two 64 KiB reads, so the third read arrives with a
+      // partial line already buffered: checking the cap before draining the new
+      // complete lines refuses this healthy caller mid-stream.
+      const lines = 3_000;
       expect(Buffer.byteLength(line, 'utf8') * lines > APPROVAL_BROKER_MAX_REQUEST_BYTES).toBe(true);
       const answers = await new Promise<string[]>((resolve) => {
         const socket = createConnection(socketPath);
@@ -388,7 +390,9 @@ describe('startApprovalBrokerServer', () => {
       await started.value.close();
     }
   });
-  it('serves a multi-byte line that fits inside the byte cap', async () => {    const { socketPath } = await socketDirectory();
+
+  it('serves a multi-byte line that fits inside the byte cap', async () => {
+    const { socketPath } = await socketDirectory();
     const { service } = stubService();
     const started = await startApprovalBrokerServer({ socketPath, service, now: () => 1_000 });
     if (!started.ok) throw new Error(started.error.message);

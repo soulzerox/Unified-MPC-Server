@@ -32,31 +32,18 @@ export function createApprovalAuditEventSink(
   return {
     async record(event: ApprovalLifecycleEvent): Promise<void> {
       const timestamp = eventTimestamp(event.at);
-      const action = ACTION_BY_TYPE[event.type];
-      let input: ApprovalAuditInput;
-      if (event.type === 'expired') {
-        input = {
-          ...(timestamp === undefined ? {} : { timestamp }),
-          actorId: actor.actorId,
-          actorName: actor.actorName,
-          action,
-          count: event.count,
-          resultCode: 'EXPIRED',
-        };
-      } else {
-        input = {
-          ...(timestamp === undefined ? {} : { timestamp }),
-          actorId: actor.actorId,
-          actorName: actor.actorName,
-          workspaceId: event.workspaceId,
-          action,
-          approvalId: event.approvalId,
-          ...(event.goalId === undefined ? {} : { goalId: event.goalId }),
-          category: event.category,
-          actionFingerprint: event.actionFingerprint,
-          resultCode: event.type.toUpperCase(),
-        };
-      }
+      const input: ApprovalAuditInput = {
+        ...(timestamp === undefined ? {} : { timestamp }),
+        actorId: actor.actorId,
+        actorName: actor.actorName,
+        workspaceId: event.workspaceId,
+        action: ACTION_BY_TYPE[event.type],
+        approvalId: event.approvalId,
+        ...(event.goalId === undefined ? {} : { goalId: event.goalId }),
+        category: event.category,
+        actionFingerprint: event.actionFingerprint,
+        resultCode: event.type.toUpperCase(),
+      };
       await audit.recordApproval(input);
     },
   };

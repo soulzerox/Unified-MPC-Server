@@ -2297,9 +2297,13 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
     },
     web: async (options?: WebRunOptions): Promise<Result<WebRunResult>> => runWeb(options),
     approvalsList: async (input): Promise<Result<readonly PendingApprovalRow[]>> => {
+      const now = Date.now();
+      // The operator inbox is the production sweep point: a request past its
+      // deadline is terminal, so it leaves the pending list and becomes history.
+      await getApprovalService().expirePendingApprovals(input.workspaceId, now);
       const listed = await getApprovalService().listPendingRequests({
         workspaceId: input.workspaceId,
-        now: Date.now(),
+        now,
       });
       if (!listed.ok) {
         return err(appError(
@@ -2313,10 +2317,12 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       return ok(listed.requests);
     },
     approvalsHistory: async (input): Promise<Result<readonly HistoryApprovalRow[]>> => {
+      const now = Date.now();
+      await getApprovalService().expirePendingApprovals(input.workspaceId, now);
       const listed = await getApprovalService().listApprovalHistory({
         workspaceId: input.workspaceId,
         ...(input.limit === undefined ? {} : { limit: input.limit }),
-        now: Date.now(),
+        now,
       });
       if (!listed.ok) {
         return err(appError(

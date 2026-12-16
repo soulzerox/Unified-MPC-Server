@@ -53,12 +53,12 @@ class MemoryStore implements ApprovalRequestStorePort {
     this.records.set(id, { ...record, state: 'consumed', consumedAt: now });
     return true;
   }
-  public async expirePending(now: number): Promise<number> {
-    let swept = 0;
+  public async expirePending(workspaceId: string, now: number): Promise<readonly string[]> {
+    const swept: string[] = [];
     for (const [id, record] of this.records) {
-      if (record.state === 'pending' && record.expiresAt <= now) {
+      if (record.workspaceId === workspaceId && record.state === 'pending' && record.expiresAt <= now) {
         this.records.set(id, { ...record, state: 'expired' });
-        swept += 1;
+        swept.push(id);
       }
     }
     return swept;
@@ -192,7 +192,7 @@ describe('approval lifecycle events (#19 §20)', () => {
     expect(events).toEqual([expect.objectContaining({ type: 'consumed', at: LATER, approvalId: 'ap-1', actionFingerprint: created.actionFingerprint })]);
   });
 
-  it('emits one aggregate expiry event with the swept count', async () => {
+  it('emits one scoped expiry event per swept row in the swept workspace', async () => {
     const store = new MemoryStore();
     const events: ApprovalLifecycleEvent[] = [];
     const subject = service(store, events);
@@ -200,11 +200,14 @@ describe('approval lifecycle events (#19 §20)', () => {
     await subject.requestApproval(createInput({ id: 'ap-2' }));
     events.length = 0;
 
-    expect(await subject.expirePendingApprovals(NOW + 60_000)).toBe(2);
-    expect(events).toEqual([{ type: 'expired', at: NOW + 60_000, count: 2 }]);
+    expect(await subject.expirePendingApprovals(WORKSPACE, NOW + 60_000)).toEqual(['ap-1', 'ap-2']);
+    expect(events).toEqual([
+      expect.objectContaining({ type: 'expired', at: NOW + 60_000, approvalId: 'ap-1', workspaceId: WORKSPACE, category: 'DESTRUCTIVE_FILE' }),
+      expect.objectContaining({ type: 'expired', at: NOW + 60_000, approvalId: 'ap-2', workspaceId: WORKSPACE, category: 'DESTRUCTIVE_FILE' }),
+    ]);
 
     events.length = 0;
-    expect(await subject.expirePendingApprovals(NOW + 120_000)).toBe(0);
+    expect(await subject.expirePendingApprovals(WORKSPACE, NOW + 120_000)).toEqual([]);
     expect(events).toEqual([]);
   });
 

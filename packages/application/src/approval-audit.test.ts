@@ -45,16 +45,26 @@ describe('approval audit event sink (#19 §20)', () => {
     }]);
   });
 
-  it('maps the aggregate expiry event without inventing an approval id', async () => {
+  it('maps a record-scoped expiry event onto workspace-scoped audit metadata', async () => {
     const { sink, inputs } = recordingSink();
     const auditSink = createApprovalAuditEventSink(sink, ACTOR);
-    await auditSink.record({ type: 'expired', at: 1_780_000_000_000, count: 4 });
+    await auditSink.record({
+      type: 'expired',
+      at: 1_780_000_000_000,
+      approvalId: 'ap-4',
+      workspaceId: 'ws-1',
+      category: 'DESTRUCTIVE_FILE',
+      actionFingerprint: 'sha256:abc',
+    });
     expect(inputs).toEqual([{
       timestamp: '2026-05-28T20:26:40.000Z',
       actorId: 'approval-runtime',
       actorName: 'Unified Approval Runtime',
+      workspaceId: 'ws-1',
       action: 'approval_expired',
-      count: 4,
+      approvalId: 'ap-4',
+      category: 'DESTRUCTIVE_FILE',
+      actionFingerprint: 'sha256:abc',
       resultCode: 'EXPIRED',
     }]);
   });

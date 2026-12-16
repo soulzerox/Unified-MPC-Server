@@ -1252,7 +1252,10 @@ approval port yet, so recording a decision still executes nothing.
 ### `unified-mpc approvals list`
 Prints each pending request with the same plain-language presentation the agent
 shows, including the exact `Approve <id>` / `Deny <id>` lines a human copies back.
-`--json` prints the rows unrendered.
+`--json` prints the rows unrendered. Before reading, `list` sweeps this
+workspace's pending requests whose deadline has already passed to `expired`, so a
+timed-out request is never shown as approvable; the sweep also records one
+workspace-scoped `approval_expired` audit event per request it closed.
 ```bash
 # Syntax
 unified-mpc approvals list --workspace <workspace-id> [--json]
@@ -1266,7 +1269,9 @@ plain-language effect summary and UTC timestamps for request, decision and spend
 The frozen action, its fingerprint and any credential are never printed. History is
 a record of decisions already taken, never authority: it cannot re-approve, revive
 or spend anything, and a request that is still `pending` stays on the `list` inbox
-instead.
+instead. Like `list`, `history` first sweeps this workspace's past-deadline
+pending requests to `expired`, so a request that timed out since the last inbox
+read still appears here as `expired` rather than silently staying pending.
 ```bash
 # Syntax
 unified-mpc approvals history --workspace <workspace-id> [--json] [--limit <n>]

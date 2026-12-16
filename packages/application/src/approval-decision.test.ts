@@ -72,8 +72,8 @@ class FakeStore implements ApprovalRequestStorePort {
     return false;
   }
 
-  public async expirePending(): Promise<number> {
-    return 0;
+  public async expirePending(): Promise<readonly string[]> {
+    return [];
   }
 }
 

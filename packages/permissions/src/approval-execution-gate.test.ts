@@ -94,8 +94,8 @@ class FakeStore implements ApprovalRequestStorePort {
     return true;
   }
 
-  public async expirePending(_now: number): Promise<number> {
-    return 0;
+  public async expirePending(): Promise<readonly string[]> {
+    return [];
   }
 }
 
@@ -154,7 +154,7 @@ describe('consumeApprovalForExecution (#19 execution gate)', () => {
       cancel: async (): Promise<boolean> => false,
       cancelForGoal: async (): Promise<readonly string[]> => [],
       consume: async (): Promise<boolean> => false,
-      expirePending: async (): Promise<number> => 0,
+      expirePending: async (): Promise<readonly string[]> => [],
       listPendingIds: async (): Promise<readonly string[]> => [],
     };
     await expect(consumeApprovalForExecution(nullStore, {
@@ -170,7 +170,7 @@ describe('consumeApprovalForExecution (#19 execution gate)', () => {
       cancel: async (): Promise<boolean> => false,
       cancelForGoal: async (): Promise<readonly string[]> => [],
       consume: async (): Promise<boolean> => false,
-      expirePending: async (): Promise<number> => 0,
+      expirePending: async (): Promise<readonly string[]> => [],
       listPendingIds: async (): Promise<readonly string[]> => [],
     };
     const failed = await consumeApprovalForExecution(throwing, {
@@ -209,7 +209,7 @@ describe('consumeApprovalForExecution (#19 execution gate)', () => {
       cancel: async (): Promise<boolean> => false,
       cancelForGoal: async (): Promise<readonly string[]> => [],
       consume: async (): Promise<boolean> => false,
-      expirePending: async (): Promise<number> => 0,
+      expirePending: async (): Promise<readonly string[]> => [],
       listPendingIds: async (): Promise<readonly string[]> => [],
     };
     await expect(consumeApprovalForExecution(store, {

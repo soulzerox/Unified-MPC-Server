@@ -194,7 +194,9 @@ describe('AuditService', () => {
     await service.recordApproval({
       timestamp: '2026-12-15T08:05:00.000Z',
       actorId: 'approval-runtime', actorName: 'Unified Approval Runtime',
-      action: 'approval_expired', count: 3, resultCode: 'EXPIRED',
+      workspaceId: 'workspace-1', action: 'approval_expired', approvalId: 'ap-2',
+      category: 'DESTRUCTIVE_FILE', actionFingerprint: `sha256:${'b'.repeat(64)}`,
+      resultCode: 'EXPIRED',
     });
 
     expect(repository.events[0]).toMatchObject({
@@ -211,9 +213,14 @@ describe('AuditService', () => {
     });
     expect(repository.events[1]).toMatchObject({
       action: 'approval_expired',
+      workspaceId: 'workspace-1',
+      targetSummary: 'workspace=workspace-1 approval=ap-2',
       resultCode: 'EXPIRED',
-      metadata: { count: 3 },
+      metadata: {
+        approvalId: 'ap-2', category: 'DESTRUCTIVE_FILE',
+        actionFingerprint: `sha256:${'b'.repeat(64)}`,
+      },
     });
-    expect(repository.events[1]?.targetSummary).toBeUndefined();
+    expect(repository.events[1]?.metadata).not.toHaveProperty('count');
   });
 });

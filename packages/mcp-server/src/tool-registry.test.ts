@@ -1538,10 +1538,13 @@ describe('MCP tool registry', () => {
         this.records.set(id, { ...record, state: 'consumed', consumedAt: now });
         return true;
       }
-      public async expirePending(now: number): Promise<number> {
-        let swept = 0;
+      public async expirePending(workspaceId: string, now: number): Promise<readonly string[]> {
+        const swept: string[] = [];
         for (const [id, record] of this.records) {
-          if (record.state === 'pending' && record.expiresAt <= now) { this.records.set(id, { ...record, state: 'expired' }); swept += 1; }
+          if (record.workspaceId === workspaceId && record.state === 'pending' && record.expiresAt <= now) {
+            this.records.set(id, { ...record, state: 'expired' });
+            swept.push(id);
+          }
         }
         return swept;
       }

@@ -79,8 +79,8 @@ validate_mutable_path "unit file" "$unit_dir/$unit_name"
 if [[ -e "$unit_dir/$unit_name" && ! -f "$unit_dir/$unit_name" ]]; then
   fail 2 "CONFIG_INVALID: unit path is not a regular file: $unit_dir/$unit_name"
 fi
-if [[ -e "$socket_path" && -d "$socket_path" ]]; then
-  fail 2 "CONFIG_INVALID: socket path is a directory: $socket_path"
+if [[ ( -e "$socket_path" || -L "$socket_path" ) && ! -S "$socket_path" ]]; then
+  fail 2 "CONFIG_INVALID: socket path is not a socket: $socket_path"
 fi
 if [[ -e "$env_file" && ! -f "$env_file" ]]; then
   fail 2 "CONFIG_INVALID: environment file is not a regular file: $env_file"

@@ -108,9 +108,13 @@ if [[ -n "$session_env_file" ]]; then
   validate_mutable_path "operator session environment file" "$session_env_file"
 fi
 
-runtime_directory_name="${socket_dir##*/}"
-if [[ -z "$runtime_directory_name" || "$runtime_directory_name" == "." || "$runtime_directory_name" == ".." || ! "$runtime_directory_name" =~ ^[A-Za-z0-9._-]+$ ]]; then
-  fail 2 "CONFIG_INVALID: socket directory basename is not a valid systemd RuntimeDirectory name: $socket_dir"
+# systemd RuntimeDirectory entries are always immediate children of /run.
+# Only manage one when the socket directory is exactly /run/<name>; any other
+# socket directory is created by this helper and must not make the unit create
+# or remove an unrelated /run/<basename>.
+runtime_directory_name=""
+if [[ "$socket_dir" =~ ^/run/([A-Za-z0-9][A-Za-z0-9._-]*)$ ]]; then
+  runtime_directory_name="${BASH_REMATCH[1]}"
 fi
 
 if [[ ! -f "$unit_source" || ! -r "$unit_source" ]]; then
@@ -328,17 +332,21 @@ entrypoint_esc="$(escape_sed_replacement "$entrypoint")"
 socket_dir_esc="$(escape_sed_replacement "$socket_dir")"
 data_dir_esc="$(escape_sed_replacement "$data_dir")"
 env_file_esc="$(escape_sed_replacement "$env_file")"
-runtime_dir_esc="$(escape_sed_replacement "$runtime_directory_name")"
-sed \
-  -e "s|/usr/bin/node|$node_esc|g" \
-  -e "s|/opt/unified-mpc/current/apps/cli/dist/index.js|$entrypoint_esc|g" \
-  -e "s|/run/unified-mpc-approval|$socket_dir_esc|g" \
-  -e "s|/var/lib/unified-mpc-approval|$data_dir_esc|g" \
-  -e "s|/etc/unified-mpc/approval-broker.env|$env_file_esc|g" \
-  -e "s|^User=.*|User=$broker_user|" \
-  -e "s|^Group=.*|Group=$broker_group|" \
-  -e "s|^RuntimeDirectory=.*|RuntimeDirectory=$runtime_dir_esc|" \
-  "$unit_source" > "$work_dir/$unit_name"
+sed_args=(
+  -e "s|/usr/bin/node|$node_esc|g"
+  -e "s|/opt/unified-mpc/current/apps/cli/dist/index.js|$entrypoint_esc|g"
+  -e "s|/run/unified-mpc-approval|$socket_dir_esc|g"
+  -e "s|/var/lib/unified-mpc-approval|$data_dir_esc|g"
+  -e "s|/etc/unified-mpc/approval-broker.env|$env_file_esc|g"
+  -e "s|^User=.*|User=$broker_user|"
+  -e "s|^Group=.*|Group=$broker_group|"
+)
+if [[ -n "$runtime_directory_name" ]]; then
+  sed_args+=(-e "s|^RuntimeDirectory=.*|RuntimeDirectory=$runtime_directory_name|")
+else
+  sed_args+=(-e '/^RuntimeDirectory=/d' -e '/^RuntimeDirectoryMode=/d')
+fi
+sed "${sed_args[@]}" "$unit_source" > "$work_dir/$unit_name"
 unit_installed=1
 if ! install -m 0644 "$work_dir/$unit_name" "$unit_dir/$unit_name"; then
   fail 4 "UNIT_INSTALL_FAILED: could not install $unit_dir/$unit_name"

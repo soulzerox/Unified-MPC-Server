@@ -9,12 +9,21 @@ trap 'rm -rf "$tmp"' EXIT
 real_uid="$(id -u)"
 real_gid="$(id -g)"
 real_stat="$(command -v stat)"
+# The fixture fakes the broker account, so its uid/gid must be non-root even when
+# the suite runs as root (for example through sudo). Keep every account distinct.
+fake_broker_uid="$real_uid"
+[[ "$fake_broker_uid" == "0" ]] && fake_broker_uid=1000
+fake_broker_gid="$real_gid"
+[[ "$fake_broker_gid" == "0" ]] && fake_broker_gid=1000
 fake_nonmember_uid=65534
-[[ "$fake_nonmember_uid" == "$real_uid" ]] && fake_nonmember_uid=65533
+[[ "$fake_nonmember_uid" == "$fake_broker_uid" ]] && fake_nonmember_uid=65533
 fake_caller_uid=1001
-while [[ "$fake_caller_uid" == "$real_uid" || "$fake_caller_uid" == "$fake_nonmember_uid" ]]; do
+while [[ "$fake_caller_uid" == "$fake_broker_uid" || "$fake_caller_uid" == "$fake_nonmember_uid" ]]; do
   fake_caller_uid=$((fake_caller_uid + 1))
 done
+# Values the fixture reports for a deliberately wrong owner, never the expected one.
+fake_wrong_uid=$((fake_broker_uid + 1))
+fake_wrong_gid=$((fake_broker_gid + 1))
 fake_bin="$tmp/bin"
 mkdir -p "$fake_bin"
 
@@ -71,18 +80,30 @@ EOF
 cat > "$fake_bin/stat" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-# Tests cannot chown a temp file to root; report the managed env file as root-owned.
-if [[ "${1:-}" == "-c" && "${2:-}" == "%u" && "${4:-}" == "$FAKE_ROOT_OWNED_PATH" ]]; then
-  printf '0\n'
-  exit 0
-fi
-if [[ "${1:-}" == "-c" && "${2:-}" == "%u" && -n "${FAKE_STAT_UID_PATH:-}" && "${4:-}" == "$FAKE_STAT_UID_PATH" ]]; then
+# Tests cannot chown temp paths, so report the managed install as broker-owned.
+# The environment file stays root-owned but broker-group. Explicit
+# FAKE_STAT_UID_PATH/FAKE_STAT_GID_PATH overrides win so defect cases can
+# report a wrong owner for any managed path.
+fmt="${2:-}"
+path="${4:-}"
+if [[ "${1:-}" == "-c" && -n "${FAKE_STAT_UID_PATH:-}" && "$fmt" == "%u" && "$path" == "$FAKE_STAT_UID_PATH" ]]; then
   printf '%s\n' "$FAKE_STAT_UID_VALUE"
   exit 0
 fi
-if [[ "${1:-}" == "-c" && "${2:-}" == "%g" && -n "${FAKE_STAT_GID_PATH:-}" && "${4:-}" == "$FAKE_STAT_GID_PATH" ]]; then
+if [[ "${1:-}" == "-c" && -n "${FAKE_STAT_GID_PATH:-}" && "$fmt" == "%g" && "$path" == "$FAKE_STAT_GID_PATH" ]]; then
   printf '%s\n' "$FAKE_STAT_GID_VALUE"
   exit 0
+fi
+if [[ "${1:-}" == "-c" && "$fmt" == "%u" ]]; then
+  case "$path" in
+    "$FAKE_ENV_FILE") printf '0\n'; exit 0;;
+    "$FAKE_DATA_DIR"|"$FAKE_SOCKET_DIR"|"$FAKE_SOCKET_PATH") printf '%s\n' "$FAKE_BROKER_UID"; exit 0;;
+  esac
+fi
+if [[ "${1:-}" == "-c" && "$fmt" == "%g" ]]; then
+  case "$path" in
+    "$FAKE_ENV_FILE"|"$FAKE_DATA_DIR"|"$FAKE_SOCKET_DIR"|"$FAKE_SOCKET_PATH") printf '%s\n' "$FAKE_BROKER_GID"; exit 0;;
+  esac
 fi
 exec "$FAKE_REAL_STAT" "$@"
 EOF
@@ -145,14 +166,17 @@ EOF
 }
 
 verify_env() {
+  # Clear SUDO_USER so the missing-caller-variable case behaves the same when
+  # the suite itself is run through sudo.
+  SUDO_USER= \
   PATH="$fake_bin:$PATH" \
   FAKE_COMMAND_LOG="$scenario/log" \
   FAKE_STATE_DIR="$scenario/state" \
   FAKE_REAL_STAT="$real_stat" \
   FAKE_ROOT_UID="${FAKE_ROOT_UID:-0}" \
   FAKE_BROKER_USER="${FAKE_BROKER_USER:-unified-mpc-broker}" \
-  FAKE_BROKER_UID="${FAKE_BROKER_UID:-$real_uid}" \
-  FAKE_BROKER_GID="${FAKE_BROKER_GID:-$real_gid}" \
+  FAKE_BROKER_UID="${FAKE_BROKER_UID:-$fake_broker_uid}" \
+  FAKE_BROKER_GID="${FAKE_BROKER_GID:-$fake_broker_gid}" \
   FAKE_BROKER_GROUP=unified-mpc-approval \
   FAKE_CALLER_USER="${FAKE_CALLER_USER:-broker-caller}" \
   FAKE_CALLER_UID="${FAKE_CALLER_UID:-$fake_caller_uid}" \
@@ -160,8 +184,9 @@ verify_env() {
   FAKE_NONMEMBER_UID="${FAKE_NONMEMBER_UID:-$fake_nonmember_uid}" \
   FAKE_CALLER_GROUPS="${FAKE_CALLER_GROUPS:-unified-mpc-approval}" \
   FAKE_NONMEMBER_GROUPS="${FAKE_NONMEMBER_GROUPS:-nogroup}" \
-  FAKE_ROOT_OWNED_PATH="$scenario/etc/approval-broker.env" \
   FAKE_DATA_DIR="$scenario/var/lib/unified-mpc-approval" \
+  FAKE_SOCKET_DIR="$scenario/run/unified-mpc-approval" \
+  FAKE_SOCKET_PATH="$scenario/run/unified-mpc-approval/approvals.sock" \
   FAKE_ENV_FILE="$scenario/etc/approval-broker.env" \
   FAKE_SERVICE_STATE="${FAKE_SERVICE_STATE:-active}" \
   FAKE_CALLER_READS_DATA="${FAKE_CALLER_READS_DATA:-1}" \
@@ -279,7 +304,7 @@ grep -Fq 'CONFIG_INVALID: broker user unified-mpc-broker must be a non-root acco
 
 setup_scenario "caller-is-broker"
 set +e
-out="$(FAKE_CALLER_UID="$real_uid" verify_env bash "$subject" 2>&1)"
+out="$(FAKE_CALLER_UID="$fake_broker_uid" verify_env bash "$subject" 2>&1)"
 rc=$?
 set -e
 [[ "$rc" -eq 2 ]]
@@ -378,19 +403,19 @@ grep -Fq "INSTALL_STATE_INVALID: managed environment file does not exist: $scena
 
 setup_scenario "wrong-data-uid"
 set +e
-out="$(FAKE_STAT_UID_PATH="$scenario/var/lib/unified-mpc-approval" FAKE_STAT_UID_VALUE=1234 verify_env bash "$subject" 2>&1)"
+out="$(FAKE_STAT_UID_PATH="$scenario/var/lib/unified-mpc-approval" FAKE_STAT_UID_VALUE="$fake_wrong_uid" verify_env bash "$subject" 2>&1)"
 rc=$?
 set -e
 [[ "$rc" -eq 4 ]]
-grep -Fq "INSTALL_STATE_INVALID: broker data directory is owned by uid 1234, expected $real_uid" <<<"$out"
+grep -Fq "INSTALL_STATE_INVALID: broker data directory is owned by uid $fake_wrong_uid, expected $fake_broker_uid" <<<"$out"
 
 setup_scenario "wrong-data-gid"
 set +e
-out="$(FAKE_STAT_GID_PATH="$scenario/var/lib/unified-mpc-approval" FAKE_STAT_GID_VALUE=1234 verify_env bash "$subject" 2>&1)"
+out="$(FAKE_STAT_GID_PATH="$scenario/var/lib/unified-mpc-approval" FAKE_STAT_GID_VALUE="$fake_wrong_gid" verify_env bash "$subject" 2>&1)"
 rc=$?
 set -e
 [[ "$rc" -eq 4 ]]
-grep -Fq "INSTALL_STATE_INVALID: broker data directory is owned by gid 1234, expected $real_gid" <<<"$out"
+grep -Fq "INSTALL_STATE_INVALID: broker data directory is owned by gid $fake_wrong_gid, expected $fake_broker_gid" <<<"$out"
 
 setup_scenario "bad-socket-mode"
 chmod 0600 "$scenario/run/unified-mpc-approval/approvals.sock"

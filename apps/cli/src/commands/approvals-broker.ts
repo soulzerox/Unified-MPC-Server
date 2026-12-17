@@ -100,6 +100,7 @@ export interface ApprovalBrokerCreateRequest {
   readonly op: 'create';
   readonly version: typeof APPROVAL_BROKER_PROTOCOL_VERSION;
   readonly workspaceId: string;
+  readonly goalId?: string;
   readonly category: ApprovalRiskCategory;
   readonly frozenAction: unknown;
   readonly scope: unknown;
@@ -203,6 +204,20 @@ const APPROVAL_BROKER_DECIDE_KEYS: ReadonlySet<string> = new Set([
   'decision',
 ]);
 
+const APPROVAL_BROKER_CREATE_KEYS: ReadonlySet<string> = new Set([
+  'op',
+  'version',
+  'workspaceId',
+  'goalId',
+  'category',
+  'frozenAction',
+  'scope',
+  'effectSummary',
+  'consequenceSummary',
+  'declineEffect',
+  'ttlMs',
+]);
+
 /**
  * The narrow surface the transport needs. The CLI supplies an adapter over
  * `ApprovalRequestService`; tests supply a stub, so the protocol is exercised
@@ -211,6 +226,7 @@ const APPROVAL_BROKER_DECIDE_KEYS: ReadonlySet<string> = new Set([
 export interface ApprovalBrokerService {
   create(input: {
     readonly workspaceId: string;
+    readonly goalId?: string;
     readonly category: ApprovalRiskCategory;
     readonly frozenAction: unknown;
     readonly scope: unknown;
@@ -302,13 +318,18 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
   }
   const op = record.op;
   if (op === 'create') {
+    if (Object.keys(record).some((key) => !APPROVAL_BROKER_CREATE_KEYS.has(key))) {
+      return { ok: false, reason: 'malformed-request' };
+    }
     const workspaceId = boundedString(record.workspaceId, 128);
+    const goalId = record.goalId === undefined ? undefined : boundedString(record.goalId, 128);
     const category = isApprovalRiskCategory(record.category) ? record.category : undefined;
     const effectSummary = boundedString(record.effectSummary, MAX_APPROVAL_SUMMARY_LENGTH);
     const consequenceSummary = boundedString(record.consequenceSummary, MAX_APPROVAL_SUMMARY_LENGTH);
     const declineEffect = boundedString(record.declineEffect, MAX_APPROVAL_SUMMARY_LENGTH);
     const ttlMs = record.ttlMs;
     if (workspaceId === undefined
+      || (record.goalId !== undefined && goalId === undefined)
       || category === undefined
       || effectSummary === undefined
       || consequenceSummary === undefined
@@ -323,6 +344,7 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
         op: 'create',
         version: APPROVAL_BROKER_PROTOCOL_VERSION,
         workspaceId,
+        ...(goalId === undefined ? {} : { goalId }),
         category,
         frozenAction: record.frozenAction,
         scope: record.scope,

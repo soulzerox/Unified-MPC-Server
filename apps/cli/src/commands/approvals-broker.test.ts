@@ -171,6 +171,36 @@ describe('parseApprovalBrokerRequest', () => {
     expect(parseApprovalBrokerRequest({ ...request, effectSummary: 'x'.repeat(2_049) }).ok).toBe(false);
     expect(parseApprovalBrokerRequest({ ...request, ttlMs: 86_400_001 }).ok).toBe(false);
   });
+
+  it('accepts an optional goal id on create and refuses malformed or unexpected fields', () => {
+    const request = {
+      op: 'create',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      workspaceId: 'ws-1',
+      category: 'DESTRUCTIVE_FILE',
+      frozenAction: { tool: 'delete' },
+      scope: { action: 'delete' },
+      effectSummary: 'Deletes dist/a.js.',
+      consequenceSummary: 'The file is gone.',
+      declineEffect: 'Nothing is deleted.',
+    };
+    const parsed = parseApprovalBrokerRequest({ ...request, goalId: 'goal-1' });
+    expect(parsed.ok && parsed.value).toEqual({
+      ...request,
+      goalId: 'goal-1',
+    });
+    const withoutGoal = parseApprovalBrokerRequest(request);
+    expect(withoutGoal.ok).toBe(true);
+    if (withoutGoal.ok) expect('goalId' in withoutGoal.value).toBe(false);
+    for (const goalId of ['', 'g'.repeat(129), 42, null]) {
+      expect(parseApprovalBrokerRequest({ ...request, goalId }))
+        .toEqual({ ok: false, reason: 'malformed-request' });
+    }
+    for (const field of ['DISPLAY', 'operatorSecret', 'credentialPath', 'presentation', 'workspace']) {
+      expect(parseApprovalBrokerRequest({ ...request, [field]: 'caller-supplied' }))
+        .toEqual({ ok: false, reason: 'malformed-request' });
+    }
+  });
 });
 
 describe('answerApprovalBrokerLine', () => {
@@ -472,6 +502,23 @@ describe('answerApprovalBrokerLine', () => {
       consequenceSummary: 'Gone.',
       declineEffect: 'Kept.',
     }), service, 1_000)).resolves.toEqual({ ok: false, reason: 'create-refused' });
+  });
+
+  it('forwards an optional goal id to the store so goal-terminal cancellation covers the request', async () => {
+    const { service, log } = stubService();
+    await expect(answerApprovalBrokerLine(JSON.stringify({
+      op: 'create',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      workspaceId: 'ws-1',
+      goalId: 'goal-1',
+      category: 'DESTRUCTIVE_FILE',
+      frozenAction: {},
+      scope: {},
+      effectSummary: 'Deletes a.js.',
+      consequenceSummary: 'Gone.',
+      declineEffect: 'Kept.',
+    }), service, 1_000)).resolves.toEqual({ ok: true, op: 'create', approvalId: 'ap-1', expiresAt: 1_000 });
+    expect(log.created).toEqual([expect.objectContaining({ workspaceId: 'ws-1', goalId: 'goal-1' })]);
   });
 
   it('resamples the clock after the dialog so an approval that expires while the dialog is open refuses', async () => {

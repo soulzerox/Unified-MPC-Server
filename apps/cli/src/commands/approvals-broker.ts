@@ -665,6 +665,108 @@ export async function startApprovalBrokerServer(
   });
 }
 
+const APPROVAL_BROKER_REFUSAL_REASONS: ReadonlySet<string> = new Set<ApprovalBrokerRefusalReason>([
+  'malformed-request',
+  'unknown-operation',
+  'create-refused',
+  'store-failed',
+  'not-found',
+  'fingerprint-mismatch',
+  'not-pending',
+  'expired',
+  'credential-missing',
+  'credential-mismatch',
+  'credential-unusable',
+  'credential-unavailable',
+  'dialog-declined',
+  'dialog-unavailable',
+]);
+
+function isBrokerRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function invalidBrokerResponse(): Result<ApprovalBrokerResponse> {
+  return err(appError('INTERNAL_ERROR', 'The approval broker answered with a response this client does not understand.', true));
+}
+
+function isBrokerId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+/**
+ * Validate one parsed response against the operation the caller asked for. The
+ * broker runs under a different uid, so its reply is untrusted input on this
+ * side of the socket: a reply for another operation, a missing field or an
+ * unknown refusal reason is refused instead of handed to the caller as
+ * authoritative. Responses carry no version field; unknown extra keys are
+ * ignored, and a breaking response shape change bumps
+ * `APPROVAL_BROKER_PROTOCOL_VERSION` on the request side too.
+ */
+export function parseApprovalBrokerResponse(
+  value: unknown,
+  expectedOp: ApprovalBrokerRequest['op'],
+): Result<ApprovalBrokerResponse> {
+  if (!isBrokerRecord(value) || typeof value.ok !== 'boolean') return invalidBrokerResponse();
+  if (!value.ok) {
+    if (typeof value.reason !== 'string' || !APPROVAL_BROKER_REFUSAL_REASONS.has(value.reason)) return invalidBrokerResponse();
+    return ok({ ok: false, reason: value.reason as ApprovalBrokerRefusalReason });
+  }
+  if (value.op !== expectedOp) return invalidBrokerResponse();
+  switch (expectedOp) {
+    case 'create':
+      if (!isBrokerId(value.approvalId) || !isFiniteNumber(value.expiresAt)) return invalidBrokerResponse();
+      return ok({ ok: true, op: 'create', approvalId: value.approvalId, expiresAt: value.expiresAt });
+    case 'decide':
+      if (!isBrokerId(value.approvalId) || (value.state !== 'approved' && value.state !== 'denied')) return invalidBrokerResponse();
+      return ok({ ok: true, op: 'decide', approvalId: value.approvalId, state: value.state });
+    case 'listPending': {
+      if (!Array.isArray(value.pending)) return invalidBrokerResponse();
+      const pending: ApprovalBrokerPendingRow[] = [];
+      for (const row of value.pending) {
+        if (
+          !isBrokerRecord(row)
+          || !isBrokerId(row.requestId)
+          || !isFiniteNumber(row.expiresAt)
+          || typeof row.summary !== 'string'
+        ) return invalidBrokerResponse();
+        pending.push({ requestId: row.requestId, expiresAt: row.expiresAt, summary: row.summary });
+      }
+      return ok({ ok: true, op: 'listPending', pending });
+    }
+    case 'history': {
+      if (!Array.isArray(value.history)) return invalidBrokerResponse();
+      const history: ApprovalBrokerHistoryRow[] = [];
+      for (const row of value.history) {
+        if (
+          !isBrokerRecord(row)
+          || !isBrokerId(row.requestId)
+          || typeof row.state !== 'string'
+          || typeof row.category !== 'string'
+          || typeof row.effectSummary !== 'string'
+          || !isFiniteNumber(row.createdAt)
+          || !(row.decidedAt === null || isFiniteNumber(row.decidedAt))
+          || !(row.consumedAt === null || isFiniteNumber(row.consumedAt))
+        ) return invalidBrokerResponse();
+        history.push({
+          requestId: row.requestId,
+          state: row.state,
+          category: row.category,
+          effectSummary: row.effectSummary,
+          createdAt: row.createdAt,
+          decidedAt: row.decidedAt,
+          consumedAt: row.consumedAt,
+        });
+      }
+      return ok({ ok: true, op: 'history', history });
+    }
+  }
+}
+
 /**
  * Send one request and read one response. The client is intentionally dumb: it
  * never retries, so a caller cannot turn a lost reply into a second decision.
@@ -698,9 +800,9 @@ export async function callApprovalBroker(
       if (newline === -1) return;
       const line = buffer.slice(0, newline);
       try {
-        const parsed = JSON.parse(line) as ApprovalBrokerResponse;
+        const parsed = JSON.parse(line) as unknown;
         clearTimeout(timer);
-        finish(ok(parsed));
+        finish(parseApprovalBrokerResponse(parsed, request.op));
       } catch {
         clearTimeout(timer);
         finish(err(appError('INTERNAL_ERROR', 'The approval broker answered with unreadable output.', true)));

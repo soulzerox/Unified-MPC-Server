@@ -1415,7 +1415,10 @@ group for a separate-uid caller (see the refusal rules below).
 This command **grants nothing**. It is transport and the broker-owned decision
 surface only: neither approval port is installed in any production runtime, so a
 request created through it and a decision recorded through it still decide nothing
-beyond the stored record and never execute. The protocol is versioned and closed:
+beyond the stored record and never execute. The protocol is versioned and closed;
+the client validates each broker reply against the operation it asked for and
+refuses a reply with another operation, a malformed shape or an unknown refusal
+reason as `INTERNAL_ERROR` instead of trusting it:
 
 - `create` freezes one request (workspace, optional goal id `goalId` capped at
   128 characters, risk category, frozen action, policy scope, optional TTL) and

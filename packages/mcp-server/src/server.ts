@@ -59,8 +59,8 @@ export interface McpServerOptions {
    * flow; present, a mutation that would need confirmation creates a pending
    * approval and returns `PERMISSION_REQUIRED` instead of executing. Hosts
    * pass the broker-backed port only when an approval broker socket is
-   * configured. The execution port is deliberately not forwarded here: no
-   * production host wires spend yet.
+   * configured. The execution port is forwarded only when explicitly provided;
+   * no production host wires spend yet.
    */
   readonly approvalRequestCreationPort?: ApprovalRequestCreationPort;
   /** #19 consume-side approval port. Not wired by production hosts. */

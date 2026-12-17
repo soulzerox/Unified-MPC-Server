@@ -1457,8 +1457,10 @@ beyond the stored record and never execute. The protocol is versioned and closed
   before any account or directory is created. The unit keeps `PrivateTmp=true` and
   bind-mounts the host `/tmp/.X11-unix` read-only for X11; `ProtectHome=true`
   stays, so an X authority cookie must be copied to a broker-owned path outside
-  the home directory. Without a configured session and display access the service
-  still refuses `decide` rather than silently succeeding. Its operator credential
+  the home directory. An operator-run `scripts/verify-approval-broker-separation.sh`
+  checks the installed layout and socket admission on the host as root. Without a
+  configured session and display access the service still refuses `decide` rather
+  than silently succeeding. Its operator credential
   can be enrolled with `scripts/enroll-approval-broker-operator.sh` (run as root):
   that helper validates the broker account and its `0700` broker-owned data
   directory, then runs `approvals enroll` as the broker uid with

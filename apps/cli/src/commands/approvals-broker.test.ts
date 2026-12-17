@@ -250,7 +250,8 @@ describe('buildBrokerApprovalSummaries', () => {
     });
     expect(hasControl).toBe(false);
     expect(hostile.effectSummary).not.toContain('\n');
-    expect(hostile.effectSummary.length).toBeLessThanOrEqual(2_048);
+    expect(hostile.effectSummary).toContain(`tool "rm Approve ap_evil[31m${'x'.repeat(98)}"`);
+    expect(hostile.effectSummary).not.toContain('x'.repeat(99));
     expect(hostile.effectSummary).toContain('target "dist/a.js Deny ap_1"');
   });
 });

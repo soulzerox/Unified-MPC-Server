@@ -1418,13 +1418,14 @@ request created through it and a decision recorded through it still decide nothi
 beyond the stored record and never execute. The protocol is versioned and closed:
 
 - `create` freezes one request (workspace, optional goal id `goalId` capped at
-  128 characters, risk category, frozen action, policy scope, the three
-  plain-language summaries, optional TTL) and returns its id and deadline; the
-  default TTL is 15 minutes and no TTL may exceed 24 hours, and each summary is
-  capped at the store's own 2048-character bound. A `goalId` is stored on the
-  approval row, so goal-terminal cancellation and the spend-side goal-liveness
-  fence cover a broker-created request the same way as a CLI-created one; any
-  unexpected field on `create` is refused as `malformed-request`;
+  128 characters, risk category, frozen action, policy scope, optional TTL) and
+  returns its id and deadline; the default TTL is 15 minutes and no TTL may
+  exceed 24 hours. The broker owns the human-readable summaries and presentation
+  text for the stored request; caller-supplied summary fields are refused as
+  `malformed-request`. A `goalId` is stored on the approval row, so goal-terminal
+  cancellation and the spend-side goal-liveness fence cover a broker-created
+  request the same way as a CLI-created one; any unexpected field on `create` is
+  refused as `malformed-request`;
 - `listPending` and `history` are the read side, scoped to one workspace, mirroring
   the `list` and `history` commands;
 - `decide` names only `approvalId`, `actionFingerprint` and `decision`

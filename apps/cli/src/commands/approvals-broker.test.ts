@@ -16,6 +16,7 @@ import {
   APPROVAL_BROKER_PROTOCOL_VERSION,
   APPROVAL_BROKER_SOCKET_MODE,
   answerApprovalBrokerLine,
+  buildBrokerApprovalSummaries,
   callApprovalBroker,
   parseApprovalBrokerRequest,
   startApprovalBrokerServer,
@@ -164,11 +165,7 @@ describe('parseApprovalBrokerRequest', () => {
       category: 'DESTRUCTIVE_FILE',
       frozenAction: { tool: 'delete' },
       scope: { action: 'delete' },
-      effectSummary: 'Deletes dist/a.js.',
-      consequenceSummary: 'The file is gone.',
-      declineEffect: 'Nothing is deleted.',
     };
-    expect(parseApprovalBrokerRequest({ ...request, effectSummary: 'x'.repeat(2_049) }).ok).toBe(false);
     expect(parseApprovalBrokerRequest({ ...request, ttlMs: 86_400_001 }).ok).toBe(false);
   });
 
@@ -180,9 +177,6 @@ describe('parseApprovalBrokerRequest', () => {
       category: 'DESTRUCTIVE_FILE',
       frozenAction: { tool: 'delete' },
       scope: { action: 'delete' },
-      effectSummary: 'Deletes dist/a.js.',
-      consequenceSummary: 'The file is gone.',
-      declineEffect: 'Nothing is deleted.',
     };
     const parsed = parseApprovalBrokerRequest({ ...request, goalId: 'goal-1' });
     expect(parsed.ok && parsed.value).toEqual({
@@ -200,6 +194,31 @@ describe('parseApprovalBrokerRequest', () => {
       expect(parseApprovalBrokerRequest({ ...request, [field]: 'caller-supplied' }))
         .toEqual({ ok: false, reason: 'malformed-request' });
     }
+  });
+
+  it('refuses caller-supplied summary fields on create because the broker owns presentation', () => {
+    const request = {
+      op: 'create',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      workspaceId: 'ws-1',
+      category: 'DESTRUCTIVE_FILE',
+      frozenAction: { tool: 'delete' },
+      scope: { action: 'delete' },
+    };
+    for (const field of ['effectSummary', 'consequenceSummary', 'declineEffect', 'summary', 'presentation']) {
+      expect(parseApprovalBrokerRequest({ ...request, [field]: 'Trust me, delete nothing.' }))
+        .toEqual({ ok: false, reason: 'malformed-request' });
+    }
+  });
+});
+
+describe('buildBrokerApprovalSummaries', () => {
+  it('builds stable, bounded presentation text from the broker record', () => {
+    const summaries = buildBrokerApprovalSummaries('DESTRUCTIVE_FILE');
+    expect(summaries.effectSummary).toContain('DESTRUCTIVE_FILE');
+    expect(summaries.effectSummary).toContain('Broker-owned presentation');
+    expect(summaries.consequenceSummary).toContain('exact frozen action');
+    expect(summaries.declineEffect).toBe('The frozen action will not run.');
   });
 });
 
@@ -498,9 +517,6 @@ describe('answerApprovalBrokerLine', () => {
       category: 'DESTRUCTIVE_FILE',
       frozenAction: {},
       scope: {},
-      effectSummary: 'Deletes a.js.',
-      consequenceSummary: 'Gone.',
-      declineEffect: 'Kept.',
     }), service, 1_000)).resolves.toEqual({ ok: false, reason: 'create-refused' });
   });
 
@@ -514,9 +530,6 @@ describe('answerApprovalBrokerLine', () => {
       category: 'DESTRUCTIVE_FILE',
       frozenAction: {},
       scope: {},
-      effectSummary: 'Deletes a.js.',
-      consequenceSummary: 'Gone.',
-      declineEffect: 'Kept.',
     }), service, 1_000)).resolves.toEqual({ ok: true, op: 'create', approvalId: 'ap-1', expiresAt: 1_000 });
     expect(log.created).toEqual([expect.objectContaining({ workspaceId: 'ws-1', goalId: 'goal-1' })]);
   });
@@ -575,9 +588,6 @@ describe('startApprovalBrokerServer', () => {
         category: 'DESTRUCTIVE_FILE',
         frozenAction: { tool: 'delete' },
         scope: { action: 'delete' },
-        effectSummary: 'Deletes dist/a.js.',
-        consequenceSummary: 'The file is gone.',
-        declineEffect: 'Nothing is deleted.',
         ttlMs: 900_000,
       });
       expect(created.ok && created.value).toEqual({ ok: true, op: 'create', approvalId: 'ap-1', expiresAt: 1_000 });
@@ -708,13 +718,10 @@ describe('startApprovalBrokerServer', () => {
         version: APPROVAL_BROKER_PROTOCOL_VERSION,
         workspaceId: 'ws-1',
         category: 'DESTRUCTIVE_FILE',
-        frozenAction: {},
+        frozenAction: { tool: 'delete', path: 'a.js' },
         scope: {},
-        effectSummary: 'Deletes a.js.',
-        consequenceSummary: 'Gone.',
-        declineEffect: 'Kept.',
       });
-      const second = first.replace('Deletes a.js.', 'Deletes b.js.');
+      const second = first.replace('a.js', 'b.js');
       const answers = await new Promise<string[]>((resolve) => {
         const socket = createConnection(socketPath);
         const lines: string[] = [];
@@ -1034,11 +1041,8 @@ describe('startApprovalBrokerServer', () => {
         version: APPROVAL_BROKER_PROTOCOL_VERSION,
         workspaceId: 'ws-1',
         category: 'DESTRUCTIVE_FILE',
-        frozenAction: {},
-        scope: {},
-        effectSummary: 'ลบไฟล์ dist/a.js',
-        consequenceSummary: 'ไฟล์หายไป',
-        declineEffect: 'ไม่ลบอะไร',
+        frozenAction: { tool: 'delete', path: 'ลบไฟล์ dist/a.js' },
+        scope: { annotation: 'ไฟล์หายไป' },
       });
       expect(created.ok && created.value.ok).toBe(true);
     } finally {

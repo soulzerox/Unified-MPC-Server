@@ -150,7 +150,7 @@ import {
   type HistoryApprovalRow,
   type PendingApprovalRow,
 } from './commands/approvals.js';
-import { APPROVAL_BROKER_DEFAULT_TTL_MS, startApprovalBrokerServer, type ApprovalBrokerService } from './commands/approvals-broker.js';
+import { APPROVAL_BROKER_DEFAULT_TTL_MS, buildBrokerApprovalSummaries, startApprovalBrokerServer, type ApprovalBrokerService } from './commands/approvals-broker.js';
 import { parseStorageArgs, type StorageCommand } from './commands/storage.js';
 import { runStorageMetricsCommand } from './commands/storage-metrics.js';
 import {
@@ -2398,6 +2398,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       const brokerService: ApprovalBrokerService = {
         create: async (request) => {
           const ttlMs = request.ttlMs ?? APPROVAL_BROKER_DEFAULT_TTL_MS;
+          const summaries = buildBrokerApprovalSummaries(request.category);
           const record = await getApprovalService().requestApproval({
             id: randomUUID(),
             workspaceId: request.workspaceId,
@@ -2407,9 +2408,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
             // The policy scope is revalidated at spend time (`isWithinApprovedScope`)
             // and never trusted at creation, so the transport does not narrow it.
             scope: request.scope as PolicyRequest,
-            effectSummary: request.effectSummary,
-            consequenceSummary: request.consequenceSummary,
-            declineEffect: request.declineEffect,
+            ...summaries,
             now: request.now,
             ttlMs,
           });

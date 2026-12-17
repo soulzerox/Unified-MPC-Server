@@ -57,6 +57,12 @@ the kernel refuses non-members at connect before any request byte is parsed. Nod
 cannot read `SO_PEERCRED` without a native addon, so group membership is the
 allowlist and per-peer uid attribution is not claimed.
 
+The broker also owns the presentation text on the create side: a `create`
+request carries only structured fields (workspace id, optional goal id, risk
+category, frozen action, scope, optional TTL), and the broker builds the stored
+request's summaries itself; caller-supplied summary fields are refused as
+`malformed-request`.
+
 The broker now owns a `decide` operation bound to the exact `approvalId` +
 `actionFingerprint`: the caller may name only those two fields and the requested
 decision, the broker verifies the typed operator secret against the credential

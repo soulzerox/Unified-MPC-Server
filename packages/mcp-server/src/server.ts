@@ -10,7 +10,7 @@ import { RunBudgetGuard, type RunBudgetContext } from './run-budget.js';
 import { registerTasksProtocol } from './tasks-protocol.js';
 import { MODERN_TASKS_EXTENSION_ID } from './modern-tasks-protocol.js';
 import { registerModernTasksProtocol } from './modern-tasks-wire.js';
-import { ToolRegistry, type ActiveProjectScope, type AuthorizationMode, type HostMutationApprovalRequest, type McpApplicationServices, type WorkspaceScope, type WorkspaceScopeUnavailable } from './tool-registry.js';
+import { ToolRegistry, type ActiveProjectScope, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type AuthorizationMode, type HostMutationApprovalRequest, type McpApplicationServices, type WorkspaceScope, type WorkspaceScopeUnavailable } from './tool-registry.js';
 import type { SetOfMarksObservationStore } from './set-of-marks-service.js';
 import { BUNDLED_PONYTAIL_SKILL_ID, PonytailActivationLedger } from './ponytail-runtime.js';
 import { HarnessActivationLedger } from './harness-runtime.js';
@@ -54,6 +54,17 @@ export interface McpServerOptions {
   readonly activeWorkspaceScopeProvider?: () => WorkspaceScope | null | Promise<WorkspaceScope | null>;
   /** Host-owned active project set. The first scope is the primary/default workspace. */
   readonly activeWorkspaceScopesProvider?: () => readonly WorkspaceScope[] | Promise<readonly WorkspaceScope[]>;
+  /**
+   * #19 create-side approval port. Opt-in: absent keeps the legacy chat/host
+   * flow; present, a mutation that would need confirmation creates a pending
+   * approval and returns `PERMISSION_REQUIRED` instead of executing. Hosts
+   * pass the broker-backed port only when an approval broker socket is
+   * configured. The execution port is deliberately not forwarded here: no
+   * production host wires spend yet.
+   */
+  readonly approvalRequestCreationPort?: ApprovalRequestCreationPort;
+  /** #19 consume-side approval port. Not wired by production hosts. */
+  readonly approvalExecutionPort?: ApprovalExecutionPort;
   /** Why no usable active scope exists, when the host can tell the causes apart (#428). */
   readonly activeWorkspaceScopeUnavailableProvider?: () => WorkspaceScopeUnavailable | null | Promise<WorkspaceScopeUnavailable | null>;
   readonly hostMutationApprovalProvider?: (request: HostMutationApprovalRequest) => boolean | Promise<boolean>;
@@ -117,6 +128,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     ...(options.destructivePolicyProvider === undefined ? {} : { destructivePolicyProvider: options.destructivePolicyProvider }),
     ...(options.activeWorkspaceScopeProvider === undefined ? {} : { activeWorkspaceScopeProvider: options.activeWorkspaceScopeProvider }),
     ...(options.activeWorkspaceScopesProvider === undefined ? {} : { activeWorkspaceScopesProvider: options.activeWorkspaceScopesProvider }),
+    ...(options.approvalRequestCreationPort === undefined ? {} : { approvalRequestCreationPort: options.approvalRequestCreationPort }),
+    ...(options.approvalExecutionPort === undefined ? {} : { approvalExecutionPort: options.approvalExecutionPort }),
     ...(options.activeWorkspaceScopeUnavailableProvider === undefined ? {} : { activeWorkspaceScopeUnavailableProvider: options.activeWorkspaceScopeUnavailableProvider }),
     ...(options.hostMutationApprovalProvider === undefined ? {} : { hostMutationApprovalProvider: options.hostMutationApprovalProvider }),
     ...(options.workspaceScopeResolver === undefined ? {} : { workspaceScopeResolver: options.workspaceScopeResolver }),

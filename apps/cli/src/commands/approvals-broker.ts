@@ -17,6 +17,11 @@ import {
 import { MAX_APPROVAL_TTL_MS, type ApprovalIdentityRefusalReason, type ApprovalRequestService, type CreatedApprovalRequest } from '@unified-mpc/application';
 import type { ApprovalRequestCreationPort } from '@unified-mpc/mcp-server';
 import type { PolicyRequest } from '@unified-mpc/permissions';
+import {
+  isUidInGroup,
+  loadPeerCredentialReader,
+  type ApprovalBrokerPeerCredentialReader,
+} from './peercred.js';
 
 /**
  * Local approval broker transport for the #19 prerequisite issue.
@@ -25,14 +30,16 @@ import type { PolicyRequest } from '@unified-mpc/permissions';
  * caller may ask it to freeze a request, read the pending/history side, or
  * request a broker-dialog-confirmed decision bound to an exact id and
  * fingerprint. This module is the transport half: a Unix socket with a closed
- * operation set and a bounded line. Who may connect is the socket directory's
- * ownership and mode, enforced
- * at startup: owner-only by default (`0700` directory, `0600` socket), or shared
- * with the broker process's effective group when the operator opts in
- * (`0750` directory, `0660` socket) so a separate-uid caller in that group can
- * connect. Node cannot read `SO_PEERCRED` without a native addon, so the
- * filesystem group is the allowlist; the kernel refuses every non-member before
- * a request byte reaches this process.
+ * operation set and a bounded line. Every accepted socket is attributed to its
+ * kernel peer uid/pid through the `peercred.node` N-API shim (`SO_PEERCRED`),
+ * read before any request byte is parsed: owner-only mode admits only the broker
+ * uid, and `--allow-caller-group` admits the broker uid plus peer uids whose
+ * `id -G` account entry lists the broker effective gid. A missing shim or an
+ * unreadable peer identity fails closed instead of trusting the caller. The
+ * socket directory ownership and mode stay as the outer guard: owner-only by
+ * default (`0700` directory, `0600` socket), or shared with the broker
+ * process's effective group when the operator opts in (`0750` directory, `0660`
+ * socket) so a separate-uid caller in that group can connect.
  *
  * Deciding is a broker-owned operation, not a caller-owned one. A `decide`
  * request names only the exact `approvalId`, `actionFingerprint` and requested
@@ -57,9 +64,10 @@ import type { PolicyRequest } from '@unified-mpc/permissions';
  *
  * What this cannot prove on its own: that a same-uid caller is a different
  * principal. Here both ends are the same uid by construction, so the tests
- * below pin the transport shape, the operation allowlist and the line cap. The
- * multi-uid separation is a property of the installed service (socket group +
- * directory ownership), not of this file.
+ * below pin the transport shape, the operation allowlist, the line cap and the
+ * injected peer-attribution decisions. The multi-uid separation is a property
+ * of the installed service (socket group + directory ownership), not of this
+ * file.
  */
 
 /** Version 2 dropped caller-supplied create summaries; version 1 requests are refused as `unsupported-version`. */
@@ -99,7 +107,13 @@ export type ApprovalBrokerRefusalReason =
   | 'credential-unusable'
   | 'credential-unavailable'
   | 'dialog-declined'
-  | 'dialog-unavailable';
+  | 'dialog-unavailable'
+  /**
+   * The kernel-attested peer uid of this connection is not the broker uid and,
+   * with caller group access, is not a member of the broker's effective group.
+   * Refused before any request byte is parsed.
+   */
+  | 'peer-refused';
 
 export interface ApprovalBrokerCreateRequest {
   readonly op: 'create';
@@ -439,6 +453,14 @@ export interface ApprovalBrokerServerOptions {
    * secret through the protocol.
    */
   readonly operatorSecretPrompt?: ApprovalBrokerOperatorSecretPrompt;
+  /**
+   * Kernel peer credential reader for accepted sockets. Absent loads the
+   * `peercred.node` N-API shim; `null` means "no reader available" and start
+   * fails closed. Tests inject a reader to simulate another uid.
+   */
+  readonly peerCredentialReader?: ApprovalBrokerPeerCredentialReader | null;
+  /** Test seam for the account-database group check; defaults to `id -G`. */
+  readonly peerUidInGroup?: (uid: number, gid: number) => Promise<boolean>;
 }
 
 export interface ApprovalBrokerServerHandle {
@@ -674,6 +696,13 @@ export async function startApprovalBrokerServer(
   if (groupAccess && (uid === undefined || egid === undefined)) {
     return err(appError('INVALID_INPUT', 'Approval broker group access is unavailable on this platform. Nothing was started.'));
   }
+  const peerReader: ApprovalBrokerPeerCredentialReader | null = options.peerCredentialReader === undefined
+    ? loadPeerCredentialReader()
+    : options.peerCredentialReader;
+  if (peerReader === null || uid === undefined) {
+    return err(appError('INVALID_INPUT', 'Approval broker cannot read kernel peer credentials (the peercred native shim is missing; rebuild the CLI with scripts/build-cli-native-addon.mjs). Nothing was started.'));
+  }
+  const peerUidInGroup = options.peerUidInGroup ?? isUidInGroup;
 
   try {
     let createdDirectory = false;
@@ -724,9 +753,7 @@ export async function startApprovalBrokerServer(
   }
 
   const peers = new Set<Socket>();
-  const server: Server = createServer((socket: Socket) => {
-    peers.add(socket);
-    socket.on('close', () => peers.delete(socket));
+  const serveConnection = (socket: Socket): void => {
     let buffer = '';
     // Bytes, not UTF-16 code units: `setEncoding('utf8')` hands over decoded
     // strings, so `buffer.length` would let 3-byte text through at three times
@@ -771,6 +798,35 @@ export async function startApprovalBrokerServer(
     });
     // A peer that only half-writes must not keep the broker's buffer alive.
     socket.on('error', () => socket.destroy());
+  };
+  const peerAllowed = async (peerUid: number): Promise<boolean> => {
+    if (peerUid === uid) return true;
+    if (!groupAccess || egid === undefined) return false;
+    try {
+      return await peerUidInGroup(peerUid, egid);
+    } catch {
+      return false;
+    }
+  };
+  const server: Server = createServer((socket: Socket) => {
+    peers.add(socket);
+    socket.on('close', () => peers.delete(socket));
+    socket.on('error', () => socket.destroy());
+    // Kernel-attested peer identity, read on the accepted fd before any request
+    // bytes are parsed. A caller-supplied name or environment value is never
+    // consulted. Group membership was already enforced by the kernel at connect
+    // (socket 0660); this check refuses a uid the group database does not list
+    // and gives the broker the peer uid/pid to attribute the connection.
+    const fd = (socket as unknown as { _handle?: { fd?: unknown } })._handle?.fd;
+    const peer = typeof fd === 'number' ? peerReader(fd) : null;
+    void (async (): Promise<void> => {
+      if (peer === null || !(await peerAllowed(peer.uid))) {
+        if (!socket.destroyed) socket.end(`${JSON.stringify({ ok: false, reason: 'peer-refused' })}\n`);
+        return;
+      }
+      if (socket.destroyed) return;
+      serveConnection(socket);
+    })();
   });
 
   const listening = await new Promise<Result<undefined>>((resolve) => {
@@ -824,6 +880,7 @@ const APPROVAL_BROKER_REFUSAL_REASONS: ReadonlySet<string> = new Set<ApprovalBro
   'credential-unavailable',
   'dialog-declined',
   'dialog-unavailable',
+  'peer-refused',
 ]);
 
 function isBrokerRecord(value: unknown): value is Record<string, unknown> {

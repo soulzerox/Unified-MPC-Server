@@ -57,7 +57,9 @@ import type {
  *
  * A decision is still not execution: the exact-action gate spends the record
  * once, against the frozen fingerprint, before anything runs, and no production
- * runtime installs either approval port yet.
+ * runtime installs the execution approval port yet. The broker-backed create-side
+ * port is opt-in through UNIFIED_MPC_APPROVAL_BROKER_SOCKET and only records
+ * pending requests; it executes nothing.
  *
  * This module holds no policy and no runtime. It parses argv, formats rows and
  * maps the service's refusal reasons to operator text; the composition root

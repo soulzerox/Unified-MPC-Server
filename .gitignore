@@ -7,6 +7,7 @@ dist/
 build/
 .typecheck/
 native/linux-host/target/
+apps/cli/native/peercred.node
 *.tsbuildinfo
 *.tsbuildinfo.*
 *.last-run.json

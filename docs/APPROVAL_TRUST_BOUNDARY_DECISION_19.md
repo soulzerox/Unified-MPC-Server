@@ -4,10 +4,10 @@ Status: accepted — option 1 (approval broker in a separate uid) was selected b
 
 ## Problem
 
-Epic #19 has an approval protocol that can freeze an action, fingerprint it, store it, present it, and refuse anything that drifts. What it cannot yet do is let an agent spend an approved grant, because no production runtime installs the two `ToolRegistry` ports:
+Epic #19 has an approval protocol that can freeze an action, fingerprint it, store it, present it, and refuse anything that drifts. What it still cannot do is let an agent spend an approved grant: the create-side port is opt-in to the separate-uid broker, while no production runtime installs the execution port:
 
-- `approvalRequestCreationPort` — turns a policy refusal into a pending request.
-- `approvalExecutionPort` — executes the frozen action after a human decision.
+- `approvalRequestCreationPort` — turns a policy refusal into a pending request; a stdio/HTTP runtime wires the broker-backed adapter only when `UNIFIED_MPC_APPROVAL_BROKER_SOCKET` names an absolute broker socket.
+- `approvalExecutionPort` — executes the frozen action after a human decision; still unwired.
 
 The reason is not missing plumbing. It is that today's human decision has no trust boundary against the caller that requested it.
 
@@ -47,15 +47,19 @@ Option 2 accepts a network dependency in exchange for zero packaging work; it is
 ## Decision
 
 Option 1 is accepted; option 2 is not pursued. The approval broker (#1308) stays
-the prerequisite, and neither approval port is wired until its checklist is met.
+the prerequisite. The create-side port is wired only opt-in to that broker, while
+the execution port stays unwired until the checklist is met.
 
 The first transport slice (`approvals broker --allow-caller-group`) lets the broker
 share its Unix socket with its effective group: directory `0750`, socket `0660`,
 both owned by the broker uid and effective gid, while the default stays owner-only
 (`0700`/`0600`). A separate-uid caller in that group can create and read requests;
-the kernel refuses non-members at connect before any request byte is parsed. Node
-cannot read `SO_PEERCRED` without a native addon, so group membership is the
-allowlist and per-peer uid attribution is not claimed.
+the kernel refuses non-members at connect before any request byte is parsed. Each
+accepted socket is attributed through the kernel's `SO_PEERCRED` via the
+`apps/cli/native/peercred.c` N-API shim: owner-only mode admits the broker uid and
+`--allow-caller-group` admits the broker uid plus peer uids whose account database
+entry (`id -G`) lists the broker effective gid. A missing shim or unreadable peer
+identity fails closed before any request byte is parsed.
 
 The broker also owns the presentation text on the create side: a `create`
 request carries only structured fields (workspace id, optional goal id, risk
@@ -109,11 +113,12 @@ directory or write the environment file, and that a non-member account is refuse
 connect; it does not run an interactive `decide`, so it does not prove the
 multi-uid secret-prompt/dialog path. Packaging and the enrollment helper do not
 check any acceptance box below by themselves: no test proves separate-uid
-separation end to end, and neither approval port is wired.
+separation end to end; the create-side port is opt-in only and the execution port
+is unwired.
 
 ## Recommendation
 
-1. Wire neither approval port. The current safety story — "no live authority, no execution path" — stays true until the checklist below is met.
+1. Keep the execution port unwired. The current safety story — "no live execution authority" — stays true until the checklist below is met; the opt-in create-side port only records pending requests.
 2. Treat the approval broker (option 1) as a prerequisite issue of its own: broker process, owned store, decision UI, and a narrow IPC contract that returns only a decision for an exact `approvalId` + fingerprint.
 3. Wire the ports only after the broker can refuse a caller-supplied `DISPLAY`/pty/credential path by construction, and after a test proves a same-uid caller cannot create, decide or rewrite a grant.
 4. Do not weaken the existing controls while waiting: TTY requirement, enrolled secret, native dialog, workspace-scoped rows, single-use consume, goal-liveness spend fence and the terminal sweeps stay as they are.

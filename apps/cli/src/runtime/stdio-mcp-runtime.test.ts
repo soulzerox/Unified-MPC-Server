@@ -59,6 +59,7 @@ beforeEach(() => {
 afterEach(async () => {
   delete process.env.TUNNEL_CLIENT_PROFILE_DIR;
   delete process.env.UNIFIED_MPC_CHECKPOINT_KEY_BASE64;
+  delete process.env.UNIFIED_MPC_APPROVAL_BROKER_SOCKET;
   await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, {
     recursive: true,
     force: true,
@@ -68,6 +69,36 @@ afterEach(async () => {
 });
 
 describe('stdio MCP runtime', () => {
+  it('wires the broker-backed create port only for an absolute configured socket path', async () => {
+    const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-approval-port-data-'));
+    const rootPath = await mkdtemp(path.join(os.tmpdir(), 'unified-approval-port-root-'));
+    temporaryRoots.push(dataPath, rootPath);
+    const project = { id: 'approval-port-project', displayName: 'Approval port', rootPath, realRootPath: rootPath, createdAt: '2026-10-01T00:00:00.000Z' };
+    const db = new SqliteDatabase(path.join(dataPath, 'unified-mpc.sqlite'));
+    await new SqliteWorkspaceRepository(db).insert(project);
+    const previous = process.env.UNIFIED_MPC_APPROVAL_BROKER_SOCKET;
+    try {
+      delete process.env.UNIFIED_MPC_APPROVAL_BROKER_SOCKET;
+      const unwired = createStdioMcpRuntime(dataPath, project);
+      expect(unwired.approvalRequestCreationPort).toBeUndefined();
+      await unwired.close();
+
+      process.env.UNIFIED_MPC_APPROVAL_BROKER_SOCKET = path.join(dataPath, 'approvals.sock');
+      const wired = createStdioMcpRuntime(dataPath, project);
+      expect(wired.approvalRequestCreationPort).toBeDefined();
+      await wired.close();
+
+      process.env.UNIFIED_MPC_APPROVAL_BROKER_SOCKET = 'relative/approvals.sock';
+      const ignored = createStdioMcpRuntime(dataPath, project);
+      expect(ignored.approvalRequestCreationPort).toBeUndefined();
+      await ignored.close();
+    } finally {
+      if (previous === undefined) delete process.env.UNIFIED_MPC_APPROVAL_BROKER_SOCKET;
+      else process.env.UNIFIED_MPC_APPROVAL_BROKER_SOCKET = previous;
+      db.close();
+    }
+  });
+
   it('refuses structural indexing through a symlink that escapes the registered workspace', async () => {
     const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-index-data-'));
     const rootPath = await mkdtemp(path.join(os.tmpdir(), 'unified-index-root-'));

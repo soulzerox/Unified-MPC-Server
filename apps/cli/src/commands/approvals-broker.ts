@@ -4,6 +4,7 @@ import { createConnection, createServer, type Server, type Socket } from 'node:n
 import path from 'node:path';
 import {
   appError,
+  computeApprovalActionFingerprint,
   err,
   evaluateApprovalOperatorSecret,
   isActionFingerprint,
@@ -13,7 +14,8 @@ import {
   type ApprovalRiskCategory,
   type Result,
 } from '@unified-mpc/domain';
-import { MAX_APPROVAL_TTL_MS, type ApprovalIdentityRefusalReason, type ApprovalRequestService } from '@unified-mpc/application';
+import { MAX_APPROVAL_TTL_MS, type ApprovalIdentityRefusalReason, type ApprovalRequestService, type CreatedApprovalRequest } from '@unified-mpc/application';
+import type { ApprovalRequestCreationPort } from '@unified-mpc/mcp-server';
 import type { PolicyRequest } from '@unified-mpc/permissions';
 
 /**
@@ -838,6 +840,37 @@ function isBrokerId(value: unknown): value is string {
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
+}
+
+/**
+ * Broker-backed create-side port. The ToolRegistry creation seam receives a
+ * frozen action, scope and TTL; the broker owns the id and the presentation
+ * summaries, so only protocol fields are sent. The returned fingerprint is
+ * derived locally from the same frozen action the caller retries at spend time.
+ */
+export function createApprovalBrokerCreationPort(socketPath: string): ApprovalRequestCreationPort {
+  return {
+    requestApproval: async (input): Promise<CreatedApprovalRequest | null> => {
+      let actionFingerprint: string;
+      try {
+        actionFingerprint = computeApprovalActionFingerprint(input.frozenAction);
+      } catch {
+        return null;
+      }
+      const response = await callApprovalBroker(socketPath, {
+        op: 'create',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        workspaceId: input.workspaceId,
+        ...(input.goalId === undefined ? {} : { goalId: input.goalId }),
+        category: input.category,
+        frozenAction: input.frozenAction,
+        scope: input.scope,
+        ttlMs: input.ttlMs,
+      });
+      if (!response.ok || !response.value.ok || response.value.op !== 'create') return null;
+      return { approvalId: response.value.approvalId, actionFingerprint };
+    },
+  };
 }
 
 /**

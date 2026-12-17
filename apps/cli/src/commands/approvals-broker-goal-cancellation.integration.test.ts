@@ -2,8 +2,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ApprovalRequestService, GoalContinuationService, type FileActor } from '@unified-mpc/application';
+import { ApprovalRequestService, GoalContinuationService, isLiveApprovalGoalStatus, type FileActor } from '@unified-mpc/application';
 import { canonicalJsonStringify, fingerprintCanonicalJson } from '@unified-mpc/domain';
+import type { PolicyRequest } from '@unified-mpc/permissions';
 import {
   SqliteApprovalRequestRepository,
   SqliteDatabase,
@@ -51,7 +52,15 @@ describe('broker-created goal-bound approvals (#19 §13)', () => {
       // Mirror the CLI: the broker adapter and the goal runtime hold separate
       // ApprovalRequestService instances over the same SQLite store.
       const cliApprovals = new ApprovalRequestService(approvals);
-      const runtimeApprovals = new ApprovalRequestService(approvals);
+      const runtimeApprovals = new ApprovalRequestService(approvals, {
+        goalLiveness: {
+          async isGoalLive(targetWorkspaceId, targetGoalId): Promise<boolean> {
+            const goal = await goals.getById(targetGoalId);
+            return goal !== null && goal.workspaceId === targetWorkspaceId
+              && isLiveApprovalGoalStatus(goal.status);
+          },
+        },
+      });
       const goalService = new GoalContinuationService(workspaces, goals, {
         now,
         scheduledContinuations: goals,
@@ -130,6 +139,13 @@ describe('broker-created goal-bound approvals (#19 §13)', () => {
         .toEqual([pending.approvalId, approved.approvalId].sort());
       expect((await approvals.getById(pending.approvalId))?.state).toBe('cancelled');
       expect((await approvals.getById(approved.approvalId))?.state).toBe('cancelled');
+      const spendAttempt = await runtimeApprovals.executeApproved(
+        approved.approvalId,
+        frozenActionFor('dist/b.js'),
+        scopeFor('dist/b.js') as PolicyRequest,
+        nowMs,
+      );
+      expect(spendAttempt).toEqual({ ok: false, reason: 'not-approved' });
       const pendingAfter = await answerApprovalBrokerLine(JSON.stringify({
         op: 'listPending',
         version: APPROVAL_BROKER_PROTOCOL_VERSION,

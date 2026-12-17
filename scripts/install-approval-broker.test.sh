@@ -78,8 +78,15 @@ set -euo pipefail
 printf 'systemctl %s\n' "$*" >> "$FAKE_COMMAND_LOG"
 start_service() {
   if [[ "${FAKE_SYSTEMCTL_FAIL:-}" == "active" ]]; then
-    rm -f "$FAKE_STATE_DIR/active"
-    return 1
+    if [[ "${FAKE_SYSTEMCTL_FAIL_ONCE:-0}" == "1" && ! -f "$FAKE_STATE_DIR/failed-once" ]]; then
+      touch "$FAKE_STATE_DIR/failed-once"
+      rm -f "$FAKE_STATE_DIR/active"
+      return 1
+    fi
+    if [[ "${FAKE_SYSTEMCTL_FAIL_ONCE:-0}" != "1" ]]; then
+      rm -f "$FAKE_STATE_DIR/active"
+      return 1
+    fi
   fi
   touch "$FAKE_STATE_DIR/active"
   if [[ -n "${FAKE_SOCKET_PATH:-}" && "${FAKE_SYSTEMCTL_FAIL:-}" != "socket" ]]; then
@@ -128,6 +135,10 @@ setup_scenario() {
   chmod +x "$scenario/node-bin"
 }
 
+make_socket() {
+  node -e 'const net=require("node:net");const s=net.createServer();s.listen(process.argv[1],()=>process.exit(0));' "$1"
+}
+
 broker_env() {
   PATH="$fake_bin:$PATH" \
   FAKE_COMMAND_LOG="$scenario/log" \
@@ -135,6 +146,7 @@ broker_env() {
   FAKE_SOCKET_PATH="$scenario/run/unified-mpc-approval/approvals.sock" \
   FAKE_FAIL="${FAKE_FAIL:-}" \
   FAKE_SYSTEMCTL_FAIL="${FAKE_SYSTEMCTL_FAIL:-}" \
+  FAKE_SYSTEMCTL_FAIL_ONCE="${FAKE_SYSTEMCTL_FAIL_ONCE:-0}" \
   UNIFIED_MPC_BROKER_SOCKET_DIR="${UNIFIED_MPC_BROKER_SOCKET_DIR:-$scenario/run/unified-mpc-approval}" \
   UNIFIED_MPC_BROKER_DATA_DIR="${UNIFIED_MPC_BROKER_DATA_DIR:-$scenario/var/lib/unified-mpc-approval}" \
   UNIFIED_MPC_BROKER_CONFIG_DIR="${UNIFIED_MPC_BROKER_CONFIG_DIR:-$scenario/etc/unified-mpc}" \
@@ -171,8 +183,8 @@ grep -Fq "UNIFIED_MPC_DATA_PATH=$scenario/var/lib/unified-mpc-approval" "$scenar
 unit="$scenario/etc/systemd/system/unified-mpc-approval-broker.service"
 grep -Fq 'User=unified-mpc-broker' "$unit"
 grep -Fq 'Group=unified-mpc-approval' "$unit"
-grep -Fq 'RuntimeDirectory=unified-mpc-approval' "$unit"
-grep -Fq 'RuntimeDirectoryMode=0750' "$unit"
+! grep -Fq 'RuntimeDirectory=' "$unit"
+! grep -Fq 'RuntimeDirectoryMode=' "$unit"
 grep -Fq "ExecStart=$scenario/node-bin $scenario/runtime/apps/cli/dist/index.js approvals broker --socket $scenario/run/unified-mpc-approval/approvals.sock --allow-caller-group" "$unit"
 grep -Fq "ReadWritePaths=$scenario/run/unified-mpc-approval $scenario/var/lib/unified-mpc-approval" "$unit"
 grep -Fq 'BindReadOnlyPaths=-/tmp/.X11-unix' "$unit"
@@ -198,6 +210,22 @@ broker_env bash "$uninstall_subject" >/dev/null
 ! grep -Eq 'systemctl (disable|daemon-reload|stop|restart|enable)' "$scenario/log"
 ! grep -Fq 'userdel' "$scenario/log"
 ! grep -Fq 'groupdel' "$scenario/log"
+
+# 2b. Uninstall refuses a regular file at the socket path before removing anything.
+setup_scenario "uninstall-nonsocket-socket-path"
+mkdir -p "$scenario/run/unified-mpc-approval" "$scenario/var/lib/unified-mpc-approval" "$scenario/etc/unified-mpc" "$scenario/etc/systemd/system"
+printf 'not a socket\n' > "$scenario/run/unified-mpc-approval/approvals.sock"
+printf 'unit\n' > "$scenario/etc/systemd/system/unified-mpc-approval-broker.service"
+set +e
+out="$(broker_env bash "$uninstall_subject" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -eq 2 ]]
+grep -Fq "CONFIG_INVALID: socket path is not a socket: $scenario/run/unified-mpc-approval/approvals.sock" <<<"$out"
+[[ "$(cat "$scenario/run/unified-mpc-approval/approvals.sock")" == "not a socket" ]]
+[[ -d "$scenario/var/lib/unified-mpc-approval" ]]
+[[ -f "$scenario/etc/systemd/system/unified-mpc-approval-broker.service" ]]
+! grep -Fq 'systemctl' "$scenario/log"
 
 # 3. A service that fails to become active rolls back everything this install created.
 setup_scenario "rollback-active"
@@ -295,7 +323,7 @@ grep -Fxq 'systemctl enable unified-mpc-approval-broker.service' "$scenario/log"
 # 10. Uninstall refuses a symlinked target before removing anything.
 setup_scenario "uninstall-symlink-parent"
 mkdir -p "$scenario/run/unified-mpc-approval" "$scenario/etc/systemd/system"
-touch "$scenario/run/unified-mpc-approval/approvals.sock"
+make_socket "$scenario/run/unified-mpc-approval/approvals.sock"
 printf 'unit\n' > "$scenario/etc/systemd/system/unified-mpc-approval-broker.service"
 ln -s "$scenario/elsewhere" "$scenario/etc/unified-mpc"
 set +e
@@ -325,7 +353,7 @@ grep -Fq 'traverses a symlink' <<<"$install_link_out"
 # 12. Uninstall refuses a symlinked unit file before removing anything.
 setup_scenario "uninstall-symlink-unit"
 mkdir -p "$scenario/run/unified-mpc-approval" "$scenario/etc/systemd/system" "$scenario/elsewhere"
-touch "$scenario/run/unified-mpc-approval/approvals.sock"
+make_socket "$scenario/run/unified-mpc-approval/approvals.sock"
 printf 'target\n' > "$scenario/elsewhere/target.service"
 ln -s "$scenario/elsewhere/target.service" "$scenario/etc/systemd/system/unified-mpc-approval-broker.service"
 set +e
@@ -339,13 +367,13 @@ grep -Fq 'traverses a symlink' <<<"$uninstall_link_out"
 ! grep -Fq 'systemctl' "$scenario/log"
 
 # 13. A failed install over a preexisting active unit stops it first, restores
-# the old unit and re-enables it.
+# the old unit, re-enables it and restarts it so it is active again.
 setup_scenario "rollback-existing-active"
 mkdir -p "$scenario/etc/systemd/system"
 printf 'old unit\n' > "$scenario/etc/systemd/system/unified-mpc-approval-broker.service"
 touch "$scenario/state/enabled" "$scenario/state/active"
 set +e
-rollback_out="$(FAKE_SYSTEMCTL_FAIL=active broker_env bash "$install_subject" 2>&1)"
+rollback_out="$(FAKE_SYSTEMCTL_FAIL=active FAKE_SYSTEMCTL_FAIL_ONCE=1 broker_env bash "$install_subject" 2>&1)"
 rollback_rc=$?
 set -e
 [[ "$rollback_rc" -eq 5 ]]
@@ -353,6 +381,8 @@ grep -Fxq 'systemctl stop unified-mpc-approval-broker.service' "$scenario/log"
 grep -Fxq 'systemctl enable unified-mpc-approval-broker.service' "$scenario/log"
 [[ "$(cat "$scenario/etc/systemd/system/unified-mpc-approval-broker.service")" == "old unit" ]]
 [[ -e "$scenario/state/enabled" ]]
+[[ -e "$scenario/state/active" ]]
+[[ "$(grep -Fxc 'systemctl restart unified-mpc-approval-broker.service' "$scenario/log")" -eq 2 ]]
 
 # 14. A custom entrypoint is written into the installed unit.
 setup_scenario "custom-entrypoint"
@@ -363,7 +393,8 @@ grep -Fq "ExecStart=$scenario/node-bin $scenario/custom-entry.js approvals broke
 # 15. Uninstall aborts with nothing removed when the service cannot be disabled.
 setup_scenario "uninstall-disable-fails"
 mkdir -p "$scenario/run/unified-mpc-approval" "$scenario/var/lib/unified-mpc-approval" "$scenario/etc/unified-mpc" "$scenario/etc/systemd/system"
-touch "$scenario/run/unified-mpc-approval/approvals.sock" "$scenario/etc/unified-mpc/approval-broker.env" "$scenario/state/user" "$scenario/state/group"
+make_socket "$scenario/run/unified-mpc-approval/approvals.sock"
+touch "$scenario/etc/unified-mpc/approval-broker.env" "$scenario/state/user" "$scenario/state/group"
 printf 'unit\n' > "$scenario/etc/systemd/system/unified-mpc-approval-broker.service"
 set +e
 out="$(FAKE_SYSTEMCTL_FAIL=disable broker_env bash "$uninstall_subject" 2>&1)"

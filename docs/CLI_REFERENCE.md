@@ -1417,10 +1417,14 @@ surface only: neither approval port is installed in any production runtime, so a
 request created through it and a decision recorded through it still decide nothing
 beyond the stored record and never execute. The protocol is versioned and closed:
 
-- `create` freezes one request (workspace, risk category, frozen action, policy
-  scope, the three plain-language summaries, optional TTL) and returns its id and
-  deadline; the default TTL is 15 minutes and no TTL may exceed 24 hours, and each
-  summary is capped at the store's own 2048-character bound;
+- `create` freezes one request (workspace, optional goal id `goalId` capped at
+  128 characters, risk category, frozen action, policy scope, the three
+  plain-language summaries, optional TTL) and returns its id and deadline; the
+  default TTL is 15 minutes and no TTL may exceed 24 hours, and each summary is
+  capped at the store's own 2048-character bound. A `goalId` is stored on the
+  approval row, so goal-terminal cancellation and the spend-side goal-liveness
+  fence cover a broker-created request the same way as a CLI-created one; any
+  unexpected field on `create` is refused as `malformed-request`;
 - `listPending` and `history` are the read side, scoped to one workspace, mirroring
   the `list` and `history` commands;
 - `decide` names only `approvalId`, `actionFingerprint` and `decision`
@@ -1474,8 +1478,8 @@ at 64 KiB of UTF-8, so a multi-byte script cannot reach three times the bound; l
 pipelined on one connection are answered in arrival order, and each connection is
 request/response with no retry, so a lost reply cannot become a second decision.
 
-A refusal is one of `malformed-request` (unparseable, out of bounds, or a decide
-line carrying an unexpected field), `unknown-operation` (anything outside the four
+A refusal is one of `malformed-request` (unparseable, out of bounds, or a create or
+decide line carrying an unexpected field), `unknown-operation` (anything outside the four
 operations), `create-refused` (the store did not record the request — a deadline it
 rejects, an action or scope that cannot be canonicalised, a `createPending` that
 returned false such as an unknown workspace or a duplicate id, or a write that

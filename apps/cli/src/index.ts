@@ -2401,6 +2401,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
           const record = await getApprovalService().requestApproval({
             id: randomUUID(),
             workspaceId: request.workspaceId,
+            ...(request.goalId === undefined ? {} : { goalId: request.goalId }),
             category: request.category,
             frozenAction: request.frozenAction,
             // The policy scope is revalidated at spend time (`isWithinApprovedScope`)

@@ -44,10 +44,13 @@ import { MAX_APPROVAL_TTL_MS, type ApprovalIdentityRefusalReason } from '@unifie
  * credential never leaves this process. No `spend` or `execute` operation
  * exists, and error text never echoes the frozen action or the credential.
  *
- * What this does not yet include: the installed Linux service has no operator
- * desktop session, so its secret prompt and decision dialog are unavailable
- * under systemd until that wiring slice lands. A broker missing the credential,
- * the secret prompt port, or the dialog port refuses accordingly.
+ * What this does not yet include: the installed Linux service has no desktop
+ * session of its own. The installer can load an allowlisted operator session
+ * environment (`UNIFIED_MPC_BROKER_SESSION_ENV_FILE`), and the unit exposes
+ * the host X11 socket; without that configured session and display access its
+ * secret prompt and decision dialog stay unavailable and `decide` refuses. A
+ * broker missing the credential, the secret prompt port, or the dialog port
+ * refuses accordingly.
  *
  * What this cannot prove on its own: that a same-uid caller is a different
  * principal. Here both ends are the same uid by construction, so the tests

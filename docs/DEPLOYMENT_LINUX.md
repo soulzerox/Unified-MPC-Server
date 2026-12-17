@@ -502,7 +502,7 @@ sudo install -m 0600 -o unified-mpc-broker -g unified-mpc-approval \
   "$HOME/.Xauthority" /var/lib/unified-mpc-approval/xauthority
 ```
 
-On Wayland, set `WAYLAND_DISPLAY=wayland-0`, `XDG_RUNTIME_DIR=/run/user/<operator-uid>` and `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/<operator-uid>/bus` instead of `DISPLAY`/`XAUTHORITY`, and grant the broker uid access to the runtime directory sockets (for example with a `setfacl` entry for `unified-mpc-broker` on the runtime directory, `wayland-0` and `bus`). The unit keeps `PrivateTmp=true` and bind-mounts the host `/tmp/.X11-unix` read-only for X11. Then pass the file on install or reinstall:
+The installed unit supports X11 only as shipped: it keeps `PrivateTmp=true` and bind-mounts the host `/tmp/.X11-unix` read-only. Wayland is not usable with the unit as installed because `ProtectHome=true` also makes `/run/user` inaccessible and empty inside the service namespace, so filesystem ACLs on `wayland-0` or the session bus cannot expose them. A Wayland operator would need to add a unit override (for example a drop-in bind mount for the operator's `/run/user/<operator-uid>`), set `WAYLAND_DISPLAY=wayland-0`, `XDG_RUNTIME_DIR=/run/user/<operator-uid>` and `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/<operator-uid>/bus`, and grant the broker uid access to those sockets; the installer does neither. Then pass the file on install or reinstall:
 
 ```bash
 sudo env UNIFIED_MPC_BROKER_SESSION_ENV_FILE=/etc/unified-mpc/approval-broker-session.env \

@@ -1,5 +1,5 @@
 import { mkdtemp, chmod, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { createConnection } from 'node:net';
+import { createConnection, createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +19,7 @@ import {
   buildBrokerApprovalSummaries,
   callApprovalBroker,
   parseApprovalBrokerRequest,
+  parseApprovalBrokerResponse,
   startApprovalBrokerServer,
   type ApprovalBrokerService,
 } from './approvals-broker.js';
@@ -1047,6 +1048,125 @@ describe('startApprovalBrokerServer', () => {
       expect(created.ok && created.value.ok).toBe(true);
     } finally {
       await started.value.close();
+    }
+  });
+});
+
+describe('parseApprovalBrokerResponse', () => {
+  it('accepts the responses each operation can return', () => {
+    expect(parseApprovalBrokerResponse({ ok: true, op: 'create', approvalId: 'ap-1', expiresAt: 1_000 }, 'create'))
+      .toEqual({ ok: true, value: { ok: true, op: 'create', approvalId: 'ap-1', expiresAt: 1_000 } });
+    expect(parseApprovalBrokerResponse({
+      ok: true,
+      op: 'listPending',
+      pending: [{ requestId: 'ap-1', expiresAt: 1_000, summary: 'Deletes dist/a.js.' }],
+    }, 'listPending')).toEqual({
+      ok: true,
+      value: { ok: true, op: 'listPending', pending: [{ requestId: 'ap-1', expiresAt: 1_000, summary: 'Deletes dist/a.js.' }] },
+    });
+    expect(parseApprovalBrokerResponse({
+      ok: true,
+      op: 'history',
+      history: [{
+        requestId: 'ap-0',
+        state: 'denied',
+        category: 'DESTRUCTIVE_FILE',
+        effectSummary: 'Deletes dist/a.js.',
+        createdAt: 900,
+        decidedAt: 950,
+        consumedAt: null,
+      }],
+    }, 'history')).toEqual({
+      ok: true,
+      value: {
+        ok: true,
+        op: 'history',
+        history: [{
+          requestId: 'ap-0',
+          state: 'denied',
+          category: 'DESTRUCTIVE_FILE',
+          effectSummary: 'Deletes dist/a.js.',
+          createdAt: 900,
+          decidedAt: 950,
+          consumedAt: null,
+        }],
+      },
+    });
+    expect(parseApprovalBrokerResponse({ ok: true, op: 'decide', approvalId: 'ap-1', state: 'approved' }, 'decide'))
+      .toEqual({ ok: true, value: { ok: true, op: 'decide', approvalId: 'ap-1', state: 'approved' } });
+    expect(parseApprovalBrokerResponse({ ok: false, reason: 'dialog-declined' }, 'decide'))
+      .toEqual({ ok: true, value: { ok: false, reason: 'dialog-declined' } });
+  });
+
+  it('refuses replies whose shape or operation does not match the request', () => {
+    const invalid = (value: unknown, op: 'create' | 'listPending' | 'history' | 'decide'): boolean => {
+      const parsed = parseApprovalBrokerResponse(value, op);
+      return !parsed.ok && parsed.error.code === 'INTERNAL_ERROR';
+    };
+    expect(invalid(null, 'create')).toBe(true);
+    expect(invalid([], 'create')).toBe(true);
+    expect(invalid({ ok: 'yes', op: 'create' }, 'create')).toBe(true);
+    expect(invalid({ ok: true, op: 'decide', approvalId: 'ap-1', state: 'approved' }, 'create')).toBe(true);
+    expect(invalid({ ok: true, op: 'create', approvalId: 'ap-1' }, 'create')).toBe(true);
+    expect(invalid({ ok: true, op: 'create', expiresAt: 1_000 }, 'create')).toBe(true);
+    expect(invalid({ ok: true, op: 'create', approvalId: 'ap-1', expiresAt: Number.NaN }, 'create')).toBe(true);
+    expect(invalid({ ok: true, op: 'listPending' }, 'listPending')).toBe(true);
+    expect(invalid({ ok: true, op: 'listPending', pending: [{ requestId: 'ap-1', expiresAt: 1_000 }] }, 'listPending')).toBe(true);
+    expect(invalid({ ok: true, op: 'history', history: [{ requestId: 'ap-0' }] }, 'history')).toBe(true);
+    expect(invalid({ ok: true, op: 'decide', approvalId: 'ap-1', state: 'maybe' }, 'decide')).toBe(true);
+    expect(invalid({ ok: false, reason: 'made-up' }, 'decide')).toBe(true);
+    expect(invalid({ ok: false }, 'decide')).toBe(true);
+  });
+});
+
+describe('callApprovalBroker response validation', () => {
+  async function rawBroker(answer: string): Promise<{ socketPath: string; close: () => Promise<void> }> {
+    const { socketPath } = await socketDirectory();
+    const server = createServer((socket) => {
+      socket.setEncoding('utf8');
+      socket.once('data', () => socket.end(answer));
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    return {
+      socketPath,
+      close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    };
+  }
+
+  it('refuses a reply for another operation instead of returning it', async () => {
+    const broker = await rawBroker(`${JSON.stringify({ ok: true, op: 'decide', approvalId: 'ap-1', state: 'approved' })}\n`);
+    try {
+      const result = await callApprovalBroker(broker.socketPath, {
+        op: 'create',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        workspaceId: 'ws-1',
+        category: 'DESTRUCTIVE_FILE',
+        frozenAction: { tool: 'delete' },
+        scope: { action: 'delete' },
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.code).toBe('INTERNAL_ERROR');
+        expect(result.error.message).toContain('does not understand');
+      }
+    } finally {
+      await broker.close();
+    }
+  });
+
+  it('refuses an unreadable or malformed reply', async () => {
+    for (const answer of ['not-json\n', `${JSON.stringify({ ok: true, op: 'history' })}\n`]) {
+      const broker = await rawBroker(answer);
+      try {
+        const result = await callApprovalBroker(broker.socketPath, {
+          op: 'history',
+          version: APPROVAL_BROKER_PROTOCOL_VERSION,
+          workspaceId: 'ws-1',
+        });
+        expect(result.ok).toBe(false);
+      } finally {
+        await broker.close();
+      }
     }
   });
 });

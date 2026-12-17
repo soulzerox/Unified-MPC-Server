@@ -23,6 +23,7 @@ unit_source="$script_dir/$unit_name"
 node_bin="${UNIFIED_MPC_BROKER_NODE_BIN:-/usr/bin/node}"
 runtime_root="${UNIFIED_MPC_BROKER_RUNTIME_ROOT:-/opt/unified-mpc/current}"
 entrypoint="${UNIFIED_MPC_BROKER_ENTRYPOINT:-$runtime_root/apps/cli/dist/index.js}"
+session_env_file="${UNIFIED_MPC_BROKER_SESSION_ENV_FILE:-}"
 systemctl_bin="${UNIFIED_MPC_SYSTEMCTL_BIN:-systemctl}"
 
 fail() {
@@ -103,6 +104,9 @@ validate_mutable_path "unit file" "$unit_dir/$unit_name"
 validate_path "node binary" "$node_bin"
 validate_path "runtime root" "$runtime_root"
 validate_path "CLI entrypoint" "$entrypoint"
+if [[ -n "$session_env_file" ]]; then
+  validate_mutable_path "operator session environment file" "$session_env_file"
+fi
 
 runtime_directory_name="${socket_dir##*/}"
 if [[ -z "$runtime_directory_name" || "$runtime_directory_name" == "." || "$runtime_directory_name" == ".." || ! "$runtime_directory_name" =~ ^[A-Za-z0-9._-]+$ ]]; then
@@ -131,6 +135,37 @@ if [[ -e "$unit_dir/$unit_name" && ! -f "$unit_dir/$unit_name" ]]; then
 fi
 if [[ -e "$socket_path" && ! -S "$socket_path" ]]; then
   fail 2 "CONFIG_INVALID: socket path exists and is not a socket: $socket_path"
+fi
+
+session_env_allowed_keys=" DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS XDG_SESSION_TYPE XDG_CURRENT_DESKTOP LANG LC_ALL LC_CTYPE LC_MESSAGES TZ "
+declare -a session_env_lines=()
+if [[ -n "$session_env_file" ]]; then
+  if [[ ! -f "$session_env_file" || ! -r "$session_env_file" ]]; then
+    fail 2 "CONFIG_INVALID: operator session environment file is missing or unreadable: $session_env_file"
+  fi
+  declare -A session_env_seen=()
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" || "${line:0:1}" == '#' ]] && continue
+    if [[ "$line" != *=* ]]; then
+      fail 2 "CONFIG_INVALID: operator session environment line must be KEY=VALUE: $line"
+    fi
+    key="${line%%=*}"
+    value="${line#*=}"
+    if [[ "$session_env_allowed_keys" != *" $key "* ]]; then
+      fail 2 "CONFIG_INVALID: operator session environment key is not allowed: $key"
+    fi
+    if [[ -n "${session_env_seen[$key]:-}" ]]; then
+      fail 2 "CONFIG_INVALID: operator session environment key is duplicated: $key"
+    fi
+    if [[ -z "$value" || ${#value} -gt 1024 || ! "$value" =~ ^[A-Za-z0-9._:/@+=,-]+$ ]]; then
+      fail 2 "CONFIG_INVALID: operator session environment value for $key is empty, too long, or contains unsupported characters"
+    fi
+    session_env_seen[$key]=1
+    session_env_lines+=("$key=$value")
+  done < "$session_env_file"
+  if [[ ${#session_env_lines[@]} -eq 0 ]]; then
+    fail 2 "CONFIG_INVALID: operator session environment file contains no KEY=VALUE lines: $session_env_file"
+  fi
 fi
 
 work_dir="$(mktemp -d)"
@@ -269,10 +304,14 @@ if [[ -f "$unit_dir/$unit_name" ]]; then
   cp -- "$unit_dir/$unit_name" "$work_dir/unit.backup" || fail 4 "BACKUP_FAILED: could not back up existing $unit_dir/$unit_name"
 fi
 
-cat > "$work_dir/approval-broker.env" <<EOF
-# Installed by scripts/install-approval-broker.sh for $unit_name.
-UNIFIED_MPC_DATA_PATH=$data_dir
-EOF
+{
+  printf '# Installed by scripts/install-approval-broker.sh for %s.\n' "$unit_name"
+  printf 'UNIFIED_MPC_DATA_PATH=%s\n' "$data_dir"
+  if [[ ${#session_env_lines[@]} -gt 0 ]]; then
+    printf '# Operator desktop session for the broker-owned secret prompt and decision dialog.\n'
+    printf '%s\n' "${session_env_lines[@]}"
+  fi
+} > "$work_dir/approval-broker.env"
 env_written=1
 if ! install -m 0640 "$work_dir/approval-broker.env" "$env_file"; then
   fail 4 "CONFIG_WRITE_FAILED: could not install $env_file"

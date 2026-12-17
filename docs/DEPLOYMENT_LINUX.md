@@ -462,7 +462,7 @@ Defaults installed by the helper:
 | Unit environment file | `/etc/unified-mpc/approval-broker.env` | `root:unified-mpc-approval`, `0640` |
 | systemd unit | `/etc/systemd/system/unified-mpc-approval-broker.service` | `root:root`, `0644`, installed from `scripts/unified-mpc-approval-broker.service` |
 
-The unit runs `approvals broker --socket /run/unified-mpc-approval/approvals.sock --allow-caller-group` as `User=unified-mpc-broker`, `Group=unified-mpc-approval`, with `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `NoNewPrivileges=true`, and write access only to the socket and data directories. A nonstandard runtime location can be selected with `UNIFIED_MPC_BROKER_RUNTIME_ROOT` or `UNIFIED_MPC_BROKER_ENTRYPOINT` (and the node binary with `UNIFIED_MPC_BROKER_NODE_BIN`) when running the helper.
+The unit runs `approvals broker --socket /run/unified-mpc-approval/approvals.sock --allow-caller-group` as `User=unified-mpc-broker`, `Group=unified-mpc-approval`, with `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `NoNewPrivileges=true`, `BindReadOnlyPaths=-/tmp/.X11-unix`, and write access only to the socket and data directories. A nonstandard runtime location can be selected with `UNIFIED_MPC_BROKER_RUNTIME_ROOT` or `UNIFIED_MPC_BROKER_ENTRYPOINT` (and the node binary with `UNIFIED_MPC_BROKER_NODE_BIN`) when running the helper. The optional `UNIFIED_MPC_BROKER_SESSION_ENV_FILE=<absolute path>` selects an operator-provided desktop-session file whose allowlisted `KEY=VALUE` lines (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP`, `LANG`, `LC_ALL`, `LC_CTYPE`, `LC_MESSAGES`, `TZ`) are copied into the managed `approval-broker.env`; the helper refuses malformed, duplicate, unknown or unsafe lines before creating any account or directory.
 
 Add every uid that runs the agent-side runtime to the shared group, then start a fresh login session for that user so the supplementary group is present:
 
@@ -488,6 +488,29 @@ sudo bash scripts/enroll-approval-broker-operator.sh
 
 The broker reads `approvals.operator_credential.v1` from its own `0700` data directory, which the operator uid cannot write, so this helper runs the installed `approvals enroll` as `unified-mpc-broker` with `UNIFIED_MPC_DATA_PATH` set to that directory and the caller's terminal attached for the hidden secret prompts. It validates the broker account and data directory first (no symlink, owned by the broker uid, mode `0700`) and refuses otherwise. The same overrides as the install helper select a nondefault layout: `UNIFIED_MPC_BROKER_USER`, `UNIFIED_MPC_BROKER_DATA_DIR`, `UNIFIED_MPC_BROKER_NODE_BIN`, `UNIFIED_MPC_BROKER_RUNTIME_ROOT` or `UNIFIED_MPC_BROKER_ENTRYPOINT`.
 
+The installed service has no desktop session of its own, so until the operator provisions one its broker-owned secret prompt and decision dialog are unavailable and `decide` refuses. To let the broker show them in an operator desktop session, write the session variables to a root-readable file, for example `/etc/unified-mpc/approval-broker-session.env`:
+
+```bash
+DISPLAY=:0
+XAUTHORITY=/var/lib/unified-mpc-approval/xauthority
+```
+
+On X11, copy the operator's authority cookie to a path the broker can read outside its home directory (the unit keeps `ProtectHome=true`), owned by the broker and not readable by the caller group:
+
+```bash
+sudo install -m 0600 -o unified-mpc-broker -g unified-mpc-approval \
+  "$HOME/.Xauthority" /var/lib/unified-mpc-approval/xauthority
+```
+
+On Wayland, set `WAYLAND_DISPLAY=wayland-0`, `XDG_RUNTIME_DIR=/run/user/<operator-uid>` and `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/<operator-uid>/bus` instead of `DISPLAY`/`XAUTHORITY`, and grant the broker uid access to the runtime directory sockets (for example with a `setfacl` entry for `unified-mpc-broker` on the runtime directory, `wayland-0` and `bus`). The unit keeps `PrivateTmp=true` and bind-mounts the host `/tmp/.X11-unix` read-only for X11. Then pass the file on install or reinstall:
+
+```bash
+sudo env UNIFIED_MPC_BROKER_SESSION_ENV_FILE=/etc/unified-mpc/approval-broker-session.env \
+  bash scripts/install-approval-broker.sh
+```
+
+The helper copies only the allowlisted session keys into the managed environment file and does not discover or grant desktop access itself. Reinstalling without the variable drops the session lines from the managed file, so pass it again when reinstalling. The source file is operator-owned and is not removed by uninstall.
+
 Uninstall stops and removes the unit, removes the socket and both broker-owned directories (including approval state in the data directory), removes the environment file, and deletes the broker uid and shared group. It validates every target before removing anything, so a symlinked or non-directory target aborts the uninstall with nothing changed; it also aborts without removing anything if systemd cannot stop and disable an installed unit (or reports the unit active while its unit file is missing). `groupdel` deletes a group even while caller users still list it as a supplementary group, so remove those memberships first if the caller accounts should keep working: `sudo gpasswd -d <caller-user> unified-mpc-approval`.
 
-This packaging slice remains installation only. `approvals broker` exposes `create`, `listPending`, `history` and a `decide` operation bound to one exact `approvalId` + `actionFingerprint`: the broker verifies the typed operator secret against the credential stored under `approvals.operator_credential.v1` in its own data directory through a broker-owned secret prompt, renders the stored request, shows it in a broker-owned decision dialog, and writes the decision only if that dialog confirms. A missing credential or an unavailable, mismatched or unusable secret is refused before any dialog or write. The installed systemd unit has no operator desktop session, so `decide` there currently refuses (for example `credential-unavailable`) instead of recording anything; operator enrollment now exists through `scripts/enroll-approval-broker-operator.sh`, and the installed decision surface remains a #1308 follow-up slice. There is still no `spend` or `execute`, and neither approval port is installed in any production runtime. The operator `approvals decide` command and its workspace database stay in the operator uid until then.
+This packaging slice remains installation only. `approvals broker` exposes `create`, `listPending`, `history` and a `decide` operation bound to one exact `approvalId` + `actionFingerprint`: the broker verifies the typed operator secret against the credential stored under `approvals.operator_credential.v1` in its own data directory through a broker-owned secret prompt, renders the stored request, shows it in a broker-owned decision dialog, and writes the decision only if that dialog confirms. A missing credential or an unavailable, mismatched or unusable secret is refused before any dialog or write. The installed systemd unit has no desktop session of its own; until the operator supplies one through `UNIFIED_MPC_BROKER_SESSION_ENV_FILE` and grants display access as above, `decide` there refuses (for example `credential-unavailable`) instead of recording anything. Operator enrollment exists through `scripts/enroll-approval-broker-operator.sh`. There is still no `spend` or `execute`, and neither approval port is installed in any production runtime. The operator `approvals decide` command and its workspace database stay in the operator uid until then.

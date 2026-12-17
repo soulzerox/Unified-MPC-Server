@@ -19,6 +19,9 @@ Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
+# Expose the host X11 socket inside the private /tmp so a configured operator
+# desktop session can show the broker-owned secret prompt and decision dialog.
+BindReadOnlyPaths=-/tmp/.X11-unix
 ProtectSystem=strict
 ProtectHome=true
 ProtectKernelTunables=true

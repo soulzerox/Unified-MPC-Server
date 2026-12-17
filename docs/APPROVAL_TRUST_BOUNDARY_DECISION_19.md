@@ -95,9 +95,15 @@ on its own. Linux packaging for the separate uid exists:
 as `unified-mpc-broker` in shared caller group `unified-mpc-approval`, and
 `scripts/install-approval-broker.sh` / `scripts/uninstall-approval-broker.sh`
 manage the accounts, broker-owned data and socket directories (`0700`/`0750`),
-environment file and unit with rollback on failed install. Packaging and the
-enrollment helper do not check any acceptance box below by themselves: no test
-proves separate-uid separation end to end, and neither approval port is wired.
+environment file and unit with rollback on failed install. An operator-run
+check, `scripts/verify-approval-broker-separation.sh` (run as root with
+`UNIFIED_MPC_BROKER_CALLER_USER`), verifies on the installed host that the
+caller can connect to the socket but cannot read or write the broker data
+directory or write the environment file, and that a non-member account is refused at
+connect; it does not run an interactive `decide`, so it does not prove the
+multi-uid secret-prompt/dialog path. Packaging and the enrollment helper do not
+check any acceptance box below by themselves: no test proves separate-uid
+separation end to end, and neither approval port is wired.
 
 ## Recommendation
 

@@ -5,7 +5,7 @@ import {
 } from './approval-request.js';
 
 /**
- * Plain-language presentation of one approval request (#19 §4, §5, §11).
+ * Plain-language presentation of one approval request (#19 §4, §5, §11, §23).
  *
  * The renderer is deliberately honest rather than persuasive: it only states
  * what the stored request actually records. Fields the request does not carry
@@ -14,26 +14,151 @@ import {
  * from the system-derived effect summary so a human never mistakes intent for
  * measured consequence.
  *
+ * Localization changes only the catalogue of prose around the record. The
+ * stored record, its frozen action, the action fingerprint, scope values,
+ * timestamps and the canonical `Approve <id>` / `Deny <id>` reply commands are
+ * byte-identical across locales, so a translation can never change what is
+ * approved and the decision parser keeps seeing the same protocol tokens.
+ *
  * This is presentation only. It grants nothing: the exact-action gate still
  * spends the record, and the reply lines it prints are interpreted by the
  * decision surface, never by the model.
  */
 
-const CATEGORY_EXPLANATIONS: Readonly<Record<ApprovalRiskCategory, string>> = {
-  SAFE_READ: 'Only reads information. This should not change anything.',
-  SAFE_BOUNDED_WRITE: 'Writes to a bounded, known target inside this project.',
-  BOUNDED_MUTATION: 'Changes files or state, limited to the scope shown below.',
-  DESTRUCTIVE_FILE: 'Permanently removes files or replaces their previous contents.',
-  DESTRUCTIVE_GIT: 'Rewrites Git history or discards Git-tracked working state.',
-  PERMISSION_CHANGE: 'Changes who or what is allowed to do something afterwards.',
-  PACKAGE_INSTALL: 'Adds, upgrades or removes installed software dependencies.',
-  SYSTEM_CONFIGURATION: 'Changes system configuration outside this project’s own files.',
-  NETWORK_MUTATION: 'Sends a change to a remote service over the network.',
-  EXTERNAL_SIDE_EFFECT: 'Causes a change outside this project that Unified cannot undo here.',
-  CREDENTIAL_OR_SECRET_ACCESS: 'Touches stored credentials or secret material.',
-  PRIVILEGED_SYSTEM: 'Runs with elevated (administrator-level) privileges.',
-  UNKNOWN_HIGH_RISK: 'Unified cannot fully predict what this will change, so it is treated as high risk.',
+export interface ApprovalPresentationMessages {
+  readonly title: (id: string) => string;
+  readonly whatWillHappen: string;
+  readonly whyIsNeeded: string;
+  readonly noRationale: string;
+  readonly rationale: (rationale: string) => string;
+  readonly whatMayBeAffected: string;
+  readonly risk: string;
+  readonly categoryExplanations: Readonly<Record<ApprovalRiskCategory, string>>;
+  readonly effectConfidence: string;
+  readonly noConfidenceLimits: string;
+  readonly canItBeUndone: string;
+  readonly noReversibility: string;
+  readonly undoPossible: (summary: string) => string;
+  readonly undoImpossible: (summary: string) => string;
+  readonly recovery: (recovery: string) => string;
+  readonly whatProtectionExists: string;
+  readonly noSafeguards: string;
+  readonly ifYouDoNotApprove: string;
+  readonly exactScope: string;
+  readonly tool: (target: string) => string;
+  readonly requestedBy: (id: string) => string;
+  readonly workspace: (id: string) => string;
+  readonly goal: (id: string) => string;
+  readonly actionFingerprint: (fingerprint: string) => string;
+  readonly requestedAt: (iso: string) => string;
+  readonly expiresAt: (iso: string) => string;
+  readonly grantingScope: string;
+}
+
+export interface ApprovalPresentationOptions {
+  /** Language tag such as `en`, `th` or `th-TH`. The base subtag picks the catalogue; unknown locales fall back to English. */
+  readonly locale?: string;
+}
+
+export const APPROVAL_PRESENTATION_MESSAGES_EN: ApprovalPresentationMessages = {
+  title: (id) => `Approval required — ${id}`,
+  whatWillHappen: 'What will happen?',
+  whyIsNeeded: 'Why is this needed?',
+  noRationale: 'The requesting agent did not record a reason for this action. Treat it as unjustified unless the effect above is obviously intended.',
+  rationale: (rationale) => `Reason requested by agent (not system-verified): ${rationale}`,
+  whatMayBeAffected: 'What may be affected?',
+  risk: 'Risk',
+  categoryExplanations: {
+    SAFE_READ: 'Only reads information. This should not change anything.',
+    SAFE_BOUNDED_WRITE: 'Writes to a bounded, known target inside this project.',
+    BOUNDED_MUTATION: 'Changes files or state, limited to the scope shown below.',
+    DESTRUCTIVE_FILE: 'Permanently removes files or replaces their previous contents.',
+    DESTRUCTIVE_GIT: 'Rewrites Git history or discards Git-tracked working state.',
+    PERMISSION_CHANGE: 'Changes who or what is allowed to do something afterwards.',
+    PACKAGE_INSTALL: 'Adds, upgrades or removes installed software dependencies.',
+    SYSTEM_CONFIGURATION: 'Changes system configuration outside this project’s own files.',
+    NETWORK_MUTATION: 'Sends a change to a remote service over the network.',
+    EXTERNAL_SIDE_EFFECT: 'Causes a change outside this project that Unified cannot undo here.',
+    CREDENTIAL_OR_SECRET_ACCESS: 'Touches stored credentials or secret material.',
+    PRIVILEGED_SYSTEM: 'Runs with elevated (administrator-level) privileges.',
+    UNKNOWN_HIGH_RISK: 'Unified cannot fully predict what this will change, so it is treated as high risk.',
+  },
+  effectConfidence: 'Effect confidence',
+  noConfidenceLimits: '- Unified recorded no effect-confidence limits for this action.',
+  canItBeUndone: 'Can it be undone?',
+  noReversibility: 'Unified has no recorded reversibility analysis for this action. Assume it cannot be undone unless you can recover the affected state yourself.',
+  undoPossible: (summary) => summary.length === 0 ? 'Undo: possible' : `Undo: possible — ${summary}`,
+  undoImpossible: (summary) => summary.length === 0 ? 'Undo: not possible' : `Undo: not possible — ${summary}`,
+  recovery: (recovery) => `Recovery: ${recovery}`,
+  whatProtectionExists: 'What protection exists?',
+  noSafeguards: 'Unified has no recorded safeguard (checkpoint, backup, isolation) for this action. Do not treat approving it as recoverable.',
+  ifYouDoNotApprove: 'If you do not approve',
+  exactScope: 'Exact scope',
+  tool: (target) => `- Tool: ${target}`,
+  requestedBy: (id) => `- Requested by: ${id}`,
+  workspace: (id) => `- Workspace: ${id}`,
+  goal: (id) => `- Goal: ${id}`,
+  actionFingerprint: (fingerprint) => `- Action fingerprint: ${fingerprint}`,
+  requestedAt: (iso) => `- Requested at: ${iso}`,
+  expiresAt: (iso) => `- Expires at: ${iso}`,
+  grantingScope: 'Approving allows exactly this frozen action, once. It does not grant broader permission, and a changed action needs a new request.',
 };
+
+export const APPROVAL_PRESENTATION_MESSAGES_TH: ApprovalPresentationMessages = {
+  title: (id) => `ต้องขออนุมัติ — ${id}`,
+  whatWillHappen: 'จะเกิดอะไรขึ้น?',
+  whyIsNeeded: 'ทำไมจึงต้องทำ?',
+  noRationale: 'เอเจนต์ผู้ขอไม่ได้บันทึกเหตุผลของการกระทำนี้ ให้ถือว่ายังไม่มีเหตุผลรองรับ เว้นแต่ผลกระทบข้างต้นจะชัดเจนว่าตรงตามเจตนา',
+  rationale: (rationale) => `เหตุผลที่เอเจนต์ระบุ (ระบบไม่ได้ตรวจสอบ): ${rationale}`,
+  whatMayBeAffected: 'อาจได้รับผลกระทบอะไร?',
+  risk: 'ความเสี่ยง',
+  categoryExplanations: {
+    SAFE_READ: 'อ่านข้อมูลเท่านั้น ไม่ควรเปลี่ยนสิ่งใด',
+    SAFE_BOUNDED_WRITE: 'เขียนไปยังเป้าหมายที่จำกัดและรู้จักภายในโปรเจกต์นี้',
+    BOUNDED_MUTATION: 'เปลี่ยนไฟล์หรือสถานะ โดยจำกัดอยู่ในขอบเขตด้านล่าง',
+    DESTRUCTIVE_FILE: 'ลบไฟล์อย่างถาวรหรือแทนที่เนื้อหาเดิม',
+    DESTRUCTIVE_GIT: 'เขียนประวัติ Git ใหม่หรือทิ้งสถานะที่ Git ติดตามอยู่',
+    PERMISSION_CHANGE: 'เปลี่ยนว่าใครหรือสิ่งใดได้รับอนุญาตให้ทำสิ่งใดหลังจากนี้',
+    PACKAGE_INSTALL: 'เพิ่ม อัปเกรด หรือลบแพ็กเกจซอฟต์แวร์ที่ติดตั้ง',
+    SYSTEM_CONFIGURATION: 'เปลี่ยนการตั้งค่าระบบนอกเหนือจากไฟล์ในโปรเจกต์นี้',
+    NETWORK_MUTATION: 'ส่งการเปลี่ยนแปลงไปยังบริการระยะไกลผ่านเครือข่าย',
+    EXTERNAL_SIDE_EFFECT: 'ก่อให้เกิดการเปลี่ยนแปลงนอกโปรเจกต์นี้ที่ Unified ไม่สามารถย้อนกลับได้ที่นี่',
+    CREDENTIAL_OR_SECRET_ACCESS: 'แตะข้อมูลรับรองหรือข้อมูลลับที่จัดเก็บไว้',
+    PRIVILEGED_SYSTEM: 'รันด้วยสิทธิ์ระดับผู้ดูแลระบบ',
+    UNKNOWN_HIGH_RISK: 'Unified ไม่สามารถคาดการณ์ผลกระทบทั้งหมดได้แน่ชัด จึงถือว่ามีความเสี่ยงสูง',
+  },
+  effectConfidence: 'ความเชื่อมั่นต่อผลกระทบ',
+  noConfidenceLimits: '- Unified ไม่ได้บันทึกข้อจำกัดความเชื่อมั่นต่อผลกระทบสำหรับการกระทำนี้',
+  canItBeUndone: 'ย้อนกลับได้หรือไม่?',
+  noReversibility: 'Unified ไม่มีการวิเคราะห์การย้อนกลับที่บันทึกไว้สำหรับการกระทำนี้ ให้ถือว่าย้อนกลับไม่ได้ เว้นแต่คุณสามารถกู้คืนสถานะที่ได้รับผลกระทบได้เอง',
+  undoPossible: (summary) => summary.length === 0 ? 'ย้อนกลับได้' : `ย้อนกลับได้ — ${summary}`,
+  undoImpossible: (summary) => summary.length === 0 ? 'ย้อนกลับไม่ได้' : `ย้อนกลับไม่ได้ — ${summary}`,
+  recovery: (recovery) => `วิธีกู้คืน: ${recovery}`,
+  whatProtectionExists: 'มีการป้องกันอะไรบ้าง?',
+  noSafeguards: 'Unified ไม่ได้บันทึกมาตรการป้องกัน (จุดตรวจ สำรองข้อมูล หรือการแยกสภาพแวดล้อม) สำหรับการกระทำนี้ อย่าถือว่าการอนุมัติสามารถย้อนกลับได้',
+  ifYouDoNotApprove: 'หากคุณไม่อนุมัติ',
+  exactScope: 'ขอบเขตที่แน่นอน',
+  tool: (target) => `- เครื่องมือ: ${target}`,
+  requestedBy: (id) => `- ผู้ขอ: ${id}`,
+  workspace: (id) => `- เวิร์กสเปซ: ${id}`,
+  goal: (id) => `- เป้าหมาย: ${id}`,
+  actionFingerprint: (fingerprint) => `- ลายนิ้วมือการกระทำ: ${fingerprint}`,
+  requestedAt: (iso) => `- ขอเมื่อ: ${iso}`,
+  expiresAt: (iso) => `- หมดอายุเมื่อ: ${iso}`,
+  grantingScope: 'การอนุมัติดำเนินการเฉพาะการกระทำที่ตรึงไว้ครั้งนี้เท่านั้น ไม่ได้ให้สิทธิ์ที่กว้างขึ้น และหากการกระทำเปลี่ยนไปจะต้องขออนุมัติใหม่',
+};
+
+const MESSAGES_BY_LOCALE: ReadonlyMap<string, ApprovalPresentationMessages> = new Map([
+  ['en', APPROVAL_PRESENTATION_MESSAGES_EN],
+  ['th', APPROVAL_PRESENTATION_MESSAGES_TH],
+]);
+
+/** Resolve the presentation catalogue for a language tag; unknown or absent locales use English. */
+export function resolveApprovalPresentationMessages(locale?: string): ApprovalPresentationMessages {
+  if (typeof locale !== 'string') return APPROVAL_PRESENTATION_MESSAGES_EN;
+  const base = locale.trim().toLowerCase().split(/[-_]/u)[0] ?? '';
+  return MESSAGES_BY_LOCALE.get(base) ?? APPROVAL_PRESENTATION_MESSAGES_EN;
+}
 
 interface ScopeFacts {
   readonly principal?: string;
@@ -158,29 +283,31 @@ function isoTimestamp(value: number, field: string): string {
  * Throws `TypeError` for a record that would not pass storage validation, so a
  * malformed record is never presented as if it were a real pending request.
  */
-export function renderApprovalPresentation(record: ApprovalRequestRecord): string {
-  const summary = renderApprovalSummary(record);
+export function renderApprovalPresentation(record: ApprovalRequestRecord, options: ApprovalPresentationOptions = {}): string {
+  const messages = resolveApprovalPresentationMessages(options.locale);
+  const summary = renderApprovalSummary(record, options);
   const scope = readScopeFacts(record.scopeJson);
   const target = scope.resource === undefined
     ? undefined
     : scope.action === undefined ? scope.resource : `${scope.resource} (${scope.action})`;
-  const lines: string[] = [summary, '', 'Exact scope'];
-  if (target !== undefined) lines.push(`- Tool: ${target}`);
-  if (scope.principal !== undefined) lines.push(`- Requested by: ${scope.principal}`);
-  lines.push(`- Workspace: ${scope.workspaceId ?? record.workspaceId}`);
-  if (record.goalId !== undefined) lines.push(`- Goal: ${record.goalId}`);
+  const lines: string[] = [summary, '', messages.exactScope];
+  if (target !== undefined) lines.push(messages.tool(target));
+  if (scope.principal !== undefined) lines.push(messages.requestedBy(scope.principal));
+  lines.push(messages.workspace(scope.workspaceId ?? record.workspaceId));
+  if (record.goalId !== undefined) lines.push(messages.goal(record.goalId));
   lines.push(
-    `- Action fingerprint: ${record.actionFingerprint}`,
-    `- Requested at: ${isoTimestamp(record.createdAt, 'requested')}`,
-    `- Expires at: ${isoTimestamp(record.expiresAt, 'expiry')}`,
+    messages.actionFingerprint(record.actionFingerprint),
+    messages.requestedAt(isoTimestamp(record.createdAt, 'requested')),
+    messages.expiresAt(isoTimestamp(record.expiresAt, 'expiry')),
     '',
-    // No label prefix. `parseApprovalDecisionReply` accepts only a whole bare
-    // command, so the printed line a human copies back must itself be the reply;
-    // `Approve: Approve <id>` is refused as `not-a-command`.
+    // No label prefix and never localized: `parseApprovalDecisionReply` accepts
+    // only a whole bare command, so the printed line a human copies back must
+    // itself be the canonical reply; `Approve: Approve <id>` is refused as
+    // `not-a-command`.
     `Approve ${record.id}`,
     `Deny ${record.id}`,
     '',
-    'Approving allows exactly this frozen action, once. It does not grant broader permission, and a changed action needs a new request.',
+    messages.grantingScope,
   );
   return lines.join('\n');
 }
@@ -194,10 +321,11 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord): strin
  * without handing a client the frozen action's identity or a reply command it
  * must never issue on the operator's behalf.
  */
-export function renderApprovalSummary(record: ApprovalRequestRecord): string {
+export function renderApprovalSummary(record: ApprovalRequestRecord, options: ApprovalPresentationOptions = {}): string {
   if (!isValidApprovalRequestRecord(record)) {
     throw new TypeError('approval presentation requires a valid approval request record');
   }
+  const messages = resolveApprovalPresentationMessages(options.locale);
   requireDisplayableId(record.id, 'request id');
   requireDisplayableId(record.workspaceId, 'workspace id');
   if (record.goalId !== undefined) requireDisplayableId(record.goalId, 'goal id');
@@ -218,47 +346,48 @@ export function renderApprovalSummary(record: ApprovalRequestRecord): string {
     recovery: record.reversibility.recovery === undefined ? undefined : toProse(record.reversibility.recovery),
   };
   const lines: string[] = [
-    `Approval required — ${record.id}`,
+    messages.title(record.id),
     '',
-    'What will happen?',
+    messages.whatWillHappen,
     toProse(record.effectSummary),
     '',
-    'Why is this needed?',
+    messages.whyIsNeeded,
     recordedRationale === undefined
-      ? 'The requesting agent did not record a reason for this action. Treat it as unjustified unless the effect above is obviously intended.'
-      : `Reason requested by agent (not system-verified): ${recordedRationale}`,
+      ? messages.noRationale
+      : messages.rationale(recordedRationale),
     '',
-    'What may be affected?',
+    messages.whatMayBeAffected,
     toProse(record.consequenceSummary),
   ];
   for (const entry of blastRadius) lines.push(`- ${entry}`);
   lines.push(
     '',
-    'Risk',
-    `${CATEGORY_EXPLANATIONS[record.category]} (${record.category})`,
+    messages.risk,
+    `${messages.categoryExplanations[record.category]} (${record.category})`,
     '',
-    'Effect confidence',
+    messages.effectConfidence,
     ...(uncertainty.length > 0
       ? uncertainty.map((entry) => `- ${entry}`)
-      : ['- Unified recorded no effect-confidence limits for this action.']),
+      : [messages.noConfidenceLimits]),
     '',
-    'Can it be undone?',
+    messages.canItBeUndone,
   );
   if (reversibility === undefined) {
-    lines.push('Unified has no recorded reversibility analysis for this action. Assume it cannot be undone unless you can recover the affected state yourself.');
+    lines.push(messages.noReversibility);
   } else {
-    const label = reversibility.canUndo ? 'Undo: possible' : 'Undo: not possible';
-    lines.push(reversibility.summary.length === 0 ? label : `${label} — ${reversibility.summary}`);
+    lines.push(reversibility.canUndo
+      ? messages.undoPossible(reversibility.summary)
+      : messages.undoImpossible(reversibility.summary));
     if (reversibility.recovery !== undefined && reversibility.recovery.length > 0) {
-      lines.push(`Recovery: ${reversibility.recovery}`);
+      lines.push(messages.recovery(reversibility.recovery));
     }
   }
-  lines.push('', 'What protection exists?');
+  lines.push('', messages.whatProtectionExists);
   if (safeguards.length > 0) {
     for (const entry of safeguards) lines.push(`- ${entry}`);
   } else {
-    lines.push('Unified has no recorded safeguard (checkpoint, backup, isolation) for this action. Do not treat approving it as recoverable.');
+    lines.push(messages.noSafeguards);
   }
-  lines.push('', 'If you do not approve', toProse(record.declineEffect));
+  lines.push('', messages.ifYouDoNotApprove, toProse(record.declineEffect));
   return lines.join('\n');
 }

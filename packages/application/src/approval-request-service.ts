@@ -8,6 +8,7 @@ import {
   parseApprovalDecisionReply,
   renderApprovalPresentation,
   renderApprovalSummary,
+  type ApprovalPresentationOptions,
   type ApprovalRequestRecord,
   type ApprovalRequestState,
   type ApprovalRequestStorePort,
@@ -119,6 +120,8 @@ export function isLiveApprovalGoalStatus(status: GoalStatus): boolean {
 export interface ApprovalRequestServiceOptions {
   readonly eventSink?: ApprovalLifecycleEventSink;
   readonly goalLiveness?: ApprovalGoalLivenessPort;
+  /** Language tag for rendered presentations (#19 §23). Presentation only: never alters the record, fingerprint or reply tokens. */
+  readonly presentationLocale?: string;
 }
 
 export interface DecideFromReplyInput {
@@ -457,7 +460,7 @@ export class ApprovalRequestService {
     if (!resolved.ok) return resolved;
     let presentation: string;
     try {
-      presentation = renderApprovalPresentation(resolved.record);
+      presentation = renderApprovalPresentation(resolved.record, this.presentationOptions());
     } catch {
       return { ok: false, reason: 'malformed-request' };
     }
@@ -603,8 +606,8 @@ export class ApprovalRequestService {
       let presentation: string;
       let summary: string;
       try {
-        presentation = renderApprovalPresentation(stored);
-        summary = renderApprovalSummary(stored);
+        presentation = renderApprovalPresentation(stored, this.presentationOptions());
+        summary = renderApprovalSummary(stored, this.presentationOptions());
       } catch {
         continue;
       }
@@ -742,6 +745,11 @@ export class ApprovalRequestService {
       await this.emitRecordEvent('expired', record, now);
     }
     return expiredIds;
+  }
+
+  private presentationOptions(): ApprovalPresentationOptions {
+    const locale = this.options.presentationLocale;
+    return locale === undefined ? {} : { locale };
   }
 
   private async emitRecordEvent(

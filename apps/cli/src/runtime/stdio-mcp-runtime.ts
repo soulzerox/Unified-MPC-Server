@@ -76,7 +76,7 @@ import {
   type ExtensionsService,
   type ManagedPolicyRepairReport,
 } from '@unified-mpc/extensions';
-import { ActivityTracker, RuntimeGoalManagedTaskStateReader, SharedActivitySnapshotLease, activityLogMaxBytes, composeActivitySinks, createFileActivitySink, createGoalWorktreeLedgerReader, currentSharedActivityOwner, DIRECT_PROCESS_TOOLS, isAgentSwarmTool, isCodexTaskTool, isDirectProcessTool, isDurableTaskTool, isWrappedProcessTool, WRAPPED_PROCESS_TOOLS, mcpActivityLogPath, type ActivitySink, type ActivitySinkEvent, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope, type WorkspaceScopeUnavailable } from '@unified-mpc/mcp-server';
+import { ActivityTracker, RuntimeGoalManagedTaskStateReader, SharedActivitySnapshotLease, activityLogMaxBytes, composeActivitySinks, createFileActivitySink, createGoalWorktreeLedgerReader, currentSharedActivityOwner, DIRECT_PROCESS_TOOLS, isAgentSwarmTool, isCodexTaskTool, isDirectProcessTool, isDurableTaskTool, isWrappedProcessTool, WRAPPED_PROCESS_TOOLS, mcpActivityLogPath, type ActivitySink, type ActivitySinkEvent, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope, type WorkspaceScopeUnavailable } from '@unified-mpc/mcp-server';
 import { permissionProfiles, type PermissionProfile, type PermissionProfileName } from '@unified-mpc/permissions';
 import {
   ThaiRagIndexJobStore,
@@ -164,7 +164,7 @@ import {
 import { parseRepositoryMergePoliciesSetting, parseRepositoryMergePolicySetting } from './merge-policy-settings.js';
 import { startPublishCredentialSweep } from './publish-credential-sweep.js';
 import { resolvePublishCredentialDeployment } from '../commands/publish-credential.js';
-import { createApprovalBrokerCreationPort } from '../commands/approvals-broker.js';
+import { createApprovalBrokerCreationPort, createApprovalBrokerExecutionPort } from '../commands/approvals-broker.js';
 import { DEFAULT_STRUCTURAL_REF } from '../commands/code-intelligence.js';
 import { resolveStructuralIdentity } from './structural-identity.js';
 import { structuralHolderForWorkspace } from './structural-holder.js';
@@ -189,10 +189,17 @@ export interface StdioMcpRuntime {
   readonly deferredSettlementRecorder: DeferredSettlementRecorder;
   /**
    * #19 create-side approval port, present only when an approval broker socket
-   * is explicitly configured (`UNIFIED_MPC_APPROVAL_BROKER_SOCKET`). No
-   * execution port is exposed: creating a pending request never spends it.
+   * is explicitly configured (`UNIFIED_MPC_APPROVAL_BROKER_SOCKET`). Creating a
+   * pending request never spends it.
    */
   readonly approvalRequestCreationPort?: ApprovalRequestCreationPort;
+  /**
+   * #19 consume-side approval port, present only when the same absolute
+   * `UNIFIED_MPC_APPROVAL_BROKER_SOCKET` is configured. Asks the broker to
+   * consume one approved grant by exact fingerprint; the frozen action stays
+   * in this runtime and is executed only after the broker answers ok.
+   */
+  readonly approvalExecutionPort?: ApprovalExecutionPort;
   readonly extensions: ExtensionsService;
   /**
    * #4 §4: one-shot repair of generated workspace policy artifacts that still
@@ -329,8 +336,9 @@ export interface StdioMcpRuntimeOptions {
   readonly githubMergeApi?: GitHubMergeApi;
   /**
    * Approval broker socket that opts this runtime into broker-backed approval
-   * creation. Defaults to `UNIFIED_MPC_APPROVAL_BROKER_SOCKET`; absent or not
-   * absolute leaves `approvalRequestCreationPort` unwired.
+   * creation and consumption. Defaults to `UNIFIED_MPC_APPROVAL_BROKER_SOCKET`;
+   * absent or not absolute leaves `approvalRequestCreationPort` and
+   * `approvalExecutionPort` unwired.
    */
   readonly approvalBrokerSocketPath?: string;
 }
@@ -1588,18 +1596,19 @@ export function createStdioMcpRuntime(
   // spend under a goal that has since gone terminal refuses instead of trusting
   // the row alone — cancellation is a sweep, so a request admitted just before it
   // could otherwise land after it.
+  const approvalGoalLiveness = {
+    async isGoalLive(workspaceId: string, goalId: string): Promise<boolean> {
+      const goal = await goalRepository.getById(goalId);
+      return goal !== null && goal.workspaceId === workspaceId
+        && isLiveApprovalGoalStatus(goal.status);
+    },
+  };
   const approvalRequestService = new ApprovalRequestService(new SqliteApprovalRequestRepository(database), {
     eventSink: createApprovalAuditEventSink(auditService, {
       actorId: 'approval-runtime',
       actorName: 'Unified Approval Runtime',
     }),
-    goalLiveness: {
-      async isGoalLive(workspaceId: string, goalId: string): Promise<boolean> {
-        const goal = await goalRepository.getById(goalId);
-        return goal !== null && goal.workspaceId === workspaceId
-          && isLiveApprovalGoalStatus(goal.status);
-      },
-    },
+    goalLiveness: approvalGoalLiveness,
   });
   const goalService = new GoalContinuationService(workspaceRepository, goalRepository, {
     scheduledContinuations: goalRepository,
@@ -2338,6 +2347,13 @@ export function createStdioMcpRuntime(
     && path.isAbsolute(approvalBrokerSocketPath)
     ? createApprovalBrokerCreationPort(approvalBrokerSocketPath)
     : undefined;
+  // #19: opt-in consume-side broker adapter, installed under the same absolute
+  // socket gate as the create side. Only the broker's ok lets the registry
+  // execute; absent or relative leaves the execution port unwired.
+  const approvalExecutionPort: ApprovalExecutionPort | undefined = approvalBrokerSocketPath !== undefined
+    && path.isAbsolute(approvalBrokerSocketPath)
+    ? createApprovalBrokerExecutionPort({ socketPath: approvalBrokerSocketPath, goalLiveness: approvalGoalLiveness })
+    : undefined;
   return {
     ...(options.runtimeAdmissionIdentity === undefined ? {} : { runtimeAdmissionIdentity: options.runtimeAdmissionIdentity }),
     services,
@@ -2349,6 +2365,7 @@ export function createStdioMcpRuntime(
     deferredHandleRecorder,
     deferredSettlementRecorder,
     ...(approvalRequestCreationPort === undefined ? {} : { approvalRequestCreationPort }),
+    ...(approvalExecutionPort === undefined ? {} : { approvalExecutionPort }),
     extensions,
     managedPolicyRepairReady,
     activityTracker,

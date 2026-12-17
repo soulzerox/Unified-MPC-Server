@@ -242,6 +242,7 @@ async function main(): Promise<void> {
     toolAvailabilitySnapshotProvider: () => runtime.toolAvailabilityService.snapshot(),
     toolAvailabilitySubscribe: (listener) => runtime.toolAvailabilityService.subscribe(listener),
     ...(runtime.approvalRequestCreationPort === undefined ? {} : { approvalRequestCreationPort: runtime.approvalRequestCreationPort }),
+    ...(runtime.approvalExecutionPort === undefined ? {} : { approvalExecutionPort: runtime.approvalExecutionPort }),
     // #766: the redacted reason for an internal exception only survives through
     // this sink; the parent runtime keeps the child's stderr tail for exactly
     // that purpose.

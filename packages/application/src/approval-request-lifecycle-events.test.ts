@@ -192,6 +192,49 @@ describe('approval lifecycle events (#19 §20)', () => {
     expect(events).toEqual([expect.objectContaining({ type: 'consumed', at: LATER, approvalId: 'ap-1', actionFingerprint: created.actionFingerprint })]);
   });
 
+  it('emits consumed through the broker fingerprint path and nothing on refusal', async () => {
+    const store = new MemoryStore();
+    const events: ApprovalLifecycleEvent[] = [];
+    const subject = service(store, events);
+    const created = await subject.requestApproval(createInput());
+    if (created === null) throw new Error('creation refused');
+    await subject.decideApproval('ap-1', 'approved', LATER);
+    events.length = 0;
+
+    const mismatch = await subject.consumeApprovedByFingerprint({
+      approvalId: 'ap-1',
+      actionFingerprint: `sha256:${'b'.repeat(64)}`,
+      attempt: scope(),
+      now: LATER,
+    });
+    expect(mismatch).toEqual({ ok: false, reason: 'fingerprint-mismatch' });
+    expect(events).toEqual([]);
+
+    const spent = await subject.consumeApprovedByFingerprint({
+      approvalId: 'ap-1',
+      actionFingerprint: created.actionFingerprint,
+      attempt: scope(),
+      now: LATER,
+    });
+    expect(spent).toEqual({ ok: true });
+    expect(events).toEqual([expect.objectContaining({
+      type: 'consumed',
+      at: LATER,
+      approvalId: 'ap-1',
+      actionFingerprint: created.actionFingerprint,
+    })]);
+
+    events.length = 0;
+    const replay = await subject.consumeApprovedByFingerprint({
+      approvalId: 'ap-1',
+      actionFingerprint: created.actionFingerprint,
+      attempt: scope(),
+      now: LATER + 1,
+    });
+    expect(replay).toEqual({ ok: false, reason: 'not-approved' });
+    expect(events).toEqual([]);
+  });
+
   it('emits one scoped expiry event per swept row in the swept workspace', async () => {
     const store = new MemoryStore();
     const events: ApprovalLifecycleEvent[] = [];

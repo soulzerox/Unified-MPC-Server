@@ -4,10 +4,10 @@ Status: accepted — option 1 (approval broker in a separate uid) was selected b
 
 ## Problem
 
-Epic #19 has an approval protocol that can freeze an action, fingerprint it, store it, present it, and refuse anything that drifts. What it still cannot do is let an agent spend an approved grant: the create-side port is opt-in to the separate-uid broker, while no production runtime installs the execution port:
+Epic #19 has an approval protocol that can freeze an action, fingerprint it, store it, present it, and refuse anything that drifts. The create and consume ports are both opt-in to the separate-uid broker:
 
 - `approvalRequestCreationPort` — turns a policy refusal into a pending request; a stdio/HTTP runtime wires the broker-backed adapter only when `UNIFIED_MPC_APPROVAL_BROKER_SOCKET` names an absolute broker socket.
-- `approvalExecutionPort` — executes the frozen action after a human decision; still unwired.
+- `approvalExecutionPort` — executes the frozen action after a human decision; wired under the same absolute socket gate through the broker's single-use `consume` operation, which adds a caller-side goal-liveness fence before the line is sent and never moves execution into the broker.
 
 The reason is not missing plumbing. It is that today's human decision has no trust boundary against the caller that requested it.
 
@@ -47,8 +47,9 @@ Option 2 accepts a network dependency in exchange for zero packaging work; it is
 ## Decision
 
 Option 1 is accepted; option 2 is not pursued. The approval broker (#1308) stays
-the prerequisite. The create-side port is wired only opt-in to that broker, while
-the execution port stays unwired until the checklist is met.
+the prerequisite. Both the create-side and consume-side ports are wired only
+opt-in to that broker; the final checklist below still awaits installed-host
+multi-uid proof.
 
 The first transport slice (`approvals broker --allow-caller-group`) lets the broker
 share its Unix socket with its effective group: directory `0750`, socket `0660`,
@@ -113,8 +114,8 @@ directory or write the environment file, and that a non-member account is refuse
 connect; it does not run an interactive `decide`, so it does not prove the
 multi-uid secret-prompt/dialog path. Packaging and the enrollment helper do not
 check any acceptance box below by themselves: no test proves separate-uid
-separation end to end; the create-side port is opt-in only and the execution port
-is unwired.
+separation end to end; the create and consume ports are opt-in only, and the
+broker's `consume` operation never executes the action.
 
 ## Recommendation
 

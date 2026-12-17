@@ -15,8 +15,8 @@ import {
   type Result,
 } from '@unified-mpc/domain';
 import { MAX_APPROVAL_TTL_MS, type ApprovalIdentityRefusalReason, type ApprovalRequestService, type CreatedApprovalRequest } from '@unified-mpc/application';
-import type { ApprovalRequestCreationPort } from '@unified-mpc/mcp-server';
-import type { PolicyRequest } from '@unified-mpc/permissions';
+import type { ApprovalRequestCreationPort, ApprovalExecutionPort } from '@unified-mpc/mcp-server';
+import type { ApprovalExecutionFailureReason, ApprovalExecutionResult, PolicyRequest } from '@unified-mpc/permissions';
 import {
   isUidInGroup,
   loadPeerCredentialReader,
@@ -70,8 +70,8 @@ import {
  * file.
  */
 
-/** Version 2 dropped caller-supplied create summaries; version 1 requests are refused as `unsupported-version`. */
-export const APPROVAL_BROKER_PROTOCOL_VERSION = 2;
+/** Version 2 dropped caller-supplied create summaries; version 3 adds `consume`; older/newer requests are refused as `unsupported-version`. */
+export const APPROVAL_BROKER_PROTOCOL_VERSION = 3;
 /** One request line; larger input is refused instead of buffered. */
 export const APPROVAL_BROKER_MAX_REQUEST_BYTES = 64 * 1024;
 /** Default deadline when the caller does not supply one: 15 minutes, the CLI inbox convention. */
@@ -102,6 +102,13 @@ export type ApprovalBrokerRefusalReason =
   | 'fingerprint-mismatch'
   | 'not-pending'
   | 'expired'
+  | 'not-approved'
+  | 'principal-mismatch'
+  | 'action-mismatch'
+  | 'resource-mismatch'
+  | 'workspace-mismatch'
+  | 'goal-mismatch'
+  | 'generation-mismatch'
   | 'credential-missing'
   | 'credential-mismatch'
   | 'credential-unusable'
@@ -147,11 +154,20 @@ export interface ApprovalBrokerDecideRequest {
   readonly decision: 'approve' | 'deny';
 }
 
+export interface ApprovalBrokerConsumeRequest {
+  readonly op: 'consume';
+  readonly version: typeof APPROVAL_BROKER_PROTOCOL_VERSION;
+  readonly approvalId: string;
+  readonly actionFingerprint: string;
+  readonly attempt: PolicyRequest;
+}
+
 export type ApprovalBrokerRequest =
   | ApprovalBrokerCreateRequest
   | ApprovalBrokerListPendingRequest
   | ApprovalBrokerHistoryRequest
-  | ApprovalBrokerDecideRequest;
+  | ApprovalBrokerDecideRequest
+  | ApprovalBrokerConsumeRequest;
 
 export interface ApprovalBrokerPendingRow {
   readonly requestId: string;
@@ -174,6 +190,7 @@ export type ApprovalBrokerResponse =
   | { readonly ok: true; readonly op: 'listPending'; readonly pending: readonly ApprovalBrokerPendingRow[] }
   | { readonly ok: true; readonly op: 'history'; readonly history: readonly ApprovalBrokerHistoryRow[] }
   | { readonly ok: true; readonly op: 'decide'; readonly approvalId: string; readonly state: 'approved' | 'denied' }
+  | { readonly ok: true; readonly op: 'consume' }
   | { readonly ok: false; readonly reason: ApprovalBrokerRefusalReason };
 
 export interface ApprovalBrokerDecisionPreview {
@@ -229,6 +246,14 @@ const APPROVAL_BROKER_CREATE_KEYS: ReadonlySet<string> = new Set([
   'frozenAction',
   'scope',
   'ttlMs',
+]);
+
+const APPROVAL_BROKER_CONSUME_KEYS: ReadonlySet<string> = new Set([
+  'op',
+  'version',
+  'approvalId',
+  'actionFingerprint',
+  'attempt',
 ]);
 
 const APPROVAL_BROKER_LIST_PENDING_KEYS: ReadonlySet<string> = new Set([
@@ -338,6 +363,16 @@ export interface ApprovalBrokerService {
     | { readonly ok: false; readonly reason: ApprovalIdentityRefusalReason }
   >;
   /**
+   * Consume one approved grant by exact fingerprint + attempt scope, once, over
+   * the broker-owned store. Returns only `{ ok: true }` or a refusal reason.
+   */
+  consume(input: {
+    readonly approvalId: string;
+    readonly actionFingerprint: string;
+    readonly attempt: PolicyRequest;
+    readonly now: number;
+  }): Promise<ApprovalExecutionResult>;
+  /**
    * Serialized operator credential from the broker-owned store, or `null` when
    * nothing usable is enrolled. Never sent over the socket.
    */
@@ -437,6 +472,18 @@ export function createApprovalBrokerService(options: ApprovalBrokerServiceAdapte
       });
       if (!decided.ok) return { ok: false, reason: decided.reason };
       return { ok: true, approvalId: decided.requestId, state: decided.state };
+    },
+    consume: async (request) => {
+      try {
+        return await getApprovalService().consumeApprovedByFingerprint({
+          approvalId: request.approvalId,
+          actionFingerprint: request.actionFingerprint,
+          attempt: request.attempt,
+          now: request.now,
+        });
+      } catch {
+        return { ok: false, reason: 'store-failed' };
+      }
     },
     operatorCredential,
   };
@@ -554,6 +601,32 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
       },
     };
   }
+  if (op === 'consume') {
+    // Strict allowlist: the consume path carries no frozen action, scope,
+    // summary, credential or decision field — only the exact identity + the
+    // caller's attempt scope, which the broker validates, never trusts.
+    if (Object.keys(record).some((key) => !APPROVAL_BROKER_CONSUME_KEYS.has(key))) {
+      return { ok: false, reason: 'malformed-request' };
+    }
+    const approvalId = boundedString(record.approvalId, 128);
+    const actionFingerprint = isActionFingerprint(record.actionFingerprint) ? record.actionFingerprint : undefined;
+    const attempt = record.attempt;
+    if (approvalId === undefined
+      || actionFingerprint === undefined
+      || attempt === null || typeof attempt !== 'object' || Array.isArray(attempt)) {
+      return { ok: false, reason: 'malformed-request' };
+    }
+    return {
+      ok: true,
+      value: {
+        op: 'consume',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        approvalId,
+        actionFingerprint,
+        attempt: attempt as PolicyRequest,
+      },
+    };
+  }
   if (op === 'listPending' || op === 'history') {
     const allowedKeys = op === 'listPending' ? APPROVAL_BROKER_LIST_PENDING_KEYS : APPROVAL_BROKER_HISTORY_KEYS;
     if (Object.keys(record).some((key) => !allowedKeys.has(key))) {
@@ -579,6 +652,14 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
     };
   }
   return { ok: false, reason: 'unknown-operation' };
+}
+
+function isCreateScopeCoherent(scope: unknown, workspaceId: string, goalId: string | undefined): boolean {
+  if (scope === null || typeof scope !== 'object' || Array.isArray(scope)) return false;
+  const context = (scope as { readonly context?: unknown }).context;
+  if (context === null || typeof context !== 'object' || Array.isArray(context)) return false;
+  const scopeContext = context as { readonly workspaceId?: unknown; readonly goalId?: unknown };
+  return scopeContext.workspaceId === workspaceId && scopeContext.goalId === goalId;
 }
 
 async function handleRequest(
@@ -644,7 +725,19 @@ async function handleRequest(
       if (!decided.ok) return { ok: false, reason: decided.reason };
       return { ok: true, op: 'decide', approvalId: decided.approvalId, state: decided.state };
     }
+    if (request.op === 'consume') {
+      const consumed = await service.consume({
+        approvalId: request.approvalId,
+        actionFingerprint: request.actionFingerprint,
+        attempt: request.attempt,
+        now,
+      });
+      return consumed.ok ? { ok: true, op: 'consume' } : { ok: false, reason: consumed.reason };
+    }
     if (request.op === 'create') {
+      if (!isCreateScopeCoherent(request.scope, request.workspaceId, request.goalId)) {
+        return { ok: false, reason: 'malformed-request' };
+      }
       const created = await service.create({ ...request, now });
       return created === null
         ? { ok: false, reason: 'create-refused' }
@@ -891,6 +984,13 @@ const APPROVAL_BROKER_REFUSAL_REASONS: ReadonlySet<string> = new Set<ApprovalBro
   'fingerprint-mismatch',
   'not-pending',
   'expired',
+  'not-approved',
+  'principal-mismatch',
+  'action-mismatch',
+  'resource-mismatch',
+  'workspace-mismatch',
+  'goal-mismatch',
+  'generation-mismatch',
   'credential-missing',
   'credential-mismatch',
   'credential-unusable',
@@ -947,6 +1047,85 @@ export function createApprovalBrokerCreationPort(socketPath: string): ApprovalRe
   };
 }
 
+const BROKER_CONSUME_REASONS: Readonly<Record<string, ApprovalExecutionFailureReason>> = {
+  'malformed-request': 'malformed-request',
+  'not-found': 'not-found',
+  'fingerprint-mismatch': 'fingerprint-mismatch',
+  'not-approved': 'not-approved',
+  'store-failed': 'store-failed',
+  'principal-mismatch': 'principal-mismatch',
+  'action-mismatch': 'action-mismatch',
+  'resource-mismatch': 'resource-mismatch',
+  'workspace-mismatch': 'workspace-mismatch',
+  'goal-mismatch': 'goal-mismatch',
+  'generation-mismatch': 'generation-mismatch',
+};
+
+export interface ApprovalBrokerExecutionPortOptions {
+  readonly socketPath: string;
+  /**
+   * Caller-owned goal liveness port (#19 §13). The broker has no goal state, so
+   * the runtime that owns the goal runs this fence before asking the broker to
+   * consume. A throwing read refuses as `store-failed`.
+   */
+  readonly goalLiveness?: {
+    isGoalLive(workspaceId: string, goalId: string): Promise<boolean>;
+  };
+}
+
+/**
+ * Broker-backed execution port (#19 slice 37). Computes the exact fingerprint
+ * locally, runs the goal-liveness fence before any socket write, asks the
+ * broker to consume the grant once and maps the reply to the port's failure
+ * union. The frozen action never crosses the socket; the trusted runtime keeps
+ * executing it after `{ ok: true }`.
+ */
+export function createApprovalBrokerExecutionPort(
+  options: ApprovalBrokerExecutionPortOptions,
+): ApprovalExecutionPort {
+  const { socketPath, goalLiveness } = options;
+  return {
+    executeApproved: async (approvalId, frozenAction, attempt, _now): Promise<ApprovalExecutionResult> => {
+      let actionFingerprint: string;
+      try {
+        actionFingerprint = computeApprovalActionFingerprint(frozenAction);
+      } catch {
+        return { ok: false, reason: 'malformed-request' };
+      }
+      const context = attempt !== null && typeof attempt === 'object' && !Array.isArray(attempt)
+        ? (attempt as { readonly context?: unknown }).context
+        : undefined;
+      const goalContext = context !== null && typeof context === 'object' && !Array.isArray(context)
+        ? context as { readonly workspaceId?: unknown; readonly goalId?: unknown }
+        : undefined;
+      if (goalLiveness !== undefined
+        && typeof goalContext?.goalId === 'string' && goalContext.goalId.length > 0
+        && typeof goalContext.workspaceId === 'string' && goalContext.workspaceId.length > 0) {
+        let live: boolean;
+        try {
+          live = (await goalLiveness.isGoalLive(goalContext.workspaceId, goalContext.goalId)) === true;
+        } catch {
+          return { ok: false, reason: 'store-failed' };
+        }
+        if (!live) return { ok: false, reason: 'not-approved' };
+      }
+      const response = await callApprovalBroker(socketPath, {
+        op: 'consume',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        approvalId,
+        actionFingerprint,
+        attempt,
+      });
+      if (!response.ok) return { ok: false, reason: 'store-failed' };
+      if (!response.value.ok) {
+        return { ok: false, reason: BROKER_CONSUME_REASONS[response.value.reason] ?? 'store-failed' };
+      }
+      if (response.value.op !== 'consume') return { ok: false, reason: 'store-failed' };
+      return { ok: true };
+    },
+  };
+}
+
 /**
  * Validate one parsed response against the operation the caller asked for. The
  * broker runs under a different uid, so its reply is untrusted input on this
@@ -978,6 +1157,9 @@ export function parseApprovalBrokerResponse(
         return invalidBrokerResponse();
       }
       return ok({ ok: true, op: 'decide', approvalId: value.approvalId, state: value.state });
+    case 'consume':
+      // The success reply carries no action, scope, summary or credential field.
+      return ok({ ok: true, op: 'consume' });
     case 'listPending': {
       if (!Array.isArray(value.pending)) return invalidBrokerResponse();
       const pending: ApprovalBrokerPendingRow[] = [];

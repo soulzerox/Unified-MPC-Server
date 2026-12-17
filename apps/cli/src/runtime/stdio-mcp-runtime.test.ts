@@ -69,7 +69,7 @@ afterEach(async () => {
 });
 
 describe('stdio MCP runtime', () => {
-  it('wires the broker-backed create port only for an absolute configured socket path', async () => {
+  it('wires the broker-backed create and consume ports only for an absolute configured socket path', async () => {
     const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-approval-port-data-'));
     const rootPath = await mkdtemp(path.join(os.tmpdir(), 'unified-approval-port-root-'));
     temporaryRoots.push(dataPath, rootPath);
@@ -81,16 +81,19 @@ describe('stdio MCP runtime', () => {
       delete process.env.UNIFIED_MPC_APPROVAL_BROKER_SOCKET;
       const unwired = createStdioMcpRuntime(dataPath, project);
       expect(unwired.approvalRequestCreationPort).toBeUndefined();
+      expect(unwired.approvalExecutionPort).toBeUndefined();
       await unwired.close();
 
       process.env.UNIFIED_MPC_APPROVAL_BROKER_SOCKET = path.join(dataPath, 'approvals.sock');
       const wired = createStdioMcpRuntime(dataPath, project);
       expect(wired.approvalRequestCreationPort).toBeDefined();
+      expect(wired.approvalExecutionPort).toBeDefined();
       await wired.close();
 
       process.env.UNIFIED_MPC_APPROVAL_BROKER_SOCKET = 'relative/approvals.sock';
       const ignored = createStdioMcpRuntime(dataPath, project);
       expect(ignored.approvalRequestCreationPort).toBeUndefined();
+      expect(ignored.approvalExecutionPort).toBeUndefined();
       await ignored.close();
     } finally {
       if (previous === undefined) delete process.env.UNIFIED_MPC_APPROVAL_BROKER_SOCKET;

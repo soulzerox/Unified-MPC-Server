@@ -77,6 +77,7 @@ async function main(): Promise<void> {
       toolAvailabilitySnapshotProvider: () => runtime.toolAvailabilityService.snapshot(),
       toolAvailabilitySubscribe: (listener) => runtime.toolAvailabilityService.subscribe(listener),
       ...(runtime.approvalRequestCreationPort === undefined ? {} : { approvalRequestCreationPort: runtime.approvalRequestCreationPort }),
+      ...(runtime.approvalExecutionPort === undefined ? {} : { approvalExecutionPort: runtime.approvalExecutionPort }),
       legacySessionTtlMs: configuredLegacySessionTtlMs(),
       hostProjectionRecorder: createHostProjectionRecorder(settings),
       incrementalVerifier,

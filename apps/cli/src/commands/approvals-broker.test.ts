@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  computeApprovalActionFingerprint,
   createApprovalOperatorCredential,
   serializeApprovalOperatorCredential,
 } from '@unified-mpc/domain';
@@ -18,6 +19,7 @@ import {
   answerApprovalBrokerLine,
   buildBrokerApprovalSummaries,
   callApprovalBroker,
+  createApprovalBrokerCreationPort,
   parseApprovalBrokerRequest,
   parseApprovalBrokerResponse,
   startApprovalBrokerServer,
@@ -1205,5 +1207,76 @@ describe('callApprovalBroker response validation', () => {
         await broker.close();
       }
     }
+  });
+});
+
+describe('createApprovalBrokerCreationPort', () => {
+  const frozenAction = { tool: 'file_delete', input: { path: 'dist/a.js' } };
+  const input = {
+    id: 'ap-caller-local',
+    workspaceId: 'ws-1',
+    goalId: 'goal-1',
+    category: 'DESTRUCTIVE_FILE' as const,
+    frozenAction,
+    scope: {
+      principal: { kind: 'client' as const, id: 'client-1' },
+      action: 'delete' as const,
+      resource: { kind: 'file' as const, id: 'dist/a.js' },
+      context: { workspaceId: 'ws-1', goalId: 'goal-1' },
+    },
+    effectSummary: 'Caller-written summary the broker must not receive.',
+    consequenceSummary: 'Caller-written consequence.',
+    declineEffect: 'Caller-written decline.',
+    now: 1_000,
+    ttlMs: 900_000,
+  };
+
+  it('creates through the broker with only protocol fields and returns the frozen fingerprint', async () => {
+    const { socketPath } = await socketDirectory();
+    const { service, log } = stubService();
+    const started = await startApprovalBrokerServer({ socketPath, service, now: () => 1_000 });
+    if (!started.ok) throw new Error(started.error.message);
+    try {
+      const port = createApprovalBrokerCreationPort(socketPath);
+      const created = await port.requestApproval(input);
+      expect(created).toEqual({
+        approvalId: 'ap-1',
+        actionFingerprint: computeApprovalActionFingerprint(frozenAction),
+      });
+      expect(log.created).toHaveLength(1);
+      const sent = log.created[0] as Record<string, unknown>;
+      expect(sent.workspaceId).toBe('ws-1');
+      expect(sent.goalId).toBe('goal-1');
+      expect(sent.category).toBe('DESTRUCTIVE_FILE');
+      expect(sent.frozenAction).toEqual(frozenAction);
+      expect(sent.scope).toEqual(input.scope);
+      expect(sent.ttlMs).toBe(900_000);
+      expect(sent).not.toHaveProperty('effectSummary');
+      expect(sent).not.toHaveProperty('consequenceSummary');
+      expect(sent).not.toHaveProperty('declineEffect');
+      expect(sent).not.toHaveProperty('id');
+    } finally {
+      await started.value.close();
+    }
+  });
+
+  it('returns null on broker refusal, an unreachable socket, or a non-JSON frozen action', async () => {
+    const { socketPath } = await socketDirectory();
+    const refusing = stubService({ create: async () => null });
+    const started = await startApprovalBrokerServer({ socketPath, service: refusing.service, now: () => 1_000 });
+    if (!started.ok) throw new Error(started.error.message);
+    try {
+      expect(await createApprovalBrokerCreationPort(socketPath).requestApproval(input)).toBeNull();
+    } finally {
+      await started.value.close();
+    }
+    expect(await createApprovalBrokerCreationPort(socketPath).requestApproval(input)).toBeNull();
+
+    const circular: Record<string, unknown> = { tool: 'file_delete' };
+    circular.self = circular;
+    expect(await createApprovalBrokerCreationPort(socketPath).requestApproval({
+      ...input,
+      frozenAction: circular,
+    })).toBeNull();
   });
 });

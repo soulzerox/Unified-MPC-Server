@@ -158,4 +158,21 @@ describe('listing a workspace approval inbox (#19 §15)', () => {
     await expect(service.listPendingRequests(null as never)).resolves.toEqual({ ok: false, reason: 'malformed-request' });
     expect(store.listCalls).toEqual([]);
   });
+
+  it('renders the inbox in the configured presentation locale without touching stored rows', async () => {
+    const store = new FakeStore();
+    const row = record({ id: 'AP-1' });
+    const before = JSON.stringify(row);
+    store.rows.set(row.id, row);
+    store.pendingIds = [row.id];
+    const service = new ApprovalRequestService(store, { presentationLocale: 'th' });
+    const result = await service.listPendingRequests({ workspaceId: 'ws-1', now: NOW });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const pending = result.requests[0];
+    expect(pending?.presentation.startsWith('ต้องขออนุมัติ — AP-1')).toBe(true);
+    expect(pending?.summary.startsWith('ต้องขออนุมัติ — AP-1')).toBe(true);
+    expect(pending?.presentation).toContain('Approve AP-1');
+    expect(JSON.stringify(store.rows.get(row.id))).toBe(before);
+  });
 });

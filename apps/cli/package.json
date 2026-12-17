@@ -28,7 +28,7 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "build": "corepack pnpm --filter @unified-mpc/cli^... build && tsc --outDir dist && node ../../scripts/generate-build-provenance.mjs dist/build-provenance.json"
+    "build": "node ../../scripts/build-cli-native-addon.mjs && corepack pnpm --filter @unified-mpc/cli^... build && tsc --outDir dist && node ../../scripts/generate-build-provenance.mjs dist/build-provenance.json"
   },
   "license": "MIT"
 }

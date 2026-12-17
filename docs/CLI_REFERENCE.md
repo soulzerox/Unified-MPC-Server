@@ -1246,8 +1246,11 @@ Confirm/Cancel is chosen in the desktop session the dialog connects to; together
 they raise the cost of the ordinary automated path but are not proof of the
 operator's identity, desktop, or physical presence. A decision is still
 not execution — the exact-action gate spends the record once, against the frozen
-fingerprint, before anything runs — and no production runtime installs either
-approval port yet, so recording a decision still executes nothing.
+fingerprint, before anything runs — and no production runtime installs the
+execution approval port yet, so recording a decision still executes nothing. The
+create-side port is wired only opt-in when a runtime sets
+`UNIFIED_MPC_APPROVAL_BROKER_SOCKET` to the absolute broker socket path; it only
+records pending requests and never executes.
 
 ### `unified-mpc approvals list`
 Prints each pending request with the same plain-language presentation the agent
@@ -1413,9 +1416,12 @@ because the socket's safety is the directory it lands in. The optional
 group for a separate-uid caller (see the refusal rules below).
 
 This command **grants nothing**. It is transport and the broker-owned decision
-surface only: neither approval port is installed in any production runtime, so a
-request created through it and a decision recorded through it still decide nothing
-beyond the stored record and never execute. The protocol is versioned and closed
+surface only: the execution approval port is not installed in any production
+runtime, so a request created through it and a decision recorded through it still
+decide nothing beyond the stored record and never execute. A stdio/HTTP runtime
+can opt in to the broker-backed create-side port by setting
+`UNIFIED_MPC_APPROVAL_BROKER_SOCKET` to the absolute broker socket path; a
+relative or absent value leaves the legacy chat/host flow unchanged. The protocol is versioned and closed
 (currently version 2; version 1 requests are refused as `unsupported-version`,
 because version 2 moved create summaries from the caller to the broker); the
 client validates each broker reply against the operation it asked for and refuses
@@ -1500,7 +1506,9 @@ past its deadline — refused before any prompt, dialog or write),
 `credential-unavailable` (the stored broker credential or typed operator secret
 did not authorize the decision — refused before any dialog or write),
 `dialog-declined` / `dialog-unavailable` (the broker dialog denied or could not be
-shown; nothing was written), or `store-failed` (anything thrown out of the request
+shown; nothing was written), `peer-refused` (the kernel-attested peer uid is not
+the broker uid and, with `--allow-caller-group`, is not a listed member of its
+effective group; refused before any request byte is parsed), or `store-failed` (anything thrown out of the request
 handler: a read-side failure, or a `create` that threw before it reached the store
 — a store write failure is caught by the service and comes back as
 `create-refused`).
@@ -1514,14 +1522,16 @@ the exact required mode, regardless of umask). Owner-only is the default: direct
 verified to be owned by this process's uid and effective gid; the flag is refused
 on platforms without POSIX uid/gid. A caller running under another uid can connect
 only when it is a member of that effective group — kernel file permissions refuse
-every non-member at connect, before any request byte is parsed — which is the
-allowlist for the separate-uid deployment. Node cannot read `SO_PEERCRED` without a
-native addon, so the broker does not attribute a request to a peer uid; group
-membership is the boundary. A path that already exists and is not a socket also
-refuses instead of being overwritten. The tests run both ends as one uid by
-construction and pin the transport shape, the operation allowlist and the group
-mode rules; they do not prove separation between uids, which is a property of the
-installed service.
+every non-member at connect, before any request byte is parsed. Each accepted
+socket is attributed to its kernel peer uid/pid through the `peercred.node` N-API
+shim (`SO_PEERCRED`, built by `scripts/build-cli-native-addon.mjs`): owner-only
+mode admits only the broker uid, and `--allow-caller-group` admits the broker uid
+plus peer uids whose `id -G` account entry lists the broker effective gid. A
+missing shim or unreadable peer identity refuses to start or answers
+`peer-refused` before parsing. A path that already exists and is not a socket also
+refuses instead of being overwritten. The tests inject peer identities to pin the
+owner/group admission decisions; they do not prove separation between uids, which
+is a property of the installed service.
 
 Linux packaging for that installed service is provided by
 `scripts/install-approval-broker.sh` and `scripts/uninstall-approval-broker.sh`,
@@ -1531,8 +1541,10 @@ as system user `unified-mpc-broker` and shared caller group `unified-mpc-approva
 installs a broker-owned data directory `0700` and socket directory `0750`, and
 the helpers create/remove the accounts, directories, environment file and unit
 (rolling back on a failed install). The caller uid must be added to the shared
-group; see `docs/DEPLOYMENT_LINUX.md`. Installation still grants nothing: no
-approval port is wired. The broker's operator credential is enrolled by
+group; see `docs/DEPLOYMENT_LINUX.md`. Installation still grants no execution
+authority: the execution port is unwired, and a runtime opts in to the create-side
+port only through `UNIFIED_MPC_APPROVAL_BROKER_SOCKET`. The broker's operator
+credential is enrolled by
 `scripts/enroll-approval-broker-operator.sh` (root-run; it runs
 `approvals enroll` as the broker uid against the broker data directory), and
 installed-service desktop-session wiring remains a #1308 follow-up.

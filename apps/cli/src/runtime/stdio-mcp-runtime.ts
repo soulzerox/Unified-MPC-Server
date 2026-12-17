@@ -76,7 +76,7 @@ import {
   type ExtensionsService,
   type ManagedPolicyRepairReport,
 } from '@unified-mpc/extensions';
-import { ActivityTracker, RuntimeGoalManagedTaskStateReader, SharedActivitySnapshotLease, activityLogMaxBytes, composeActivitySinks, createFileActivitySink, createGoalWorktreeLedgerReader, currentSharedActivityOwner, DIRECT_PROCESS_TOOLS, isAgentSwarmTool, isCodexTaskTool, isDirectProcessTool, isDurableTaskTool, isWrappedProcessTool, WRAPPED_PROCESS_TOOLS, mcpActivityLogPath, type ActivitySink, type ActivitySinkEvent, type McpApplicationServices, type WorkspaceScope, type WorkspaceScopeUnavailable } from '@unified-mpc/mcp-server';
+import { ActivityTracker, RuntimeGoalManagedTaskStateReader, SharedActivitySnapshotLease, activityLogMaxBytes, composeActivitySinks, createFileActivitySink, createGoalWorktreeLedgerReader, currentSharedActivityOwner, DIRECT_PROCESS_TOOLS, isAgentSwarmTool, isCodexTaskTool, isDirectProcessTool, isDurableTaskTool, isWrappedProcessTool, WRAPPED_PROCESS_TOOLS, mcpActivityLogPath, type ActivitySink, type ActivitySinkEvent, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope, type WorkspaceScopeUnavailable } from '@unified-mpc/mcp-server';
 import { permissionProfiles, type PermissionProfile, type PermissionProfileName } from '@unified-mpc/permissions';
 import {
   ThaiRagIndexJobStore,
@@ -164,6 +164,7 @@ import {
 import { parseRepositoryMergePoliciesSetting, parseRepositoryMergePolicySetting } from './merge-policy-settings.js';
 import { startPublishCredentialSweep } from './publish-credential-sweep.js';
 import { resolvePublishCredentialDeployment } from '../commands/publish-credential.js';
+import { createApprovalBrokerCreationPort } from '../commands/approvals-broker.js';
 import { DEFAULT_STRUCTURAL_REF } from '../commands/code-intelligence.js';
 import { resolveStructuralIdentity } from './structural-identity.js';
 import { structuralHolderForWorkspace } from './structural-holder.js';
@@ -186,6 +187,12 @@ export interface StdioMcpRuntime {
   readonly deferredHandleRecorder: DeferredHandleRecorder;
   /** Closes the journal row of a call whose own response proved the work ended. */
   readonly deferredSettlementRecorder: DeferredSettlementRecorder;
+  /**
+   * #19 create-side approval port, present only when an approval broker socket
+   * is explicitly configured (`UNIFIED_MPC_APPROVAL_BROKER_SOCKET`). No
+   * execution port is exposed: creating a pending request never spends it.
+   */
+  readonly approvalRequestCreationPort?: ApprovalRequestCreationPort;
   readonly extensions: ExtensionsService;
   /**
    * #4 §4: one-shot repair of generated workspace policy artifacts that still
@@ -320,6 +327,12 @@ export interface StdioMcpRuntimeOptions {
   readonly githubApi?: GitHubApiReader;
   /** Test seam for the built-in exact-head merge executor; production uses the authenticated `gh` CLI. */
   readonly githubMergeApi?: GitHubMergeApi;
+  /**
+   * Approval broker socket that opts this runtime into broker-backed approval
+   * creation. Defaults to `UNIFIED_MPC_APPROVAL_BROKER_SOCKET`; absent or not
+   * absolute leaves `approvalRequestCreationPort` unwired.
+   */
+  readonly approvalBrokerSocketPath?: string;
 }
 
 /**
@@ -2318,6 +2331,13 @@ export function createStdioMcpRuntime(
     swarm: agentSwarmService,
   });
 
+  // #19: opt-in create-side broker adapter. Only an absolute socket path wires
+  // the port; anything else leaves the legacy chat/host flow untouched.
+  const approvalBrokerSocketPath = (options.approvalBrokerSocketPath ?? process.env.UNIFIED_MPC_APPROVAL_BROKER_SOCKET)?.trim();
+  const approvalRequestCreationPort: ApprovalRequestCreationPort | undefined = approvalBrokerSocketPath !== undefined
+    && path.isAbsolute(approvalBrokerSocketPath)
+    ? createApprovalBrokerCreationPort(approvalBrokerSocketPath)
+    : undefined;
   return {
     ...(options.runtimeAdmissionIdentity === undefined ? {} : { runtimeAdmissionIdentity: options.runtimeAdmissionIdentity }),
     services,
@@ -2328,6 +2348,7 @@ export function createStdioMcpRuntime(
     actor,
     deferredHandleRecorder,
     deferredSettlementRecorder,
+    ...(approvalRequestCreationPort === undefined ? {} : { approvalRequestCreationPort }),
     extensions,
     managedPolicyRepairReady,
     activityTracker,

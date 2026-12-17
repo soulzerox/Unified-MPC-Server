@@ -1,8 +1,10 @@
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, chmod, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   computeApprovalActionFingerprint,
   createApprovalOperatorCredential,
@@ -25,6 +27,15 @@ import {
   startApprovalBrokerServer,
   type ApprovalBrokerService,
 } from './approvals-broker.js';
+import { isUidInGroup, loadPeerCredentialReader, resetPeerCredentialReaderCacheForTests } from './peercred.js';
+
+beforeAll(() => {
+  resetPeerCredentialReaderCacheForTests();
+  if (process.platform !== 'linux' || loadPeerCredentialReader() !== null) return;
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
+  spawnSync(process.execPath, [path.join(repoRoot, 'scripts/build-cli-native-addon.mjs')], { stdio: 'ignore' });
+  resetPeerCredentialReaderCacheForTests();
+});
 
 interface StubLog {
   readonly created: unknown[];
@@ -1135,6 +1146,8 @@ describe('parseApprovalBrokerResponse', () => {
       .toEqual({ ok: true, value: { ok: false, reason: 'dialog-declined' } });
     expect(parseApprovalBrokerResponse({ ok: false, reason: 'unsupported-version' }, 'create'))
       .toEqual({ ok: true, value: { ok: false, reason: 'unsupported-version' } });
+    expect(parseApprovalBrokerResponse({ ok: false, reason: 'peer-refused' }, 'listPending'))
+      .toEqual({ ok: true, value: { ok: false, reason: 'peer-refused' } });
   });
 
   it('refuses replies whose shape or operation does not match the request', () => {
@@ -1278,5 +1291,125 @@ describe('createApprovalBrokerCreationPort', () => {
       ...input,
       frozenAction: circular,
     })).toBeNull();
+  });
+});
+
+describe('startApprovalBrokerServer peer authentication', () => {
+  it('refuses a peer whose kernel uid is not the broker uid before parsing any request', async () => {
+    const { socketPath } = await socketDirectory();
+    const { service, log } = stubService();
+    const brokerUid = process.getuid?.() ?? 0;
+    const started = await startApprovalBrokerServer({
+      socketPath,
+      service,
+      peerCredentialReader: () => ({ uid: brokerUid + 1, gid: process.getegid?.() ?? 0, pid: 12345 }),
+      // Even a uid the group check would admit is refused in owner-only mode.
+      peerUidInGroup: async () => true,
+    });
+    if (!started.ok) throw new Error(started.error.message);
+    try {
+      const created = await callApprovalBroker(socketPath, {
+        op: 'create',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        workspaceId: 'ws-1',
+        category: 'DESTRUCTIVE_FILE',
+        frozenAction: { tool: 'delete' },
+        scope: {},
+      });
+      expect(created.ok && created.value).toEqual({ ok: false, reason: 'peer-refused' });
+      expect(log.created).toEqual([]);
+
+      // Refused before parsing: malformed input still gets peer-refused.
+      const raw = await new Promise<string>((resolve, reject) => {
+        const socket = createConnection(socketPath);
+        let data = '';
+        socket.setEncoding('utf8');
+        socket.on('connect', () => socket.write('not json at all\n'));
+        socket.on('data', (chunk: string) => { data += chunk; });
+        socket.on('end', () => resolve(data.trim()));
+        socket.on('error', reject);
+      });
+      expect(JSON.parse(raw)).toEqual({ ok: false, reason: 'peer-refused' });
+    } finally {
+      await started.value.close();
+    }
+  });
+
+  it('refuses a connection when the kernel peer identity cannot be read', async () => {
+    const { socketPath } = await socketDirectory();
+    const { service, log } = stubService();
+    const started = await startApprovalBrokerServer({
+      socketPath,
+      service,
+      peerCredentialReader: () => null,
+    });
+    if (!started.ok) throw new Error(started.error.message);
+    try {
+      const listed = await callApprovalBroker(socketPath, {
+        op: 'listPending',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        workspaceId: 'ws-1',
+      });
+      expect(listed.ok && listed.value).toEqual({ ok: false, reason: 'peer-refused' });
+      expect(log.created).toEqual([]);
+    } finally {
+      await started.value.close();
+    }
+  });
+
+  it('refuses to start when no peer credential reader is available', async () => {
+    const { socketPath } = await socketDirectory();
+    const started = await startApprovalBrokerServer({
+      socketPath,
+      service: stubService().service,
+      peerCredentialReader: null,
+    });
+    expect(started.ok).toBe(false);
+    if (!started.ok) expect(started.error.message).toContain('peer credentials');
+    await expect(stat(socketPath)).rejects.toThrow();
+  });
+
+  it('in group mode admits the broker uid and listed group members and refuses every other uid', async () => {
+    const { directory, socketPath } = await socketDirectory();
+    await chmod(directory, APPROVAL_BROKER_GROUP_DIRECTORY_MODE);
+    const { service } = stubService();
+    const brokerUid = process.getuid?.() ?? 0;
+    const egid = process.getegid?.() ?? 0;
+    const memberUid = brokerUid + 6000;
+    let peerUid = brokerUid + 5000;
+    const started = await startApprovalBrokerServer({
+      socketPath,
+      service,
+      callerGroupAccess: true,
+      peerCredentialReader: () => ({ uid: peerUid, gid: egid, pid: 4321 }),
+      peerUidInGroup: async (uid, gid) => uid === memberUid && gid === egid,
+    });
+    if (!started.ok) throw new Error(started.error.message);
+    try {
+      const listed = (): ReturnType<typeof callApprovalBroker> => callApprovalBroker(socketPath, {
+        op: 'listPending',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        workspaceId: 'ws-1',
+      });
+      const foreign = await listed();
+      expect(foreign.ok && foreign.value).toEqual({ ok: false, reason: 'peer-refused' });
+
+      peerUid = memberUid;
+      const member = await listed();
+      expect(member.ok && member.value).toMatchObject({ ok: true, op: 'listPending' });
+
+      peerUid = brokerUid;
+      const broker = await listed();
+      expect(broker.ok && broker.value).toMatchObject({ ok: true, op: 'listPending' });
+    } finally {
+      await started.value.close();
+    }
+  });
+
+  it('checks group membership through the account database by default', async () => {
+    const brokerUid = process.getuid?.() ?? 0;
+    const egid = process.getegid?.() ?? 0;
+    expect(await isUidInGroup(brokerUid, egid)).toBe(true);
+    expect(await isUidInGroup(65534, egid)).toBe(false);
   });
 });

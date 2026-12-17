@@ -86,11 +86,13 @@ describe('broker-created goal-bound approvals (#19 §13)', () => {
         tool: 'file_delete',
         input: { path: target },
       });
-      const scopeFor = (target: string): Record<string, unknown> => ({
+      const scopeFor = (target: string, targetGoalId: string): PolicyRequest => ({
+        principal: { kind: 'client', id: actor.clientId },
         action: 'delete',
         resource: { id: target, kind: 'file' },
+        context: { workspaceId, goalId: targetGoalId },
       });
-      const create = async (target: string): Promise<{
+      const create = async (target: string, targetGoalId = goalId): Promise<{
         readonly approvalId: string;
         readonly expiresAt: number;
         readonly fingerprint: string;
@@ -100,10 +102,10 @@ describe('broker-created goal-bound approvals (#19 §13)', () => {
           op: 'create',
           version: APPROVAL_BROKER_PROTOCOL_VERSION,
           workspaceId,
-          goalId,
+          goalId: targetGoalId,
           category: 'DESTRUCTIVE_FILE',
           frozenAction,
-          scope: scopeFor(target),
+          scope: scopeFor(target, targetGoalId),
         }), broker, nowMs);
         if (!response.ok || response.op !== 'create') throw new Error('broker create failed');
         return {
@@ -114,6 +116,7 @@ describe('broker-created goal-bound approvals (#19 §13)', () => {
       };
       const pending = await create('dist/a.js');
       const approved = await create('dist/b.js');
+      const live = await create('dist/live.js');
       expect(pending.expiresAt).toBe(nowMs + APPROVAL_BROKER_DEFAULT_TTL_MS);
       const recorded = await broker.recordDecision({
         approvalId: approved.approvalId,
@@ -122,6 +125,24 @@ describe('broker-created goal-bound approvals (#19 §13)', () => {
         now: nowMs,
       });
       expect(recorded).toEqual({ ok: true, approvalId: approved.approvalId, state: 'approved' });
+      const liveRecorded = await broker.recordDecision({
+        approvalId: live.approvalId,
+        actionFingerprint: live.fingerprint,
+        decision: 'approve',
+        now: nowMs,
+      });
+      expect(liveRecorded).toEqual({ ok: true, approvalId: live.approvalId, state: 'approved' });
+      // Positive control: the same scope shape and well-formed attempt spend
+      // while the goal is live, so the refusal after goal death is attributable
+      // to goal liveness and not to a malformed or drifted attempt.
+      const liveSpend = await runtimeApprovals.executeApproved(
+        live.approvalId,
+        frozenActionFor('dist/live.js'),
+        scopeFor('dist/live.js', goalId),
+        nowMs,
+      );
+      expect(liveSpend.ok).toBe(true);
+      expect((await approvals.getById(live.approvalId))?.state).toBe('consumed');
       expect((await approvals.getById(pending.approvalId))?.state).toBe('pending');
       expect((await approvals.getById(approved.approvalId))?.state).toBe('approved');
 
@@ -142,7 +163,7 @@ describe('broker-created goal-bound approvals (#19 §13)', () => {
       const spendAttempt = await runtimeApprovals.executeApproved(
         approved.approvalId,
         frozenActionFor('dist/b.js'),
-        scopeFor('dist/b.js') as PolicyRequest,
+        scopeFor('dist/b.js', goalId),
         nowMs,
       );
       expect(spendAttempt).toEqual({ ok: false, reason: 'not-approved' });
@@ -152,6 +173,49 @@ describe('broker-created goal-bound approvals (#19 §13)', () => {
         workspaceId,
       }), broker, nowMs);
       expect(pendingAfter).toEqual({ ok: true, op: 'listPending', pending: [] });
+
+      // Isolate the spend-side goal-liveness fence from the cancellation sweep:
+      // cancel a second goal without the approval sweep so the grant row stays
+      // `approved` with an exact matching scope, then prove spend still refuses.
+      const secondGoal = await goalService.runGoal(actor, {
+        workspaceId,
+        goalKey: 'broker-goal-approval-liveness-fence',
+        objective: 'Prove a dead goal refuses an approved grant even before any sweep.',
+        plan: { steps: [{ id: 'proof', title: 'Prove liveness fence' }] },
+        leaseSeconds: 60,
+      });
+      expect(secondGoal.ok).toBe(true);
+      if (!secondGoal.ok) return;
+      const fenced = await create('dist/c.js', secondGoal.value.goalId);
+      const fencedRecorded = await broker.recordDecision({
+        approvalId: fenced.approvalId,
+        actionFingerprint: fenced.fingerprint,
+        decision: 'approve',
+        now: nowMs,
+      });
+      expect(fencedRecorded).toEqual({ ok: true, approvalId: fenced.approvalId, state: 'approved' });
+      const noSweepGoals = new GoalContinuationService(workspaces, goals, {
+        now,
+        scheduledContinuations: goals,
+        goalExecutions: goals,
+        executionCancellation: goals,
+      });
+      const fencedCancel = await noSweepGoals.cancelGoal(actor, {
+        goalId: secondGoal.value.goalId,
+        expectedRevision: secondGoal.value.revision,
+        summary: 'Cancel the second goal without revoking its approvals.',
+        evidence: [],
+      });
+      expect(fencedCancel.ok).toBe(true);
+      expect((await approvals.getById(fenced.approvalId))?.state).toBe('approved');
+      const fencedSpend = await runtimeApprovals.executeApproved(
+        fenced.approvalId,
+        frozenActionFor('dist/c.js'),
+        scopeFor('dist/c.js', secondGoal.value.goalId),
+        nowMs,
+      );
+      expect(fencedSpend).toEqual({ ok: false, reason: 'not-approved' });
+      expect((await approvals.getById(fenced.approvalId))?.state).toBe('approved');
     } finally {
       database.close();
     }

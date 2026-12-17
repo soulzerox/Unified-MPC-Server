@@ -82,11 +82,12 @@ duplicate, malformed or unsafe lines are refused before any account or directory
 is created. The unit keeps `PrivateTmp=true` and bind-mounts the host
 `/tmp/.X11-unix` read-only for X11; `ProtectHome=true` stays, so an X authority
 cookie must be copied to a broker-owned path outside the operator home, and X11
-is the only display path the installed unit exposes. Wayland is not usable with
-the unit as shipped because `ProtectHome=true` also hides `/run/user`, so it
-would need an operator unit override that bind-mounts the operator runtime
-directory plus operator-granted ACL access to its sockets; the installer does
-neither. Without a configured session and display access the service still
+is the only display path the installed unit exposes. Wayland is not supported
+by the unit as shipped: `ProtectHome=true` hides `/run/user`, so neither ACLs
+nor a bind mount underneath that protected tree can expose the operator runtime
+sockets; it would need an operator-built unit override that changes that
+protection, which the installer does not provide. Without a configured session
+and display access the service still
 refuses `decide`; the install helper does not discover or grant a desktop session
 on its own. Linux packaging for the separate uid exists:
 `scripts/unified-mpc-approval-broker.service` runs

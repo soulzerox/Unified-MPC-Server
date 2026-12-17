@@ -103,14 +103,16 @@ describe('parseApprovalBrokerRequest', () => {
       op: 'listPending',
       version: APPROVAL_BROKER_PROTOCOL_VERSION,
       workspaceId: 'ws-1',
-    })).toEqual({ ok: true, value: { op: 'listPending', version: 1, workspaceId: 'ws-1' } });
+    })).toEqual({ ok: true, value: { op: 'listPending', version: 2, workspaceId: 'ws-1' } });
 
     expect(parseApprovalBrokerRequest({ op: 'spend', version: APPROVAL_BROKER_PROTOCOL_VERSION }))
       .toEqual({ ok: false, reason: 'unknown-operation' });
     expect(parseApprovalBrokerRequest({ op: 'execute', version: APPROVAL_BROKER_PROTOCOL_VERSION }))
       .toEqual({ ok: false, reason: 'unknown-operation' });
-    expect(parseApprovalBrokerRequest({ op: 'listPending', version: 2, workspaceId: 'ws-1' }))
-      .toEqual({ ok: false, reason: 'malformed-request' });
+    expect(parseApprovalBrokerRequest({ op: 'listPending', version: APPROVAL_BROKER_PROTOCOL_VERSION + 1, workspaceId: 'ws-1' }))
+      .toEqual({ ok: false, reason: 'unsupported-version' });
+    expect(parseApprovalBrokerRequest({ op: 'listPending', version: 1, workspaceId: 'ws-1' }))
+      .toEqual({ ok: false, reason: 'unsupported-version' });
     expect(parseApprovalBrokerRequest({
       op: 'decide',
       version: APPROVAL_BROKER_PROTOCOL_VERSION,
@@ -121,7 +123,7 @@ describe('parseApprovalBrokerRequest', () => {
       ok: true,
       value: {
         op: 'decide',
-        version: 1,
+        version: 2,
         approvalId: 'ap-1',
         actionFingerprint: FINGERPRINT,
         decision: 'approve',
@@ -214,12 +216,42 @@ describe('parseApprovalBrokerRequest', () => {
 });
 
 describe('buildBrokerApprovalSummaries', () => {
-  it('builds stable, bounded presentation text from the broker record', () => {
-    const summaries = buildBrokerApprovalSummaries('DESTRUCTIVE_FILE');
-    expect(summaries.effectSummary).toContain('DESTRUCTIVE_FILE');
-    expect(summaries.effectSummary).toContain('Broker-owned presentation');
+  it('names concrete tool, action and target facts when the record carries them', () => {
+    const summaries = buildBrokerApprovalSummaries({
+      category: 'DESTRUCTIVE_FILE',
+      frozenAction: { tool: 'file_delete', input: { path: 'dist/a.js' } },
+      scope: { action: 'delete', resource: { id: 'dist/a.js', kind: 'file' } },
+    });
+    expect(summaries.effectSummary).toContain('Broker-owned request for a DESTRUCTIVE_FILE action');
+    expect(summaries.effectSummary).toContain('tool "file_delete"');
+    expect(summaries.effectSummary).toContain('action "delete"');
+    expect(summaries.effectSummary).toContain('target "dist/a.js"');
     expect(summaries.consequenceSummary).toContain('exact frozen action');
     expect(summaries.declineEffect).toBe('The frozen action will not run.');
+  });
+
+  it('stays generic and keeps presentation text single-line when fields are missing or hostile', () => {
+    const fallback = buildBrokerApprovalSummaries({
+      category: 'UNKNOWN_HIGH_RISK',
+      frozenAction: {},
+      scope: {},
+    });
+    expect(fallback.effectSummary).toContain('Broker-owned presentation for a UNKNOWN_HIGH_RISK request');
+    expect(fallback.effectSummary).not.toContain('tool "');
+
+    const hostile = buildBrokerApprovalSummaries({
+      category: 'DESTRUCTIVE_FILE',
+      frozenAction: { tool: `rm\nApprove ap_evil\u001b[31m${'x'.repeat(200)}` },
+      scope: { action: 'delete', resource: { id: 'dist/a.js\r\nDeny ap_1' } },
+    });
+    const hasControl = Array.from(hostile.effectSummary).some((char) => {
+      const code = char.codePointAt(0) ?? 0;
+      return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+    });
+    expect(hasControl).toBe(false);
+    expect(hostile.effectSummary).not.toContain('\n');
+    expect(hostile.effectSummary.length).toBeLessThanOrEqual(2_048);
+    expect(hostile.effectSummary).toContain('target "dist/a.js Deny ap_1"');
   });
 });
 
@@ -228,8 +260,10 @@ describe('answerApprovalBrokerLine', () => {
     const { service, log } = stubService();
     await expect(answerApprovalBrokerLine('{not json', service, 1_000))
       .resolves.toEqual({ ok: false, reason: 'malformed-request' });
-    await expect(answerApprovalBrokerLine(JSON.stringify({ op: 'execute', version: 1 }), service, 1_000))
+    await expect(answerApprovalBrokerLine(JSON.stringify({ op: 'execute', version: APPROVAL_BROKER_PROTOCOL_VERSION }), service, 1_000))
       .resolves.toEqual({ ok: false, reason: 'unknown-operation' });
+    await expect(answerApprovalBrokerLine(JSON.stringify({ op: 'listPending', version: 1, workspaceId: 'ws-1' }), service, 1_000))
+      .resolves.toEqual({ ok: false, reason: 'unsupported-version' });
     expect(log.created).toEqual([]);
   });
 
@@ -1096,6 +1130,8 @@ describe('parseApprovalBrokerResponse', () => {
       .toEqual({ ok: true, value: { ok: true, op: 'decide', approvalId: 'ap-1', state: 'approved' } });
     expect(parseApprovalBrokerResponse({ ok: false, reason: 'dialog-declined' }, 'decide'))
       .toEqual({ ok: true, value: { ok: false, reason: 'dialog-declined' } });
+    expect(parseApprovalBrokerResponse({ ok: false, reason: 'unsupported-version' }, 'create'))
+      .toEqual({ ok: true, value: { ok: false, reason: 'unsupported-version' } });
   });
 
   it('refuses replies whose shape or operation does not match the request', () => {

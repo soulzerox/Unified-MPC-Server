@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,7 +19,6 @@ import {
 } from '@unified-mpc/domain';
 import { AuditService } from '@unified-mpc/audit';
 import { CODE_INTELLIGENCE_CAPABILITY_ID } from '@unified-mpc/capabilities';
-import type { PolicyRequest } from '@unified-mpc/permissions';
 import {
   deleteStructuralGeneration,
   composeStructuralQueryReport,
@@ -150,7 +148,7 @@ import {
   type HistoryApprovalRow,
   type PendingApprovalRow,
 } from './commands/approvals.js';
-import { APPROVAL_BROKER_DEFAULT_TTL_MS, buildBrokerApprovalSummaries, startApprovalBrokerServer, type ApprovalBrokerService } from './commands/approvals-broker.js';
+import { createApprovalBrokerService, startApprovalBrokerServer } from './commands/approvals-broker.js';
 import { parseStorageArgs, type StorageCommand } from './commands/storage.js';
 import { runStorageMetricsCommand } from './commands/storage-metrics.js';
 import {
@@ -2395,88 +2393,10 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
     },
     approvalsOperatorCredential: (): string | null => getWorkspaceState().settings.get(APPROVAL_OPERATOR_CREDENTIAL_SETTING_KEY),
     approvalsBroker: async (input, write): Promise<Result<void>> => {
-      const brokerService: ApprovalBrokerService = {
-        create: async (request) => {
-          const ttlMs = request.ttlMs ?? APPROVAL_BROKER_DEFAULT_TTL_MS;
-          const summaries = buildBrokerApprovalSummaries({
-            category: request.category,
-            frozenAction: request.frozenAction,
-            scope: request.scope,
-          });
-          const record = await getApprovalService().requestApproval({
-            id: randomUUID(),
-            workspaceId: request.workspaceId,
-            ...(request.goalId === undefined ? {} : { goalId: request.goalId }),
-            category: request.category,
-            frozenAction: request.frozenAction,
-            // The policy scope is revalidated at spend time (`isWithinApprovedScope`)
-            // and never trusted at creation, so the transport does not narrow it.
-            scope: request.scope as PolicyRequest,
-            ...summaries,
-            now: request.now,
-            ttlMs,
-          });
-          if (record === null || record === undefined) return null;
-          return { approvalId: record.approvalId, expiresAt: request.now + ttlMs };
-        },
-        listPending: async (request) => {
-          const listed = await getApprovalService().listPendingRequests({
-            workspaceId: request.workspaceId,
-            now: request.now,
-          });
-          if (!listed.ok) throw new Error('approval inbox unavailable');
-          return listed.requests.map((row) => ({
-            requestId: row.requestId,
-            expiresAt: row.expiresAt,
-            summary: row.summary,
-          }));
-        },
-        history: async (request) => {
-          const listed = await getApprovalService().listApprovalHistory({
-            workspaceId: request.workspaceId,
-            ...(request.limit === undefined ? {} : { limit: request.limit }),
-            now: request.now,
-          });
-          if (!listed.ok) throw new Error('approval history unavailable');
-          return listed.rows.map((row) => ({
-            requestId: row.requestId,
-            state: row.state,
-            category: row.category,
-            effectSummary: row.effectSummary,
-            createdAt: row.createdAt,
-            decidedAt: row.decidedAt,
-            consumedAt: row.consumedAt,
-          }));
-        },
-        inspectDecision: async (request) => {
-          const described = await getApprovalService().describeApprovalDecision({
-            approvalId: request.approvalId,
-            actionFingerprint: request.actionFingerprint,
-            now: request.now,
-          });
-          if (!described.ok) return { ok: false, reason: described.reason };
-          return {
-            ok: true,
-            preview: {
-              approvalId: described.description.requestId,
-              workspaceId: described.description.workspaceId,
-              actionFingerprint: described.description.actionFingerprint,
-              presentation: described.description.presentation,
-            },
-          };
-        },
-        recordDecision: async (request) => {
-          const decided = await getApprovalService().decideApprovalByIdentity({
-            approvalId: request.approvalId,
-            actionFingerprint: request.actionFingerprint,
-            decision: request.decision,
-            now: request.now,
-          });
-          if (!decided.ok) return { ok: false, reason: decided.reason };
-          return { ok: true, approvalId: decided.requestId, state: decided.state };
-        },
+      const brokerService = createApprovalBrokerService({
+        getApprovalService,
         operatorCredential: () => getWorkspaceState().settings.get(APPROVAL_OPERATOR_CREDENTIAL_SETTING_KEY),
-      };
+      });
       const started = await startApprovalBrokerServer({
         socketPath: input.socketPath,
         callerGroupAccess: input.groupAccess,

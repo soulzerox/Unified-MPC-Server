@@ -1,4 +1,5 @@
 import { chmod, lstat, mkdir, unlink } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
 import path from 'node:path';
 import {
@@ -12,7 +13,8 @@ import {
   type ApprovalRiskCategory,
   type Result,
 } from '@unified-mpc/domain';
-import { MAX_APPROVAL_TTL_MS, type ApprovalIdentityRefusalReason } from '@unified-mpc/application';
+import { MAX_APPROVAL_TTL_MS, type ApprovalIdentityRefusalReason, type ApprovalRequestService } from '@unified-mpc/application';
+import type { PolicyRequest } from '@unified-mpc/permissions';
 
 /**
  * Local approval broker transport for the #19 prerequisite issue.
@@ -311,6 +313,105 @@ export interface ApprovalBrokerService {
    * nothing usable is enrolled. Never sent over the socket.
    */
   operatorCredential(): string | null;
+}
+
+export interface ApprovalBrokerServiceAdapterOptions {
+  /** Lazily resolves the CLI approval service over the shared workspace store. */
+  readonly getApprovalService: () => ApprovalRequestService;
+  /** Serialized operator credential from the broker-owned store, or `null`. */
+  readonly operatorCredential: () => string | null;
+}
+
+/**
+ * The CLI's adapter over `ApprovalRequestService`: freezes broker-owned
+ * presentation on create, reads the pending/history side, and resolves exact
+ * `approvalId` + `actionFingerprint` decisions.
+ */
+export function createApprovalBrokerService(options: ApprovalBrokerServiceAdapterOptions): ApprovalBrokerService {
+  const { getApprovalService, operatorCredential } = options;
+  const service: ApprovalBrokerService = {
+    create: async (request) => {
+      const ttlMs = request.ttlMs ?? APPROVAL_BROKER_DEFAULT_TTL_MS;
+      const summaries = buildBrokerApprovalSummaries({
+        category: request.category,
+        frozenAction: request.frozenAction,
+        scope: request.scope,
+      });
+      const record = await getApprovalService().requestApproval({
+        id: randomUUID(),
+        workspaceId: request.workspaceId,
+        ...(request.goalId === undefined ? {} : { goalId: request.goalId }),
+        category: request.category,
+        frozenAction: request.frozenAction,
+        // The policy scope is revalidated at spend time (`isWithinApprovedScope`)
+        // and never trusted at creation, so the transport does not narrow it.
+        scope: request.scope as PolicyRequest,
+        ...summaries,
+        now: request.now,
+        ttlMs,
+      });
+      if (record === null || record === undefined) return null;
+      return { approvalId: record.approvalId, expiresAt: request.now + ttlMs };
+    },
+    listPending: async (request) => {
+      const listed = await getApprovalService().listPendingRequests({
+        workspaceId: request.workspaceId,
+        now: request.now,
+      });
+      if (!listed.ok) throw new Error('approval inbox unavailable');
+      return listed.requests.map((row) => ({
+        requestId: row.requestId,
+        expiresAt: row.expiresAt,
+        summary: row.summary,
+      }));
+    },
+    history: async (request) => {
+      const listed = await getApprovalService().listApprovalHistory({
+        workspaceId: request.workspaceId,
+        ...(request.limit === undefined ? {} : { limit: request.limit }),
+        now: request.now,
+      });
+      if (!listed.ok) throw new Error('approval history unavailable');
+      return listed.rows.map((row) => ({
+        requestId: row.requestId,
+        state: row.state,
+        category: row.category,
+        effectSummary: row.effectSummary,
+        createdAt: row.createdAt,
+        decidedAt: row.decidedAt,
+        consumedAt: row.consumedAt,
+      }));
+    },
+    inspectDecision: async (request) => {
+      const described = await getApprovalService().describeApprovalDecision({
+        approvalId: request.approvalId,
+        actionFingerprint: request.actionFingerprint,
+        now: request.now,
+      });
+      if (!described.ok) return { ok: false, reason: described.reason };
+      return {
+        ok: true,
+        preview: {
+          approvalId: described.description.requestId,
+          workspaceId: described.description.workspaceId,
+          actionFingerprint: described.description.actionFingerprint,
+          presentation: described.description.presentation,
+        },
+      };
+    },
+    recordDecision: async (request) => {
+      const decided = await getApprovalService().decideApprovalByIdentity({
+        approvalId: request.approvalId,
+        actionFingerprint: request.actionFingerprint,
+        decision: request.decision,
+        now: request.now,
+      });
+      if (!decided.ok) return { ok: false, reason: decided.reason };
+      return { ok: true, approvalId: decided.requestId, state: decided.state };
+    },
+    operatorCredential,
+  };
+  return service;
 }
 
 export interface ApprovalBrokerServerOptions {

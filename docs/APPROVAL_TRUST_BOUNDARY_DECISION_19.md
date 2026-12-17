@@ -71,19 +71,33 @@ An operator enrollment path now exists for the installed broker:
 `scripts/enroll-approval-broker-operator.sh` validates the broker account and its
 `0700` broker-owned data directory, then runs `approvals enroll` as the broker uid
 with `UNIFIED_MPC_DATA_PATH` set to that directory and the caller's terminal
-attached. The installed service still has no operator desktop session, so the
-packaged unit cannot show the broker-owned decision dialog and currently refuses
-`decide`; that wiring remains for #1308. Linux packaging for the separate uid
-exists:
+attached. The installed service has no desktop session of its own; the operator
+can supply one at install time with
+`UNIFIED_MPC_BROKER_SESSION_ENV_FILE=<absolute path>`, and the install helper
+copies only an allowlisted set of display/session/locale keys (`DISPLAY`,
+`WAYLAND_DISPLAY`, `XAUTHORITY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`,
+`XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP`, `LANG`, `LC_ALL`, `LC_CTYPE`,
+`LC_MESSAGES`, `TZ`) into its root-owned `0640` environment file. Unknown,
+duplicate, malformed or unsafe lines are refused before any account or directory
+is created. The unit keeps `PrivateTmp=true` and bind-mounts the host
+`/tmp/.X11-unix` read-only for X11; `ProtectHome=true` stays, so an X authority
+cookie must be copied to a broker-owned path outside the operator home, and X11
+is the only display path the installed unit exposes. Wayland is not supported
+by the unit as shipped: `ProtectHome=true` hides `/run/user`, so neither ACLs
+nor a bind mount underneath that protected tree can expose the operator runtime
+sockets; it would need an operator-built unit override that changes that
+protection, which the installer does not provide. Without a configured session
+and display access the service still
+refuses `decide`; the install helper does not discover or grant a desktop session
+on its own. Linux packaging for the separate uid exists:
 `scripts/unified-mpc-approval-broker.service` runs
 `approvals broker --socket /run/unified-mpc-approval/approvals.sock --allow-caller-group`
 as `unified-mpc-broker` in shared caller group `unified-mpc-approval`, and
 `scripts/install-approval-broker.sh` / `scripts/uninstall-approval-broker.sh`
 manage the accounts, broker-owned data and socket directories (`0700`/`0750`),
 environment file and unit with rollback on failed install. Packaging and the
-enrollment helper do not check any acceptance box below by themselves: the
-broker is still not wired to an installed decision surface, no test proves
-separate-uid separation, and neither approval port is wired.
+enrollment helper do not check any acceptance box below by themselves: no test
+proves separate-uid separation end to end, and neither approval port is wired.
 
 ## Recommendation
 

@@ -175,6 +175,7 @@ grep -Fq 'RuntimeDirectory=unified-mpc-approval' "$unit"
 grep -Fq 'RuntimeDirectoryMode=0750' "$unit"
 grep -Fq "ExecStart=$scenario/node-bin $scenario/runtime/apps/cli/dist/index.js approvals broker --socket $scenario/run/unified-mpc-approval/approvals.sock --allow-caller-group" "$unit"
 grep -Fq "ReadWritePaths=$scenario/run/unified-mpc-approval $scenario/var/lib/unified-mpc-approval" "$unit"
+grep -Fq 'BindReadOnlyPaths=-/tmp/.X11-unix' "$unit"
 
 # 2. Uninstall removes socket, store data, config, unit and accounts, and is idempotent.
 mkdir -p "$scenario/var/lib/unified-mpc-approval/state"
@@ -377,5 +378,95 @@ grep -Fq 'could not stop/disable' <<<"$out"
 [[ -e "$scenario/state/user" && -e "$scenario/state/group" ]]
 ! grep -Fq 'userdel' "$scenario/log"
 ! grep -Fq 'groupdel' "$scenario/log"
+
+# 16. An operator-supplied desktop session environment is copied into the managed
+# env file, stays root-owned 0640, and the source file survives uninstall.
+setup_scenario "session-env"
+session_file="$scenario/operator-session.env"
+cat > "$session_file" <<'EOF'
+# Operator desktop session for the broker-owned dialog.
+DISPLAY=:0
+XAUTHORITY=/var/lib/unified-mpc-approval/xauthority
+LANG=en_US.UTF-8
+EOF
+out="$(UNIFIED_MPC_BROKER_SESSION_ENV_FILE="$session_file" broker_env bash "$install_subject")"
+grep -Fq 'APPROVAL_BROKER_READY' <<<"$out"
+env_file="$scenario/etc/unified-mpc/approval-broker.env"
+grep -Fxq 'DISPLAY=:0' "$env_file"
+grep -Fxq 'XAUTHORITY=/var/lib/unified-mpc-approval/xauthority' "$env_file"
+grep -Fxq 'LANG=en_US.UTF-8' "$env_file"
+! grep -Fq 'Operator desktop session for the broker-owned dialog.' "$env_file"
+[[ "$(stat -c %a "$env_file")" == "640" ]]
+broker_env bash "$uninstall_subject" >/dev/null
+[[ -f "$session_file" ]]
+[[ ! -e "$env_file" ]]
+
+# 17. A session environment file with a non-allowlisted key is refused before
+# any account or directory is created.
+setup_scenario "session-env-unsafe-key"
+printf 'LD_PRELOAD=/tmp/evil.so\n' > "$scenario/operator-session.env"
+set +e
+out="$(UNIFIED_MPC_BROKER_SESSION_ENV_FILE="$scenario/operator-session.env" broker_env bash "$install_subject" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -eq 2 ]]
+grep -Fq 'key is not allowed: LD_PRELOAD' <<<"$out"
+[[ ! -e "$scenario/state/user" && ! -e "$scenario/state/group" ]]
+[[ ! -e "$scenario/etc/unified-mpc/approval-broker.env" ]]
+
+# 18. A session environment value with whitespace is refused before mutation.
+setup_scenario "session-env-unsafe-value"
+printf 'DISPLAY=:0 :1\n' > "$scenario/operator-session.env"
+set +e
+out="$(UNIFIED_MPC_BROKER_SESSION_ENV_FILE="$scenario/operator-session.env" broker_env bash "$install_subject" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -eq 2 ]]
+grep -Fq 'value for DISPLAY is empty, too long, or contains unsupported characters' <<<"$out"
+[[ ! -e "$scenario/state/user" && ! -e "$scenario/state/group" ]]
+
+# 19. A missing or symlinked session environment file is refused before mutation.
+setup_scenario "session-env-missing"
+set +e
+out="$(UNIFIED_MPC_BROKER_SESSION_ENV_FILE="$scenario/operator-session.env" broker_env bash "$install_subject" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -eq 2 ]]
+grep -Fq 'operator session environment file is missing or unreadable' <<<"$out"
+[[ ! -e "$scenario/state/user" && ! -e "$scenario/state/group" ]]
+
+setup_scenario "session-env-symlink"
+printf 'DISPLAY=:0\n' > "$scenario/real-session.env"
+ln -s "$scenario/real-session.env" "$scenario/operator-session.env"
+set +e
+out="$(UNIFIED_MPC_BROKER_SESSION_ENV_FILE="$scenario/operator-session.env" broker_env bash "$install_subject" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -eq 2 ]]
+grep -Fq 'traverses a symlink' <<<"$out"
+[[ ! -e "$scenario/state/user" && ! -e "$scenario/state/group" ]]
+
+# 20. A duplicated session key is refused before mutation.
+setup_scenario "session-env-duplicate"
+printf 'DISPLAY=:0\nDISPLAY=:1\n' > "$scenario/operator-session.env"
+set +e
+out="$(UNIFIED_MPC_BROKER_SESSION_ENV_FILE="$scenario/operator-session.env" broker_env bash "$install_subject" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -eq 2 ]]
+grep -Fq 'key is duplicated: DISPLAY' <<<"$out"
+[[ ! -e "$scenario/state/user" && ! -e "$scenario/state/group" ]]
+
+# 21. A key with whitespace (two allowlisted names on one line) is refused before mutation.
+setup_scenario "session-env-multi-token-key"
+printf 'DISPLAY WAYLAND_DISPLAY=:0\n' > "$scenario/operator-session.env"
+set +e
+out="$(UNIFIED_MPC_BROKER_SESSION_ENV_FILE="$scenario/operator-session.env" broker_env bash "$install_subject" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -eq 2 ]]
+grep -Fq 'key is not allowed: DISPLAY WAYLAND_DISPLAY' <<<"$out"
+[[ ! -e "$scenario/state/user" && ! -e "$scenario/state/group" ]]
+[[ ! -e "$scenario/etc/unified-mpc/approval-broker.env" ]]
 
 echo "install-approval-broker regression: PASS"

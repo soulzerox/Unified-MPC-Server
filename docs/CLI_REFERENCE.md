@@ -1448,14 +1448,23 @@ beyond the stored record and never execute. The protocol is versioned and closed
   `credential-unusable`; and a broker without an injected decision dialog refuses
   as `dialog-unavailable`. Each credential refusal happens before any dialog or
   write; the stock CLI supplies both broker-owned ports. The packaged systemd unit
-  still has no operator desktop session, so `decide` there currently refuses rather
-  than silently succeeding. Its operator credential can now be enrolled with
-  `scripts/enroll-approval-broker-operator.sh` (run as root): that helper validates
-  the broker account and its `0700` broker-owned data directory, then runs
-  `approvals enroll` as the broker uid with `UNIFIED_MPC_DATA_PATH` set to that
-  directory and the caller's terminal attached, so the secret never passes through
-  a process argument list. Enrollment does not create the desktop session `decide`
-  needs.
+  has no desktop session unless the operator supplies one: `install-approval-broker.sh`
+  accepts `UNIFIED_MPC_BROKER_SESSION_ENV_FILE=<absolute path>` and copies only an
+  allowlisted set of display/session/locale keys (`DISPLAY`, `WAYLAND_DISPLAY`,
+  `XAUTHORITY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_SESSION_TYPE`,
+  `XDG_CURRENT_DESKTOP`, `LANG`, `LC_ALL`, `LC_CTYPE`, `LC_MESSAGES`, `TZ`) into its
+  root-owned `0640` environment file, refusing unknown, duplicate or unsafe lines
+  before any account or directory is created. The unit keeps `PrivateTmp=true` and
+  bind-mounts the host `/tmp/.X11-unix` read-only for X11; `ProtectHome=true`
+  stays, so an X authority cookie must be copied to a broker-owned path outside
+  the home directory. Without a configured session and display access the service
+  still refuses `decide` rather than silently succeeding. Its operator credential
+  can be enrolled with `scripts/enroll-approval-broker-operator.sh` (run as root):
+  that helper validates the broker account and its `0700` broker-owned data
+  directory, then runs `approvals enroll` as the broker uid with
+  `UNIFIED_MPC_DATA_PATH` set to that directory and the caller's terminal
+  attached, so the secret never passes through a process argument list.
+  Enrollment does not create the desktop session `decide` needs.
 
 Deciding still grants no execution and there is no `spend` or `execute` operation.
 No error text echoes the frozen action or the credential. A request line is capped

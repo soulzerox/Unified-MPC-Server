@@ -2398,7 +2398,11 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       const brokerService: ApprovalBrokerService = {
         create: async (request) => {
           const ttlMs = request.ttlMs ?? APPROVAL_BROKER_DEFAULT_TTL_MS;
-          const summaries = buildBrokerApprovalSummaries(request.category);
+          const summaries = buildBrokerApprovalSummaries({
+            category: request.category,
+            frozenAction: request.frozenAction,
+            scope: request.scope,
+          });
           const record = await getApprovalService().requestApproval({
             id: randomUUID(),
             workspaceId: request.workspaceId,

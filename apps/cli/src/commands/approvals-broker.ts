@@ -58,7 +58,8 @@ import { MAX_APPROVAL_TTL_MS, type ApprovalIdentityRefusalReason } from '@unifie
  * directory ownership), not of this file.
  */
 
-export const APPROVAL_BROKER_PROTOCOL_VERSION = 1;
+/** Version 2 dropped caller-supplied create summaries; version 1 requests are refused as `unsupported-version`. */
+export const APPROVAL_BROKER_PROTOCOL_VERSION = 2;
 /** One request line; larger input is refused instead of buffered. */
 export const APPROVAL_BROKER_MAX_REQUEST_BYTES = 64 * 1024;
 /** Default deadline when the caller does not supply one: 15 minutes, the CLI inbox convention. */
@@ -74,6 +75,7 @@ export const APPROVAL_BROKER_GROUP_DIRECTORY_MODE = 0o750;
 
 export type ApprovalBrokerRefusalReason =
   | 'malformed-request'
+  | 'unsupported-version'
   | 'unknown-operation'
   /**
    * The store would not record the request. `requestApproval` collapses a
@@ -211,18 +213,56 @@ const APPROVAL_BROKER_CREATE_KEYS: ReadonlySet<string> = new Set([
   'ttlMs',
 ]);
 
+function summaryField(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  let cleaned = '';
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code === 0x0a || code === 0x0d || code === 0x09 || code === 0x85 || code === 0x2028 || code === 0x2029) {
+      cleaned += ' ';
+    } else if (code >= 0x20 && (code < 0x7f || code > 0x9f)) {
+      cleaned += char;
+    }
+  }
+  const flat = cleaned.replace(/\s+/gu, ' ').trim();
+  if (flat.length === 0) return undefined;
+  return Array.from(flat).slice(0, max).join('');
+}
+
+function ownSummaryField(value: unknown, key: string): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  return descriptor !== undefined && descriptor.enumerable && 'value' in descriptor ? descriptor.value : undefined;
+}
+
 /**
  * Presentation text for a broker-created request. The broker owns these
  * strings; the create protocol carries only structured fields, so a caller
- * cannot write the prose a human reads in the decision dialog.
+ * cannot write the prose a human reads in the decision dialog. Concrete facts
+ * the record itself carries (tool, action, target) are named when present;
+ * anything else stays explicitly generic rather than guessed.
  */
-export function buildBrokerApprovalSummaries(category: ApprovalRiskCategory): {
+export function buildBrokerApprovalSummaries(input: {
+  readonly category: ApprovalRiskCategory;
+  readonly frozenAction: unknown;
+  readonly scope: unknown;
+}): {
   readonly effectSummary: string;
   readonly consequenceSummary: string;
   readonly declineEffect: string;
 } {
+  const tool = summaryField(ownSummaryField(input.frozenAction, 'tool'), 120);
+  const action = summaryField(ownSummaryField(input.scope, 'action'), 120);
+  const resource = summaryField(ownSummaryField(ownSummaryField(input.scope, 'resource'), 'id'), 120);
+  const details: string[] = [];
+  if (tool !== undefined) details.push(`tool "${tool}"`);
+  if (action !== undefined) details.push(`action "${action}"`);
+  if (resource !== undefined) details.push(`target "${resource}"`);
+  const effectSummary = details.length > 0
+    ? `Broker-owned request for a ${input.category} action (${details.join(', ')}). Review the exact frozen action fingerprint and scope before deciding.`
+    : `Broker-owned presentation for a ${input.category} request. The broker does not accept caller-written summary text; review the exact frozen action fingerprint and scope before deciding.`;
   return {
-    effectSummary: `Broker-owned presentation for a ${category} request. The broker does not accept caller-written summary text; review the frozen action fingerprint and exact scope below.`,
+    effectSummary,
     consequenceSummary: 'Only the exact frozen action and approved scope recorded with this request are covered; any other action or target is refused.',
     declineEffect: 'The frozen action will not run.',
   };
@@ -309,7 +349,7 @@ function boundedString(value: unknown, max: number): string | undefined {
 
 export type ApprovalBrokerParseResult =
   | { readonly ok: true; readonly value: ApprovalBrokerRequest }
-  | { readonly ok: false; readonly reason: 'malformed-request' | 'unknown-operation' };
+  | { readonly ok: false; readonly reason: 'malformed-request' | 'unsupported-version' | 'unknown-operation' };
 
 /**
  * Validate one parsed request. Every branch is explicit: an operation this
@@ -321,7 +361,7 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
   }
   const record = value as Record<string, unknown>;
   if (record.version !== APPROVAL_BROKER_PROTOCOL_VERSION) {
-    return { ok: false, reason: 'malformed-request' };
+    return { ok: false, reason: 'unsupported-version' };
   }
   const op = record.op;
   if (op === 'create') {
@@ -667,6 +707,7 @@ export async function startApprovalBrokerServer(
 
 const APPROVAL_BROKER_REFUSAL_REASONS: ReadonlySet<string> = new Set<ApprovalBrokerRefusalReason>([
   'malformed-request',
+  'unsupported-version',
   'unknown-operation',
   'create-refused',
   'store-failed',

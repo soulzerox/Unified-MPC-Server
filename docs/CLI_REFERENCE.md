@@ -1415,17 +1415,21 @@ group for a separate-uid caller (see the refusal rules below).
 This command **grants nothing**. It is transport and the broker-owned decision
 surface only: neither approval port is installed in any production runtime, so a
 request created through it and a decision recorded through it still decide nothing
-beyond the stored record and never execute. The protocol is versioned and closed;
-the client validates each broker reply against the operation it asked for and
-refuses a reply with another operation, a malformed shape or an unknown refusal
-reason as `INTERNAL_ERROR` instead of trusting it:
+beyond the stored record and never execute. The protocol is versioned and closed
+(currently version 2; version 1 requests are refused as `unsupported-version`,
+because version 2 moved create summaries from the caller to the broker); the
+client validates each broker reply against the operation it asked for and refuses
+a reply with another operation, a malformed shape or an unknown refusal reason as
+`INTERNAL_ERROR` instead of trusting it:
 
 - `create` freezes one request (workspace, optional goal id `goalId` capped at
   128 characters, risk category, frozen action, policy scope, optional TTL) and
   returns its id and deadline; the default TTL is 15 minutes and no TTL may
   exceed 24 hours. The broker owns the human-readable summaries and presentation
-  text for the stored request; caller-supplied summary fields are refused as
-  `malformed-request`. A `goalId` is stored on the approval row, so goal-terminal
+  text for the stored request; it names the recorded tool, scope action and
+  resource target when present (and stays explicitly generic otherwise), while
+  caller-supplied summary fields are refused as `malformed-request`. A `goalId`
+  is stored on the approval row, so goal-terminal
   cancellation and the spend-side goal-liveness fence cover a broker-created
   request the same way as a CLI-created one; any unexpected field on `create` is
   refused as `malformed-request`;
@@ -1483,7 +1487,8 @@ pipelined on one connection are answered in arrival order, and each connection i
 request/response with no retry, so a lost reply cannot become a second decision.
 
 A refusal is one of `malformed-request` (unparseable, out of bounds, or a create or
-decide line carrying an unexpected field), `unknown-operation` (anything outside the four
+decide line carrying an unexpected field), `unsupported-version` (the request line's
+`version` is not 2), `unknown-operation` (anything outside the four
 operations), `create-refused` (the store did not record the request — a deadline it
 rejects, an action or scope that cannot be canonicalised, a `createPending` that
 returned false such as an unknown workspace or a duplicate id, or a write that

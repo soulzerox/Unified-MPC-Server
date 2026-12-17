@@ -2,7 +2,6 @@ import { chmod, lstat, mkdir, unlink } from 'node:fs/promises';
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
 import path from 'node:path';
 import {
-  MAX_APPROVAL_SUMMARY_LENGTH,
   appError,
   err,
   evaluateApprovalOperatorSecret,
@@ -104,9 +103,6 @@ export interface ApprovalBrokerCreateRequest {
   readonly category: ApprovalRiskCategory;
   readonly frozenAction: unknown;
   readonly scope: unknown;
-  readonly effectSummary: string;
-  readonly consequenceSummary: string;
-  readonly declineEffect: string;
   readonly ttlMs?: number;
 }
 
@@ -212,11 +208,25 @@ const APPROVAL_BROKER_CREATE_KEYS: ReadonlySet<string> = new Set([
   'category',
   'frozenAction',
   'scope',
-  'effectSummary',
-  'consequenceSummary',
-  'declineEffect',
   'ttlMs',
 ]);
+
+/**
+ * Presentation text for a broker-created request. The broker owns these
+ * strings; the create protocol carries only structured fields, so a caller
+ * cannot write the prose a human reads in the decision dialog.
+ */
+export function buildBrokerApprovalSummaries(category: ApprovalRiskCategory): {
+  readonly effectSummary: string;
+  readonly consequenceSummary: string;
+  readonly declineEffect: string;
+} {
+  return {
+    effectSummary: `Broker-owned presentation for a ${category} request. The broker does not accept caller-written summary text; review the frozen action fingerprint and exact scope below.`,
+    consequenceSummary: 'Only the exact frozen action and approved scope recorded with this request are covered; any other action or target is refused.',
+    declineEffect: 'The frozen action will not run.',
+  };
+}
 
 /**
  * The narrow surface the transport needs. The CLI supplies an adapter over
@@ -230,9 +240,6 @@ export interface ApprovalBrokerService {
     readonly category: ApprovalRiskCategory;
     readonly frozenAction: unknown;
     readonly scope: unknown;
-    readonly effectSummary: string;
-    readonly consequenceSummary: string;
-    readonly declineEffect: string;
     readonly ttlMs?: number;
     readonly now: number;
   }): Promise<{ readonly approvalId: string; readonly expiresAt: number } | null>;
@@ -324,16 +331,10 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
     const workspaceId = boundedString(record.workspaceId, 128);
     const goalId = record.goalId === undefined ? undefined : boundedString(record.goalId, 128);
     const category = isApprovalRiskCategory(record.category) ? record.category : undefined;
-    const effectSummary = boundedString(record.effectSummary, MAX_APPROVAL_SUMMARY_LENGTH);
-    const consequenceSummary = boundedString(record.consequenceSummary, MAX_APPROVAL_SUMMARY_LENGTH);
-    const declineEffect = boundedString(record.declineEffect, MAX_APPROVAL_SUMMARY_LENGTH);
     const ttlMs = record.ttlMs;
     if (workspaceId === undefined
       || (record.goalId !== undefined && goalId === undefined)
       || category === undefined
-      || effectSummary === undefined
-      || consequenceSummary === undefined
-      || declineEffect === undefined
       || (ttlMs !== undefined
         && (!Number.isSafeInteger(ttlMs) || (ttlMs as number) <= 0 || (ttlMs as number) > MAX_APPROVAL_TTL_MS))) {
       return { ok: false, reason: 'malformed-request' };
@@ -348,9 +349,6 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
         category,
         frozenAction: record.frozenAction,
         scope: record.scope,
-        effectSummary,
-        consequenceSummary,
-        declineEffect,
         ...(ttlMs === undefined ? {} : { ttlMs: ttlMs as number }),
       },
     };

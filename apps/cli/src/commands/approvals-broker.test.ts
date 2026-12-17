@@ -144,6 +144,30 @@ describe('parseApprovalBrokerRequest', () => {
     });
   });
 
+  it('refuses unexpected fields on the read operations', () => {
+    const listPending = {
+      op: 'listPending',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      workspaceId: 'ws-1',
+    };
+    const history = {
+      op: 'history',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      workspaceId: 'ws-1',
+      limit: 10,
+    };
+    expect(parseApprovalBrokerRequest(listPending).ok).toBe(true);
+    expect(parseApprovalBrokerRequest(history).ok).toBe(true);
+    for (const field of ['DISPLAY', 'operatorSecret', 'presentation', 'workspace', 'limit']) {
+      expect(parseApprovalBrokerRequest({ ...listPending, [field]: 'caller-supplied' }))
+        .toEqual({ ok: false, reason: 'malformed-request' });
+    }
+    for (const field of ['DISPLAY', 'operatorSecret', 'presentation', 'workspace']) {
+      expect(parseApprovalBrokerRequest({ ...history, [field]: 'caller-supplied' }))
+        .toEqual({ ok: false, reason: 'malformed-request' });
+    }
+  });
+
   it('refuses malformed decide and any caller-supplied dialog or presentation field', () => {
     const valid = {
       op: 'decide',
@@ -1142,6 +1166,11 @@ describe('parseApprovalBrokerResponse', () => {
     });
     expect(parseApprovalBrokerResponse({ ok: true, op: 'decide', approvalId: 'ap-1', state: 'approved' }, 'decide'))
       .toEqual({ ok: true, value: { ok: true, op: 'decide', approvalId: 'ap-1', state: 'approved' } });
+    expect(parseApprovalBrokerResponse(
+      { ok: true, op: 'decide', approvalId: 'ap-1', state: 'denied' },
+      'decide',
+      { approvalId: 'ap-1', state: 'denied' },
+    )).toEqual({ ok: true, value: { ok: true, op: 'decide', approvalId: 'ap-1', state: 'denied' } });
     expect(parseApprovalBrokerResponse({ ok: false, reason: 'dialog-declined' }, 'decide'))
       .toEqual({ ok: true, value: { ok: false, reason: 'dialog-declined' } });
     expect(parseApprovalBrokerResponse({ ok: false, reason: 'unsupported-version' }, 'create'))
@@ -1168,6 +1197,12 @@ describe('parseApprovalBrokerResponse', () => {
     expect(invalid({ ok: true, op: 'decide', approvalId: 'ap-1', state: 'maybe' }, 'decide')).toBe(true);
     expect(invalid({ ok: false, reason: 'made-up' }, 'decide')).toBe(true);
     expect(invalid({ ok: false }, 'decide')).toBe(true);
+    const mismatched = (value: unknown): boolean => {
+      const parsed = parseApprovalBrokerResponse(value, 'decide', { approvalId: 'ap-1', state: 'approved' });
+      return !parsed.ok && parsed.error.code === 'INTERNAL_ERROR';
+    };
+    expect(mismatched({ ok: true, op: 'decide', approvalId: 'ap-2', state: 'approved' })).toBe(true);
+    expect(mismatched({ ok: true, op: 'decide', approvalId: 'ap-1', state: 'denied' })).toBe(true);
   });
 });
 
@@ -1203,6 +1238,28 @@ describe('callApprovalBroker response validation', () => {
       }
     } finally {
       await broker.close();
+    }
+  });
+
+  it('refuses a decide reply for another approval id or decision than requested', async () => {
+    for (const answer of [
+      { ok: true, op: 'decide', approvalId: 'ap-2', state: 'approved' },
+      { ok: true, op: 'decide', approvalId: 'ap-1', state: 'denied' },
+    ]) {
+      const broker = await rawBroker(`${JSON.stringify(answer)}\n`);
+      try {
+        const result = await callApprovalBroker(broker.socketPath, {
+          op: 'decide',
+          version: APPROVAL_BROKER_PROTOCOL_VERSION,
+          approvalId: 'ap-1',
+          actionFingerprint: FINGERPRINT,
+          decision: 'approve',
+        });
+        expect(result.ok).toBe(false);
+        if (!result.ok) expect(result.error.code).toBe('INTERNAL_ERROR');
+      } finally {
+        await broker.close();
+      }
     }
   });
 

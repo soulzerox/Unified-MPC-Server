@@ -231,6 +231,19 @@ const APPROVAL_BROKER_CREATE_KEYS: ReadonlySet<string> = new Set([
   'ttlMs',
 ]);
 
+const APPROVAL_BROKER_LIST_PENDING_KEYS: ReadonlySet<string> = new Set([
+  'op',
+  'version',
+  'workspaceId',
+]);
+
+const APPROVAL_BROKER_HISTORY_KEYS: ReadonlySet<string> = new Set([
+  'op',
+  'version',
+  'workspaceId',
+  'limit',
+]);
+
 function summaryField(value: unknown, max: number): string | undefined {
   if (typeof value !== 'string') return undefined;
   let cleaned = '';
@@ -542,6 +555,10 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
     };
   }
   if (op === 'listPending' || op === 'history') {
+    const allowedKeys = op === 'listPending' ? APPROVAL_BROKER_LIST_PENDING_KEYS : APPROVAL_BROKER_HISTORY_KEYS;
+    if (Object.keys(record).some((key) => !allowedKeys.has(key))) {
+      return { ok: false, reason: 'malformed-request' };
+    }
     const workspaceId = boundedString(record.workspaceId, 128);
     if (workspaceId === undefined) return { ok: false, reason: 'malformed-request' };
     if (op === 'listPending') {
@@ -942,6 +959,7 @@ export function createApprovalBrokerCreationPort(socketPath: string): ApprovalRe
 export function parseApprovalBrokerResponse(
   value: unknown,
   expectedOp: ApprovalBrokerRequest['op'],
+  expectedDecision?: { readonly approvalId: string; readonly state: 'approved' | 'denied' },
 ): Result<ApprovalBrokerResponse> {
   if (!isBrokerRecord(value) || typeof value.ok !== 'boolean') return invalidBrokerResponse();
   if (!value.ok) {
@@ -955,6 +973,10 @@ export function parseApprovalBrokerResponse(
       return ok({ ok: true, op: 'create', approvalId: value.approvalId, expiresAt: value.expiresAt });
     case 'decide':
       if (!isBrokerId(value.approvalId) || (value.state !== 'approved' && value.state !== 'denied')) return invalidBrokerResponse();
+      if (expectedDecision !== undefined
+        && (value.approvalId !== expectedDecision.approvalId || value.state !== expectedDecision.state)) {
+        return invalidBrokerResponse();
+      }
       return ok({ ok: true, op: 'decide', approvalId: value.approvalId, state: value.state });
     case 'listPending': {
       if (!Array.isArray(value.pending)) return invalidBrokerResponse();
@@ -1034,7 +1056,13 @@ export async function callApprovalBroker(
       try {
         const parsed = JSON.parse(line) as unknown;
         clearTimeout(timer);
-        finish(parseApprovalBrokerResponse(parsed, request.op));
+        finish(parseApprovalBrokerResponse(
+          parsed,
+          request.op,
+          request.op === 'decide'
+            ? { approvalId: request.approvalId, state: request.decision === 'approve' ? 'approved' : 'denied' }
+            : undefined,
+        ));
       } catch {
         clearTimeout(timer);
         finish(err(appError('INTERNAL_ERROR', 'The approval broker answered with unreadable output.', true)));

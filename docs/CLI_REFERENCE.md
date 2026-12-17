@@ -1425,8 +1425,9 @@ relative or absent value leaves the legacy chat/host flow unchanged. The protoco
 (currently version 2; version 1 requests are refused as `unsupported-version`,
 because version 2 moved create summaries from the caller to the broker); the
 client validates each broker reply against the operation it asked for and refuses
-a reply with another operation, a malformed shape or an unknown refusal reason as
-`INTERNAL_ERROR` instead of trusting it:
+a reply with another operation, a malformed shape, a `decide` reply carrying a
+different `approvalId` or decision state than requested, or an unknown refusal
+reason as `INTERNAL_ERROR` instead of trusting it:
 
 - `create` freezes one request (workspace, optional goal id `goalId` capped at
   128 characters, risk category, frozen action, policy scope, optional TTL) and
@@ -1492,8 +1493,8 @@ at 64 KiB of UTF-8, so a multi-byte script cannot reach three times the bound; l
 pipelined on one connection are answered in arrival order, and each connection is
 request/response with no retry, so a lost reply cannot become a second decision.
 
-A refusal is one of `malformed-request` (unparseable, out of bounds, or a create or
-decide line carrying an unexpected field), `unsupported-version` (the request line's
+A refusal is one of `malformed-request` (unparseable, out of bounds, or any request
+line carrying an unexpected field), `unsupported-version` (the request line's
 `version` is not 2), `unknown-operation` (anything outside the four
 operations), `create-refused` (the store did not record the request — a deadline it
 rejects, an action or scope that cannot be canonicalised, a `createPending` that

@@ -137,7 +137,7 @@ if [[ -e "$socket_path" && ! -S "$socket_path" ]]; then
   fail 2 "CONFIG_INVALID: socket path exists and is not a socket: $socket_path"
 fi
 
-session_env_allowed_keys=" DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS XDG_SESSION_TYPE XDG_CURRENT_DESKTOP LANG LC_ALL LC_CTYPE LC_MESSAGES TZ "
+session_env_allowed_key_pattern='^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP|LANG|LC_ALL|LC_CTYPE|LC_MESSAGES|TZ)$'
 declare -a session_env_lines=()
 if [[ -n "$session_env_file" ]]; then
   if [[ ! -f "$session_env_file" || ! -r "$session_env_file" ]]; then
@@ -151,7 +151,7 @@ if [[ -n "$session_env_file" ]]; then
     fi
     key="${line%%=*}"
     value="${line#*=}"
-    if [[ "$session_env_allowed_keys" != *" $key "* ]]; then
+    if [[ ! "$key" =~ $session_env_allowed_key_pattern ]]; then
       fail 2 "CONFIG_INVALID: operator session environment key is not allowed: $key"
     fi
     if [[ -n "${session_env_seen[$key]:-}" ]]; then

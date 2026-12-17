@@ -457,4 +457,16 @@ set -e
 grep -Fq 'key is duplicated: DISPLAY' <<<"$out"
 [[ ! -e "$scenario/state/user" && ! -e "$scenario/state/group" ]]
 
+# 21. A key with whitespace (two allowlisted names on one line) is refused before mutation.
+setup_scenario "session-env-multi-token-key"
+printf 'DISPLAY WAYLAND_DISPLAY=:0\n' > "$scenario/operator-session.env"
+set +e
+out="$(UNIFIED_MPC_BROKER_SESSION_ENV_FILE="$scenario/operator-session.env" broker_env bash "$install_subject" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -eq 2 ]]
+grep -Fq 'key is not allowed: DISPLAY WAYLAND_DISPLAY' <<<"$out"
+[[ ! -e "$scenario/state/user" && ! -e "$scenario/state/group" ]]
+[[ ! -e "$scenario/etc/unified-mpc/approval-broker.env" ]]
+
 echo "install-approval-broker regression: PASS"

@@ -6,7 +6,7 @@ set -euo pipefail
 # installed ownership and modes, that the unit is active, that the chosen caller
 # account can connect to the broker socket, that a non-member account is refused
 # at connect, and that the caller cannot read or write the broker data directory
-# or managed environment file.
+# or write the managed environment file.
 #
 # It does not run a live `decide`: that needs the operator secret and the
 # broker's desktop dialog, and remains an interactive operator gesture. Tests
@@ -116,6 +116,9 @@ done
 
 broker_uid="$("$id_bin" -u "$broker_user" 2>/dev/null)" || fail 3 "ACCOUNT_MISSING: broker user $broker_user does not exist; install the broker first"
 [[ "$broker_uid" =~ ^[0-9]+$ ]] || fail 3 "ACCOUNT_MISSING: broker user $broker_user has no usable numeric uid"
+if [[ "$broker_uid" == "0" ]]; then
+  fail 2 "CONFIG_INVALID: broker user $broker_user must be a non-root account"
+fi
 group_line="$("$getent_bin" group "$broker_group" 2>/dev/null)" || fail 3 "ACCOUNT_MISSING: caller group $broker_group does not exist; install the broker first"
 IFS=: read -r _ _ broker_gid _ <<<"$group_line"
 [[ "$broker_gid" =~ ^[0-9]+$ ]] || fail 3 "ACCOUNT_MISSING: caller group $broker_group has no usable numeric gid"

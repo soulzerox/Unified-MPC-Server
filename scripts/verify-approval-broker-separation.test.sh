@@ -9,6 +9,12 @@ trap 'rm -rf "$tmp"' EXIT
 real_uid="$(id -u)"
 real_gid="$(id -g)"
 real_stat="$(command -v stat)"
+fake_nonmember_uid=65534
+[[ "$fake_nonmember_uid" == "$real_uid" ]] && fake_nonmember_uid=65533
+fake_caller_uid=1001
+while [[ "$fake_caller_uid" == "$real_uid" || "$fake_caller_uid" == "$fake_nonmember_uid" ]]; do
+  fake_caller_uid=$((fake_caller_uid + 1))
+done
 fake_bin="$tmp/bin"
 mkdir -p "$fake_bin"
 
@@ -43,6 +49,7 @@ cat > "$fake_bin/getent" <<'EOF'
 set -euo pipefail
 printf 'getent %s\n' "$*" >> "$FAKE_COMMAND_LOG"
 if [[ "${1:-}" == "group" && "${2:-}" == "$FAKE_BROKER_GROUP" ]]; then
+  [[ "${FAKE_GETENT_GROUP_FAIL:-0}" == "1" ]] && exit 2
   printf '%s:x:%s:\n' "$FAKE_BROKER_GROUP" "$FAKE_BROKER_GID"
   exit 0
 fi
@@ -67,6 +74,14 @@ set -euo pipefail
 # Tests cannot chown a temp file to root; report the managed env file as root-owned.
 if [[ "${1:-}" == "-c" && "${2:-}" == "%u" && "${4:-}" == "$FAKE_ROOT_OWNED_PATH" ]]; then
   printf '0\n'
+  exit 0
+fi
+if [[ "${1:-}" == "-c" && "${2:-}" == "%u" && -n "${FAKE_STAT_UID_PATH:-}" && "${4:-}" == "$FAKE_STAT_UID_PATH" ]]; then
+  printf '%s\n' "$FAKE_STAT_UID_VALUE"
+  exit 0
+fi
+if [[ "${1:-}" == "-c" && "${2:-}" == "%g" && -n "${FAKE_STAT_GID_PATH:-}" && "${4:-}" == "$FAKE_STAT_GID_PATH" ]]; then
+  printf '%s\n' "$FAKE_STAT_GID_VALUE"
   exit 0
 fi
 exec "$FAKE_REAL_STAT" "$@"
@@ -140,9 +155,9 @@ verify_env() {
   FAKE_BROKER_GID="${FAKE_BROKER_GID:-$real_gid}" \
   FAKE_BROKER_GROUP=unified-mpc-approval \
   FAKE_CALLER_USER="${FAKE_CALLER_USER:-broker-caller}" \
-  FAKE_CALLER_UID="${FAKE_CALLER_UID:-1001}" \
+  FAKE_CALLER_UID="${FAKE_CALLER_UID:-$fake_caller_uid}" \
   FAKE_NONMEMBER_USER="${FAKE_NONMEMBER_USER:-nobody}" \
-  FAKE_NONMEMBER_UID="${FAKE_NONMEMBER_UID:-65534}" \
+  FAKE_NONMEMBER_UID="${FAKE_NONMEMBER_UID:-$fake_nonmember_uid}" \
   FAKE_CALLER_GROUPS="${FAKE_CALLER_GROUPS:-unified-mpc-approval}" \
   FAKE_NONMEMBER_GROUPS="${FAKE_NONMEMBER_GROUPS:-nogroup}" \
   FAKE_ROOT_OWNED_PATH="$scenario/etc/approval-broker.env" \
@@ -219,6 +234,14 @@ set -e
 [[ "$rc" -eq 3 ]]
 grep -Fq 'ACCOUNT_MISSING: broker user unified-mpc-broker does not exist' <<<"$out"
 
+setup_scenario "missing-broker-group"
+set +e
+out="$(FAKE_GETENT_GROUP_FAIL=1 verify_env bash "$subject" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -eq 3 ]]
+grep -Fq 'ACCOUNT_MISSING: caller group unified-mpc-approval does not exist' <<<"$out"
+
 setup_scenario "missing-caller"
 rm -f "$scenario/state/caller"
 set +e
@@ -246,6 +269,14 @@ set -e
 [[ "$rc" -eq 2 ]]
 grep -Fq 'caller user broker-caller must be a non-root account different from broker user' <<<"$out"
 
+setup_scenario "broker-is-root"
+set +e
+out="$(FAKE_BROKER_UID=0 verify_env bash "$subject" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -eq 2 ]]
+grep -Fq 'CONFIG_INVALID: broker user unified-mpc-broker must be a non-root account' <<<"$out"
+
 setup_scenario "caller-is-broker"
 set +e
 out="$(FAKE_CALLER_UID="$real_uid" verify_env bash "$subject" 2>&1)"
@@ -256,11 +287,11 @@ grep -Fq 'caller user broker-caller must be a non-root account different from br
 
 setup_scenario "nonmember-is-caller"
 set +e
-out="$(FAKE_NONMEMBER_UID=1001 verify_env bash "$subject" 2>&1)"
+out="$(FAKE_NONMEMBER_UID="$fake_caller_uid" verify_env bash "$subject" 2>&1)"
 rc=$?
 set -e
 [[ "$rc" -eq 2 ]]
-grep -Fq 'nonmember user nobody must be a distinct non-root account' <<<"$out"
+grep -Fq 'nonmember user nobody must be a distinct non-root account, not the broker or caller user' <<<"$out"
 
 # 6. Caller group membership must be present, and nonmember must not be a member.
 setup_scenario "caller-not-in-group"
@@ -326,6 +357,40 @@ rc=$?
 set -e
 [[ "$rc" -eq 4 ]]
 grep -Fq 'managed environment file must be mode 640' <<<"$out"
+
+setup_scenario "missing-data-dir"
+rm -rf "$scenario/var/lib/unified-mpc-approval"
+set +e
+out="$(verify_env bash "$subject" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -eq 4 ]]
+grep -Fq "INSTALL_STATE_INVALID: broker data directory does not exist: $scenario/var/lib/unified-mpc-approval" <<<"$out"
+
+setup_scenario "missing-env-file"
+rm -f "$scenario/etc/approval-broker.env"
+set +e
+out="$(verify_env bash "$subject" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -eq 4 ]]
+grep -Fq "INSTALL_STATE_INVALID: managed environment file does not exist: $scenario/etc/approval-broker.env" <<<"$out"
+
+setup_scenario "wrong-data-uid"
+set +e
+out="$(FAKE_STAT_UID_PATH="$scenario/var/lib/unified-mpc-approval" FAKE_STAT_UID_VALUE=1234 verify_env bash "$subject" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -eq 4 ]]
+grep -Fq "INSTALL_STATE_INVALID: broker data directory is owned by uid 1234, expected $real_uid" <<<"$out"
+
+setup_scenario "wrong-data-gid"
+set +e
+out="$(FAKE_STAT_GID_PATH="$scenario/var/lib/unified-mpc-approval" FAKE_STAT_GID_VALUE=1234 verify_env bash "$subject" 2>&1)"
+rc=$?
+set -e
+[[ "$rc" -eq 4 ]]
+grep -Fq "INSTALL_STATE_INVALID: broker data directory is owned by gid 1234, expected $real_gid" <<<"$out"
 
 setup_scenario "bad-socket-mode"
 chmod 0600 "$scenario/run/unified-mpc-approval/approvals.sock"

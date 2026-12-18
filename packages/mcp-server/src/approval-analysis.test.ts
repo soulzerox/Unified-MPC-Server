@@ -532,6 +532,17 @@ describe('approval explainability review regressions', () => {
     expect(basicFlags).not.toContain('dash-user-secret');
     expect(basicFlags).not.toContain('long-user-secret');
     expect(basicFlags).not.toContain('space-user-secret');
+    const attachedBasicFlags = redactApprovalText([
+      '-uuser:attached-user:secret',
+      '-Uproxy:attached-proxy:secret',
+      '-u"quoted user:quoted:attached-secret"',
+      '-uuser:x',
+    ].join('\n'));
+    for (const secret of ['attached-user:secret', 'attached-proxy:secret', 'quoted:attached-secret', 'user:x']) {
+      expect(attachedBasicFlags).not.toContain(secret);
+    }
+    expect(attachedBasicFlags).toContain('-u[redacted]');
+    expect(attachedBasicFlags).toContain('-U[redacted]');
     const headers = redactApprovalText([
       'Authorization: Basic dXNlcjpzZWNyZXQ=',
       'authorization=Bearer header-bearer-secret',
@@ -628,6 +639,16 @@ describe('approval explainability review regressions', () => {
       expect(analysis.category).toBe('BOUNDED_MUTATION');
       expect(analysis.blastRadius).toEqual(expect.arrayContaining([expect.stringContaining('downloaded content may be written to disk')]));
       expect(analysis.reversibility.summary).not.toContain('Read-only');
+    }
+    for (const args of [['-HX-Custom:foo', 'https://example.test/item'], ['-HAccept:application/json', 'https://example.test/item'], ['-sHX-Custom:foo', 'https://example.test/item']]) {
+      const analysis = buildToolApprovalAnalysis({
+        toolName: 'shell',
+        input: { executable: 'curl', arguments: args },
+        mutationKind: 'execute',
+      });
+      expect(analysis.category).toBe('SAFE_READ');
+      expect(analysis.blastRadius?.join('\n')).toContain('Read-only network request');
+      expect(analysis.blastRadius?.join('\n')).not.toContain('downloaded content may be written to disk');
     }
     const checkout = buildToolApprovalAnalysis({
       toolName: 'git',
@@ -813,6 +834,8 @@ describe('registry approval explainability wiring', () => {
     expect(summaries).toContain('[redacted]');
     for (const command of [
       { executable: 'curl', arguments: ['-b', 'session=shell-cookie-secret', '--cookie', 'other=shell-cookie-flag-secret', '-H', 'Cookie: shell-header-cookie-secret', 'https://example.test/item'] },
+      { executable: 'curl', arguments: ['-uuser:shell-attached-user:secret', '-Uproxy:shell-attached-proxy:secret', '-uuser:q', 'https://example.test/item'] },
+      { executable: 'curl', arguments: ['-u', 'user:shell-separated-user:secret', '--user', 'alice:shell-spaced-user:secret', 'https://example.test/item'] },
       { executable: 'sshpass', arguments: ['-p', 'shell-sshpass-secret', 'ssh', 'example.test'] },
       { executable: 'mysql', arguments: ['-p', 'shell-mysql-secret', '-u', 'user', 'db'] },
       { executable: 'docker', arguments: ['login', '-uuser', '-pshell-docker-secret'] },
@@ -821,7 +844,7 @@ describe('registry approval explainability wiring', () => {
       expect(extra).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     }
     const allSummaries = created.map((entry) => entry.effectSummary ?? '').join('\n');
-    for (const secret of ['shell-cookie-secret', 'shell-cookie-flag-secret', 'shell-header-cookie-secret', 'shell-sshpass-secret', 'shell-mysql-secret', 'shell-docker-secret']) {
+    for (const secret of ['shell-cookie-secret', 'shell-cookie-flag-secret', 'shell-header-cookie-secret', 'shell-attached-user:secret', 'shell-attached-proxy:secret', 'shell-separated-user:secret', 'shell-spaced-user:secret', 'user:q', 'shell-sshpass-secret', 'shell-mysql-secret', 'shell-docker-secret']) {
       expect(allSummaries).not.toContain(secret);
     }
   });

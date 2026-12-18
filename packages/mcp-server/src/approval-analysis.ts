@@ -510,6 +510,7 @@ export function redactApprovalText(value: string): string {
     .replace(/("(?:[^"\\]|\\.)*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|cookie|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))(?:[^"\\]|\\.)*"\s*:\s*)"(?:\\.|[^"\\])*"/gi, '$1"[redacted]"')
     .replace(/(^|[\s"',;[\]])(-{1,2}[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|authorization|cookie|auth|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))[A-Za-z0-9_-]*)((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
     .replace(/(^|[\s"',;[\]])((?:-u|-U|--user|--proxy-user))((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
+    .replace(/(^|[\s"',;[\]])(-u|-U)(?:"[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2[redacted]')
     .replace(/(^|[\s"',;[\]])(-a)((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*:[^"]*"|'[^']*:[^']*'|[^\s"',;[\]]*:[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
     .replace(/\b(curl\b[^\r\n]*?\s-b)(\s+)("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2[redacted]')
     .replace(/\b((?:sshpass|mysql|mariadb|mysqldump|(?:docker|podman)\s+login)\b[^\r\n]*?\s-p)(\s+)("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2[redacted]')
@@ -675,6 +676,8 @@ function networkDestination(args: readonly string[], record: Readonly<Record<str
   return undefined;
 }
 
+const CURL_SHORT_VALUE_OPTIONS = new Set(['A', 'b', 'c', 'C', 'd', 'D', 'e', 'E', 'F', 'H', 'K', 'm', 'o', 'P', 'Q', 'r', 't', 'T', 'u', 'U', 'w', 'x', 'X', 'Y', 'y', 'z']);
+
 function hasOutputTarget(args: readonly string[]): boolean {
   return args.some((arg) => {
     const lower = arg.toLowerCase();
@@ -682,9 +685,11 @@ function hasOutputTarget(args: readonly string[]): boolean {
       || lower.startsWith('--output=')
       || lower.startsWith('--output-document=')
       || lower.startsWith('--remote-name=')) return true;
-    if (arg.startsWith('-') && !arg.startsWith('--') && arg.length > 1) {
-      const flags = arg.slice(1);
-      return flags.includes('o') || flags.includes('O');
+    if (!arg.startsWith('-') || arg.startsWith('--') || arg.length <= 1) return false;
+    for (let index = 1; index < arg.length; index += 1) {
+      const option = arg[index]!;
+      if (option === 'o' || option === 'O') return true;
+      if (CURL_SHORT_VALUE_OPTIONS.has(option)) break;
     }
     return false;
   });

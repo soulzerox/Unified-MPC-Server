@@ -3991,8 +3991,10 @@ function redactApprovalArguments(executable: string | undefined, args: readonly 
     const previous = index > 0 ? args[index - 1] : undefined;
     if (previous === '-p' && shortPassword) return '[redacted]';
     if (previous === '-b' && cookieShort) return '[redacted]';
+    if (cookieShort && (previous === '-u' || previous === '-U' || previous === '--user' || previous === '--proxy-user')) return '[redacted]';
     if (shortPassword && arg.startsWith('-p') && arg.length > 2) return '-p[redacted]';
     if (cookieShort && arg.startsWith('-b') && arg.length > 2) return '-b[redacted]';
+    if (cookieShort && arg.length > 2 && (arg.startsWith('-u') || arg.startsWith('-U'))) return `${arg.slice(0, 2)}[redacted]`;
     return redactApprovalText(arg);
   });
 }

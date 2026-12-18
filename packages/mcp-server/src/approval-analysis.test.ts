@@ -468,6 +468,30 @@ describe('reversibility, safeguards and uncertainty', () => {
       expect.stringContaining('Git operation: `clean` in repository/worktree ws-1'),
       expect.stringContaining('uncommitted changes can be lost; remote state not affected'),
     ]));
+    const resolvedRef = { resolvesAsGitRef: (target: string): boolean => target === 'main' };
+    const checkoutBranch = buildToolApprovalAnalysis({
+      toolName: 'git',
+      input: { args: ['checkout', 'main'] },
+      mutationKind: 'replace',
+      facts: { workspaceId: 'ws-1' },
+      gitCheckoutRefContext: resolvedRef,
+    });
+    expect(checkoutBranch.category).toBe('BOUNDED_MUTATION');
+    expect((checkoutBranch.blastRadius ?? []).join('\n')).toContain('conflicting uncommitted changes block the checkout rather than being overwritten');
+    expect((checkoutBranch.blastRadius ?? []).join('\n')).not.toContain('uncommitted changes can be lost');
+    const checkoutPath = buildToolApprovalAnalysis({
+      toolName: 'git',
+      input: { args: ['checkout', 'README'] },
+      mutationKind: 'delete',
+      facts: { workspaceId: 'ws-1' },
+    });
+    expect(checkoutPath.category).toBe('DESTRUCTIVE_GIT');
+    expect((checkoutPath.blastRadius ?? []).join('\n')).toContain('uncommitted changes can be lost');
+    const shellCheckoutBranch = buildToolApprovalScopeFacts('shell', {
+      executable: 'git',
+      arguments: ['checkout', 'main'],
+    }, { workspaceId: 'ws-1' }, resolvedRef);
+    expect(shellCheckoutBranch.join('\n')).toContain('conflicting uncommitted changes block the checkout');
     const gitPush = buildToolApprovalAnalysis({
       toolName: 'git',
       input: { args: ['push', 'origin', 'main'] },
@@ -680,6 +704,8 @@ describe('approval explainability review regressions', () => {
       'sshpass -p direct-sshpass-secret ssh example.test',
       'mysql -pdirect-mysql-secret -u user db',
       'docker login -uuser -pdirect-docker-secret',
+      'docker --context foo login -uuser -pglobal-docker-secret',
+      'podman --remote login -uuser -pglobal-podman-secret',
     ].join('\n'));
     for (const secret of [
       'direct-cookie-secret',
@@ -687,6 +713,8 @@ describe('approval explainability review regressions', () => {
       'direct-sshpass-secret',
       'direct-mysql-secret',
       'direct-docker-secret',
+      'global-docker-secret',
+      'global-podman-secret',
     ]) {
       expect(redacted).not.toContain(secret);
     }
@@ -938,12 +966,14 @@ describe('registry approval explainability wiring', () => {
       { executable: 'sshpass', arguments: ['-p', 'shell-sshpass-secret', 'ssh', 'example.test'] },
       { executable: 'mysql', arguments: ['-p', 'shell-mysql-secret', '-u', 'user', 'db'] },
       { executable: 'docker', arguments: ['login', '-uuser', '-pshell-docker-secret'] },
+      { executable: 'docker', arguments: ['--context', 'foo', 'login', '-uuser', '-pglobal-docker-secret'] },
+      { executable: 'podman', arguments: ['--remote', 'login', '-uuser', '-pglobal-podman-secret'] },
     ]) {
       const extra = await registry.invoke('shell', { workspaceId: 'ws-1', operation: 'run', ...command });
       expect(extra).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     }
     const allSummaries = created.map((entry) => entry.effectSummary ?? '').join('\n');
-    for (const secret of ['shell-cookie-secret', 'shell-cookie-flag-secret', 'shell-header-cookie-secret', 'shell-attached-header-cookie-secret', 'shell-attached-user:secret', 'shell-attached-proxy:secret', 'shell-cluster-user:secret', 'shell-cluster-proxy:secret', 'shell-separated-user:secret', 'shell-spaced-user:secret', 'user:q', 'shell-sshpass-secret', 'shell-mysql-secret', 'shell-docker-secret', 'c2hlbGxhdHRhY2hlZDpzZWNyZXQ=']) {
+    for (const secret of ['shell-cookie-secret', 'shell-cookie-flag-secret', 'shell-header-cookie-secret', 'shell-attached-header-cookie-secret', 'shell-attached-user:secret', 'shell-attached-proxy:secret', 'shell-cluster-user:secret', 'shell-cluster-proxy:secret', 'shell-separated-user:secret', 'shell-spaced-user:secret', 'user:q', 'shell-sshpass-secret', 'shell-mysql-secret', 'shell-docker-secret', 'global-docker-secret', 'global-podman-secret', 'c2hlbGxhdHRhY2hlZDpzZWNyZXQ=']) {
       expect(allSummaries).not.toContain(secret);
     }
     expect(allSummaries).toContain('-sS');

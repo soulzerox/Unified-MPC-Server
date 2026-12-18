@@ -4021,7 +4021,7 @@ function redactApprovalArguments(executable: string | undefined, args: readonly 
   const cookieShort = base === 'curl';
   const shortPassword = base === 'sshpass'
     || base === 'mysql' || base === 'mariadb' || base === 'mysqldump'
-    || ((base === 'docker' || base === 'podman') && args[0]?.toLowerCase() === 'login');
+    || ((base === 'docker' || base === 'podman') && isDockerOrPodmanLoginInvocation(args));
   const redacted: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
@@ -4049,6 +4049,16 @@ function redactApprovalArguments(executable: string | undefined, args: readonly 
     redacted.push(redactApprovalText(arg));
   }
   return redacted;
+}
+
+function isDockerOrPodmanLoginInvocation(args: readonly string[]): boolean {
+  const globalOptionsWithValue = new Set(['--config', '-c', '--context', '-h', '--host', '-l', '--log-level', '--root', '--runroot', '--tmpdir', '--runtime', '--url', '--identity', '--connection', '--storage-driver', '--storage-opt', '--cgroup-manager', '--conmon', '--events-backend', '--network-cmd-path', '--userns', '--module']);
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (!arg.startsWith('-')) return arg.toLowerCase() === 'login';
+    if (!arg.includes('=') && globalOptionsWithValue.has(arg.toLowerCase())) index += 1;
+  }
+  return false;
 }
 
 function summarizeMutationForApproval(toolName: string, input: unknown, activeWorkspaceScope: WorkspaceScope | null): string {

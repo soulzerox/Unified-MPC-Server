@@ -1752,12 +1752,15 @@ describe('MCP tool registry', () => {
     expect(resolved).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     expect(created).toHaveLength(1);
     expect(created[0]?.category).toBe('BOUNDED_MUTATION');
+    expect((created[0]?.blastRadius ?? []).join('\n')).toContain('conflicting uncommitted changes block the checkout');
+    expect((created[0]?.blastRadius ?? []).join('\n')).not.toContain('uncommitted changes can be lost');
     expect(gitCalls).toEqual([['rev-parse', '--verify', '--quiet', 'main^{commit}']]);
 
     const unresolved = await registry.invoke('shell', { workspaceId: 'workspace-1', operation: 'run', executable: 'git', arguments: ['checkout', 'README'] });
     expect(unresolved).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     expect(created).toHaveLength(2);
     expect(created[1]?.category).toBe('DESTRUCTIVE_GIT');
+    expect((created[1]?.blastRadius ?? []).join('\n')).toContain('uncommitted changes can be lost');
     expect(gitCalls).toEqual([
       ['rev-parse', '--verify', '--quiet', 'main^{commit}'],
       ['rev-parse', '--verify', '--quiet', 'README^{commit}'],

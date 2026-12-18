@@ -488,7 +488,10 @@ export function buildToolApprovalAnalysis(input: ToolApprovalAnalysisInput): Too
     ...(input.workspaceRoot === undefined ? {} : { workspaceRoot: input.workspaceRoot }),
     ...(input.facts?.paths === undefined ? {} : { pathFacts: input.facts.paths }),
   });
-  const blastRadius = mergeBlastRadius(pathBlastRadius, buildToolApprovalScopeFacts(input.toolName, input.input, input.facts));
+  const blastRadius = mergeBlastRadius(
+    pathBlastRadius,
+    buildToolApprovalScopeFacts(input.toolName, input.input, input.facts, input.gitCheckoutRefContext),
+  );
   const reversibility = buildToolApprovalReversibility(input.toolName, input.input, category, input.facts);
   const safeguards = buildToolApprovalSafeguards(input.toolName, input.input, input.facts);
   const uncertainty = buildToolApprovalUncertainty(input.toolName, input.input, input.mutationKind, input.facts);
@@ -531,8 +534,8 @@ export function redactApprovalText(value: string): string {
     .replace(/((?:^|[\s"',;[\]])(?:-H)?(?:(?:proxy-)?authorization)\s*[:=]\s*)(?:(?:basic|bearer|digest|token)\s+)?(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1[redacted]')
     .replace(/((?:^|[\s"',;[\]])(?:-H)?(?:(?:set-)?cookie)\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\r\n"',]+)/gi, '$1[redacted]')
     .replace(/("(?:[^"\\]|\\.)*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|cookie|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))(?:[^"\\]|\\.)*"\s*:\s*)"(?:\\.|[^"\\])*"/gi, '$1"[redacted]"')
-    .replace(/(^|[\s"',;[\]])(-{1,2}[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|authorization|cookie|auth|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))[A-Za-z0-9_-]*)((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
-    .replace(/(^|[\s"',;[\]])((?:-u|-U|--user|--proxy-user))((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
+    .replace(/(^|[\s"',;[\]])(-{1,2}[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|authorization|cookie|auth|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))[A-Za-z0-9_-]*)((?:"?[ \t]*[,:=][ \t]*"?)|(?:[ \t]+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
+    .replace(/(^|[\s"',;[\]])((?:-u|-U|--user|--proxy-user))((?:"?[ \t]*[,:=][ \t]*"?)|(?:[ \t]+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
     .replace(/(^|[\s"',;[\]])(-u|-U)(?:"[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2[redacted]')
     .replace(/(^|[\s"',;[\]])(-[A-Za-z0-9][^\s"',;[\]]*)/g, (whole, lead: string, token: string) => {
       const option = curlCredentialShortOption(token);
@@ -544,8 +547,8 @@ export function redactApprovalText(value: string): string {
     })
     .replace(/(^|[\s"',;[\]])(-a)((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*:[^"]*"|'[^']*:[^']*'|[^\s"',;[\]]*:[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
     .replace(/\b(curl\b[^\r\n]*?\s-b)(\s+)("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2[redacted]')
-    .replace(/\b((?:sshpass|mysql|mariadb|mysqldump|(?:docker|podman)\s+login)\b[^\r\n]*?\s-p)(\s+)("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2[redacted]')
-    .replace(/\b((?:sshpass|mysql|mariadb|mysqldump|(?:docker|podman)\s+login)\b[^\r\n]*?\s-p)([^\s"',;[\]]+)/gi, '$1[redacted]')
+    .replace(/\b((?:sshpass|mysql|mariadb|mysqldump|(?:docker|podman)\b[^\r\n]*?\blogin)\b[^\r\n]*?\s-p)(\s+)("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2[redacted]')
+    .replace(/\b((?:sshpass|mysql|mariadb|mysqldump|(?:docker|podman)\b[^\r\n]*?\blogin)\b[^\r\n]*?\s-p)([^\s"',;[\]]+)/gi, '$1[redacted]')
     .replace(/\b([A-Za-z0-9_]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|cookie|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))[A-Za-z0-9_]*)\s*[:=]\s*[^\s"',;]+/gi, '$1=[redacted]')
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+|xox[baprs]-[A-Za-z0-9-]+|AIza[A-Za-z0-9_-]+)\b/g, '[redacted]')
     .replace(/(^|[\s"',;[\]])([A-Za-z0-9_.-]{1,64}):(?!\d+(?=$|[\s"',;[\]]|\/))([A-Za-z0-9._~!@#$%^&*+-]{2,256})(?=$|[\s"',;[\]]|\/)/g, '$1[redacted]');
@@ -560,6 +563,7 @@ export function buildToolApprovalScopeFacts(
   toolName: string,
   input: unknown,
   facts: ApprovalAnalysisFacts = {},
+  gitCheckoutRefContext?: GitCheckoutRefContext,
 ): readonly string[] {
   const record = isPlainRecord(input) ? input : {};
   const scope: string[] = [];
@@ -585,7 +589,13 @@ export function buildToolApprovalScopeFacts(
         pushFact(`Remote state not changed; local refs${subcommand === 'pull' ? ' and working tree' : ''} may be updated from ${refs[0] ?? 'the configured remote'}.`);
       } else if (subcommand === 'reset' || subcommand === 'clean' || subcommand === 'restore' || subcommand === 'checkout') {
         const ref = rest.find((arg) => !arg.startsWith('-') && arg !== '--');
-        pushFact(`Working tree/index affected${ref === undefined ? '' : ` (ref/target: ${ref})`}; uncommitted changes can be lost; remote state not affected.`);
+        const checkoutDiscards = subcommand === 'checkout'
+          && isDestructiveGitDiscardArgs(subcommand, rest, gitCheckoutRefContext);
+        if (subcommand === 'checkout' && !checkoutDiscards) {
+          pushFact(`Working tree/index may change${ref === undefined ? '' : ` (target: ${ref})`}; conflicting uncommitted changes block the checkout rather than being overwritten; remote state not affected.`);
+        } else {
+          pushFact(`Working tree/index affected${ref === undefined ? '' : ` (ref/target: ${ref})`}; uncommitted changes can be lost; remote state not affected.`);
+        }
       } else if (subcommand === 'commit' || subcommand === 'add' || subcommand === 'stash' || subcommand === 'merge' || subcommand === 'rebase' || subcommand === 'cherry-pick') {
         const target = refs.length === 0 ? '' : ` (${refs.slice(0, 4).join(', ')})`;
         pushFact(`Local repository state affected${target}; remote state not affected.`);
@@ -620,7 +630,7 @@ export function buildToolApprovalScopeFacts(
     } else if (isPrivilegedExecutable(basename)) {
       pushFact(`Elevated privilege: \`${commandLabel || basename}\`; runs with administrator-level rights outside the workspace policy boundary.`);
     } else if (basename === 'git') {
-      const gitScope = buildToolApprovalScopeFacts('git', { args, ...(workspace === undefined ? {} : { workspaceId: workspace }) }, facts);
+      const gitScope = buildToolApprovalScopeFacts('git', { args, ...(workspace === undefined ? {} : { workspaceId: workspace }) }, facts, gitCheckoutRefContext);
       for (const entry of gitScope) pushFact(entry);
     } else if (['curl', 'wget', 'http'].includes(basename)) {
       const destination = networkDestination(args, record);

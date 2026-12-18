@@ -1706,13 +1706,16 @@ describe('MCP tool registry', () => {
     const details = (pending.structuredContent as { error: { details?: { approval?: { blastRadius?: unknown } } } }).error.details?.approval;
     expect(details).toMatchObject({ blastRadius: expected });
 
-    // A request that names no path reports no blast radius rather than an invented one.
+    // A Git request reports the concrete Git scope instead of an invented path.
     const destructive = await registry.invoke('git', { workspaceId: 'workspace-1', args: ['clean', '-fd'] });
     expect(destructive).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     expect(created).toHaveLength(2);
-    expect(created[1]?.blastRadius).toBeUndefined();
-    const gitDetails = (destructive.structuredContent as { error: { details?: { approval?: Record<string, unknown> } } }).error.details?.approval;
-    expect(gitDetails).not.toHaveProperty('blastRadius');
+    expect(created[1]?.blastRadius).toEqual(expect.arrayContaining([
+      expect.stringContaining('Git operation: `clean`'),
+      expect.stringContaining('uncommitted changes can be lost; remote state not affected'),
+    ]));
+    const gitDetails = (destructive.structuredContent as { error: { details?: { approval?: { blastRadius?: readonly string[] } } } }).error.details?.approval;
+    expect(gitDetails?.blastRadius?.some((entry) => entry.includes('Git operation: `clean`'))).toBe(true);
   });
 
   it('fails closed when approval creation is refused and keeps the legacy flow without a creation port (#19 phase 3)', async () => {

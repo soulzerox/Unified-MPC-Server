@@ -1,10 +1,26 @@
 import { describe, expect, it } from 'vitest';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import {
   MAX_APPROVAL_BLAST_RADIUS_ENTRIES,
   MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH,
 } from '@unified-mpc/domain';
-import { buildToolApprovalBlastRadius } from './approval-analysis.js';
+import {
+  buildToolApprovalAnalysis,
+  buildToolApprovalBlastRadius,
+  buildToolApprovalReversibility,
+  buildToolApprovalSafeguards,
+  buildToolApprovalScopeFacts,
+  buildToolApprovalUncertainty,
+  classifyToolApprovalRiskCategory,
+  collectApprovalPathFacts,
+} from './approval-analysis.js';
+import { permissionProfiles } from '@unified-mpc/permissions';
+import type { CreateApprovalRequestInput, CreatedApprovalRequest } from '@unified-mpc/application';
+import { ok } from '@unified-mpc/domain';
 import { codeMutationPaths, requestNamedPaths } from './harness-runtime.js';
+import { ToolRegistry, type ApprovalRequestCreationPort, type McpApplicationServices } from './tool-registry.js';
 
 describe('requestNamedPaths', () => {
   it('extracts every request-named path without the development-artifact filter', () => {
@@ -99,5 +115,289 @@ describe('buildToolApprovalBlastRadius', () => {
     expect(entry?.length).toBe(MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH);
     expect(entry?.endsWith(' (outside workspace)')).toBe(true);
     expect(entry?.includes('...')).toBe(true);
+  });
+
+  it('appends measured path facts, Git state, generated status and symlink warnings', () => {
+    const workspaceRoot = '/tmp/workspace';
+    const blastRadius = buildToolApprovalBlastRadius({
+      toolName: 'delete_file',
+      input: { path: '/tmp/workspace/dist/a.js' },
+      workspaceRoot,
+      pathFacts: [{
+        target: '/tmp/workspace/dist/a.js',
+        exists: true,
+        kind: 'file',
+        sizeBytes: 128,
+        insideWorkspace: true,
+        generated: true,
+        gitState: 'tracked-modified',
+      }],
+    });
+    expect(blastRadius).toEqual([
+      '/tmp/workspace/dist/a.js (inside workspace; file, 128 bytes; generated output path; Git-tracked, uncommitted changes)',
+    ]);
+    const directory = buildToolApprovalBlastRadius({
+      toolName: 'delete_file',
+      input: { path: 'build' },
+      workspaceRoot,
+      pathFacts: [{ target: 'build', exists: true, kind: 'directory', entryCount: 3, sizeBytes: 512, insideWorkspace: true }],
+    });
+    expect(directory).toEqual(['build (inside workspace; directory, 3 entries, 512 bytes)']);
+    const link = buildToolApprovalBlastRadius({
+      toolName: 'write_file',
+      input: { path: 'src/link.ts' },
+      workspaceRoot,
+      pathFacts: [{ target: 'src/link.ts', exists: true, kind: 'symlink', symlinkTarget: '/etc/passwd', insideWorkspace: true }],
+    });
+    expect(link?.[0]).toContain('symbolic link -> /etc/passwd');
+  });
+});
+
+describe('collectApprovalPathFacts', () => {
+  it('measures files, directories and symlinks inside a workspace', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'unified-approval-facts-'));
+    try {
+      await mkdir(path.join(root, 'build'), { recursive: true });
+      await writeFile(path.join(root, 'build', 'a.js'), '12345');
+      await writeFile(path.join(root, 'notes.md'), 'hello');
+      await symlink(path.join(root, 'notes.md'), path.join(root, 'link.md'));
+      const facts = await collectApprovalPathFacts({
+        toolName: 'apply_patch',
+        input: { files: [{ path: 'build' }, { path: 'notes.md' }, { path: 'link.md' }, { path: 'missing.ts' }] },
+        workspaceRoot: root,
+        gitStateForPath: async ({ target }) => target === 'notes.md' ? 'tracked-clean' : target === 'build' ? 'untracked' : undefined,
+      });
+      expect(facts.find((fact) => fact.target === 'build')).toMatchObject({
+        exists: true, kind: 'directory', entryCount: 1, sizeBytes: 5, insideWorkspace: true, generated: true, gitState: 'untracked',
+      });
+      expect(facts.find((fact) => fact.target === 'notes.md')).toMatchObject({
+        exists: true, kind: 'file', sizeBytes: 5, insideWorkspace: true, gitState: 'tracked-clean',
+      });
+      expect(facts.find((fact) => fact.target === 'link.md')).toMatchObject({
+        exists: true, kind: 'symlink', symlinkTarget: path.join(root, 'notes.md'), insideWorkspace: true,
+      });
+      expect(facts.find((fact) => fact.target === 'missing.ts')).toMatchObject({ exists: false, kind: 'missing', insideWorkspace: true });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('classifyToolApprovalRiskCategory', () => {
+  it('classifies by semantic side effect instead of executable name alone', () => {
+    expect(classifyToolApprovalRiskCategory('git', { args: ['clean', '-fd'] }, 'delete')).toBe('DESTRUCTIVE_GIT');
+    expect(classifyToolApprovalRiskCategory('git', { args: ['push', 'origin', 'main'] }, 'replace')).toBe('NETWORK_MUTATION');
+    expect(classifyToolApprovalRiskCategory('git', { args: ['add', '--', 'a.ts'] }, 'replace')).toBe('BOUNDED_MUTATION');
+    expect(classifyToolApprovalRiskCategory('process_start', { executable: 'npm', args: ['install'] }, 'execute')).toBe('PACKAGE_INSTALL');
+    expect(classifyToolApprovalRiskCategory('process_start', { executable: 'npm', args: ['install', '-g', 'foo'] }, 'execute')).toBe('PRIVILEGED_SYSTEM');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'npm', arguments: ['run', 'clean'] }, 'opaque_mutation')).toBe('UNKNOWN_HIGH_RISK');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'python', arguments: ['cleanup.py'] }, 'opaque_mutation')).toBe('UNKNOWN_HIGH_RISK');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'chmod', arguments: ['777', 'a'] }, 'execute')).toBe('PERMISSION_CHANGE');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'sudo', arguments: ['ls'] }, 'opaque_mutation')).toBe('PRIVILEGED_SYSTEM');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'systemctl', arguments: ['restart', 'nginx'] }, 'execute')).toBe('SYSTEM_CONFIGURATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['-X', 'POST', 'https://example.test'] }, 'execute')).toBe('NETWORK_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['https://example.test'] }, 'execute')).toBe('SAFE_READ');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['-o', 'page.html', 'https://example.test'] }, 'execute')).toBe('BOUNDED_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'wget', arguments: ['https://example.test/file'] }, 'execute')).toBe('BOUNDED_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'cp', arguments: ['.env', '/tmp/copy'] }, 'execute')).toBe('CREDENTIAL_OR_SECRET_ACCESS');
+    expect(classifyToolApprovalRiskCategory('web_fetch', { method: 'DELETE', url: 'https://example.test' }, 'delete')).toBe('NETWORK_MUTATION');
+    expect(classifyToolApprovalRiskCategory('mcp_call', { server: 'x', tool: 'do' }, 'opaque_mutation')).toBe('EXTERNAL_SIDE_EFFECT');
+    expect(classifyToolApprovalRiskCategory('write_file', { path: '.env' }, 'bounded_write')).toBe('CREDENTIAL_OR_SECRET_ACCESS');
+    expect(classifyToolApprovalRiskCategory('delete_file', { path: 'dist/a.js' }, 'delete')).toBe('DESTRUCTIVE_FILE');
+    expect(classifyToolApprovalRiskCategory('write_file', { path: 'src/a.ts' }, 'bounded_write')).toBe('BOUNDED_MUTATION');
+    expect(classifyToolApprovalRiskCategory('write_file', { path: 'src/a.ts' }, 'read')).toBe('SAFE_READ');
+  });
+});
+
+describe('reversibility, safeguards and uncertainty', () => {
+  const trackedFile = { target: 'src/a.ts', exists: true, kind: 'file' as const, insideWorkspace: true, gitState: 'tracked-clean' as const };
+  const untrackedFile = { target: 'tmp/data.db', exists: true, kind: 'file' as const, insideWorkspace: true, gitState: 'untracked' as const };
+  const generatedFile = { target: 'dist/a.js', exists: true, kind: 'file' as const, insideWorkspace: true, generated: true, gitState: 'untracked' as const };
+
+  it('does not claim Git protects untracked or ignored files', () => {
+    const untracked = buildToolApprovalReversibility('delete_file', { path: 'tmp/data.db' }, 'DESTRUCTIVE_FILE', { paths: [untrackedFile] });
+    expect(untracked.canUndo).toBe(false);
+    expect(untracked.summary).toContain('untracked');
+    const tracked = buildToolApprovalReversibility('delete_file', { path: 'src/a.ts' }, 'DESTRUCTIVE_FILE', { paths: [trackedFile] });
+    expect(tracked.canUndo).toBe(true);
+    expect(tracked.summary).toContain('Git');
+  });
+
+  it('reports recreatable generated output and checkpoint recovery', () => {
+    const generated = buildToolApprovalReversibility('delete_file', { path: 'dist/a.js' }, 'DESTRUCTIVE_FILE', { paths: [generatedFile] });
+    expect(generated.summary).toContain('Recreatable');
+    expect(generated.recovery).toContain('build');
+    const checkpoint = buildToolApprovalReversibility('delete_file', { path: 'tmp/data.db' }, 'DESTRUCTIVE_FILE', {
+      paths: [untrackedFile],
+      checkpoint: { id: 'cp-1', paths: ['tmp/data.db'] },
+    });
+    expect(checkpoint.canUndo).toBe(true);
+    expect(checkpoint.summary).toContain('Reversible only with checkpoint');
+    expect(checkpoint.recovery).toContain('cp-1');
+  });
+
+  it('classifies Git, network and unknown effects honestly', () => {
+    expect(buildToolApprovalReversibility('git', { args: ['clean', '-fd'] }, 'DESTRUCTIVE_GIT', {}).summary).toContain('Irreversible');
+    expect(buildToolApprovalReversibility('git', { args: ['reset', '--hard'] }, 'DESTRUCTIVE_GIT', {}).summary).toContain('Partially reversible');
+    expect(buildToolApprovalReversibility('web_fetch', { method: 'DELETE' }, 'NETWORK_MUTATION', {}).canUndo).toBe(false);
+    expect(buildToolApprovalReversibility('process_start', { executable: 'python', args: ['x.py'] }, 'UNKNOWN_HIGH_RISK', {}).summary).toContain('Unknown');
+  });
+
+  it('reports only real safeguards and explicit uncertainty', () => {
+    const safeguards = buildToolApprovalSafeguards('delete_file', { path: 'tmp/data.db' }, {
+      paths: [trackedFile, untrackedFile],
+      checkpoint: { id: 'cp-1', paths: ['tmp/data.db'] },
+      workspaceId: 'ws-1',
+      goalId: 'goal-1',
+    });
+    expect(safeguards).toEqual(expect.arrayContaining([
+      expect.stringContaining('checkpoint cp-1'),
+      expect.stringContaining('Git tracks 1 named target'),
+      expect.stringContaining('Policy path boundary'),
+      expect.stringContaining('Target manifest'),
+      expect.stringContaining('goal-1'),
+    ]));
+    expect(buildToolApprovalSafeguards('delete_file', { path: 'x' }, {})).toBeUndefined();
+    const worktree = buildToolApprovalSafeguards('write_file', { path: 'src/a.ts' }, {
+      paths: [trackedFile],
+      workspace: { goalWorkspaceKind: 'git_worktree', branchName: 'goal/g1', parentWorkspaceId: 'ws-parent', checkpointId: 'cp-ws' },
+      workspaceId: 'ws-child',
+    });
+    expect(worktree).toEqual(expect.arrayContaining([
+      expect.stringContaining('Goal Workspace isolation: this workspace is a Git worktree on branch goal/g1 under parent workspace ws-parent'),
+      expect.stringContaining('Workspace checkpoint cp-ws is recorded on this workspace'),
+    ]));
+    const uncertainty = buildToolApprovalUncertainty('shell', { executable: 'python', arguments: ['cleanup.py'] }, 'opaque_mutation', {
+      paths: [{ target: 'x', exists: false, kind: 'missing' }],
+    });
+    expect(uncertainty).toEqual(expect.arrayContaining([
+      expect.stringContaining('effect confidence is limited'),
+      expect.stringContaining('opaque body'),
+      expect.stringContaining('does not currently exist'),
+    ]));
+  });
+
+  it('builds the full structured analysis with separated fields', () => {
+    const analysis = buildToolApprovalAnalysis({
+      toolName: 'delete_file',
+      input: { path: 'tmp/data.db' },
+      mutationKind: 'delete',
+      workspaceRoot: '/tmp/workspace',
+      facts: { paths: [{ ...untrackedFile, target: 'tmp/data.db', resolvedPath: '/tmp/workspace/tmp/data.db', insideWorkspace: true }], workspaceId: 'ws-1' },
+    });
+    expect(analysis.category).toBe('DESTRUCTIVE_FILE');
+    expect(analysis.blastRadius?.[0]).toContain('/tmp/workspace/tmp/data.db');
+    expect(analysis.reversibility.canUndo).toBe(false);
+    expect(analysis.safeguards?.some((entry) => entry.includes('Policy path boundary'))).toBe(true);
+    expect(analysis.uncertainty).toBeUndefined();
+  });
+
+  it('reports non-path scope for Git, package, system, network and delegated actions', () => {
+    const gitClean = buildToolApprovalAnalysis({
+      toolName: 'git',
+      input: { args: ['clean', '-fd'] },
+      mutationKind: 'delete',
+      facts: { workspaceId: 'ws-1' },
+    });
+    expect(gitClean.blastRadius).toEqual(expect.arrayContaining([
+      expect.stringContaining('Git operation: `clean` in repository/worktree ws-1'),
+      expect.stringContaining('uncommitted changes can be lost; remote state not affected'),
+    ]));
+    const gitPush = buildToolApprovalAnalysis({
+      toolName: 'git',
+      input: { args: ['push', 'origin', 'main'] },
+      mutationKind: 'execute',
+    });
+    expect(gitPush.blastRadius).toEqual(expect.arrayContaining([
+      expect.stringContaining('Remote state affected: pushes main to origin'),
+    ]));
+    const globalInstall = buildToolApprovalScopeFacts('process_start', { executable: 'npm', args: ['install', '-g', 'typescript'] }, { workspaceId: 'ws-1' });
+    expect(globalInstall).toEqual(expect.arrayContaining([
+      expect.stringContaining('global/system-wide scope'),
+      expect.stringContaining('Affected packages/components: typescript'),
+      expect.stringContaining('elevated privilege'),
+    ]));
+    const localInstall = buildToolApprovalScopeFacts('process_start', { executable: 'pnpm', args: ['install'] }, { workspaceId: 'ws-1' });
+    expect(localInstall).toEqual(expect.arrayContaining([
+      expect.stringContaining('project-local scope'),
+      expect.stringContaining('dependencies declared by the project manifest/lockfile'),
+    ]));
+    expect(buildToolApprovalScopeFacts('shell', { executable: 'systemctl', arguments: ['restart', 'nginx'] }))
+      .toEqual(expect.arrayContaining([expect.stringContaining('System configuration'), expect.stringContaining('Service/config target: nginx')]));
+    expect(buildToolApprovalScopeFacts('shell', { executable: 'chmod', arguments: ['600', 'secret.txt'] }))
+      .toEqual(expect.arrayContaining([expect.stringContaining('Permission change')]));
+    expect(buildToolApprovalScopeFacts('shell', { executable: 'sudo', arguments: ['rm', 'x'] }))
+      .toEqual(expect.arrayContaining([expect.stringContaining('Elevated privilege')]));
+    expect(buildToolApprovalScopeFacts('web_fetch', { url: 'https://user:pass@example.test/api?token=abc', method: 'POST' }))
+      .toEqual(expect.arrayContaining([
+        expect.stringContaining('Network destination: https://example.test/api'),
+        expect.stringContaining('Network mutation (POST)'),
+      ]));
+    expect(buildToolApprovalScopeFacts('shell', { executable: 'curl', arguments: ['-X', 'DELETE', 'https://example.test/item'] }))
+      .toEqual(expect.arrayContaining([expect.stringContaining('Network mutation: DELETE')]));
+    expect(buildToolApprovalScopeFacts('codex_run', {}, { workspaceId: 'ws-1', goalId: 'goal-1' }))
+      .toEqual(expect.arrayContaining([
+        expect.stringContaining('Delegated/external execution via `codex_run` in workspace ws-1 for goal goal-1'),
+        expect.stringContaining('parent workspace ws-1; delegated job goal-1'),
+      ]));
+    expect(buildToolApprovalScopeFacts('mcp_call', { server: 'github', tool: 'create_issue' }))
+      .toEqual(expect.arrayContaining([expect.stringContaining('child MCP server `github` tool `create_issue`')]));
+  });
+});
+
+describe('registry approval explainability wiring', () => {
+  it('separates agent rationale from the frozen action and never lowers risk', async () => {
+    const created: CreateApprovalRequestInput[] = [];
+    const port: ApprovalRequestCreationPort = {
+      async requestApproval(input): Promise<CreatedApprovalRequest> {
+        created.push(input);
+        return { approvalId: `ap-${created.length}`, actionFingerprint: `sha256:${'b'.repeat(64)}` };
+      },
+    };
+    const registry = new ToolRegistry({
+      git: { async run(): Promise<ReturnType<typeof ok>> { return ok({ exitCode: 0, stdout: '', stderr: '' }); } } as McpApplicationServices['git'],
+    }, { clientId: 'client-1', clientName: 'client-1' }, {
+      profileProvider: (): typeof permissionProfiles.full => permissionProfiles.full,
+      hostMutationApprovalProvider: async (): Promise<boolean> => true,
+      approvalRequestCreationPort: port,
+    });
+    const rationale = 'Just cleaning temporary files; this is safe.';
+    const pending = await registry.invoke('git', { workspaceId: 'ws-1', args: ['clean', '-fd'], agentRationale: rationale });
+    expect(pending).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(created).toHaveLength(1);
+    const input = created[0]!;
+    expect(input.agentRationale).toBe(rationale);
+    expect(input.category).toBe('DESTRUCTIVE_GIT');
+    expect(input.frozenAction).toEqual({ tool: 'git', input: { workspaceId: 'ws-1', args: ['clean', '-fd'] } });
+    expect(JSON.stringify(input.frozenAction)).not.toContain(rationale);
+    expect(input.effectSummary).not.toContain(rationale);
+    expect(input.reversibility?.canUndo).toBe(false);
+    expect(input.reversibility?.summary).toContain('Irreversible');
+    const details = (pending.structuredContent as { error: { details?: { approval?: Record<string, unknown> } } }).error.details?.approval;
+    expect(details?.agentRationale).toBe(rationale);
+    expect(details?.category).toBe('DESTRUCTIVE_GIT');
+  });
+
+  it('classifies package installs and opaque scripts semantically at creation', async () => {
+    const categories: string[] = [];
+    const port: ApprovalRequestCreationPort = {
+      async requestApproval(input): Promise<CreatedApprovalRequest> {
+        categories.push(input.category);
+        return { approvalId: `ap-${categories.length}`, actionFingerprint: `sha256:${'c'.repeat(64)}` };
+      },
+    };
+    const registry = new ToolRegistry({
+      process: { async start(): Promise<ReturnType<typeof ok>> { return ok(undefined); } } as unknown as McpApplicationServices['process'],
+    }, { clientId: 'client-1', clientName: 'client-1' }, {
+      profileProvider: (): typeof permissionProfiles.safe => permissionProfiles.safe,
+      activeWorkspaceScopeProvider: async (): Promise<{ readonly workspaceId: string; readonly rootPath: string }> => ({ workspaceId: 'ws-1', rootPath: '/tmp/ws-1' }),
+      hostMutationApprovalProvider: async (): Promise<boolean> => true,
+      approvalRequestCreationPort: port,
+    });
+    const first = await registry.invoke('process_start', { workspaceId: 'ws-1', executable: 'npm', args: ['install'] });
+    const second = await registry.invoke('process_start', { workspaceId: 'ws-1', executable: 'python', args: ['cleanup.py'] });
+    expect(first.structuredContent).toMatchObject({ error: { code: 'PERMISSION_REQUIRED' } });
+    expect(second.structuredContent).toMatchObject({ error: { code: 'PERMISSION_REQUIRED' } });
+    expect(categories).toEqual(['PACKAGE_INSTALL', 'UNKNOWN_HIGH_RISK']);
   });
 });

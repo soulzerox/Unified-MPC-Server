@@ -9,8 +9,18 @@ import {
   evaluateApprovalOperatorSecret,
   isActionFingerprint,
   isApprovalRiskCategory,
+  MAX_APPROVAL_BLAST_RADIUS_ENTRIES,
+  MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH,
+  MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH,
+  MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH,
+  MAX_APPROVAL_SAFEGUARD_ENTRIES,
+  MAX_APPROVAL_SAFEGUARD_ENTRY_LENGTH,
+  MAX_APPROVAL_SUMMARY_LENGTH,
+  MAX_APPROVAL_UNCERTAINTY_ENTRIES,
+  MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH,
   ok,
   parseApprovalOperatorCredential,
+  type ApprovalReversibility,
   type ApprovalRiskCategory,
   type Result,
 } from '@unified-mpc/domain';
@@ -131,6 +141,12 @@ export interface ApprovalBrokerCreateRequest {
   readonly frozenAction: unknown;
   readonly scope: unknown;
   readonly ttlMs?: number;
+  /** Agent intent, stored separately from broker-owned effect/consequence prose (#19 §5). */
+  readonly agentRationale?: string;
+  readonly blastRadius?: readonly string[];
+  readonly reversibility?: ApprovalReversibility;
+  readonly safeguards?: readonly string[];
+  readonly uncertainty?: readonly string[];
 }
 
 export interface ApprovalBrokerListPendingRequest {
@@ -246,6 +262,11 @@ const APPROVAL_BROKER_CREATE_KEYS: ReadonlySet<string> = new Set([
   'frozenAction',
   'scope',
   'ttlMs',
+  'agentRationale',
+  'blastRadius',
+  'reversibility',
+  'safeguards',
+  'uncertainty',
 ]);
 
 const APPROVAL_BROKER_CONSUME_KEYS: ReadonlySet<string> = new Set([
@@ -289,6 +310,44 @@ function ownSummaryField(value: unknown, key: string): unknown {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const descriptor = Object.getOwnPropertyDescriptor(value, key);
   return descriptor !== undefined && descriptor.enumerable && 'value' in descriptor ? descriptor.value : undefined;
+}
+
+function parseBoundedStringList(
+  value: unknown,
+  maxEntries: number,
+  maxEntryLength: number,
+): { readonly ok: true; readonly value: readonly string[] } | { readonly ok: false } {
+  if (!Array.isArray(value) || value.length > maxEntries) return { ok: false };
+  const entries: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string' || entry.trim().length === 0 || entry.length > maxEntryLength) return { ok: false };
+    entries.push(entry);
+  }
+  return { ok: true, value: entries };
+}
+
+function parseAgentRationale(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > MAX_APPROVAL_SUMMARY_LENGTH) return undefined;
+  return summaryField(value, MAX_APPROVAL_SUMMARY_LENGTH);
+}
+
+function parseReversibility(value: unknown): { readonly ok: true; readonly value: ApprovalReversibility } | { readonly ok: false } {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return { ok: false };
+  const canUndo = ownSummaryField(value, 'canUndo');
+  const summary = ownSummaryField(value, 'summary');
+  const recovery = ownSummaryField(value, 'recovery');
+  if (typeof canUndo !== 'boolean' || typeof summary !== 'string'
+    || summary.trim().length === 0 || summary.length > MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH) return { ok: false };
+  if (recovery !== undefined && (typeof recovery !== 'string'
+    || recovery.trim().length === 0 || recovery.length > MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH)) return { ok: false };
+  return {
+    ok: true,
+    value: {
+      canUndo,
+      summary,
+      ...(recovery === undefined ? {} : { recovery }),
+    },
+  };
 }
 
 /**
@@ -337,6 +396,11 @@ export interface ApprovalBrokerService {
     readonly frozenAction: unknown;
     readonly scope: unknown;
     readonly ttlMs?: number;
+    readonly agentRationale?: string;
+    readonly blastRadius?: readonly string[];
+    readonly reversibility?: ApprovalReversibility;
+    readonly safeguards?: readonly string[];
+    readonly uncertainty?: readonly string[];
     readonly now: number;
   }): Promise<{ readonly approvalId: string; readonly expiresAt: number } | null>;
   listPending(input: { readonly workspaceId: string; readonly now: number }): Promise<readonly ApprovalBrokerPendingRow[]>;
@@ -410,6 +474,11 @@ export function createApprovalBrokerService(options: ApprovalBrokerServiceAdapte
         // The policy scope is revalidated at spend time (`isWithinApprovedScope`)
         // and never trusted at creation, so the transport does not narrow it.
         scope: request.scope as PolicyRequest,
+        ...(request.agentRationale === undefined ? {} : { agentRationale: request.agentRationale }),
+        ...(request.blastRadius === undefined ? {} : { blastRadius: request.blastRadius }),
+        ...(request.reversibility === undefined ? {} : { reversibility: request.reversibility }),
+        ...(request.safeguards === undefined ? {} : { safeguards: request.safeguards }),
+        ...(request.uncertainty === undefined ? {} : { uncertainty: request.uncertainty }),
         ...summaries,
         now: request.now,
         ttlMs,
@@ -557,9 +626,27 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
     const goalId = record.goalId === undefined ? undefined : boundedString(record.goalId, 128);
     const category = isApprovalRiskCategory(record.category) ? record.category : undefined;
     const ttlMs = record.ttlMs;
+    const agentRationale = record.agentRationale === undefined
+      ? undefined
+      : parseAgentRationale(record.agentRationale);
+    const blastRadius = record.blastRadius === undefined
+      ? undefined
+      : parseBoundedStringList(record.blastRadius, MAX_APPROVAL_BLAST_RADIUS_ENTRIES, MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH);
+    const safeguards = record.safeguards === undefined
+      ? undefined
+      : parseBoundedStringList(record.safeguards, MAX_APPROVAL_SAFEGUARD_ENTRIES, MAX_APPROVAL_SAFEGUARD_ENTRY_LENGTH);
+    const uncertainty = record.uncertainty === undefined
+      ? undefined
+      : parseBoundedStringList(record.uncertainty, MAX_APPROVAL_UNCERTAINTY_ENTRIES, MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH);
+    const reversibility = record.reversibility === undefined ? undefined : parseReversibility(record.reversibility);
     if (workspaceId === undefined
       || (record.goalId !== undefined && goalId === undefined)
       || category === undefined
+      || (record.agentRationale !== undefined && agentRationale === undefined)
+      || (blastRadius !== undefined && !blastRadius.ok)
+      || (safeguards !== undefined && !safeguards.ok)
+      || (uncertainty !== undefined && !uncertainty.ok)
+      || (reversibility !== undefined && !reversibility.ok)
       || (ttlMs !== undefined
         && (!Number.isSafeInteger(ttlMs) || (ttlMs as number) <= 0 || (ttlMs as number) > MAX_APPROVAL_TTL_MS))) {
       return { ok: false, reason: 'malformed-request' };
@@ -575,6 +662,11 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
         frozenAction: record.frozenAction,
         scope: record.scope,
         ...(ttlMs === undefined ? {} : { ttlMs: ttlMs as number }),
+        ...(agentRationale === undefined ? {} : { agentRationale }),
+        ...(blastRadius === undefined || !blastRadius.ok ? {} : { blastRadius: blastRadius.value }),
+        ...(reversibility === undefined || !reversibility.ok ? {} : { reversibility: reversibility.value }),
+        ...(safeguards === undefined || !safeguards.ok ? {} : { safeguards: safeguards.value }),
+        ...(uncertainty === undefined || !uncertainty.ok ? {} : { uncertainty: uncertainty.value }),
       },
     };
   }
@@ -1040,6 +1132,11 @@ export function createApprovalBrokerCreationPort(socketPath: string): ApprovalRe
         frozenAction: input.frozenAction,
         scope: input.scope,
         ttlMs: input.ttlMs,
+        ...(input.agentRationale === undefined ? {} : { agentRationale: input.agentRationale }),
+        ...(input.blastRadius === undefined ? {} : { blastRadius: input.blastRadius }),
+        ...(input.reversibility === undefined ? {} : { reversibility: input.reversibility }),
+        ...(input.safeguards === undefined ? {} : { safeguards: input.safeguards }),
+        ...(input.uncertainty === undefined ? {} : { uncertainty: input.uncertainty }),
       });
       if (!response.ok || !response.value.ok || response.value.op !== 'create') return null;
       return { approvalId: response.value.approvalId, actionFingerprint };

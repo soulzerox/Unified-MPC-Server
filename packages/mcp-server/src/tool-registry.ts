@@ -2827,6 +2827,7 @@ export class ToolRegistry {
       try {
         const listed = await this.services.checkpoint.list(workspaceId);
         if (listed.ok) {
+          let bestCoverage = 0;
           for (const entry of listed.value) {
             const checkpointPaths = new Set(entry.files.map((file) => file.path.replaceAll('\\', '/').replace(/^\.\//, '')));
             const covered = targets.filter((target) => {
@@ -2834,9 +2835,12 @@ export class ToolRegistry {
               const relative = relativePath(target, isAbsoluteActivityPath(target) ? target : rootPath === undefined ? undefined : path.resolve(rootPath, target));
               return checkpointPaths.has(normalized) || checkpointPaths.has(relative);
             });
-            if (covered.length > 0) {
+            // Newest-first listing must not let a partial checkpoint hide an
+            // older one that covers every target.
+            if (covered.length > bestCoverage) {
               checkpoint = { id: entry.id, paths: covered };
-              break;
+              bestCoverage = covered.length;
+              if (covered.length === targets.length) break;
             }
           }
         }
@@ -4056,8 +4060,11 @@ function appendApprovalValue(lines: string[], label: string, value: string | und
 function readStringArray(value: unknown): readonly string[] | undefined { return Array.isArray(value) && value.every((entry) => typeof entry === 'string') ? value : undefined; }
 function redactApprovalSummary(value: string): string {
   return value
-    .replace(/(\bauthorization\s*[:=]\s*bearer\s+)[^\s"']+/gi, '$1[redacted]')
-    .replace(/\b(token|secret|password|api[_-]?key|private[_-]?key)\s*[:=]\s*[^\s"']+/gi, '$1=[redacted]');
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
+    .replace(/\b(Bearer\s+)[^\s"',;]+/gi, '$1[redacted]')
+    .replace(/\b(authorization\s*[:=]\s*bearer\s+)[^\s"']+/gi, '$1[redacted]')
+    .replace(/\b([A-Za-z0-9_]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization)[A-Za-z0-9_]*)\s*[:=]\s*[^\s"',;]+/gi, '$1=[redacted]')
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+|xox[baprs]-[A-Za-z0-9-]+|AIza[A-Za-z0-9_-]+)\b/g, '[redacted]');
 }
 
 function stableRedactedJson(value: unknown): string {

@@ -7,6 +7,7 @@ import {
   isMachineRootPath,
   resolveHostPath,
   workspaceLifecycleKind,
+  type GoalWorkspaceKind,
   type Workspace,
   type WorkspaceLifecycleKind,
   type WorkspaceRepository,
@@ -23,6 +24,11 @@ export interface WorkspaceInfo {
   readonly realRootPath: string;
   readonly createdAt: string;
   readonly kind: WorkspaceKind;
+  /** Goal-workspace identity recorded on the workspace row, when this is a goal workspace. */
+  readonly goalWorkspaceKind?: GoalWorkspaceKind;
+  readonly branchName?: string;
+  readonly parentWorkspaceId?: string;
+  readonly checkpointId?: string;
 }
 
 export interface RegisterWorkspaceRequest {
@@ -62,6 +68,10 @@ export class WorkspaceInfoService {
       realRootPath: workspace.realRootPath,
       createdAt: workspace.createdAt,
       kind: isRoot ? 'machine_root' : workspaceLifecycleKind(workspace),
+      ...(workspace.goalWorkspaceKind === undefined ? {} : { goalWorkspaceKind: workspace.goalWorkspaceKind }),
+      ...(workspace.branchName === undefined ? {} : { branchName: workspace.branchName }),
+      ...(workspace.parentWorkspaceId === undefined ? {} : { parentWorkspaceId: workspace.parentWorkspaceId }),
+      ...(workspace.checkpointId === undefined ? {} : { checkpointId: workspace.checkpointId }),
     };
   }
 

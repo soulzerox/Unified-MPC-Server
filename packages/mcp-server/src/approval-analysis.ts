@@ -1,8 +1,12 @@
-import { lstat, readdir, readlink, stat } from 'node:fs/promises';
+import { lstat, readdir, readlink, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
   MAX_APPROVAL_BLAST_RADIUS_ENTRIES,
   MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH,
+  MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH,
+  MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH,
+  MAX_APPROVAL_SAFEGUARD_ENTRY_LENGTH,
+  MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH,
   type ApprovalReversibility,
   type ApprovalRiskCategory,
 } from '@unified-mpc/domain';
@@ -106,31 +110,61 @@ export async function collectApprovalPathFacts(input: {
   const facts: ApprovalPathFact[] = [];
   for (const target of targets) {
     const resolvedPath = resolveInspectionPath(target, input.workspaceRoot);
-    const insideWorkspace = resolvedPath === undefined || input.workspaceRoot === undefined
-      ? undefined
-      : isWithinRoot(resolvedPath, input.workspaceRoot);
-    let fact: ApprovalPathFact = { target, exists: false, kind: 'missing', ...(resolvedPath === undefined ? {} : { resolvedPath }), ...(insideWorkspace === undefined ? {} : { insideWorkspace }) };
+    const containment = resolvedPath === undefined
+      ? {}
+      : await resolvePathContainment(resolvedPath, input.workspaceRoot);
+    let insideWorkspace = containment.insideWorkspace;
+    let fact: ApprovalPathFact = {
+      target,
+      exists: false,
+      kind: 'missing',
+      ...(resolvedPath === undefined ? {} : { resolvedPath }),
+      ...(insideWorkspace === undefined ? {} : { insideWorkspace }),
+    };
     if (resolvedPath !== undefined) {
       try {
         const linkInfo = await lstat(resolvedPath);
         if (linkInfo.isSymbolicLink()) {
           let symlinkTarget: string | undefined;
           try { symlinkTarget = await readlink(resolvedPath); } catch { symlinkTarget = undefined; }
+          if (input.workspaceRoot !== undefined) {
+            const targetContainment = symlinkTarget === undefined
+              ? containment
+              : await resolvePathContainment(symlinkDestination(resolvedPath, symlinkTarget), input.workspaceRoot);
+            insideWorkspace = targetContainment.insideWorkspace ?? false;
+          }
           let sizeBytes: number | undefined;
           let entryCount: number | undefined;
-          try {
-            const targetInfo = await stat(resolvedPath);
-            if (targetInfo.isFile()) { sizeBytes = targetInfo.size; }
-            else if (targetInfo.isDirectory()) { const summary = await summarizeDirectory(resolvedPath); entryCount = summary.entryCount; sizeBytes = summary.sizeBytes; }
-          } catch {
-            // Dangling symlink: the link itself is still a warning worth reporting.
+          // Never follow a symlink whose canonical target leaves the workspace;
+          // the link itself is still worth reporting as a warning.
+          if (insideWorkspace !== false) {
+            try {
+              const targetInfo = await stat(resolvedPath);
+              if (targetInfo.isFile()) { sizeBytes = targetInfo.size; }
+              else if (targetInfo.isDirectory()) { const summary = await summarizeDirectory(resolvedPath); entryCount = summary.entryCount; sizeBytes = summary.sizeBytes; }
+            } catch {
+              // Dangling symlink: the link itself is still a warning worth reporting.
+            }
           }
-          fact = { ...fact, exists: true, kind: 'symlink', ...(symlinkTarget === undefined ? {} : { symlinkTarget }), ...(sizeBytes === undefined ? {} : { sizeBytes }), ...(entryCount === undefined ? {} : { entryCount }) };
+          fact = {
+            ...fact,
+            ...(insideWorkspace === undefined ? {} : { insideWorkspace }),
+            exists: true,
+            kind: 'symlink',
+            ...(symlinkTarget === undefined ? {} : { symlinkTarget }),
+            ...(sizeBytes === undefined ? {} : { sizeBytes }),
+            ...(entryCount === undefined ? {} : { entryCount }),
+          };
         } else if (linkInfo.isFile()) {
           fact = { ...fact, exists: true, kind: 'file', sizeBytes: linkInfo.size };
         } else if (linkInfo.isDirectory()) {
-          const summary = await summarizeDirectory(resolvedPath);
-          fact = { ...fact, exists: true, kind: 'directory', entryCount: summary.entryCount, sizeBytes: summary.sizeBytes };
+          const summary = insideWorkspace === false ? undefined : await summarizeDirectory(resolvedPath);
+          fact = {
+            ...fact,
+            exists: true,
+            kind: 'directory',
+            ...(summary === undefined ? {} : { entryCount: summary.entryCount, sizeBytes: summary.sizeBytes }),
+          };
         } else {
           fact = { ...fact, exists: true, kind: 'other' };
         }
@@ -179,6 +213,48 @@ function resolveInspectionPath(target: string, workspaceRoot: string | undefined
   if (workspaceRoot === undefined) return undefined;
   const pathApi = approvalPathApi(workspaceRoot);
   return pathApi.resolve(pathApi.resolve(workspaceRoot), target);
+}
+
+function symlinkDestination(linkPath: string, target: string): string {
+  const pathApi = approvalPathApi(linkPath);
+  return pathApi.isAbsolute(target) ? pathApi.resolve(target) : pathApi.resolve(pathApi.dirname(linkPath), target);
+}
+
+interface PathContainment {
+  readonly insideWorkspace?: boolean;
+  readonly canonicalPath?: string;
+}
+
+/**
+ * Containment is decided on canonical paths so an in-workspace symlink that
+ * points outside is reported as outside the workspace and its target is not
+ * inspected as if it were part of the project.
+ */
+async function resolvePathContainment(target: string, workspaceRoot: string | undefined): Promise<PathContainment> {
+  if (workspaceRoot === undefined) return {};
+  const pathApi = approvalPathApi(workspaceRoot);
+  if (approvalPathApi(target) !== pathApi) return { insideWorkspace: false };
+  const canonicalRoot = await realpath(workspaceRoot).catch(() => pathApi.resolve(workspaceRoot));
+  const canonicalTarget = await realpath(target).catch(() => resolveMissingCanonicalTarget(target, pathApi));
+  if (canonicalTarget === undefined) return { insideWorkspace: false };
+  return { insideWorkspace: isWithinRoot(canonicalTarget, canonicalRoot), canonicalPath: canonicalTarget };
+}
+
+async function resolveMissingCanonicalTarget(target: string, pathApi: typeof path.win32): Promise<string | undefined> {
+  let current = pathApi.resolve(target);
+  const trailing: string[] = [];
+  for (let depth = 0; depth < 64; depth += 1) {
+    const parent = pathApi.dirname(current);
+    if (parent === current) return undefined;
+    trailing.unshift(pathApi.basename(current));
+    current = parent;
+    try {
+      return pathApi.resolve(await realpath(current), ...trailing);
+    } catch {
+      // Keep walking up to the nearest existing ancestor.
+    }
+  }
+  return undefined;
 }
 
 function isGeneratedOutputPath(target: string): boolean {
@@ -259,8 +335,7 @@ function classifyWebFetchRisk(input: Readonly<Record<string, unknown>>): Approva
 }
 
 function classifyCommandRisk(toolName: string, input: Readonly<Record<string, unknown>>, mutationKind: MutationKind): ApprovalRiskCategory {
-  const executable = readExecutable(input);
-  const args = stringArray(input.arguments ?? input.args);
+  const { executable, args } = readCommandSpec(input);
   const basename = executableBasename(executable);
   const lowerArgs = args.map((arg) => arg.toLowerCase());
   if (isPrivilegedExecutable(basename)) return 'PRIVILEGED_SYSTEM';
@@ -290,6 +365,22 @@ function classifyCommandRisk(toolName: string, input: Readonly<Record<string, un
 
 function readExecutable(input: Readonly<Record<string, unknown>>): string {
   return typeof input.executable === 'string' ? input.executable.trim() : '';
+}
+
+function readCommandSpec(input: Readonly<Record<string, unknown>>): { readonly executable: string; readonly args: readonly string[] } {
+  const prepared = isPlainRecord(input.__unifiedMpcApprovedProjectCommand)
+    ? input.__unifiedMpcApprovedProjectCommand
+    : undefined;
+  if (prepared !== undefined) {
+    return {
+      executable: readExecutable(prepared),
+      args: stringArray(prepared.args ?? prepared.arguments),
+    };
+  }
+  return {
+    executable: readExecutable(input),
+    args: stringArray(input.arguments ?? input.args),
+  };
 }
 
 function executableBasename(executable: string): string {
@@ -373,9 +464,22 @@ function mergeBlastRadius(
 }
 
 function boundedFact(entry: string): string {
-  return entry.length <= MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH
-    ? entry
-    : `${entry.slice(0, MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH - TRUNCATION_SUFFIX.length)}${TRUNCATION_SUFFIX}`;
+  return boundedText(entry, MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH);
+}
+
+function boundedText(entry: string, maxLength: number): string {
+  const redacted = redactApprovalText(entry);
+  return redacted.length <= maxLength
+    ? redacted
+    : `${redacted.slice(0, Math.max(0, maxLength - TRUNCATION_SUFFIX.length))}${TRUNCATION_SUFFIX}`;
+}
+
+function redactApprovalText(value: string): string {
+  return value
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
+    .replace(/\b(Bearer\s+)[^\s"',;]+/gi, '$1[redacted]')
+    .replace(/\b([A-Za-z0-9_]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization)[A-Za-z0-9_]*)\s*[:=]\s*[^\s"',;]+/gi, '$1=[redacted]')
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+|xox[baprs]-[A-Za-z0-9-]+|AIza[A-Za-z0-9_-]+)\b/g, '[redacted]');
 }
 
 /**
@@ -425,8 +529,7 @@ export function buildToolApprovalScopeFacts(
     }
   }
   if (['shell', 'wsl_exec', 'process_start', 'project_dev', 'project_test', 'project_lint', 'project_typecheck', 'project_build'].includes(toolName)) {
-    const executable = readExecutable(record);
-    const args = stringArray(record.arguments ?? record.args);
+    const { executable, args } = readCommandSpec(record);
     const basename = executableBasename(executable);
     const commandLabel = [basename || executable, ...args.slice(0, 6)].filter((part) => part.length > 0).join(' ');
     if (isPackageManager(basename)) {
@@ -540,23 +643,51 @@ function hasOutputTarget(args: readonly string[]): boolean {
 }
 
 function networkMutationMethod(basename: string, args: readonly string[]): string | undefined {
-  if (basename === 'http' && args.some((arg) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(arg.toUpperCase()))) {
+  if (basename === 'http') {
     return args.find((arg) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(arg.toUpperCase()))?.toUpperCase();
   }
+  let explicitMethod: string | undefined;
+  let hasDataFlag = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? '';
     const lower = arg.toLowerCase();
     if (lower === '-x' || lower === '--request') {
-      const method = args[index + 1]?.toUpperCase();
-      if (method !== undefined) return method;
+      explicitMethod = args[index + 1]?.toUpperCase();
+      index += 1;
+      continue;
     }
-    if (/^-x(?:post|put|patch|delete)$/i.test(arg)) return arg.slice(2).toUpperCase();
-    if (['-d', '--data', '--data-raw', '--data-binary', '--data-urlencode', '-f', '--form', '-t', '--upload-file'].includes(lower)) return 'POST';
+    if (/^-x(?:post|put|patch|delete|get|head)$/i.test(arg)) {
+      explicitMethod = arg.slice(2).toUpperCase();
+      continue;
+    }
+    if (['-d', '--data', '--data-raw', '--data-binary', '--data-urlencode', '-f', '--form', '-t', '--upload-file'].includes(lower)) hasDataFlag = true;
   }
-  return undefined;
+  if (explicitMethod !== undefined) {
+    return ['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes(explicitMethod) ? undefined : explicitMethod;
+  }
+  return hasDataFlag ? 'POST' : undefined;
 }
 
 export function buildToolApprovalReversibility(
+  toolName: string,
+  input: unknown,
+  category: ApprovalRiskCategory,
+  facts: ApprovalAnalysisFacts = {},
+): ApprovalReversibility {
+  return boundedReversibility(deriveToolApprovalReversibility(toolName, input, category, facts));
+}
+
+function boundedReversibility(reversibility: ApprovalReversibility): ApprovalReversibility {
+  return {
+    canUndo: reversibility.canUndo,
+    summary: boundedText(reversibility.summary, MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH),
+    ...(reversibility.recovery === undefined
+      ? {}
+      : { recovery: boundedText(reversibility.recovery, MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH) }),
+  };
+}
+
+function deriveToolApprovalReversibility(
   toolName: string,
   input: unknown,
   category: ApprovalRiskCategory,
@@ -675,7 +806,7 @@ export function buildToolApprovalSafeguards(
   if (isPlainRecord(input) && (input.dry_run === true || input.dryRun === true)) {
     safeguards.push('Dry-run preview was requested and reports no intended mutation.');
   }
-  return safeguards.length === 0 ? undefined : safeguards;
+  return safeguards.length === 0 ? undefined : safeguards.map((entry) => boundedText(entry, MAX_APPROVAL_SAFEGUARD_ENTRY_LENGTH));
 }
 
 export function buildToolApprovalUncertainty(
@@ -696,7 +827,7 @@ export function buildToolApprovalUncertainty(
     uncertainty.push('Delegated child execution may touch files or services beyond the paths named in this request.');
   }
   if (['shell', 'wsl_exec', 'process_start', 'project_dev', 'project_test', 'project_lint', 'project_typecheck', 'project_build'].includes(toolName)) {
-    const executable = isPlainRecord(input) ? readExecutable(input) : '';
+    const { executable } = readCommandSpec(isPlainRecord(input) ? input : {});
     const basename = executableBasename(executable);
     if (isScriptRunner(basename) || isPackageManager(basename) || executable.startsWith('./') || executable.startsWith('../')) {
       uncertainty.push(`Script or package command "${executable || 'unknown'}" may execute an opaque body; Unified cannot determine every file, network or service effect before execution.`);
@@ -714,7 +845,7 @@ export function buildToolApprovalUncertainty(
   if (paths.some((fact) => fact.kind === 'symlink')) {
     uncertainty.push('At least one named target is a symbolic link; the link target and its contents may change outside this approval.');
   }
-  return uncertainty.length === 0 ? undefined : uncertainty;
+  return uncertainty.length === 0 ? undefined : uncertainty.map((entry) => boundedText(entry, MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH));
 }
 
 /**
@@ -726,12 +857,26 @@ export function buildToolApprovalUncertainty(
  * not by a string prefix that a lexical escape can defeat.
  */
 function boundedEntry(target: string, workspaceRoot: string | undefined, fact?: ApprovalPathFact): string {
-  const suffix = entrySuffix(target, workspaceRoot, fact);
-  const available = MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH - suffix.length;
-  const shown = target.length <= available
-    ? target
-    : `${target.slice(0, available - TRUNCATION_SUFFIX.length)}${TRUNCATION_SUFFIX}`;
-  return `${shown}${suffix}`;
+  const suffix = redactApprovalText(entrySuffix(target, workspaceRoot, fact));
+  const safeTarget = redactApprovalText(target);
+  if (safeTarget.length + suffix.length <= MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH) return `${safeTarget}${suffix}`;
+  const suffixCanFit = suffix.length <= MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH - 4;
+  if (suffixCanFit) {
+    const available = MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH - suffix.length;
+    const shown = safeTarget.length <= available
+      ? safeTarget
+      : `${safeTarget.slice(0, available - TRUNCATION_SUFFIX.length)}${TRUNCATION_SUFFIX}`;
+    return `${shown}${suffix}`;
+  }
+  const targetBudget = Math.min(safeTarget.length, Math.max(4, Math.floor(MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH / 2)));
+  const shownTarget = safeTarget.length <= targetBudget
+    ? safeTarget
+    : `${safeTarget.slice(0, targetBudget - TRUNCATION_SUFFIX.length)}${TRUNCATION_SUFFIX}`;
+  const suffixBudget = MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH - shownTarget.length;
+  const shownSuffix = suffix.length <= suffixBudget
+    ? suffix
+    : `${suffix.slice(0, Math.max(0, suffixBudget - TRUNCATION_SUFFIX.length))}${TRUNCATION_SUFFIX}`;
+  return `${shownTarget}${shownSuffix}`;
 }
 
 function entrySuffix(target: string, workspaceRoot: string | undefined, fact: ApprovalPathFact | undefined): string {

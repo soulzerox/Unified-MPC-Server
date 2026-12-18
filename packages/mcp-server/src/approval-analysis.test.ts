@@ -5,6 +5,10 @@ import path from 'node:path';
 import {
   MAX_APPROVAL_BLAST_RADIUS_ENTRIES,
   MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH,
+  MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH,
+  MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH,
+  MAX_APPROVAL_SAFEGUARD_ENTRY_LENGTH,
+  MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH,
 } from '@unified-mpc/domain';
 import {
   buildToolApprovalAnalysis,
@@ -181,6 +185,37 @@ describe('collectApprovalPathFacts', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+  it('reports escaping symlinks as outside the workspace without inspecting their targets', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'unified-approval-root-'));
+    const outside = await mkdtemp(path.join(tmpdir(), 'unified-approval-outside-'));
+    try {
+      await mkdir(path.join(outside, 'dir'));
+      await writeFile(path.join(outside, 'secret.txt'), 'secret');
+      await writeFile(path.join(outside, 'dir', 'inner.txt'), '12345');
+      await symlink(path.join(outside, 'secret.txt'), path.join(root, 'escape-file.txt'));
+      await symlink(path.join(outside, 'dir'), path.join(root, 'escape-dir'));
+      const input = { files: [{ path: 'escape-file.txt' }, { path: 'escape-dir' }] };
+      const facts = await collectApprovalPathFacts({ toolName: 'apply_patch', input, workspaceRoot: root });
+      const fileFact = facts.find((fact) => fact.target === 'escape-file.txt');
+      const dirFact = facts.find((fact) => fact.target === 'escape-dir');
+      expect(fileFact).toMatchObject({
+        exists: true,
+        kind: 'symlink',
+        insideWorkspace: false,
+        symlinkTarget: path.join(outside, 'secret.txt'),
+      });
+      expect(fileFact?.sizeBytes).toBeUndefined();
+      expect(dirFact).toMatchObject({ exists: true, kind: 'symlink', insideWorkspace: false });
+      expect(dirFact?.entryCount).toBeUndefined();
+      expect(dirFact?.sizeBytes).toBeUndefined();
+      const safeguards = buildToolApprovalSafeguards('apply_patch', input, { paths: facts, workspaceId: 'ws-1' });
+      expect(safeguards?.some((entry) => entry.includes('Policy path boundary'))).toBe(false);
+      expect(buildToolApprovalUncertainty('apply_patch', input, 'replace', { paths: facts }))
+        .toEqual(expect.arrayContaining([expect.stringContaining('symbolic link')]));
+    } finally {
+      await Promise.all([rm(root, { recursive: true, force: true }), rm(outside, { recursive: true, force: true })]);
+    }
+  });
 });
 
 describe('classifyToolApprovalRiskCategory', () => {
@@ -196,6 +231,8 @@ describe('classifyToolApprovalRiskCategory', () => {
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'sudo', arguments: ['ls'] }, 'opaque_mutation')).toBe('PRIVILEGED_SYSTEM');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'systemctl', arguments: ['restart', 'nginx'] }, 'execute')).toBe('SYSTEM_CONFIGURATION');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['-X', 'POST', 'https://example.test'] }, 'execute')).toBe('NETWORK_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['-X', 'GET', 'https://example.test'] }, 'execute')).toBe('SAFE_READ');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['--request', 'HEAD', 'https://example.test'] }, 'execute')).toBe('SAFE_READ');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['https://example.test'] }, 'execute')).toBe('SAFE_READ');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['-o', 'page.html', 'https://example.test'] }, 'execute')).toBe('BOUNDED_MUTATION');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'wget', arguments: ['https://example.test/file'] }, 'execute')).toBe('BOUNDED_MUTATION');
@@ -335,6 +372,12 @@ describe('reversibility, safeguards and uncertainty', () => {
       ]));
     expect(buildToolApprovalScopeFacts('shell', { executable: 'curl', arguments: ['-X', 'DELETE', 'https://example.test/item'] }))
       .toEqual(expect.arrayContaining([expect.stringContaining('Network mutation: DELETE')]));
+    expect(buildToolApprovalScopeFacts('shell', { executable: 'curl', arguments: ['-X', 'GET', 'https://example.test/item'] }))
+      .toEqual(expect.arrayContaining([expect.stringContaining('Read-only network request')]));
+    expect(buildToolApprovalScopeFacts('shell', { executable: 'curl', arguments: ['--request', 'HEAD', 'https://example.test/item'] }))
+      .toEqual(expect.arrayContaining([expect.stringContaining('Read-only network request')]));
+    expect(buildToolApprovalScopeFacts('shell', { executable: 'curl', arguments: ['-X', 'PUT', 'https://example.test/item'] }))
+      .toEqual(expect.arrayContaining([expect.stringContaining('Network mutation: PUT')]));
     expect(buildToolApprovalScopeFacts('codex_run', {}, { workspaceId: 'ws-1', goalId: 'goal-1' }))
       .toEqual(expect.arrayContaining([
         expect.stringContaining('Delegated/external execution via `codex_run` in workspace ws-1 for goal goal-1'),
@@ -342,6 +385,97 @@ describe('reversibility, safeguards and uncertainty', () => {
       ]));
     expect(buildToolApprovalScopeFacts('mcp_call', { server: 'github', tool: 'create_issue' }))
       .toEqual(expect.arrayContaining([expect.stringContaining('child MCP server `github` tool `create_issue`')]));
+  });
+});
+
+describe('approval explainability review regressions', () => {
+  it('bounds blast radius entries when the annotation suffix is at or beyond the limit', () => {
+    const shortLink = buildToolApprovalBlastRadius({
+      toolName: 'write_file',
+      input: { path: 'src/link.ts' },
+      workspaceRoot: '/tmp/workspace',
+      pathFacts: [{ target: 'src/link.ts', exists: true, kind: 'symlink', symlinkTarget: `target-${'b'.repeat(700)}`, insideWorkspace: false }],
+    });
+    expect(shortLink?.[0]?.length).toBe(MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH);
+    expect(shortLink?.[0]?.endsWith('...')).toBe(true);
+    const longTarget = `src/${'a'.repeat(600)}.ts`;
+    const longBoth = buildToolApprovalBlastRadius({
+      toolName: 'write_file',
+      input: { path: longTarget },
+      workspaceRoot: '/tmp/workspace',
+      pathFacts: [{ target: longTarget, exists: true, kind: 'symlink', symlinkTarget: `target-${'c'.repeat(700)}`, insideWorkspace: false }],
+    });
+    expect(longBoth?.[0]?.length).toBe(MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH);
+    expect(longBoth?.[0]?.endsWith('...')).toBe(true);
+    const longUncertainty = buildToolApprovalUncertainty('shell', {
+      executable: `${'x'.repeat(600)}/python`,
+      arguments: ['build.py'],
+    }, 'opaque_mutation');
+    expect(longUncertainty).toEqual(expect.arrayContaining([expect.stringContaining('Script or package command')]));
+    expect((longUncertainty ?? []).every((entry) => entry.length <= MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH)).toBe(true);
+    const longSafeguards = buildToolApprovalSafeguards('write_file', { path: 'src/a.ts' }, {
+      paths: [{ target: 'src/a.ts', exists: true, kind: 'file', insideWorkspace: true }],
+      workspace: { goalWorkspaceKind: 'git_worktree', branchName: 'branch-' + 'x'.repeat(600) },
+    });
+    expect((longSafeguards ?? []).every((entry) => entry.length <= MAX_APPROVAL_SAFEGUARD_ENTRY_LENGTH)).toBe(true);
+  });
+
+  it('redacts credentials from Git and package scope facts, analysis blast radius and reversibility', () => {
+    const token = `ghp_${'a'.repeat(36)}`;
+    const gitPush = buildToolApprovalScopeFacts('git', {
+      args: ['push', `https://user:${token}@github.com/org/repo.git`, 'main'],
+    });
+    const gitPushText = gitPush.join('\n');
+    expect(gitPushText).not.toContain(token);
+    expect(gitPushText).not.toContain('user:');
+    expect(gitPushText).toContain('[redacted]@github.com/org/repo.git');
+    const gitRemote = buildToolApprovalScopeFacts('git', {
+      args: ['remote', 'add', 'origin', 'https://secret-token@example.test/repo.git'],
+    });
+    expect(gitRemote.join('\n')).not.toContain('secret-token');
+    const gitBareToken = buildToolApprovalScopeFacts('git', { args: ['push', token, 'main'] });
+    expect(gitBareToken.join('\n')).not.toContain(token);
+    const npmPublish = buildToolApprovalScopeFacts('process_start', {
+      executable: 'npm',
+      args: ['publish', '--//registry.npmjs.org/:_authToken=super-secret-value'],
+    }, { workspaceId: 'ws-1' });
+    expect(npmPublish.join('\n')).not.toContain('super-secret-value');
+    expect(npmPublish.join('\n')).toContain('[redacted]');
+    const analysis = buildToolApprovalAnalysis({
+      toolName: 'git',
+      input: { args: ['push', `https://user:${token}@github.com/org/repo.git`, 'main'] },
+      mutationKind: 'execute',
+    });
+    expect((analysis.blastRadius ?? []).join('\n')).not.toContain(token);
+    expect(analysis.uncertainty ?? []).not.toEqual(expect.arrayContaining([expect.stringContaining(token)]));
+    const longSecretCheckpoint = `cp-${'a'.repeat(40)}?token=secret-value-${'b'.repeat(200)}`;
+    const reversibility = buildToolApprovalReversibility('delete_file', { path: 'a.ts' }, 'DESTRUCTIVE_FILE', {
+      paths: [{ target: 'a.ts', exists: true, kind: 'file', insideWorkspace: true, gitState: 'untracked' }],
+      checkpoint: { id: longSecretCheckpoint, paths: ['a.ts'] },
+    });
+    expect(reversibility.summary.length).toBeLessThanOrEqual(MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH);
+    expect(reversibility.recovery?.length ?? 0).toBeLessThanOrEqual(MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH);
+    expect(JSON.stringify(reversibility)).not.toContain('secret-value');
+  });
+
+  it('reads project command risk, scope and opacity from the prepared project wrapper', () => {
+    const wrapped = { __unifiedMpcApprovedProjectCommand: { executable: 'pnpm', args: ['test', '--runInBand'] } };
+    expect(classifyToolApprovalRiskCategory('project_test', wrapped, 'execute')).toBe('UNKNOWN_HIGH_RISK');
+    expect(buildToolApprovalScopeFacts('project_test', wrapped, { workspaceId: 'ws-1' }))
+      .toEqual(expect.arrayContaining([
+        expect.stringContaining('Package manager: `pnpm test --runInBand` (project-local scope).'),
+        expect.stringContaining('Affected packages/components'),
+      ]));
+    const analysis = buildToolApprovalAnalysis({
+      toolName: 'project_build',
+      input: { __unifiedMpcApprovedProjectCommand: { executable: 'python', args: ['build.py'] } },
+      mutationKind: 'opaque_mutation',
+    });
+    expect(analysis.category).toBe('UNKNOWN_HIGH_RISK');
+    expect(analysis.uncertainty).toEqual(expect.arrayContaining([expect.stringContaining('opaque body')]));
+    expect(buildToolApprovalUncertainty('shell', {
+      __unifiedMpcApprovedProjectCommand: { executable: 'python', args: ['build.py'] },
+    }, 'opaque_mutation')).toEqual(expect.arrayContaining([expect.stringContaining('opaque body')]));
   });
 });
 
@@ -399,5 +533,105 @@ describe('registry approval explainability wiring', () => {
     expect(first.structuredContent).toMatchObject({ error: { code: 'PERMISSION_REQUIRED' } });
     expect(second.structuredContent).toMatchObject({ error: { code: 'PERMISSION_REQUIRED' } });
     expect(categories).toEqual(['PACKAGE_INSTALL', 'UNKNOWN_HIGH_RISK']);
+  });
+
+  it('reports previewed project command scope, risk and opacity at approval creation', async () => {
+    const created: CreateApprovalRequestInput[] = [];
+    const port: ApprovalRequestCreationPort = {
+      async requestApproval(input): Promise<CreatedApprovalRequest> {
+        created.push(input);
+        return { approvalId: `ap-${created.length}`, actionFingerprint: `sha256:${'d'.repeat(64)}` };
+      },
+    };
+    let starts = 0;
+    const registry = new ToolRegistry({
+      process: {
+        async previewProjectCommand(): Promise<ReturnType<typeof ok>> {
+          return ok({ executable: 'pnpm', args: ['test', '--runInBand'] });
+        },
+        async startProjectCommand(): Promise<ReturnType<typeof ok>> {
+          starts += 1;
+          return ok({ processId: 'process-1' });
+        },
+      } as unknown as McpApplicationServices['process'],
+    }, { clientId: 'client-1', clientName: 'client-1' }, {
+      profileProvider: (): typeof permissionProfiles.balanced => permissionProfiles.balanced,
+      activeWorkspaceScopeProvider: async (): Promise<{ readonly workspaceId: string; readonly rootPath: string }> => ({ workspaceId: 'ws-1', rootPath: '/tmp/ws-1' }),
+      hostMutationApprovalProvider: async (): Promise<boolean> => true,
+      approvalRequestCreationPort: port,
+    });
+    const pending = await registry.invoke('project_test', { workspaceId: 'ws-1' });
+    expect(pending).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(starts).toBe(0);
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ category: 'UNKNOWN_HIGH_RISK' });
+    expect(created[0]?.blastRadius).toEqual(expect.arrayContaining([
+      expect.stringContaining('Package manager: `pnpm test --runInBand` (project-local scope).'),
+    ]));
+    expect(created[0]?.uncertainty).toEqual(expect.arrayContaining([expect.stringContaining('opaque body')]));
+    expect(created[0]?.frozenAction?.input).toMatchObject({
+      __unifiedMpcApprovedProjectCommand: { executable: 'pnpm', args: ['test', '--runInBand'] },
+    });
+  });
+
+  it('selects the checkpoint covering the most targets instead of the newest partial checkpoint', async () => {
+    const rootPath = path.resolve(tmpdir(), 'unified-mpc-checkpoint-fixture');
+    const created: CreateApprovalRequestInput[] = [];
+    const port: ApprovalRequestCreationPort = {
+      async requestApproval(input): Promise<CreatedApprovalRequest> {
+        created.push(input);
+        return { approvalId: `ap-${created.length}`, actionFingerprint: `sha256:${'e'.repeat(64)}` };
+      },
+    };
+    const registry = new ToolRegistry({
+      file: { async applyPatch(): Promise<ReturnType<typeof ok>> { return ok({ paths: [] }); } } as unknown as McpApplicationServices['file'],
+      checkpoint: {
+        async list(): Promise<ReturnType<typeof ok>> {
+          return ok([
+            {
+              id: 'cp-new-partial',
+              workspaceId: 'ws-1',
+              createdAt: '2026-12-18T00:00:00.000Z',
+              files: [{ path: 'src/a.ts', contentSha256: 'aaaa', size: 1 }],
+            },
+            {
+              id: 'cp-old-full',
+              workspaceId: 'ws-1',
+              createdAt: '2026-12-17T00:00:00.000Z',
+              files: [
+                { path: 'src/a.ts', contentSha256: 'bbbb', size: 1 },
+                { path: 'src/b.ts', contentSha256: 'cccc', size: 1 },
+              ],
+            },
+          ]);
+        },
+      } as unknown as McpApplicationServices['checkpoint'],
+      workspaceInfo: {
+        async info(): Promise<ReturnType<typeof ok>> {
+          return ok({
+            id: 'ws-1',
+            displayName: 'ws',
+            rootPath,
+            realRootPath: rootPath,
+            createdAt: new Date(0).toISOString(),
+            kind: 'project',
+          });
+        },
+      } as unknown as McpApplicationServices['workspaceInfo'],
+    }, { clientId: 'client-1', clientName: 'client-1' }, {
+      profileProvider: (): typeof permissionProfiles.balanced => permissionProfiles.balanced,
+      activeWorkspaceScopeProvider: async (): Promise<{ readonly workspaceId: string; readonly rootPath: string }> => ({ workspaceId: 'ws-1', rootPath }),
+      hostMutationApprovalProvider: async (): Promise<boolean> => true,
+      approvalRequestCreationPort: port,
+    });
+    const pending = await registry.invoke('apply_patch', {
+      workspaceId: 'ws-1',
+      files: [{ path: 'src/a.ts', content: 'a' }, { path: 'src/b.ts', content: 'b' }],
+    });
+    expect(pending).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(created).toHaveLength(1);
+    expect(created[0]?.reversibility?.summary).toContain('Reversible only with checkpoint');
+    expect(created[0]?.reversibility?.recovery).toBe('Restore checkpoint cp-old-full.');
+    expect(created[0]?.safeguards).toEqual(expect.arrayContaining([expect.stringContaining('cp-old-full')]));
   });
 });

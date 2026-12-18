@@ -21,6 +21,7 @@ export interface ApprovalPathFact {
   readonly kind: 'file' | 'directory' | 'symlink' | 'missing' | 'other';
   readonly sizeBytes?: number;
   readonly entryCount?: number;
+  readonly entryCountCapped?: boolean;
   readonly gitState?: 'tracked-clean' | 'tracked-modified' | 'untracked' | 'ignored' | 'unknown';
   readonly generated?: boolean;
   readonly symlinkTarget?: string;
@@ -135,13 +136,19 @@ export async function collectApprovalPathFacts(input: {
           }
           let sizeBytes: number | undefined;
           let entryCount: number | undefined;
+          let entryCountCapped: boolean | undefined;
           // Never follow a symlink whose canonical target leaves the workspace;
           // the link itself is still worth reporting as a warning.
           if (insideWorkspace !== false) {
             try {
               const targetInfo = await stat(resolvedPath);
               if (targetInfo.isFile()) { sizeBytes = targetInfo.size; }
-              else if (targetInfo.isDirectory()) { const summary = await summarizeDirectory(resolvedPath); entryCount = summary.entryCount; sizeBytes = summary.sizeBytes; }
+              else if (targetInfo.isDirectory()) {
+                const summary = await summarizeDirectory(resolvedPath);
+                entryCount = summary.entryCount;
+                sizeBytes = summary.sizeBytes;
+                if (summary.capped) entryCountCapped = true;
+              }
             } catch {
               // Dangling symlink: the link itself is still a warning worth reporting.
             }
@@ -154,6 +161,7 @@ export async function collectApprovalPathFacts(input: {
             ...(symlinkTarget === undefined ? {} : { symlinkTarget }),
             ...(sizeBytes === undefined ? {} : { sizeBytes }),
             ...(entryCount === undefined ? {} : { entryCount }),
+            ...(entryCountCapped === undefined ? {} : { entryCountCapped }),
           };
         } else if (linkInfo.isFile()) {
           fact = { ...fact, exists: true, kind: 'file', sizeBytes: linkInfo.size };
@@ -163,7 +171,13 @@ export async function collectApprovalPathFacts(input: {
             ...fact,
             exists: true,
             kind: 'directory',
-            ...(summary === undefined ? {} : { entryCount: summary.entryCount, sizeBytes: summary.sizeBytes }),
+            ...(summary === undefined
+              ? {}
+              : {
+                  entryCount: summary.entryCount,
+                  sizeBytes: summary.sizeBytes,
+                  ...(summary.capped ? { entryCountCapped: true } : {}),
+                }),
           };
         } else {
           fact = { ...fact, exists: true, kind: 'other' };
@@ -187,16 +201,20 @@ export async function collectApprovalPathFacts(input: {
 
 const MAX_DIRECTORY_SCAN_ENTRIES = 200;
 
-async function summarizeDirectory(directory: string): Promise<{ readonly entryCount: number; readonly sizeBytes: number }> {
+async function summarizeDirectory(directory: string): Promise<{ readonly entryCount: number; readonly sizeBytes: number; readonly capped: boolean }> {
   let entryCount = 0;
   let sizeBytes = 0;
+  let capped = false;
   const queue: string[] = [directory];
   while (queue.length > 0 && entryCount < MAX_DIRECTORY_SCAN_ENTRIES) {
     const current = queue.shift()!;
     let entries;
     try { entries = await readdir(current, { withFileTypes: true }); } catch { continue; }
     for (const entry of entries) {
-      if (entryCount >= MAX_DIRECTORY_SCAN_ENTRIES) break;
+      if (entryCount >= MAX_DIRECTORY_SCAN_ENTRIES) {
+        capped = true;
+        break;
+      }
       entryCount += 1;
       const fullPath = path.join(current, entry.name);
       if (entry.isDirectory()) queue.push(fullPath);
@@ -205,7 +223,8 @@ async function summarizeDirectory(directory: string): Promise<{ readonly entryCo
       }
     }
   }
-  return { entryCount, sizeBytes };
+  if (queue.length > 0 && entryCount >= MAX_DIRECTORY_SCAN_ENTRIES) capped = true;
+  return { entryCount, sizeBytes, capped };
 }
 
 function resolveInspectionPath(target: string, workspaceRoot: string | undefined): string | undefined {
@@ -474,11 +493,15 @@ function boundedText(entry: string, maxLength: number): string {
     : `${redacted.slice(0, Math.max(0, maxLength - TRUNCATION_SUFFIX.length))}${TRUNCATION_SUFFIX}`;
 }
 
-function redactApprovalText(value: string): string {
+export function redactApprovalText(value: string): string {
   return value
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
     .replace(/\b(Bearer\s+)[^\s"',;]+/gi, '$1[redacted]')
-    .replace(/\b([A-Za-z0-9_]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization)[A-Za-z0-9_]*)\s*[:=]\s*[^\s"',;]+/gi, '$1=[redacted]')
+    .replace(/\b(authorization\s*[:=]\s*(?:basic|bearer|digest|token)\s+)[^\s"',;]+/gi, '$1[redacted]')
+    .replace(/("(?:[^"\\]|\\.)*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|credential)(?:[^"\\]|\\.)*"\s*:\s*)"(?:\\.|[^"\\])*"/gi, '$1"[redacted]"')
+    .replace(/(^|[\s"',;[\]])(-{1,2}[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|authorization|credential)[A-Za-z0-9_-]*)((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
+    .replace(/(^|[\s"',;[\]])((?:-u|--user))((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
+    .replace(/\b([A-Za-z0-9_]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|credential)[A-Za-z0-9_]*)\s*[:=]\s*[^\s"',;]+/gi, '$1=[redacted]')
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+|xox[baprs]-[A-Za-z0-9-]+|AIza[A-Za-z0-9_-]+)\b/g, '[redacted]');
 }
 
@@ -646,25 +669,68 @@ function networkMutationMethod(basename: string, args: readonly string[]): strin
   if (basename === 'http') {
     return args.find((arg) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(arg.toUpperCase()))?.toUpperCase();
   }
+  const curl = basename === 'curl';
   let explicitMethod: string | undefined;
+  const setMethod = (value: string | undefined): void => {
+    const method = value?.trim().toUpperCase();
+    if (method !== undefined && method.length > 0) explicitMethod = method;
+  };
   let hasDataFlag = false;
+  let forceGet = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? '';
     const lower = arg.toLowerCase();
-    if (lower === '-x' || lower === '--request') {
-      explicitMethod = args[index + 1]?.toUpperCase();
+    if (arg === '-X' || lower === '--request') {
+      setMethod(args[index + 1]);
       index += 1;
       continue;
     }
-    if (/^-x(?:post|put|patch|delete|get|head)$/i.test(arg)) {
-      explicitMethod = arg.slice(2).toUpperCase();
+    if (lower.startsWith('--request=')) {
+      setMethod(arg.slice('--request='.length));
       continue;
     }
-    if (['-d', '--data', '--data-raw', '--data-binary', '--data-urlencode', '-f', '--form', '-t', '--upload-file'].includes(lower)) hasDataFlag = true;
+    if (arg.startsWith('-X') && arg.length > 2) {
+      setMethod(arg.slice(2));
+      continue;
+    }
+    if (lower === '--method') {
+      setMethod(args[index + 1]);
+      index += 1;
+      continue;
+    }
+    if (lower.startsWith('--method=')) {
+      setMethod(arg.slice('--method='.length));
+      continue;
+    }
+    if (curl && (arg === '-G' || lower === '--get')) {
+      forceGet = true;
+      continue;
+    }
+    if (curl && (
+      arg === '-d' || arg.startsWith('-d')
+      || arg === '-F' || arg.startsWith('-F')
+      || arg === '-T' || arg.startsWith('-T')
+      || lower === '--data' || lower.startsWith('--data')
+      || lower === '--form' || lower.startsWith('--form')
+      || lower === '--upload-file' || lower.startsWith('--upload-file=')
+      || lower === '--json' || lower.startsWith('--json=')
+    )) {
+      hasDataFlag = true;
+      continue;
+    }
+    if (!curl && (
+      lower === '--post-data' || lower.startsWith('--post-data=')
+      || lower === '--post-file' || lower.startsWith('--post-file=')
+      || lower === '--body-data' || lower.startsWith('--body-data=')
+      || lower === '--body-file' || lower.startsWith('--body-file=')
+    )) {
+      hasDataFlag = true;
+    }
   }
   if (explicitMethod !== undefined) {
     return ['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes(explicitMethod) ? undefined : explicitMethod;
   }
+  if (forceGet) return undefined;
   return hasDataFlag ? 'POST' : undefined;
 }
 
@@ -890,8 +956,15 @@ function entrySuffix(target: string, workspaceRoot: string | undefined, fact: Ap
     if (fact.kind === 'symlink') {
       parts.push(fact.symlinkTarget === undefined ? 'symbolic link' : `symbolic link -> ${fact.symlinkTarget}`);
     } else if (fact.kind === 'directory') {
-      const entries = fact.entryCount === undefined ? 'directory' : `directory, ${fact.entryCount} entries`;
-      parts.push(fact.sizeBytes === undefined ? entries : `${entries}, ${fact.sizeBytes} bytes`);
+      const entries = fact.entryCount === undefined
+        ? 'directory'
+        : fact.entryCountCapped === true
+          ? `directory, ${fact.entryCount}+ entries, scan capped`
+          : `directory, ${fact.entryCount} entries`;
+      const size = fact.sizeBytes === undefined
+        ? undefined
+        : `${fact.sizeBytes}${fact.entryCountCapped === true ? '+' : ''} bytes`;
+      parts.push(size === undefined ? entries : `${entries}, ${size}`);
     } else if (fact.kind === 'file' && fact.sizeBytes !== undefined) {
       parts.push(`file, ${fact.sizeBytes} bytes`);
     }

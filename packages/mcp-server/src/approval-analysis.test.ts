@@ -19,6 +19,7 @@ import {
   buildToolApprovalUncertainty,
   classifyToolApprovalRiskCategory,
   collectApprovalPathFacts,
+  redactApprovalText,
 } from './approval-analysis.js';
 import { permissionProfiles } from '@unified-mpc/permissions';
 import type { CreateApprovalRequestInput, CreatedApprovalRequest } from '@unified-mpc/application';
@@ -235,6 +236,14 @@ describe('classifyToolApprovalRiskCategory', () => {
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['--request', 'HEAD', 'https://example.test'] }, 'execute')).toBe('SAFE_READ');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['https://example.test'] }, 'execute')).toBe('SAFE_READ');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['-o', 'page.html', 'https://example.test'] }, 'execute')).toBe('BOUNDED_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['-d@payload.json', 'https://example.test'] }, 'execute')).toBe('NETWORK_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['--data=payload', 'https://example.test'] }, 'execute')).toBe('NETWORK_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['--request=POST', 'https://example.test'] }, 'execute')).toBe('NETWORK_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['--json', '{"a":1}', 'https://example.test'] }, 'execute')).toBe('NETWORK_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['-G', '-d', 'q=1', 'https://example.test'] }, 'execute')).toBe('SAFE_READ');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['-x', 'http://proxy:8080', 'https://example.test'] }, 'execute')).toBe('SAFE_READ');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'wget', arguments: ['--post-data=secret', 'https://example.test'] }, 'execute')).toBe('NETWORK_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'wget', arguments: ['--method=DELETE', 'https://example.test'] }, 'execute')).toBe('NETWORK_MUTATION');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'wget', arguments: ['https://example.test/file'] }, 'execute')).toBe('BOUNDED_MUTATION');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'cp', arguments: ['.env', '/tmp/copy'] }, 'execute')).toBe('CREDENTIAL_OR_SECRET_ACCESS');
     expect(classifyToolApprovalRiskCategory('web_fetch', { method: 'DELETE', url: 'https://example.test' }, 'delete')).toBe('NETWORK_MUTATION');
@@ -378,6 +387,12 @@ describe('reversibility, safeguards and uncertainty', () => {
       .toEqual(expect.arrayContaining([expect.stringContaining('Read-only network request')]));
     expect(buildToolApprovalScopeFacts('shell', { executable: 'curl', arguments: ['-X', 'PUT', 'https://example.test/item'] }))
       .toEqual(expect.arrayContaining([expect.stringContaining('Network mutation: PUT')]));
+    expect(buildToolApprovalScopeFacts('shell', { executable: 'curl', arguments: ['--request=POST', 'https://example.test/item'] }))
+      .toEqual(expect.arrayContaining([expect.stringContaining('Network mutation: POST')]));
+    expect(buildToolApprovalScopeFacts('shell', { executable: 'curl', arguments: ['-d@payload.json', 'https://example.test/item'] }))
+      .toEqual(expect.arrayContaining([expect.stringContaining('Network mutation: POST')]));
+    expect(buildToolApprovalScopeFacts('shell', { executable: 'wget', arguments: ['--post-data=secret', 'https://example.test/item'] }))
+      .toEqual(expect.arrayContaining([expect.stringContaining('Network mutation: POST')]));
     expect(buildToolApprovalScopeFacts('codex_run', {}, { workspaceId: 'ws-1', goalId: 'goal-1' }))
       .toEqual(expect.arrayContaining([
         expect.stringContaining('Delegated/external execution via `codex_run` in workspace ws-1 for goal goal-1'),
@@ -456,6 +471,79 @@ describe('approval explainability review regressions', () => {
     expect(reversibility.summary.length).toBeLessThanOrEqual(MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH);
     expect(reversibility.recovery?.length ?? 0).toBeLessThanOrEqual(MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH);
     expect(JSON.stringify(reversibility)).not.toContain('secret-value');
+  });
+
+  it('redacts JSON secrets, sensitive flags, basic-auth flags and authorization headers', () => {
+    const jsonPayload = JSON.stringify({
+      token: 'json-token-secret',
+      password: 'json-password-secret',
+      nested: { apiKey: 'json-api-key-secret', value: 'visible-value' },
+    });
+    const redactedJson = redactApprovalText(`arguments = ${jsonPayload}`);
+    expect(redactedJson).not.toContain('json-token-secret');
+    expect(redactedJson).not.toContain('json-password-secret');
+    expect(redactedJson).not.toContain('json-api-key-secret');
+    expect(redactedJson).toContain('visible-value');
+    expect(redactedJson).toContain('[redacted]');
+    const spacedFlags = redactApprovalText('--password spaced-password-secret --token=inline-token-secret --api-key equals-api-secret');
+    expect(spacedFlags).not.toContain('spaced-password-secret');
+    expect(spacedFlags).not.toContain('inline-token-secret');
+    expect(spacedFlags).not.toContain('equals-api-secret');
+    const basicFlags = redactApprovalText('-u user:dash-user-secret --user=other:long-user-secret --user space:space-user-secret');
+    expect(basicFlags).not.toContain('dash-user-secret');
+    expect(basicFlags).not.toContain('long-user-secret');
+    expect(basicFlags).not.toContain('space-user-secret');
+    const headers = redactApprovalText([
+      'Authorization: Basic dXNlcjpzZWNyZXQ=',
+      'authorization=Bearer header-bearer-secret',
+      '"Authorization": "Token header-token-secret"',
+    ].join('\n'));
+    expect(headers).not.toContain('dXNlcjpzZWNyZXQ=');
+    expect(headers).not.toContain('header-bearer-secret');
+    expect(headers).not.toContain('header-token-secret');
+    const curl = buildToolApprovalScopeFacts('shell', {
+      executable: 'curl',
+      arguments: ['-u', 'user:curl-basic-secret', 'https://example.test/item'],
+    });
+    expect(curl.join('\n')).not.toContain('curl-basic-secret');
+    expect(curl.join('\n')).not.toContain('user:');
+    expect(curl).toEqual(expect.arrayContaining([
+      expect.stringContaining('Read-only network request'),
+      expect.stringContaining('Network destination: https://example.test/item'),
+    ]));
+  });
+
+  it('reports capped directory scans without claiming exact counts or sizes', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'unified-approval-cap-'));
+    try {
+      await mkdir(path.join(root, 'bulk'));
+      await Promise.all(Array.from({ length: 205 }, (_, index) =>
+        writeFile(path.join(root, 'bulk', `file-${index}.txt`), 'x')));
+      const facts = await collectApprovalPathFacts({
+        toolName: 'delete_file',
+        input: { path: 'bulk' },
+        workspaceRoot: root,
+      });
+      const fact = facts.find((entry) => entry.target === 'bulk');
+      expect(fact).toMatchObject({
+        exists: true,
+        kind: 'directory',
+        entryCount: 200,
+        entryCountCapped: true,
+        insideWorkspace: true,
+      });
+      const blastRadius = buildToolApprovalBlastRadius({
+        toolName: 'delete_file',
+        input: { path: 'bulk' },
+        workspaceRoot: root,
+        pathFacts: facts,
+      });
+      const entry = blastRadius?.find((value) => value.includes('bulk')) ?? '';
+      expect(entry).toContain('200+ entries, scan capped');
+      expect(entry).toMatch(/\d+\+ bytes/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('reads project command risk, scope and opacity from the prepared project wrapper', () => {
@@ -572,6 +660,55 @@ describe('registry approval explainability wiring', () => {
     expect(created[0]?.frozenAction?.input).toMatchObject({
       __unifiedMpcApprovedProjectCommand: { executable: 'pnpm', args: ['test', '--runInBand'] },
     });
+  });
+
+  it('redacts shell approval summaries before creation and display', async () => {
+    const created: CreateApprovalRequestInput[] = [];
+    const port: ApprovalRequestCreationPort = {
+      async requestApproval(input): Promise<CreatedApprovalRequest> {
+        created.push(input);
+        return { approvalId: 'ap-shell', actionFingerprint: `sha256:${'f'.repeat(64)}` };
+      },
+    };
+    let executes = 0;
+    const registry = new ToolRegistry({
+      capabilities: {
+        async execute(): Promise<ReturnType<typeof ok>> {
+          executes += 1;
+          return ok({ accepted: true });
+        },
+      } as unknown as McpApplicationServices['capabilities'],
+    }, { clientId: 'client-1', clientName: 'client-1' }, {
+      profileProvider: (): typeof permissionProfiles.safe => permissionProfiles.safe,
+      activeWorkspaceScopeProvider: async (): Promise<{ readonly workspaceId: string; readonly rootPath: string }> => ({ workspaceId: 'ws-1', rootPath: '/tmp/ws-1' }),
+      hostMutationApprovalProvider: async (): Promise<boolean> => true,
+      approvalRequestCreationPort: port,
+    });
+    const pending = await registry.invoke('shell', {
+      workspaceId: 'ws-1',
+      operation: 'run',
+      executable: 'curl',
+      arguments: [
+        '--password', 'shell-space-secret',
+        '--token=shell-equals-secret',
+        '-H', '"Authorization: Basic c2hlbGw6c2VjcmV0"',
+        '-u', 'user:shell-basic-secret',
+        '--json', JSON.stringify({ password: 'shell-json-secret' }),
+        'https://example.test/item',
+      ],
+    });
+    expect(executes).toBe(0);
+    expect(pending).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(created).toHaveLength(1);
+    const summaries = [
+      created[0]?.effectSummary ?? '',
+      String((pending.structuredContent as { error: { message?: string } }).error.message ?? ''),
+      JSON.stringify((pending.structuredContent as { error: { details?: { approval?: { effectSummary?: string } } } }).error.details?.approval?.effectSummary ?? ''),
+    ].join('\n');
+    for (const secret of ['shell-space-secret', 'shell-equals-secret', 'c2hlbGw6c2VjcmV0', 'shell-basic-secret', 'shell-json-secret']) {
+      expect(summaries).not.toContain(secret);
+    }
+    expect(summaries).toContain('[redacted]');
   });
 
   it('selects the checkpoint covering the most targets instead of the newest partial checkpoint', async () => {

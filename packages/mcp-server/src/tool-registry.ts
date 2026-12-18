@@ -62,7 +62,7 @@ import { isScopedAutoApprovalAllowed, type WorkspaceScope, type WorkspaceScopeUn
 import { FilePageEngine } from './file-page-engine.js';
 import { IncrementalVerifier } from './incremental-verifier.js';
 import { HarnessActivationLedger, codeMutationPaths, hashHarnessText, isPhaseDecidedMutation, isRestoreMutationTool, requestNamedPaths, requiresActiveWorkspaceScope, type HarnessActivationContext, type PreparationReceipt } from './harness-runtime.js';
-import { buildToolApprovalAnalysis, buildToolApprovalRiskCategory as classifyApprovalRiskCategory, classifyToolApprovalRiskCategory, collectApprovalPathFacts, type ApprovalAnalysisFacts } from './approval-analysis.js';
+import { buildToolApprovalAnalysis, buildToolApprovalRiskCategory as classifyApprovalRiskCategory, classifyToolApprovalRiskCategory, collectApprovalPathFacts, redactApprovalText, type ApprovalAnalysisFacts } from './approval-analysis.js';
 import { resolveMutationSubjects, type MutationSubjectResolvers } from './mutation-subject.js';
 import {
   DEFAULT_MUTATE_MODE,
@@ -4023,7 +4023,7 @@ function summarizeMutationForApproval(toolName: string, input: unknown, activeWo
     lines.push(`projectCommand = ${projectKind}`);
     const approvedCommand = readApprovedProjectCommand(input);
     appendApprovalValue(lines, 'executable', approvedCommand?.executable);
-    if (approvedCommand !== undefined) lines.push(`arguments = ${JSON.stringify(approvedCommand.args)}`);
+    if (approvedCommand !== undefined) lines.push(`arguments = ${JSON.stringify(approvedCommand.args.map(redactApprovalText))}`);
     lines.push('WARNING: project-owned script body is opaque and is not covered by Recovery Trash.');
     return boundedApprovalSummary(lines);
   }
@@ -4031,7 +4031,7 @@ function summarizeMutationForApproval(toolName: string, input: unknown, activeWo
   appendApprovalValue(lines, 'cwd', readTrimmedString(input.cwd));
   appendApprovalValue(lines, 'executable', readTrimmedString(input.executable));
   const argumentsValue = readStringArray(input.arguments) ?? readStringArray(input.args);
-  if (argumentsValue !== undefined) lines.push(`arguments = ${JSON.stringify(argumentsValue)}`);
+  if (argumentsValue !== undefined) lines.push(`arguments = ${JSON.stringify(argumentsValue.map(redactApprovalText))}`);
   for (const key of ['path', 'sourcePath', 'destinationPath', 'targetPath', 'file_path', 'output_path'] as const) appendApprovalValue(lines, key, readTrimmedString(input[key]));
   if (Array.isArray(input.files)) {
     const paths = input.files.flatMap((entry) => isRecord(entry) && readTrimmedString(entry.path) !== undefined ? [readTrimmedString(entry.path)!] : []);
@@ -4041,7 +4041,7 @@ function summarizeMutationForApproval(toolName: string, input: unknown, activeWo
 }
 
 function boundedApprovalSummary(lines: readonly string[]): string {
-  return redactApprovalSummary(lines.join('\n')).slice(0, MAX_APPROVAL_SUMMARY_LENGTH);
+  return redactApprovalText(lines.join('\n')).slice(0, MAX_APPROVAL_SUMMARY_LENGTH);
 }
 
 /**
@@ -4058,20 +4058,12 @@ function boundedApprovalRecordSummary(value: string): string {
 
 function appendApprovalValue(lines: string[], label: string, value: string | undefined): void { if (value !== undefined) lines.push(`${label} = ${value}`); }
 function readStringArray(value: unknown): readonly string[] | undefined { return Array.isArray(value) && value.every((entry) => typeof entry === 'string') ? value : undefined; }
-function redactApprovalSummary(value: string): string {
-  return value
-    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
-    .replace(/\b(Bearer\s+)[^\s"',;]+/gi, '$1[redacted]')
-    .replace(/\b(authorization\s*[:=]\s*bearer\s+)[^\s"']+/gi, '$1[redacted]')
-    .replace(/\b([A-Za-z0-9_]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization)[A-Za-z0-9_]*)\s*[:=]\s*[^\s"',;]+/gi, '$1=[redacted]')
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+|xox[baprs]-[A-Za-z0-9-]+|AIza[A-Za-z0-9_-]+)\b/g, '[redacted]');
-}
-
 function stableRedactedJson(value: unknown): string {
   return JSON.stringify(stableRedactedValue(value));
 }
 
 function stableRedactedValue(value: unknown): unknown {
+  if (typeof value === 'string') return redactApprovalText(value);
   if (Array.isArray(value)) return value.map(stableRedactedValue);
   if (!isRecord(value)) return value;
   const result: Record<string, unknown> = {};

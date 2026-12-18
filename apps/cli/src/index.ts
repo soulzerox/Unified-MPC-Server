@@ -1712,6 +1712,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
           codexToolsEnabled: mcpRuntime.codexToolsEnabled,
           ponytailModeProvider: (): StdioMcpRuntime['ponytailMode'] => mcpRuntime!.ponytailMode,
           ...(mcpRuntime.approvalRequestCreationPort === undefined ? {} : { approvalRequestCreationPort: mcpRuntime.approvalRequestCreationPort }),
+          ...(mcpRuntime.approvalExecutionPort === undefined ? {} : { approvalExecutionPort: mcpRuntime.approvalExecutionPort }),
         }),
       },
     );

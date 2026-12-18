@@ -1415,15 +1415,17 @@ because the socket's safety is the directory it lands in. The optional
 `--allow-caller-group` flag shares the socket with the broker process's effective
 group for a separate-uid caller (see the refusal rules below).
 
-This command **grants nothing**. It is transport and the broker-owned decision
-surface only: the execution approval port is not installed in any production
-runtime, so a request created through it and a decision recorded through it still
-decide nothing beyond the stored record and never execute. A stdio/HTTP runtime
-can opt in to the broker-backed create-side port by setting
+This command **never executes anything**. It is transport, the broker-owned
+decision surface and single-use grant consumption only: execution stays in the
+runtime that owns the tool, and this operation returns only a decision (no
+action, scope, summary or credential data). A stdio/HTTP runtime can opt in to
+both broker-backed approval ports (create and consume) by setting
 `UNIFIED_MPC_APPROVAL_BROKER_SOCKET` to the absolute broker socket path; a
-relative or absent value leaves the legacy chat/host flow unchanged. The protocol is versioned and closed
-(currently version 2; version 1 requests are refused as `unsupported-version`,
-because version 2 moved create summaries from the caller to the broker); the
+relative or absent value leaves the legacy chat/host flow unchanged and leaves
+the execution port unwired. The protocol is versioned and closed
+(currently version 3; older requests are refused as `unsupported-version`,
+because version 2 moved create summaries from the caller to the broker and
+version 3 added `consume`); the
 client validates each broker reply against the operation it asked for and refuses
 a reply with another operation, a malformed shape, a `decide` reply carrying a
 different `approvalId` or decision state than requested, or an unknown refusal
@@ -1486,6 +1488,20 @@ reason as `INTERNAL_ERROR` instead of trusting it:
   `UNIFIED_MPC_DATA_PATH` set to that directory and the caller's terminal
   attached, so the secret never passes through a process argument list.
   Enrollment does not create the desktop session `decide` needs.
+- `consume` names only `approvalId`, `actionFingerprint` and the caller's
+  `attempt` policy scope. It consumes one `approved`, unexpired, unconsumed grant
+  once and returns only `{ ok: true, op: 'consume' }` or a refusal; any
+  `frozenAction`, `scope`, `workspaceId`, decision, credential, summary or other
+  extra key is refused as `malformed-request`. The stored record's scope context
+  must agree with its `workspaceId`/`goalId` (create refuses disagreement as
+  `malformed-request`, and consume back-stops rows written earlier), the
+  fingerprint must match, and the attempt is checked on every scope dimension
+  (`principal-mismatch`, `action-mismatch`, `resource-mismatch`,
+  `workspace-mismatch`, `goal-mismatch`, `generation-mismatch`). A pending,
+  denied, expired, cancelled or already-consumed row refuses as `not-approved`;
+  a lost race never returns a second success. Goal liveness stays a caller-side
+  fence in the runtime that owns the goal database, run before the consume line
+  is sent, and a successful consume emits one `consumed` event.
 
 Deciding still grants no execution and there is no `spend` or `execute` operation.
 No error text echoes the frozen action or the credential. A request line is capped
@@ -1495,14 +1511,19 @@ request/response with no retry, so a lost reply cannot become a second decision.
 
 A refusal is one of `malformed-request` (unparseable, out of bounds, or any request
 line carrying an unexpected field), `unsupported-version` (the request line's
-`version` is not 2), `unknown-operation` (anything outside the four
+`version` is not 3), `unknown-operation` (anything outside the five
 operations), `create-refused` (the store did not record the request — a deadline it
 rejects, an action or scope that cannot be canonicalised, a `createPending` that
 returned false such as an unknown workspace or a duplicate id, or a write that
 threw; nothing was stored, and retrying helps only when the cause was the write),
 `not-found`, `fingerprint-mismatch`, `not-pending`, `expired` (a `decide` target
 that is missing, names a different action fingerprint, is no longer pending, or is
-past its deadline — refused before any prompt, dialog or write),
+past its deadline — refused before any prompt, dialog or write), `not-approved`
+(a `consume` target that is not an approved, unexpired, unconsumed grant or lost
+the single-use race), `principal-mismatch`, `action-mismatch`,
+`resource-mismatch`, `workspace-mismatch`, `goal-mismatch`,
+`generation-mismatch` (the caller's attempt scope drifted on that dimension;
+nothing was consumed),
 `credential-missing`, `credential-mismatch`, `credential-unusable`,
 `credential-unavailable` (the stored broker credential or typed operator secret
 did not authorize the decision — refused before any dialog or write),
@@ -1542,9 +1563,10 @@ as system user `unified-mpc-broker` and shared caller group `unified-mpc-approva
 installs a broker-owned data directory `0700` and socket directory `0750`, and
 the helpers create/remove the accounts, directories, environment file and unit
 (rolling back on a failed install). The caller uid must be added to the shared
-group; see `docs/DEPLOYMENT_LINUX.md`. Installation still grants no execution
-authority: the execution port is unwired, and a runtime opts in to the create-side
-port only through `UNIFIED_MPC_APPROVAL_BROKER_SOCKET`. The broker's operator
+group; see `docs/DEPLOYMENT_LINUX.md`. Installation grants no execution authority
+on its own: a runtime opts in to both broker-backed create and consume ports only
+through `UNIFIED_MPC_APPROVAL_BROKER_SOCKET`, and the broker itself never
+executes an action. The broker's operator
 credential is enrolled by
 `scripts/enroll-approval-broker-operator.sh` (root-run; it runs
 `approvals enroll` as the broker uid against the broker data directory), and

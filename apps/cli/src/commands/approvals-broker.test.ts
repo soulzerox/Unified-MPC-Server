@@ -22,6 +22,7 @@ import {
   buildBrokerApprovalSummaries,
   callApprovalBroker,
   createApprovalBrokerCreationPort,
+  createApprovalBrokerExecutionPort,
   parseApprovalBrokerRequest,
   parseApprovalBrokerResponse,
   startApprovalBrokerServer,
@@ -41,6 +42,7 @@ interface StubLog {
   readonly created: unknown[];
   readonly inspected: unknown[];
   readonly recorded: unknown[];
+  readonly consumed: unknown[];
 }
 
 const FINGERPRINT = `sha256:${'a'.repeat(64)}`;
@@ -59,7 +61,7 @@ function unusableCredential(): string {
 }
 
 function stubService(overrides: Partial<ApprovalBrokerService> = {}): { service: ApprovalBrokerService; log: StubLog } {
-  const log: StubLog = { created: [], inspected: [], recorded: [] };
+  const log: StubLog = { created: [], inspected: [], recorded: [], consumed: [] };
   const service: ApprovalBrokerService = {
     create: async (input) => {
       log.created.push(input);
@@ -91,6 +93,10 @@ function stubService(overrides: Partial<ApprovalBrokerService> = {}): { service:
       log.recorded.push(input);
       return { ok: true, approvalId: input.approvalId, state: input.decision === 'approve' ? 'approved' : 'denied' };
     },
+    consume: async (input) => {
+      log.consumed.push(input);
+      return { ok: true };
+    },
     operatorCredential: () => enrolledCredential(),
     ...overrides,
   };
@@ -116,7 +122,7 @@ describe('parseApprovalBrokerRequest', () => {
       op: 'listPending',
       version: APPROVAL_BROKER_PROTOCOL_VERSION,
       workspaceId: 'ws-1',
-    })).toEqual({ ok: true, value: { op: 'listPending', version: 2, workspaceId: 'ws-1' } });
+    })).toEqual({ ok: true, value: { op: 'listPending', version: APPROVAL_BROKER_PROTOCOL_VERSION, workspaceId: 'ws-1' } });
 
     expect(parseApprovalBrokerRequest({ op: 'spend', version: APPROVAL_BROKER_PROTOCOL_VERSION }))
       .toEqual({ ok: false, reason: 'unknown-operation' });
@@ -136,12 +142,46 @@ describe('parseApprovalBrokerRequest', () => {
       ok: true,
       value: {
         op: 'decide',
-        version: 2,
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
         approvalId: 'ap-1',
         actionFingerprint: FINGERPRINT,
         decision: 'approve',
       },
     });
+  });
+
+  it('accepts consume with a caller attempt and refuses caller-supplied authority fields', () => {
+    const attempt = {
+      principal: { kind: 'client', id: 'client-1' },
+      action: 'delete',
+      resource: { kind: 'file', id: 'dist/a.js' },
+      context: { workspaceId: 'ws-1', goalId: 'goal-1' },
+    };
+    const valid = {
+      op: 'consume',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      approvalId: 'ap-1',
+      actionFingerprint: FINGERPRINT,
+      attempt,
+    };
+    expect(parseApprovalBrokerRequest(valid)).toEqual({ ok: true, value: valid });
+    // Version is checked before op: a v2 consume request is unsupported, not unknown.
+    expect(parseApprovalBrokerRequest({ ...valid, version: 2 }))
+      .toEqual({ ok: false, reason: 'unsupported-version' });
+    for (const field of ['frozenAction', 'scope', 'workspaceId', 'decision', 'credential', 'summary', 'effectSummary']) {
+      expect(parseApprovalBrokerRequest({ ...valid, [field]: 'caller-supplied' }))
+        .toEqual({ ok: false, reason: 'malformed-request' });
+    }
+    for (const bad of [
+      { ...valid, approvalId: '' },
+      { ...valid, approvalId: 'x'.repeat(129) },
+      { ...valid, actionFingerprint: 'sha256:short' },
+      { ...valid, attempt: null },
+      { ...valid, attempt: [] },
+      { ...valid, attempt: 'attempt' },
+    ]) {
+      expect(parseApprovalBrokerRequest(bad)).toEqual({ ok: false, reason: 'malformed-request' });
+    }
   });
 
   it('refuses unexpected fields on the read operations', () => {
@@ -324,6 +364,52 @@ describe('answerApprovalBrokerLine', () => {
     expect(log.inspected).toEqual([]);
     expect(log.recorded).toEqual([]);
     expect(dialogCalls).toBe(0);
+  });
+
+  it('forwards consume to the store and returns only the decision', async () => {
+    const attempt = {
+      principal: { kind: 'client', id: 'client-1' },
+      action: 'delete',
+      resource: { kind: 'file', id: 'dist/a.js' },
+      context: { workspaceId: 'ws-1' },
+    };
+    const line = JSON.stringify({
+      op: 'consume',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      approvalId: 'ap-1',
+      actionFingerprint: FINGERPRINT,
+      attempt,
+    });
+    const { service, log } = stubService({
+      consume: async (input) => {
+        log.consumed.push(input);
+        return { ok: false, reason: 'fingerprint-mismatch' };
+      },
+    });
+    await expect(answerApprovalBrokerLine(line, service, 1_000))
+      .resolves.toEqual({ ok: false, reason: 'fingerprint-mismatch' });
+    expect(log.consumed).toEqual([{ approvalId: 'ap-1', actionFingerprint: FINGERPRINT, attempt, now: 1_000 }]);
+
+    const accepted = stubService();
+    await expect(answerApprovalBrokerLine(line, accepted.service, 1_000))
+      .resolves.toEqual({ ok: true, op: 'consume' });
+    expect(accepted.log.consumed).toEqual([{ approvalId: 'ap-1', actionFingerprint: FINGERPRINT, attempt, now: 1_000 }]);
+  });
+
+  it('refuses malformed consume and incoherent create scope without touching the store', async () => {
+    const { service, log } = stubService();
+    for (const bad of [
+      { op: 'consume', version: APPROVAL_BROKER_PROTOCOL_VERSION, approvalId: 'ap-1', actionFingerprint: FINGERPRINT, attempt: {}, frozenAction: {} },
+      { op: 'consume', version: APPROVAL_BROKER_PROTOCOL_VERSION, approvalId: 'ap-1', actionFingerprint: FINGERPRINT, attempt: [] },
+      { op: 'create', version: APPROVAL_BROKER_PROTOCOL_VERSION, workspaceId: 'ws-1', category: 'DESTRUCTIVE_FILE', frozenAction: {}, scope: { context: { workspaceId: 'ws-other' } } },
+      { op: 'create', version: APPROVAL_BROKER_PROTOCOL_VERSION, workspaceId: 'ws-1', goalId: 'goal-1', category: 'DESTRUCTIVE_FILE', frozenAction: {}, scope: { context: { workspaceId: 'ws-1' } } },
+      { op: 'create', version: APPROVAL_BROKER_PROTOCOL_VERSION, workspaceId: 'ws-1', category: 'DESTRUCTIVE_FILE', frozenAction: {}, scope: {} },
+    ]) {
+      await expect(answerApprovalBrokerLine(JSON.stringify(bad), service, 1_000))
+        .resolves.toEqual({ ok: false, reason: 'malformed-request' });
+    }
+    expect(log.consumed).toEqual([]);
+    expect(log.created).toEqual([]);
   });
 
   it('refuses mismatch, not-found, not-pending and expired before showing a dialog or writing', async () => {
@@ -589,7 +675,7 @@ describe('answerApprovalBrokerLine', () => {
       workspaceId: 'ws-1',
       category: 'DESTRUCTIVE_FILE',
       frozenAction: {},
-      scope: {},
+      scope: { context: { workspaceId: 'ws-1' } },
     }), service, 1_000)).resolves.toEqual({ ok: false, reason: 'create-refused' });
   });
 
@@ -602,7 +688,7 @@ describe('answerApprovalBrokerLine', () => {
       goalId: 'goal-1',
       category: 'DESTRUCTIVE_FILE',
       frozenAction: {},
-      scope: {},
+      scope: { context: { workspaceId: 'ws-1', goalId: 'goal-1' } },
     }), service, 1_000)).resolves.toEqual({ ok: true, op: 'create', approvalId: 'ap-1', expiresAt: 1_000 });
     expect(log.created).toEqual([expect.objectContaining({ workspaceId: 'ws-1', goalId: 'goal-1' })]);
   });
@@ -660,7 +746,7 @@ describe('startApprovalBrokerServer', () => {
         workspaceId: 'ws-1',
         category: 'DESTRUCTIVE_FILE',
         frozenAction: { tool: 'delete' },
-        scope: { action: 'delete' },
+        scope: { action: 'delete', context: { workspaceId: 'ws-1' } },
         ttlMs: 900_000,
       });
       expect(created.ok && created.value).toEqual({ ok: true, op: 'create', approvalId: 'ap-1', expiresAt: 1_000 });
@@ -792,7 +878,7 @@ describe('startApprovalBrokerServer', () => {
         workspaceId: 'ws-1',
         category: 'DESTRUCTIVE_FILE',
         frozenAction: { tool: 'delete', path: 'a.js' },
-        scope: {},
+        scope: { context: { workspaceId: 'ws-1' } },
       });
       const second = first.replace('a.js', 'b.js');
       const answers = await new Promise<string[]>((resolve) => {
@@ -1115,7 +1201,7 @@ describe('startApprovalBrokerServer', () => {
         workspaceId: 'ws-1',
         category: 'DESTRUCTIVE_FILE',
         frozenAction: { tool: 'delete', path: 'ลบไฟล์ dist/a.js' },
-        scope: { annotation: 'ไฟล์หายไป' },
+        scope: { annotation: 'ไฟล์หายไป', context: { workspaceId: 'ws-1' } },
       });
       expect(created.ok && created.value.ok).toBe(true);
     } finally {
@@ -1177,6 +1263,22 @@ describe('parseApprovalBrokerResponse', () => {
       .toEqual({ ok: true, value: { ok: false, reason: 'unsupported-version' } });
     expect(parseApprovalBrokerResponse({ ok: false, reason: 'peer-refused' }, 'listPending'))
       .toEqual({ ok: true, value: { ok: false, reason: 'peer-refused' } });
+  });
+
+  it('accepts consume success and the gate refusal reasons', () => {
+    expect(parseApprovalBrokerResponse({ ok: true, op: 'consume' }, 'consume'))
+      .toEqual({ ok: true, value: { ok: true, op: 'consume' } });
+    for (const reason of [
+      'not-approved', 'principal-mismatch', 'action-mismatch', 'resource-mismatch',
+      'workspace-mismatch', 'goal-mismatch', 'generation-mismatch',
+    ] as const) {
+      expect(parseApprovalBrokerResponse({ ok: false, reason }, 'consume'))
+        .toEqual({ ok: true, value: { ok: false, reason } });
+    }
+    const wrongOp = parseApprovalBrokerResponse({ ok: true, op: 'consume' }, 'create');
+    expect(!wrongOp.ok && wrongOp.error.code).toBe('INTERNAL_ERROR');
+    const unknown = parseApprovalBrokerResponse({ ok: false, reason: 'made-up' }, 'consume');
+    expect(!unknown.ok && unknown.error.code).toBe('INTERNAL_ERROR');
   });
 
   it('refuses replies whose shape or operation does not match the request', () => {
@@ -1348,6 +1450,156 @@ describe('createApprovalBrokerCreationPort', () => {
       ...input,
       frozenAction: circular,
     })).toBeNull();
+  });
+});
+
+describe('createApprovalBrokerExecutionPort', () => {
+  const frozenAction = { tool: 'file_delete', input: { path: 'dist/a.js' } };
+  const attempt = {
+    principal: { kind: 'client' as const, id: 'client-1' },
+    action: 'delete' as const,
+    resource: { kind: 'file' as const, id: 'dist/a.js' },
+    context: { workspaceId: 'ws-1', goalId: 'goal-1' },
+  };
+
+  async function rawBroker(answer: string): Promise<{ socketPath: string; close: () => Promise<void> }> {
+    const { socketPath } = await socketDirectory();
+    const server = createServer((socket) => {
+      socket.setEncoding('utf8');
+      socket.once('data', () => socket.end(answer));
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    return {
+      socketPath,
+      close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    };
+  }
+
+  it('sends consume without the frozen action after a live goal check', async () => {
+    const { socketPath } = await socketDirectory();
+    const { service, log } = stubService();
+    const started = await startApprovalBrokerServer({ socketPath, service, now: () => 1_000 });
+    if (!started.ok) throw new Error(started.error.message);
+    const goalReads: Array<[string, string]> = [];
+    try {
+      const port = createApprovalBrokerExecutionPort({
+        socketPath,
+        goalLiveness: {
+          isGoalLive: async (workspaceId, goalId) => {
+            goalReads.push([workspaceId, goalId]);
+            return true;
+          },
+        },
+      });
+      await expect(port.executeApproved('ap-1', frozenAction, attempt, 1_000)).resolves.toEqual({ ok: true });
+      expect(goalReads).toEqual([['ws-1', 'goal-1']]);
+      expect(log.consumed).toEqual([{
+        approvalId: 'ap-1',
+        actionFingerprint: computeApprovalActionFingerprint(frozenAction),
+        attempt,
+        now: 1_000,
+      }]);
+      expect(log.consumed[0]).not.toHaveProperty('frozenAction');
+    } finally {
+      await started.value.close();
+    }
+  });
+
+  it('refuses a dead or unreadable goal before any socket write', async () => {
+    // The socket is unreachable, so a write would have mapped to store-failed.
+    const { socketPath } = await socketDirectory();
+    const cases = [
+      [{ isGoalLive: async (): Promise<boolean> => false }, 'not-approved'],
+      [{ isGoalLive: async (): Promise<boolean> => { throw new Error('goal db down'); } }, 'store-failed'],
+    ] as const;
+    for (const [goalLiveness, expected] of cases) {
+      const port = createApprovalBrokerExecutionPort({ socketPath, goalLiveness });
+      await expect(port.executeApproved('ap-1', frozenAction, attempt, 1_000))
+        .resolves.toEqual({ ok: false, reason: expected });
+    }
+  });
+
+  it('skips the goal read when the attempt has no goal id and still consumes', async () => {
+    const { socketPath } = await socketDirectory();
+    const { service, log } = stubService();
+    const started = await startApprovalBrokerServer({ socketPath, service, now: () => 2_000 });
+    if (!started.ok) throw new Error(started.error.message);
+    let goalReads = 0;
+    try {
+      const port = createApprovalBrokerExecutionPort({
+        socketPath,
+        goalLiveness: { isGoalLive: async () => { goalReads += 1; return true; } },
+      });
+      const noGoalAttempt = { ...attempt, context: { workspaceId: 'ws-1' } };
+      await expect(port.executeApproved('ap-1', frozenAction, noGoalAttempt, 2_000)).resolves.toEqual({ ok: true });
+      expect(goalReads).toBe(0);
+      expect(log.consumed).toHaveLength(1);
+    } finally {
+      await started.value.close();
+    }
+  });
+
+  it('maps broker refusals and turns broker-only reasons into store-failed', async () => {
+    const cases: Array<[string, string]> = [
+      ['malformed-request', 'malformed-request'],
+      ['not-found', 'not-found'],
+      ['fingerprint-mismatch', 'fingerprint-mismatch'],
+      ['not-approved', 'not-approved'],
+      ['store-failed', 'store-failed'],
+      ['principal-mismatch', 'principal-mismatch'],
+      ['action-mismatch', 'action-mismatch'],
+      ['resource-mismatch', 'resource-mismatch'],
+      ['workspace-mismatch', 'workspace-mismatch'],
+      ['goal-mismatch', 'goal-mismatch'],
+      ['generation-mismatch', 'generation-mismatch'],
+      ['expired', 'store-failed'],
+      ['peer-refused', 'store-failed'],
+      ['unsupported-version', 'store-failed'],
+      ['dialog-declined', 'store-failed'],
+    ];
+    for (const [brokerReason, portReason] of cases) {
+      const broker = await rawBroker(`${JSON.stringify({ ok: false, reason: brokerReason })}\n`);
+      try {
+        const port = createApprovalBrokerExecutionPort({ socketPath: broker.socketPath });
+        await expect(port.executeApproved('ap-1', frozenAction, attempt, 1_000))
+          .resolves.toEqual({ ok: false, reason: portReason });
+      } finally {
+        await broker.close();
+      }
+    }
+  });
+
+  it('fails closed on an unreachable socket and unreadable or wrong-operation replies', async () => {
+    const { socketPath } = await socketDirectory();
+    await expect(createApprovalBrokerExecutionPort({ socketPath }).executeApproved('ap-1', frozenAction, attempt, 1_000))
+      .resolves.toEqual({ ok: false, reason: 'store-failed' });
+    for (const answer of [
+      'not-json\n',
+      `${JSON.stringify({ ok: true, op: 'decide', approvalId: 'ap-1', state: 'approved' })}\n`,
+    ]) {
+      const broker = await rawBroker(answer);
+      try {
+        await expect(createApprovalBrokerExecutionPort({ socketPath: broker.socketPath })
+          .executeApproved('ap-1', frozenAction, attempt, 1_000))
+          .resolves.toEqual({ ok: false, reason: 'store-failed' });
+      } finally {
+        await broker.close();
+      }
+    }
+  });
+
+  it('refuses a non-canonical frozen action before the goal read or any socket write', async () => {
+    const { socketPath } = await socketDirectory();
+    let goalReads = 0;
+    const port = createApprovalBrokerExecutionPort({
+      socketPath,
+      goalLiveness: { isGoalLive: async () => { goalReads += 1; return true; } },
+    });
+    const circular: Record<string, unknown> = { tool: 'file_delete' };
+    circular.self = circular;
+    await expect(port.executeApproved('ap-1', circular, attempt, 1_000))
+      .resolves.toEqual({ ok: false, reason: 'malformed-request' });
+    expect(goalReads).toBe(0);
   });
 });
 

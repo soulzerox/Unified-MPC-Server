@@ -148,6 +148,65 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
     await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'approved', consumedAt: null });
   });
 
+  it('consumes by presented fingerprint once and refuses drift or incoherent stored scope', async (): Promise<void> => {
+    const { store, service } = await setup();
+    const created = await service.requestApproval(createInput());
+    if (created === null) throw new Error('creation refused');
+    await service.decideApproval('ap-1', 'approved', NOW + 20);
+    await expect(service.consumeApprovedByFingerprint({
+      approvalId: 'ap-1',
+      actionFingerprint: created.actionFingerprint,
+      attempt: scope({ context: { workspaceId: 'ws-other', goalId: 'goal-1', executionGeneration: 2 } }),
+      now: NOW + 30,
+    })).resolves.toEqual({ ok: false, reason: 'workspace-mismatch' });
+    await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'approved', consumedAt: null });
+    await expect(service.consumeApprovedByFingerprint({
+      approvalId: 'ap-1',
+      actionFingerprint: `sha256:${'b'.repeat(64)}`,
+      attempt: scope(),
+      now: NOW + 30,
+    })).resolves.toEqual({ ok: false, reason: 'fingerprint-mismatch' });
+    await expect(service.consumeApprovedByFingerprint({
+      approvalId: 'ap-1',
+      actionFingerprint: created.actionFingerprint,
+      attempt: scope(),
+      now: NOW + 30,
+    })).resolves.toEqual({ ok: true });
+    await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'consumed', consumedAt: NOW + 30 });
+    await expect(service.consumeApprovedByFingerprint({
+      approvalId: 'ap-1',
+      actionFingerprint: created.actionFingerprint,
+      attempt: scope(),
+      now: NOW + 40,
+    })).resolves.toEqual({ ok: false, reason: 'not-approved' });
+    await expect(service.consumeApprovedByFingerprint({
+      approvalId: 'ap-missing',
+      actionFingerprint: created.actionFingerprint,
+      attempt: scope(),
+      now: NOW + 40,
+    })).resolves.toEqual({ ok: false, reason: 'not-found' });
+
+    for (const [id, context, goalId] of [
+      ['ap-incoherent-ws', { workspaceId: 'ws-other', goalId: 'goal-1', executionGeneration: 2 }, 'goal-1'],
+      ['ap-incoherent-goal', { workspaceId: WORKSPACE, goalId: 'goal-other', executionGeneration: 2 }, 'goal-1'],
+    ] as const) {
+      const legacy = await service.requestApproval(createInput({
+        id,
+        goalId,
+        scope: scope({ context }),
+      }));
+      if (legacy === null) throw new Error('creation refused');
+      await service.decideApproval(id, 'approved', NOW + 20);
+      await expect(service.consumeApprovedByFingerprint({
+        approvalId: id,
+        actionFingerprint: legacy.actionFingerprint,
+        attempt: scope({ context }),
+        now: NOW + 30,
+      })).resolves.toEqual({ ok: false, reason: 'malformed-request' });
+      await expect(store.getById(id)).resolves.toMatchObject({ state: 'approved', consumedAt: null });
+    }
+  });
+
   it('fails closed on non-JSON frozen actions, bad ttl/clock, and unknown workspaces', async (): Promise<void> => {
     const { service } = await setup();
     const circular: Record<string, unknown> = {};

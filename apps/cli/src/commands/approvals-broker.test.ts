@@ -276,7 +276,7 @@ describe('parseApprovalBrokerRequest', () => {
     }
   });
 
-  it('accepts structured explainability fields on create while still refusing caller-owned prose', () => {
+  it('refuses caller-supplied explainability fields on create because the broker owns presentation', () => {
     const request = {
       op: 'create',
       version: APPROVAL_BROKER_PROTOCOL_VERSION,
@@ -284,20 +284,18 @@ describe('parseApprovalBrokerRequest', () => {
       category: 'DESTRUCTIVE_GIT',
       frozenAction: { tool: 'git', input: { args: ['clean', '-fd'] } },
       scope: { action: 'delete' },
-      agentRationale: 'Remove stale build output before rerunning tests.',
-      blastRadius: ['Git operation: `clean`; uncommitted changes can be lost.'],
-      reversibility: { canUndo: false, summary: 'Irreversible: git clean removes untracked files.' },
-      safeguards: ['Target manifest: the frozen action names the clean operation.'],
-      uncertainty: ['Unified cannot bound every effect before execution.'],
     };
-    const parsed = parseApprovalBrokerRequest(request);
-    expect(parsed.ok && parsed.value).toEqual(request);
-    expect(parseApprovalBrokerRequest({ ...request, agentRationale: 'x'.repeat(5000) }))
-      .toEqual({ ok: false, reason: 'malformed-request' });
-    expect(parseApprovalBrokerRequest({ ...request, reversibility: { canUndo: 'no', summary: 'x' } }))
-      .toEqual({ ok: false, reason: 'malformed-request' });
-    expect(parseApprovalBrokerRequest({ ...request, safeguards: [''] }))
-      .toEqual({ ok: false, reason: 'malformed-request' });
+    const callerFields: ReadonlyArray<readonly [string, unknown]> = [
+      ['agentRationale', 'Remove stale build output before rerunning tests.'],
+      ['blastRadius', ['Git operation: `clean`; uncommitted changes can be lost.']],
+      ['reversibility', { canUndo: false, summary: 'Irreversible: git clean removes untracked files.' }],
+      ['safeguards', ['Target manifest: the frozen action names the clean operation.']],
+      ['uncertainty', ['Unified cannot bound every effect before execution.']],
+    ];
+    for (const [field, value] of callerFields) {
+      expect(parseApprovalBrokerRequest({ ...request, [field]: value }))
+        .toEqual({ ok: false, reason: 'malformed-request' });
+    }
   });
 
   it('refuses caller-supplied summary fields on create because the broker owns presentation', () => {
@@ -1452,11 +1450,11 @@ describe('createApprovalBrokerCreationPort', () => {
       expect(sent.frozenAction).toEqual(frozenAction);
       expect(sent.scope).toEqual(input.scope);
       expect(sent.ttlMs).toBe(900_000);
-      expect(sent.agentRationale).toBe(input.agentRationale);
-      expect(sent.blastRadius).toEqual(input.blastRadius);
-      expect(sent.reversibility).toEqual(input.reversibility);
-      expect(sent.safeguards).toEqual(input.safeguards);
-      expect(sent.uncertainty).toEqual(input.uncertainty);
+      expect(sent).not.toHaveProperty('agentRationale');
+      expect(sent).not.toHaveProperty('blastRadius');
+      expect(sent).not.toHaveProperty('reversibility');
+      expect(sent).not.toHaveProperty('safeguards');
+      expect(sent).not.toHaveProperty('uncertainty');
       expect(sent).not.toHaveProperty('effectSummary');
       expect(sent).not.toHaveProperty('consequenceSummary');
       expect(sent).not.toHaveProperty('declineEffect');

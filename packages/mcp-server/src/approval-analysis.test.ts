@@ -189,6 +189,35 @@ describe('collectApprovalPathFacts', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+  it('classifies generated output by workspace-relative canonical path, not ancestor names', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'unified-approval-ancestors-'));
+    const root = path.join(base, 'build', 'node_modules', 'workspace');
+    try {
+      await mkdir(path.join(root, 'src'), { recursive: true });
+      await mkdir(path.join(root, 'dist'), { recursive: true });
+      await writeFile(path.join(root, 'src', 'a.ts'), 'source');
+      await writeFile(path.join(root, 'dist', 'a.js'), 'generated');
+      const facts = await collectApprovalPathFacts({
+        toolName: 'apply_patch',
+        input: { files: [{ path: 'src/a.ts' }, { path: path.join(root, 'src', 'a.ts') }, { path: 'dist/a.js' }] },
+        workspaceRoot: root,
+        gitStateForPath: async ({ target }) => target.endsWith('src/a.ts') ? 'tracked-clean' : 'untracked',
+      });
+      const relativeSource = facts.find((fact) => fact.target === 'src/a.ts');
+      const absoluteSource = facts.find((fact) => fact.target === path.join(root, 'src', 'a.ts'));
+      const generated = facts.find((fact) => fact.target === 'dist/a.js');
+      expect(relativeSource?.generated).toBeUndefined();
+      expect(absoluteSource?.generated).toBeUndefined();
+      expect(generated?.generated).toBe(true);
+      expect(buildToolApprovalReversibility('delete_file', { path: 'src/a.ts' }, 'DESTRUCTIVE_FILE', { paths: [relativeSource!] }))
+        .toMatchObject({ canUndo: true, summary: expect.stringContaining('Git') });
+      expect(buildToolApprovalReversibility('delete_file', { path: path.join(root, 'src', 'a.ts') }, 'DESTRUCTIVE_FILE', { paths: [absoluteSource!] }))
+        .toMatchObject({ canUndo: true, summary: expect.stringContaining('Git') });
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
   it('reports escaping symlinks as outside the workspace without inspecting their targets', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'unified-approval-root-'));
     const outside = await mkdtemp(path.join(tmpdir(), 'unified-approval-outside-'));
@@ -311,6 +340,20 @@ describe('reversibility, safeguards and uncertainty', () => {
     expect(checkpoint.canUndo).toBe(true);
     expect(checkpoint.summary).toContain('Reversible only with checkpoint');
     expect(checkpoint.recovery).toContain('cp-1');
+  });
+
+  it('prefers confirmed Git and checkpoint recovery over the generated-path heuristic', () => {
+    const trackedGenerated = { target: 'dist/a.js', exists: true, kind: 'file' as const, insideWorkspace: true, generated: true, gitState: 'tracked-clean' as const };
+    const git = buildToolApprovalReversibility('delete_file', { path: 'dist/a.js' }, 'DESTRUCTIVE_FILE', { paths: [trackedGenerated] });
+    expect(git).toMatchObject({ canUndo: true, summary: expect.stringContaining('Git') });
+    expect(git.summary).not.toContain('Recreatable');
+    const checkpointedGenerated = { target: 'dist/a.js', exists: true, kind: 'file' as const, insideWorkspace: true, generated: true, gitState: 'untracked' as const };
+    const checkpoint = buildToolApprovalReversibility('delete_file', { path: 'dist/a.js' }, 'DESTRUCTIVE_FILE', {
+      paths: [checkpointedGenerated],
+      checkpoint: { id: 'cp-1', paths: ['dist/a.js'] },
+    });
+    expect(checkpoint).toMatchObject({ canUndo: true, summary: expect.stringContaining('checkpoint') });
+    expect(checkpoint.summary).not.toContain('Recreatable');
   });
 
   it('classifies Git, network and unknown effects honestly', () => {

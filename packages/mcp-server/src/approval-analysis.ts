@@ -186,7 +186,9 @@ export async function collectApprovalPathFacts(input: {
         fact = { ...fact, exists: false, kind: 'missing' };
       }
     }
-    const generated = isGeneratedOutputPath(target) || undefined;
+    const generatedRelative = containment.workspaceRelativePath
+      ?? (input.workspaceRoot === undefined && !isAbsoluteTarget(target) ? target : undefined);
+    const generated = generatedRelative !== undefined && isGeneratedOutputPath(generatedRelative) || undefined;
     const gitState = input.gitStateForPath === undefined
       ? undefined
       : await input.gitStateForPath({ target, ...(resolvedPath === undefined ? {} : { resolvedPath }), exists: fact.exists, kind: fact.kind }).catch(() => undefined);
@@ -249,6 +251,7 @@ function symlinkDestination(linkPath: string, target: string): string {
 interface PathContainment {
   readonly insideWorkspace?: boolean;
   readonly canonicalPath?: string;
+  readonly workspaceRelativePath?: string;
 }
 
 /**
@@ -263,7 +266,20 @@ async function resolvePathContainment(target: string, workspaceRoot: string | un
   const canonicalRoot = await realpath(workspaceRoot).catch(() => pathApi.resolve(workspaceRoot));
   const canonicalTarget = await realpath(target).catch(() => resolveMissingCanonicalTarget(target, pathApi));
   if (canonicalTarget === undefined) return { insideWorkspace: false };
-  return { insideWorkspace: isWithinRoot(canonicalTarget, canonicalRoot), canonicalPath: canonicalTarget };
+  const insideWorkspace = isWithinRoot(canonicalTarget, canonicalRoot);
+  const relative = pathApi.relative(canonicalRoot, canonicalTarget);
+  const workspaceRelativePath = insideWorkspace
+    && relative.length > 0
+    && relative !== '..'
+    && !relative.startsWith(`..${pathApi.sep}`)
+    && !pathApi.isAbsolute(relative)
+    ? relative
+    : undefined;
+  return {
+    insideWorkspace,
+    canonicalPath: canonicalTarget,
+    ...(workspaceRelativePath === undefined ? {} : { workspaceRelativePath }),
+  };
 }
 
 async function resolveMissingCanonicalTarget(target: string, pathApi: typeof path.win32): Promise<string | undefined> {
@@ -283,9 +299,9 @@ async function resolveMissingCanonicalTarget(target: string, pathApi: typeof pat
   return undefined;
 }
 
-function isGeneratedOutputPath(target: string): boolean {
-  const normalized = target.replaceAll('\\', '/').toLowerCase();
-  const segments = normalized.split('/').filter((segment) => segment.length > 0);
+function isGeneratedOutputPath(workspaceRelativePath: string): boolean {
+  const normalized = workspaceRelativePath.replaceAll('\\', '/').toLowerCase();
+  const segments = normalized.split('/').filter((segment) => segment.length > 0 && segment !== '.');
   return segments.some((segment) => [
     'dist', 'build', 'out', 'coverage', '.next', '.nuxt', '.svelte-kit',
     'target', 'node_modules', '.cache', 'generated', '__generated__',
@@ -852,14 +868,14 @@ function deriveToolApprovalReversibility(
     return { canUndo: false, summary: 'Partially reversible: Git history or refs may be recoverable through reflog, but removed or rewritten state may not be restored automatically.' };
   }
   if (category === 'DESTRUCTIVE_FILE') {
-    if (allTargetsGenerated) {
-      return { canUndo: false, summary: 'Recreatable: likely — the targets are generated output paths; they are not recoverable from Git but can normally be rebuilt by the documented build command.', recovery: 'Re-run the documented build command to regenerate the output.' };
-    }
     if (allTargetsCoveredByCheckpoint && checkpoint !== undefined) {
       return { canUndo: true, summary: `Reversible only with checkpoint: workspace checkpoint ${checkpoint.id} contains every named target.`, recovery: `Restore checkpoint ${checkpoint.id}.` };
     }
     if (allTargetsCleanTracked) {
       return { canUndo: true, summary: 'Reversible via Git: every named target is tracked and has no uncommitted changes.', recovery: 'Restore the tracked paths from the current Git commit.' };
+    }
+    if (allTargetsGenerated) {
+      return { canUndo: false, summary: 'Recreatable: likely — the targets are generated output paths; they are not recoverable from Git but can normally be rebuilt by the documented build command.', recovery: 'Re-run the documented build command to regenerate the output.' };
     }
     if (anyUntracked) {
       return { canUndo: false, summary: 'Irreversible: at least one target is untracked or ignored and no checkpoint covers it; Git does not protect untracked files.' };

@@ -207,6 +207,56 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
     }
   });
 
+  it('checks input, state and fingerprint before the stored record/scope coherence back-stop', async (): Promise<void> => {
+    const { store, service } = await setup();
+    const incoherentContext = { workspaceId: 'ws-other', goalId: 'goal-1', executionGeneration: 2 };
+    const pending = await service.requestApproval(createInput({
+      id: 'ap-incoherent-pending',
+      goalId: 'goal-1',
+      scope: scope({ context: incoherentContext }),
+    }));
+    if (pending === null) throw new Error('creation refused');
+    await expect(service.consumeApprovedByFingerprint({
+      approvalId: 'ap-incoherent-pending',
+      actionFingerprint: pending.actionFingerprint,
+      attempt: scope({ context: incoherentContext }),
+      now: NOW + 30,
+    })).resolves.toEqual({ ok: false, reason: 'not-approved' });
+
+    const approved = await service.requestApproval(createInput({
+      id: 'ap-incoherent-approved',
+      goalId: 'goal-1',
+      scope: scope({ context: incoherentContext }),
+    }));
+    if (approved === null) throw new Error('creation refused');
+    await service.decideApproval('ap-incoherent-approved', 'approved', NOW + 20);
+    await expect(service.consumeApprovedByFingerprint({
+      approvalId: 'ap-incoherent-approved',
+      actionFingerprint: `sha256:${'b'.repeat(64)}`,
+      attempt: scope({ context: incoherentContext }),
+      now: NOW + 30,
+    })).resolves.toEqual({ ok: false, reason: 'fingerprint-mismatch' });
+    await expect(service.consumeApprovedByFingerprint({
+      approvalId: 'ap-incoherent-approved',
+      actionFingerprint: 'bad',
+      attempt: scope({ context: incoherentContext }),
+      now: NOW + 30,
+    })).resolves.toEqual({ ok: false, reason: 'malformed-request' });
+    await expect(service.consumeApprovedByFingerprint({
+      approvalId: 'ap-missing-malformed',
+      actionFingerprint: 'bad',
+      attempt: scope(),
+      now: NOW + 30,
+    })).resolves.toEqual({ ok: false, reason: 'malformed-request' });
+    await expect(service.consumeApprovedByFingerprint({
+      approvalId: 'ap-incoherent-approved',
+      actionFingerprint: approved.actionFingerprint,
+      attempt: scope({ context: incoherentContext }),
+      now: NOW + 30,
+    })).resolves.toEqual({ ok: false, reason: 'malformed-request' });
+    await expect(store.getById('ap-incoherent-approved')).resolves.toMatchObject({ state: 'approved', consumedAt: null });
+  });
+
   it('fails closed on non-JSON frozen actions, bad ttl/clock, and unknown workspaces', async (): Promise<void> => {
     const { service } = await setup();
     const circular: Record<string, unknown> = {};

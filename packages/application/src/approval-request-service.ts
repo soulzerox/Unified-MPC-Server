@@ -721,9 +721,9 @@ export class ApprovalRequestService {
   /**
    * Broker-backed spend (#19 slice 37): consume by the caller-presented exact
    * fingerprint — the broker protocol never carries the frozen action back —
-   * with the record/scope coherence back-stop the broker adapter relies on,
-   * and emit `consumed` from the broker-owned store. The same gate body runs;
-   * a refusal emits nothing.
+   * and emit `consumed` from the broker-owned store. The execution gate runs
+   * the input, state, fingerprint, record/scope coherence and containment
+   * checks in that order; a refusal emits nothing.
    */
   public async consumeApprovedByFingerprint(input: {
     readonly approvalId: string;
@@ -732,35 +732,6 @@ export class ApprovalRequestService {
     readonly now: number;
   }): Promise<ApprovalExecutionResult> {
     if (input === null || typeof input !== 'object') return { ok: false, reason: 'malformed-request' };
-    let stored: StoredApprovalRequest | null;
-    try {
-      stored = await this.store.getById(input.approvalId);
-    } catch {
-      return { ok: false, reason: 'store-failed' };
-    }
-    if (stored === null || stored === undefined) return { ok: false, reason: 'not-found' };
-    if (!isValidApprovalRequestRecord(stored) || stored.id !== input.approvalId) {
-      return { ok: false, reason: 'malformed-request' };
-    }
-    // A record whose stored goal/workspace disagrees with its approved scope
-    // context would make the caller's `attempt.context` liveness pre-check name
-    // a different goal than `record.goalId`; refuse instead of trusting it.
-    let parsedScope: unknown;
-    try {
-      parsedScope = JSON.parse(stored.scopeJson);
-    } catch {
-      return { ok: false, reason: 'malformed-request' };
-    }
-    const context = parsedScope !== null && typeof parsedScope === 'object' && !Array.isArray(parsedScope)
-      ? (parsedScope as { readonly context?: unknown }).context
-      : undefined;
-    if (context === null || typeof context !== 'object' || Array.isArray(context)) {
-      return { ok: false, reason: 'malformed-request' };
-    }
-    const scopeContext = context as { readonly workspaceId?: unknown; readonly goalId?: unknown };
-    if (scopeContext.workspaceId !== stored.workspaceId || scopeContext.goalId !== stored.goalId) {
-      return { ok: false, reason: 'malformed-request' };
-    }
     const result = await consumeApprovalForExecution(this.store, {
       approvalId: input.approvalId,
       actionFingerprint: input.actionFingerprint,

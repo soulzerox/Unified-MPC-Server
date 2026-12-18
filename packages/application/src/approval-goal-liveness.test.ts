@@ -131,11 +131,17 @@ describe('ApprovalRequestService goal-liveness fence (#19 §13)', () => {
     const liveness = new RecordingLiveness();
     liveness.live = false;
     const { service } = await setup(liveness);
-    const { goalId: _dropped, ...noGoal } = createInput();
+    const noGoalScope: PolicyRequest = {
+      principal: { kind: 'agent', id: 'agent-1' },
+      action: 'delete',
+      resource: { kind: 'file', id: 'dist/a.js' },
+      context: { workspaceId: WORKSPACE, executionGeneration: 2 },
+    };
+    const { goalId: _dropped, ...noGoal } = createInput({ scope: noGoalScope });
     await service.requestApproval(noGoal);
     await service.decideApproval('ap-1', 'approved', NOW + 20);
 
-    await expect(service.executeApproved('ap-1', frozenAction(), scope(), NOW + 30))
+    await expect(service.executeApproved('ap-1', frozenAction(), noGoalScope, NOW + 30))
       .resolves.toEqual({ ok: true });
     expect(liveness.calls).toEqual([]);
   });

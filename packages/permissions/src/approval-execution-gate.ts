@@ -90,6 +90,18 @@ export async function consumeApprovalForExecution(
   } catch {
     return { ok: false, reason: 'malformed-request' };
   }
+  // A record whose stored workspace/goal identity disagrees with its approved
+  // scope context would let a caller-side liveness pre-check name a different
+  // goal than the record; refuse before any spend.
+  const approvedContext = approvedScope !== null && typeof approvedScope === 'object'
+    ? approvedScope.context
+    : undefined;
+  if (approvedContext === null || typeof approvedContext !== 'object' || Array.isArray(approvedContext)) {
+    return { ok: false, reason: 'malformed-request' };
+  }
+  if (approvedContext.workspaceId !== stored.workspaceId || approvedContext.goalId !== stored.goalId) {
+    return { ok: false, reason: 'malformed-request' };
+  }
   const containment = isWithinApprovedScope(approvedScope, input.attempt);
   if (!containment.ok) return containment;
 

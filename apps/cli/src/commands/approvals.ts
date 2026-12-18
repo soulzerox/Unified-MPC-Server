@@ -56,10 +56,12 @@ import type {
  * state or control of a display session.
  *
  * A decision is still not execution: the exact-action gate spends the record
- * once, against the frozen fingerprint, before anything runs, and no production
- * runtime installs the execution approval port yet. The broker-backed create-side
- * port is opt-in through UNIFIED_MPC_APPROVAL_BROKER_SOCKET and only records
- * pending requests; it executes nothing.
+ * once, against the frozen fingerprint, before anything runs. Both approval
+ * ports are opt-in through UNIFIED_MPC_APPROVAL_BROKER_SOCKET: a runtime that
+ * sets it to the absolute broker socket installs the broker-backed create port
+ * (records pending requests only) and the broker-backed execution port (sends
+ * the broker's single-use consume before the frozen action executes). Without
+ * that variable no execution port is installed and a decision executes nothing.
  *
  * This module holds no policy and no runtime. It parses argv, formats rows and
  * maps the service's refusal reasons to operator text; the composition root

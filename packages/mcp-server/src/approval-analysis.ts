@@ -505,12 +505,16 @@ export function redactApprovalText(value: string): string {
   return value
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
     .replace(/\b(Bearer\s+)[^\s"',;]+/gi, '$1[redacted]')
-    .replace(/\b(authorization\s*[:=]\s*(?:basic|bearer|digest|token)\s+)[^\s"',;]+/gi, '$1[redacted]')
-    .replace(/("(?:[^"\\]|\\.)*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))(?:[^"\\]|\\.)*"\s*:\s*)"(?:\\.|[^"\\])*"/gi, '$1"[redacted]"')
-    .replace(/(^|[\s"',;[\]])(-{1,2}[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|authorization|auth|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))[A-Za-z0-9_-]*)((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
+    .replace(/\b((?:proxy-)?authorization\s*[:=]\s*)(?:(?:basic|bearer|digest|token)\s+)?(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"',;]+)/gi, '$1[redacted]')
+    .replace(/\b((?:set-)?cookie\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\r\n"',]+)/gi, '$1[redacted]')
+    .replace(/("(?:[^"\\]|\\.)*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|cookie|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))(?:[^"\\]|\\.)*"\s*:\s*)"(?:\\.|[^"\\])*"/gi, '$1"[redacted]"')
+    .replace(/(^|[\s"',;[\]])(-{1,2}[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|authorization|cookie|auth|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))[A-Za-z0-9_-]*)((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
     .replace(/(^|[\s"',;[\]])((?:-u|-U|--user|--proxy-user))((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
     .replace(/(^|[\s"',;[\]])(-a)((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*:[^"]*"|'[^']*:[^']*'|[^\s"',;[\]]*:[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
-    .replace(/\b([A-Za-z0-9_]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))[A-Za-z0-9_]*)\s*[:=]\s*[^\s"',;]+/gi, '$1=[redacted]')
+    .replace(/\b(curl\b[^\r\n]*?\s-b)(\s+)("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2[redacted]')
+    .replace(/\b((?:sshpass|mysql|mariadb|mysqldump|(?:docker|podman)\s+login)\b[^\r\n]*?\s-p)(\s+)("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2[redacted]')
+    .replace(/\b((?:sshpass|mysql|mariadb|mysqldump|(?:docker|podman)\s+login)\b[^\r\n]*?\s-p)([^\s"',;[\]]+)/gi, '$1[redacted]')
+    .replace(/\b([A-Za-z0-9_]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|cookie|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))[A-Za-z0-9_]*)\s*[:=]\s*[^\s"',;]+/gi, '$1=[redacted]')
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+|xox[baprs]-[A-Za-z0-9-]+|AIza[A-Za-z0-9_-]+)\b/g, '[redacted]')
     .replace(/(^|[\s"',;[\]])([A-Za-z0-9_.-]{1,64}):(?!\d+(?=$|[\s"',;[\]]|\/))([A-Za-z0-9._~!@#$%^&*+-]{2,256})(?=$|[\s"',;[\]]|\/)/g, '$1[redacted]');
 }
@@ -977,10 +981,12 @@ function boundedEntry(target: string, workspaceRoot: string | undefined, fact?: 
 
 function entrySuffix(target: string, workspaceRoot: string | undefined, fact: ApprovalPathFact | undefined): string {
   const parts: string[] = [];
-  const location = annotationSuffix(target, workspaceRoot);
-  if (location.length > 0) parts.push(location);
-  else if (fact?.insideWorkspace === true) parts.push('inside workspace');
+  if (fact?.insideWorkspace === true) parts.push('inside workspace');
   else if (fact?.insideWorkspace === false) parts.push('outside workspace');
+  else {
+    const location = annotationSuffix(target, workspaceRoot);
+    if (location.length > 0) parts.push(location);
+  }
   if (fact !== undefined) {
     if (fact.resolvedPath !== undefined && fact.resolvedPath !== target) parts.push(`resolved path ${fact.resolvedPath}`);
     if (fact.kind === 'symlink') {

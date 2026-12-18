@@ -216,6 +216,16 @@ describe('collectApprovalPathFacts', () => {
       expect(safeguards?.some((entry) => entry.includes('Policy path boundary'))).toBe(false);
       expect(buildToolApprovalUncertainty('apply_patch', input, 'replace', { paths: facts }))
         .toEqual(expect.arrayContaining([expect.stringContaining('symbolic link')]));
+      const absoluteInput = { files: [{ path: path.join(root, 'escape-file.txt') }] };
+      const absoluteFacts = await collectApprovalPathFacts({ toolName: 'apply_patch', input: absoluteInput, workspaceRoot: root });
+      const absoluteBlastRadius = buildToolApprovalBlastRadius({
+        toolName: 'apply_patch',
+        input: absoluteInput,
+        workspaceRoot: root,
+        pathFacts: absoluteFacts,
+      });
+      expect(absoluteBlastRadius?.join('\n')).toContain('outside workspace');
+      expect(absoluteBlastRadius?.join('\n')).not.toContain('inside workspace');
     } finally {
       await Promise.all([rm(root, { recursive: true, force: true }), rm(outside, { recursive: true, force: true })]);
     }
@@ -555,6 +565,26 @@ describe('approval explainability review regressions', () => {
     ]));
   });
 
+  it('redacts cookie headers, cookie flags and short password flags', () => {
+    const redacted = redactApprovalText([
+      'curl -b "session=direct-cookie-secret" https://example.test',
+      'curl -H "Cookie: session=direct-header-secret; theme=dark" https://example.test',
+      'sshpass -p direct-sshpass-secret ssh example.test',
+      'mysql -pdirect-mysql-secret -u user db',
+      'docker login -uuser -pdirect-docker-secret',
+    ].join('\n'));
+    for (const secret of [
+      'direct-cookie-secret',
+      'direct-header-secret',
+      'direct-sshpass-secret',
+      'direct-mysql-secret',
+      'direct-docker-secret',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain('[redacted]');
+  });
+
   it('reports capped directory scans without claiming exact counts or sizes', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'unified-approval-cap-'));
     try {
@@ -781,6 +811,19 @@ describe('registry approval explainability wiring', () => {
       expect(summaries).not.toContain(secret);
     }
     expect(summaries).toContain('[redacted]');
+    for (const command of [
+      { executable: 'curl', arguments: ['-b', 'session=shell-cookie-secret', '--cookie', 'other=shell-cookie-flag-secret', '-H', 'Cookie: shell-header-cookie-secret', 'https://example.test/item'] },
+      { executable: 'sshpass', arguments: ['-p', 'shell-sshpass-secret', 'ssh', 'example.test'] },
+      { executable: 'mysql', arguments: ['-p', 'shell-mysql-secret', '-u', 'user', 'db'] },
+      { executable: 'docker', arguments: ['login', '-uuser', '-pshell-docker-secret'] },
+    ]) {
+      const extra = await registry.invoke('shell', { workspaceId: 'ws-1', operation: 'run', ...command });
+      expect(extra).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    }
+    const allSummaries = created.map((entry) => entry.effectSummary ?? '').join('\n');
+    for (const secret of ['shell-cookie-secret', 'shell-cookie-flag-secret', 'shell-header-cookie-secret', 'shell-sshpass-secret', 'shell-mysql-secret', 'shell-docker-secret']) {
+      expect(allSummaries).not.toContain(secret);
+    }
   });
 
   it('selects the checkpoint covering the most targets instead of the newest partial checkpoint', async () => {

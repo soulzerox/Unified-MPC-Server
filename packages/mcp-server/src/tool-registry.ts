@@ -3981,6 +3981,22 @@ function relativePathStaysWithin(pathApi: typeof path.win32, relative: string): 
   return firstSegment !== '..';
 }
 
+function redactApprovalArguments(executable: string | undefined, args: readonly string[]): readonly string[] {
+  const base = executable?.trim().replaceAll('\\', '/').split('/').at(-1)?.toLowerCase().replace(/\.(?:exe|cmd|bat|com|ps1|sh)$/i, '') ?? '';
+  const cookieShort = base === 'curl';
+  const shortPassword = base === 'sshpass'
+    || base === 'mysql' || base === 'mariadb' || base === 'mysqldump'
+    || ((base === 'docker' || base === 'podman') && args[0]?.toLowerCase() === 'login');
+  return args.map((arg, index) => {
+    const previous = index > 0 ? args[index - 1] : undefined;
+    if (previous === '-p' && shortPassword) return '[redacted]';
+    if (previous === '-b' && cookieShort) return '[redacted]';
+    if (shortPassword && arg.startsWith('-p') && arg.length > 2) return '-p[redacted]';
+    if (cookieShort && arg.startsWith('-b') && arg.length > 2) return '-b[redacted]';
+    return redactApprovalText(arg);
+  });
+}
+
 function summarizeMutationForApproval(toolName: string, input: unknown, activeWorkspaceScope: WorkspaceScope | null): string {
   if (!isRecord(input)) return `tool = ${toolName}`;
   const lines = [`tool = ${toolName}`];
@@ -4029,9 +4045,10 @@ function summarizeMutationForApproval(toolName: string, input: unknown, activeWo
   }
   appendApprovalValue(lines, 'operation', readTrimmedString(input.operation) ?? readTrimmedString(input.action));
   appendApprovalValue(lines, 'cwd', readTrimmedString(input.cwd));
-  appendApprovalValue(lines, 'executable', readTrimmedString(input.executable));
+  const executable = readTrimmedString(input.executable);
+  appendApprovalValue(lines, 'executable', executable);
   const argumentsValue = readStringArray(input.arguments) ?? readStringArray(input.args);
-  if (argumentsValue !== undefined) lines.push(`arguments = ${JSON.stringify(argumentsValue.map(redactApprovalText))}`);
+  if (argumentsValue !== undefined) lines.push(`arguments = ${JSON.stringify(redactApprovalArguments(executable, argumentsValue))}`);
   for (const key of ['path', 'sourcePath', 'destinationPath', 'targetPath', 'file_path', 'output_path'] as const) appendApprovalValue(lines, key, readTrimmedString(input[key]));
   if (Array.isArray(input.files)) {
     const paths = input.files.flatMap((entry) => isRecord(entry) && readTrimmedString(entry.path) !== undefined ? [readTrimmedString(entry.path)!] : []);

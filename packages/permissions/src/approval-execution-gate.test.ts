@@ -166,6 +166,28 @@ describe('consumeApprovalForExecution (#19 execution gate)', () => {
     expect(store.consumeCalls).toBe(0);
   });
 
+  it('refuses a stored record whose workspace/goal disagrees with its approved scope context (#19 execution gate)', async (): Promise<void> => {
+    for (const record of [
+      storedRecord({ workspaceId: 'ws-other' }),
+      storedRecord({ goalId: 'goal-other' }),
+    ]) {
+      const store = new FakeStore(record);
+      await expect(consumeApprovalForExecution(store, {
+        approvalId: 'ap-1', actionFingerprint: FINGERPRINT, attempt: attempt(), now: NOW + 10,
+      })).resolves.toEqual({ ok: false, reason: 'malformed-request' });
+      expect(store.consumeCalls).toBe(0);
+    }
+    const pending = new FakeStore(storedRecord({ workspaceId: 'ws-other' }), 'pending');
+    await expect(consumeApprovalForExecution(pending, {
+      approvalId: 'ap-1', actionFingerprint: FINGERPRINT, attempt: attempt(), now: NOW + 10,
+    })).resolves.toEqual({ ok: false, reason: 'not-approved' });
+    const wrongPrint = new FakeStore(storedRecord({ workspaceId: 'ws-other' }));
+    await expect(consumeApprovalForExecution(wrongPrint, {
+      approvalId: 'ap-1', actionFingerprint: OTHER_FINGERPRINT, attempt: attempt(), now: NOW + 10,
+    })).resolves.toEqual({ ok: false, reason: 'fingerprint-mismatch' });
+    expect(wrongPrint.consumeCalls).toBe(0);
+  });
+
   it('fails closed on malformed stored scope, unknown ids, and store errors', async (): Promise<void> => {
     const badScope = new FakeStore(storedRecord({ scopeJson: 'not json' }));
     await expect(consumeApprovalForExecution(badScope, {

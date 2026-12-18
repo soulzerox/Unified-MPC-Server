@@ -59,11 +59,15 @@ export interface McpServerOptions {
    * flow; present, a mutation that would need confirmation creates a pending
    * approval and returns `PERMISSION_REQUIRED` instead of executing. Hosts
    * pass the broker-backed port only when an approval broker socket is
-   * configured. The execution port is forwarded only when explicitly provided;
-   * no production host wires spend yet.
+   * configured. The execution port is forwarded only when explicitly provided
+   * under the same absolute-socket gate.
    */
   readonly approvalRequestCreationPort?: ApprovalRequestCreationPort;
-  /** #19 consume-side approval port. Not wired by production hosts. */
+  /**
+   * #19 consume-side approval port. Opt-in: a stdio/HTTP runtime installs the
+   * broker-backed port only when `UNIFIED_MPC_APPROVAL_BROKER_SOCKET` names an
+   * absolute path; absent keeps every `invokeApproved` refusal.
+   */
   readonly approvalExecutionPort?: ApprovalExecutionPort;
   /** Why no usable active scope exists, when the host can tell the causes apart (#428). */
   readonly activeWorkspaceScopeUnavailableProvider?: () => WorkspaceScopeUnavailable | null | Promise<WorkspaceScopeUnavailable | null>;

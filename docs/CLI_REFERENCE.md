@@ -1246,11 +1246,14 @@ Confirm/Cancel is chosen in the desktop session the dialog connects to; together
 they raise the cost of the ordinary automated path but are not proof of the
 operator's identity, desktop, or physical presence. A decision is still
 not execution — the exact-action gate spends the record once, against the frozen
-fingerprint, before anything runs — and no production runtime installs the
-execution approval port yet, so recording a decision still executes nothing. The
-create-side port is wired only opt-in when a runtime sets
-`UNIFIED_MPC_APPROVAL_BROKER_SOCKET` to the absolute broker socket path; it only
-records pending requests and never executes.
+fingerprint, before anything runs. Both approval ports are wired only opt-in:
+a runtime that sets `UNIFIED_MPC_APPROVAL_BROKER_SOCKET` to the absolute broker
+socket path installs the broker-backed create port (it only records pending
+requests) and the broker-backed execution port (it runs the caller-side
+goal-liveness fence, then sends the broker's single-use `consume` before the
+frozen action executes). Without that variable every `invokeApproved` call keeps
+refusing with "no approval port is configured", so recording a decision on an
+unconfigured runtime still executes nothing.
 
 ### `unified-mpc approvals list`
 Prints each pending request with the same plain-language presentation the agent

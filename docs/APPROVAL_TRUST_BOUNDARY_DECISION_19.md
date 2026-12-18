@@ -9,7 +9,7 @@ Epic #19 has an approval protocol that can freeze an action, fingerprint it, sto
 - `approvalRequestCreationPort` — turns a policy refusal into a pending request; a stdio/HTTP runtime wires the broker-backed adapter only when `UNIFIED_MPC_APPROVAL_BROKER_SOCKET` names an absolute broker socket.
 - `approvalExecutionPort` — executes the frozen action after a human decision; wired under the same absolute socket gate through the broker's single-use `consume` operation, which adds a caller-side goal-liveness fence before the line is sent and never moves execution into the broker.
 
-The reason is not missing plumbing. It is that today's human decision has no trust boundary against the caller that requested it.
+The reason the ports are gated is not missing plumbing. It is that a human decision recorded by the same OS user has no trust boundary against the caller that requested it.
 
 ## Threat model (the actual gap)
 
@@ -28,7 +28,7 @@ Consequences, all documented in `docs/architecture/MUTATION_SAFETY_MATRIX.md`:
 3. **Dialog bypass by display selection.** `DISPLAY`, `WAYLAND_DISPLAY`, session-bus and authority variables are caller-supplied, so a caller that owns a virtual display can confirm its own dialog.
 4. **Secret capture.** An operator secret typed in a caller-observable environment is readable by the same caller.
 
-None of these is a bug in the current code — they are the honest limit of an in-process control. The point of the missing ports is that today the limit costs nothing: nothing can spend a grant yet. Wiring the ports converts that limit into a self-approval path.
+None of these is a bug in the current code — they are the honest limit of an in-process control. Wiring either port without the separate-uid broker would convert that limit into a self-approval path, which is why both ports are gated on the absolute broker socket and neither has a local-store fallback.
 
 ## Options
 
@@ -38,7 +38,7 @@ None of these is a bug in the current code — they are the honest limit of an i
 | 2 | Out-of-band operator surface (phone/web session with its own auth) writing signed decisions | network + separate auth domain | remote dependency, replay/signature storage, offline story | not selected; documented fallback |
 | 3 | Operator key in OS keyring guarded by ACL | none under the same uid | little — same uid reads the keyring | rejected |
 | 4 | Add TOTP/second factor to `approvals decide` | none | little — caller reads the factor input | rejected |
-| 5 | Keep both ports unwired; operator CLI decision stays the only human surface | model-level only | zero | transitional — current state until option 1 lands |
+| 5 | Keep both ports unwired; operator CLI decision stays the only human surface | model-level only | zero | superseded — both ports are now wired opt-in to the option 1 broker |
 
 Option 1 is the only one where a Python/Node process of the agent cannot impersonate the operator: broker-owned files and a local socket owned by a different uid whose kernel group permissions admit only the caller group make the decision genuinely out-of-band without adding a network dependency.
 
@@ -48,8 +48,8 @@ Option 2 accepts a network dependency in exchange for zero packaging work; it is
 
 Option 1 is accepted; option 2 is not pursued. The approval broker (#1308) stays
 the prerequisite. Both the create-side and consume-side ports are wired only
-opt-in to that broker; the final checklist below still awaits installed-host
-multi-uid proof.
+opt-in to that broker. The checklist below is met by the merged automated tests
+plus the installed-host same-uid refusal proof recorded on #1308.
 
 The first transport slice (`approvals broker --allow-caller-group`) lets the broker
 share its Unix socket with its effective group: directory `0750`, socket `0660`,
@@ -113,23 +113,27 @@ caller can connect to the socket but cannot read or write the broker data
 directory or write the environment file, and that a non-member account is refused at
 connect; it does not run an interactive `decide`, so it does not prove the
 multi-uid secret-prompt/dialog path. Packaging and the enrollment helper do not
-check any acceptance box below by themselves: no test proves separate-uid
-separation end to end; the create and consume ports are opt-in only, and the
-broker's `consume` operation never executes the action.
+check any acceptance box below by themselves: the separate-uid evidence is the
+installed-host refusal proof recorded on #1308 (the caller cannot open the
+broker-owned store, cannot read the broker X authority, and cannot drive the
+broker display) plus the automated grant-invalidation and consume tests. Both
+ports stay opt-in, and the broker's `consume` operation never executes the
+action — it flips one `approved` row to `consumed` and returns no action, scope,
+summary or credential data.
 
 ## Recommendation
 
-1. Keep the execution port unwired. The current safety story — "no live execution authority" — stays true until the checklist below is met; the opt-in create-side port only records pending requests.
-2. Treat the approval broker (option 1) as a prerequisite issue of its own: broker process, owned store, decision UI, and a narrow IPC contract that returns only a decision for an exact `approvalId` + fingerprint.
-3. Wire the ports only after the broker can refuse a caller-supplied `DISPLAY`/pty/credential path by construction, and after a test proves a same-uid caller cannot create, decide or rewrite a grant.
-4. Do not weaken the existing controls while waiting: TTY requirement, enrolled secret, native dialog, workspace-scoped rows, single-use consume, goal-liveness spend fence and the terminal sweeps stay as they are.
+1. Keep both ports opt-in. A runtime without `UNIFIED_MPC_APPROVAL_BROKER_SOCKET` keeps every `invokeApproved` refusal, so the safety story degrades to "no approval port configured" instead of a local-store fallback.
+2. The approval broker (option 1) was closed as its own prerequisite issue (#1308): broker process, owned store, decision UI, and a narrow IPC contract that returns only a decision for an exact `approvalId` + fingerprint.
+3. Keep the checklist below satisfied: any change that lets the caller supply the display, pty, credential path or store path reopens the self-approval path.
+4. Do not weaken the existing controls: TTY requirement, enrolled secret, native dialog, workspace-scoped rows, single-use consume, caller-side goal-liveness spend fence and the terminal sweeps stay as they are.
 
-## What must be true before wiring (checklist for the future slice)
+## What must stay true (checked after wiring)
 
-- [ ] The approval store and operator credential are owned by a uid the caller cannot write.
-- [ ] The decision channel authenticates the peer (uid/pid), not a caller-supplied path or environment variable.
-- [ ] A test proves a same-uid process cannot overwrite the credential, confirm the dialog, or mark a request decided.
-- [ ] A test proves an approved grant still executes only the frozen action, once.
-- [ ] Denial, expiry, cancellation and goal death still invalidate the grant end to end.
+- [x] The approval store and operator credential are owned by a uid the caller cannot write. Evidence: `0700` broker-owned data directory; the installed-host probe on #1308 failed with `unable to open database file` for the caller uid.
+- [x] The decision channel authenticates the peer (uid/pid), not a caller-supplied path or environment variable. Evidence: `SO_PEERCRED` via `apps/cli/native/peercred.c`; `peer-refused` cases in `apps/cli/src/commands/approvals-broker.test.ts`.
+- [x] A test proves a same-uid process cannot overwrite the credential, confirm the dialog, or mark a request decided. Evidence: live-host refusal proof on #1308 (credential/state writes refused, X authority unreadable, second request stayed `pending`).
+- [x] A test proves an approved grant still executes only the frozen action, once. Evidence: `apps/cli/src/commands/approvals-broker-consume.integration.test.ts` (create → decide → consume → execute once, replay refused) and `apps/cli/src/commands/approvals-broker-grant-invalidation.integration.test.ts`.
+- [x] Denial, expiry, cancellation and goal death still invalidate the grant end to end. Evidence: `approvals-broker-grant-invalidation.integration.test.ts` and `approvals-broker-goal-cancellation.integration.test.ts`.
 
 Refs #19

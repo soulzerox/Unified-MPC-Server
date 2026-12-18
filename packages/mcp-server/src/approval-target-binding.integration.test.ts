@@ -1,0 +1,361 @@
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  ok,
+  type ApprovalRequestRecord,
+  type ApprovalRequestStorePort,
+  type StoredApprovalRequest,
+} from '@unified-mpc/domain';
+import { ApprovalRequestService } from '@unified-mpc/application';
+import { permissionProfiles, type PermissionProfile } from '@unified-mpc/permissions';
+import { ToolRegistry, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
+
+const actor = { clientId: 'client-1', clientName: 'target-binding-test' };
+const workspaceId = 'workspace-1';
+const approveMutation = async (): Promise<boolean> => true;
+
+const temporaryRoots: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+async function tempDir(prefix = 'unified-target-binding-'): Promise<string> {
+  const root = await mkdtemp(path.join(os.tmpdir(), prefix));
+  temporaryRoots.push(root);
+  return root;
+}
+
+class MemoryApprovalStore implements ApprovalRequestStorePort {
+  public readonly records = new Map<string, StoredApprovalRequest>();
+
+  public async createPending(record: ApprovalRequestRecord): Promise<boolean> {
+    if (this.records.has(record.id)) return false;
+    this.records.set(record.id, { ...record, state: 'pending', decidedAt: null, consumedAt: null });
+    return true;
+  }
+
+  public async getById(id: string): Promise<StoredApprovalRequest | null> {
+    return this.records.get(id) ?? null;
+  }
+
+  public async decide(id: string, decision: 'approved' | 'denied', now: number): Promise<boolean> {
+    const record = this.records.get(id);
+    if (record === undefined || record.state !== 'pending' || record.expiresAt <= now) return false;
+    this.records.set(id, { ...record, state: decision, decidedAt: now });
+    return true;
+  }
+
+  public async cancel(workspaceId: string, id: string, now: number): Promise<boolean> {
+    const record = this.records.get(id);
+    if (record === undefined || record.workspaceId !== workspaceId || record.consumedAt !== null) return false;
+    if (record.state !== 'approved' && !(record.state === 'pending' && record.expiresAt > now)) return false;
+    this.records.set(id, { ...record, state: 'cancelled', decidedAt: record.decidedAt ?? now });
+    return true;
+  }
+
+  public async cancelApprovedForTargetDrift(id: string, actionFingerprint: string, now: number): Promise<boolean> {
+    const record = this.records.get(id);
+    if (record === undefined || record.actionFingerprint !== actionFingerprint
+      || record.state !== 'approved' || record.consumedAt !== null) return false;
+    this.records.set(id, { ...record, state: 'cancelled', decidedAt: record.decidedAt ?? now });
+    return true;
+  }
+
+  public async cancelForGoal(): Promise<readonly string[]> {
+    return [];
+  }
+
+  public async consume(id: string, actionFingerprint: string, now: number): Promise<boolean> {
+    const record = this.records.get(id);
+    if (record === undefined || record.state !== 'approved' || record.consumedAt !== null
+      || record.expiresAt <= now || record.actionFingerprint !== actionFingerprint) return false;
+    this.records.set(id, { ...record, state: 'consumed', consumedAt: now });
+    return true;
+  }
+
+  public async expirePending(): Promise<readonly string[]> {
+    return [];
+  }
+
+  public async listPendingIds(workspaceId: string): Promise<readonly string[]> {
+    return [...this.records.values()]
+      .filter((record) => record.workspaceId === workspaceId && record.state === 'pending')
+      .map((record) => record.id);
+  }
+}
+
+function approvalDetails(response: Awaited<ReturnType<ToolRegistry['invoke']>>): {
+  readonly approvalId: string;
+  readonly actionFingerprint: string;
+} {
+  const details = (response.structuredContent as {
+    error?: { code?: string; details?: { approval?: { approvalId?: unknown; actionFingerprint?: unknown } } };
+  }).error;
+  expect(details?.code).toBe('PERMISSION_REQUIRED');
+  expect(typeof details?.details?.approval?.approvalId).toBe('string');
+  return {
+    approvalId: details!.details!.approval!.approvalId as string,
+    actionFingerprint: details!.details!.approval!.actionFingerprint as string,
+  };
+}
+
+function registryFor(options: {
+  readonly rootPath: string;
+  readonly store?: MemoryApprovalStore;
+  readonly service?: ApprovalRequestService;
+  readonly fileDelete?: () => void;
+  readonly shellRun?: () => void;
+  readonly gitRun?: () => void;
+  readonly creationPort?: ApprovalRequestCreationPort;
+  readonly profile?: PermissionProfile;
+}): { readonly registry: ToolRegistry; readonly store: MemoryApprovalStore; readonly service: ApprovalRequestService } {
+  const store = options.store ?? new MemoryApprovalStore();
+  const service = options.service ?? new ApprovalRequestService(store);
+  const registry = new ToolRegistry({
+    file: {
+      async deleteFile(): Promise<ReturnType<typeof ok>> {
+        options.fileDelete?.();
+        return ok(undefined);
+      },
+    } as McpApplicationServices['file'],
+    git: {
+      async run(): Promise<ReturnType<typeof ok>> {
+        options.gitRun?.();
+        return ok({ exitCode: 0, stdout: '', stderr: '' });
+      },
+    } as McpApplicationServices['git'],
+    capabilities: {
+      async execute(): Promise<ReturnType<typeof ok>> {
+        options.shellRun?.();
+        return ok({ accepted: true });
+      },
+    },
+  }, actor, {
+    profileProvider: (): PermissionProfile => options.profile ?? permissionProfiles.balanced,
+    activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: options.rootPath }),
+    hostMutationApprovalProvider: approveMutation,
+    approvalExecutionPort: service,
+    approvalRequestCreationPort: options.creationPort ?? service,
+  });
+  return { registry, store, service };
+}
+
+function git(root: string, args: readonly string[]): string {
+  return execFileSync('git', ['-C', root, ...args], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.test',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.test',
+    },
+  }).trim();
+}
+
+async function gitRepo(prefix: string): Promise<string> {
+  const root = await tempDir(prefix);
+  git(root, ['init', '-q']);
+  await writeFile(path.join(root, 'a.txt'), 'one\n');
+  git(root, ['add', '--', 'a.txt']);
+  git(root, ['commit', '-q', '-m', 'first']);
+  return root;
+}
+
+describe('approval target-state binding integration (#19 §14)', () => {
+  it('refuses drifted file deletion, cancels the approved row, and creates a fresh request with the changed scope', async () => {
+    const root = await tempDir();
+    await mkdir(path.join(root, 'dist'));
+    const targetPath = path.join(root, 'dist/target.js');
+    await writeFile(targetPath, 'one');
+
+    const store = new MemoryApprovalStore();
+    let deletes = 0;
+    const { registry, service } = registryFor({
+      rootPath: root,
+      store,
+      fileDelete: () => { deletes += 1; },
+    });
+    const input = { workspaceId, path: 'dist/target.js' };
+
+    const pending = await registry.invoke('delete_file', input);
+    const first = approvalDetails(pending);
+    const firstRecord = store.records.get(first.approvalId);
+    expect(firstRecord?.state).toBe('pending');
+    expect(firstRecord?.targetStateRequired).toBe(true);
+    expect(firstRecord?.targetState?.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
+    // The rendered pending reply never exposes the binding digest.
+    expect(JSON.stringify(pending.structuredContent)).not.toContain(firstRecord!.targetState!.digest);
+    expect(JSON.stringify(pending.structuredContent)).not.toContain('targetState');
+
+    await expect(service.decideApproval(first.approvalId, 'approved', Date.now())).resolves.toBe(true);
+    await writeFile(targetPath, 'two');
+
+    const drifted = await registry.invokeApproved('delete_file', input, first.approvalId);
+    expect(drifted).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'PERMISSION_DENIED', message: expect.stringContaining('target changed') } },
+    });
+    expect(deletes).toBe(0);
+    expect((await store.getById(first.approvalId))?.state).toBe('cancelled');
+    expect((await store.getById(first.approvalId))?.consumedAt).toBeNull();
+
+    // A fresh request after the change binds the changed scope and succeeds once.
+    const freshPending = await registry.invoke('delete_file', input);
+    const second = approvalDetails(freshPending);
+    const secondRecord = store.records.get(second.approvalId);
+    expect(secondRecord?.targetState?.digest).not.toBe(firstRecord?.targetState?.digest);
+    await expect(service.decideApproval(second.approvalId, 'approved', Date.now())).resolves.toBe(true);
+
+    const spent = await registry.invokeApproved('delete_file', input, second.approvalId);
+    expect(spent.isError).not.toBe(true);
+    expect(deletes).toBe(1);
+    expect((await store.getById(second.approvalId))?.state).toBe('consumed');
+
+    const replay = await registry.invokeApproved('delete_file', input, second.approvalId);
+    expect(replay).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(deletes).toBe(1);
+  });
+
+  it('binds shell rm to its concrete target and refuses drift after approval', async () => {
+    const root = await tempDir();
+    await mkdir(path.join(root, 'src'));
+    await writeFile(path.join(root, 'src/generated.ts'), 'one');
+    const store = new MemoryApprovalStore();
+    let runs = 0;
+    const { registry, service } = registryFor({
+      rootPath: root,
+      store,
+      shellRun: () => { runs += 1; },
+    });
+    const input = {
+      workspaceId,
+      operation: 'run',
+      executable: 'rm',
+      arguments: ['src/generated.ts'],
+    };
+
+    const pending = await registry.invoke('shell', input);
+    const approval = approvalDetails(pending);
+    const record = store.records.get(approval.approvalId);
+    expect(record?.targetStateRequired).toBe(true);
+    expect(record?.targetState?.kind).toBe('filesystem');
+    await expect(service.decideApproval(approval.approvalId, 'approved', Date.now())).resolves.toBe(true);
+
+    await writeFile(path.join(root, 'src/generated.ts'), 'two');
+    const drifted = await registry.invokeApproved('shell', input, approval.approvalId);
+    expect(drifted).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'PERMISSION_DENIED', message: expect.stringContaining('target changed') } },
+    });
+    expect(runs).toBe(0);
+    expect((await store.getById(approval.approvalId))?.state).toBe('cancelled');
+  });
+
+  it('refuses Git target drift after a branch move or linked-worktree swap', async () => {
+    const repo = await gitRepo('unified-target-binding-git-');
+    const store = new MemoryApprovalStore();
+    let runs = 0;
+    const { registry, service } = registryFor({
+      rootPath: repo,
+      store,
+      gitRun: () => { runs += 1; },
+    });
+    const input = { workspaceId, args: ['add', '--', 'src/file.ts'] };
+
+    const pending = await registry.invoke('git', input);
+    const approval = approvalDetails(pending);
+    const record = store.records.get(approval.approvalId);
+    expect(record?.targetStateRequired).toBe(true);
+    expect(record?.targetState?.kind).toBe('composite');
+    await expect(service.decideApproval(approval.approvalId, 'approved', Date.now())).resolves.toBe(true);
+
+    git(repo, ['checkout', '-q', '-b', 'moved-branch']);
+    const drifted = await registry.invokeApproved('git', input, approval.approvalId);
+    expect(drifted).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'PERMISSION_DENIED', message: expect.stringContaining('target changed') } },
+    });
+    expect(runs).toBe(0);
+    expect((await store.getById(approval.approvalId))?.state).toBe('cancelled');
+
+    // Linked worktree/common repository swap at the same workspace path.
+    const repoA = await gitRepo('unified-target-binding-worktree-a-');
+    const repoB = await gitRepo('unified-target-binding-worktree-b-');
+    const worktreePath = await tempDir('unified-target-binding-worktree-w-');
+    await rm(worktreePath, { recursive: true, force: true });
+    git(repoA, ['worktree', 'add', '-q', '-b', 'linked-a', worktreePath]);
+    const worktreeStore = new MemoryApprovalStore();
+    const linked = registryFor({
+      rootPath: worktreePath,
+      store: worktreeStore,
+      gitRun: () => { runs += 1; },
+    });
+    const linkedPending = await linked.registry.invoke('git', input);
+    const linkedApproval = approvalDetails(linkedPending);
+    await expect(linked.service.decideApproval(linkedApproval.approvalId, 'approved', Date.now())).resolves.toBe(true);
+
+    git(repoA, ['worktree', 'remove', '--force', worktreePath]);
+    git(repoB, ['worktree', 'add', '-q', '-b', 'linked-b', worktreePath]);
+    const swapped = await linked.registry.invokeApproved('git', input, linkedApproval.approvalId);
+    expect(swapped).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'PERMISSION_DENIED', message: expect.stringContaining('target changed') } },
+    });
+    expect(runs).toBe(0);
+    expect((await worktreeStore.getById(linkedApproval.approvalId))?.state).toBe('cancelled');
+    git(repoB, ['worktree', 'remove', '--force', worktreePath]);
+  });
+
+  it('fails closed at create on unbounded or unreadable path and Git targets without creating a request', async () => {
+    const root = await tempDir();
+    await mkdir(path.join(root, 'big'));
+    for (let index = 0; index < 201; index += 1) {
+      await writeFile(path.join(root, 'big', `f${index}`), '');
+    }
+    await symlink('loop', path.join(root, 'loop'));
+
+    const created: unknown[] = [];
+    const creationPort: ApprovalRequestCreationPort = {
+      async requestApproval(input): Promise<null> {
+        created.push(input);
+        return null;
+      },
+    };
+
+    // Unbounded directory target.
+    const unbounded = registryFor({ rootPath: root, creationPort, profile: permissionProfiles.full });
+    const unboundedResponse = await unbounded.registry.invoke('delete_file', { workspaceId, path: 'big' });
+    expect(unboundedResponse).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'PERMISSION_REQUIRED', message: expect.stringContaining('unbounded') } },
+    });
+    expect(JSON.stringify(unboundedResponse.structuredContent)).not.toContain('details');
+
+    // Unreadable path through a symlink loop.
+    const unreadable = registryFor({ rootPath: root, creationPort, profile: permissionProfiles.full });
+    const unreadableResponse = await unreadable.registry.invoke('delete_file', { workspaceId, path: 'loop/child.ts' });
+    expect(unreadableResponse).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'PERMISSION_REQUIRED', message: expect.stringContaining('unreadable') } },
+    });
+
+    // Unreadable Git state when the workspace is not a repository.
+    const nonRepo = await tempDir();
+    const gitUnreadable = registryFor({ rootPath: nonRepo, creationPort, profile: permissionProfiles.balanced });
+    const gitResponse = await gitUnreadable.registry.invoke('git', { workspaceId, args: ['add', '--', 'src/file.ts'] });
+    expect(gitResponse).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'PERMISSION_REQUIRED', message: expect.stringContaining('unreadable') } },
+    });
+
+    expect(created).toHaveLength(0);
+    expect(unbounded.store.records.size).toBe(0);
+    expect(unreadable.store.records.size).toBe(0);
+    expect(gitUnreadable.store.records.size).toBe(0);
+  });
+});

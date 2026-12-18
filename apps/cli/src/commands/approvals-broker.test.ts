@@ -150,6 +150,57 @@ describe('parseApprovalBrokerRequest', () => {
     });
   });
 
+  it('accepts a broker-created target-state binding and refuses inconsistent or malformed create shapes', () => {
+    const targetState = {
+      version: 1,
+      algorithm: 'unified-approval-target-state/v1',
+      digest: `sha256:${'b'.repeat(64)}`,
+      kind: 'filesystem',
+    };
+    const base = {
+      op: 'create',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      workspaceId: 'ws-1',
+      category: 'DESTRUCTIVE_FILE',
+      frozenAction: { tool: 'delete' },
+      scope: { action: 'delete' },
+    };
+    const required = parseApprovalBrokerRequest({
+      ...base,
+      targetStateRequired: true,
+      targetState,
+    });
+    expect(required).toEqual({
+      ok: true,
+      value: {
+        ...base,
+        targetStateRequired: true,
+        targetState,
+      },
+    });
+    const notRequired = parseApprovalBrokerRequest({ ...base, targetStateRequired: false });
+    expect(notRequired.ok && notRequired.value).toMatchObject({ targetStateRequired: false });
+    if (notRequired.ok) expect('targetState' in notRequired.value).toBe(false);
+    for (const bad of [
+      { ...base },
+      { ...base, targetStateRequired: 'false' },
+      { ...base, targetStateRequired: true },
+      { ...base, targetStateRequired: false, targetState },
+      { ...base, targetStateRequired: true, targetState: null },
+      { ...base, targetStateRequired: true, targetState: { ...targetState, digest: 'sha256:short' } },
+      { ...base, targetStateRequired: true, targetState: { ...targetState, kind: 'unknown' } },
+      { ...base, targetStateRequired: true, targetState: { ...targetState, extra: true } },
+      { ...base, targetStateRequired: true, targetState: { ...targetState, algorithm: 'other' } },
+      { ...base, targetStateRequired: true, targetState: { ...targetState, version: 2 } },
+    ]) {
+      expect(parseApprovalBrokerRequest(bad), JSON.stringify(bad)).toEqual({ ok: false, reason: 'malformed-request' });
+    }
+    for (const version of [1, 2, 3, 5]) {
+      expect(parseApprovalBrokerRequest({ ...base, targetStateRequired: false, version }))
+        .toEqual({ ok: false, reason: 'unsupported-version' });
+    }
+  });
+
   it('accepts consume with a caller attempt and refuses caller-supplied authority fields', () => {
     const attempt = {
       principal: { kind: 'client', id: 'client-1' },
@@ -165,9 +216,30 @@ describe('parseApprovalBrokerRequest', () => {
       attempt,
     };
     expect(parseApprovalBrokerRequest(valid)).toEqual({ ok: true, value: valid });
-    // Version is checked before op: a v2 consume request is unsupported, not unknown.
-    expect(parseApprovalBrokerRequest({ ...valid, version: 2 }))
-      .toEqual({ ok: false, reason: 'unsupported-version' });
+    const targetState = {
+      version: 1,
+      algorithm: 'unified-approval-target-state/v1',
+      digest: `sha256:${'b'.repeat(64)}`,
+      kind: 'git',
+    };
+    expect(parseApprovalBrokerRequest({ ...valid, targetState })).toEqual({
+      ok: true,
+      value: { ...valid, targetState },
+    });
+    for (const bad of [
+      { ...valid, targetState: null },
+      { ...valid, targetState: { ...targetState, digest: 'sha256:short' } },
+      { ...valid, targetState: { ...targetState, kind: 'bad' } },
+      { ...valid, targetState: { ...targetState, extra: true } },
+      { ...valid, targetState: 'sha256:' + 'a'.repeat(64) },
+    ]) {
+      expect(parseApprovalBrokerRequest(bad)).toEqual({ ok: false, reason: 'malformed-request' });
+    }
+    // Version is checked before op: a v3 consume request is unsupported, not unknown.
+    for (const version of [1, 2, 3, 5]) {
+      expect(parseApprovalBrokerRequest({ ...valid, version }))
+        .toEqual({ ok: false, reason: 'unsupported-version' });
+    }
     for (const field of ['frozenAction', 'scope', 'workspaceId', 'decision', 'credential', 'summary', 'effectSummary']) {
       expect(parseApprovalBrokerRequest({ ...valid, [field]: 'caller-supplied' }))
         .toEqual({ ok: false, reason: 'malformed-request' });
@@ -241,6 +313,7 @@ describe('parseApprovalBrokerRequest', () => {
     const request = {
       op: 'create',
       version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      targetStateRequired: false,
       workspaceId: 'ws-1',
       category: 'DESTRUCTIVE_FILE',
       frozenAction: { tool: 'delete' },
@@ -253,6 +326,7 @@ describe('parseApprovalBrokerRequest', () => {
     const request = {
       op: 'create',
       version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      targetStateRequired: false,
       workspaceId: 'ws-1',
       category: 'DESTRUCTIVE_FILE',
       frozenAction: { tool: 'delete' },
@@ -280,6 +354,7 @@ describe('parseApprovalBrokerRequest', () => {
     const request = {
       op: 'create',
       version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      targetStateRequired: false,
       workspaceId: 'ws-1',
       category: 'DESTRUCTIVE_GIT',
       frozenAction: { tool: 'git', input: { args: ['clean', '-fd'] } },
@@ -302,6 +377,7 @@ describe('parseApprovalBrokerRequest', () => {
     const request = {
       op: 'create',
       version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      targetStateRequired: false,
       workspaceId: 'ws-1',
       category: 'DESTRUCTIVE_FILE',
       frozenAction: { tool: 'delete' },
@@ -694,6 +770,7 @@ describe('answerApprovalBrokerLine', () => {
     await expect(answerApprovalBrokerLine(JSON.stringify({
       op: 'create',
       version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      targetStateRequired: false,
       workspaceId: 'ws-1',
       category: 'DESTRUCTIVE_FILE',
       frozenAction: {},
@@ -706,6 +783,7 @@ describe('answerApprovalBrokerLine', () => {
     await expect(answerApprovalBrokerLine(JSON.stringify({
       op: 'create',
       version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      targetStateRequired: false,
       workspaceId: 'ws-1',
       goalId: 'goal-1',
       category: 'DESTRUCTIVE_FILE',
@@ -765,6 +843,7 @@ describe('startApprovalBrokerServer', () => {
       const created = await callApprovalBroker(socketPath, {
         op: 'create',
         version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        targetStateRequired: false,
         workspaceId: 'ws-1',
         category: 'DESTRUCTIVE_FILE',
         frozenAction: { tool: 'delete' },
@@ -897,6 +976,7 @@ describe('startApprovalBrokerServer', () => {
       const first = JSON.stringify({
         op: 'create',
         version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        targetStateRequired: false,
         workspaceId: 'ws-1',
         category: 'DESTRUCTIVE_FILE',
         frozenAction: { tool: 'delete', path: 'a.js' },
@@ -1220,6 +1300,7 @@ describe('startApprovalBrokerServer', () => {
       const created = await callApprovalBroker(socketPath, {
         op: 'create',
         version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        targetStateRequired: false,
         workspaceId: 'ws-1',
         category: 'DESTRUCTIVE_FILE',
         frozenAction: { tool: 'delete', path: 'ลบไฟล์ dist/a.js' },
@@ -1350,6 +1431,7 @@ describe('callApprovalBroker response validation', () => {
       const result = await callApprovalBroker(broker.socketPath, {
         op: 'create',
         version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        targetStateRequired: false,
         workspaceId: 'ws-1',
         category: 'DESTRUCTIVE_FILE',
         frozenAction: { tool: 'delete' },
@@ -1459,6 +1541,29 @@ describe('createApprovalBrokerCreationPort', () => {
       expect(sent).not.toHaveProperty('consequenceSummary');
       expect(sent).not.toHaveProperty('declineEffect');
       expect(sent).not.toHaveProperty('id');
+      expect(sent.targetStateRequired).toBe(false);
+      expect(sent).not.toHaveProperty('targetState');
+    } finally {
+      await started.value.close();
+    }
+  });
+
+  it('forwards a required target-state binding on create', async () => {
+    const { socketPath } = await socketDirectory();
+    const { service, log } = stubService();
+    const started = await startApprovalBrokerServer({ socketPath, service, now: () => 1_000 });
+    if (!started.ok) throw new Error(started.error.message);
+    const targetState = {
+      version: 1 as const,
+      algorithm: 'unified-approval-target-state/v1' as const,
+      digest: `sha256:${'c'.repeat(64)}`,
+      kind: 'composite' as const,
+    };
+    try {
+      const port = createApprovalBrokerCreationPort(socketPath);
+      await port.requestApproval({ ...input, targetStateRequired: true, targetState });
+      expect(log.created).toHaveLength(1);
+      expect(log.created[0]).toMatchObject({ targetStateRequired: true, targetState });
     } finally {
       await started.value.close();
     }
@@ -1534,6 +1639,44 @@ describe('createApprovalBrokerExecutionPort', () => {
       expect(log.consumed[0]).not.toHaveProperty('frozenAction');
     } finally {
       await started.value.close();
+    }
+  });
+
+  it('forwards target state on consume and reports target-drift as invalidated', async () => {
+    const { socketPath } = await socketDirectory();
+    const targetState = {
+      version: 1 as const,
+      algorithm: 'unified-approval-target-state/v1' as const,
+      digest: `sha256:${'c'.repeat(64)}`,
+      kind: 'filesystem' as const,
+    };
+    const { service, log } = stubService();
+    const started = await startApprovalBrokerServer({ socketPath, service, now: () => 1_000 });
+    if (!started.ok) throw new Error(started.error.message);
+    try {
+      const port = createApprovalBrokerExecutionPort({ socketPath });
+      await expect(port.executeApproved('ap-1', frozenAction, attempt, 1_000, targetState))
+        .resolves.toEqual({ ok: true });
+      expect(log.consumed).toEqual([{
+        approvalId: 'ap-1',
+        actionFingerprint: computeApprovalActionFingerprint(frozenAction),
+        attempt,
+        targetState,
+        now: 1_000,
+      }]);
+    } finally {
+      await started.value.close();
+    }
+
+    const drifted = stubService({ consume: async () => ({ ok: false, reason: 'target-drift' }) });
+    const second = await startApprovalBrokerServer({ socketPath, service: drifted.service, now: () => 1_000 });
+    if (!second.ok) throw new Error(second.error.message);
+    try {
+      await expect(createApprovalBrokerExecutionPort({ socketPath })
+        .executeApproved('ap-1', frozenAction, attempt, 1_000, targetState))
+        .resolves.toEqual({ ok: false, reason: 'target-drift', invalidated: true });
+    } finally {
+      await second.value.close();
     }
   });
 
@@ -1652,6 +1795,7 @@ describe('startApprovalBrokerServer peer authentication', () => {
       const created = await callApprovalBroker(socketPath, {
         op: 'create',
         version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        targetStateRequired: false,
         workspaceId: 'ws-1',
         category: 'DESTRUCTIVE_FILE',
         frozenAction: { tool: 'delete' },

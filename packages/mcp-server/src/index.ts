@@ -18,6 +18,7 @@ export * from './stdio.js';
 export * from './trusted-host-approval.js';
 export * from './cross-client-host-approval.js';
 export * from './tool-registry.js';
+export * from './approval-target-state.js';
 export * from './tool-delivery-contract.js';
 export * from './mutation-policy.js';
 export * from './mutate-gate.js';

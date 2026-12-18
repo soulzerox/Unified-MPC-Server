@@ -172,8 +172,10 @@ For each extracted path, sorted by canonical path string:
 
 ### `git` document
 
-For tools classified `DESTRUCTIVE_GIT` (and any read/write Git action whose
-scope names a repository):
+For mutation actions (`mutationKind !== 'read'`) whose extracted target is a
+Git repository, including tools classified `DESTRUCTIVE_GIT` and command tools
+that invoke Git. Read-only actions do not capture target state: they store
+`targetStateRequired: false` and no digest.
 
 ```json
 {
@@ -242,7 +244,10 @@ New records always set `targetStateRequired`; `true` requires a valid
 It survives round-trip validation in `approval-request.ts` under these
 fail-closed bounds (`version === 1`, known algorithm/kind, `sha256:<64 hex>`
 digest; invalid combinations refuse the record). The SQLite approval repository
-adds nullable `target_state_required INTEGER` and `target_state_json` columns.
+adds nullable `target_state_required INTEGER` and `target_state_json` columns
+and includes both in the create-replay equality (`sameFrozenRecord`), so a
+retried create with the same id and a changed target state is refused instead
+of replaying the old stored digest.
 Old rows read back with both fields `undefined`; no backfill guesses a digest.
 
 This is a broker protocol change, so **version 4**:
@@ -321,13 +326,23 @@ event sink keeps the existing swallowed-event rule: the cancellation and
 refusal stand; the event is dropped. If `invalidated` is false, no duplicate
 `cancelled` event is emitted.
 
-The runtime reply carries `target-drift`; it surfaces "approval invalidated:
-target changed" and requests a fresh approval with the new analysis.
+The broker protocol adds `'target-drift'` to `ApprovalBrokerRefusalReason`,
+the response parser allowlist (`APPROVAL_BROKER_REFUSAL_REASONS`) and
+`BROKER_CONSUME_REASONS`; without all three the response parser would reject
+the broker reply and the runtime port would collapse it to `store-failed`.
+The broker only returns `target-drift` after atomic invalidation, so the
+runtime execution port maps it back to the discriminated gate result
+`{ ok: false, reason: 'target-drift', invalidated: true }`. The runtime reply
+carries `target-drift`; it surfaces "approval invalidated: target changed" and
+requests a fresh approval with the new analysis.
 
-`ApprovalExecutionPort.executeApproved` gains the presented target state:
-`executeApproved(approvalId, frozenAction, attempt, targetState, now)` (`targetState`
-optional). `createApprovalBrokerExecutionPort` forwards it on the `consume`
-line. The local `ApprovalRequestService.executeApproved` path forwards it to
+`ApprovalExecutionPort.executeApproved` appends the presented target state as
+an optional fifth argument:
+`executeApproved(approvalId, frozenAction, attempt, now, targetState?)`. This
+preserves the existing four-argument contract and is expressible in TypeScript
+(an optional argument followed by a required `now` would not be).
+`createApprovalBrokerExecutionPort` forwards it on the `consume` line. The local
+`ApprovalRequestService.executeApproved` path forwards it to
 `consumeApprovalForExecution`, which compares the stored requirement/digest with
 the presented plain values and invokes the atomic invalidation on drift. The
 permissions package remains free of I/O and path extraction.
@@ -352,9 +367,12 @@ same helper:
 - **spend side:** in `invokeApproved`, after the existing routed-input and
   policy checks and immediately before `port.executeApproved(...)`, recompute
   from the same tool/input/workspace facts and pass the result. A
-  `computeTargetStateDigest` failure at spend time maps to `target-drift`
-  (fail closed) rather than `store-failed`, so the message tells the user the
-  target could not be verified.
+  `computeTargetStateDigest` failure at spend time must still invalidate the
+  grant atomically: the registry presents a structurally valid, unpredictable
+  (random 256-bit) non-matching sentinel digest through the port so the gate
+  refuses `target-drift` and runs `cancelApprovedForTargetDrift`, rather than
+  mapping before the port and skipping invalidation. Randomness prevents a
+  caller-chosen stored digest from colliding with the sentinel.
 - The shared helper lives next to `approval-analysis.ts` (new
   `approval-target-state.ts`), calls `extractApprovalTargetPaths` for targets
   and reads only those already-validated paths with the existing scan caps. It

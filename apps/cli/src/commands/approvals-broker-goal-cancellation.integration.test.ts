@@ -101,6 +101,7 @@ describe('broker-created goal-bound approvals (#19 §13)', () => {
         const response = await answerApprovalBrokerLine(JSON.stringify({
           op: 'create',
           version: APPROVAL_BROKER_PROTOCOL_VERSION,
+          targetStateRequired: false,
           workspaceId,
           goalId: targetGoalId,
           category: 'DESTRUCTIVE_FILE',

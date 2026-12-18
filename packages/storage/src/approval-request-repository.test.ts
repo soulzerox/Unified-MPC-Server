@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import type { ApprovalRequestRecord } from '@unified-mpc/domain';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  APPROVAL_TARGET_STATE_ALGORITHM,
+  type ApprovalRequestRecord,
+  type ApprovalTargetState,
+} from '@unified-mpc/domain';
 import { MAX_PENDING_APPROVAL_IDS } from '@unified-mpc/domain';
 import { SqliteDatabase } from './database.js';
 import { SqliteApprovalRequestRepository } from './approval-request-repository.js';
 import { SqliteWorkspaceRepository } from './workspace-repository.js';
+import { APPROVAL_REQUEST_MIGRATION_SQL } from './migrations/approval-request-migration.js';
+import { APPROVAL_REQUEST_ANALYSIS_MIGRATION_SQL } from './migrations/approval-request-analysis-migration.js';
+import { APPROVAL_REQUEST_TARGET_STATE_MIGRATION_SQL } from './migrations/approval-request-target-state-migration.js';
 
 const WORKSPACE = 'ws-approval-1';
 const NOW = 1_780_000_000_000;
@@ -330,5 +338,112 @@ describe('SqliteApprovalRequestRepository (#19)', () => {
     await expect(repository.createPending(requestRecord({
       reversibility: { recovery: 'Run the build.', summary: 'Generated output can be rebuilt.', canUndo: false },
     }))).resolves.toBe(true);
+  });
+
+  it('persists, replays and decodes target-state binding (#19 §14)', async (): Promise<void> => {
+    const { repository } = await setup();
+    const targetState: ApprovalTargetState = {
+      version: 1,
+      algorithm: APPROVAL_TARGET_STATE_ALGORITHM,
+      digest: `sha256:${'d'.repeat(64)}`,
+      kind: 'composite',
+    };
+    const bound = requestRecord({ targetStateRequired: true, targetState });
+    await expect(repository.createPending(bound)).resolves.toBe(true);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({
+      targetStateRequired: true,
+      targetState,
+    });
+    // Same record replays; a different digest or kind is a different frozen record.
+    await expect(repository.createPending(bound)).resolves.toBe(true);
+    await expect(repository.createPending(requestRecord({
+      targetStateRequired: true,
+      targetState: { ...targetState, digest: `sha256:${'e'.repeat(64)}` },
+    }))).resolves.toBe(false);
+    await expect(repository.createPending(requestRecord({
+      targetStateRequired: true,
+      targetState: { ...targetState, kind: 'git' },
+    }))).resolves.toBe(false);
+    await expect(repository.createPending(requestRecord({ targetStateRequired: false }))).resolves.toBe(false);
+    expect((await repository.getById('ap-1'))?.targetState?.digest).toBe(targetState.digest);
+
+    await expect(repository.createPending(requestRecord({ id: 'ap-2', targetStateRequired: false })))
+      .resolves.toBe(true);
+    const notRequired = await repository.getById('ap-2');
+    expect(notRequired?.targetStateRequired).toBe(false);
+    expect(notRequired).not.toHaveProperty('targetState');
+
+    // Legacy rows with both columns null decode as absent, not malformed.
+    await expect(repository.createPending(requestRecord({ id: 'ap-3' }))).resolves.toBe(true);
+    const legacy = await repository.getById('ap-3');
+    expect(legacy).not.toHaveProperty('targetStateRequired');
+    expect(legacy).not.toHaveProperty('targetState');
+  });
+
+  it('migration 061 adds nullable target-state columns leaving legacy rows null', () => {
+    const conn = new DatabaseSync(':memory:');
+    try {
+      conn.exec('CREATE TABLE workspaces (id TEXT PRIMARY KEY NOT NULL);');
+      conn.prepare('INSERT INTO workspaces (id) VALUES (?)').run(WORKSPACE);
+      conn.exec(APPROVAL_REQUEST_MIGRATION_SQL);
+      conn.exec(APPROVAL_REQUEST_ANALYSIS_MIGRATION_SQL);
+      conn.exec(APPROVAL_REQUEST_TARGET_STATE_MIGRATION_SQL);
+      const columns = conn.prepare('PRAGMA table_info(approval_requests)').all()
+        .map((row) => row as { name: string; notnull: number });
+      const targetRequired = columns.find((column) => column.name === 'target_state_required');
+      const targetJson = columns.find((column) => column.name === 'target_state_json');
+      expect(targetRequired?.notnull).toBe(0);
+      expect(targetJson?.notnull).toBe(0);
+      conn.prepare(`
+        INSERT INTO approval_requests (
+          id, workspace_id, category, frozen_action_json, action_fingerprint, scope_json,
+          effect_summary, consequence_summary, decline_effect, created_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        'legacy', WORKSPACE, 'DESTRUCTIVE_FILE', '{}', FINGERPRINT, '{}',
+        'summary', 'consequence', 'decline', NOW, NOW + 1,
+      );
+      const row = conn.prepare(
+        'SELECT target_state_required, target_state_json FROM approval_requests WHERE id = ?',
+      ).get('legacy') as { target_state_required: unknown; target_state_json: unknown };
+      expect(row.target_state_required).toBeNull();
+      expect(row.target_state_json).toBeNull();
+    } finally {
+      conn.close();
+    }
+  });
+
+  it('atomically cancels only an approved matching row for target drift', async (): Promise<void> => {
+    const { repository } = await setup();
+    await expect(repository.cancelApprovedForTargetDrift?.('missing', FINGERPRINT, NOW + 5))
+      .resolves.toBe(false);
+    await expect(repository.cancelApprovedForTargetDrift?.('ap-1', 'bad', NOW + 5))
+      .resolves.toBe(false);
+
+    await repository.createPending(requestRecord());
+    await expect(repository.cancelApprovedForTargetDrift?.('ap-1', FINGERPRINT, NOW + 5))
+      .resolves.toBe(false);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'pending' });
+
+    await repository.decide('ap-1', 'approved', NOW + 1);
+    await expect(repository.cancelApprovedForTargetDrift?.('ap-1', OTHER_FINGERPRINT, NOW + 5))
+      .resolves.toBe(false);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({ state: 'approved' });
+    await expect(repository.cancelApprovedForTargetDrift?.('ap-1', FINGERPRINT, NOW + 5))
+      .resolves.toBe(true);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({
+      state: 'cancelled',
+      decidedAt: NOW + 1,
+      consumedAt: null,
+    });
+    await expect(repository.cancelApprovedForTargetDrift?.('ap-1', FINGERPRINT, NOW + 6))
+      .resolves.toBe(false);
+
+    await repository.createPending(requestRecord({ id: 'ap-2' }));
+    await repository.decide('ap-2', 'approved', NOW + 1);
+    await expect(repository.consume('ap-2', FINGERPRINT, NOW + 2)).resolves.toBe(true);
+    await expect(repository.cancelApprovedForTargetDrift?.('ap-2', FINGERPRINT, NOW + 5))
+      .resolves.toBe(false);
+    await expect(repository.getById('ap-2')).resolves.toMatchObject({ state: 'consumed' });
   });
 });

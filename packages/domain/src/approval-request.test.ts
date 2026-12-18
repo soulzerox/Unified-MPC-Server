@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  APPROVAL_TARGET_STATE_ALGORITHM,
   canonicalJsonStringify,
   computeApprovalActionFingerprint,
+  isApprovalTargetState,
   MAX_CANONICAL_JSON_DEPTH,
   isActionFingerprint,
   isValidApprovalRequestRecord,
   type ApprovalRequestRecord,
+  type ApprovalTargetState,
 } from './approval-request.js';
 
 const FINGERPRINT = `sha256:${'a'.repeat(64)}`;
@@ -121,6 +124,50 @@ describe('approval request record (#19)', () => {
     ]) {
       expect(isValidApprovalRequestRecord(bad)).toBe(false);
     }
+  });
+});
+
+describe('approval target-state binding (#19 §14)', () => {
+  const targetState: ApprovalTargetState = {
+    version: 1,
+    algorithm: APPROVAL_TARGET_STATE_ALGORITHM,
+    digest: `sha256:${'c'.repeat(64)}`,
+    kind: 'filesystem',
+  };
+
+  it('round-trips required/not-required records and accepts legacy absence', () => {
+    expect(isValidApprovalRequestRecord(record({ targetStateRequired: true, targetState }))).toBe(true);
+    expect(isValidApprovalRequestRecord(record({ targetStateRequired: false }))).toBe(true);
+    expect(isValidApprovalRequestRecord(record())).toBe(true);
+    for (const kind of ['filesystem', 'git', 'composite'] as const) {
+      expect(isApprovalTargetState({ ...targetState, kind })).toBe(true);
+    }
+  });
+
+  it('refuses malformed target state and inconsistent required/state combinations', () => {
+    for (const badState of [
+      null,
+      [],
+      'state',
+      { ...targetState, extra: true },
+      { ...targetState, version: 2 },
+      { ...targetState, algorithm: 'other' },
+      { ...targetState, digest: 'sha256:short' },
+      { ...targetState, digest: `sha256:${'C'.repeat(64)}` },
+      { ...targetState, kind: 'unknown' },
+      Object.assign(Object.create({ kind: 'git' }), { ...targetState }),
+    ]) {
+      expect(isApprovalTargetState(badState)).toBe(false);
+      expect(isValidApprovalRequestRecord(record({
+        targetStateRequired: true,
+        targetState: badState as never,
+      }))).toBe(false);
+    }
+    expect(isValidApprovalRequestRecord(record({ targetStateRequired: true }))).toBe(false);
+    expect(isValidApprovalRequestRecord(record({ targetStateRequired: false, targetState }))).toBe(false);
+    expect(isValidApprovalRequestRecord(record({ targetStateRequired: 'yes' as never, targetState }))).toBe(false);
+    expect(isValidApprovalRequestRecord(record({ targetStateRequired: 'yes' as never }))).toBe(false);
+    expect(isValidApprovalRequestRecord(record({ targetState }))).toBe(false);
   });
 });
 

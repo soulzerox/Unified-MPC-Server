@@ -1,6 +1,7 @@
 import {
   canonicalJsonStringify,
   isActionFingerprint,
+  isApprovalTargetState,
   isValidApprovalRequestRecord,
   MAX_APPROVAL_BLAST_RADIUS_ENTRIES,
   MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH,
@@ -17,6 +18,7 @@ import {
   type ApprovalRequestStorePort,
   type ApprovalReversibility,
   type ApprovalRiskCategory,
+  type ApprovalTargetState,
   type StoredApprovalRequest,
 } from '@unified-mpc/domain';
 import type { SqliteDatabase } from './database.js';
@@ -36,6 +38,8 @@ interface ApprovalRequestRow {
   frozen_action_json: string;
   action_fingerprint: string;
   scope_json: string;
+  target_state_required: number | null;
+  target_state_json: string | null;
   agent_rationale: string | null;
   effect_summary: string;
   consequence_summary: string;
@@ -53,7 +57,8 @@ interface ApprovalRequestRow {
 
 const APPROVAL_REQUEST_COLUMNS = `
   id, workspace_id, goal_id, category, frozen_action_json, action_fingerprint,
-  scope_json, agent_rationale, effect_summary, consequence_summary, decline_effect,
+  scope_json, target_state_required, target_state_json,
+  agent_rationale, effect_summary, consequence_summary, decline_effect,
   blast_radius_json, reversibility_json, safeguards_json,
   uncertainty_json, created_at, expires_at, state, decided_at, consumed_at
 `;
@@ -119,7 +124,22 @@ function parseReversibility(raw: string | null): ApprovalReversibility | undefin
   }
 }
 
+function parseTargetState(raw: string | null): ApprovalTargetState | undefined {
+  if (raw === null) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isApprovalTargetState(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function encodedTargetState(value: ApprovalTargetState | undefined): string | null {
+  return value === undefined ? null : canonicalJsonStringify(value);
+}
+
 function toStored(row: ApprovalRequestRow): StoredApprovalRequest {
+  const targetState = parseTargetState(row.target_state_json);
   const uncertainty = parseStringList(row.uncertainty_json, MAX_APPROVAL_UNCERTAINTY_ENTRIES, MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH);
   const blastRadius = parseStringList(
     row.blast_radius_json, MAX_APPROVAL_BLAST_RADIUS_ENTRIES, MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH,
@@ -136,6 +156,10 @@ function toStored(row: ApprovalRequestRow): StoredApprovalRequest {
     frozenActionJson: row.frozen_action_json,
     actionFingerprint: row.action_fingerprint,
     scopeJson: row.scope_json,
+    ...(row.target_state_required === null
+      ? {}
+      : { targetStateRequired: row.target_state_required !== 0 }),
+    ...(targetState === undefined ? {} : { targetState }),
     ...(row.agent_rationale === null ? {} : { agentRationale: row.agent_rationale }),
     effectSummary: row.effect_summary,
     consequenceSummary: row.consequence_summary,
@@ -173,6 +197,10 @@ function sameFrozenRecord(row: ApprovalRequestRow, record: ApprovalRequestRecord
     && row.frozen_action_json === record.frozenActionJson
     && row.action_fingerprint === record.actionFingerprint
     && row.scope_json === record.scopeJson
+    && row.target_state_required === (record.targetStateRequired === undefined
+      ? null
+      : record.targetStateRequired ? 1 : 0)
+    && row.target_state_json === encodedTargetState(record.targetState)
     && row.agent_rationale === (record.agentRationale ?? null)
     && row.effect_summary === record.effectSummary
     && row.consequence_summary === record.consequenceSummary
@@ -238,13 +266,16 @@ export class SqliteApprovalRequestRepository implements ApprovalRequestStorePort
       const inserted = conn.prepare(`
         INSERT INTO approval_requests (
           id, workspace_id, goal_id, category, frozen_action_json, action_fingerprint,
-          scope_json, agent_rationale, effect_summary, consequence_summary, decline_effect,
+          scope_json, target_state_required, target_state_json,
+          agent_rationale, effect_summary, consequence_summary, decline_effect,
           blast_radius_json, reversibility_json, safeguards_json,
           uncertainty_json, created_at, expires_at, state, decided_at, consumed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL)
       `).run(
         record.id, record.workspaceId, record.goalId ?? null, record.category,
         record.frozenActionJson, record.actionFingerprint, record.scopeJson,
+        record.targetStateRequired === undefined ? null : record.targetStateRequired ? 1 : 0,
+        encodedTargetState(record.targetState),
         record.agentRationale ?? null, record.effectSummary, record.consequenceSummary,
         record.declineEffect,
         encodedList(record.blastRadius),
@@ -322,6 +353,35 @@ export class SqliteApprovalRequestRepository implements ApprovalRequestStorePort
         WHERE id = ? AND workspace_id = ? AND consumed_at IS NULL
           AND (state = 'approved' OR (state = 'pending' AND expires_at > ?))
       `).run(now, id, workspaceId, now);
+      const ok = Number(cancelled.changes) === 1;
+      conn.exec(ok ? 'COMMIT;' : 'ROLLBACK;');
+      return ok;
+    } catch (error) {
+      conn.exec('ROLLBACK;');
+      throw error;
+    }
+  }
+
+  /**
+   * Atomically invalidates one `approved`, unconsumed row whose action
+   * fingerprint matches after spend-time target-state drift was observed (#19
+   * §14). True only when the row transitioned to `cancelled`; a racing spender
+   * that consumed first leaves it false.
+   */
+  public async cancelApprovedForTargetDrift(
+    id: string,
+    actionFingerprint: string,
+    now: number,
+  ): Promise<boolean> {
+    if (!isBoundedId(id) || !isActionFingerprint(actionFingerprint) || !validNow(now)) return false;
+    const conn = this.database.connection;
+    conn.exec('BEGIN IMMEDIATE;');
+    try {
+      const cancelled = conn.prepare(`
+        UPDATE approval_requests
+        SET state = 'cancelled', decided_at = COALESCE(decided_at, ?)
+        WHERE id = ? AND action_fingerprint = ? AND state = 'approved' AND consumed_at IS NULL
+      `).run(now, id, actionFingerprint);
       const ok = Number(cancelled.changes) === 1;
       conn.exec(ok ? 'COMMIT;' : 'ROLLBACK;');
       return ok;

@@ -1,7 +1,10 @@
 import {
+  canonicalJsonStringify,
   isActionFingerprint,
+  isApprovalTargetState,
   isValidApprovalRequestRecord,
   type ApprovalRequestStorePort,
+  type ApprovalTargetState,
 } from '@unified-mpc/domain';
 import {
   isWithinApprovedScope,
@@ -34,16 +37,20 @@ export type ApprovalExecutionFailureReason =
   | 'not-found'
   | 'not-approved'
   | 'fingerprint-mismatch'
+  | 'target-drift'
   | 'store-failed';
 
 export type ApprovalExecutionResult =
   | { readonly ok: true }
-  | { readonly ok: false; readonly reason: ApprovalExecutionFailureReason };
+  | { readonly ok: false; readonly reason: 'target-drift'; readonly invalidated: boolean }
+  | { readonly ok: false; readonly reason: Exclude<ApprovalExecutionFailureReason, 'target-drift'> };
 
 export interface ApprovalExecutionInput {
   readonly approvalId: string;
   readonly actionFingerprint: string;
   readonly attempt: PolicyRequest;
+  /** Spend-time target-state digest (#19 §14); compared with the stored binding when required. */
+  readonly targetState?: ApprovalTargetState;
   readonly now: number;
 }
 
@@ -74,7 +81,11 @@ export async function consumeApprovalForExecution(
     return { ok: false, reason: 'store-failed' };
   }
   if (stored === null || stored === undefined) return { ok: false, reason: 'not-found' };
-  if (!isValidApprovalRequestRecord(stored) || stored.id !== input.approvalId) {
+  // Target-state binding is checked after the action/scope guards so a
+  // tampered or legacy binding is classified as drift rather than bypassing
+  // the ordered refusal path. Validate every other stored field now.
+  const { targetStateRequired: _required, targetState: _state, ...baseRecord } = stored;
+  if (!isValidApprovalRequestRecord(baseRecord) || stored.id !== input.approvalId) {
     return { ok: false, reason: 'malformed-request' };
   }
   if (stored.state !== 'approved' || stored.consumedAt !== null || stored.expiresAt <= input.now) {
@@ -105,6 +116,20 @@ export async function consumeApprovalForExecution(
   const containment = isWithinApprovedScope(approvedScope, input.attempt);
   if (!containment.ok) return containment;
 
+  // #19 §14 target-state binding, after the action/scope checks and before the
+  // atomic spend. A legacy row (pre-v4), a digest that differs, or a digest
+  // presented when none was required is drift; the approved grant is
+  // atomically invalidated so it cannot be replayed if the target reverts.
+  const binding = stored.targetStateRequired;
+  const drift = binding === undefined
+    || typeof binding !== 'boolean'
+    || (binding === false
+      ? stored.targetState !== undefined || input.targetState !== undefined
+      : !isApprovalTargetState(stored.targetState)
+        || !isApprovalTargetState(input.targetState)
+        || canonicalJsonStringify(input.targetState) !== canonicalJsonStringify(stored.targetState));
+  if (drift) return refuseTargetDrift(store, input);
+
   let consumed = false;
   try {
     consumed = await store.consume(input.approvalId, input.actionFingerprint, input.now);
@@ -112,4 +137,25 @@ export async function consumeApprovalForExecution(
     return { ok: false, reason: 'store-failed' };
   }
   return consumed === true ? { ok: true } : { ok: false, reason: 'not-approved' };
+}
+
+async function refuseTargetDrift(
+  store: ApprovalRequestStorePort,
+  input: ApprovalExecutionInput,
+): Promise<ApprovalExecutionResult> {
+  if (typeof store.cancelApprovedForTargetDrift !== 'function') {
+    return { ok: false, reason: 'store-failed' };
+  }
+  let invalidated = false;
+  try {
+    invalidated = (await store.cancelApprovedForTargetDrift(
+      input.approvalId,
+      input.actionFingerprint,
+      input.now,
+    )) === true;
+  } catch {
+    return { ok: false, reason: 'store-failed' };
+  }
+  if (!invalidated) return { ok: false, reason: 'not-approved' };
+  return { ok: false, reason: 'target-drift', invalidated: true };
 }

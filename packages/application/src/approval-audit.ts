@@ -42,7 +42,7 @@ export function createApprovalAuditEventSink(
         ...(event.goalId === undefined ? {} : { goalId: event.goalId }),
         category: event.category,
         actionFingerprint: event.actionFingerprint,
-        resultCode: event.type.toUpperCase(),
+        resultCode: event.reason === undefined ? event.type.toUpperCase() : `${event.type.toUpperCase()}:${event.reason}`,
       };
       await audit.recordApproval(input);
     },

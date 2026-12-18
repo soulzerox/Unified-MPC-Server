@@ -2,8 +2,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ApprovalRequestService } from '@unified-mpc/application';
-import { canonicalJsonStringify, fingerprintCanonicalJson } from '@unified-mpc/domain';
+import { ApprovalRequestService, type ApprovalLifecycleEvent } from '@unified-mpc/application';
+import {
+  APPROVAL_TARGET_STATE_ALGORITHM,
+  canonicalJsonStringify,
+  fingerprintCanonicalJson,
+  type ApprovalTargetState,
+} from '@unified-mpc/domain';
 import type { PolicyRequest } from '@unified-mpc/permissions';
 import {
   SqliteApprovalRequestRepository,
@@ -14,6 +19,7 @@ import {
   APPROVAL_BROKER_PROTOCOL_VERSION,
   answerApprovalBrokerLine,
   createApprovalBrokerService,
+  type ApprovalBrokerResponse,
   type ApprovalBrokerService,
 } from './approvals-broker.js';
 
@@ -39,7 +45,8 @@ interface Harness {
   readonly broker: ApprovalBrokerService;
   readonly service: ApprovalRequestService;
   readonly approvals: SqliteApprovalRequestRepository;
-  readonly create: (target: string, ttlMs?: number) => Promise<{
+  readonly events: ApprovalLifecycleEvent[];
+  readonly create: (target: string, ttlMs?: number, targetState?: ApprovalTargetState) => Promise<{
     readonly approvalId: string;
     readonly expiresAt: number;
     readonly fingerprint: string;
@@ -62,7 +69,10 @@ async function createHarness(): Promise<Harness> {
     createdAt: '2026-12-17T00:00:00.000Z',
   });
   const approvals = new SqliteApprovalRequestRepository(database);
-  const service = new ApprovalRequestService(approvals);
+  const events: ApprovalLifecycleEvent[] = [];
+  const service = new ApprovalRequestService(approvals, {
+    eventSink: { record(event): void { events.push(event); } },
+  });
   const broker = createApprovalBrokerService({
     getApprovalService: () => service,
     operatorCredential: () => null,
@@ -72,12 +82,16 @@ async function createHarness(): Promise<Harness> {
     broker,
     service,
     approvals,
+    events,
     nowMs,
-    async create(target: string, ttlMs?: number) {
+    async create(target: string, ttlMs?: number, targetState?: ApprovalTargetState) {
       const frozenAction = frozenActionFor(target);
       const response = await answerApprovalBrokerLine(JSON.stringify({
         op: 'create',
         version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        ...(targetState === undefined
+          ? { targetStateRequired: false }
+          : { targetStateRequired: true, targetState }),
         workspaceId,
         category: 'DESTRUCTIVE_FILE',
         frozenAction,
@@ -227,6 +241,137 @@ describe('broker-created grant invalidation (#1308 / #19)', () => {
         harness.nowMs + 11,
       );
       expect(again).toEqual({ ok: false, reason: 'not-approved' });
+    } finally {
+      harness.close();
+    }
+  });
+
+  it('spends an approved target-state binding once and invalidates changed or missing state with one cancelled event', async () => {
+    const harness = await createHarness();
+    try {
+      const targetState: ApprovalTargetState = {
+        version: 1,
+        algorithm: APPROVAL_TARGET_STATE_ALGORITHM,
+        digest: `sha256:${'c'.repeat(64)}`,
+        kind: 'filesystem',
+      };
+      const changed: ApprovalTargetState = { ...targetState, digest: `sha256:${'d'.repeat(64)}` };
+      const target = 'dist/target-bound.js';
+      const attempt = {
+        principal: { kind: 'client', id: 'broker-grant-test-client' },
+        action: 'delete',
+        resource: { kind: 'file', id: target },
+        context: { workspaceId },
+      };
+      const consume = async (
+        approvalId: string,
+        actionFingerprint: string,
+        presented?: ApprovalTargetState,
+        now = harness.nowMs + 10,
+      ): Promise<ApprovalBrokerResponse> => answerApprovalBrokerLine(JSON.stringify({
+        op: 'consume',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        approvalId,
+        actionFingerprint,
+        attempt,
+        ...(presented === undefined ? {} : { targetState: presented }),
+      }), harness.broker, now);
+
+      const first = await harness.create(target, undefined, targetState);
+      await harness.approve(first.approvalId, first.fingerprint, harness.nowMs);
+      harness.events.length = 0;
+      await expect(consume(first.approvalId, first.fingerprint, changed))
+        .resolves.toEqual({ ok: false, reason: 'target-drift' });
+      expect((await harness.approvals.getById(first.approvalId))?.state).toBe('cancelled');
+      expect(harness.events).toEqual([expect.objectContaining({
+        type: 'cancelled',
+        approvalId: first.approvalId,
+        reason: 'target-drift',
+      })]);
+      harness.events.length = 0;
+      await expect(consume(first.approvalId, first.fingerprint, targetState))
+        .resolves.toEqual({ ok: false, reason: 'not-approved' });
+      expect(harness.events).toEqual([]);
+
+      const second = await harness.create(target, undefined, targetState);
+      await harness.approve(second.approvalId, second.fingerprint, harness.nowMs);
+      await expect(consume(second.approvalId, second.fingerprint, targetState))
+        .resolves.toEqual({ ok: true, op: 'consume' });
+      expect((await harness.approvals.getById(second.approvalId))?.state).toBe('consumed');
+      await expect(consume(second.approvalId, second.fingerprint, targetState, harness.nowMs + 11))
+        .resolves.toEqual({ ok: false, reason: 'not-approved' });
+
+      const third = await harness.create(target, undefined, targetState);
+      await harness.approve(third.approvalId, third.fingerprint, harness.nowMs);
+      harness.events.length = 0;
+      await expect(consume(third.approvalId, third.fingerprint))
+        .resolves.toEqual({ ok: false, reason: 'target-drift' });
+      expect((await harness.approvals.getById(third.approvalId))?.state).toBe('cancelled');
+      expect(harness.events).toHaveLength(1);
+      expect(harness.events[0]).toMatchObject({ type: 'cancelled', reason: 'target-drift' });
+    } finally {
+      harness.close();
+    }
+  });
+
+  it('refuses a legacy approved record as target drift and atomically cancels it', async () => {
+    const harness = await createHarness();
+    try {
+      const target = 'dist/legacy.js';
+      const frozenAction = frozenActionFor(target);
+      const frozenActionJson = canonicalJsonStringify(frozenAction);
+      const fingerprint = fingerprintCanonicalJson(frozenActionJson);
+      await expect(harness.approvals.createPending({
+        id: 'legacy-broker-grant',
+        workspaceId,
+        category: 'DESTRUCTIVE_FILE',
+        frozenActionJson,
+        actionFingerprint: fingerprint,
+        scopeJson: canonicalJsonStringify(scopeFor(target)),
+        effectSummary: 'Legacy grant.',
+        consequenceSummary: 'Legacy effect.',
+        declineEffect: 'Nothing changes.',
+        createdAt: harness.nowMs,
+        expiresAt: harness.nowMs + 60_000,
+      })).resolves.toBe(true);
+      await expect(harness.approvals.decide('legacy-broker-grant', 'approved', harness.nowMs)).resolves.toBe(true);
+      const consumed = await answerApprovalBrokerLine(JSON.stringify({
+        op: 'consume',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        approvalId: 'legacy-broker-grant',
+        actionFingerprint: fingerprint,
+        attempt: scopeFor(target),
+      }), harness.broker, harness.nowMs + 10);
+      expect(consumed).toEqual({ ok: false, reason: 'target-drift' });
+      expect((await harness.approvals.getById('legacy-broker-grant'))?.state).toBe('cancelled');
+    } finally {
+      harness.close();
+    }
+  });
+
+  it('never renders the target-state digest in pending, history or decision previews', async () => {
+    const harness = await createHarness();
+    try {
+      const targetState: ApprovalTargetState = {
+        version: 1,
+        algorithm: APPROVAL_TARGET_STATE_ALGORITHM,
+        digest: `sha256:${'f'.repeat(64)}`,
+        kind: 'git',
+      };
+      const request = await harness.create('dist/private-digest.js', undefined, targetState);
+      const pending = await harness.broker.listPending({ workspaceId, now: harness.nowMs });
+      const history = await harness.broker.history({ workspaceId, now: harness.nowMs });
+      await harness.approve(request.approvalId, request.fingerprint, harness.nowMs);
+      const decidedHistory = await harness.broker.history({ workspaceId, now: harness.nowMs });
+      const preview = await harness.broker.inspectDecision({
+        approvalId: request.approvalId,
+        actionFingerprint: request.fingerprint,
+        now: harness.nowMs,
+      });
+      const rendered = JSON.stringify({ pending, history, decidedHistory, preview });
+      expect(rendered).not.toContain(targetState.digest);
+      expect(rendered).not.toContain(targetState.digest.slice('sha256:'.length));
+      expect(rendered).not.toContain('targetState');
     } finally {
       harness.close();
     }

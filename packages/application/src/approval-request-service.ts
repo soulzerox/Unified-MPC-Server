@@ -3,6 +3,7 @@ import {
   computeApprovalActionFingerprint,
   fingerprintCanonicalJson,
   isActionFingerprint,
+  isApprovalTargetState,
   isValidApprovalRequestRecord,
   MAX_APPROVAL_HISTORY_ENTRIES,
   parseApprovalDecisionReply,
@@ -14,6 +15,7 @@ import {
   type ApprovalRequestStorePort,
   type ApprovalReversibility,
   type ApprovalRiskCategory,
+  type ApprovalTargetState,
   type GoalStatus,
   type StoredApprovalRequest,
 } from '@unified-mpc/domain';
@@ -59,6 +61,9 @@ export interface CreateApprovalRequestInput {
   readonly reversibility?: ApprovalReversibility;
   readonly safeguards?: readonly string[];
   readonly uncertainty?: readonly string[];
+  /** #19 §14: whether the target-state digest is required at spend; new requests always set it. */
+  readonly targetStateRequired?: boolean;
+  readonly targetState?: ApprovalTargetState;
   readonly now: number;
   readonly ttlMs: number;
 }
@@ -89,6 +94,8 @@ export type ApprovalLifecycleEvent = {
   readonly goalId?: string;
   readonly category: ApprovalRiskCategory;
   readonly actionFingerprint: string;
+  /** Bounded cancellation reason for target-state drift (#19 §14); absent otherwise. */
+  readonly reason?: 'target-drift';
 };
 
 /** Audit sink for lifecycle facts. A failing sink never changes a lifecycle outcome. */
@@ -284,6 +291,11 @@ export class ApprovalRequestService {
     if (!Number.isSafeInteger(input.ttlMs) || input.ttlMs < 1 || input.ttlMs > MAX_APPROVAL_TTL_MS) return null;
     const expiresAt = input.now + input.ttlMs;
     if (!Number.isSafeInteger(expiresAt)) return null;
+    const targetStateRequired = input.targetStateRequired ?? false;
+    if (typeof targetStateRequired !== 'boolean') return null;
+    if (targetStateRequired
+      ? !isApprovalTargetState(input.targetState)
+      : input.targetState !== undefined) return null;
     let record: ApprovalRequestRecord;
     try {
       const frozenActionJson = canonicalJsonStringify(input.frozenAction);
@@ -295,6 +307,8 @@ export class ApprovalRequestService {
         frozenActionJson,
         actionFingerprint: fingerprintCanonicalJson(frozenActionJson),
         scopeJson: canonicalJsonStringify(input.scope),
+        targetStateRequired,
+        ...(input.targetState === undefined ? {} : { targetState: input.targetState }),
         ...(input.agentRationale === undefined ? {} : { agentRationale: input.agentRationale }),
         effectSummary: input.effectSummary,
         consequenceSummary: input.consequenceSummary,
@@ -677,6 +691,7 @@ export class ApprovalRequestService {
     frozenAction: unknown,
     attempt: PolicyRequest,
     now: number,
+    targetState?: ApprovalTargetState,
   ): Promise<ApprovalExecutionResult> {
     let actionFingerprint: string;
     try {
@@ -709,11 +724,15 @@ export class ApprovalRequestService {
       approvalId,
       actionFingerprint,
       attempt,
+      ...(targetState === undefined ? {} : { targetState }),
       now,
     });
     if (result.ok) {
       const record = await this.readRecord(approvalId);
       if (record !== undefined) await this.emitRecordEvent('consumed', record, now);
+    } else if (result.reason === 'target-drift' && result.invalidated) {
+      const record = await this.readRecord(approvalId);
+      if (record !== undefined) await this.emitRecordEvent('cancelled', record, now, 'target-drift');
     }
     return result;
   }
@@ -729,6 +748,7 @@ export class ApprovalRequestService {
     readonly approvalId: string;
     readonly actionFingerprint: string;
     readonly attempt: PolicyRequest;
+    readonly targetState?: ApprovalTargetState;
     readonly now: number;
   }): Promise<ApprovalExecutionResult> {
     if (input === null || typeof input !== 'object') return { ok: false, reason: 'malformed-request' };
@@ -736,11 +756,15 @@ export class ApprovalRequestService {
       approvalId: input.approvalId,
       actionFingerprint: input.actionFingerprint,
       attempt: input.attempt,
+      ...(input.targetState === undefined ? {} : { targetState: input.targetState }),
       now: input.now,
     });
     if (result.ok) {
       const record = await this.readRecord(input.approvalId);
       if (record !== undefined) await this.emitRecordEvent('consumed', record, input.now);
+    } else if (result.reason === 'target-drift' && result.invalidated) {
+      const record = await this.readRecord(input.approvalId);
+      if (record !== undefined) await this.emitRecordEvent('cancelled', record, input.now, 'target-drift');
     }
     return result;
   }
@@ -783,6 +807,7 @@ export class ApprovalRequestService {
     type: ApprovalLifecycleEvent['type'],
     record: ApprovalRequestRecord,
     at: number,
+    reason?: ApprovalLifecycleEvent['reason'],
   ): Promise<void> {
     await this.emit({
       type,
@@ -792,6 +817,7 @@ export class ApprovalRequestService {
       ...(record.goalId === undefined ? {} : { goalId: record.goalId }),
       category: record.category,
       actionFingerprint: record.actionFingerprint,
+      ...(reason === undefined ? {} : { reason }),
     });
   }
 

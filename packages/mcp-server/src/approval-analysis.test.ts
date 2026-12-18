@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { chmod, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -26,6 +27,10 @@ import type { CreateApprovalRequestInput, CreatedApprovalRequest } from '@unifie
 import { ok } from '@unified-mpc/domain';
 import { codeMutationPaths, requestNamedPaths } from './harness-runtime.js';
 import { ToolRegistry, type ApprovalRequestCreationPort, type McpApplicationServices } from './tool-registry.js';
+
+function initGitRepo(dir: string): void {
+  execFileSync('git', ['init', '-q', dir], { stdio: 'ignore' });
+}
 
 describe('requestNamedPaths', () => {
   it('extracts every request-named path without the development-artifact filter', () => {
@@ -57,10 +62,12 @@ describe('buildToolApprovalBlastRadius', () => {
       .toEqual(['src/a.ts']);
     expect(buildToolApprovalBlastRadius({ toolName: 'copy_file', input: { sourcePath: 'src/a.ts', destinationPath: 'src/b.ts' } }))
       .toEqual(['src/a.ts', 'src/b.ts']);
+    expect(buildToolApprovalBlastRadius({ toolName: 'git', input: { args: ['add', '--', 'src/a.ts'] } }))
+      .toEqual(['src/a.ts']);
   });
 
   it('returns undefined when the request names no target', () => {
-    expect(buildToolApprovalBlastRadius({ toolName: 'git', input: { args: ['add', '--', 'src/a.ts'] } })).toBeUndefined();
+    expect(buildToolApprovalBlastRadius({ toolName: 'git', input: { args: ['status'] } })).toBeUndefined();
     expect(buildToolApprovalBlastRadius({ toolName: 'write_file', input: {} })).toBeUndefined();
     expect(buildToolApprovalBlastRadius({ toolName: 'write_file', input: undefined })).toBeUndefined();
   });
@@ -822,10 +829,13 @@ describe('registry approval explainability wiring', () => {
         return { approvalId: `ap-${created.length}`, actionFingerprint: `sha256:${'b'.repeat(64)}` };
       },
     };
+    const rootPath = await mkdtemp(path.join(tmpdir(), 'unified-mpc-rationale-'));
+    initGitRepo(rootPath);
     const registry = new ToolRegistry({
       git: { async run(): Promise<ReturnType<typeof ok>> { return ok({ exitCode: 0, stdout: '', stderr: '' }); } } as McpApplicationServices['git'],
     }, { clientId: 'client-1', clientName: 'client-1' }, {
       profileProvider: (): typeof permissionProfiles.full => permissionProfiles.full,
+      activeWorkspaceScopeProvider: async (): Promise<{ readonly workspaceId: string; readonly rootPath: string }> => ({ workspaceId: 'ws-1', rootPath }),
       hostMutationApprovalProvider: async (): Promise<boolean> => true,
       approvalRequestCreationPort: port,
     });
@@ -980,7 +990,7 @@ describe('registry approval explainability wiring', () => {
   });
 
   it('selects the checkpoint covering the most targets instead of the newest partial checkpoint', async () => {
-    const rootPath = path.resolve(tmpdir(), 'unified-mpc-checkpoint-fixture');
+    const rootPath = await mkdtemp(path.join(tmpdir(), 'unified-mpc-checkpoint-fixture-'));
     const created: CreateApprovalRequestInput[] = [];
     const port: ApprovalRequestCreationPort = {
       async requestApproval(input): Promise<CreatedApprovalRequest> {

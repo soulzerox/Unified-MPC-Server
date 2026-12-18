@@ -505,8 +505,8 @@ export function redactApprovalText(value: string): string {
   return value
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
     .replace(/\b(Bearer\s+)[^\s"',;]+/gi, '$1[redacted]')
-    .replace(/\b((?:proxy-)?authorization\s*[:=]\s*)(?:(?:basic|bearer|digest|token)\s+)?(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"',;]+)/gi, '$1[redacted]')
-    .replace(/\b((?:set-)?cookie\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\r\n"',]+)/gi, '$1[redacted]')
+    .replace(/((?:^|[\s"',;[\]])(?:-H)?(?:(?:proxy-)?authorization)\s*[:=]\s*)(?:(?:basic|bearer|digest|token)\s+)?(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1[redacted]')
+    .replace(/((?:^|[\s"',;[\]])(?:-H)?(?:(?:set-)?cookie)\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\r\n"',]+)/gi, '$1[redacted]')
     .replace(/("(?:[^"\\]|\\.)*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|cookie|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))(?:[^"\\]|\\.)*"\s*:\s*)"(?:\\.|[^"\\])*"/gi, '$1"[redacted]"')
     .replace(/(^|[\s"',;[\]])(-{1,2}[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|authorization|cookie|auth|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))[A-Za-z0-9_-]*)((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
     .replace(/(^|[\s"',;[\]])((?:-u|-U|--user|--proxy-user))((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')

@@ -1,4 +1,4 @@
-import { lstat, readdir, readlink, realpath, stat } from 'node:fs/promises';
+import { lstat, opendir, readlink, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
   MAX_APPROVAL_BLAST_RADIUS_ENTRIES,
@@ -208,19 +208,26 @@ async function summarizeDirectory(directory: string): Promise<{ readonly entryCo
   const queue: string[] = [directory];
   while (queue.length > 0 && entryCount < MAX_DIRECTORY_SCAN_ENTRIES) {
     const current = queue.shift()!;
-    let entries;
-    try { entries = await readdir(current, { withFileTypes: true }); } catch { continue; }
-    for (const entry of entries) {
-      if (entryCount >= MAX_DIRECTORY_SCAN_ENTRIES) {
-        capped = true;
-        break;
+    let handle;
+    try { handle = await opendir(current); } catch { continue; }
+    try {
+      while (true) {
+        let entry;
+        try { entry = await handle.read(); } catch { break; }
+        if (entry === null) break;
+        if (entryCount >= MAX_DIRECTORY_SCAN_ENTRIES) {
+          capped = true;
+          break;
+        }
+        entryCount += 1;
+        const fullPath = path.join(current, entry.name);
+        if (entry.isDirectory()) queue.push(fullPath);
+        else {
+          try { sizeBytes += (await lstat(fullPath)).size; } catch { /* unreadable entry: count it, no size */ }
+        }
       }
-      entryCount += 1;
-      const fullPath = path.join(current, entry.name);
-      if (entry.isDirectory()) queue.push(fullPath);
-      else {
-        try { sizeBytes += (await lstat(fullPath)).size; } catch { /* unreadable entry: count it, no size */ }
-      }
+    } finally {
+      try { await handle.close(); } catch { /* already closed or gone */ }
     }
   }
   if (queue.length > 0 && entryCount >= MAX_DIRECTORY_SCAN_ENTRIES) capped = true;
@@ -498,11 +505,13 @@ export function redactApprovalText(value: string): string {
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
     .replace(/\b(Bearer\s+)[^\s"',;]+/gi, '$1[redacted]')
     .replace(/\b(authorization\s*[:=]\s*(?:basic|bearer|digest|token)\s+)[^\s"',;]+/gi, '$1[redacted]')
-    .replace(/("(?:[^"\\]|\\.)*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|credential)(?:[^"\\]|\\.)*"\s*:\s*)"(?:\\.|[^"\\])*"/gi, '$1"[redacted]"')
-    .replace(/(^|[\s"',;[\]])(-{1,2}[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|authorization|credential)[A-Za-z0-9_-]*)((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
-    .replace(/(^|[\s"',;[\]])((?:-u|--user))((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
-    .replace(/\b([A-Za-z0-9_]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|credential)[A-Za-z0-9_]*)\s*[:=]\s*[^\s"',;]+/gi, '$1=[redacted]')
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+|xox[baprs]-[A-Za-z0-9-]+|AIza[A-Za-z0-9_-]+)\b/g, '[redacted]');
+    .replace(/("(?:[^"\\]|\\.)*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))(?:[^"\\]|\\.)*"\s*:\s*)"(?:\\.|[^"\\])*"/gi, '$1"[redacted]"')
+    .replace(/(^|[\s"',;[\]])(-{1,2}[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|authorization|auth|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))[A-Za-z0-9_-]*)((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
+    .replace(/(^|[\s"',;[\]])((?:-u|-U|--user|--proxy-user))((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
+    .replace(/(^|[\s"',;[\]])(-a)((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*:[^"]*"|'[^']*:[^']*'|[^\s"',;[\]]*:[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
+    .replace(/\b([A-Za-z0-9_]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))[A-Za-z0-9_]*)\s*[:=]\s*[^\s"',;]+/gi, '$1=[redacted]')
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+|xox[baprs]-[A-Za-z0-9-]+|AIza[A-Za-z0-9_-]+)\b/g, '[redacted]')
+    .replace(/(^|[\s"',;[\]])([A-Za-z0-9_.-]{1,64}):(?!\d+(?=$|[\s"',;[\]]|\/))([A-Za-z0-9._~!@#$%^&*+-]{2,256})(?=$|[\s"',;[\]]|\/)/g, '$1[redacted]');
 }
 
 /**
@@ -665,9 +674,18 @@ function hasOutputTarget(args: readonly string[]): boolean {
   return args.some((arg) => ['-o', '--output', '--output-document', '-O', '--remote-name', '--remote-name-all'].includes(arg));
 }
 
+function isHttpieDataItem(arg: string): boolean {
+  if (arg.startsWith('-')) return false;
+  return /^(?:@|[A-Za-z_][A-Za-z0-9_.-]*(?::=|@|=(?!=)))/.test(arg);
+}
+
 function networkMutationMethod(basename: string, args: readonly string[]): string | undefined {
   if (basename === 'http') {
-    return args.find((arg) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(arg.toUpperCase()))?.toUpperCase();
+    const explicitMethod = args.find((arg) => ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'TRACE'].includes(arg.toUpperCase()))?.toUpperCase();
+    if (explicitMethod !== undefined) {
+      return ['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes(explicitMethod) ? undefined : explicitMethod;
+    }
+    return args.some(isHttpieDataItem) ? 'POST' : undefined;
   }
   const curl = basename === 'curl';
   let explicitMethod: string | undefined;

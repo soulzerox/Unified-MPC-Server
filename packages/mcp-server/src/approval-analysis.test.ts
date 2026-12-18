@@ -245,6 +245,13 @@ describe('classifyToolApprovalRiskCategory', () => {
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'wget', arguments: ['--post-data=secret', 'https://example.test'] }, 'execute')).toBe('NETWORK_MUTATION');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'wget', arguments: ['--method=DELETE', 'https://example.test'] }, 'execute')).toBe('NETWORK_MUTATION');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'wget', arguments: ['https://example.test/file'] }, 'execute')).toBe('BOUNDED_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'http', arguments: ['example.test', 'name=John'] }, 'execute')).toBe('NETWORK_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'http', arguments: ['example.test', 'age:=30'] }, 'execute')).toBe('NETWORK_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'http', arguments: ['--form', 'example.test', 'file@photo.png'] }, 'execute')).toBe('NETWORK_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'http', arguments: ['DELETE', 'example.test'] }, 'execute')).toBe('NETWORK_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'http', arguments: ['example.test', 'q==search'] }, 'execute')).toBe('SAFE_READ');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'http', arguments: ['example.test?q=1'] }, 'execute')).toBe('SAFE_READ');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'http', arguments: ['GET', 'example.test'] }, 'execute')).toBe('SAFE_READ');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'cp', arguments: ['.env', '/tmp/copy'] }, 'execute')).toBe('CREDENTIAL_OR_SECRET_ACCESS');
     expect(classifyToolApprovalRiskCategory('web_fetch', { method: 'DELETE', url: 'https://example.test' }, 'delete')).toBe('NETWORK_MUTATION');
     expect(classifyToolApprovalRiskCategory('mcp_call', { server: 'x', tool: 'do' }, 'opaque_mutation')).toBe('EXTERNAL_SIDE_EFFECT');
@@ -393,6 +400,10 @@ describe('reversibility, safeguards and uncertainty', () => {
       .toEqual(expect.arrayContaining([expect.stringContaining('Network mutation: POST')]));
     expect(buildToolApprovalScopeFacts('shell', { executable: 'wget', arguments: ['--post-data=secret', 'https://example.test/item'] }))
       .toEqual(expect.arrayContaining([expect.stringContaining('Network mutation: POST')]));
+    expect(buildToolApprovalScopeFacts('shell', { executable: 'http', arguments: ['example.test', 'name=John'] }))
+      .toEqual(expect.arrayContaining([expect.stringContaining('Network mutation: POST')]));
+    expect(buildToolApprovalScopeFacts('shell', { executable: 'http', arguments: ['example.test', 'q==search'] }))
+      .toEqual(expect.arrayContaining([expect.stringContaining('Read-only network request')]));
     expect(buildToolApprovalScopeFacts('codex_run', {}, { workspaceId: 'ws-1', goalId: 'goal-1' }))
       .toEqual(expect.arrayContaining([
         expect.stringContaining('Delegated/external execution via `codex_run` in workspace ws-1 for goal goal-1'),
@@ -501,6 +512,19 @@ describe('approval explainability review regressions', () => {
     expect(headers).not.toContain('dXNlcjpzZWNyZXQ=');
     expect(headers).not.toContain('header-bearer-secret');
     expect(headers).not.toContain('header-token-secret');
+    const extendedFlags = redactApprovalText([
+      '--oauth2-bearer oauth-secret',
+      '--proxy-user alice:proxy-secret',
+      '-U bob:short-proxy-secret',
+      '--proxy-pass proxy-pass-secret',
+      '--auth httpie-auth-secret:pass',
+      '-a other:httpie-short-secret',
+      'standalone credentials user:standalone-secret end',
+    ].join('\n'));
+    for (const secret of ['oauth-secret', 'proxy-secret', 'short-proxy-secret', 'proxy-pass-secret', 'httpie-auth-secret', 'httpie-short-secret', 'standalone-secret']) {
+      expect(extendedFlags).not.toContain(secret);
+    }
+    expect(extendedFlags).toContain('[redacted]');
     const curl = buildToolApprovalScopeFacts('shell', {
       executable: 'curl',
       arguments: ['-u', 'user:curl-basic-secret', 'https://example.test/item'],
@@ -691,7 +715,9 @@ describe('registry approval explainability wiring', () => {
       arguments: [
         '--password', 'shell-space-secret',
         '--token=shell-equals-secret',
-        '-H', '"Authorization: Basic c2hlbGw6c2VjcmV0"',
+        '--oauth2-bearer', 'shell-oauth-secret',
+        '--proxy-user', 'proxy:shell-proxy-secret',
+        '-H', '"Authorization: Basic c2hlbGwwOnNlY3JldA=="',
         '-u', 'user:shell-basic-secret',
         '--json', JSON.stringify({ password: 'shell-json-secret' }),
         'https://example.test/item',
@@ -705,7 +731,7 @@ describe('registry approval explainability wiring', () => {
       String((pending.structuredContent as { error: { message?: string } }).error.message ?? ''),
       JSON.stringify((pending.structuredContent as { error: { details?: { approval?: { effectSummary?: string } } } }).error.details?.approval?.effectSummary ?? ''),
     ].join('\n');
-    for (const secret of ['shell-space-secret', 'shell-equals-secret', 'c2hlbGw6c2VjcmV0', 'shell-basic-secret', 'shell-json-secret']) {
+    for (const secret of ['shell-space-secret', 'shell-equals-secret', 'shell-oauth-secret', 'shell-proxy-secret', 'c2hlbGwwOnNlY3JldA==', 'shell-basic-secret', 'shell-json-secret']) {
       expect(summaries).not.toContain(secret);
     }
     expect(summaries).toContain('[redacted]');

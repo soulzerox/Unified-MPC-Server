@@ -265,6 +265,9 @@ describe('classifyToolApprovalRiskCategory', () => {
   it('classifies by semantic side effect instead of executable name alone', () => {
     expect(classifyToolApprovalRiskCategory('git', { args: ['clean', '-fd'] }, 'delete')).toBe('DESTRUCTIVE_GIT');
     expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', '--', 'src/a.ts'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
+    expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', 'src/a.ts'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
+    expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', 'HEAD', 'src/a.ts'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
+    expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', 'HEAD', './src/a.ts'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
     expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', '.'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
     expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', '-f', 'main'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
     expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', 'main'] }, 'replace')).toBe('BOUNDED_MUTATION');

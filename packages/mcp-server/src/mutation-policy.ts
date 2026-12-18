@@ -305,16 +305,38 @@ export function permissionLevelForMutationDecision(decision: MutationPolicyDecis
 
 /**
  * Destructive `git checkout` forms discard uncommitted working-tree changes
- * just like `git restore`: restoring explicit paths (`--`) or the whole tree
- * (`.`), and forced checkouts. Plain branch checkout stays a replacement.
+ * just like `git restore`: restoring explicit paths (`--`), explicit pathspecs
+ * with or without a leading tree-ish (`git checkout HEAD src/file.ts`,
+ * `git checkout src/file.ts`), whole-tree (`.`), and forced checkouts. Plain
+ * branch checkout stays a replacement.
  */
 export function isDestructiveGitDiscardArgs(subcommand: string, args: readonly string[]): boolean {
   if (subcommand.toLowerCase() !== 'checkout') return false;
-  return args.some((arg) => {
+  const positionals: string[] = [];
+  let branchMode = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
     const lower = arg.toLowerCase();
-    if (lower === '--' || lower === '.' || lower === '--force' || lower === '-f') return true;
-    return !arg.startsWith('--') && /^-[a-z]*f[a-z]*$/i.test(arg);
-  });
+    if (lower === '--') return true;
+    if (arg.startsWith('-') && arg !== '-') {
+      if (lower === '--force' || lower === '--ours' || lower === '--theirs' || lower === '--merge' || lower === '--conflict' || lower.startsWith('--conflict=')) return true;
+      if (!arg.startsWith('--') && /^-[a-z]*f[a-z]*$/i.test(arg)) return true;
+      if (lower === '--pathspec-from-file' || lower.startsWith('--pathspec-from-file=')) return true;
+      if (lower === '-b' || lower === '--branch' || lower === '-B' || lower === '--orphan') {
+        branchMode = true;
+        if (!arg.includes('=')) index += 1;
+        continue;
+      }
+      if (lower.startsWith('--branch=') || lower.startsWith('--orphan=') || /^-[bB].+/.test(arg)) branchMode = true;
+      if (lower === '--detach' || lower === '--track' || lower === '-t') branchMode = true;
+      continue;
+    }
+    positionals.push(arg);
+  }
+  if (positionals.some((arg) => arg.startsWith(':'))) return true;
+  if (positionals.length > 1) return true;
+  if (positionals.length === 0 || branchMode) return false;
+  return !/^[a-z0-9_-]+$/i.test(positionals[0]!);
 }
 
 function inspectGit(value: Readonly<Record<string, unknown>>): MutationPolicyDecision {

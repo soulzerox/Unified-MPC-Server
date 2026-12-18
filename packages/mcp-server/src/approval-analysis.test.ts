@@ -537,12 +537,18 @@ describe('approval explainability review regressions', () => {
       '-Uproxy:attached-proxy:secret',
       '-u"quoted user:quoted:attached-secret"',
       '-uuser:x',
+      '-suuser:cluster-attached:secret',
+      '-sUproxy:cluster-proxy:secret',
+      '-su user:cluster-separated:secret',
     ].join('\n'));
-    for (const secret of ['attached-user:secret', 'attached-proxy:secret', 'quoted:attached-secret', 'user:x']) {
+    for (const secret of ['attached-user:secret', 'attached-proxy:secret', 'quoted:attached-secret', 'user:x', 'cluster-attached:secret', 'cluster-proxy:secret', 'cluster-separated:secret']) {
       expect(attachedBasicFlags).not.toContain(secret);
     }
     expect(attachedBasicFlags).toContain('-u[redacted]');
     expect(attachedBasicFlags).toContain('-U[redacted]');
+    expect(attachedBasicFlags).toContain('-su[redacted]');
+    expect(attachedBasicFlags).toContain('-sU[redacted]');
+    expect(redactApprovalText('curl -sS https://example.test/item')).toBe('curl -sS https://example.test/item');
     const headers = redactApprovalText([
       'Authorization: Basic dXNlcjpzZWNyZXQ=',
       'authorization=Bearer header-bearer-secret',
@@ -835,6 +841,7 @@ describe('registry approval explainability wiring', () => {
     for (const command of [
       { executable: 'curl', arguments: ['-b', 'session=shell-cookie-secret', '--cookie', 'other=shell-cookie-flag-secret', '-H', 'Cookie: shell-header-cookie-secret', 'https://example.test/item'] },
       { executable: 'curl', arguments: ['-uuser:shell-attached-user:secret', '-Uproxy:shell-attached-proxy:secret', '-uuser:q', 'https://example.test/item'] },
+      { executable: 'curl', arguments: ['-suuser:shell-cluster-user:secret', '-sUproxy:shell-cluster-proxy:secret', '-sS', 'https://example.test/item'] },
       { executable: 'curl', arguments: ['-u', 'user:shell-separated-user:secret', '--user', 'alice:shell-spaced-user:secret', 'https://example.test/item'] },
       { executable: 'sshpass', arguments: ['-p', 'shell-sshpass-secret', 'ssh', 'example.test'] },
       { executable: 'mysql', arguments: ['-p', 'shell-mysql-secret', '-u', 'user', 'db'] },
@@ -844,9 +851,10 @@ describe('registry approval explainability wiring', () => {
       expect(extra).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     }
     const allSummaries = created.map((entry) => entry.effectSummary ?? '').join('\n');
-    for (const secret of ['shell-cookie-secret', 'shell-cookie-flag-secret', 'shell-header-cookie-secret', 'shell-attached-user:secret', 'shell-attached-proxy:secret', 'shell-separated-user:secret', 'shell-spaced-user:secret', 'user:q', 'shell-sshpass-secret', 'shell-mysql-secret', 'shell-docker-secret']) {
+    for (const secret of ['shell-cookie-secret', 'shell-cookie-flag-secret', 'shell-header-cookie-secret', 'shell-attached-user:secret', 'shell-attached-proxy:secret', 'shell-cluster-user:secret', 'shell-cluster-proxy:secret', 'shell-separated-user:secret', 'shell-spaced-user:secret', 'user:q', 'shell-sshpass-secret', 'shell-mysql-secret', 'shell-docker-secret']) {
       expect(allSummaries).not.toContain(secret);
     }
+    expect(allSummaries).toContain('-sS');
   });
 
   it('selects the checkpoint covering the most targets instead of the newest partial checkpoint', async () => {

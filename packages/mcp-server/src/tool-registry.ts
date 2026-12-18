@@ -62,7 +62,7 @@ import { isScopedAutoApprovalAllowed, type WorkspaceScope, type WorkspaceScopeUn
 import { FilePageEngine } from './file-page-engine.js';
 import { IncrementalVerifier } from './incremental-verifier.js';
 import { HarnessActivationLedger, codeMutationPaths, hashHarnessText, isPhaseDecidedMutation, isRestoreMutationTool, requestNamedPaths, requiresActiveWorkspaceScope, type HarnessActivationContext, type PreparationReceipt } from './harness-runtime.js';
-import { buildToolApprovalAnalysis, buildToolApprovalRiskCategory as classifyApprovalRiskCategory, classifyToolApprovalRiskCategory, collectApprovalPathFacts, redactApprovalText, type ApprovalAnalysisFacts } from './approval-analysis.js';
+import { buildToolApprovalAnalysis, buildToolApprovalRiskCategory as classifyApprovalRiskCategory, classifyToolApprovalRiskCategory, collectApprovalPathFacts, curlCredentialShortOption, redactApprovalText, type ApprovalAnalysisFacts } from './approval-analysis.js';
 import { resolveMutationSubjects, type MutationSubjectResolvers } from './mutation-subject.js';
 import {
   DEFAULT_MUTATE_MODE,
@@ -3987,16 +3987,33 @@ function redactApprovalArguments(executable: string | undefined, args: readonly 
   const shortPassword = base === 'sshpass'
     || base === 'mysql' || base === 'mariadb' || base === 'mysqldump'
     || ((base === 'docker' || base === 'podman') && args[0]?.toLowerCase() === 'login');
-  return args.map((arg, index) => {
+  const redacted: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
     const previous = index > 0 ? args[index - 1] : undefined;
-    if (previous === '-p' && shortPassword) return '[redacted]';
-    if (previous === '-b' && cookieShort) return '[redacted]';
-    if (cookieShort && (previous === '-u' || previous === '-U' || previous === '--user' || previous === '--proxy-user')) return '[redacted]';
-    if (shortPassword && arg.startsWith('-p') && arg.length > 2) return '-p[redacted]';
-    if (cookieShort && arg.startsWith('-b') && arg.length > 2) return '-b[redacted]';
-    if (cookieShort && arg.length > 2 && (arg.startsWith('-u') || arg.startsWith('-U'))) return `${arg.slice(0, 2)}[redacted]`;
-    return redactApprovalText(arg);
-  });
+    if (previous === '-p' && shortPassword) { redacted.push('[redacted]'); continue; }
+    if (previous === '-b' && cookieShort) { redacted.push('[redacted]'); continue; }
+    if (cookieShort && (previous === '--user' || previous === '--proxy-user')) { redacted.push('[redacted]'); continue; }
+    if (cookieShort) {
+      const credential = curlCredentialShortOption(arg);
+      if (credential !== undefined) {
+        if (credential.attached) {
+          redacted.push(`${credential.prefix}[redacted]`);
+          continue;
+        }
+        redacted.push(credential.prefix);
+        if (index + 1 < args.length) {
+          redacted.push('[redacted]');
+          index += 1;
+        }
+        continue;
+      }
+    }
+    if (shortPassword && arg.startsWith('-p') && arg.length > 2) { redacted.push('-p[redacted]'); continue; }
+    if (cookieShort && arg.startsWith('-b') && arg.length > 2) { redacted.push('-b[redacted]'); continue; }
+    redacted.push(redactApprovalText(arg));
+  }
+  return redacted;
 }
 
 function summarizeMutationForApproval(toolName: string, input: unknown, activeWorkspaceScope: WorkspaceScope | null): string {

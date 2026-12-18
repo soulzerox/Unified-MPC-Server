@@ -511,6 +511,14 @@ export function redactApprovalText(value: string): string {
     .replace(/(^|[\s"',;[\]])(-{1,2}[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|authorization|cookie|auth|credential|oauth2?[-_]?bearer|bearer|proxy[-_]?(?:user|pass(?:word)?))[A-Za-z0-9_-]*)((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
     .replace(/(^|[\s"',;[\]])((?:-u|-U|--user|--proxy-user))((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
     .replace(/(^|[\s"',;[\]])(-u|-U)(?:"[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2[redacted]')
+    .replace(/(^|[\s"',;[\]])(-[A-Za-z0-9][^\s"',;[\]]*)/g, (whole, lead: string, token: string) => {
+      const option = curlCredentialShortOption(token);
+      return option?.attached === true ? `${lead}${option.prefix}[redacted]` : whole;
+    })
+    .replace(/(^|[\s"',;[\]])(-[A-Za-z0-9]*[uU])((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*"|'[^']*'|[^\s"',;[\]]+)/g, (whole, lead: string, token: string, separator: string) => {
+      const option = curlCredentialShortOption(token);
+      return option !== undefined && !option.attached ? `${lead}${option.prefix}${separator}[redacted]` : whole;
+    })
     .replace(/(^|[\s"',;[\]])(-a)((?:"?\s*[,:=]\s*"?)|(?:\s+))("[^"]*:[^"]*"|'[^']*:[^']*'|[^\s"',;[\]]*:[^\s"',;[\]]+)/gi, '$1$2$3[redacted]')
     .replace(/\b(curl\b[^\r\n]*?\s-b)(\s+)("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2[redacted]')
     .replace(/\b((?:sshpass|mysql|mariadb|mysqldump|(?:docker|podman)\s+login)\b[^\r\n]*?\s-p)(\s+)("[^"]*"|'[^']*'|[^\s"',;[\]]+)/gi, '$1$2[redacted]')
@@ -677,6 +685,28 @@ function networkDestination(args: readonly string[], record: Readonly<Record<str
 }
 
 const CURL_SHORT_VALUE_OPTIONS = new Set(['A', 'b', 'c', 'C', 'd', 'D', 'e', 'E', 'F', 'H', 'K', 'm', 'o', 'P', 'Q', 'r', 't', 'T', 'u', 'U', 'w', 'x', 'X', 'Y', 'y', 'z']);
+
+export interface CurlCredentialShortOption {
+  readonly prefix: string;
+  readonly attached: boolean;
+}
+
+/**
+ * Detects a curl `-u`/`-U` credential option, including inside short-option
+ * clusters like `-suuser:pass`, where the first value-taking option decides
+ * whether the remaining cluster characters are the credential value.
+ */
+export function curlCredentialShortOption(argument: string): CurlCredentialShortOption | undefined {
+  if (!/^-([A-Za-z0-9]+)(?:[^\sA-Za-z0-9]|$)/.test(argument)) return undefined;
+  for (let cursor = 1; cursor < argument.length; cursor += 1) {
+    const option = argument[cursor]!;
+    if (!/[A-Za-z0-9]/.test(option)) break;
+    if (!CURL_SHORT_VALUE_OPTIONS.has(option)) continue;
+    if (option !== 'u' && option !== 'U') return undefined;
+    return { prefix: argument.slice(0, cursor + 1), attached: cursor + 1 < argument.length };
+  }
+  return undefined;
+}
 
 function hasOutputTarget(args: readonly string[]): boolean {
   return args.some((arg) => {

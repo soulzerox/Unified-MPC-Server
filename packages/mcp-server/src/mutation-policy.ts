@@ -310,6 +310,16 @@ export function permissionLevelForMutationDecision(decision: MutationPolicyDecis
  * `git checkout src/file.ts`), whole-tree (`.`), and forced checkouts. Plain
  * branch checkout stays a replacement.
  */
+function looksLikePathCheckoutTarget(target: string): boolean {
+  if (target === '-' || target === '@') return false;
+  if (target === '.' || target === '..' || target.startsWith('./') || target.startsWith('../')
+    || target.startsWith('/') || target.startsWith('\\') || /^[a-z]:[\\/]/i.test(target)) return true;
+  if (/[\\*?[\]]/.test(target) || target.includes(':')) return true;
+  if (/[~^]/.test(target) || target.includes('@{')) return false;
+  const lastSegment = target.split('/').pop() ?? target;
+  return /\.[a-z][a-z0-9_-]{0,7}$/i.test(lastSegment);
+}
+
 export function isDestructiveGitDiscardArgs(subcommand: string, args: readonly string[]): boolean {
   if (subcommand.toLowerCase() !== 'checkout') return false;
   const positionals: string[] = [];
@@ -336,7 +346,7 @@ export function isDestructiveGitDiscardArgs(subcommand: string, args: readonly s
   if (positionals.some((arg) => arg.startsWith(':'))) return true;
   if (positionals.length > 1) return true;
   if (positionals.length === 0 || branchMode) return false;
-  return !/^[a-z0-9_-]+$/i.test(positionals[0]!);
+  return looksLikePathCheckoutTarget(positionals[0]!);
 }
 
 function inspectGit(value: Readonly<Record<string, unknown>>): MutationPolicyDecision {

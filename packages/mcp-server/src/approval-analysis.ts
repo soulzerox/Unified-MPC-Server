@@ -18,7 +18,7 @@ export interface ApprovalPathFact {
   readonly resolvedPath?: string;
   readonly insideWorkspace?: boolean;
   readonly exists: boolean;
-  readonly kind: 'file' | 'directory' | 'symlink' | 'missing' | 'other';
+  readonly kind: 'file' | 'directory' | 'symlink' | 'missing' | 'unreadable' | 'other';
   readonly sizeBytes?: number;
   readonly entryCount?: number;
   readonly entryCountCapped?: boolean;
@@ -182,8 +182,13 @@ export async function collectApprovalPathFacts(input: {
         } else {
           fact = { ...fact, exists: true, kind: 'other' };
         }
-      } catch {
-        fact = { ...fact, exists: false, kind: 'missing' };
+      } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error
+          ? (error as { readonly code?: unknown }).code
+          : undefined;
+        fact = code === 'ENOENT' || code === 'ENOTDIR'
+          ? { ...fact, exists: false, kind: 'missing' }
+          : { ...fact, exists: false, kind: 'unreadable' };
       }
     }
     const generatedRelative = containment.workspaceRelativePath
@@ -904,7 +909,7 @@ function deriveToolApprovalReversibility(
     return { canUndo: false, summary: 'Unknown: Unified cannot bound every effect of this action, so assume it is irreversible unless you can recover the affected state yourself.' };
   }
   // Bounded/replace file mutations.
-  if (toolName === 'write_file' && isPlainRecord(input) && input.overwriteExisting !== true && paths.every((fact) => !fact.exists)) {
+  if (toolName === 'write_file' && isPlainRecord(input) && input.overwriteExisting !== true && paths.every((fact) => fact.kind === 'missing')) {
     return { canUndo: true, summary: 'Reversible: creating new files can be undone by deleting the created files.', recovery: 'Delete the newly created files.' };
   }
   if (allTargetsCoveredByCheckpoint && checkpoint !== undefined) {
@@ -990,8 +995,11 @@ export function buildToolApprovalUncertainty(
       uncertainty.push('The request did not name a resolvable target path, so Unified cannot state a bounded blast radius.');
     }
   }
-  if (paths.length > 0 && paths.some((fact) => fact.exists === false)) {
+  if (paths.length > 0 && paths.some((fact) => fact.kind === 'missing')) {
     uncertainty.push('At least one named target does not currently exist on disk; its state at execution time may differ.');
+  }
+  if (paths.some((fact) => fact.kind === 'unreadable')) {
+    uncertainty.push('At least one named target could not be inspected because of filesystem permissions or another error; its current state is unknown.');
   }
   if (paths.some((fact) => fact.kind === 'symlink')) {
     uncertainty.push('At least one named target is a symbolic link; the link target and its contents may change outside this approval.');
@@ -1054,6 +1062,8 @@ function entrySuffix(target: string, workspaceRoot: string | undefined, fact: Ap
       parts.push(size === undefined ? entries : `${entries}, ${size}`);
     } else if (fact.kind === 'file' && fact.sizeBytes !== undefined) {
       parts.push(`file, ${fact.sizeBytes} bytes`);
+    } else if (fact.kind === 'unreadable') {
+      parts.push('state unknown, could not inspect');
     }
     if (fact.generated === true) parts.push('generated output path');
     if (fact.gitState === 'tracked-clean') parts.push('Git-tracked, clean');

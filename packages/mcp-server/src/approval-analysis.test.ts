@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -189,6 +189,24 @@ describe('collectApprovalPathFacts', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('maps permission failures on inspection to unreadable instead of missing', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'unified-approval-unreadable-'));
+    const locked = path.join(root, 'locked');
+    await mkdir(locked);
+    await chmod(locked, 0o000);
+    try {
+      const facts = await collectApprovalPathFacts({
+        toolName: 'delete_file',
+        input: { path: 'locked/secret.txt' },
+        workspaceRoot: root,
+      });
+      expect(facts.find((fact) => fact.target === 'locked/secret.txt')).toMatchObject({ exists: false, kind: 'unreadable' });
+    } finally {
+      await chmod(locked, 0o700).catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   it('classifies generated output by workspace-relative canonical path, not ancestor names', async () => {
     const base = await mkdtemp(path.join(tmpdir(), 'unified-approval-ancestors-'));
     const root = path.join(base, 'build', 'node_modules', 'workspace');
@@ -271,6 +289,9 @@ describe('classifyToolApprovalRiskCategory', () => {
     expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', '.'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
     expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', '-f', 'main'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
     expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', 'main'] }, 'replace')).toBe('BOUNDED_MUTATION');
+    for (const ref of ['feat/foo', 'origin/main', 'v1.2.3', 'HEAD~1', '-']) {
+      expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', ref] }, 'replace')).toBe('BOUNDED_MUTATION');
+    }
     expect(classifyToolApprovalRiskCategory('git', { args: ['push', 'origin', 'main'] }, 'replace')).toBe('NETWORK_MUTATION');
     expect(classifyToolApprovalRiskCategory('git', { args: ['add', '--', 'a.ts'] }, 'replace')).toBe('BOUNDED_MUTATION');
     expect(classifyToolApprovalRiskCategory('process_start', { executable: 'npm', args: ['install'] }, 'execute')).toBe('PACKAGE_INSTALL');
@@ -398,6 +419,15 @@ describe('reversibility, safeguards and uncertainty', () => {
       expect.stringContaining('opaque body'),
       expect.stringContaining('does not currently exist'),
     ]));
+    const unreadable = buildToolApprovalUncertainty('shell', { executable: 'python', arguments: ['cleanup.py'] }, 'opaque_mutation', {
+      paths: [{ target: 'locked', exists: false, kind: 'unreadable' }],
+    });
+    expect(unreadable).toEqual(expect.arrayContaining([expect.stringContaining('could not be inspected')]));
+    expect(unreadable?.join(' ')).not.toContain('does not currently exist');
+    const unreadableReversibility = buildToolApprovalReversibility('write_file', { path: 'locked' }, 'BOUNDED_MUTATION', {
+      paths: [{ target: 'locked', exists: false, kind: 'unreadable' }],
+    });
+    expect(unreadableReversibility.summary).not.toContain('creating new files');
   });
 
   it('builds the full structured analysis with separated fields', () => {

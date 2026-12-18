@@ -33,6 +33,9 @@ describe('requestNamedPaths', () => {
     expect(requestNamedPaths('move_file', { sourcePath: 'a.md', destinationPath: 'b.md' })).toEqual(['a.md', 'b.md']);
     expect(requestNamedPaths('apply_patch', { files: [{ path: 'a.ts' }, { path: 'b.md' }, 'not-a-record'] })).toEqual(['a.ts', 'b.md']);
     expect(requestNamedPaths('lsp_rename', { file: 'src/a.ts' })).toEqual(['src/a.ts']);
+    expect(requestNamedPaths('read_file', { path: ' .env ' })).toEqual(['.env']);
+    expect(requestNamedPaths('read_file_page', { path: 'id_rsa' })).toEqual(['id_rsa']);
+    expect(requestNamedPaths('read_files', { files: [{ path: 'src/a.ts' }, { path: '.env' }] })).toEqual(['src/a.ts', '.env']);
   });
 
   it('names no path for a tool outside the extractor table or a malformed input', () => {
@@ -222,6 +225,10 @@ describe('collectApprovalPathFacts', () => {
 describe('classifyToolApprovalRiskCategory', () => {
   it('classifies by semantic side effect instead of executable name alone', () => {
     expect(classifyToolApprovalRiskCategory('git', { args: ['clean', '-fd'] }, 'delete')).toBe('DESTRUCTIVE_GIT');
+    expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', '--', 'src/a.ts'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
+    expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', '.'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
+    expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', '-f', 'main'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
+    expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', 'main'] }, 'replace')).toBe('BOUNDED_MUTATION');
     expect(classifyToolApprovalRiskCategory('git', { args: ['push', 'origin', 'main'] }, 'replace')).toBe('NETWORK_MUTATION');
     expect(classifyToolApprovalRiskCategory('git', { args: ['add', '--', 'a.ts'] }, 'replace')).toBe('BOUNDED_MUTATION');
     expect(classifyToolApprovalRiskCategory('process_start', { executable: 'npm', args: ['install'] }, 'execute')).toBe('PACKAGE_INSTALL');
@@ -236,6 +243,9 @@ describe('classifyToolApprovalRiskCategory', () => {
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['--request', 'HEAD', 'https://example.test'] }, 'execute')).toBe('SAFE_READ');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['https://example.test'] }, 'execute')).toBe('SAFE_READ');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['-o', 'page.html', 'https://example.test'] }, 'execute')).toBe('BOUNDED_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['-opage.html', 'https://example.test'] }, 'execute')).toBe('BOUNDED_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['--output=page.html', 'https://example.test'] }, 'execute')).toBe('BOUNDED_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['-sLO', 'https://example.test/file'] }, 'execute')).toBe('BOUNDED_MUTATION');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['-d@payload.json', 'https://example.test'] }, 'execute')).toBe('NETWORK_MUTATION');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['--data=payload', 'https://example.test'] }, 'execute')).toBe('NETWORK_MUTATION');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'curl', arguments: ['--request=POST', 'https://example.test'] }, 'execute')).toBe('NETWORK_MUTATION');
@@ -256,6 +266,10 @@ describe('classifyToolApprovalRiskCategory', () => {
     expect(classifyToolApprovalRiskCategory('web_fetch', { method: 'DELETE', url: 'https://example.test' }, 'delete')).toBe('NETWORK_MUTATION');
     expect(classifyToolApprovalRiskCategory('mcp_call', { server: 'x', tool: 'do' }, 'opaque_mutation')).toBe('EXTERNAL_SIDE_EFFECT');
     expect(classifyToolApprovalRiskCategory('write_file', { path: '.env' }, 'bounded_write')).toBe('CREDENTIAL_OR_SECRET_ACCESS');
+    expect(classifyToolApprovalRiskCategory('read_file', { path: '.env' }, 'read')).toBe('CREDENTIAL_OR_SECRET_ACCESS');
+    expect(classifyToolApprovalRiskCategory('read_file_page', { path: 'id_rsa' }, 'read')).toBe('CREDENTIAL_OR_SECRET_ACCESS');
+    expect(classifyToolApprovalRiskCategory('read_files', { files: [{ path: 'src/a.ts' }, { path: '.ssh/id_ed25519' }] }, 'read')).toBe('CREDENTIAL_OR_SECRET_ACCESS');
+    expect(classifyToolApprovalRiskCategory('read_file', { path: 'src/a.ts' }, 'read')).toBe('SAFE_READ');
     expect(classifyToolApprovalRiskCategory('delete_file', { path: 'dist/a.js' }, 'delete')).toBe('DESTRUCTIVE_FILE');
     expect(classifyToolApprovalRiskCategory('write_file', { path: 'src/a.ts' }, 'bounded_write')).toBe('BOUNDED_MUTATION');
     expect(classifyToolApprovalRiskCategory('write_file', { path: 'src/a.ts' }, 'read')).toBe('SAFE_READ');
@@ -390,6 +404,10 @@ describe('reversibility, safeguards and uncertainty', () => {
       .toEqual(expect.arrayContaining([expect.stringContaining('Network mutation: DELETE')]));
     expect(buildToolApprovalScopeFacts('shell', { executable: 'curl', arguments: ['-X', 'GET', 'https://example.test/item'] }))
       .toEqual(expect.arrayContaining([expect.stringContaining('Read-only network request')]));
+    for (const args of [['-oout.html', 'https://example.test/item'], ['--output=out.html', 'https://example.test/item'], ['-sLO', 'https://example.test/file']]) {
+      expect(buildToolApprovalScopeFacts('shell', { executable: 'curl', arguments: args }))
+        .toEqual(expect.arrayContaining([expect.stringContaining('downloaded content may be written to disk')]));
+    }
     expect(buildToolApprovalScopeFacts('shell', { executable: 'curl', arguments: ['--request', 'HEAD', 'https://example.test/item'] }))
       .toEqual(expect.arrayContaining([expect.stringContaining('Read-only network request')]));
     expect(buildToolApprovalScopeFacts('shell', { executable: 'curl', arguments: ['-X', 'PUT', 'https://example.test/item'] }))
@@ -567,6 +585,34 @@ describe('approval explainability review regressions', () => {
       expect(entry).toMatch(/\d+\+ bytes/);
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('treats curl output variants, destructive checkout and secret file reads as non-read-only', () => {
+    for (const args of [['-oout.html', 'https://example.test/item'], ['--output=out.html', 'https://example.test/item'], ['-sLO', 'https://example.test/file']]) {
+      const analysis = buildToolApprovalAnalysis({
+        toolName: 'shell',
+        input: { executable: 'curl', arguments: args },
+        mutationKind: 'execute',
+      });
+      expect(analysis.category).toBe('BOUNDED_MUTATION');
+      expect(analysis.blastRadius).toEqual(expect.arrayContaining([expect.stringContaining('downloaded content may be written to disk')]));
+      expect(analysis.reversibility.summary).not.toContain('Read-only');
+    }
+    const checkout = buildToolApprovalAnalysis({
+      toolName: 'git',
+      input: { args: ['checkout', '--', 'src/a.ts'] },
+      mutationKind: 'replace',
+    });
+    expect(checkout.category).toBe('DESTRUCTIVE_GIT');
+    expect(checkout.reversibility.summary).toContain('working-tree changes');
+    for (const [toolName, input] of [
+      ['read_file', { path: '.env' }],
+      ['read_files', { files: [{ path: 'src/a.ts' }, { path: 'id_rsa' }] }],
+      ['read_file_page', { path: '.env.local' }],
+    ] as const) {
+      const analysis = buildToolApprovalAnalysis({ toolName, input, mutationKind: 'read' });
+      expect(analysis.category).toBe('CREDENTIAL_OR_SECRET_ACCESS');
     }
   });
 

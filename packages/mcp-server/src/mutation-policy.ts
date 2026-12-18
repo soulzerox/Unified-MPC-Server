@@ -303,6 +303,20 @@ export function permissionLevelForMutationDecision(decision: MutationPolicyDecis
   }
 }
 
+/**
+ * Destructive `git checkout` forms discard uncommitted working-tree changes
+ * just like `git restore`: restoring explicit paths (`--`) or the whole tree
+ * (`.`), and forced checkouts. Plain branch checkout stays a replacement.
+ */
+export function isDestructiveGitDiscardArgs(subcommand: string, args: readonly string[]): boolean {
+  if (subcommand.toLowerCase() !== 'checkout') return false;
+  return args.some((arg) => {
+    const lower = arg.toLowerCase();
+    if (lower === '--' || lower === '.' || lower === '--force' || lower === '-f') return true;
+    return !arg.startsWith('--') && /^-[a-z]*f[a-z]*$/i.test(arg);
+  });
+}
+
 function inspectGit(value: Readonly<Record<string, unknown>>): MutationPolicyDecision {
   const args = stringArray(value.args);
   if (args.length === 0) return opaque('Git invocation has no provable subcommand');
@@ -319,6 +333,7 @@ function inspectGit(value: Readonly<Record<string, unknown>>): MutationPolicyDec
   if (subcommand === 'clean') return deletion('git clean can delete workspace data', 'git_clean');
   if (subcommand === 'reset' && hasAnyFlag(lowerRest, ['--hard', '--merge', '--keep', '--recurse-submodules'])) return deletion('git reset mode can discard working-tree changes', 'git_reset_restore');
   if (subcommand === 'restore' && ((!hasAnyFlag(lowerRest, ['--staged', '-s'])) || hasAnyFlag(lowerRest, ['--worktree', '-w']))) return deletion('git restore can discard working-tree changes', 'git_reset_restore');
+  if (isDestructiveGitDiscardArgs(subcommand, rest)) return deletion('git checkout can discard working-tree changes', 'git_reset_restore');
   if (subcommand === 'branch' && hasAnyFlag(rest, ['-d', '-D', '--delete'])) return deletion('git branch can delete a branch');
   if (subcommand === 'tag' && hasAnyFlag(rest, ['-d', '--delete'])) return deletion('git tag can delete a tag');
   if (subcommand === 'stash' && lowerRest.some((arg) => ['drop', 'clear'].includes(arg))) return deletion('git stash can delete recovery history');
@@ -370,6 +385,7 @@ function destructiveCommandApprovalKey(toolName: string, executable: string, arg
     if (subcommand === 'clean') return 'git_clean';
     if (subcommand === 'reset' && hasAnyFlag(lower, ['--hard', '--merge', '--keep', '--recurse-submodules'])) return 'git_reset_restore';
     if (subcommand === 'restore' && ((!hasAnyFlag(lower, ['--staged', '-s'])) || hasAnyFlag(lower, ['--worktree', '-w']))) return 'git_reset_restore';
+    if (subcommand !== undefined && isDestructiveGitDiscardArgs(subcommand, lower)) return 'git_reset_restore';
     return undefined;
   }
   const wsl = toolName === 'wsl_exec';

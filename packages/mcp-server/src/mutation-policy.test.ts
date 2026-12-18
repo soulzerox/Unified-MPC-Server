@@ -21,6 +21,10 @@ const cases: readonly MutationCase[] = [
   { label: 'git clean deletion', tool: 'git', input: { args: ['clean', '-f', '--', 'tmp.txt'] }, permission: 'EXECUTE', kind: 'delete' },
   { label: 'git hard reset data loss', tool: 'git', input: { args: ['reset', '--hard'] }, permission: 'EXECUTE', kind: 'delete' },
   { label: 'git working-tree restore data loss', tool: 'git', input: { args: ['restore', '--', 'src/file.ts'] }, permission: 'EXECUTE', kind: 'delete' },
+  { label: 'git checkout explicit path discards changes', tool: 'git', input: { args: ['checkout', '--', 'src/file.ts'] }, permission: 'EXECUTE', kind: 'delete' },
+  { label: 'git checkout whole tree discards changes', tool: 'git', input: { args: ['checkout', '.'] }, permission: 'EXECUTE', kind: 'delete' },
+  { label: 'git forced checkout discards changes', tool: 'git', input: { args: ['checkout', '-f', 'main'] }, permission: 'EXECUTE', kind: 'delete' },
+  { label: 'git branch checkout remains replacement', tool: 'git', input: { args: ['checkout', 'main'] }, permission: 'EXECUTE', kind: 'replace' },
   { label: 'git exclusion pathspec restore', tool: 'git', input: { args: ['restore', '--staged', '--', ':!keep.txt'] }, permission: 'EXECUTE', kind: 'replace' },
   { label: 'git unknown external subcommand', tool: 'git', input: { args: ['mystery', 'arg'] }, permission: 'EXECUTE', kind: 'opaque_mutation' },
   { label: 'PowerShell encoded command', tool: 'shell', input: { operation: 'run', executable: 'pwsh.exe', arguments: ['-EncodedCommand', 'VwByAGkAdABlAC0ATwB1AHQAcAB1AHQA'] }, permission: 'EXECUTE', kind: 'opaque_mutation' },
@@ -114,6 +118,8 @@ describe('central mutation policy', () => {
     expect(inspectMutationOperation('git', { args: ['rm', '--', 'old.txt'] }, 'EXECUTE').approvalKey).toBe('git_rm');
     expect(inspectMutationOperation('git', { args: ['clean', '-f', '--', 'old.tmp'] }, 'EXECUTE').approvalKey).toBe('git_clean');
     expect(inspectMutationOperation('git', { args: ['restore', '--', 'old.txt'] }, 'EXECUTE').approvalKey).toBe('git_reset_restore');
+    expect(inspectMutationOperation('git', { args: ['checkout', '--', 'old.txt'] }, 'EXECUTE').approvalKey).toBe('git_reset_restore');
+    expect(inspectMutationOperation('shell', { operation: 'run', executable: 'git', arguments: ['checkout', '.'] }, 'EXECUTE').approvalKey).toBe('git_reset_restore');
     expect(inspectMutationOperation('shell', { operation: 'run', executable: 'rm', arguments: ['old.txt'] }, 'EXECUTE').approvalKey).toBe('shell_rm_unlink');
     expect(inspectMutationOperation('wsl_exec', { operation: 'run', executable: 'rmdir', arguments: ['empty-dir'] }, 'EXECUTE').approvalKey).toBe('wsl_rmdir');
   });

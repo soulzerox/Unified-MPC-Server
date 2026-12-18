@@ -11,7 +11,7 @@ import {
   type ApprovalRiskCategory,
 } from '@unified-mpc/domain';
 import { requestNamedPaths } from './harness-runtime.js';
-import type { MutationKind } from './mutation-policy.js';
+import { isDestructiveGitDiscardArgs, type MutationKind } from './mutation-policy.js';
 
 export interface ApprovalPathFact {
   readonly target: string;
@@ -309,9 +309,9 @@ export function classifyToolApprovalRiskCategory(
   input: unknown,
   mutationKind: MutationKind,
 ): ApprovalRiskCategory {
-  if (mutationKind === 'read') return 'SAFE_READ';
   const record = isPlainRecord(input) ? input : {};
   if (isSecretPathTool(toolName, record)) return 'CREDENTIAL_OR_SECRET_ACCESS';
+  if (mutationKind === 'read') return 'SAFE_READ';
   if (toolName === 'git') return classifyGitRisk(stringArray(record.args), mutationKind);
   if (toolName === 'git_publish') return 'NETWORK_MUTATION';
   if (toolName === 'publish_approve') return 'NETWORK_MUTATION';
@@ -342,6 +342,7 @@ function classifyGitRisk(args: readonly string[], mutationKind: MutationKind): A
   const destructive = subcommand === 'rm' || subcommand === 'clean'
     || (subcommand === 'reset' && lower.some((arg) => ['--hard', '--merge', '--keep', '--recurse-submodules'].includes(arg)))
     || (subcommand === 'restore' && (lower.includes('--worktree') || lower.includes('-w') || !lower.some((arg) => arg === '--staged' || arg === '-s')))
+    || isDestructiveGitDiscardArgs(subcommand, rest)
     || (subcommand === 'branch' && lower.some((arg) => arg === '-d' || arg === '--delete' || /^-[a-z]*d/i.test(arg)))
     || (subcommand === 'tag' && lower.some((arg) => arg === '-d' || arg === '--delete'))
     || (subcommand === 'stash' && lower.some((arg) => arg === 'drop' || arg === 'clear'))
@@ -451,7 +452,7 @@ function looksSecretRelated(value: string): boolean {
 }
 
 function isSecretPathTool(toolName: string, input: Readonly<Record<string, unknown>>): boolean {
-  if (!['write_file', 'edit_file', 'apply_patch', 'move_file', 'copy_file', 'delete_file', 'read_file', 'read_files'].includes(toolName)) return false;
+  if (!['write_file', 'edit_file', 'apply_patch', 'move_file', 'copy_file', 'delete_file', 'read_file', 'read_files', 'read_file_page'].includes(toolName)) return false;
   const targets = requestNamedPaths(toolName, input);
   return targets.some((target) => looksSecretRelated(target));
 }
@@ -671,7 +672,18 @@ function networkDestination(args: readonly string[], record: Readonly<Record<str
 }
 
 function hasOutputTarget(args: readonly string[]): boolean {
-  return args.some((arg) => ['-o', '--output', '--output-document', '-O', '--remote-name', '--remote-name-all'].includes(arg));
+  return args.some((arg) => {
+    const lower = arg.toLowerCase();
+    if (['--output', '--output-document', '--remote-name', '--remote-name-all', '--download'].includes(lower)
+      || lower.startsWith('--output=')
+      || lower.startsWith('--output-document=')
+      || lower.startsWith('--remote-name=')) return true;
+    if (arg.startsWith('-') && !arg.startsWith('--') && arg.length > 1) {
+      const flags = arg.slice(1);
+      return flags.includes('o') || flags.includes('O');
+    }
+    return false;
+  });
 }
 
 function isHttpieDataItem(arg: string): boolean {

@@ -83,7 +83,7 @@ import {
   isCodingMutation,
   type PonytailActivationContext,
 } from './ponytail-runtime.js';
-import { inspectMutationOperation, permissionLevelForMutationDecision, requiresMutationConfirmation, type MutationKind, type MutationPolicyDecision } from './mutation-policy.js';
+import { ambiguousGitCheckoutTargetForTool, inspectMutationOperation, permissionLevelForMutationDecision, requiresMutationConfirmation, type GitCheckoutRefContext, type MutationKind, type MutationPolicyDecision } from './mutation-policy.js';
 import { mapError, mapResult, type McpToolResponse } from './result-mapper.js';
 import { sharedProcessRagIndexAdmissionTracker, type RagIndexAdmissionTracker } from './rag-index-admission.js';
 import { sharedProcessGoalProcessAdmissionTracker, type GoalProcessAdmissionTracker } from './goal-process-admission.js';
@@ -793,6 +793,21 @@ export class ToolRegistry {
         activeWorkspaceScope = explicitCommandWorkspaceScope.value;
       }
 
+      let gitCheckoutRefContext: GitCheckoutRefContext | undefined;
+      if (mutationDecision.kind === 'delete') {
+        const checkoutTarget = ambiguousGitCheckoutTargetForTool(tool.name, activeRoutedInput);
+        if (checkoutTarget !== undefined) {
+          gitCheckoutRefContext = await this.resolveGitCheckoutRefContext(
+            checkoutTarget,
+            mutationWorkspaceId ?? activeWorkspaceScope?.workspaceId ?? activityWorkspaceId,
+            parentSignal,
+          );
+          if (gitCheckoutRefContext?.resolvesAsGitRef?.(checkoutTarget) === true) {
+            mutationDecision = inspectMutationOperation(tool.name, activeRoutedInput, tool.permission, gitCheckoutRefContext);
+          }
+        }
+      }
+
       const policyAllowsScopedDestructive = !fullBypass && mutationWorkspaceId !== undefined
         && isScopedAutoApprovalAllowed(tool.name, activeRoutedInput, mutationDecision, policy, activeWorkspaceScope);
       const trustedInternalMemoryRag = TRUSTED_INTERNAL_MEMORY_RAG_TOOLS.has(tool.name);
@@ -929,6 +944,7 @@ export class ToolRegistry {
           input: approvalExecutionInput,
           mutationKind: mutationDecision.kind,
           ...(activeWorkspaceScope === null ? {} : { workspaceRoot: activeWorkspaceScope.rootPath }),
+          ...(gitCheckoutRefContext === undefined ? {} : { gitCheckoutRefContext }),
           facts,
         });
         const category = analysis.category;
@@ -1436,6 +1452,25 @@ export class ToolRegistry {
           }
         }
       }
+    }
+  }
+
+  private async resolveGitCheckoutRefContext(
+    target: string,
+    workspaceId: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<GitCheckoutRefContext | undefined> {
+    const git = this.services.git;
+    if (workspaceId === undefined || typeof git?.run !== 'function') return undefined;
+    try {
+      const resolved = await git.run(this.actor, {
+        workspaceId,
+        args: ['rev-parse', '--verify', '--quiet', `${target}^{commit}`],
+      }, signal);
+      if (!resolved.ok || resolved.value.exitCode !== 0) return undefined;
+      return { resolvesAsGitRef: (candidate) => candidate === target };
+    } catch {
+      return undefined;
     }
   }
 

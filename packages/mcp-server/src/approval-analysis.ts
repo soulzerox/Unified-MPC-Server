@@ -11,7 +11,7 @@ import {
   type ApprovalRiskCategory,
 } from '@unified-mpc/domain';
 import { requestNamedPaths } from './harness-runtime.js';
-import { isDestructiveGitDiscardArgs, type MutationKind } from './mutation-policy.js';
+import { isDestructiveGitDiscardArgs, type GitCheckoutRefContext, type MutationKind } from './mutation-policy.js';
 
 export interface ApprovalPathFact {
   readonly target: string;
@@ -56,6 +56,7 @@ export interface ToolApprovalAnalysisInput {
   readonly mutationKind: MutationKind;
   readonly workspaceRoot?: string;
   readonly facts?: ApprovalAnalysisFacts;
+  readonly gitCheckoutRefContext?: GitCheckoutRefContext;
 }
 
 export interface ToolApprovalAnalysis {
@@ -329,17 +330,18 @@ export function classifyToolApprovalRiskCategory(
   toolName: string,
   input: unknown,
   mutationKind: MutationKind,
+  gitCheckoutRefContext?: GitCheckoutRefContext,
 ): ApprovalRiskCategory {
   const record = isPlainRecord(input) ? input : {};
   if (isSecretPathTool(toolName, record)) return 'CREDENTIAL_OR_SECRET_ACCESS';
   if (mutationKind === 'read') return 'SAFE_READ';
-  if (toolName === 'git') return classifyGitRisk(stringArray(record.args), mutationKind);
+  if (toolName === 'git') return classifyGitRisk(stringArray(record.args), mutationKind, gitCheckoutRefContext);
   if (toolName === 'git_publish') return 'NETWORK_MUTATION';
   if (toolName === 'publish_approve') return 'NETWORK_MUTATION';
   if (toolName === 'web_fetch') return classifyWebFetchRisk(record);
   if (toolName === 'mcp_call') return 'EXTERNAL_SIDE_EFFECT';
   if (['shell', 'wsl_exec', 'process_start', 'project_dev', 'project_test', 'project_lint', 'project_typecheck', 'project_build'].includes(toolName)) {
-    return classifyCommandRisk(toolName, record, mutationKind);
+    return classifyCommandRisk(toolName, record, mutationKind, gitCheckoutRefContext);
   }
   if (['computer_use', 'dom_cdp', 'accessibility', 'input_event', 'ui_target_action', 'window', 'clipboard', 'audio', 'screen_record'].includes(toolName)) {
     return 'EXTERNAL_SIDE_EFFECT';
@@ -355,7 +357,7 @@ export function classifyToolApprovalRiskCategory(
   return 'UNKNOWN_HIGH_RISK';
 }
 
-function classifyGitRisk(args: readonly string[], mutationKind: MutationKind): ApprovalRiskCategory {
+function classifyGitRisk(args: readonly string[], mutationKind: MutationKind, gitCheckoutRefContext?: GitCheckoutRefContext): ApprovalRiskCategory {
   const subcommand = args[0]?.toLowerCase();
   if (subcommand === undefined || subcommand.startsWith('-')) return mutationKind === 'delete' ? 'DESTRUCTIVE_GIT' : 'UNKNOWN_HIGH_RISK';
   const rest = args.slice(1);
@@ -363,7 +365,7 @@ function classifyGitRisk(args: readonly string[], mutationKind: MutationKind): A
   const destructive = subcommand === 'rm' || subcommand === 'clean'
     || (subcommand === 'reset' && lower.some((arg) => ['--hard', '--merge', '--keep', '--recurse-submodules'].includes(arg)))
     || (subcommand === 'restore' && (lower.includes('--worktree') || lower.includes('-w') || !lower.some((arg) => arg === '--staged' || arg === '-s')))
-    || isDestructiveGitDiscardArgs(subcommand, rest)
+    || isDestructiveGitDiscardArgs(subcommand, rest, gitCheckoutRefContext)
     || (subcommand === 'branch' && lower.some((arg) => arg === '-d' || arg === '--delete' || /^-[a-z]*d/i.test(arg)))
     || (subcommand === 'tag' && lower.some((arg) => arg === '-d' || arg === '--delete'))
     || (subcommand === 'stash' && lower.some((arg) => arg === 'drop' || arg === 'clear'))
@@ -382,7 +384,7 @@ function classifyWebFetchRisk(input: Readonly<Record<string, unknown>>): Approva
   return 'NETWORK_MUTATION';
 }
 
-function classifyCommandRisk(toolName: string, input: Readonly<Record<string, unknown>>, mutationKind: MutationKind): ApprovalRiskCategory {
+function classifyCommandRisk(toolName: string, input: Readonly<Record<string, unknown>>, mutationKind: MutationKind, gitCheckoutRefContext?: GitCheckoutRefContext): ApprovalRiskCategory {
   const { executable, args } = readCommandSpec(input);
   const basename = executableBasename(executable);
   const lowerArgs = args.map((arg) => arg.toLowerCase());
@@ -395,7 +397,7 @@ function classifyCommandRisk(toolName: string, input: Readonly<Record<string, un
     return 'PACKAGE_INSTALL';
   }
   if (isScriptRunner(basename) || executable.startsWith('./') || executable.startsWith('../')) return 'UNKNOWN_HIGH_RISK';
-  if (basename === 'git') return classifyGitRisk(args, mutationKind);
+  if (basename === 'git') return classifyGitRisk(args, mutationKind, gitCheckoutRefContext);
   if (basename === 'curl' || basename === 'wget' || basename === 'http') {
     const method = networkMutationMethod(basename, args);
     if (method !== undefined) return 'NETWORK_MUTATION';
@@ -479,7 +481,7 @@ function isSecretPathTool(toolName: string, input: Readonly<Record<string, unkno
 }
 
 export function buildToolApprovalAnalysis(input: ToolApprovalAnalysisInput): ToolApprovalAnalysis {
-  const category = classifyToolApprovalRiskCategory(input.toolName, input.input, input.mutationKind);
+  const category = classifyToolApprovalRiskCategory(input.toolName, input.input, input.mutationKind, input.gitCheckoutRefContext);
   const pathBlastRadius = buildToolApprovalBlastRadius({
     toolName: input.toolName,
     input: input.input,

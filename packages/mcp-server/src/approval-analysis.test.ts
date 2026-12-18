@@ -284,14 +284,26 @@ describe('classifyToolApprovalRiskCategory', () => {
     expect(classifyToolApprovalRiskCategory('git', { args: ['clean', '-fd'] }, 'delete')).toBe('DESTRUCTIVE_GIT');
     expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', '--', 'src/a.ts'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
     expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', 'src/a.ts'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
+    expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', 'src/file'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
+    expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', 'README'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
     expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', 'HEAD', 'src/a.ts'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
     expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', 'HEAD', './src/a.ts'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
     expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', '.'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
     expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', '-f', 'main'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
-    expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', 'main'] }, 'replace')).toBe('BOUNDED_MUTATION');
-    for (const ref of ['feat/foo', 'origin/main', 'v1.2.3', 'HEAD~1', '-']) {
+    expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', 'main'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
+    const resolvedRef = (ref: string): { readonly resolvesAsGitRef: (target: string) => boolean } => ({
+      resolvesAsGitRef: (target: string): boolean => target === ref,
+    });
+    expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', 'main'] }, 'replace', resolvedRef('main'))).toBe('BOUNDED_MUTATION');
+    for (const ref of ['feat/foo', 'origin/main', 'v1.2.3']) {
+      expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', ref] }, 'replace', resolvedRef(ref))).toBe('BOUNDED_MUTATION');
+    }
+    for (const ref of ['HEAD~1', '-']) {
       expect(classifyToolApprovalRiskCategory('git', { args: ['checkout', ref] }, 'replace')).toBe('BOUNDED_MUTATION');
     }
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'git', arguments: ['checkout', 'README'] }, 'delete')).toBe('DESTRUCTIVE_GIT');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'git', arguments: ['checkout', 'main'] }, 'replace', resolvedRef('main'))).toBe('BOUNDED_MUTATION');
+    expect(classifyToolApprovalRiskCategory('shell', { executable: 'git', arguments: ['checkout', 'main'] }, 'replace')).toBe('DESTRUCTIVE_GIT');
     expect(classifyToolApprovalRiskCategory('git', { args: ['push', 'origin', 'main'] }, 'replace')).toBe('NETWORK_MUTATION');
     expect(classifyToolApprovalRiskCategory('git', { args: ['add', '--', 'a.ts'] }, 'replace')).toBe('BOUNDED_MUTATION');
     expect(classifyToolApprovalRiskCategory('process_start', { executable: 'npm', args: ['install'] }, 'execute')).toBe('PACKAGE_INSTALL');

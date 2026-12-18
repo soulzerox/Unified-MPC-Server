@@ -10,6 +10,16 @@ export interface MutationPolicyDecision {
   readonly approvalKey?: DestructiveApprovalKey;
 }
 
+/**
+ * Optional proof about a `git checkout` target. An extensionless, dot-free
+ * target can be a branch/tag or a file path (`main` vs `README` vs `src/file`),
+ * so callers that know the repository should resolve it as a Git ref. Unknown
+ * or failed resolution stays fail-closed as destructive.
+ */
+export interface GitCheckoutRefContext {
+  readonly resolvesAsGitRef?: (target: string) => boolean;
+}
+
 const READ_ONLY_GIT_SUBCOMMANDS = new Set([
   'blame',
   'cat-file',
@@ -79,6 +89,7 @@ export function inspectMutationOperation(
   toolName: string,
   input: unknown,
   permission: McpPermissionLevel,
+  gitCheckoutRefContext?: GitCheckoutRefContext,
 ): MutationPolicyDecision {
   const value = asRecord(input) ?? {};
 
@@ -168,16 +179,16 @@ export function inspectMutationOperation(
     case 'restore_checkpoint':
       return replace('recovery restore changes live workspace state');
     case 'git':
-      return inspectGit(value);
+      return inspectGit(value, gitCheckoutRefContext);
     case 'publish_approve':
       return execute('publish_approve records one single-use receipt bound to an exact workspace, remote, branch and commit');
     case 'git_publish':
       return replace('git_publish changes remote repository state and requires a single-use approval receipt for the exact commit');
     case 'shell':
     case 'wsl_exec':
-      return inspectTaskExecution(value, toolName);
+      return inspectTaskExecution(value, toolName, gitCheckoutRefContext);
     case 'process_start':
-      return inspectDirectExecution(value, toolName);
+      return inspectDirectExecution(value, toolName, gitCheckoutRefContext);
     case 'process_stop':
       return execute('process_stop interrupts only an exact process handle owned by the current client/session/workspace');
     case 'agent_swarm_run': {
@@ -308,30 +319,39 @@ export function permissionLevelForMutationDecision(decision: MutationPolicyDecis
  * just like `git restore`: restoring explicit paths (`--`), explicit pathspecs
  * with or without a leading tree-ish (`git checkout HEAD src/file.ts`,
  * `git checkout src/file.ts`), whole-tree (`.`), and forced checkouts. Plain
- * branch checkout stays a replacement.
+ * branch checkout stays a replacement, including extensionless targets like
+ * `git checkout README` or `git checkout src/file` when they resolve as a Git
+ * ref; without that proof they stay destructive.
  */
-function looksLikePathCheckoutTarget(target: string): boolean {
-  if (target === '-' || target === '@') return false;
+function looksLikeExplicitPathCheckoutTarget(target: string): boolean {
   if (target === '.' || target === '..' || target.startsWith('./') || target.startsWith('../')
     || target.startsWith('/') || target.startsWith('\\') || /^[a-z]:[\\/]/i.test(target)) return true;
   if (/[\\*?[\]]/.test(target) || target.includes(':')) return true;
-  if (/[~^]/.test(target) || target.includes('@{')) return false;
   const lastSegment = target.split('/').pop() ?? target;
   return /\.[a-z][a-z0-9_-]{0,7}$/i.test(lastSegment);
 }
 
-export function isDestructiveGitDiscardArgs(subcommand: string, args: readonly string[]): boolean {
-  if (subcommand.toLowerCase() !== 'checkout') return false;
+function isRevisionSyntaxCheckoutTarget(target: string): boolean {
+  return target === '-' || target === '@' || /[~^]/.test(target) || target.includes('@{');
+}
+
+interface CheckoutDiscardParse {
+  readonly destructive: boolean;
+  readonly ambiguousTarget?: string;
+}
+
+function parseCheckoutDiscardArgs(subcommand: string, args: readonly string[]): CheckoutDiscardParse {
+  if (subcommand.toLowerCase() !== 'checkout') return { destructive: false };
   const positionals: string[] = [];
   let branchMode = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
     const lower = arg.toLowerCase();
-    if (lower === '--') return true;
+    if (lower === '--') return { destructive: true };
     if (arg.startsWith('-') && arg !== '-') {
-      if (lower === '--force' || lower === '--ours' || lower === '--theirs' || lower === '--merge' || lower === '--conflict' || lower.startsWith('--conflict=')) return true;
-      if (!arg.startsWith('--') && /^-[a-z]*f[a-z]*$/i.test(arg)) return true;
-      if (lower === '--pathspec-from-file' || lower.startsWith('--pathspec-from-file=')) return true;
+      if (lower === '--force' || lower === '--ours' || lower === '--theirs' || lower === '--merge' || lower === '--conflict' || lower.startsWith('--conflict=')) return { destructive: true };
+      if (!arg.startsWith('--') && /^-[a-z]*f[a-z]*$/i.test(arg)) return { destructive: true };
+      if (lower === '--pathspec-from-file' || lower.startsWith('--pathspec-from-file=')) return { destructive: true };
       if (lower === '-b' || lower === '--branch' || lower === '-B' || lower === '--orphan') {
         branchMode = true;
         if (!arg.includes('=')) index += 1;
@@ -343,13 +363,60 @@ export function isDestructiveGitDiscardArgs(subcommand: string, args: readonly s
     }
     positionals.push(arg);
   }
-  if (positionals.some((arg) => arg.startsWith(':'))) return true;
-  if (positionals.length > 1) return true;
-  if (positionals.length === 0 || branchMode) return false;
-  return looksLikePathCheckoutTarget(positionals[0]!);
+  if (positionals.some((arg) => arg.startsWith(':'))) return { destructive: true };
+  if (positionals.length > 1) return { destructive: true };
+  if (positionals.length === 0 || branchMode) return { destructive: false };
+  const target = positionals[0]!;
+  if (isRevisionSyntaxCheckoutTarget(target)) return { destructive: false };
+  if (looksLikeExplicitPathCheckoutTarget(target)) return { destructive: true };
+  return { destructive: false, ambiguousTarget: target };
 }
 
-function inspectGit(value: Readonly<Record<string, unknown>>): MutationPolicyDecision {
+/** Single checkout target whose branch-vs-path meaning needs Git ref resolution. */
+export function ambiguousGitCheckoutTarget(subcommand: string, args: readonly string[]): string | undefined {
+  return parseCheckoutDiscardArgs(subcommand, args).ambiguousTarget;
+}
+
+export function isDestructiveGitDiscardArgs(
+  subcommand: string,
+  args: readonly string[],
+  gitCheckoutRefContext?: GitCheckoutRefContext,
+): boolean {
+  const parsed = parseCheckoutDiscardArgs(subcommand, args);
+  if (parsed.destructive) return true;
+  if (parsed.ambiguousTarget === undefined) return false;
+  return gitCheckoutRefContext?.resolvesAsGitRef?.(parsed.ambiguousTarget) !== true;
+}
+
+/** Extract an ambiguous `git checkout` target from a mutation tool call. */
+export function ambiguousGitCheckoutTargetForTool(toolName: string, input: unknown): string | undefined {
+  const value = asRecord(input);
+  if (value === null) return undefined;
+  if (toolName === 'git') {
+    const args = stringArray(value.args);
+    const subcommand = args[0];
+    if (subcommand === undefined || subcommand.startsWith('-')) return undefined;
+    return ambiguousGitCheckoutTarget(subcommand, args.slice(1));
+  }
+  if (toolName === 'shell' || toolName === 'wsl_exec') {
+    return ambiguousGitCheckoutTargetForCommand(value.executable, value.arguments);
+  }
+  if (toolName === 'process_start') {
+    return ambiguousGitCheckoutTargetForCommand(value.executable, value.args);
+  }
+  return undefined;
+}
+
+function ambiguousGitCheckoutTargetForCommand(executableValue: unknown, argsValue: unknown): string | undefined {
+  const executable = typeof executableValue === 'string' ? executableValue.trim() : '';
+  if (executable.length === 0 || executableBasename(executable) !== 'git') return undefined;
+  const args = stringArray(argsValue);
+  const subcommand = args[0];
+  if (subcommand === undefined) return undefined;
+  return ambiguousGitCheckoutTarget(subcommand, args.slice(1));
+}
+
+function inspectGit(value: Readonly<Record<string, unknown>>, gitCheckoutRefContext?: GitCheckoutRefContext): MutationPolicyDecision {
   const args = stringArray(value.args);
   if (args.length === 0) return opaque('Git invocation has no provable subcommand');
   if (args[0]!.startsWith('-')) {
@@ -365,7 +432,7 @@ function inspectGit(value: Readonly<Record<string, unknown>>): MutationPolicyDec
   if (subcommand === 'clean') return deletion('git clean can delete workspace data', 'git_clean');
   if (subcommand === 'reset' && hasAnyFlag(lowerRest, ['--hard', '--merge', '--keep', '--recurse-submodules'])) return deletion('git reset mode can discard working-tree changes', 'git_reset_restore');
   if (subcommand === 'restore' && ((!hasAnyFlag(lowerRest, ['--staged', '-s'])) || hasAnyFlag(lowerRest, ['--worktree', '-w']))) return deletion('git restore can discard working-tree changes', 'git_reset_restore');
-  if (isDestructiveGitDiscardArgs(subcommand, rest)) return deletion('git checkout can discard working-tree changes', 'git_reset_restore');
+  if (isDestructiveGitDiscardArgs(subcommand, rest, gitCheckoutRefContext)) return deletion('git checkout can discard working-tree changes', 'git_reset_restore');
   if (subcommand === 'branch' && hasAnyFlag(rest, ['-d', '-D', '--delete'])) return deletion('git branch can delete a branch');
   if (subcommand === 'tag' && hasAnyFlag(rest, ['-d', '--delete'])) return deletion('git tag can delete a tag');
   if (subcommand === 'stash' && lowerRest.some((arg) => ['drop', 'clear'].includes(arg))) return deletion('git stash can delete recovery history');
@@ -386,29 +453,29 @@ function inspectGit(value: Readonly<Record<string, unknown>>): MutationPolicyDec
   return opaque(`git ${subcommand} is not on the read-only contract`);
 }
 
-function inspectTaskExecution(value: Readonly<Record<string, unknown>>, toolName: string): MutationPolicyDecision {
+function inspectTaskExecution(value: Readonly<Record<string, unknown>>, toolName: string, gitCheckoutRefContext?: GitCheckoutRefContext): MutationPolicyDecision {
   const operation = normalized(value.operation ?? 'run');
   if (READ_ONLY_TASK_OPERATIONS.has(operation)) return read(`${toolName} ${operation} only observes task state`);
   if (value.dry_run === true) return read(`${toolName} dry run does not start the command`);
   if (operation !== 'run') return opaque(`${toolName} ${operation} changes task state`);
-  return inspectCommandRisk(value.executable, value.arguments, toolName);
+  return inspectCommandRisk(value.executable, value.arguments, toolName, gitCheckoutRefContext);
 }
 
-function inspectDirectExecution(value: Readonly<Record<string, unknown>>, toolName: string): MutationPolicyDecision {
-  return inspectCommandRisk(value.executable, value.args, toolName);
+function inspectDirectExecution(value: Readonly<Record<string, unknown>>, toolName: string, gitCheckoutRefContext?: GitCheckoutRefContext): MutationPolicyDecision {
+  return inspectCommandRisk(value.executable, value.args, toolName, gitCheckoutRefContext);
 }
 
-function inspectCommandRisk(executableValue: unknown, argsValue: unknown, toolName: string): MutationPolicyDecision {
+function inspectCommandRisk(executableValue: unknown, argsValue: unknown, toolName: string, gitCheckoutRefContext?: GitCheckoutRefContext): MutationPolicyDecision {
   const executable = typeof executableValue === 'string' ? executableValue.trim() : '';
   const args = stringArray(argsValue);
   if (executable.length === 0) return opaque(`${toolName} executable is not explicit`);
-  const approvalKey = destructiveCommandApprovalKey(toolName, executable, args);
+  const approvalKey = destructiveCommandApprovalKey(toolName, executable, args, gitCheckoutRefContext);
   if (approvalKey !== undefined) return deletion(`${toolName} command can delete or discard workspace data`, approvalKey);
   const reason = riskyAgentCommandReason(executable, args);
   return reason === undefined ? execute(`${toolName} ordinary argv execution`) : opaque(`command-risk: ${reason}`);
 }
 
-function destructiveCommandApprovalKey(toolName: string, executable: string, args: readonly string[]): DestructiveApprovalKey | undefined {
+function destructiveCommandApprovalKey(toolName: string, executable: string, args: readonly string[], gitCheckoutRefContext?: GitCheckoutRefContext): DestructiveApprovalKey | undefined {
   const basename = executableBasename(executable);
   if (basename === 'git') {
     const subcommand = args[0]?.toLowerCase();
@@ -417,7 +484,7 @@ function destructiveCommandApprovalKey(toolName: string, executable: string, arg
     if (subcommand === 'clean') return 'git_clean';
     if (subcommand === 'reset' && hasAnyFlag(lower, ['--hard', '--merge', '--keep', '--recurse-submodules'])) return 'git_reset_restore';
     if (subcommand === 'restore' && ((!hasAnyFlag(lower, ['--staged', '-s'])) || hasAnyFlag(lower, ['--worktree', '-w']))) return 'git_reset_restore';
-    if (subcommand !== undefined && isDestructiveGitDiscardArgs(subcommand, lower)) return 'git_reset_restore';
+    if (subcommand !== undefined && isDestructiveGitDiscardArgs(subcommand, args.slice(1), gitCheckoutRefContext)) return 'git_reset_restore';
     return undefined;
   }
   const wsl = toolName === 'wsl_exec';

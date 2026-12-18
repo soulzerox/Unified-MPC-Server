@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { inspectMutationOperation, permissionLevelForMutationDecision, requiresMutationConfirmation } from './mutation-policy.js';
+import { ambiguousGitCheckoutTargetForTool, inspectMutationOperation, permissionLevelForMutationDecision, requiresMutationConfirmation } from './mutation-policy.js';
 import type { McpPermissionLevel } from './tools/tool-types.js';
 
 type MutationKind = 'read' | 'execute' | 'bounded_write' | 'replace' | 'delete' | 'opaque_mutation';
@@ -10,6 +10,8 @@ interface MutationCase {
   readonly input: Readonly<Record<string, unknown>>;
   readonly permission: McpPermissionLevel;
   readonly kind: MutationKind;
+  /** Git refs the test repository proves for ambiguous `git checkout` targets. */
+  readonly resolvedRefs?: readonly string[];
 }
 
 const cases: readonly MutationCase[] = [
@@ -26,14 +28,19 @@ const cases: readonly MutationCase[] = [
   { label: 'git checkout HEAD implicit path discards changes', tool: 'git', input: { args: ['checkout', 'HEAD', 'src/file.ts'] }, permission: 'EXECUTE', kind: 'delete' },
   { label: 'git checkout HEAD dot implicit path discards changes', tool: 'git', input: { args: ['checkout', 'HEAD', './src/file.ts'] }, permission: 'EXECUTE', kind: 'delete' },
   { label: 'git checkout bare filename discards changes', tool: 'git', input: { args: ['checkout', 'f.ts'] }, permission: 'EXECUTE', kind: 'delete' },
+  { label: 'git checkout extensionless path discards changes', tool: 'git', input: { args: ['checkout', 'src/file'] }, permission: 'EXECUTE', kind: 'delete' },
+  { label: 'git checkout extensionless root file discards changes', tool: 'git', input: { args: ['checkout', 'README'] }, permission: 'EXECUTE', kind: 'delete' },
+  { label: 'git checkout unresolved extensionless target fails closed', tool: 'git', input: { args: ['checkout', 'release-branch'] }, permission: 'EXECUTE', kind: 'delete' },
   { label: 'git checkout whole tree discards changes', tool: 'git', input: { args: ['checkout', '.'] }, permission: 'EXECUTE', kind: 'delete' },
   { label: 'git forced checkout discards changes', tool: 'git', input: { args: ['checkout', '-f', 'main'] }, permission: 'EXECUTE', kind: 'delete' },
-  { label: 'git branch checkout remains replacement', tool: 'git', input: { args: ['checkout', 'main'] }, permission: 'EXECUTE', kind: 'replace' },
-  { label: 'git slash branch checkout remains replacement', tool: 'git', input: { args: ['checkout', 'feat/foo'] }, permission: 'EXECUTE', kind: 'replace' },
-  { label: 'git remote branch checkout remains replacement', tool: 'git', input: { args: ['checkout', 'origin/main'] }, permission: 'EXECUTE', kind: 'replace' },
-  { label: 'git version tag checkout remains replacement', tool: 'git', input: { args: ['checkout', 'v1.2.3'] }, permission: 'EXECUTE', kind: 'replace' },
+  { label: 'git branch checkout remains replacement', tool: 'git', input: { args: ['checkout', 'main'] }, permission: 'EXECUTE', kind: 'replace', resolvedRefs: ['main'] },
+  { label: 'git slash branch checkout remains replacement', tool: 'git', input: { args: ['checkout', 'feat/foo'] }, permission: 'EXECUTE', kind: 'replace', resolvedRefs: ['feat/foo'] },
+  { label: 'git remote branch checkout remains replacement', tool: 'git', input: { args: ['checkout', 'origin/main'] }, permission: 'EXECUTE', kind: 'replace', resolvedRefs: ['origin/main'] },
+  { label: 'git version tag checkout remains replacement', tool: 'git', input: { args: ['checkout', 'v1.2.3'] }, permission: 'EXECUTE', kind: 'replace', resolvedRefs: ['v1.2.3'] },
   { label: 'git relative revision checkout remains replacement', tool: 'git', input: { args: ['checkout', 'HEAD~1'] }, permission: 'EXECUTE', kind: 'replace' },
   { label: 'git previous branch checkout remains replacement', tool: 'git', input: { args: ['checkout', '-'] }, permission: 'EXECUTE', kind: 'replace' },
+  { label: 'shell git checkout extensionless path discards changes', tool: 'shell', input: { operation: 'run', executable: 'git', arguments: ['checkout', 'README'] }, permission: 'EXECUTE', kind: 'delete' },
+  { label: 'shell git checkout unresolved ref-like target fails closed', tool: 'shell', input: { operation: 'run', executable: 'git', arguments: ['checkout', 'feat/foo'] }, permission: 'EXECUTE', kind: 'delete' },
   { label: 'git exclusion pathspec restore', tool: 'git', input: { args: ['restore', '--staged', '--', ':!keep.txt'] }, permission: 'EXECUTE', kind: 'replace' },
   { label: 'git unknown external subcommand', tool: 'git', input: { args: ['mystery', 'arg'] }, permission: 'EXECUTE', kind: 'opaque_mutation' },
   { label: 'PowerShell encoded command', tool: 'shell', input: { operation: 'run', executable: 'pwsh.exe', arguments: ['-EncodedCommand', 'VwByAGkAdABlAC0ATwB1AHQAcAB1AHQA'] }, permission: 'EXECUTE', kind: 'opaque_mutation' },
@@ -118,8 +125,20 @@ const cases: readonly MutationCase[] = [
 ];
 
 describe('central mutation policy', () => {
-  it.each(cases)('$label is classified as $kind', ({ tool, input, permission, kind }) => {
-    expect(inspectMutationOperation(tool, input, permission).kind).toBe(kind);
+  it.each(cases)('$label is classified as $kind', ({ tool, input, permission, kind, resolvedRefs }) => {
+    const context = resolvedRefs === undefined
+      ? undefined
+      : { resolvesAsGitRef: (target: string): boolean => resolvedRefs.includes(target) };
+    expect(inspectMutationOperation(tool, input, permission, context).kind).toBe(kind);
+  });
+
+  it('exposes the ambiguous checkout target for ref resolution', () => {
+    expect(ambiguousGitCheckoutTargetForTool('git', { args: ['checkout', 'src/file'] })).toBe('src/file');
+    expect(ambiguousGitCheckoutTargetForTool('shell', { operation: 'run', executable: 'git', arguments: ['checkout', 'README'] })).toBe('README');
+    expect(ambiguousGitCheckoutTargetForTool('git', { args: ['checkout', 'src/file.ts'] })).toBeUndefined();
+    expect(ambiguousGitCheckoutTargetForTool('git', { args: ['checkout', '--', 'README'] })).toBeUndefined();
+    expect(ambiguousGitCheckoutTargetForTool('git', { args: ['checkout', 'HEAD~1'] })).toBeUndefined();
+    expect(ambiguousGitCheckoutTargetForTool('git', { args: ['checkout', '-'] })).toBeUndefined();
   });
 
   it('exposes auto-approval keys for configured destructive families', () => {

@@ -151,6 +151,12 @@ const PATH_EXTRACTORS: Readonly<Record<string, (input: Record<string, unknown>, 
     if (!Array.isArray(input.files)) return;
     for (const entry of input.files) if (isRecord(entry)) push(entry.path);
   },
+  read_file: (input, push) => push(input.path),
+  read_file_page: (input, push) => push(input.path),
+  read_files: (input, push) => {
+    if (!Array.isArray(input.files)) return;
+    for (const entry of input.files) if (isRecord(entry)) push(entry.path);
+  },
   lsp_rename: (input, push) => push(input.file),
 };
 

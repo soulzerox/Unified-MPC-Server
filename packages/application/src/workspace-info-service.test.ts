@@ -114,6 +114,53 @@ describe('WorkspaceInfoService.register', () => {
     });
   });
 
+  it('reports stored goal-workspace identity fields through info and list', async () => {
+    const workspace: Workspace = {
+      id: 'goal-ws-1',
+      displayName: 'Goal workspace',
+      rootPath: '/tmp/goal-ws',
+      realRootPath: '/tmp/goal-ws',
+      createdAt: new Date(0).toISOString(),
+      lifecycleKind: 'goal',
+      goalWorkspaceKind: 'git_worktree',
+      branchName: 'goal/g1',
+      parentWorkspaceId: 'parent-ws',
+      checkpointId: 'cp-ws-1',
+    };
+    const repository: WorkspaceRepository = {
+      async list(): Promise<Workspace[]> { return [workspace]; },
+      async get(id: string): Promise<Workspace | null> { return id === workspace.id ? workspace : null; },
+      async insert(): Promise<void> {},
+      async delete(): Promise<void> {},
+    };
+    const service = new WorkspaceInfoService(repository);
+    const actor = { clientId: 't', clientName: 't' };
+
+    const info = await service.info(actor, workspace.id);
+    expect(info).toMatchObject({
+      ok: true,
+      value: {
+        id: 'goal-ws-1',
+        kind: 'goal',
+        goalWorkspaceKind: 'git_worktree',
+        branchName: 'goal/g1',
+        parentWorkspaceId: 'parent-ws',
+        checkpointId: 'cp-ws-1',
+      },
+    });
+    const listed = await service.list(actor);
+    expect(listed).toMatchObject({
+      ok: true,
+      value: [{
+        id: 'goal-ws-1',
+        goalWorkspaceKind: 'git_worktree',
+        branchName: 'goal/g1',
+        parentWorkspaceId: 'parent-ws',
+        checkpointId: 'cp-ws-1',
+      }],
+    });
+  });
+
   it('relinks an archived canonical path without creating a second workspace identity', async () => {
     const projectRoot = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-register-relink-'));
     temporaryRoots.push(projectRoot);

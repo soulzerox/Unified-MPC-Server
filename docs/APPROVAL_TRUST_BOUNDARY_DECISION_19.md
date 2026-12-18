@@ -65,8 +65,9 @@ identity fails closed before any request byte is parsed.
 The broker also owns the presentation text on the create side: a `create`
 request carries only structured fields (workspace id, optional goal id, risk
 category, frozen action, scope, optional TTL), and the broker builds the stored
-request's summaries itself; caller-supplied summary fields are refused as
-`malformed-request`.
+request's summaries itself; caller-supplied summary fields — including
+`agentRationale`, `blastRadius`, `reversibility`, `safeguards` and `uncertainty`
+— are refused as `malformed-request`.
 
 The broker now owns a `decide` operation bound to the exact `approvalId` +
 `actionFingerprint`: the caller may name only those two fields and the requested

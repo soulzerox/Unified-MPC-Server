@@ -1706,13 +1706,66 @@ describe('MCP tool registry', () => {
     const details = (pending.structuredContent as { error: { details?: { approval?: { blastRadius?: unknown } } } }).error.details?.approval;
     expect(details).toMatchObject({ blastRadius: expected });
 
-    // A request that names no path reports no blast radius rather than an invented one.
+    // A Git request reports the concrete Git scope instead of an invented path.
     const destructive = await registry.invoke('git', { workspaceId: 'workspace-1', args: ['clean', '-fd'] });
     expect(destructive).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     expect(created).toHaveLength(2);
-    expect(created[1]?.blastRadius).toBeUndefined();
-    const gitDetails = (destructive.structuredContent as { error: { details?: { approval?: Record<string, unknown> } } }).error.details?.approval;
-    expect(gitDetails).not.toHaveProperty('blastRadius');
+    expect(created[1]?.blastRadius).toEqual(expect.arrayContaining([
+      expect.stringContaining('Git operation: `clean`'),
+      expect.stringContaining('uncommitted changes can be lost; remote state not affected'),
+    ]));
+    const gitDetails = (destructive.structuredContent as { error: { details?: { approval?: { blastRadius?: readonly string[] } } } }).error.details?.approval;
+    expect(gitDetails?.blastRadius?.some((entry) => entry.includes('Git operation: `clean`'))).toBe(true);
+  });
+
+  it('resolves ambiguous git checkout refs before approval category creation (#19)', async () => {
+    const created: CreateApprovalRequestInput[] = [];
+    const gitCalls: string[][] = [];
+    const port: ApprovalRequestCreationPort = {
+      async requestApproval(input): Promise<CreatedApprovalRequest> {
+        created.push(input);
+        return { approvalId: `ap-${created.length}`, actionFingerprint: `sha256:${'a'.repeat(64)}` };
+      },
+    };
+    const git = {
+      async run(_actor: unknown, request: { args?: readonly string[] }): Promise<ReturnType<typeof ok>> {
+        const args = [...(request.args ?? [])];
+        gitCalls.push(args);
+        if (args[0] === 'rev-parse') {
+          return ok({ exitCode: args.at(-1) === 'main^{commit}' ? 0 : 1, stdout: '', stderr: '' });
+        }
+        return ok({ exitCode: 0, stdout: '', stderr: '' });
+      },
+    } as unknown as McpApplicationServices['git'];
+    let executions = 0;
+    const registry = new ToolRegistry({
+      capabilities: { async execute(): Promise<ReturnType<typeof ok>> { executions += 1; return ok({ accepted: true }); } },
+      git,
+    }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath: path.resolve(tmpdir(), 'unified-mpc-checkout-ref-fixture') }),
+      hostMutationApprovalProvider: approveMutation,
+      approvalRequestCreationPort: port,
+    });
+
+    const resolved = await registry.invoke('shell', { workspaceId: 'workspace-1', operation: 'run', executable: 'git', arguments: ['checkout', 'main'] });
+    expect(resolved).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(created).toHaveLength(1);
+    expect(created[0]?.category).toBe('BOUNDED_MUTATION');
+    expect((created[0]?.blastRadius ?? []).join('\n')).toContain('conflicting uncommitted changes block the checkout');
+    expect((created[0]?.blastRadius ?? []).join('\n')).not.toContain('uncommitted changes can be lost');
+    expect(gitCalls).toEqual([['rev-parse', '--verify', '--quiet', 'main^{commit}']]);
+
+    const unresolved = await registry.invoke('shell', { workspaceId: 'workspace-1', operation: 'run', executable: 'git', arguments: ['checkout', 'README'] });
+    expect(unresolved).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(created).toHaveLength(2);
+    expect(created[1]?.category).toBe('DESTRUCTIVE_GIT');
+    expect((created[1]?.blastRadius ?? []).join('\n')).toContain('uncommitted changes can be lost');
+    expect(gitCalls).toEqual([
+      ['rev-parse', '--verify', '--quiet', 'main^{commit}'],
+      ['rev-parse', '--verify', '--quiet', 'README^{commit}'],
+    ]);
+    expect(executions).toBe(0);
   });
 
   it('fails closed when approval creation is refused and keeps the legacy flow without a creation port (#19 phase 3)', async () => {

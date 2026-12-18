@@ -61,8 +61,8 @@ import { hasExplicitUserConfirmation } from './destructive-policy.js';
 import { isScopedAutoApprovalAllowed, type WorkspaceScope, type WorkspaceScopeUnavailable } from './destructive-scope.js';
 import { FilePageEngine } from './file-page-engine.js';
 import { IncrementalVerifier } from './incremental-verifier.js';
-import { HarnessActivationLedger, codeMutationPaths, hashHarnessText, isPhaseDecidedMutation, isRestoreMutationTool, requiresActiveWorkspaceScope, type HarnessActivationContext, type PreparationReceipt } from './harness-runtime.js';
-import { buildToolApprovalBlastRadius } from './approval-analysis.js';
+import { HarnessActivationLedger, codeMutationPaths, hashHarnessText, isPhaseDecidedMutation, isRestoreMutationTool, requestNamedPaths, requiresActiveWorkspaceScope, type HarnessActivationContext, type PreparationReceipt } from './harness-runtime.js';
+import { buildToolApprovalAnalysis, buildToolApprovalRiskCategory as classifyApprovalRiskCategory, classifyToolApprovalRiskCategory, collectApprovalPathFacts, curlCredentialShortOption, redactApprovalText, type ApprovalAnalysisFacts } from './approval-analysis.js';
 import { resolveMutationSubjects, type MutationSubjectResolvers } from './mutation-subject.js';
 import {
   DEFAULT_MUTATE_MODE,
@@ -83,7 +83,7 @@ import {
   isCodingMutation,
   type PonytailActivationContext,
 } from './ponytail-runtime.js';
-import { inspectMutationOperation, permissionLevelForMutationDecision, requiresMutationConfirmation, type MutationKind, type MutationPolicyDecision } from './mutation-policy.js';
+import { ambiguousGitCheckoutTargetForTool, inspectMutationOperation, permissionLevelForMutationDecision, requiresMutationConfirmation, type GitCheckoutRefContext, type MutationKind, type MutationPolicyDecision } from './mutation-policy.js';
 import { mapError, mapResult, type McpToolResponse } from './result-mapper.js';
 import { sharedProcessRagIndexAdmissionTracker, type RagIndexAdmissionTracker } from './rag-index-admission.js';
 import { sharedProcessGoalProcessAdmissionTracker, type GoalProcessAdmissionTracker } from './goal-process-admission.js';
@@ -284,15 +284,9 @@ export interface ApprovalRequestCreationPort {
 export const DEFAULT_TOOL_APPROVAL_REQUEST_TTL_MS = 900_000;
 
 /** Conservative semantic risk category for a registry-created approval. Unknown/opaque effects classify high, never safe. */
-export function buildToolApprovalRiskCategory(mutationKind: MutationKind): ApprovalRiskCategory {
-  switch (mutationKind) {
-    case 'read': return 'SAFE_READ';
-    case 'bounded_write':
-    case 'replace': return 'BOUNDED_MUTATION';
-    case 'delete': return 'DESTRUCTIVE_FILE';
-    case 'execute':
-    case 'opaque_mutation': return 'UNKNOWN_HIGH_RISK';
-  }
+export function buildToolApprovalRiskCategory(mutationKind: MutationKind, toolName?: string, input?: unknown): ApprovalRiskCategory {
+  if (toolName !== undefined) return classifyToolApprovalRiskCategory(toolName, input, mutationKind);
+  return classifyApprovalRiskCategory(mutationKind);
 }
 
 /** Frozen action presented at spend time: the exact tool + routed input about to execute. Creation (`requestApproval`) must derive the identical shape via `buildToolApprovalFrozenAction`. */
@@ -667,7 +661,7 @@ export class ToolRegistry {
     const fullBypass = profile.name === 'full' && this.authorizationModeProvider() === 'full_bypass';
     const authorizationMode: AuthorizationMode = fullBypass ? 'full_bypass' : 'standard';
     const activityWorkspaceId = await this.resolveActivityWorkspaceId(name, input);
-    const workspaceActivityInput = withActivityWorkspaceId(stripCallerGoalCorrelation(stripGoalLeaseEnvelope(input)), activityWorkspaceId);
+    const workspaceActivityInput = withActivityWorkspaceId(stripCallerGoalCorrelation(stripGoalLeaseEnvelope(stripApprovalRationaleEnvelope(input))), activityWorkspaceId);
     const activityInput = this.withRememberedActivityTarget(name, workspaceActivityInput);
     const callId = await this.activity.begin(
       name,
@@ -707,7 +701,8 @@ export class ToolRegistry {
         return response;
       }
       const goalLease = readGoalLeaseProof(parsed.value);
-      const parsedInput = stripCallerGoalCorrelation(stripGoalLeaseEnvelope(parsed.value));
+      const agentRationale = readApprovalRationaleEnvelope(parsed.value);
+      const parsedInput = stripCallerGoalCorrelation(stripGoalLeaseEnvelope(stripApprovalRationaleEnvelope(parsed.value)));
       let activeRoutedInput = await this.routeInputToActiveWorkspace(tool.name, parsedInput);
       const hardBlockedReason = hardBlockedInvocationReason(tool.name, activeRoutedInput);
       if (hardBlockedReason !== undefined) {
@@ -796,6 +791,21 @@ export class ToolRegistry {
         }
         activeRoutedInput = identityBoundInput.value;
         activeWorkspaceScope = explicitCommandWorkspaceScope.value;
+      }
+
+      let gitCheckoutRefContext: GitCheckoutRefContext | undefined;
+      if (mutationDecision.kind === 'delete') {
+        const checkoutTarget = ambiguousGitCheckoutTargetForTool(tool.name, activeRoutedInput);
+        if (checkoutTarget !== undefined) {
+          gitCheckoutRefContext = await this.resolveGitCheckoutRefContext(
+            checkoutTarget,
+            mutationWorkspaceId ?? activeWorkspaceScope?.workspaceId ?? activityWorkspaceId,
+            parentSignal,
+          );
+          if (gitCheckoutRefContext?.resolvesAsGitRef?.(checkoutTarget) === true) {
+            mutationDecision = inspectMutationOperation(tool.name, activeRoutedInput, tool.permission, gitCheckoutRefContext);
+          }
+        }
       }
 
       const policyAllowsScopedDestructive = !fullBypass && mutationWorkspaceId !== undefined
@@ -928,17 +938,22 @@ export class ToolRegistry {
       // never falls back to executing or prompting the host in this call.
       if (this.approvalRequestCreationPort !== undefined && approvalId === undefined && !approvalCreationSuppressed
         && chatConfirmationRequired && !hasExplicitUserConfirmation(activeRoutedInput)) {
-        const category = buildToolApprovalRiskCategory(mutationDecision.kind);
-        const effectSummary = summarizeMutationForApproval(tool.name, approvalExecutionInput, activeWorkspaceScope);
-        const blastRadius = buildToolApprovalBlastRadius({
+        const facts = await this.collectApprovalFacts(tool.name, approvalExecutionInput, activeWorkspaceScope, mutationFenceWorkspaceId, goalLease?.goalId);
+        const analysis = buildToolApprovalAnalysis({
           toolName: tool.name,
           input: approvalExecutionInput,
+          mutationKind: mutationDecision.kind,
           ...(activeWorkspaceScope === null ? {} : { workspaceRoot: activeWorkspaceScope.rootPath }),
+          ...(gitCheckoutRefContext === undefined ? {} : { gitCheckoutRefContext }),
+          facts,
         });
+        const category = analysis.category;
+        const effectSummary = summarizeMutationForApproval(tool.name, approvalExecutionInput, activeWorkspaceScope);
+        const blastRadius = analysis.blastRadius;
+        const reversibility = analysis.reversibility;
+        const safeguards = analysis.safeguards;
+        const uncertainty = analysis.uncertainty;
         const declineEffect = 'If denied, this exact action will not execute; the agent may try a safer alternative or stop this step.';
-        const uncertainty = (mutationDecision.kind === 'execute' || mutationDecision.kind === 'opaque_mutation')
-          ? ['System-derived effect confidence is limited for this action; Unified cannot bound every effect before execution.']
-          : undefined;
         let created: CreatedApprovalRequest | null = null;
         try {
           created = await this.approvalRequestCreationPort.requestApproval({
@@ -948,10 +963,13 @@ export class ToolRegistry {
             category,
             frozenAction: buildToolApprovalFrozenAction(tool.name, approvalExecutionInput),
             scope: this.buildCurrentApprovalAttempt(tool.name, mutationDecision.kind, mutationFenceWorkspaceId, goalLease),
+            ...(agentRationale === undefined ? {} : { agentRationale: boundedApprovalRecordSummary(agentRationale) }),
             effectSummary: boundedApprovalRecordSummary(effectSummary),
             consequenceSummary: boundedApprovalRecordSummary(mutationDecision.reason),
             declineEffect,
             ...(blastRadius === undefined ? {} : { blastRadius }),
+            reversibility,
+            ...(safeguards === undefined ? {} : { safeguards }),
             ...(uncertainty === undefined ? {} : { uncertainty }),
             now: Date.now(),
             ttlMs: this.approvalRequestTtlMs,
@@ -972,10 +990,13 @@ export class ToolRegistry {
             actionFingerprint: created.actionFingerprint,
             tool: tool.name,
             category,
+            ...(agentRationale === undefined ? {} : { agentRationale }),
             effectSummary,
             consequenceSummary: mutationDecision.reason,
             declineEffect,
             ...(blastRadius === undefined ? {} : { blastRadius }),
+            reversibility,
+            ...(safeguards === undefined ? {} : { safeguards }),
             ...(uncertainty === undefined ? {} : { uncertainty }),
           },
         }));
@@ -1431,6 +1452,25 @@ export class ToolRegistry {
           }
         }
       }
+    }
+  }
+
+  private async resolveGitCheckoutRefContext(
+    target: string,
+    workspaceId: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<GitCheckoutRefContext | undefined> {
+    const git = this.services.git;
+    if (workspaceId === undefined || typeof git?.run !== 'function') return undefined;
+    try {
+      const resolved = await git.run(this.actor, {
+        workspaceId,
+        args: ['rev-parse', '--verify', '--quiet', `${target}^{commit}`],
+      }, signal);
+      if (!resolved.ok || resolved.value.exitCode !== 0) return undefined;
+      return { resolvesAsGitRef: (candidate) => candidate === target };
+    } catch {
+      return undefined;
     }
   }
 
@@ -2762,6 +2802,118 @@ export class ToolRegistry {
     });
   }
 
+  private async collectApprovalFacts(
+    toolName: string,
+    input: unknown,
+    scope: WorkspaceScope | null,
+    workspaceId: string | undefined,
+    goalId: string | undefined,
+  ): Promise<ApprovalAnalysisFacts> {
+    const rootPath = scope?.rootPath;
+    const git = this.services.git;
+    let statusEntries: readonly { readonly path: string; readonly kind: string }[] | undefined;
+    if (git?.status !== undefined && workspaceId !== undefined) {
+      try {
+        const statusResult = await git.status(this.actor, workspaceId);
+        if (statusResult.ok) statusEntries = statusResult.value.entries;
+      } catch {
+        statusEntries = undefined;
+      }
+    }
+    const relativePath = (target: string, resolvedPath: string | undefined): string => {
+      if (resolvedPath !== undefined && rootPath !== undefined) {
+        const relative = path.relative(rootPath, resolvedPath).replaceAll('\\', '/');
+        if (!relative.startsWith('../') && relative !== '..') return relative;
+      }
+      return target.replaceAll('\\', '/').replace(/^\.\//, '');
+    };
+    const paths = await collectApprovalPathFacts({
+      toolName,
+      input,
+      ...(rootPath === undefined ? {} : { workspaceRoot: rootPath }),
+      ...(statusEntries === undefined ? {} : {
+        gitStateForPath: async ({ target, resolvedPath, exists, kind }): Promise<'tracked-clean' | 'tracked-modified' | 'untracked' | 'ignored' | undefined> => {
+          const relative = relativePath(target, resolvedPath);
+          const matching = statusEntries.filter((entry) => entry.path === relative
+            || (kind === 'directory' && entry.path.startsWith(`${relative.replace(/\/$/, '')}/`)));
+          if (matching.length > 0) {
+            if (matching.some((entry) => entry.kind === 'untracked')) return 'untracked';
+            if (matching.some((entry) => entry.kind === 'ignored')) return 'ignored';
+            return 'tracked-modified';
+          }
+          if (!exists) return undefined;
+          if (git?.run === undefined || workspaceId === undefined) return undefined;
+          try {
+            const tracked = await git.run(this.actor, {
+              workspaceId,
+              args: ['ls-files', '--error-unmatch', '--', relative],
+            });
+            if (!tracked.ok) return undefined;
+            return tracked.value.exitCode === 0 ? 'tracked-clean' : 'untracked';
+          } catch {
+            return undefined;
+          }
+        },
+      }),
+    });
+    let checkpoint: { readonly id: string; readonly paths: readonly string[] } | undefined;
+    const targets = [...new Set(requestNamedPaths(toolName, input))];
+    if (targets.length > 0 && workspaceId !== undefined && typeof this.services.checkpoint?.list === 'function') {
+      try {
+        const listed = await this.services.checkpoint.list(workspaceId);
+        if (listed.ok) {
+          let bestCoverage = 0;
+          for (const entry of listed.value) {
+            const checkpointPaths = new Set(entry.files.map((file) => file.path.replaceAll('\\', '/').replace(/^\.\//, '')));
+            const covered = targets.filter((target) => {
+              const normalized = target.replaceAll('\\', '/').replace(/^\.\//, '');
+              const relative = relativePath(target, isAbsoluteActivityPath(target) ? target : rootPath === undefined ? undefined : path.resolve(rootPath, target));
+              return checkpointPaths.has(normalized) || checkpointPaths.has(relative);
+            });
+            // Newest-first listing must not let a partial checkpoint hide an
+            // older one that covers every target.
+            if (covered.length > bestCoverage) {
+              checkpoint = { id: entry.id, paths: covered };
+              bestCoverage = covered.length;
+              if (covered.length === targets.length) break;
+            }
+          }
+        }
+      } catch {
+        checkpoint = undefined;
+      }
+    }
+    let workspace: ApprovalAnalysisFacts['workspace'];
+    if (workspaceId !== undefined && this.services.workspaceInfo !== undefined) {
+      try {
+        const info = await this.services.workspaceInfo.info(this.actor, workspaceId);
+        if (info.ok && info.value !== null && typeof info.value === 'object' && !Array.isArray(info.value)) {
+          const record = info.value as Record<string, unknown>;
+          const text = (key: string): string | undefined => typeof record[key] === 'string' && (record[key] as string).length > 0 ? record[key] as string : undefined;
+          const goalWorkspaceKind = text('goalWorkspaceKind');
+          const branchName = text('branchName');
+          const parentWorkspaceId = text('parentWorkspaceId');
+          const checkpointId = text('checkpointId');
+          workspace = {
+            ...(goalWorkspaceKind === undefined ? {} : { goalWorkspaceKind }),
+            ...(branchName === undefined ? {} : { branchName }),
+            ...(parentWorkspaceId === undefined ? {} : { parentWorkspaceId }),
+            ...(checkpointId === undefined ? {} : { checkpointId }),
+          };
+        }
+      } catch {
+        workspace = undefined;
+      }
+    }
+    return {
+      paths,
+      ...(checkpoint === undefined ? {} : { checkpoint }),
+      ...(workspace === undefined || Object.keys(workspace).length === 0 ? {} : { workspace }),
+      ...(workspaceId === undefined ? {} : { workspaceId }),
+      ...(goalId === undefined ? {} : { goalId }),
+    };
+  }
+
   private async prepareApprovalInput(toolName: string, input: unknown): Promise<ApprovalPreparation> {
     const kind = projectCommandKind(toolName);
     if (kind === undefined) return { ok: true, value: input };
@@ -3536,6 +3688,7 @@ const goalLeaseProofSchema = z.object({
   admissionGeneration: z.number().int().positive().optional(),
 }).strict();
 const approvalEnvelopeSchema = z.boolean();
+const approvalRationaleEnvelopeSchema = z.string().max(MAX_APPROVAL_RECORD_SUMMARY_LENGTH);
 const GOAL_MUTATION_HEARTBEAT_MS = 10_000;
 
 function withToolEnvelopes(tool: McpToolDefinition): McpToolDefinition {
@@ -3545,7 +3698,10 @@ function withToolEnvelopes(tool: McpToolDefinition): McpToolDefinition {
 function withApprovalEnvelope(tool: McpToolDefinition): McpToolDefinition {
   if (tool.name === 'workspace_bootstrap' || tool.name === 'prepare_code_change') return tool;
   const extendObjectSchema = (schema: z.ZodObject): z.ZodObject =>
-    schema.safeExtend({ userConfirmed: approvalEnvelopeSchema.optional() });
+    schema.safeExtend({
+      userConfirmed: approvalEnvelopeSchema.optional(),
+      agentRationale: approvalRationaleEnvelopeSchema.optional(),
+    });
   const inputSchema = tool.inputSchema instanceof z.ZodObject
     ? extendObjectSchema(tool.inputSchema)
     : tool.inputSchema instanceof z.ZodUnion
@@ -3566,10 +3722,20 @@ function withApprovalEnvelope(tool: McpToolDefinition): McpToolDefinition {
       if (parsedConfirmation !== undefined && !parsedConfirmation.success) {
         return err(appError('INVALID_INPUT', 'userConfirmed is invalid'));
       }
-      const parsed = tool.parse(stripUserConfirmationEnvelope(input));
-      if (!parsed.ok || parsedConfirmation === undefined) return parsed;
+      const rawRationale = isRecord(input) ? input.agentRationale : undefined;
+      const parsedRationale = rawRationale === undefined ? undefined : approvalRationaleEnvelopeSchema.safeParse(rawRationale);
+      if (parsedRationale !== undefined && !parsedRationale.success) {
+        return err(appError('INVALID_INPUT', 'agentRationale is invalid'));
+      }
+      const parsed = tool.parse(stripApprovalEnvelope(input));
+      if (!parsed.ok) return parsed;
+      if (parsedConfirmation === undefined && parsedRationale === undefined) return parsed;
       if (!isRecord(parsed.value)) return err(appError('INVALID_INPUT', 'Tool input must be an object'));
-      return ok({ ...parsed.value, userConfirmed: parsedConfirmation.data });
+      return ok({
+        ...parsed.value,
+        ...(parsedConfirmation === undefined ? {} : { userConfirmed: parsedConfirmation.data }),
+        ...(parsedRationale === undefined ? {} : { agentRationale: parsedRationale.data }),
+      });
     },
   };
 }
@@ -3689,9 +3855,22 @@ function stripCallerGoalCorrelation(input: unknown): unknown {
   };
 }
 
-function stripUserConfirmationEnvelope(input: unknown): unknown {
-  if (!isRecord(input) || !Object.prototype.hasOwnProperty.call(input, 'userConfirmed')) return input;
-  return Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'userConfirmed'));
+function stripApprovalEnvelope(input: unknown): unknown {
+  if (!isRecord(input) || (!Object.prototype.hasOwnProperty.call(input, 'userConfirmed') && !Object.prototype.hasOwnProperty.call(input, 'agentRationale'))) return input;
+  return Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'userConfirmed' && key !== 'agentRationale'));
+}
+
+function readApprovalRationaleEnvelope(input: unknown): string | undefined {
+  if (!isRecord(input)) return undefined;
+  const raw = input.agentRationale;
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length === 0 ? undefined : trimmed.slice(0, MAX_APPROVAL_RECORD_SUMMARY_LENGTH);
+}
+
+function stripApprovalRationaleEnvelope(input: unknown): unknown {
+  if (!isRecord(input) || !Object.prototype.hasOwnProperty.call(input, 'agentRationale')) return input;
+  return Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'agentRationale'));
 }
 
 function startGoalMutationFenceHeartbeat(
@@ -3837,6 +4016,51 @@ function relativePathStaysWithin(pathApi: typeof path.win32, relative: string): 
   return firstSegment !== '..';
 }
 
+function redactApprovalArguments(executable: string | undefined, args: readonly string[]): readonly string[] {
+  const base = executable?.trim().replaceAll('\\', '/').split('/').at(-1)?.toLowerCase().replace(/\.(?:exe|cmd|bat|com|ps1|sh)$/i, '') ?? '';
+  const cookieShort = base === 'curl';
+  const shortPassword = base === 'sshpass'
+    || base === 'mysql' || base === 'mariadb' || base === 'mysqldump'
+    || ((base === 'docker' || base === 'podman') && isDockerOrPodmanLoginInvocation(args));
+  const redacted: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    const previous = index > 0 ? args[index - 1] : undefined;
+    if (previous === '-p' && shortPassword) { redacted.push('[redacted]'); continue; }
+    if (previous === '-b' && cookieShort) { redacted.push('[redacted]'); continue; }
+    if (cookieShort && (previous === '--user' || previous === '--proxy-user')) { redacted.push('[redacted]'); continue; }
+    if (cookieShort) {
+      const credential = curlCredentialShortOption(arg);
+      if (credential !== undefined) {
+        if (credential.attached) {
+          redacted.push(`${credential.prefix}[redacted]`);
+          continue;
+        }
+        redacted.push(credential.prefix);
+        if (index + 1 < args.length) {
+          redacted.push('[redacted]');
+          index += 1;
+        }
+        continue;
+      }
+    }
+    if (shortPassword && arg.startsWith('-p') && arg.length > 2) { redacted.push('-p[redacted]'); continue; }
+    if (cookieShort && arg.startsWith('-b') && arg.length > 2) { redacted.push('-b[redacted]'); continue; }
+    redacted.push(redactApprovalText(arg));
+  }
+  return redacted;
+}
+
+function isDockerOrPodmanLoginInvocation(args: readonly string[]): boolean {
+  const globalOptionsWithValue = new Set(['--config', '-c', '--context', '-h', '--host', '-l', '--log-level', '--root', '--runroot', '--tmpdir', '--runtime', '--url', '--identity', '--connection', '--storage-driver', '--storage-opt', '--cgroup-manager', '--conmon', '--events-backend', '--network-cmd-path', '--userns', '--module']);
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (!arg.startsWith('-')) return arg.toLowerCase() === 'login';
+    if (!arg.includes('=') && globalOptionsWithValue.has(arg.toLowerCase())) index += 1;
+  }
+  return false;
+}
+
 function summarizeMutationForApproval(toolName: string, input: unknown, activeWorkspaceScope: WorkspaceScope | null): string {
   if (!isRecord(input)) return `tool = ${toolName}`;
   const lines = [`tool = ${toolName}`];
@@ -3879,15 +4103,16 @@ function summarizeMutationForApproval(toolName: string, input: unknown, activeWo
     lines.push(`projectCommand = ${projectKind}`);
     const approvedCommand = readApprovedProjectCommand(input);
     appendApprovalValue(lines, 'executable', approvedCommand?.executable);
-    if (approvedCommand !== undefined) lines.push(`arguments = ${JSON.stringify(approvedCommand.args)}`);
+    if (approvedCommand !== undefined) lines.push(`arguments = ${JSON.stringify(approvedCommand.args.map(redactApprovalText))}`);
     lines.push('WARNING: project-owned script body is opaque and is not covered by Recovery Trash.');
     return boundedApprovalSummary(lines);
   }
   appendApprovalValue(lines, 'operation', readTrimmedString(input.operation) ?? readTrimmedString(input.action));
   appendApprovalValue(lines, 'cwd', readTrimmedString(input.cwd));
-  appendApprovalValue(lines, 'executable', readTrimmedString(input.executable));
+  const executable = readTrimmedString(input.executable);
+  appendApprovalValue(lines, 'executable', executable);
   const argumentsValue = readStringArray(input.arguments) ?? readStringArray(input.args);
-  if (argumentsValue !== undefined) lines.push(`arguments = ${JSON.stringify(argumentsValue)}`);
+  if (argumentsValue !== undefined) lines.push(`arguments = ${JSON.stringify(redactApprovalArguments(executable, argumentsValue))}`);
   for (const key of ['path', 'sourcePath', 'destinationPath', 'targetPath', 'file_path', 'output_path'] as const) appendApprovalValue(lines, key, readTrimmedString(input[key]));
   if (Array.isArray(input.files)) {
     const paths = input.files.flatMap((entry) => isRecord(entry) && readTrimmedString(entry.path) !== undefined ? [readTrimmedString(entry.path)!] : []);
@@ -3897,7 +4122,7 @@ function summarizeMutationForApproval(toolName: string, input: unknown, activeWo
 }
 
 function boundedApprovalSummary(lines: readonly string[]): string {
-  return redactApprovalSummary(lines.join('\n')).slice(0, MAX_APPROVAL_SUMMARY_LENGTH);
+  return redactApprovalText(lines.join('\n')).slice(0, MAX_APPROVAL_SUMMARY_LENGTH);
 }
 
 /**
@@ -3914,17 +4139,12 @@ function boundedApprovalRecordSummary(value: string): string {
 
 function appendApprovalValue(lines: string[], label: string, value: string | undefined): void { if (value !== undefined) lines.push(`${label} = ${value}`); }
 function readStringArray(value: unknown): readonly string[] | undefined { return Array.isArray(value) && value.every((entry) => typeof entry === 'string') ? value : undefined; }
-function redactApprovalSummary(value: string): string {
-  return value
-    .replace(/(\bauthorization\s*[:=]\s*bearer\s+)[^\s"']+/gi, '$1[redacted]')
-    .replace(/\b(token|secret|password|api[_-]?key|private[_-]?key)\s*[:=]\s*[^\s"']+/gi, '$1=[redacted]');
-}
-
 function stableRedactedJson(value: unknown): string {
   return JSON.stringify(stableRedactedValue(value));
 }
 
 function stableRedactedValue(value: unknown): unknown {
+  if (typeof value === 'string') return redactApprovalText(value);
   if (Array.isArray(value)) return value.map(stableRedactedValue);
   if (!isRecord(value)) return value;
   const result: Record<string, unknown> = {};

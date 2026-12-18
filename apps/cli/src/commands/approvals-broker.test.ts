@@ -276,6 +276,28 @@ describe('parseApprovalBrokerRequest', () => {
     }
   });
 
+  it('refuses caller-supplied explainability fields on create because the broker owns presentation', () => {
+    const request = {
+      op: 'create',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      workspaceId: 'ws-1',
+      category: 'DESTRUCTIVE_GIT',
+      frozenAction: { tool: 'git', input: { args: ['clean', '-fd'] } },
+      scope: { action: 'delete' },
+    };
+    const callerFields: ReadonlyArray<readonly [string, unknown]> = [
+      ['agentRationale', 'Remove stale build output before rerunning tests.'],
+      ['blastRadius', ['Git operation: `clean`; uncommitted changes can be lost.']],
+      ['reversibility', { canUndo: false, summary: 'Irreversible: git clean removes untracked files.' }],
+      ['safeguards', ['Target manifest: the frozen action names the clean operation.']],
+      ['uncertainty', ['Unified cannot bound every effect before execution.']],
+    ];
+    for (const [field, value] of callerFields) {
+      expect(parseApprovalBrokerRequest({ ...request, [field]: value }))
+        .toEqual({ ok: false, reason: 'malformed-request' });
+    }
+  });
+
   it('refuses caller-supplied summary fields on create because the broker owns presentation', () => {
     const request = {
       op: 'create',
@@ -1399,6 +1421,11 @@ describe('createApprovalBrokerCreationPort', () => {
     effectSummary: 'Caller-written summary the broker must not receive.',
     consequenceSummary: 'Caller-written consequence.',
     declineEffect: 'Caller-written decline.',
+    agentRationale: 'Remove stale build output before rerunning tests.',
+    blastRadius: ['Git operation: `clean`; uncommitted changes can be lost.'],
+    reversibility: { canUndo: false, summary: 'Irreversible: git clean removes untracked files.' },
+    safeguards: ['Target manifest: the frozen action names the clean operation.'],
+    uncertainty: ['Unified cannot bound every effect before execution.'],
     now: 1_000,
     ttlMs: 900_000,
   };
@@ -1423,6 +1450,11 @@ describe('createApprovalBrokerCreationPort', () => {
       expect(sent.frozenAction).toEqual(frozenAction);
       expect(sent.scope).toEqual(input.scope);
       expect(sent.ttlMs).toBe(900_000);
+      expect(sent).not.toHaveProperty('agentRationale');
+      expect(sent).not.toHaveProperty('blastRadius');
+      expect(sent).not.toHaveProperty('reversibility');
+      expect(sent).not.toHaveProperty('safeguards');
+      expect(sent).not.toHaveProperty('uncertainty');
       expect(sent).not.toHaveProperty('effectSummary');
       expect(sent).not.toHaveProperty('consequenceSummary');
       expect(sent).not.toHaveProperty('declineEffect');

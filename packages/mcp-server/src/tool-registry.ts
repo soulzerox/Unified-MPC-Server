@@ -1563,6 +1563,14 @@ export class ToolRegistry {
     const targetEntries: { readonly callId: string; readonly state: ApprovalTargetState }[] = [];
     const childAnalyses: BatchApprovalChildAnalysis[] = [];
     const childWorkspaceIds = new Set<string>();
+    const approvedOnlyChildren: {
+      readonly callId: string;
+      readonly toolName: string;
+      readonly input: unknown;
+      readonly mutationKind: MutationKind;
+      readonly workspaceRoot: string | undefined;
+      readonly gitCheckoutRefContext: GitCheckoutRefContext | undefined;
+    }[] = [];
     let needsApproval = false;
     let askingCount = 0;
     let highestMutationKind: MutationKind = 'read';
@@ -1721,31 +1729,43 @@ export class ToolRegistry {
       const prepared = await this.prepareApprovalInput(call.tool, scopedChildInput.value);
       if (!prepared.ok) return refusal(prepared.code, prepared.message);
       preparedInputs.set(call.id, prepared.value);
-      const childTargetState = await computeTargetStateDigest({
-        toolName: call.tool,
-        input: prepared.value,
-        mutationKind: decision.kind,
-        ...(childRoot === undefined ? {} : { workspaceRoot: childRoot }),
-      });
-      if (!childTargetState.ok) {
-        return refusal('PERMISSION_REQUIRED', `Batch refused: target state of ${call.tool} (${call.id}) is ${childTargetState.reason} and cannot be bounded`);
-      }
-      if (childTargetState.required) targetEntries.push({ callId: call.id, state: childTargetState.state });
-      const childAnalysis = buildToolApprovalAnalysis({
-        toolName: call.tool,
-        input: prepared.value,
-        mutationKind: decision.kind,
-        ...(childRoot === undefined ? {} : { workspaceRoot: childRoot }),
-        ...(gitCheckoutRefContext === undefined ? {} : { gitCheckoutRefContext }),
-      });
-      childAnalyses.push({
+      approvedOnlyChildren.push({
         callId: call.id,
         toolName: call.tool,
-        actionSummary: summarizeBatchChildAction(call.tool, prepared.value),
-        analysis: childAnalysis,
+        input: prepared.value,
+        mutationKind: decision.kind,
+        workspaceRoot: childRoot,
+        gitCheckoutRefContext,
       });
     }
+    // Target-state binding and analysis only exist for a governed manifest:
+    // an all-ALLOW batch runs unchanged and must not be refused for a target
+    // state that no approval record would bind.
     if (!needsApproval) return undefined;
+    for (const child of approvedOnlyChildren) {
+      const childTargetState = await computeTargetStateDigest({
+        toolName: child.toolName,
+        input: child.input,
+        mutationKind: child.mutationKind,
+        ...(child.workspaceRoot === undefined ? {} : { workspaceRoot: child.workspaceRoot }),
+      });
+      if (!childTargetState.ok) {
+        return refusal('PERMISSION_REQUIRED', `Batch refused: target state of ${child.toolName} (${child.callId}) is ${childTargetState.reason} and cannot be bounded`);
+      }
+      if (childTargetState.required) targetEntries.push({ callId: child.callId, state: childTargetState.state });
+      childAnalyses.push({
+        callId: child.callId,
+        toolName: child.toolName,
+        actionSummary: summarizeBatchChildAction(child.toolName, child.input),
+        analysis: buildToolApprovalAnalysis({
+          toolName: child.toolName,
+          input: child.input,
+          mutationKind: child.mutationKind,
+          ...(child.workspaceRoot === undefined ? {} : { workspaceRoot: child.workspaceRoot }),
+          ...(child.gitCheckoutRefContext === undefined ? {} : { gitCheckoutRefContext: child.gitCheckoutRefContext }),
+        }),
+      });
+    }
     const approvalWorkspaceId = await this.resolveBatchApprovalWorkspaceId(params.mutationFenceWorkspaceId, childWorkspaceIds);
     if (approvalWorkspaceId === undefined) {
       return refusal('PERMISSION_REQUIRED', 'Batch approval refused: no single workspace could be resolved for this manifest');

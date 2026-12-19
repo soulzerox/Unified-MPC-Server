@@ -472,6 +472,21 @@ describe('governed tool_batch manifest create-side (#19 §12)', () => {
     expect(runs).toBe(0);
   });
 
+  it('executes an all-ALLOW batch whose child target state is unbounded without asking for approval', async () => {
+    const root = await tempDir();
+    const store = new MemoryApprovalStore();
+    let runs = 0;
+    const { registry } = registryFor({ rootPath: root, store, shellRun: () => { runs += 1; } });
+    const allowed = await registry.invoke('tool_batch', {
+      calls: [
+        { id: 'acl', tool: 'shell', arguments: { workspaceId, operation: 'run', executable: 'setfacl', arguments: ['-m', 'u:test:r', 'a.txt'] } },
+      ],
+    });
+    expect(allowed.isError).not.toBe(true);
+    expect(runs).toBe(1);
+    expect(store.records.size).toBe(0);
+  });
+
   it('records targetStateRequired false for a governed target-less manifest', async () => {
     const root = await tempDir();
     const store = new MemoryApprovalStore();

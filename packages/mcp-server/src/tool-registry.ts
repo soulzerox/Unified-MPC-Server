@@ -1569,6 +1569,8 @@ export class ToolRegistry {
       readonly input: unknown;
       readonly mutationKind: MutationKind;
       readonly workspaceRoot: string | undefined;
+      readonly workspaceScope: WorkspaceScope | null;
+      readonly activityWorkspaceId: string | undefined;
       readonly gitCheckoutRefContext: GitCheckoutRefContext | undefined;
     }[] = [];
     let needsApproval = false;
@@ -1735,6 +1737,8 @@ export class ToolRegistry {
         input: prepared.value,
         mutationKind: decision.kind,
         workspaceRoot: childRoot,
+        workspaceScope: childWorkspaceScope,
+        activityWorkspaceId: childActivityWorkspaceId,
         gitCheckoutRefContext,
       });
     }
@@ -1753,6 +1757,13 @@ export class ToolRegistry {
         return refusal('PERMISSION_REQUIRED', `Batch refused: target state of ${child.toolName} (${child.callId}) is ${childTargetState.reason} and cannot be bounded`);
       }
       if (childTargetState.required) targetEntries.push({ callId: child.callId, state: childTargetState.state });
+      const childFacts = await this.collectApprovalFacts(
+        child.toolName,
+        child.input,
+        child.workspaceScope ?? params.activeWorkspaceScope,
+        child.activityWorkspaceId,
+        params.goalLease?.goalId,
+      );
       childAnalyses.push({
         callId: child.callId,
         toolName: child.toolName,
@@ -1763,6 +1774,7 @@ export class ToolRegistry {
           mutationKind: child.mutationKind,
           ...(child.workspaceRoot === undefined ? {} : { workspaceRoot: child.workspaceRoot }),
           ...(child.gitCheckoutRefContext === undefined ? {} : { gitCheckoutRefContext: child.gitCheckoutRefContext }),
+          facts: childFacts,
         }),
       });
     }

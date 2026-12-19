@@ -111,6 +111,7 @@ function registryFor(options: {
   readonly fileDelete?: () => void;
   readonly shellRun?: () => void;
   readonly gitRun?: () => void;
+  readonly gitStatus?: () => readonly { readonly path: string; readonly kind: string }[];
   readonly creationPort?: ApprovalRequestCreationPort;
   readonly profile?: PermissionProfile;
 }): { readonly registry: ToolRegistry; readonly store: MemoryApprovalStore; readonly service: ApprovalRequestService } {
@@ -128,6 +129,11 @@ function registryFor(options: {
         options.gitRun?.();
         return ok({ exitCode: 0, stdout: '', stderr: '' });
       },
+      ...(options.gitStatus === undefined ? {} : {
+        async status(): Promise<ReturnType<typeof ok>> {
+          return ok({ entries: options.gitStatus!() });
+        },
+      }),
     } as McpApplicationServices['git'],
     capabilities: {
       async execute(): Promise<ReturnType<typeof ok>> {
@@ -416,6 +422,20 @@ describe('governed tool_batch manifest create-side (#19 §12)', () => {
       parallelSafe: false,
     });
     expect(frozen.input.calls[1]).toMatchObject({ id: 'read', tool: 'git', parallelSafe: false });
+  });
+
+  it('collects child approval facts so manifest safeguards match standalone children', async () => {
+    const root = await tempDir();
+    await writeFile(path.join(root, 'target.txt'), 'one');
+    const store = new MemoryApprovalStore();
+    const { registry } = registryFor({ rootPath: root, store, gitStatus: () => [] });
+    const pending = await registry.invoke('tool_batch', {
+      calls: [{ id: 'del', tool: 'delete_file', arguments: { workspaceId, path: 'target.txt' } }],
+    });
+    const record = store.records.get(approvalDetails(pending).approvalId);
+    expect(record?.safeguards).toEqual(expect.arrayContaining([
+      expect.stringContaining('Git tracks 1 named target(s) with no uncommitted changes'),
+    ]));
   });
 
   it('executes an all-ALLOW batch with no approval request and no grant', async () => {

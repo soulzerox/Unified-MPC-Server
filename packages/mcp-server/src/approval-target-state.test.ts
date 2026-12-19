@@ -420,6 +420,20 @@ describe('approval target state (#19 §14)', () => {
     expect(digestOf(linkedCommitted)).not.toBe(digestOf(linkedStaged));
   });
 
+  it('binds worktree bytes only under explicit Git path operands', async () => {
+    const root = await gitRepo();
+    await writeFile(path.join(root, 'a.txt'), 'dirty\n');
+    await writeFile(path.join(root, 'untracked.txt'), 'one\n');
+    const initial = await gitDigest(root, ['add', '--', 'a.txt']);
+    expect(initial.ok && initial.required && initial.state.kind).toBe('composite');
+
+    await writeFile(path.join(root, 'untracked.txt'), 'two\n');
+    expect(digestOf(await gitDigest(root, ['add', '--', 'a.txt']))).toBe(digestOf(initial));
+
+    await writeFile(path.join(root, 'a.txt'), 'changed\n');
+    expect(digestOf(await gitDigest(root, ['add', '--', 'a.txt']))).not.toBe(digestOf(initial));
+  });
+
   it('handles git -C directories and composite Git-plus-path documents', async () => {
     const root = await tempRoot();
     const nested = path.join(root, 'sub');

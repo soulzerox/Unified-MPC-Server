@@ -639,7 +639,10 @@ async function requiredGitOutput(workspaceRoot: string, args: readonly string[])
   return fail(result.overflow === true ? 'unbounded' : 'unreadable');
 }
 
-async function collectGitDocument(gitBase: string): Promise<Record<string, unknown>> {
+async function collectGitDocument(
+  gitBase: string,
+  worktreePathFilter?: { readonly paths: readonly string[]; readonly pathsBase: string },
+): Promise<Record<string, unknown>> {
   const topLevel = await canonicalizePath(await requiredGitOutput(gitBase, ['rev-parse', '--show-toplevel']));
   const gitDir = await canonicalizePath(await requiredGitOutput(gitBase, ['rev-parse', '--absolute-git-dir']));
   const commonDirRaw = await requiredGitOutput(gitBase, ['rev-parse', '--git-common-dir']);
@@ -672,7 +675,16 @@ async function collectGitDocument(gitBase: string): Promise<Record<string, unkno
 
   const status = await runGit(topLevel, ['status', '--porcelain=v2', '-z', '--untracked-files=all']);
   if (!status.ok) return fail(status.overflow === true ? 'unbounded' : 'unreadable');
-  const worktreePaths = parsePorcelainV2Paths(status.stdout);
+  const statusPaths = parsePorcelainV2Paths(status.stdout);
+  const filterTargets = worktreePathFilter === undefined
+    ? undefined
+    : worktreePathFilter.paths.map((target) => path.resolve(worktreePathFilter.pathsBase, target));
+  const worktreePaths = filterTargets === undefined || filterTargets.length === 0
+    ? statusPaths
+    : statusPaths.filter((statusPath) => {
+      const absolute = path.resolve(topLevel, statusPath);
+      return filterTargets.some((target) => absolute === target || absolute.startsWith(`${target}${path.sep}`));
+    });
   const worktreeChanges = worktreePaths.length === 0
     ? { targets: [] }
     : (await collectFilesystemDocument(worktreePaths, topLevel, topLevel)).document;
@@ -728,7 +740,9 @@ export async function computeTargetStateDigest(
     const filesystem = extraction.paths.length > 0
       ? await collectFilesystemDocument(extraction.paths, canonicalRoot, gitBase)
       : undefined;
-    const git = extraction.git ? await collectGitDocument(gitBase) : undefined;
+    const git = extraction.git
+      ? await collectGitDocument(gitBase, { paths: extraction.paths, pathsBase: gitBase })
+      : undefined;
     const document = filesystem !== undefined && git !== undefined
       ? { filesystem: filesystem.document, git }
       : filesystem !== undefined

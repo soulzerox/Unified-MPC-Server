@@ -200,7 +200,9 @@ rev-parse` (`--show-toplevel`, `--absolute-git-dir`, `--git-common-dir`,
 status is read as NUL-delimited porcelain v2 (`-z`, `--untracked-files=all`) and
 every reported path is hashed into `worktreeChangesDigest`, so changing the bytes
 of an already-dirty or untracked file between approval and spend invalidates the
-grant even when the status text itself is unchanged. A linked
+grant even when the status text itself is unchanged. When the Git action names
+explicit path operands, only status paths under those target paths are hashed;
+pathless forms such as `git add .` or `git commit -am` bind every reported path. A linked
 worktree created by `git worktree add` (Goal Workspace) has a `.git` **file**
 pointing to a per-worktree git dir under the common repository. Canonicalizing
 `gitDir`, `commonDir` and `indexPath` and recording `dev`/`ino` identity catches

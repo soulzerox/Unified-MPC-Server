@@ -754,7 +754,7 @@ export class ToolRegistry {
         await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
         return response;
       }
-      const parsed = tool.parse(input);
+      const parsed = tool.parse(batchGrantAuthorized ? stripPreparedProjectCommandField(name, input) : input);
       if (!parsed.ok) {
         const response = mapError(parsed.error);
         await this.activity.end(callId, parsed.error.code, Date.now() - started, parsed.error.message);
@@ -4534,6 +4534,13 @@ function stripCallerGoalCorrelation(input: unknown): unknown {
       Object.entries(input.metadata).filter(([key]) => key !== CAPABILITY_GOAL_CORRELATION_METADATA_KEY),
     ),
   };
+}
+
+function stripPreparedProjectCommandField(toolName: string, input: unknown): unknown {
+  if (projectCommandKind(toolName) === undefined || !isRecord(input)
+    || !Object.prototype.hasOwnProperty.call(input, '__unifiedMpcApprovedProjectCommand')) return input;
+  const { __unifiedMpcApprovedProjectCommand: _prepared, ...rest } = input;
+  return rest;
 }
 
 function stripApprovalEnvelope(input: unknown): unknown {

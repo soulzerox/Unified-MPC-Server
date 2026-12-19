@@ -845,6 +845,61 @@ describe('governed tool_batch manifest spend-side (#19 §12)', () => {
     expect(deletes).toBe(0);
   });
 
+  it('executes an approved project-command child with its prepared command', async () => {
+    const root = await tempDir();
+    const store = new MemoryApprovalStore();
+    const service = new ApprovalRequestService(store);
+    const preview = { executable: 'pnpm', args: ['test', '--runInBand'] };
+    let previews = 0;
+    const starts: Array<{ readonly kind: unknown; readonly confirmed: unknown; readonly approved: unknown; readonly authorization: unknown }> = [];
+    const registry = new ToolRegistry({
+      process: {
+        async previewProjectCommand(): Promise<ReturnType<typeof ok>> {
+          previews += 1;
+          return ok(preview);
+        },
+        async startProjectCommand(
+          _actor: unknown,
+          _workspaceId: string,
+          kind: unknown,
+          _signal: unknown,
+          confirmed: unknown,
+          approved: unknown,
+          authorization: unknown,
+        ): Promise<ReturnType<typeof ok>> {
+          starts.push({ kind, confirmed, approved, authorization });
+          return ok({ processId: 'process-1' });
+        },
+      } as unknown as McpApplicationServices['process'],
+    }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: root }),
+      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: service,
+      approvalRequestCreationPort: service,
+    });
+    const input = { calls: [{ id: 'test', tool: 'project_test', arguments: { workspaceId } }] };
+    const { approvalId } = approvalDetails(await registry.invoke('tool_batch', input));
+    expect(await service.decideApproval(approvalId, 'approved', Date.now())).toBe(true);
+
+    const spent = await registry.invokeApproved('tool_batch', input, approvalId);
+    expect(spent.isError).not.toBe(true);
+    expect(spent.structuredContent).toMatchObject({ summary: { total: 1, succeeded: 1, failed: 0, skipped: 0 } });
+    expect(previews).toBeGreaterThanOrEqual(2);
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toMatchObject({
+      kind: 'test',
+      confirmed: false,
+      approved: preview,
+      authorization: { mode: 'standard', applicationApproved: true },
+    });
+    expect(store.records.get(approvalId)?.state).toBe('consumed');
+
+    const replay = await registry.invokeApproved('tool_batch', input, approvalId);
+    expect(replay).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(starts).toHaveLength(1);
+  });
+
   it('does not leak the manifest grant into recursive tool_batch calls from a child', async () => {
     const root = await tempDir();
     await mkdir(path.join(root, 'dist'));

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  APPROVAL_TARGET_STATE_ALGORITHM,
   type ApprovalRequestRecord,
   type ApprovalRequestStorePort,
+  type ApprovalTargetState,
   type StoredApprovalRequest,
 } from '@unified-mpc/domain';
 import type { PolicyRequest } from '@unified-mpc/permissions';
@@ -45,6 +47,13 @@ class MemoryStore implements ApprovalRequestStorePort {
       cancelled.push(id);
     }
     return cancelled;
+  }
+  public async cancelApprovedForTargetDrift(id: string, actionFingerprint: string, now: number): Promise<boolean> {
+    const record = this.records.get(id);
+    if (record === undefined || record.state !== 'approved' || record.consumedAt !== null
+      || record.actionFingerprint !== actionFingerprint) return false;
+    this.records.set(id, { ...record, state: 'cancelled', decidedAt: record.decidedAt ?? now });
+    return true;
   }
   public async consume(id: string, actionFingerprint: string, now: number): Promise<boolean> {
     const record = this.records.get(id);
@@ -379,5 +388,88 @@ describe('approval lifecycle events (#19 §20)', () => {
     const plain = new ApprovalRequestService(store);
     expect(await plain.requestApproval(createInput())).not.toBeNull();
     expect(await plain.decideApproval('ap-1', 'approved', LATER)).toBe(true);
+  });
+
+  it('refuses invalid target-state combinations before writing (#19 §14)', async () => {
+    const store = new MemoryStore();
+    const events: ApprovalLifecycleEvent[] = [];
+    const subject = service(store, events);
+    const targetState: ApprovalTargetState = {
+      version: 1,
+      algorithm: APPROVAL_TARGET_STATE_ALGORITHM,
+      digest: `sha256:${'c'.repeat(64)}`,
+      kind: 'filesystem',
+    };
+    expect(await subject.requestApproval(createInput({ targetStateRequired: true }))).toBeNull();
+    expect(await subject.requestApproval(createInput({ targetStateRequired: false, targetState }))).toBeNull();
+    expect(await subject.requestApproval(createInput({
+      targetStateRequired: true,
+      targetState: { ...targetState, digest: 'bad' } as never,
+    }))).toBeNull();
+    expect(await subject.requestApproval(createInput({ targetState }))).toBeNull();
+    expect(store.records.size).toBe(0);
+    expect(events).toEqual([]);
+    const created = await subject.requestApproval(createInput({
+      targetStateRequired: true,
+      targetState,
+    }));
+    expect(created).not.toBeNull();
+    expect(store.records.get('ap-1')).toMatchObject({ targetStateRequired: true, targetState });
+  });
+
+  it('emits one cancelled event with target-drift reason when spend invalidates the grant', async () => {
+    const store = new MemoryStore();
+    const events: ApprovalLifecycleEvent[] = [];
+    const subject = service(store, events);
+    const targetState: ApprovalTargetState = {
+      version: 1,
+      algorithm: APPROVAL_TARGET_STATE_ALGORITHM,
+      digest: `sha256:${'c'.repeat(64)}`,
+      kind: 'filesystem',
+    };
+    await subject.requestApproval(createInput({ targetStateRequired: true, targetState }));
+    expect(await subject.decideApproval('ap-1', 'approved', LATER)).toBe(true);
+    events.length = 0;
+    const action = { tool: 'delete_file', input: { path: 'dist/a.js' } };
+    const drifted = await subject.executeApproved('ap-1', action, scope(), LATER, {
+      ...targetState,
+      digest: `sha256:${'d'.repeat(64)}`,
+    });
+    expect(drifted).toEqual({ ok: false, reason: 'target-drift', invalidated: true });
+    expect(events).toEqual([expect.objectContaining({
+      type: 'cancelled',
+      at: LATER,
+      approvalId: 'ap-1',
+      reason: 'target-drift',
+    })]);
+    expect(store.records.get('ap-1')?.state).toBe('cancelled');
+
+    events.length = 0;
+    const replay = await subject.executeApproved('ap-1', action, scope(), LATER + 1, targetState);
+    expect(replay).toEqual({ ok: false, reason: 'not-approved' });
+    expect(events).toEqual([]);
+  });
+
+  it('keeps the drift refusal when the event sink throws', async () => {
+    const store = new MemoryStore();
+    const events: ApprovalLifecycleEvent[] = [];
+    const subject = service(store, events, true);
+    const targetState: ApprovalTargetState = {
+      version: 1,
+      algorithm: APPROVAL_TARGET_STATE_ALGORITHM,
+      digest: `sha256:${'c'.repeat(64)}`,
+      kind: 'git',
+    };
+    await subject.requestApproval(createInput({ targetStateRequired: true, targetState }));
+    expect(await subject.decideApproval('ap-1', 'approved', LATER)).toBe(true);
+    const result = await subject.executeApproved(
+      'ap-1',
+      { tool: 'delete_file', input: { path: 'dist/a.js' } },
+      scope(),
+      LATER,
+      { ...targetState, digest: `sha256:${'e'.repeat(64)}` },
+    );
+    expect(result).toEqual({ ok: false, reason: 'target-drift', invalidated: true });
+    expect(store.records.get('ap-1')?.state).toBe('cancelled');
   });
 });

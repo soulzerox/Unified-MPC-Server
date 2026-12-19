@@ -9,9 +9,11 @@ import {
   evaluateApprovalOperatorSecret,
   isActionFingerprint,
   isApprovalRiskCategory,
+  isApprovalTargetState,
   ok,
   parseApprovalOperatorCredential,
   type ApprovalRiskCategory,
+  type ApprovalTargetState,
   type Result,
 } from '@unified-mpc/domain';
 import { MAX_APPROVAL_TTL_MS, type ApprovalIdentityRefusalReason, type ApprovalRequestService, type CreatedApprovalRequest } from '@unified-mpc/application';
@@ -70,8 +72,8 @@ import {
  * file.
  */
 
-/** Version 2 dropped caller-supplied create summaries; version 3 adds `consume`; older/newer requests are refused as `unsupported-version`. */
-export const APPROVAL_BROKER_PROTOCOL_VERSION = 3;
+/** Version 2 dropped caller-supplied create summaries; version 3 added `consume`; version 4 adds target-state binding; older/newer requests are refused as `unsupported-version`. */
+export const APPROVAL_BROKER_PROTOCOL_VERSION = 4;
 /** One request line; larger input is refused instead of buffered. */
 export const APPROVAL_BROKER_MAX_REQUEST_BYTES = 64 * 1024;
 /** Default deadline when the caller does not supply one: 15 minutes, the CLI inbox convention. */
@@ -100,6 +102,7 @@ export type ApprovalBrokerRefusalReason =
   | 'store-failed'
   | 'not-found'
   | 'fingerprint-mismatch'
+  | 'target-drift'
   | 'not-pending'
   | 'expired'
   | 'not-approved'
@@ -130,6 +133,8 @@ export interface ApprovalBrokerCreateRequest {
   readonly category: ApprovalRiskCategory;
   readonly frozenAction: unknown;
   readonly scope: unknown;
+  readonly targetStateRequired: boolean;
+  readonly targetState?: ApprovalTargetState;
   readonly ttlMs?: number;
 }
 
@@ -160,6 +165,7 @@ export interface ApprovalBrokerConsumeRequest {
   readonly approvalId: string;
   readonly actionFingerprint: string;
   readonly attempt: PolicyRequest;
+  readonly targetState?: ApprovalTargetState;
 }
 
 export type ApprovalBrokerRequest =
@@ -245,6 +251,8 @@ const APPROVAL_BROKER_CREATE_KEYS: ReadonlySet<string> = new Set([
   'category',
   'frozenAction',
   'scope',
+  'targetStateRequired',
+  'targetState',
   'ttlMs',
 ]);
 
@@ -254,6 +262,7 @@ const APPROVAL_BROKER_CONSUME_KEYS: ReadonlySet<string> = new Set([
   'approvalId',
   'actionFingerprint',
   'attempt',
+  'targetState',
 ]);
 
 const APPROVAL_BROKER_LIST_PENDING_KEYS: ReadonlySet<string> = new Set([
@@ -336,6 +345,8 @@ export interface ApprovalBrokerService {
     readonly category: ApprovalRiskCategory;
     readonly frozenAction: unknown;
     readonly scope: unknown;
+    readonly targetStateRequired: boolean;
+    readonly targetState?: ApprovalTargetState;
     readonly ttlMs?: number;
     readonly now: number;
   }): Promise<{ readonly approvalId: string; readonly expiresAt: number } | null>;
@@ -370,6 +381,7 @@ export interface ApprovalBrokerService {
     readonly approvalId: string;
     readonly actionFingerprint: string;
     readonly attempt: PolicyRequest;
+    readonly targetState?: ApprovalTargetState;
     readonly now: number;
   }): Promise<ApprovalExecutionResult>;
   /**
@@ -410,6 +422,8 @@ export function createApprovalBrokerService(options: ApprovalBrokerServiceAdapte
         // The policy scope is revalidated at spend time (`isWithinApprovedScope`)
         // and never trusted at creation, so the transport does not narrow it.
         scope: request.scope as PolicyRequest,
+        targetStateRequired: request.targetStateRequired,
+        ...(request.targetState === undefined ? {} : { targetState: request.targetState }),
         ...summaries,
         now: request.now,
         ttlMs,
@@ -479,6 +493,7 @@ export function createApprovalBrokerService(options: ApprovalBrokerServiceAdapte
           approvalId: request.approvalId,
           actionFingerprint: request.actionFingerprint,
           attempt: request.attempt,
+          ...(request.targetState === undefined ? {} : { targetState: request.targetState }),
           now: request.now,
         });
       } catch {
@@ -556,10 +571,17 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
     const workspaceId = boundedString(record.workspaceId, 128);
     const goalId = record.goalId === undefined ? undefined : boundedString(record.goalId, 128);
     const category = isApprovalRiskCategory(record.category) ? record.category : undefined;
+    const targetStateRequired = typeof record.targetStateRequired === 'boolean' ? record.targetStateRequired : undefined;
+    const targetState = record.targetState;
+    const targetStateValid = targetState === undefined
+      ? targetStateRequired === false
+      : isApprovalTargetState(targetState) && targetStateRequired === true;
     const ttlMs = record.ttlMs;
     if (workspaceId === undefined
       || (record.goalId !== undefined && goalId === undefined)
       || category === undefined
+      || targetStateRequired === undefined
+      || !targetStateValid
       || (ttlMs !== undefined
         && (!Number.isSafeInteger(ttlMs) || (ttlMs as number) <= 0 || (ttlMs as number) > MAX_APPROVAL_TTL_MS))) {
       return { ok: false, reason: 'malformed-request' };
@@ -574,6 +596,8 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
         category,
         frozenAction: record.frozenAction,
         scope: record.scope,
+        targetStateRequired,
+        ...(targetState === undefined ? {} : { targetState: targetState as ApprovalTargetState }),
         ...(ttlMs === undefined ? {} : { ttlMs: ttlMs as number }),
       },
     };
@@ -611,9 +635,11 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
     const approvalId = boundedString(record.approvalId, 128);
     const actionFingerprint = isActionFingerprint(record.actionFingerprint) ? record.actionFingerprint : undefined;
     const attempt = record.attempt;
+    const targetState = record.targetState;
     if (approvalId === undefined
       || actionFingerprint === undefined
-      || attempt === null || typeof attempt !== 'object' || Array.isArray(attempt)) {
+      || attempt === null || typeof attempt !== 'object' || Array.isArray(attempt)
+      || (targetState !== undefined && !isApprovalTargetState(targetState))) {
       return { ok: false, reason: 'malformed-request' };
     }
     return {
@@ -624,6 +650,7 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
         approvalId,
         actionFingerprint,
         attempt: attempt as PolicyRequest,
+        ...(targetState === undefined ? {} : { targetState: targetState as ApprovalTargetState }),
       },
     };
   }
@@ -730,6 +757,7 @@ async function handleRequest(
         approvalId: request.approvalId,
         actionFingerprint: request.actionFingerprint,
         attempt: request.attempt,
+        ...(request.targetState === undefined ? {} : { targetState: request.targetState }),
         now,
       });
       return consumed.ok ? { ok: true, op: 'consume' } : { ok: false, reason: consumed.reason };
@@ -982,6 +1010,7 @@ const APPROVAL_BROKER_REFUSAL_REASONS: ReadonlySet<string> = new Set<ApprovalBro
   'store-failed',
   'not-found',
   'fingerprint-mismatch',
+  'target-drift',
   'not-pending',
   'expired',
   'not-approved',
@@ -1039,6 +1068,8 @@ export function createApprovalBrokerCreationPort(socketPath: string): ApprovalRe
         category: input.category,
         frozenAction: input.frozenAction,
         scope: input.scope,
+        targetStateRequired: input.targetStateRequired ?? false,
+        ...(input.targetState === undefined ? {} : { targetState: input.targetState }),
         ttlMs: input.ttlMs,
       });
       if (!response.ok || !response.value.ok || response.value.op !== 'create') return null;
@@ -1051,6 +1082,7 @@ const BROKER_CONSUME_REASONS: Readonly<Record<string, ApprovalExecutionFailureRe
   'malformed-request': 'malformed-request',
   'not-found': 'not-found',
   'fingerprint-mismatch': 'fingerprint-mismatch',
+  'target-drift': 'target-drift',
   'not-approved': 'not-approved',
   'store-failed': 'store-failed',
   'principal-mismatch': 'principal-mismatch',
@@ -1085,7 +1117,7 @@ export function createApprovalBrokerExecutionPort(
 ): ApprovalExecutionPort {
   const { socketPath, goalLiveness } = options;
   return {
-    executeApproved: async (approvalId, frozenAction, attempt, _now): Promise<ApprovalExecutionResult> => {
+    executeApproved: async (approvalId, frozenAction, attempt, _now, targetState): Promise<ApprovalExecutionResult> => {
       let actionFingerprint: string;
       try {
         actionFingerprint = computeApprovalActionFingerprint(frozenAction);
@@ -1115,10 +1147,17 @@ export function createApprovalBrokerExecutionPort(
         approvalId,
         actionFingerprint,
         attempt,
+        ...(targetState === undefined ? {} : { targetState }),
       });
       if (!response.ok) return { ok: false, reason: 'store-failed' };
       if (!response.value.ok) {
-        return { ok: false, reason: BROKER_CONSUME_REASONS[response.value.reason] ?? 'store-failed' };
+        const reason = BROKER_CONSUME_REASONS[response.value.reason];
+        if (reason === undefined) return { ok: false, reason: 'store-failed' };
+        // The broker only reports `target-drift` after atomically invalidating
+        // the approved row; a racing spender returns `not-approved` instead.
+        return reason === 'target-drift'
+          ? { ok: false, reason: 'target-drift', invalidated: true }
+          : { ok: false, reason };
       }
       if (response.value.op !== 'consume') return { ok: false, reason: 'store-failed' };
       return { ok: true };

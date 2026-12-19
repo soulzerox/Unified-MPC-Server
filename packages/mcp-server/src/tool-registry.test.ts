@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -18,6 +19,10 @@ import { UPGRADE_TOOL_CATALOG } from './upgrade-catalog.js';
 
 const actor = { clientId: 'client-1', clientName: 'test' };
 const approveMutation: NonNullable<ToolRegistryOptions['hostMutationApprovalProvider']> = async () => true;
+
+function initGitRepo(dir: string): void {
+  execFileSync('git', ['init', '-q', dir], { stdio: 'ignore' });
+}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -1556,10 +1561,13 @@ describe('MCP tool registry', () => {
       }
     })();
     const service = new ApprovalRequestService(store);
+    const rootPath = await mkdtemp(path.join(tmpdir(), 'unified-mpc-phase3-'));
+    initGitRepo(rootPath);
     let executed = 0;
     const hostApproval = vi.fn(async (): Promise<boolean> => true);
     const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath }),
       hostMutationApprovalProvider: hostApproval,
       approvalExecutionPort: service,
       approvalRequestCreationPort: service,
@@ -1679,7 +1687,8 @@ describe('MCP tool registry', () => {
   });
 
   it('derives the approval blast radius from the request-named paths (#19 phase 4)', async () => {
-    const rootPath = path.resolve(tmpdir(), 'unified-mpc-blast-fixture');
+    const rootPath = await mkdtemp(path.join(tmpdir(), 'unified-mpc-blast-fixture-'));
+    initGitRepo(rootPath);
     const created: CreateApprovalRequestInput[] = [];
     const port: ApprovalRequestCreationPort = {
       async requestApproval(input): Promise<CreatedApprovalRequest> {
@@ -1719,6 +1728,8 @@ describe('MCP tool registry', () => {
   });
 
   it('resolves ambiguous git checkout refs before approval category creation (#19)', async () => {
+    const rootPath = await mkdtemp(path.join(tmpdir(), 'unified-mpc-checkout-ref-fixture-'));
+    initGitRepo(rootPath);
     const created: CreateApprovalRequestInput[] = [];
     const gitCalls: string[][] = [];
     const port: ApprovalRequestCreationPort = {
@@ -1743,7 +1754,7 @@ describe('MCP tool registry', () => {
       git,
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath: path.resolve(tmpdir(), 'unified-mpc-checkout-ref-fixture') }),
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath }),
       hostMutationApprovalProvider: approveMutation,
       approvalRequestCreationPort: port,
     });
@@ -1769,6 +1780,9 @@ describe('MCP tool registry', () => {
   });
 
   it('fails closed when approval creation is refused and keeps the legacy flow without a creation port (#19 phase 3)', async () => {
+    const rootPath = await mkdtemp(path.join(tmpdir(), 'unified-mpc-refusal-fixture-'));
+    initGitRepo(rootPath);
+    const scope = async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath });
     let executed = 0;
     const git = { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } };
     const refusingPort: ApprovalRequestCreationPort = {
@@ -1776,6 +1790,7 @@ describe('MCP tool registry', () => {
     };
     const refusing = new ToolRegistry({ git }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      activeWorkspaceScopeProvider: scope,
       hostMutationApprovalProvider: approveMutation,
       approvalRequestCreationPort: refusingPort,
     });
@@ -1789,6 +1804,7 @@ describe('MCP tool registry', () => {
     };
     const throwing = new ToolRegistry({ git }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      activeWorkspaceScopeProvider: scope,
       hostMutationApprovalProvider: approveMutation,
       approvalRequestCreationPort: throwingPort,
     });

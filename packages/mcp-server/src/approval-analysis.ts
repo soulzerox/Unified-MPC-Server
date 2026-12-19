@@ -11,6 +11,7 @@ import {
   type ApprovalRiskCategory,
 } from '@unified-mpc/domain';
 import { requestNamedPaths } from './harness-runtime.js';
+import { executableBasename, extractApprovalTargetPaths, readCommandSpec } from './approval-target-state.js';
 import { isDestructiveGitDiscardArgs, type GitCheckoutRefContext, type MutationKind } from './mutation-policy.js';
 
 export interface ApprovalPathFact {
@@ -79,7 +80,7 @@ const TRUNCATION_SUFFIX = '...';
  * a target in the request is not evidence of absence of an effect.
  */
 export function buildToolApprovalBlastRadius(input: ToolApprovalBlastRadiusInput): readonly string[] | undefined {
-  const targets = [...new Set(requestNamedPaths(input.toolName, input.input))];
+  const targets = [...new Set(extractApprovalTargetPaths(input.toolName, input.input))];
   if (targets.length === 0) return undefined;
   const factsByTarget = new Map((input.pathFacts ?? []).map((fact) => [fact.target, fact]));
   const listed = targets.length <= MAX_APPROVAL_BLAST_RADIUS_ENTRIES ? targets : targets.slice(0, LISTED_TARGETS);
@@ -108,7 +109,7 @@ export async function collectApprovalPathFacts(input: {
     readonly kind: ApprovalPathFact['kind'];
   }) => Promise<ApprovalPathFact['gitState']>;
 }): Promise<readonly ApprovalPathFact[]> {
-  const targets = [...new Set(requestNamedPaths(input.toolName, input.input))];
+  const targets = [...new Set(extractApprovalTargetPaths(input.toolName, input.input))];
   const facts: ApprovalPathFact[] = [];
   for (const target of targets) {
     const resolvedPath = resolveInspectionPath(target, input.workspaceRoot);
@@ -411,31 +412,6 @@ function classifyCommandRisk(toolName: string, input: Readonly<Record<string, un
   if (mutationKind === 'delete') return 'DESTRUCTIVE_FILE';
   if (mutationKind === 'replace' || mutationKind === 'bounded_write') return 'BOUNDED_MUTATION';
   return 'UNKNOWN_HIGH_RISK';
-}
-
-function readExecutable(input: Readonly<Record<string, unknown>>): string {
-  return typeof input.executable === 'string' ? input.executable.trim() : '';
-}
-
-function readCommandSpec(input: Readonly<Record<string, unknown>>): { readonly executable: string; readonly args: readonly string[] } {
-  const prepared = isPlainRecord(input.__unifiedMpcApprovedProjectCommand)
-    ? input.__unifiedMpcApprovedProjectCommand
-    : undefined;
-  if (prepared !== undefined) {
-    return {
-      executable: readExecutable(prepared),
-      args: stringArray(prepared.args ?? prepared.arguments),
-    };
-  }
-  return {
-    executable: readExecutable(input),
-    args: stringArray(input.arguments ?? input.args),
-  };
-}
-
-function executableBasename(executable: string): string {
-  const raw = executable.trim().replaceAll('\\', '/').split('/').at(-1)?.toLowerCase() ?? '';
-  return raw.replace(/\.(?:exe|cmd|bat|com|ps1|sh)$/i, '');
 }
 
 function isPrivilegedExecutable(basename: string): boolean {
@@ -1001,7 +977,7 @@ export function buildToolApprovalUncertainty(
       uncertainty.push(`Script or package command "${executable || 'unknown'}" may execute an opaque body; Unified cannot determine every file, network or service effect before execution.`);
     }
   }
-  if (paths.length === 0 && requestNamedPaths(toolName, input).length === 0 && mutationKind !== 'read' && toolName !== 'git' && toolName !== 'web_fetch') {
+  if (paths.length === 0 && extractApprovalTargetPaths(toolName, input).length === 0 && mutationKind !== 'read' && toolName !== 'git' && toolName !== 'web_fetch') {
     // Only state this when the tool could affect paths but named none.
     if (['write_file', 'edit_file', 'apply_patch', 'move_file', 'copy_file', 'delete_file'].includes(toolName)) {
       uncertainty.push('The request did not name a resolvable target path, so Unified cannot state a bounded blast radius.');

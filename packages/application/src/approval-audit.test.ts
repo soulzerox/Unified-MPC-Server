@@ -69,6 +69,25 @@ describe('approval audit event sink (#19 §20)', () => {
     }]);
   });
 
+  it('maps a target-drift cancellation to a distinct result code', async () => {
+    const { sink, inputs } = recordingSink();
+    const auditSink = createApprovalAuditEventSink(sink, ACTOR);
+    await auditSink.record({
+      type: 'cancelled',
+      reason: 'target-drift',
+      at: 1_780_000_000_000,
+      approvalId: 'ap-1',
+      workspaceId: 'ws-1',
+      category: 'DESTRUCTIVE_FILE',
+      actionFingerprint: 'sha256:abc',
+    });
+    expect(inputs[0]).toMatchObject({
+      action: 'approval_cancelled',
+      approvalId: 'ap-1',
+      resultCode: 'CANCELLED:target-drift',
+    });
+  });
+
   it('omits an invalid timestamp instead of throwing', async () => {
     const { sink, inputs } = recordingSink();
     const auditSink = createApprovalAuditEventSink(sink, ACTOR);

@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   appError,
   classifyWorkspaceSourceEvidence,
@@ -10,6 +10,7 @@ import {
   type GoalLeaseProof,
   type AppError,
   type ApprovalRiskCategory,
+  type ApprovalTargetState,
   type InvocationAuthorization,
   type InvocationAuthorizationMode,
   type InvocationAuthorizationSource,
@@ -61,8 +62,9 @@ import { hasExplicitUserConfirmation } from './destructive-policy.js';
 import { isScopedAutoApprovalAllowed, type WorkspaceScope, type WorkspaceScopeUnavailable } from './destructive-scope.js';
 import { FilePageEngine } from './file-page-engine.js';
 import { IncrementalVerifier } from './incremental-verifier.js';
-import { HarnessActivationLedger, codeMutationPaths, hashHarnessText, isPhaseDecidedMutation, isRestoreMutationTool, requestNamedPaths, requiresActiveWorkspaceScope, type HarnessActivationContext, type PreparationReceipt } from './harness-runtime.js';
+import { HarnessActivationLedger, codeMutationPaths, hashHarnessText, isPhaseDecidedMutation, isRestoreMutationTool, requiresActiveWorkspaceScope, type HarnessActivationContext, type PreparationReceipt } from './harness-runtime.js';
 import { buildToolApprovalAnalysis, buildToolApprovalRiskCategory as classifyApprovalRiskCategory, classifyToolApprovalRiskCategory, collectApprovalPathFacts, curlCredentialShortOption, redactApprovalText, type ApprovalAnalysisFacts } from './approval-analysis.js';
+import { computeTargetStateDigest, extractApprovalTargetPaths } from './approval-target-state.js';
 import { resolveMutationSubjects, type MutationSubjectResolvers } from './mutation-subject.js';
 import {
   DEFAULT_MUTATE_MODE,
@@ -273,7 +275,7 @@ export interface HostMutationApprovalRequest {
  * the mcp-server package depending on the application class.
  */
 export interface ApprovalExecutionPort {
-  executeApproved(approvalId: string, frozenAction: unknown, attempt: PolicyRequest, now: number): Promise<ApprovalExecutionResult>;
+  executeApproved(approvalId: string, frozenAction: unknown, attempt: PolicyRequest, now: number, targetState?: ApprovalTargetState): Promise<ApprovalExecutionResult>;
 }
 
 /** #19 create-side seam: persist one pending approval for an exact action. Structural — `ApprovalRequestService` satisfies it. */
@@ -954,6 +956,18 @@ export class ToolRegistry {
         const safeguards = analysis.safeguards;
         const uncertainty = analysis.uncertainty;
         const declineEffect = 'If denied, this exact action will not execute; the agent may try a safer alternative or stop this step.';
+        const targetState = await computeTargetStateDigest({
+          toolName: tool.name,
+          input: approvalExecutionInput,
+          mutationKind: mutationDecision.kind,
+          ...(activeWorkspaceScope === null ? {} : { workspaceRoot: activeWorkspaceScope.rootPath }),
+        });
+        if (!targetState.ok) {
+          const message = `Approval request refused: target state is ${targetState.reason} and cannot be bounded`;
+          const response = mapError(appError('PERMISSION_REQUIRED', message, true));
+          await this.activity.end(callId, 'PERMISSION_REQUIRED', Date.now() - started, message);
+          return response;
+        }
         let created: CreatedApprovalRequest | null = null;
         try {
           created = await this.approvalRequestCreationPort.requestApproval({
@@ -963,6 +977,8 @@ export class ToolRegistry {
             category,
             frozenAction: buildToolApprovalFrozenAction(tool.name, approvalExecutionInput),
             scope: this.buildCurrentApprovalAttempt(tool.name, mutationDecision.kind, mutationFenceWorkspaceId, goalLease),
+            targetStateRequired: targetState.required,
+            ...(targetState.required ? { targetState: targetState.state } : {}),
             ...(agentRationale === undefined ? {} : { agentRationale: boundedApprovalRecordSummary(agentRationale) }),
             effectSummary: boundedApprovalRecordSummary(effectSummary),
             consequenceSummary: boundedApprovalRecordSummary(mutationDecision.reason),
@@ -1072,14 +1088,41 @@ export class ToolRegistry {
         }
         const attempt = this.buildCurrentApprovalAttempt(tool.name, mutationDecision.kind, mutationFenceWorkspaceId, goalLease);
         approvalAttempt = attempt;
+        const computedTargetState = await computeTargetStateDigest({
+          toolName: tool.name,
+          input: approvalExecutionInput,
+          mutationKind: mutationDecision.kind,
+          ...(activeWorkspaceScope === null ? {} : { workspaceRoot: activeWorkspaceScope.rootPath }),
+        });
+        // A spend-time computation failure still goes through the gate with a
+        // structurally valid, unpredictable sentinel digest so the gate
+        // atomically invalidates an approved grant on drift rather than
+        // bypassing invalidation. Randomness prevents matching a stored digest
+        // selected by a caller.
+        const presentedTargetState: ApprovalTargetState | undefined = computedTargetState.ok
+          ? (computedTargetState.required ? computedTargetState.state : undefined)
+          : {
+              version: 1,
+              algorithm: 'unified-approval-target-state/v1',
+              digest: `sha256:${randomBytes(32).toString('hex')}`,
+              kind: 'filesystem',
+            };
         let spend: ApprovalExecutionResult;
         try {
-          spend = await port.executeApproved(approvalId, buildToolApprovalFrozenAction(tool.name, approvalExecutionInput), attempt, Date.now());
+          spend = await port.executeApproved(
+            approvalId,
+            buildToolApprovalFrozenAction(tool.name, approvalExecutionInput),
+            attempt,
+            Date.now(),
+            presentedTargetState,
+          );
         } catch {
           spend = { ok: false, reason: 'store-failed' };
         }
         if (!spend.ok) {
-          const message = `Exact-action approval refused: ${spend.reason}`;
+          const message = spend.reason === 'target-drift'
+            ? 'Approval invalidated: target changed; request a fresh approval with the new analysis'
+            : `Exact-action approval refused: ${spend.reason}`;
           const response = mapError(appError('PERMISSION_DENIED', message));
           await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
           return response;
@@ -2857,7 +2900,7 @@ export class ToolRegistry {
       }),
     });
     let checkpoint: { readonly id: string; readonly paths: readonly string[] } | undefined;
-    const targets = [...new Set(requestNamedPaths(toolName, input))];
+    const targets = [...new Set(extractApprovalTargetPaths(toolName, input))];
     if (targets.length > 0 && workspaceId !== undefined && typeof this.services.checkpoint?.list === 'function') {
       try {
         const listed = await this.services.checkpoint.list(workspaceId);

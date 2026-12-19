@@ -28,6 +28,23 @@ export type ApprovalRiskCategory =
   | 'NETWORK_MUTATION' | 'EXTERNAL_SIDE_EFFECT' | 'CREDENTIAL_OR_SECRET_ACCESS'
   | 'PRIVILEGED_SYSTEM' | 'UNKNOWN_HIGH_RISK';
 
+/** Algorithm name bound into the target-state digest document (#19 §14). */
+export const APPROVAL_TARGET_STATE_ALGORITHM = 'unified-approval-target-state/v1';
+
+/**
+ * Canonical bounded target-state digest captured at approval creation and
+ * re-presented at spend time (#19 §14, slice 40 design). Separate from the
+ * frozen action fingerprint: the action identity stays `{ tool, input }`, while
+ * this binds the state of the local targets the action will touch.
+ */
+export interface ApprovalTargetState {
+  readonly version: 1;
+  readonly algorithm: typeof APPROVAL_TARGET_STATE_ALGORITHM;
+  /** `sha256:<64 hex>` over the canonical target-state document. */
+  readonly digest: string;
+  readonly kind: 'filesystem' | 'git' | 'composite';
+}
+
 export interface ApprovalRequestRecord {
   readonly id: string;
   readonly workspaceId: string;
@@ -39,6 +56,14 @@ export interface ApprovalRequestRecord {
   readonly actionFingerprint: string;
   /** Canonical JSON of the approved policy scope; revalidated at the gate. */
   readonly scopeJson: string;
+  /**
+   * Whether this record must carry a matching `targetState` at spend (#19 §14).
+   * New records always set it; absent means a legacy pre-v4 row that cannot be
+   * consumed until re-requested.
+   */
+  readonly targetStateRequired?: boolean;
+  /** Create-time target-state digest; present exactly when `targetStateRequired` is true. */
+  readonly targetState?: ApprovalTargetState;
   readonly agentRationale?: string;
   readonly effectSummary: string;
   readonly consequenceSummary: string;
@@ -93,6 +118,15 @@ export interface ApprovalRequestStorePort {
    * an id is not authority to cancel another workspace's grant.
    */
   cancel(workspaceId: string, id: string, now: number): Promise<boolean>;
+  /**
+   * Atomically invalidates one `approved`, unconsumed row whose action
+   * fingerprint matches, after spend-time target-state drift was observed (#19
+   * §14). True only when the row transitioned to `cancelled`; a racing spender
+   * that consumed first leaves it false, and a future/foreign row is never
+   * touched. Optional so legacy store implementations remain valid; the gate
+   * refuses `store-failed` when the method is missing rather than spending.
+   */
+  cancelApprovedForTargetDrift?(id: string, actionFingerprint: string, now: number): Promise<boolean>;
   /**
    * Cancels every unspent request one goal registered inside a workspace,
    * atomically, and returns the ids that were cancelled (#19 §13). Same state
@@ -284,6 +318,36 @@ function ownDataProperty(value: object, key: string): unknown {
     : undefined;
 }
 
+export const APPROVAL_TARGET_STATE_KINDS: ReadonlySet<string> = new Set(['filesystem', 'git', 'composite']);
+
+function hasOnlyKeys(record: Readonly<Record<string, unknown>>, keys: readonly string[]): boolean {
+  const own = Object.keys(record);
+  return own.length === keys.length && keys.every((key) => Object.hasOwn(record, key));
+}
+
+/** Structural validation for one `ApprovalTargetState` (#19 §14): exact shape, known enum values, sha256 digest. */
+export function isApprovalTargetState(value: unknown): value is ApprovalTargetState {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  const record = value as Readonly<Record<string, unknown>>;
+  if (!hasOnlyKeys(record, ['version', 'algorithm', 'digest', 'kind'])) return false;
+  return ownDataProperty(value, 'version') === 1
+    && ownDataProperty(value, 'algorithm') === APPROVAL_TARGET_STATE_ALGORITHM
+    && isActionFingerprint(ownDataProperty(value, 'digest'))
+    && typeof ownDataProperty(value, 'kind') === 'string'
+    && APPROVAL_TARGET_STATE_KINDS.has(ownDataProperty(value, 'kind') as string);
+}
+
+function isValidTargetStateBinding(record: ApprovalRequestRecord): boolean {
+  const required = record.targetStateRequired;
+  const state = record.targetState;
+  if (required === undefined) return state === undefined;
+  if (typeof required !== 'boolean') return false;
+  if (required) return isApprovalTargetState(state);
+  return state === undefined;
+}
+
 /**
  * Only a plain object with own enumerable data properties is a reversibility
  * analysis. An object backed by a prototype or accessors can validate here and
@@ -310,6 +374,7 @@ export function isValidApprovalRequestRecord(value: unknown): value is ApprovalR
   if (!isBoundedText(record.frozenActionJson, MAX_APPROVAL_FROZEN_ACTION_JSON_LENGTH)) return false;
   if (!isActionFingerprint(record.actionFingerprint)) return false;
   if (!isBoundedText(record.scopeJson, MAX_APPROVAL_SCOPE_JSON_LENGTH)) return false;
+  if (!isValidTargetStateBinding(record)) return false;
   if (!isBoundedText(record.effectSummary, MAX_APPROVAL_SUMMARY_LENGTH)) return false;
   if (!isBoundedText(record.consequenceSummary, MAX_APPROVAL_SUMMARY_LENGTH)) return false;
   if (!isBoundedText(record.declineEffect, MAX_APPROVAL_SUMMARY_LENGTH)) return false;

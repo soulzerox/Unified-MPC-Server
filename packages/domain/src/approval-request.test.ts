@@ -6,6 +6,7 @@ import {
   isApprovalTargetState,
   MAX_CANONICAL_JSON_DEPTH,
   isActionFingerprint,
+  MAX_APPROVAL_BLAST_RADIUS_ENTRIES,
   isValidApprovalRequestRecord,
   type ApprovalRequestRecord,
   type ApprovalTargetState,
@@ -105,7 +106,7 @@ describe('approval request record (#19)', () => {
     Object.defineProperty(accessorBacked, 'summary', { enumerable: true, get: () => 'Accessor claim.' });
     for (const bad of [
       record({ blastRadius: 'many' as never }),
-      record({ blastRadius: Array.from({ length: 9 }, () => 'x') }),
+      record({ blastRadius: Array.from({ length: MAX_APPROVAL_BLAST_RADIUS_ENTRIES + 1 }, () => 'x') }),
       record({ blastRadius: ['x'.repeat(513)] }),
       record({ blastRadius: [7 as never] }),
       record({ safeguards: 'none' as never }),

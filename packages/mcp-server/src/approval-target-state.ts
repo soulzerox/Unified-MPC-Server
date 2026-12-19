@@ -707,6 +707,28 @@ async function collectGitDocument(
 }
 
 /**
+ * Combine per-child target states into one batch digest (#19 §12). Reuses the
+ * shared algorithm prefix with an explicit `tool_batch` discriminator; entries
+ * carry only children whose single-action state was required, in manifest order.
+ */
+export function combineBatchTargetState(
+  entries: readonly { readonly callId: string; readonly state: ApprovalTargetState }[],
+): ApprovalTargetState | undefined {
+  if (entries.length === 0) return undefined;
+  const canonical = canonicalJsonStringify({
+    version: 1,
+    scope: 'tool_batch',
+    targets: entries.map((entry) => ({ callId: entry.callId, state: entry.state })),
+  });
+  return {
+    version: 1,
+    algorithm: APPROVAL_TARGET_STATE_ALGORITHM,
+    digest: sha256Hex(`${APPROVAL_TARGET_STATE_ALGORITHM}\n${canonical}`),
+    kind: 'composite',
+  };
+}
+
+/**
  * Compute the create-time requirement and digest for one action. Reads and
  * actions with no enumerable local target return `required: false`; a bounded
  * filesystem/Git target returns `required: true` with the digest; caps,

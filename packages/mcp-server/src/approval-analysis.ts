@@ -5,7 +5,9 @@ import {
   MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH,
   MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH,
   MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH,
+  MAX_APPROVAL_SAFEGUARD_ENTRIES,
   MAX_APPROVAL_SAFEGUARD_ENTRY_LENGTH,
+  MAX_APPROVAL_UNCERTAINTY_ENTRIES,
   MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH,
   type ApprovalReversibility,
   type ApprovalRiskCategory,
@@ -68,8 +70,13 @@ export interface ToolApprovalAnalysis {
   readonly uncertainty?: readonly string[];
 }
 
+/**
+ * Single-action explanations keep their original eight-entry cap; only batch
+ * manifest records may use the raised domain bound (#19 §12, slice 42).
+ */
+export const SINGLE_ACTION_BLAST_RADIUS_ENTRIES = 8;
 /** One entry of the list is the "N more targets not listed" note, so a long list still fits the record's bound. */
-const LISTED_TARGETS = MAX_APPROVAL_BLAST_RADIUS_ENTRIES - 1;
+const LISTED_TARGETS = SINGLE_ACTION_BLAST_RADIUS_ENTRIES - 1;
 const TRUNCATION_SUFFIX = '...';
 
 /**
@@ -83,9 +90,9 @@ export function buildToolApprovalBlastRadius(input: ToolApprovalBlastRadiusInput
   const targets = [...new Set(extractApprovalTargetPaths(input.toolName, input.input))];
   if (targets.length === 0) return undefined;
   const factsByTarget = new Map((input.pathFacts ?? []).map((fact) => [fact.target, fact]));
-  const listed = targets.length <= MAX_APPROVAL_BLAST_RADIUS_ENTRIES ? targets : targets.slice(0, LISTED_TARGETS);
+  const listed = targets.length <= SINGLE_ACTION_BLAST_RADIUS_ENTRIES ? targets : targets.slice(0, LISTED_TARGETS);
   const entries = listed.map((target) => boundedEntry(target, input.workspaceRoot, factsByTarget.get(target)));
-  if (targets.length > MAX_APPROVAL_BLAST_RADIUS_ENTRIES) {
+  if (targets.length > SINGLE_ACTION_BLAST_RADIUS_ENTRIES) {
     entries.push(boundedEntry(`${targets.length - LISTED_TARGETS} more targets not listed`, undefined));
   }
   return entries;
@@ -485,15 +492,127 @@ function mergeBlastRadius(
   scopeFacts: readonly string[],
 ): readonly string[] | undefined {
   if (pathEntries === undefined && scopeFacts.length === 0) return undefined;
-  if (pathEntries !== undefined && pathEntries.length >= MAX_APPROVAL_BLAST_RADIUS_ENTRIES) return pathEntries;
+  if (pathEntries !== undefined && pathEntries.length >= SINGLE_ACTION_BLAST_RADIUS_ENTRIES) return pathEntries;
   const combined = [...(pathEntries ?? []), ...scopeFacts];
-  if (combined.length <= MAX_APPROVAL_BLAST_RADIUS_ENTRIES) return combined;
-  const shown = combined.slice(0, MAX_APPROVAL_BLAST_RADIUS_ENTRIES - 1);
+  if (combined.length <= SINGLE_ACTION_BLAST_RADIUS_ENTRIES) return combined;
+  const shown = combined.slice(0, SINGLE_ACTION_BLAST_RADIUS_ENTRIES - 1);
   return [...shown, `${combined.length - shown.length} more scope facts not listed`];
 }
 
 function boundedFact(entry: string): string {
   return boundedText(entry, MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH);
+}
+
+const RISK_CATEGORY_RANK: Readonly<Record<ApprovalRiskCategory, number>> = {
+  SAFE_READ: 0,
+  SAFE_BOUNDED_WRITE: 1,
+  BOUNDED_MUTATION: 2,
+  DESTRUCTIVE_FILE: 3,
+  DESTRUCTIVE_GIT: 4,
+  PACKAGE_INSTALL: 5,
+  NETWORK_MUTATION: 6,
+  EXTERNAL_SIDE_EFFECT: 7,
+  CREDENTIAL_OR_SECRET_ACCESS: 8,
+  SYSTEM_CONFIGURATION: 9,
+  PERMISSION_CHANGE: 10,
+  PRIVILEGED_SYSTEM: 11,
+  UNKNOWN_HIGH_RISK: 12,
+};
+
+export interface BatchApprovalChildAnalysis {
+  readonly callId: string;
+  readonly toolName: string;
+  /** Plain-language one-clause description of this exact child action. */
+  readonly actionSummary: string;
+  readonly analysis: ToolApprovalAnalysis;
+}
+
+export type BatchApprovalAnalysisResult =
+  | { readonly ok: true; readonly analysis: ToolApprovalAnalysis }
+  | { readonly ok: false; readonly message: string };
+
+/**
+ * Aggregate per-child analyses into one bounded batch explanation (#19 §12).
+ * One blast-radius entry per child in manifest order; reversibility is claimed
+ * only when every child is undoable; category is the highest-risk child. Any
+ * explanation that cannot be shown within the existing record bounds refuses
+ * closed rather than truncating the human-visible text.
+ */
+export function buildBatchApprovalAnalysis(children: readonly BatchApprovalChildAnalysis[]): BatchApprovalAnalysisResult {
+  if (children.length === 0) {
+    return { ok: false, message: 'Batch approval requires at least one child action' };
+  }
+  if (children.length > MAX_APPROVAL_BLAST_RADIUS_ENTRIES) {
+    return { ok: false, message: 'Batch approval exceeds the maximum number of blast-radius entries' };
+  }
+  const blastRadius: string[] = [];
+  for (const child of children) {
+    const entry = redactApprovalText(`${child.callId}: ${child.toolName} — ${child.actionSummary}`);
+    if (entry.length > MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH) {
+      return { ok: false, message: `Blast-radius entry for batch call ${child.callId} exceeds the record bound` };
+    }
+    blastRadius.push(entry);
+  }
+  const category = children.reduce<ApprovalRiskCategory>(
+    (highest, child) => RISK_CATEGORY_RANK[child.analysis.category] > RISK_CATEGORY_RANK[highest] ? child.analysis.category : highest,
+    children[0]!.analysis.category,
+  );
+  const safeguards: string[] = [];
+  for (const child of children) {
+    for (const safeguard of child.analysis.safeguards ?? []) {
+      const bounded = redactApprovalText(safeguard);
+      if (bounded.length > MAX_APPROVAL_SAFEGUARD_ENTRY_LENGTH) {
+        return { ok: false, message: 'Batch safeguard entry exceeds the record bound' };
+      }
+      if (!safeguards.includes(bounded)) safeguards.push(bounded);
+    }
+  }
+  if (safeguards.length > MAX_APPROVAL_SAFEGUARD_ENTRIES) {
+    return { ok: false, message: 'Batch safeguards exceed the record bound' };
+  }
+  const uncertainty: string[] = [];
+  for (const child of children) {
+    for (const fact of child.analysis.uncertainty ?? []) {
+      const bounded = redactApprovalText(fact);
+      if (bounded.length > MAX_APPROVAL_UNCERTAINTY_ENTRY_LENGTH) {
+        return { ok: false, message: 'Batch uncertainty entry exceeds the record bound' };
+      }
+      if (!uncertainty.includes(bounded)) uncertainty.push(bounded);
+    }
+  }
+  if (uncertainty.length > MAX_APPROVAL_UNCERTAINTY_ENTRIES) {
+    return { ok: false, message: 'Batch uncertainty exceeds the record bound' };
+  }
+  const undoable = children.filter((child) => child.analysis.reversibility.canUndo).length;
+  const canUndo = undoable === children.length;
+  const summary = redactApprovalText(
+    `${children.length} exact action${children.length === 1 ? '' : 's'}: ${undoable} undoable, ${children.length - undoable} not undoable.`,
+  );
+  if (summary.length > MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH) {
+    return { ok: false, message: 'Batch reversibility summary exceeds the record bound' };
+  }
+  const recoveries = canUndo
+    ? [...new Set(children.flatMap((child) => child.analysis.reversibility.recovery === undefined ? [] : [child.analysis.reversibility.recovery]))]
+    : [];
+  const recovery = recoveries.length === 0 ? undefined : redactApprovalText(recoveries.join('; '));
+  if (recovery !== undefined && recovery.length > MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH) {
+    return { ok: false, message: 'Batch reversibility recovery exceeds the record bound' };
+  }
+  const reversibility: ApprovalReversibility = {
+    canUndo,
+    summary,
+    ...(recovery === undefined ? {} : { recovery }),
+  };
+  return {
+    ok: true,
+    analysis: {
+      category,
+      blastRadius,
+      reversibility,
+      ...(safeguards.length === 0 ? {} : { safeguards }),
+      ...(uncertainty.length === 0 ? {} : { uncertainty }),
+    },
+  };
 }
 
 function boundedText(entry: string, maxLength: number): string {

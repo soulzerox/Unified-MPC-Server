@@ -2,13 +2,16 @@ import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   appError,
+  canonicalJsonStringify,
   classifyWorkspaceSourceEvidence,
   err,
+  MAX_APPROVAL_FROZEN_ACTION_JSON_LENGTH,
   MAX_APPROVAL_SUMMARY_LENGTH as MAX_APPROVAL_RECORD_SUMMARY_LENGTH,
   ok,
   type CommandSpec,
   type GoalLeaseProof,
   type AppError,
+  type AppErrorCode,
   type ApprovalRiskCategory,
   type ApprovalTargetState,
   type InvocationAuthorization,
@@ -63,8 +66,9 @@ import { isScopedAutoApprovalAllowed, type WorkspaceScope, type WorkspaceScopeUn
 import { FilePageEngine } from './file-page-engine.js';
 import { IncrementalVerifier } from './incremental-verifier.js';
 import { HarnessActivationLedger, codeMutationPaths, hashHarnessText, isPhaseDecidedMutation, isRestoreMutationTool, requiresActiveWorkspaceScope, type HarnessActivationContext, type PreparationReceipt } from './harness-runtime.js';
-import { buildToolApprovalAnalysis, buildToolApprovalRiskCategory as classifyApprovalRiskCategory, classifyToolApprovalRiskCategory, collectApprovalPathFacts, curlCredentialShortOption, redactApprovalText, type ApprovalAnalysisFacts } from './approval-analysis.js';
-import { computeTargetStateDigest, extractApprovalTargetPaths } from './approval-target-state.js';
+import { normalizeBatchManifest, type BatchManifest, type BatchManifestCall } from './approval-batch.js';
+import { buildBatchApprovalAnalysis, buildToolApprovalAnalysis, buildToolApprovalRiskCategory as classifyApprovalRiskCategory, classifyToolApprovalRiskCategory, collectApprovalPathFacts, curlCredentialShortOption, redactApprovalText, type ApprovalAnalysisFacts, type BatchApprovalChildAnalysis } from './approval-analysis.js';
+import { combineBatchTargetState, computeTargetStateDigest, extractApprovalTargetPaths } from './approval-target-state.js';
 import { resolveMutationSubjects, type MutationSubjectResolvers } from './mutation-subject.js';
 import {
   DEFAULT_MUTATE_MODE,
@@ -390,6 +394,7 @@ interface ResolvedPonytailInvocation {
 
 export class ToolRegistry {
   private readonly allTools: readonly McpToolDefinition[];
+  private readonly describeBatchTool: (name: string) => McpToolDefinition | undefined;
   private readonly systemEligibleToolNames: ReadonlySet<string>;
   private readonly defaultExposedToolNames: ReadonlySet<string>;
   private readonly toolAvailabilitySnapshotProvider: () => ToolAvailabilitySnapshot;
@@ -575,12 +580,15 @@ export class ToolRegistry {
       if (tool.name === 'agent_swarm_run') return options.codexToolsEnabled === true;
       return true;
     });
+    const describeBatchTool = (name: string): McpToolDefinition | undefined =>
+      exposedAllBaseTools.find((tool) => tool.name === name);
+    this.describeBatchTool = describeBatchTool;
     const exposedBatchTools = batchTools({
       // Recursive batch children never create or spend approvals: each
       // subcall keeps the legacy chat/host flow, so no orphan pending
       // records are buried inside a batch result.
       invoke: (name, input, signal) => this.invokeInternal(name, input, undefined, signal, undefined, true),
-      describe: (name) => exposedAllBaseTools.find((tool) => tool.name === name),
+      describe: describeBatchTool,
     }).map((tool) => withToolEnvelopes(tool));
     this.allTools = [...exposedAllBaseTools, ...exposedBatchTools];
     this.systemEligibleToolNames = new Set([...systemEligibleBaseTools, ...exposedBatchTools].map((tool) => tool.name));
@@ -933,12 +941,36 @@ export class ToolRegistry {
         return approvalPreparation.response;
       }
       const approvalExecutionInput = approvalPreparation.value;
+      // #19 §12: one exact `tool_batch` manifest is one governed action and
+      // one approval request. Owned before the generic create point so a
+      // batch never produces both a manifest request and a dispatcher-level
+      // `tool_batch` request for the raw input.
+      if (this.approvalRequestCreationPort !== undefined
+        && approvalId === undefined
+        && !approvalCreationSuppressed
+        && tool.name === 'tool_batch') {
+        const batchRefusal = await this.createBatchApprovalForManifest({
+          rawInput: approvalExecutionInput,
+          activeWorkspaceScope,
+          mutationFenceWorkspaceId,
+          agentRationale,
+          goalLease,
+          profile,
+          fullBypass,
+          parentSignal,
+        });
+        if (batchRefusal !== undefined) {
+          await this.activity.end(callId, batchRefusal.code, Date.now() - started, batchRefusal.message);
+          return batchRefusal.response;
+        }
+      }
       // #19 create point: same post-preparation input the spend side
       // freezes, so a created fingerprint can match at spend time. Only
       // when a chat/host prompt would otherwise fire and no explicit chat
       // confirmation was given; creation refusal fails closed here and
       // never falls back to executing or prompting the host in this call.
       if (this.approvalRequestCreationPort !== undefined && approvalId === undefined && !approvalCreationSuppressed
+        && tool.name !== 'tool_batch'
         && chatConfirmationRequired && !hasExplicitUserConfirmation(activeRoutedInput)) {
         const facts = await this.collectApprovalFacts(tool.name, approvalExecutionInput, activeWorkspaceScope, mutationFenceWorkspaceId, goalLease?.goalId);
         const analysis = buildToolApprovalAnalysis({
@@ -1496,6 +1528,428 @@ export class ToolRegistry {
         }
       }
     }
+  }
+
+  /**
+   * #19 §12 create-side governance for `tool_batch`. Evaluates every exact
+   * child in manifest order with the side-effect-free subset of the normal
+   * registry gates (no bootstrap, preparation, path claiming or execution):
+   * any DENY/scope/validation/unknown/preparation/target-state failure refuses
+   * the whole batch with no pending record; all-ALLOW passes through with no
+   * request; any ASK creates exactly one manifest request and runs no child.
+   */
+  private async createBatchApprovalForManifest(params: {
+    readonly rawInput: unknown;
+    readonly activeWorkspaceScope: WorkspaceScope | null;
+    readonly mutationFenceWorkspaceId: string | undefined;
+    readonly agentRationale: string | undefined;
+    readonly goalLease: GoalLeaseProof | undefined;
+    readonly profile: PermissionProfile;
+    readonly fullBypass: boolean;
+    readonly parentSignal: AbortSignal | undefined;
+  }): Promise<{ readonly response: McpToolResponse; readonly code: string; readonly message: string } | undefined> {
+    const refusal = (code: string, message: string): { readonly response: McpToolResponse; readonly code: string; readonly message: string } =>
+      ({ response: mapError(appError(code as AppErrorCode, message, code === 'PERMISSION_REQUIRED')), code, message });
+    const normalized = normalizeBatchManifest(params.rawInput, this.describeBatchTool);
+    if (!normalized.ok) return refusal(normalized.error.code, normalized.error.message);
+    const manifest = normalized.value;
+    const orderedCalls: readonly BatchManifestCall[] = [
+      ...manifest.calls,
+      ...(manifest.groups ?? []).flatMap((group) => group.calls),
+    ];
+    if (orderedCalls.length === 0) return refusal('INVALID_INPUT', 'Batch approval requires at least one child call');
+    const policy = this.destructivePolicyProvider();
+    const preparedInputs = new Map<string, unknown>();
+    const targetEntries: { readonly callId: string; readonly state: ApprovalTargetState }[] = [];
+    const childAnalyses: BatchApprovalChildAnalysis[] = [];
+    const childWorkspaceIds = new Set<string>();
+    const approvedOnlyChildren: {
+      readonly callId: string;
+      readonly toolName: string;
+      readonly input: unknown;
+      readonly mutationKind: MutationKind;
+      readonly workspaceRoot: string | undefined;
+      readonly workspaceScope: WorkspaceScope | null;
+      readonly activityWorkspaceId: string | undefined;
+      readonly gitCheckoutRefContext: GitCheckoutRefContext | undefined;
+    }[] = [];
+    let needsApproval = false;
+    let askingCount = 0;
+    let highestMutationKind: MutationKind = 'read';
+    const mutationRank: Record<MutationKind, number> = {
+      read: 0,
+      bounded_write: 1,
+      replace: 2,
+      execute: 3,
+      opaque_mutation: 4,
+      delete: 5,
+    };
+    for (const call of orderedCalls) {
+      const childTool = this.allTools.find((candidate) => candidate.name === call.tool);
+      if (childTool === undefined || childTool.name === 'tool_batch' || !this.isEffectivelyExposed(call.tool)) {
+        return refusal('INVALID_INPUT', `Unknown batch child tool: ${call.tool}`);
+      }
+      const parsedChild = childTool.parse(call.input);
+      if (!parsedChild.ok) return refusal(parsedChild.error.code, parsedChild.error.message);
+      // Mirror the standalone execution gates: strip caller/runtime envelopes
+      // before routing so only the batch-level decision and proof apply, then
+      // route absolute targets to the active workspace and bind explicit
+      // command identities before any policy decision, target-state digest or
+      // frozen-manifest preparation.
+      let childInput = await this.routeInputToActiveWorkspace(
+        call.tool,
+        stripCallerGoalCorrelation(stripGoalLeaseEnvelope(stripApprovalEnvelope(parsedChild.value))),
+      );
+      const childHardBlocked = hardBlockedInvocationReason(call.tool, childInput);
+      if (childHardBlocked !== undefined) return refusal('PERMISSION_DENIED', childHardBlocked);
+      if (!params.fullBypass) {
+        const childProhibited = prohibitedInvocationReason(call.tool, childInput);
+        if (childProhibited !== undefined) return refusal('PERMISSION_DENIED', childProhibited);
+      }
+      let decision = await this.resolveMutationDecision(call.tool, childInput, childTool.permission, params.parentSignal);
+      const childWorkspaceId = readExplicitWorkspaceId(childInput);
+      const childNativePathScopeRequired = requiresNativePathScope(call.tool, childInput);
+      let childWorkspaceScope = !this.enforceActiveWorkspaceScope
+        || (decision.kind === 'read' && !childNativePathScopeRequired)
+        ? null
+        : await this.resolveActiveWorkspaceScope(childWorkspaceId);
+      if (!params.fullBypass && decision.kind === 'execute' && commandExecutionLeavesActiveWorkspace(call.tool, childInput, childWorkspaceScope)) {
+        decision = { kind: 'opaque_mutation', reason: 'Command execution explicitly targets a working directory outside the host Active Project' };
+      }
+      const childScopeMismatch = decision.kind !== 'read'
+        && !COMMAND_EXECUTION_TOOLS.has(call.tool)
+        && !ACTIVE_PROJECT_SELECTION_TOOLS.has(call.tool)
+        && !GOAL_ADMISSION_RECOVERY_TOOLS.has(call.tool)
+        && (childWorkspaceId !== undefined || requiresActiveWorkspaceScope(call.tool, decision))
+        && (childWorkspaceScope === null || childWorkspaceId === undefined || childWorkspaceId !== childWorkspaceScope.workspaceId);
+      const childNativeMismatch = childNativePathScopeRequired
+        && (childWorkspaceScope === null || (childWorkspaceId !== undefined && childWorkspaceId !== childWorkspaceScope.workspaceId));
+      if (!params.fullBypass && this.enforceActiveWorkspaceScope && (childScopeMismatch || childNativeMismatch)) {
+        return refusal('PERMISSION_DENIED', childNativeMismatch
+          ? `Batch refused: path-bearing native target of ${call.tool} (${call.id}) does not match the host active workspace`
+          : `Batch refused: mutation target of ${call.tool} (${call.id}) does not match the host active workspace`);
+      }
+      const explicitCommandWorkspaceScope = await this.resolveExplicitCommandWorkspaceScope(call.tool, childInput);
+      if (!explicitCommandWorkspaceScope.ok) {
+        return refusal(explicitCommandWorkspaceScope.error.code, explicitCommandWorkspaceScope.error.message);
+      }
+      if (explicitCommandWorkspaceScope.value !== null) {
+        const identityBoundInput = bindCommandExecutionToActiveWorkspace(
+          call.tool,
+          childInput,
+          explicitCommandWorkspaceScope.value,
+          true,
+        );
+        if (!identityBoundInput.ok) return refusal('PERMISSION_DENIED', identityBoundInput.message);
+        childInput = identityBoundInput.value;
+        childWorkspaceScope = explicitCommandWorkspaceScope.value;
+      }
+      const childActivityWorkspaceId = childWorkspaceId ?? childWorkspaceScope?.workspaceId
+        ?? await this.resolveActivityWorkspaceId(call.tool, childInput) ?? params.mutationFenceWorkspaceId;
+      let gitCheckoutRefContext: GitCheckoutRefContext | undefined;
+      if (decision.kind === 'delete') {
+        const checkoutTarget = ambiguousGitCheckoutTargetForTool(call.tool, childInput);
+        if (checkoutTarget !== undefined) {
+          gitCheckoutRefContext = await this.resolveGitCheckoutRefContext(
+            checkoutTarget,
+            childWorkspaceId ?? childWorkspaceScope?.workspaceId ?? childActivityWorkspaceId,
+            params.parentSignal,
+          );
+          if (gitCheckoutRefContext?.resolvesAsGitRef?.(checkoutTarget) === true) {
+            decision = inspectMutationOperation(call.tool, childInput, childTool.permission, gitCheckoutRefContext);
+          }
+        }
+      }
+      const policyAllowsScopedDestructive = !params.fullBypass && childWorkspaceId !== undefined
+        && isScopedAutoApprovalAllowed(call.tool, childInput, decision, policy, childWorkspaceScope);
+      const trustedInternalMemoryRag = TRUSTED_INTERNAL_MEMORY_RAG_TOOLS.has(call.tool);
+      const hostApprovalRequired = !params.fullBypass && !trustedInternalMemoryRag
+        && requiresProfileMutationConfirmation(call.tool, decision, params.profile);
+      const effectivePermission = permissionLevelForMutationDecision(decision);
+      const permissionDecision = params.fullBypass || trustedInternalMemoryRag ? 'ALLOW' : this.permissionEngine.decide(params.profile, {
+        action: 'mcp:' + call.tool,
+        level: policyAllowsScopedDestructive ? 'WRITE' : effectivePermission,
+        workspaceId: readWorkspaceId(childInput),
+        target: call.tool,
+        destructive: isDestructiveMutation(decision),
+      });
+      if (permissionDecision === 'DENY') {
+        return refusal('PERMISSION_DENIED', `Batch refused: MCP tool ${call.tool} (${call.id}) is denied by the active permission profile`);
+      }
+      const childConfirmationRequired = !trustedInternalMemoryRag
+        && !policyAllowsScopedDestructive
+        && (permissionDecision === 'ASK' || hostApprovalRequired);
+      if (childConfirmationRequired) {
+        needsApproval = true;
+        askingCount += 1;
+      }
+      if (mutationRank[decision.kind] > mutationRank[highestMutationKind]) highestMutationKind = decision.kind;
+      const childRoot = childWorkspaceScope?.rootPath ?? params.activeWorkspaceScope?.rootPath;
+      if (childActivityWorkspaceId !== undefined) childWorkspaceIds.add(childActivityWorkspaceId);
+      if (call.tool === 'finish_goal' && isRecord(childInput) && childInput.status === 'completed') {
+        const finishGoalId = readTrimmedString(childInput.goalId);
+        const finishInvocation = finishGoalId === undefined ? undefined : await this.resolvePonytailInvocation(undefined, finishGoalId);
+        if (finishInvocation !== undefined && (finishInvocation.policy.mode === 'full' || finishInvocation.policy.mode === 'ultra')) {
+          const reviewState = this.ponytailActivation.state(finishInvocation.context, finishInvocation.policy);
+          const currentSource = await this.observeWorkspaceSourceIdentity(finishInvocation.context.workspaceId, params.parentSignal);
+          if (!currentSource.ok) {
+            return refusal('CONFLICT', `Ponytail ${finishInvocation.policy.mode.toUpperCase()} review freshness could not be verified: ${currentSource.error.message}`);
+          }
+          const sourceReviewStale = currentSource.value !== undefined
+            && classifyWorkspaceSourceEvidence(reviewState.reviewSourceIdentity, currentSource.value) !== 'fresh';
+          if (!reviewState.sessionSuppressed
+            && reviewState.codeMutationGeneration > 0
+            && (reviewState.reviewGeneration !== reviewState.codeMutationGeneration || sourceReviewStale)) {
+            return refusal('CONFLICT', `Ponytail ${finishInvocation.policy.mode.toUpperCase()} review is stale for the latest code/source state. Load ${BUNDLED_PONYTAIL_REVIEW_SKILL_ID}, run review_changes for this workspace/goal, then retry finish_goal.`);
+          }
+        }
+      }
+      if (call.tool === 'retry_goal_workspace_admission') {
+        const recoveryHarnessError = await this.validateUnstagedRecoveryPreparedPaths(childInput, params.parentSignal);
+        if (recoveryHarnessError !== undefined && !recoveryHarnessError.ok) {
+          return refusal(recoveryHarnessError.error.code, recoveryHarnessError.error.message);
+        }
+      }
+      const childCodingMutation = decision.kind !== 'read' && isCodingMutation(call.tool, childInput);
+      if (childCodingMutation || (decision.kind !== 'read' && isPhaseDecidedMutation(call.tool))) {
+        const harnessCheck = await this.inspectHarnessMutationReadOnly(childActivityWorkspaceId, call.tool, childInput, params.parentSignal);
+        if (!harnessCheck.ok) return refusal(harnessCheck.error.code, harnessCheck.error.message);
+      }
+      const childPonytailInvocation = childCodingMutation
+        ? await this.resolvePonytailInvocation(childActivityWorkspaceId, params.goalLease?.goalId)
+        : undefined;
+      if (childPonytailInvocation !== undefined && childPonytailInvocation.policy.mode !== 'off') {
+        const activation = this.ponytailActivation.state(childPonytailInvocation.context, childPonytailInvocation.policy);
+        if (!activation.primarySkillLoaded && !activation.sessionSuppressed) {
+          return refusal('CONFLICT', `Ponytail ${childPonytailInvocation.policy.mode.toUpperCase()} is active. Load ${BUNDLED_PONYTAIL_SKILL_ID} for this workspace/goal, then retry this code mutation.`);
+        }
+      }
+      const scopedChildInput = params.fullBypass || explicitCommandWorkspaceScope.value !== null
+        ? { ok: true as const, value: childInput }
+        : bindCommandExecutionToActiveWorkspace(call.tool, childInput, childWorkspaceScope);
+      if (!scopedChildInput.ok) return refusal('PERMISSION_DENIED', scopedChildInput.message);
+      const prepared = await this.prepareApprovalInput(call.tool, scopedChildInput.value);
+      if (!prepared.ok) return refusal(prepared.code, prepared.message);
+      preparedInputs.set(call.id, prepared.value);
+      approvedOnlyChildren.push({
+        callId: call.id,
+        toolName: call.tool,
+        input: prepared.value,
+        mutationKind: decision.kind,
+        workspaceRoot: childRoot,
+        workspaceScope: childWorkspaceScope,
+        activityWorkspaceId: childActivityWorkspaceId,
+        gitCheckoutRefContext,
+      });
+    }
+    // Target-state binding and analysis only exist for a governed manifest:
+    // an all-ALLOW batch runs unchanged and must not be refused for a target
+    // state that no approval record would bind.
+    if (!needsApproval) return undefined;
+    for (const child of approvedOnlyChildren) {
+      const childTargetState = await computeTargetStateDigest({
+        toolName: child.toolName,
+        input: child.input,
+        mutationKind: child.mutationKind,
+        ...(child.workspaceRoot === undefined ? {} : { workspaceRoot: child.workspaceRoot }),
+      });
+      if (!childTargetState.ok) {
+        return refusal('PERMISSION_REQUIRED', `Batch refused: target state of ${child.toolName} (${child.callId}) is ${childTargetState.reason} and cannot be bounded`);
+      }
+      if (childTargetState.required) targetEntries.push({ callId: child.callId, state: childTargetState.state });
+      const childFacts = await this.collectApprovalFacts(
+        child.toolName,
+        child.input,
+        child.workspaceScope ?? params.activeWorkspaceScope,
+        child.activityWorkspaceId,
+        params.goalLease?.goalId,
+      );
+      childAnalyses.push({
+        callId: child.callId,
+        toolName: child.toolName,
+        actionSummary: summarizeBatchChildAction(child.toolName, child.input),
+        analysis: buildToolApprovalAnalysis({
+          toolName: child.toolName,
+          input: child.input,
+          mutationKind: child.mutationKind,
+          ...(child.workspaceRoot === undefined ? {} : { workspaceRoot: child.workspaceRoot }),
+          ...(child.gitCheckoutRefContext === undefined ? {} : { gitCheckoutRefContext: child.gitCheckoutRefContext }),
+          facts: childFacts,
+        }),
+      });
+    }
+    const approvalWorkspaceId = await this.resolveBatchApprovalWorkspaceId(params.mutationFenceWorkspaceId, childWorkspaceIds);
+    if (approvalWorkspaceId === undefined) {
+      return refusal('PERMISSION_REQUIRED', 'Batch approval refused: no single workspace could be resolved for this manifest');
+    }
+
+    const aggregate = buildBatchApprovalAnalysis(childAnalyses);
+    if (!aggregate.ok) return refusal('PERMISSION_REQUIRED', `Batch approval refused: ${aggregate.message}`);
+    const withPreparedInput = (call: BatchManifestCall): BatchManifestCall => ({ ...call, input: preparedInputs.get(call.id) });
+    const preparedManifest: BatchManifest = {
+      ...manifest,
+      calls: manifest.calls.map(withPreparedInput),
+      ...(manifest.groups === undefined ? {} : {
+        groups: manifest.groups.map((group) => ({ ...group, calls: group.calls.map(withPreparedInput) })),
+      }),
+    };
+    const toolCounts = new Map<string, number>();
+    for (const call of orderedCalls) toolCounts.set(call.tool, (toolCounts.get(call.tool) ?? 0) + 1);
+    const toolSummary = [...toolCounts.entries()].map(([toolName, count]) => count === 1 ? toolName : `${toolName} x${count}`).join(', ');
+    const effectSummary = redactApprovalText(`Execute ${orderedCalls.length} exact action${orderedCalls.length === 1 ? '' : 's'}: ${toolSummary}`);
+    if (effectSummary.length > MAX_APPROVAL_RECORD_SUMMARY_LENGTH) {
+      return refusal('PERMISSION_REQUIRED', 'Batch approval refused: effect summary exceeds the record bound');
+    }
+    const consequenceSummary = redactApprovalText(`Exact batch manifest of ${orderedCalls.length} action${orderedCalls.length === 1 ? '' : 's'}; ${askingCount} require confirmation.`);
+    if (consequenceSummary.length > MAX_APPROVAL_RECORD_SUMMARY_LENGTH) {
+      return refusal('PERMISSION_REQUIRED', 'Batch approval refused: consequence summary exceeds the record bound');
+    }
+    const declineEffect = 'If denied, no action in this exact batch manifest will execute; the agent may request a narrower manifest or stop this step.';
+    const frozenAction = buildToolApprovalFrozenAction('tool_batch', preparedManifest);
+    let frozenCanonical: string;
+    try {
+      frozenCanonical = canonicalJsonStringify(frozenAction);
+    } catch {
+      return refusal('PERMISSION_REQUIRED', 'Batch approval refused: frozen manifest cannot be canonicalized');
+    }
+    if (frozenCanonical.length > MAX_APPROVAL_FROZEN_ACTION_JSON_LENGTH) {
+      return refusal('PERMISSION_REQUIRED', 'Batch approval refused: frozen manifest exceeds the record bound');
+    }
+    const combinedTargetState = combineBatchTargetState(targetEntries);
+    const targetStateRequired = combinedTargetState !== undefined;
+    let created: CreatedApprovalRequest | null = null;
+    try {
+      created = await this.approvalRequestCreationPort!.requestApproval({
+        id: `ap_${randomUUID()}`,
+        workspaceId: approvalWorkspaceId,
+        ...(params.goalLease === undefined ? {} : { goalId: params.goalLease.goalId }),
+        ...(params.agentRationale === undefined ? {} : { agentRationale: boundedApprovalRecordSummary(params.agentRationale) }),
+        category: aggregate.analysis.category,
+        frozenAction,
+        scope: this.buildCurrentApprovalAttempt('tool_batch', highestMutationKind, approvalWorkspaceId, params.goalLease),
+        targetStateRequired,
+        ...(targetStateRequired ? { targetState: combinedTargetState } : {}),
+        effectSummary,
+        consequenceSummary,
+        declineEffect,
+        ...(aggregate.analysis.blastRadius === undefined ? {} : { blastRadius: aggregate.analysis.blastRadius }),
+        reversibility: aggregate.analysis.reversibility,
+        ...(aggregate.analysis.safeguards === undefined ? {} : { safeguards: aggregate.analysis.safeguards }),
+        ...(aggregate.analysis.uncertainty === undefined ? {} : { uncertainty: aggregate.analysis.uncertainty }),
+        now: Date.now(),
+        ttlMs: this.approvalRequestTtlMs,
+      });
+    } catch {
+      created = null;
+    }
+    if (created === null) {
+      return refusal('PERMISSION_REQUIRED', 'Approval request could not be created for this batch manifest');
+    }
+    const message = `Approval required (${created.approvalId}): ${effectSummary} Decide this exact batch manifest, then retry via invokeApproved('tool_batch', manifest, approvalId ${created.approvalId}).`;
+    const response = mapError(appError('PERMISSION_REQUIRED', message, true, {
+      approval: {
+        approvalId: created.approvalId,
+        actionFingerprint: created.actionFingerprint,
+        tool: 'tool_batch',
+        category: aggregate.analysis.category,
+        ...(params.agentRationale === undefined ? {} : { agentRationale: params.agentRationale }),
+        effectSummary,
+        consequenceSummary,
+        declineEffect,
+        ...(aggregate.analysis.blastRadius === undefined ? {} : { blastRadius: aggregate.analysis.blastRadius }),
+        reversibility: aggregate.analysis.reversibility,
+        ...(aggregate.analysis.safeguards === undefined ? {} : { safeguards: aggregate.analysis.safeguards }),
+        ...(aggregate.analysis.uncertainty === undefined ? {} : { uncertainty: aggregate.analysis.uncertainty }),
+      },
+    }));
+    return { response, code: 'PERMISSION_REQUIRED', message };
+  }
+
+  /**
+   * Resolve the one non-blank workspace a manifest approval is stored under.
+   * The dispatcher classifies as read, so it has no workspace of its own:
+   * prefer an explicit child-scope identity when coherent, otherwise the host
+   * active workspace when it covers the manifest, otherwise fail closed.
+   */
+  private async resolveBatchApprovalWorkspaceId(
+    mutationFenceWorkspaceId: string | undefined,
+    childWorkspaceIds: ReadonlySet<string>,
+  ): Promise<string | undefined> {
+    if (mutationFenceWorkspaceId !== undefined && mutationFenceWorkspaceId.trim().length > 0) return mutationFenceWorkspaceId;
+    if (childWorkspaceIds.size === 1) {
+      const only = [...childWorkspaceIds][0];
+      if (only !== undefined && only.trim().length > 0) return only;
+    }
+    const active = await this.resolveActiveWorkspaceScope();
+    if (active !== null && active.workspaceId.trim().length > 0
+      && (childWorkspaceIds.size === 0 || childWorkspaceIds.has(active.workspaceId))) {
+      return active.workspaceId;
+    }
+    return undefined;
+  }
+
+  /**
+   * Side-effect-free subset of `validateHarnessMutation`: profile/workflow-gate
+   * checks, harness-active and prepared-state checks, and the opaque-gate
+   * decision only. Never bootstraps, prepares, synchronizes or consumes paths —
+   * claiming stays on the approved spend path.
+   */
+  private async inspectHarnessMutationReadOnly(
+    workspaceId: string | undefined,
+    toolName: string,
+    input: unknown,
+    signal?: AbortSignal,
+  ): Promise<Result<void>> {
+    if (workspaceId === undefined || this.services.extensions?.bootstrapMandatoryMcpServers === undefined) return ok(undefined);
+    const gate = await this.resolveWorkflowGate(workspaceId);
+    if (isRestoreMutationTool(toolName) && gate.mutate === DEFAULT_MUTATE_MODE) return ok(undefined);
+    const subject = await resolveMutationSubjects(toolName, input, this.mutationSubjectResolvers(workspaceId));
+    if (subject.kind === 'opaque') {
+      if (gate.mutate === DEFAULT_MUTATE_MODE) return ok(undefined);
+      const decision = evaluateOpaqueMutateGate({ policy: gate.mutateOpaque, reason: subject.reason });
+      if (!decision.allowed) {
+        return err(appError('CONFLICT', describeOpaqueMutateRefusal(toolName, decision.reason), true, {
+          phase: 'mutate',
+          reason: 'opaque_mutation',
+          opaqueReason: decision.reason,
+        }));
+      }
+      return ok(undefined);
+    }
+    const paths = subject.paths;
+    if (paths.length === 0) return ok(undefined);
+    const mode = gate.mutate;
+    const context = this.harnessContext(workspaceId);
+    const state = this.harnessActivation.state(context);
+    if (state === undefined) {
+      if (mode === 'require_preparation') {
+        return err(appError('CONFLICT', describeMutateBlockers([{ code: 'harness_inactive' }]), true, {
+          phase: 'mutate',
+          reason: 'harness_inactive',
+        }));
+      }
+      // Default mode: the approved spend path bootstraps and auto-prepares.
+      return ok(undefined);
+    }
+    if (mode === 'require_preparation') {
+      const gatePaths = subject.origin === 'store'
+        ? await this.preparableMutationPaths(workspaceId, paths)
+        : paths;
+      if (gatePaths.length === 0) return ok(undefined);
+      const preparedPaths = gatePaths.filter((path) => this.harnessActivation.isPathPrepared(context, path));
+      const decision = evaluateMutateGate({ mode, harness: 'active', paths: gatePaths, preparedPaths });
+      if (!decision.allowed) {
+        return err(appError('CONFLICT', describeMutateBlockers(decision.blockers), true, {
+          phase: 'mutate',
+          reason: 'preparation_missing',
+          paths: decision.blockers.flatMap((blocker) => blocker.path === undefined ? [] : [blocker.path]),
+        }));
+      }
+    }
+    // Harness staleness and source synchronization stay on the spend path: this
+    // preflight only reports whether the workspace harness gate would pass now.
+    void signal;
+    return ok(undefined);
   }
 
   private async resolveGitCheckoutRefContext(
@@ -4178,6 +4632,17 @@ function boundedApprovalRecordSummary(value: string): string {
   return value.length <= MAX_APPROVAL_RECORD_SUMMARY_LENGTH
     ? value
     : `${value.slice(0, MAX_APPROVAL_RECORD_SUMMARY_LENGTH - 3)}...`;
+}
+
+/** Concise one-clause description of one exact batch child for the manifest explanation. */
+function summarizeBatchChildAction(toolName: string, input: unknown): string {
+  const paths = extractApprovalTargetPaths(toolName, input);
+  if (paths.length > 0) {
+    return paths.length <= 3
+      ? paths.join(', ')
+      : `${paths.slice(0, 3).join(', ')} (+${paths.length - 3} more)`;
+  }
+  return summarizeMutationForApproval(toolName, input, null).split('\n').slice(0, 2).join('; ');
 }
 
 function appendApprovalValue(lines: string[], label: string, value: string | undefined): void { if (value !== undefined) lines.push(`${label} = ${value}`); }

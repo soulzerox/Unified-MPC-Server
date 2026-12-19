@@ -91,6 +91,16 @@ describe('Ponytail ToolRegistry enforcement', () => {
     expect(JSON.stringify(blocked.structuredContent)).toContain(BUNDLED_PONYTAIL_SKILL_ID);
     expect(writes).toEqual([]);
 
+    const batchRegistry = fullRegistry(services, {
+      approvalRequestCreationPort: { async requestApproval(): Promise<null> { return null; } },
+    });
+    const blockedBatch = await batchRegistry.invoke('tool_batch', { calls: [
+      { id: 'write', tool: 'write_file', arguments: { workspaceId: 'workspace-1', path: 'src/app.ts', content: 'export const x = 2;\n' } },
+    ] });
+    expect(blockedBatch).toMatchObject({ isError: true, structuredContent: { error: { code: 'CONFLICT' } } });
+    expect(JSON.stringify(blockedBatch.structuredContent)).toContain(BUNDLED_PONYTAIL_SKILL_ID);
+    expect(writes).toEqual([]);
+
     const docs = await registry.invoke('write_file', { workspaceId: 'workspace-1', path: 'README.md', content: '# docs\n' });
     expect(docs.isError).not.toBe(true);
     expect(writes).toEqual(['README.md']);
@@ -393,7 +403,8 @@ describe('Ponytail ToolRegistry enforcement', () => {
         },
       },
     } as unknown as McpApplicationServices;
-    const registry = new ToolRegistry(services, actor, { ponytailModeProvider: (): 'off' => 'off' });
+    const ledger = new PonytailActivationLedger();
+    const registry = new ToolRegistry(services, actor, { ponytailModeProvider: (): 'off' => 'off', ponytailActivationLedger: ledger });
     const goalLease = { goalId: 'goal-full', leaseToken: 'lease-token', leaseGeneration: 1 };
 
     expect((await registry.invoke('skill_load', {
@@ -402,6 +413,20 @@ describe('Ponytail ToolRegistry enforcement', () => {
     expect((await registry.invoke('write_file', {
       workspaceId: 'workspace-1', path: 'src/goal.ts', content: 'export const goal = 1;\n', goalLease,
     })).isError).not.toBe(true);
+
+    const batchRegistry = new ToolRegistry(services, actor, {
+      ponytailModeProvider: (): 'off' => 'off',
+      ponytailActivationLedger: ledger,
+      approvalRequestCreationPort: { async requestApproval(): Promise<null> { return null; } },
+    });
+    const batchStale = await batchRegistry.invoke('tool_batch', { calls: [
+      { id: 'finish', tool: 'finish_goal', arguments: {
+        goalId: 'goal-full', leaseToken: 'lease-token', expectedRevision: 2, status: 'completed', summary: 'done', evidence: [],
+      } },
+    ] });
+    expect(batchStale).toMatchObject({ isError: true, structuredContent: { error: { code: 'CONFLICT' } } });
+    expect(JSON.stringify(batchStale.structuredContent)).toContain(BUNDLED_PONYTAIL_REVIEW_SKILL_ID);
+    expect(finishes).toBe(0);
 
     const stale = await registry.invoke('finish_goal', {
       goalId: 'goal-full', leaseToken: 'lease-token', expectedRevision: 2, status: 'completed', summary: 'done', evidence: [],

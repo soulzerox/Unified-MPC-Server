@@ -1835,6 +1835,9 @@ describe('MCP tool registry', () => {
     };
     const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      // Create-side binding resolves the child's explicit command workspaceId
+      // from canonical truth, so the fixture must register it as active.
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath: '/tmp/project-directory' }),
       // Denying host: outer governed batch must use the creation port (one
       // manifest request), never the host flow or a per-child request.
       hostMutationApprovalProvider: async (): Promise<boolean> => false,

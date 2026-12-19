@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  isValidApprovalRequestRecord,
   ok,
   type ApprovalRequestRecord,
   type ApprovalRequestStorePort,
@@ -33,7 +34,7 @@ class MemoryApprovalStore implements ApprovalRequestStorePort {
   public readonly records = new Map<string, StoredApprovalRequest>();
 
   public async createPending(record: ApprovalRequestRecord): Promise<boolean> {
-    if (this.records.has(record.id)) return false;
+    if (!isValidApprovalRequestRecord(record) || this.records.has(record.id)) return false;
     this.records.set(record.id, { ...record, state: 'pending', decidedAt: null, consumedAt: null });
     return true;
   }
@@ -387,6 +388,8 @@ describe('governed tool_batch manifest create-side (#19 §12)', () => {
     expect(store.records.size).toBe(1);
     const record = store.records.get(approval.approvalId);
     expect(record?.state).toBe('pending');
+    expect(record?.workspaceId).toBe(workspaceId);
+    expect(JSON.parse(record!.scopeJson)).toMatchObject({ context: { workspaceId } });
     expect(record?.category).toBe('DESTRUCTIVE_FILE');
     expect(record?.effectSummary).toBe('Execute 2 exact actions: delete_file, git');
     expect(record?.blastRadius).toEqual([
@@ -500,6 +503,24 @@ describe('governed tool_batch manifest create-side (#19 §12)', () => {
       structuredContent: { error: { code: 'PERMISSION_REQUIRED', message: expect.stringContaining('frozen manifest exceeds') } },
     });
     expect(store.records.size).toBe(0);
+  });
+
+  it('refuses a command child escaping the active workspace with no pending record', async () => {
+    const root = await tempDir();
+    const store = new MemoryApprovalStore();
+    let runs = 0;
+    const { registry } = registryFor({ rootPath: root, store, shellRun: () => { runs += 1; } });
+    const response = await registry.invoke('tool_batch', {
+      calls: [
+        { id: 'escape', tool: 'shell', arguments: { workspaceId, operation: 'run', executable: 'node', arguments: ['-e', 'process.exit(0)'], cwd: '../outside' } },
+      ],
+    });
+    expect(response).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'PERMISSION_DENIED', message: expect.stringContaining('does not contain the requested working directory') } },
+    });
+    expect(store.records.size).toBe(0);
+    expect(runs).toBe(0);
   });
 
   it('refuses malformed and nested manifests with nothing created or executed', async () => {

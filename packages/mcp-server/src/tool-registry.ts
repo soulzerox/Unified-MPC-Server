@@ -1562,6 +1562,7 @@ export class ToolRegistry {
     const preparedInputs = new Map<string, unknown>();
     const targetEntries: { readonly callId: string; readonly state: ApprovalTargetState }[] = [];
     const childAnalyses: BatchApprovalChildAnalysis[] = [];
+    const childWorkspaceIds = new Set<string>();
     let needsApproval = false;
     let askingCount = 0;
     let highestMutationKind: MutationKind = 'read';
@@ -1580,7 +1581,10 @@ export class ToolRegistry {
       }
       const parsedChild = childTool.parse(call.input);
       if (!parsedChild.ok) return refusal(parsedChild.error.code, parsedChild.error.message);
-      const childInput = parsedChild.value;
+      // Mirror the standalone execution gates: route absolute targets to the
+      // active workspace and bind explicit command identities before any
+      // policy decision, target-state digest or frozen-manifest preparation.
+      let childInput = await this.routeInputToActiveWorkspace(call.tool, parsedChild.value);
       const childHardBlocked = hardBlockedInvocationReason(call.tool, childInput);
       if (childHardBlocked !== undefined) return refusal('PERMISSION_DENIED', childHardBlocked);
       if (!params.fullBypass) {
@@ -1590,7 +1594,7 @@ export class ToolRegistry {
       let decision = await this.resolveMutationDecision(call.tool, childInput, childTool.permission, params.parentSignal);
       const childWorkspaceId = readExplicitWorkspaceId(childInput);
       const childNativePathScopeRequired = requiresNativePathScope(call.tool, childInput);
-      const childWorkspaceScope = !this.enforceActiveWorkspaceScope
+      let childWorkspaceScope = !this.enforceActiveWorkspaceScope
         || (decision.kind === 'read' && !childNativePathScopeRequired)
         ? null
         : await this.resolveActiveWorkspaceScope(childWorkspaceId);
@@ -1609,6 +1613,21 @@ export class ToolRegistry {
         return refusal('PERMISSION_DENIED', childNativeMismatch
           ? `Batch refused: path-bearing native target of ${call.tool} (${call.id}) does not match the host active workspace`
           : `Batch refused: mutation target of ${call.tool} (${call.id}) does not match the host active workspace`);
+      }
+      const explicitCommandWorkspaceScope = await this.resolveExplicitCommandWorkspaceScope(call.tool, childInput);
+      if (!explicitCommandWorkspaceScope.ok) {
+        return refusal(explicitCommandWorkspaceScope.error.code, explicitCommandWorkspaceScope.error.message);
+      }
+      if (explicitCommandWorkspaceScope.value !== null) {
+        const identityBoundInput = bindCommandExecutionToActiveWorkspace(
+          call.tool,
+          childInput,
+          explicitCommandWorkspaceScope.value,
+          true,
+        );
+        if (!identityBoundInput.ok) return refusal('PERMISSION_DENIED', identityBoundInput.message);
+        childInput = identityBoundInput.value;
+        childWorkspaceScope = explicitCommandWorkspaceScope.value;
       }
       const policyAllowsScopedDestructive = !params.fullBypass && childWorkspaceId !== undefined
         && isScopedAutoApprovalAllowed(call.tool, childInput, decision, policy, childWorkspaceScope);
@@ -1635,13 +1654,19 @@ export class ToolRegistry {
       }
       if (mutationRank[decision.kind] > mutationRank[highestMutationKind]) highestMutationKind = decision.kind;
       const childRoot = childWorkspaceScope?.rootPath ?? params.activeWorkspaceScope?.rootPath;
-      const childFenceWorkspaceId = childWorkspaceId ?? childWorkspaceScope?.workspaceId ?? params.mutationFenceWorkspaceId;
+      const childActivityWorkspaceId = childWorkspaceId ?? childWorkspaceScope?.workspaceId
+        ?? await this.resolveActivityWorkspaceId(call.tool, childInput) ?? params.mutationFenceWorkspaceId;
+      if (childActivityWorkspaceId !== undefined) childWorkspaceIds.add(childActivityWorkspaceId);
       if ((decision.kind !== 'read' && isCodingMutation(call.tool, childInput))
         || (decision.kind !== 'read' && isPhaseDecidedMutation(call.tool))) {
-        const harnessCheck = await this.inspectHarnessMutationReadOnly(childFenceWorkspaceId, call.tool, childInput, params.parentSignal);
+        const harnessCheck = await this.inspectHarnessMutationReadOnly(childActivityWorkspaceId, call.tool, childInput, params.parentSignal);
         if (!harnessCheck.ok) return refusal(harnessCheck.error.code, harnessCheck.error.message);
       }
-      const prepared = await this.prepareApprovalInput(call.tool, childInput);
+      const scopedChildInput = params.fullBypass || explicitCommandWorkspaceScope.value !== null
+        ? { ok: true as const, value: childInput }
+        : bindCommandExecutionToActiveWorkspace(call.tool, childInput, childWorkspaceScope);
+      if (!scopedChildInput.ok) return refusal('PERMISSION_DENIED', scopedChildInput.message);
+      const prepared = await this.prepareApprovalInput(call.tool, scopedChildInput.value);
       if (!prepared.ok) return refusal(prepared.code, prepared.message);
       preparedInputs.set(call.id, prepared.value);
       const childTargetState = await computeTargetStateDigest({
@@ -1668,6 +1693,10 @@ export class ToolRegistry {
       });
     }
     if (!needsApproval) return undefined;
+    const approvalWorkspaceId = await this.resolveBatchApprovalWorkspaceId(params.mutationFenceWorkspaceId, childWorkspaceIds);
+    if (approvalWorkspaceId === undefined) {
+      return refusal('PERMISSION_REQUIRED', 'Batch approval refused: no single workspace could be resolved for this manifest');
+    }
 
     const aggregate = buildBatchApprovalAnalysis(childAnalyses);
     if (!aggregate.ok) return refusal('PERMISSION_REQUIRED', `Batch approval refused: ${aggregate.message}`);
@@ -1707,12 +1736,12 @@ export class ToolRegistry {
     try {
       created = await this.approvalRequestCreationPort!.requestApproval({
         id: `ap_${randomUUID()}`,
-        workspaceId: params.mutationFenceWorkspaceId ?? '',
+        workspaceId: approvalWorkspaceId,
         ...(params.goalLease === undefined ? {} : { goalId: params.goalLease.goalId }),
         ...(params.agentRationale === undefined ? {} : { agentRationale: boundedApprovalRecordSummary(params.agentRationale) }),
         category: aggregate.analysis.category,
         frozenAction,
-        scope: this.buildCurrentApprovalAttempt('tool_batch', highestMutationKind, params.mutationFenceWorkspaceId, params.goalLease),
+        scope: this.buildCurrentApprovalAttempt('tool_batch', highestMutationKind, approvalWorkspaceId, params.goalLease),
         targetStateRequired,
         ...(targetStateRequired ? { targetState: combinedTargetState } : {}),
         effectSummary,
@@ -1749,6 +1778,29 @@ export class ToolRegistry {
       },
     }));
     return { response, code: 'PERMISSION_REQUIRED', message };
+  }
+
+  /**
+   * Resolve the one non-blank workspace a manifest approval is stored under.
+   * The dispatcher classifies as read, so it has no workspace of its own:
+   * prefer an explicit child-scope identity when coherent, otherwise the host
+   * active workspace when it covers the manifest, otherwise fail closed.
+   */
+  private async resolveBatchApprovalWorkspaceId(
+    mutationFenceWorkspaceId: string | undefined,
+    childWorkspaceIds: ReadonlySet<string>,
+  ): Promise<string | undefined> {
+    if (mutationFenceWorkspaceId !== undefined && mutationFenceWorkspaceId.trim().length > 0) return mutationFenceWorkspaceId;
+    if (childWorkspaceIds.size === 1) {
+      const only = [...childWorkspaceIds][0];
+      if (only !== undefined && only.trim().length > 0) return only;
+    }
+    const active = await this.resolveActiveWorkspaceScope();
+    if (active !== null && active.workspaceId.trim().length > 0
+      && (childWorkspaceIds.size === 0 || childWorkspaceIds.has(active.workspaceId))) {
+      return active.workspaceId;
+    }
+    return undefined;
   }
 
   /**
@@ -1795,8 +1847,12 @@ export class ToolRegistry {
       return ok(undefined);
     }
     if (mode === 'require_preparation') {
-      const preparedPaths = paths.filter((path) => this.harnessActivation.isPathPrepared(context, path));
-      const decision = evaluateMutateGate({ mode, harness: 'active', paths, preparedPaths });
+      const gatePaths = subject.origin === 'store'
+        ? await this.preparableMutationPaths(workspaceId, paths)
+        : paths;
+      if (gatePaths.length === 0) return ok(undefined);
+      const preparedPaths = gatePaths.filter((path) => this.harnessActivation.isPathPrepared(context, path));
+      const decision = evaluateMutateGate({ mode, harness: 'active', paths: gatePaths, preparedPaths });
       if (!decision.allowed) {
         return err(appError('CONFLICT', describeMutateBlockers(decision.blockers), true, {
           phase: 'mutate',

@@ -4840,7 +4840,7 @@ function boundedApprovalRecordSummary(value: string): string {
 }
 
 /** Concise one-clause description of one exact batch child for the manifest explanation. */
-function summarizeBatchChildAction(toolName: string, input: unknown): string {
+export function summarizeBatchChildAction(toolName: string, input: unknown): string {
   const paths = extractApprovalTargetPaths(toolName, input);
   if (paths.length > 0) {
     return paths.length <= 3

@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createConnection } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -7,6 +8,7 @@ import { ApprovalRequestService, type ApprovalLifecycleEvent } from '@unified-mp
 import {
   createApprovalOperatorCredential,
   ok,
+  renderApprovalPresentation,
   serializeApprovalOperatorCredential,
 } from '@unified-mpc/domain';
 import { permissionProfiles, type PolicyRequest } from '@unified-mpc/permissions';
@@ -17,6 +19,7 @@ import {
   SqliteWorkspaceRepository,
 } from '@unified-mpc/storage';
 import {
+  APPROVAL_BROKER_MAX_REQUEST_BYTES,
   APPROVAL_BROKER_PROTOCOL_VERSION,
   callApprovalBroker,
   createApprovalBrokerCreationPort,
@@ -97,6 +100,35 @@ async function setup(): Promise<Harness> {
       database.close();
     },
   };
+}
+
+async function rawBrokerLine(socketPath: string, line: string): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(socketPath);
+    let response = '';
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error('broker did not answer oversized line'));
+    }, 2_000);
+    socket.setEncoding('utf8');
+    socket.on('connect', () => socket.write(line));
+    socket.on('data', (chunk: string) => {
+      response += chunk;
+      const newline = response.indexOf('\n');
+      if (newline === -1) return;
+      clearTimeout(timer);
+      socket.destroy();
+      try {
+        resolve(JSON.parse(response.slice(0, newline)));
+      } catch (error) {
+        reject(error);
+      }
+    });
+    socket.on('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
 }
 
 function gitScope(): PolicyRequest {
@@ -362,6 +394,169 @@ describe('broker-backed consume execution port (#19 slice 37)', () => {
       expect(executed).toBe(0);
       expect((await harness.approvals.getById(approvalId))?.state).toBe('approved');
       expect(harness.events.filter((event) => event.type === 'consumed')).toEqual([]);
+    } finally {
+      await harness.close();
+    }
+  });
+});
+
+describe('broker-owned tool_batch manifest presentation (#19 slice 42)', () => {
+  it('creates one pending manifest record from the frozen manifest, derives exact ordered presentation, and spends once', async () => {
+    const harness = await setup();
+    try {
+      await mkdir(path.join(harness.root, 'dist'));
+      await writeFile(path.join(harness.root, 'dist/a.js'), 'a');
+      await writeFile(path.join(harness.root, 'dist/b.js'), 'b');
+      let deletes = 0;
+      const registry = new ToolRegistry({
+        file: {
+          async deleteFile(): Promise<ReturnType<typeof ok>> {
+            deletes += 1;
+            return ok(undefined);
+          },
+        },
+      }, { clientId: 'client-1', clientName: 'broker-consume-test' }, {
+        profileProvider: (): typeof permissionProfiles.balanced => permissionProfiles.balanced,
+        activeWorkspaceScopeProvider: async (): Promise<{ readonly workspaceId: string; readonly rootPath: string }> => ({
+          workspaceId,
+          rootPath: harness.root,
+        }),
+        hostMutationApprovalProvider: async (): Promise<boolean> => true,
+        approvalRequestCreationPort: createApprovalBrokerCreationPort(harness.socketPath),
+        approvalExecutionPort: createApprovalBrokerExecutionPort({ socketPath: harness.socketPath }),
+      });
+      const batchInput = {
+        parallel: true,
+        maxConcurrency: 8,
+        calls: [{
+          id: 'del-a',
+          tool: 'delete_file',
+          arguments: { workspaceId, path: 'dist/a.js' },
+        }],
+        groups: [{
+          id: 'g1',
+          parallel: true,
+          calls: [{
+            id: 'del-b',
+            tool: 'delete_file',
+            arguments: { workspaceId, path: 'dist/b.js' },
+          }],
+        }],
+      };
+      const pending = await registry.invoke('tool_batch', batchInput);
+      expect(deletes).toBe(0);
+      const pendingApproval = (pending.structuredContent as {
+        error?: { details?: { approval?: { approvalId?: unknown; actionFingerprint?: unknown } } };
+      }).error?.details?.approval;
+      expect(typeof pendingApproval?.approvalId).toBe('string');
+      expect(typeof pendingApproval?.actionFingerprint).toBe('string');
+      const approvalId = pendingApproval!.approvalId as string;
+      const actionFingerprint = pendingApproval!.actionFingerprint as string;
+
+      expect(await harness.approvals.listPendingIds(workspaceId)).toEqual([approvalId]);
+      const record = await harness.approvals.getById(approvalId);
+      if (record === null) throw new Error('expected broker-created pending record');
+      expect(record.state).toBe('pending');
+      expect(record.effectSummary).toBe('Execute 2 exact actions: delete_file x2');
+      expect(record.consequenceSummary).toBe(
+        'Exact batch manifest of 2 actions. Only the exact actions recorded in this manifest are covered; any other action or target is refused.',
+      );
+      expect(record.blastRadius).toEqual([
+        'del-a: delete_file — dist/a.js',
+        'del-b: delete_file — dist/b.js',
+      ]);
+      expect(record.reversibility).toBeUndefined();
+      expect(record.safeguards).toBeUndefined();
+      expect(record.uncertainty).toBeUndefined();
+      expect(record.targetStateRequired).toBe(true);
+      const digest = record.targetState?.digest;
+      expect(typeof digest).toBe('string');
+      const pendingJson = JSON.stringify(pending.structuredContent);
+      expect(pendingJson).not.toContain('targetState');
+      expect(pendingJson).not.toContain(digest!);
+
+      const rendered = renderApprovalPresentation(record);
+      expect(rendered).toContain('Execute 2 exact actions: delete_file x2');
+      expect(rendered).toContain('del-a: delete_file — dist/a.js');
+      expect(rendered).toContain('del-b: delete_file — dist/b.js');
+      expect(rendered).toContain('no action in this exact batch manifest will execute');
+      expect(rendered).not.toContain(digest!);
+      expect(rendered).toContain(`Approve ${approvalId}`);
+      expect(rendered).toContain(`Deny ${approvalId}`);
+
+      const decided = await callApprovalBroker(harness.socketPath, {
+        op: 'decide',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        approvalId,
+        actionFingerprint,
+        decision: 'approve',
+      });
+      expect(decided.ok && decided.value).toEqual({
+        ok: true,
+        op: 'decide',
+        approvalId,
+        state: 'approved',
+      });
+
+      const spent = await registry.invokeApproved('tool_batch', batchInput, approvalId);
+      expect(spent.isError).not.toBe(true);
+      expect(deletes).toBe(2);
+      expect((await harness.approvals.getById(approvalId))?.state).toBe('consumed');
+      const replay = await registry.invokeApproved('tool_batch', batchInput, approvalId);
+      expect(replay).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+      expect(deletes).toBe(2);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('refuses an unshowable manifest and an oversized create line with no record', async () => {
+    const harness = await setup();
+    try {
+      const port = createApprovalBrokerCreationPort(harness.socketPath);
+      const refused = await port.requestApproval({
+        id: 'caller-supplied-id-ignored',
+        workspaceId,
+        category: 'DESTRUCTIVE_FILE',
+        frozenAction: {
+          tool: 'tool_batch',
+          input: {
+            parallel: true,
+            maxConcurrency: 8,
+            calls: [{
+              id: 'long',
+              tool: 'delete_file',
+              input: { workspaceId, path: `dist/${'x'.repeat(520)}` },
+              dependencies: [],
+              parallelSafe: false,
+            }],
+          },
+        },
+        scope: { context: { workspaceId } },
+        effectSummary: 'caller summary ignored',
+        consequenceSummary: 'caller summary ignored',
+        declineEffect: 'caller summary ignored',
+        now: nowMs,
+        ttlMs: 900_000,
+      });
+      expect(refused).toBeNull();
+      expect(await harness.approvals.listPendingIds(workspaceId)).toEqual([]);
+
+      const oversized = JSON.stringify({
+        op: 'create',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        workspaceId,
+        category: 'DESTRUCTIVE_FILE',
+        frozenAction: { tool: 'delete_file', input: { path: 'x'.repeat(APPROVAL_BROKER_MAX_REQUEST_BYTES) } },
+        scope: { context: { workspaceId } },
+        targetStateRequired: false,
+      });
+      expect(Buffer.byteLength(oversized, 'utf8')).toBeGreaterThan(APPROVAL_BROKER_MAX_REQUEST_BYTES);
+      await expect(rawBrokerLine(harness.socketPath, `${oversized}\n`)).resolves.toEqual({
+        ok: false,
+        reason: 'malformed-request',
+      });
+      expect(await harness.approvals.listPendingIds(workspaceId)).toEqual([]);
     } finally {
       await harness.close();
     }

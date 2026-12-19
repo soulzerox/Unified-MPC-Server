@@ -369,6 +369,18 @@ describe('approval target state (#19 §14)', () => {
     const unstaged = await gitDigest(root, ['status']);
     expect(digestOf(unstaged)).not.toBe(initial.state.digest);
 
+    await writeFile(path.join(root, 'a.txt'), 'three\n');
+    const dirtyChanged = await gitDigest(root, ['status']);
+    expect(digestOf(dirtyChanged)).not.toBe(digestOf(unstaged));
+
+    await writeFile(path.join(root, 'untracked.txt'), 'one\n');
+    const untracked = await gitDigest(root, ['status']);
+    expect(digestOf(untracked)).not.toBe(digestOf(dirtyChanged));
+    await writeFile(path.join(root, 'untracked.txt'), 'two\n');
+    const untrackedChanged = await gitDigest(root, ['status']);
+    expect(digestOf(untrackedChanged)).not.toBe(digestOf(untracked));
+    await rm(path.join(root, 'untracked.txt'));
+
     git(root, ['add', '--', 'a.txt']);
     const staged = await gitDigest(root, ['status']);
     expect(digestOf(staged)).not.toBe(digestOf(unstaged));

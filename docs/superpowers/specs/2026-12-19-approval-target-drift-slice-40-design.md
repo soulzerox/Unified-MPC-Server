@@ -3,7 +3,7 @@
 Parent: #19. Previous slices: create-side explanation wiring (#1339), consume
 execution port (#1336), broker-backed consume design (#1335).
 
-Status: design only. No code, protocol constant or wiring changes in this slice.
+Status: implemented in slice 41 (#1341) — code, protocol v4 and wiring included.
 
 ## The gap
 
@@ -189,13 +189,18 @@ that invoke Git. Read-only actions do not capture target state: they store
   "headRef": "refs/heads/main | detached | absent",
   "branch": "main | detached | absent",
   "indexDigest": "sha256:...",
+  "worktreeChangesDigest": "sha256:...",
   "porcelainStatusDigest": "sha256:..."
 }
 ```
 
 Resolve the repository locations with read-only `git -C <workspaceRoot>
 rev-parse` (`--show-toplevel`, `--absolute-git-dir`, `--git-common-dir`,
-`--git-path index`) rather than assuming `/abs/workspace/.git`. A linked
+`--git-path index`) rather than assuming `/abs/workspace/.git`. The worktree
+status is read as NUL-delimited porcelain v2 (`-z`, `--untracked-files=all`) and
+every reported path is hashed into `worktreeChangesDigest`, so changing the bytes
+of an already-dirty or untracked file between approval and spend invalidates the
+grant even when the status text itself is unchanged. A linked
 worktree created by `git worktree add` (Goal Workspace) has a `.git` **file**
 pointing to a per-worktree git dir under the common repository. Canonicalizing
 `gitDir`, `commonDir` and `indexPath` and recording `dev`/`ino` identity catches

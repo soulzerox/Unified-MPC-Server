@@ -560,6 +560,44 @@ interface GitRunResult {
   readonly overflow?: boolean;
 }
 
+function pathAfterFields(record: string, fieldCount: number): string | undefined {
+  let index = 0;
+  for (let field = 0; field < fieldCount; field += 1) {
+    const space = record.indexOf(' ', index);
+    if (space === -1) return undefined;
+    index = space + 1;
+  }
+  return record.slice(index);
+}
+
+/**
+ * Extract worktree paths from NUL-delimited `git status --porcelain=v2 -z`
+ * output so already-dirty and untracked bytes are bound, not only the status
+ * text. Rename records carry a second NUL-separated original path.
+ */
+function parsePorcelainV2Paths(output: string): string[] {
+  const paths: string[] = [];
+  let skipRenameSource = false;
+  for (const record of output.split('\0')) {
+    if (record.length === 0) continue;
+    if (skipRenameSource) {
+      skipRenameSource = false;
+      continue;
+    }
+    const kind = record[0];
+    if (kind === '1' || kind === '2' || kind === 'u') {
+      const fieldCount = kind === '1' ? 8 : kind === '2' ? 9 : 10;
+      const target = pathAfterFields(record, fieldCount);
+      if (target !== undefined) paths.push(target);
+      if (kind === '2') skipRenameSource = true;
+    } else if (kind === '?') {
+      const target = pathAfterFields(record, 1);
+      if (target !== undefined) paths.push(target);
+    }
+  }
+  return paths;
+}
+
 function runGit(workspaceRoot: string, args: readonly string[]): Promise<GitRunResult> {
   return new Promise((resolve) => {
     execFile(
@@ -632,8 +670,13 @@ async function collectGitDocument(gitBase: string): Promise<Record<string, unkno
     indexDigest = await hashFileWithinCap(indexPath);
   }
 
-  const status = await runGit(topLevel, ['status', '--porcelain=v2', '--untracked-files=normal']);
+  const status = await runGit(topLevel, ['status', '--porcelain=v2', '-z', '--untracked-files=all']);
   if (!status.ok) return fail(status.overflow === true ? 'unbounded' : 'unreadable');
+  const worktreePaths = parsePorcelainV2Paths(status.stdout);
+  const worktreeChanges = worktreePaths.length === 0
+    ? { targets: [] }
+    : (await collectFilesystemDocument(worktreePaths, topLevel, topLevel)).document;
+  const worktreeChangesDigest = sha256Hex(canonicalJsonStringify(worktreeChanges));
 
   return {
     repoRealPath: topLevel,
@@ -646,6 +689,7 @@ async function collectGitDocument(gitBase: string): Promise<Record<string, unkno
     headRef,
     branch,
     indexDigest,
+    worktreeChangesDigest,
     porcelainStatusDigest: sha256Hex(status.stdout),
   };
 }

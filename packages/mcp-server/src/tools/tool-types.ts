@@ -1,4 +1,4 @@
-import { err, ok, type InvocationAuthorization, type MergeEvidenceDecision, type MergeReviewOutcome, type MergeVerificationRunOutcome, type RepositoryMergePolicy, type Result, type ResultBudget, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
+import { err, ok, type GoalLeaseProof, type InvocationAuthorization, type MergeEvidenceDecision, type MergeReviewOutcome, type MergeVerificationRunOutcome, type RepositoryMergePolicy, type Result, type ResultBudget, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
 import type { CapabilityService, EventLogBackendOptions, ShellHeavyAdmissionPort } from '@unified-mpc/capabilities';
 import type { ExtensionsService, InstallerService } from '@unified-mpc/extensions';
 import type {
@@ -45,6 +45,7 @@ import { z } from 'zod';
 import type { StructuralQueryReport } from '@unified-mpc/code-intelligence/structural-query-report';
 import type { ImpactReport, ReviewEvidenceReport, StructuralChangeSet } from '@unified-mpc/code-intelligence';
 import type { ContextEconomyRuntime } from '../context-economy.js';
+import type { BatchManifest } from '../approval-batch.js';
 
 export interface WorkspaceInfoPort {
   info(actor: FileActor, workspaceId: string): Promise<Result<unknown>>;
@@ -526,6 +527,22 @@ export interface McpToolExecution {
 
 export type McpPermissionLevel = 'READ' | 'WRITE' | 'EXECUTE' | 'DANGEROUS';
 
+/**
+ * One single-use manifest approval grant handed to the direct children of an
+ * approved `tool_batch` invocation. Only the batch executor can pass it, and
+ * each manifest entry can be claimed once.
+ */
+export interface BatchManifestGrant {
+  readonly manifest: BatchManifest;
+  /** Runtime goal proof for a child; never part of the frozen manifest. */
+  goalLeaseFor(callId: string): GoalLeaseProof | undefined;
+  claimChild(callId: string, tool: string, input: unknown): boolean;
+}
+
+export interface McpToolExecutionContext {
+  readonly batchGrant?: BatchManifestGrant;
+}
+
 export interface McpToolDefinition {
   readonly name: string;
   readonly description: string;
@@ -535,7 +552,7 @@ export interface McpToolDefinition {
   readonly outputSchema: z.ZodType;
   readonly execution: McpToolExecution;
   parse(input: unknown): Result<unknown>;
-  execute(input: unknown, signal: AbortSignal, authorization?: InvocationAuthorization, budget?: ResultBudget): Promise<Result<unknown>>;
+  execute(input: unknown, signal: AbortSignal, authorization?: InvocationAuthorization, budget?: ResultBudget, context?: McpToolExecutionContext): Promise<Result<unknown>>;
 }
 
 export interface McpToolContext {
@@ -588,7 +605,7 @@ export interface ToolConfig<T extends z.ZodType> {
   readonly inputSchema: T;
   readonly outputSchema?: z.ZodType;
   readonly execution?: Partial<McpToolExecution>;
-  handler(input: z.infer<T>, signal: AbortSignal, authorization?: InvocationAuthorization, budget?: ResultBudget): Promise<Result<unknown>>;
+  handler(input: z.infer<T>, signal: AbortSignal, authorization?: InvocationAuthorization, budget?: ResultBudget, context?: McpToolExecutionContext): Promise<Result<unknown>>;
 }
 
 const defaultStructuredOutputSchema = z.object({}).catchall(z.unknown());
@@ -611,8 +628,8 @@ export function defineTool<T extends z.ZodType>(config: ToolConfig<T>): McpToolD
       const parsed = config.inputSchema.safeParse(input);
       return parsed.success ? ok(parsed.data) : err({ code: 'INVALID_INPUT', message: 'Tool input is invalid', recoverable: false });
     },
-    execute(input: unknown, signal: AbortSignal, authorization?: InvocationAuthorization, budget?: ResultBudget): Promise<Result<unknown>> {
-      return config.handler(input as z.infer<T>, signal, authorization, budget);
+    execute(input: unknown, signal: AbortSignal, authorization?: InvocationAuthorization, budget?: ResultBudget, context?: McpToolExecutionContext): Promise<Result<unknown>> {
+      return config.handler(input as z.infer<T>, signal, authorization, budget, context);
     },
   };
 }

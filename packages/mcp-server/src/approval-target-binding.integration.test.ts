@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  err,
   isValidApprovalRequestRecord,
   ok,
   type ApprovalRequestRecord,
@@ -114,6 +115,7 @@ function registryFor(options: {
   readonly gitStatus?: () => readonly { readonly path: string; readonly kind: string }[];
   readonly creationPort?: ApprovalRequestCreationPort;
   readonly profile?: PermissionProfile;
+  readonly goalMutationFence?: McpApplicationServices['goalMutationFence'];
 }): { readonly registry: ToolRegistry; readonly store: MemoryApprovalStore; readonly service: ApprovalRequestService } {
   const store = options.store ?? new MemoryApprovalStore();
   const service = options.service ?? new ApprovalRequestService(store);
@@ -141,6 +143,7 @@ function registryFor(options: {
         return ok({ accepted: true });
       },
     },
+    ...(options.goalMutationFence === undefined ? {} : { goalMutationFence: options.goalMutationFence }),
   }, actor, {
     profileProvider: (): PermissionProfile => options.profile ?? permissionProfiles.balanced,
     activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: options.rootPath }),
@@ -606,5 +609,392 @@ describe('governed tool_batch manifest create-side (#19 §12)', () => {
     expect(malformed).toMatchObject({ isError: true, structuredContent: { error: { code: 'INVALID_INPUT' } } });
     expect(store.records.size).toBe(0);
     expect(runs).toBe(0);
+  });
+});
+
+describe('governed tool_batch manifest spend-side (#19 §12)', () => {
+  it('spends one manifest grant once, executes every exact child, and refuses replay', async () => {
+    const root = await tempDir();
+    await mkdir(path.join(root, 'dist'));
+    await writeFile(path.join(root, 'dist/target.js'), 'one');
+    let deletes = 0;
+    const { registry, store, service } = registryFor({ rootPath: root, fileDelete: () => { deletes += 1; } });
+    const input = { calls: [{ id: 'del', tool: 'delete_file', arguments: { workspaceId, path: 'dist/target.js' } }] };
+
+    const pending = await registry.invoke('tool_batch', input);
+    const { approvalId } = approvalDetails(pending);
+    expect(deletes).toBe(0);
+    expect(await service.decideApproval(approvalId, 'approved', Date.now())).toBe(true);
+
+    const spent = await registry.invokeApproved('tool_batch', input, approvalId);
+    expect(spent.isError).not.toBe(true);
+    expect(deletes).toBe(1);
+    expect(store.records.get(approvalId)?.state).toBe('consumed');
+
+    const replay = await registry.invokeApproved('tool_batch', input, approvalId);
+    expect(replay).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(deletes).toBe(1);
+  });
+
+  it('passes a child goalLease through the manifest grant under a live goal fence', async () => {
+    const root = await tempDir();
+    const goalLease = { goalId: 'goal-1', leaseToken: 'current-token', leaseGeneration: 2 };
+    let executes = 0;
+    let begins = 0;
+    let ends = 0;
+    const goalMutationFence = {
+      async inspectWorkspaceFence(): Promise<ReturnType<typeof ok>> {
+        return ok({ goalId: goalLease.goalId, leaseGeneration: goalLease.leaseGeneration });
+      },
+      async begin(_actor: unknown, _workspaceId: string, _callId: string, proof: unknown): Promise<ReturnType<typeof ok>> {
+        begins += 1;
+        expect(proof).toEqual(goalLease);
+        return ok({ goalId: goalLease.goalId, leaseGeneration: goalLease.leaseGeneration });
+      },
+      async heartbeat(): Promise<void> {},
+      async end(): Promise<void> {
+        ends += 1;
+      },
+    } as unknown as NonNullable<McpApplicationServices['goalMutationFence']>;
+    const { registry, service, store } = registryFor({
+      rootPath: root,
+      goalMutationFence,
+      shellRun: () => { executes += 1; },
+    });
+    const input = {
+      calls: [{
+        id: 'run',
+        tool: 'shell',
+        arguments: {
+          workspaceId,
+          operation: 'run',
+          executable: 'node',
+          arguments: ['-e', 'process.exit(0)'],
+          goalLease,
+        },
+      }],
+    };
+    const pending = await registry.invoke('tool_batch', input);
+    expect(executes).toBe(0);
+    const { approvalId } = approvalDetails(pending);
+    expect(store.records.get(approvalId)?.frozenActionJson).not.toContain('current-token');
+    expect(await service.decideApproval(approvalId, 'approved', Date.now())).toBe(true);
+
+    const spent = await registry.invokeApproved('tool_batch', input, approvalId);
+    expect(spent.isError).not.toBe(true);
+    expect(spent.structuredContent).toMatchObject({ summary: { total: 1, succeeded: 1, failed: 0, skipped: 0 } });
+    expect(executes).toBe(1);
+    expect(begins).toBe(1);
+    expect(ends).toBe(1);
+    expect(store.records.get(approvalId)?.state).toBe('consumed');
+
+    const replay = await registry.invokeApproved('tool_batch', input, approvalId);
+    expect(replay).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(executes).toBe(1);
+  });
+
+  it('refuses a changed manifest without consuming the grant or executing a child', async () => {
+    const root = await tempDir();
+    await mkdir(path.join(root, 'dist'));
+    await writeFile(path.join(root, 'dist/a.js'), 'one');
+    await writeFile(path.join(root, 'dist/b.js'), 'two');
+    let deletes = 0;
+    const { registry, store, service } = registryFor({ rootPath: root, fileDelete: () => { deletes += 1; } });
+    const input = { calls: [{ id: 'del', tool: 'delete_file', arguments: { workspaceId, path: 'dist/a.js' } }] };
+    const { approvalId } = approvalDetails(await registry.invoke('tool_batch', input));
+    expect(await service.decideApproval(approvalId, 'approved', Date.now())).toBe(true);
+
+    const changed = await registry.invokeApproved('tool_batch', {
+      calls: [{ id: 'del', tool: 'delete_file', arguments: { workspaceId, path: 'dist/b.js' } }],
+    }, approvalId);
+    expect(changed).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(deletes).toBe(0);
+    expect(store.records.get(approvalId)?.state).toBe('approved');
+
+    const spent = await registry.invokeApproved('tool_batch', input, approvalId);
+    expect(spent.isError).not.toBe(true);
+    expect(deletes).toBe(1);
+  });
+
+  it('cancels an approved manifest on target drift without executing and succeeds with a fresh approval', async () => {
+    const root = await tempDir();
+    await mkdir(path.join(root, 'dist'));
+    const targetPath = path.join(root, 'dist/target.js');
+    await writeFile(targetPath, 'one');
+    let deletes = 0;
+    const { registry, store, service } = registryFor({ rootPath: root, fileDelete: () => { deletes += 1; } });
+    const input = { calls: [{ id: 'del', tool: 'delete_file', arguments: { workspaceId, path: 'dist/target.js' } }] };
+    const first = approvalDetails(await registry.invoke('tool_batch', input));
+    expect(await service.decideApproval(first.approvalId, 'approved', Date.now())).toBe(true);
+
+    await writeFile(targetPath, 'two');
+    const drifted = await registry.invokeApproved('tool_batch', input, first.approvalId);
+    expect(drifted).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'PERMISSION_DENIED', message: expect.stringContaining('target changed') } },
+    });
+    expect(deletes).toBe(0);
+    expect(store.records.get(first.approvalId)?.state).toBe('cancelled');
+
+    const second = approvalDetails(await registry.invoke('tool_batch', input));
+    expect(second.approvalId).not.toBe(first.approvalId);
+    expect(await service.decideApproval(second.approvalId, 'approved', Date.now())).toBe(true);
+    const spent = await registry.invokeApproved('tool_batch', input, second.approvalId);
+    expect(spent.isError).not.toBe(true);
+    expect(deletes).toBe(1);
+  });
+
+  it('consumes the single grant on partial failure and requires a fresh approval to retry', async () => {
+    const root = await tempDir();
+    await mkdir(path.join(root, 'dist'));
+    await writeFile(path.join(root, 'dist/a.js'), 'one');
+    await writeFile(path.join(root, 'dist/b.js'), 'two');
+    await writeFile(path.join(root, 'dist/c.js'), 'three');
+    let deletes = 0;
+    let failFirstDelete = true;
+    const store = new MemoryApprovalStore();
+    const service = new ApprovalRequestService(store);
+    const registry = new ToolRegistry({
+      file: {
+        async deleteFile(_actor: unknown, _workspaceId: string, request: { path?: unknown }): Promise<ReturnType<typeof ok>> {
+          deletes += 1;
+          if (failFirstDelete && request.path === 'dist/a.js') {
+            failFirstDelete = false;
+            return err({ code: 'INTERNAL_ERROR', message: 'simulated failure', recoverable: true }) as unknown as ReturnType<typeof ok>;
+          }
+          return ok(undefined);
+        },
+      } as McpApplicationServices['file'],
+    }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: root }),
+      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: service,
+      approvalRequestCreationPort: service,
+    });
+    const input = {
+      parallel: true,
+      calls: [
+        { id: 'a', tool: 'delete_file', arguments: { workspaceId, path: 'dist/a.js' } },
+        { id: 'b', tool: 'delete_file', arguments: { workspaceId, path: 'dist/b.js' } },
+        { id: 'c', tool: 'delete_file', arguments: { workspaceId, path: 'dist/c.js' }, dependsOn: ['a'] },
+      ],
+    };
+    const firstPending = approvalDetails(await registry.invoke('tool_batch', input));
+    expect(await service.decideApproval(firstPending.approvalId, 'approved', Date.now())).toBe(true);
+    const first = await registry.invokeApproved('tool_batch', input, firstPending.approvalId);
+    expect(first.isError).not.toBe(true);
+    expect(first.structuredContent).toMatchObject({
+      summary: { total: 3, succeeded: 1, failed: 1, skipped: 1 },
+      results: [
+        { id: 'a', status: 'failed' },
+        { id: 'b', status: 'succeeded' },
+        { id: 'c', status: 'skipped', error: { code: 'DEPENDENCY_FAILED' } },
+      ],
+    });
+    expect(deletes).toBe(2);
+    expect(store.records.get(firstPending.approvalId)?.state).toBe('consumed');
+
+    const replay = await registry.invokeApproved('tool_batch', input, firstPending.approvalId);
+    expect(replay).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(deletes).toBe(2);
+
+    const secondPending = approvalDetails(await registry.invoke('tool_batch', input));
+    expect(secondPending.approvalId).not.toBe(firstPending.approvalId);
+    expect(await service.decideApproval(secondPending.approvalId, 'approved', Date.now())).toBe(true);
+    const retried = await registry.invokeApproved('tool_batch', input, secondPending.approvalId);
+    expect(retried.isError).not.toBe(true);
+    expect(retried.structuredContent).toMatchObject({
+      summary: { total: 3, succeeded: 3, failed: 0, skipped: 0 },
+    });
+    expect(deletes).toBe(5);
+    expect(store.records.get(secondPending.approvalId)?.state).toBe('consumed');
+  });
+
+  it('refuses every manifest mutation without consuming the grant or executing a child', async () => {
+    const root = await tempDir();
+    await mkdir(path.join(root, 'dist'));
+    for (let index = 1; index <= 18; index += 1) {
+      await writeFile(path.join(root, `dist/f${index}.js`), `content-${index}`);
+    }
+    let deletes = 0;
+    const { registry, store, service } = registryFor({ rootPath: root, fileDelete: () => { deletes += 1; } });
+    const baselineCalls = Array.from({ length: 17 }, (_, index) => ({
+      id: `del-${index + 1}`,
+      tool: 'delete_file',
+      arguments: { workspaceId, path: `dist/f${index + 1}.js` },
+    }));
+    const baseline = { parallel: true, maxConcurrency: 4, calls: baselineCalls };
+    const { approvalId } = approvalDetails(await registry.invoke('tool_batch', baseline));
+    expect(await service.decideApproval(approvalId, 'approved', Date.now())).toBe(true);
+
+    const variants = [
+      { ...baseline, maxConcurrency: 3 },
+      { ...baseline, parallel: false },
+      { ...baseline, calls: [...baselineCalls, { id: 'del-18', tool: 'delete_file', arguments: { workspaceId, path: 'dist/f18.js' } }] },
+      { ...baseline, calls: baselineCalls.slice(0, 16) },
+      { ...baseline, calls: [...baselineCalls].reverse() },
+      {
+        ...baseline,
+        calls: baselineCalls.map((call, index) => index === 0
+          ? { ...call, arguments: { workspaceId, path: 'dist/f18.js' } }
+          : call),
+      },
+      {
+        ...baseline,
+        calls: baselineCalls.map((call, index) => index === 1
+          ? { ...call, dependsOn: ['del-1'] }
+          : call),
+      },
+      {
+        ...baseline,
+        calls: baselineCalls.map((call, index) => index === 0 ? { ...call, timeoutMs: 1000 } : call),
+      },
+    ];
+    for (const variant of variants) {
+      const response = await registry.invokeApproved('tool_batch', variant, approvalId);
+      expect(response).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: 'PERMISSION_DENIED', message: expect.stringContaining('fingerprint') } },
+      });
+      expect(deletes).toBe(0);
+      expect(store.records.get(approvalId)?.state).toBe('approved');
+    }
+
+    const spent = await registry.invokeApproved('tool_batch', baseline, approvalId);
+    expect(spent.isError).not.toBe(true);
+    expect(deletes).toBe(17);
+    expect(store.records.get(approvalId)?.state).toBe('consumed');
+  });
+
+  it('refuses pending, denied, cancelled and expired manifests without consuming or executing', async () => {
+    const root = await tempDir();
+    await mkdir(path.join(root, 'dist'));
+    await writeFile(path.join(root, 'dist/target.js'), 'one');
+    let deletes = 0;
+    const { registry, store, service } = registryFor({ rootPath: root, fileDelete: () => { deletes += 1; } });
+    const input = { calls: [{ id: 'del', tool: 'delete_file', arguments: { workspaceId, path: 'dist/target.js' } }] };
+
+    const pending = approvalDetails(await registry.invoke('tool_batch', input));
+    const pendingResponse = await registry.invokeApproved('tool_batch', input, pending.approvalId);
+    expect(pendingResponse).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(store.records.get(pending.approvalId)?.state).toBe('pending');
+    expect(deletes).toBe(0);
+    expect(await service.decideApproval(pending.approvalId, 'approved', Date.now())).toBe(true);
+    expect(await service.cancelApproval(workspaceId, pending.approvalId, Date.now())).toBe(true);
+    const cancelledResponse = await registry.invokeApproved('tool_batch', input, pending.approvalId);
+    expect(cancelledResponse).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(store.records.get(pending.approvalId)?.state).toBe('cancelled');
+    expect(deletes).toBe(0);
+
+    const denied = approvalDetails(await registry.invoke('tool_batch', input));
+    expect(await service.decideApproval(denied.approvalId, 'denied', Date.now())).toBe(true);
+    const deniedResponse = await registry.invokeApproved('tool_batch', input, denied.approvalId);
+    expect(deniedResponse).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(store.records.get(denied.approvalId)?.state).toBe('denied');
+    expect(deletes).toBe(0);
+
+    const expired = approvalDetails(await registry.invoke('tool_batch', input));
+    expect(await service.decideApproval(expired.approvalId, 'approved', Date.now())).toBe(true);
+    const expiredRecord = store.records.get(expired.approvalId)!;
+    store.records.set(expired.approvalId, { ...expiredRecord, expiresAt: Date.now() - 1 });
+    const expiredResponse = await registry.invokeApproved('tool_batch', input, expired.approvalId);
+    expect(expiredResponse).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(store.records.get(expired.approvalId)?.state).toBe('approved');
+    expect(deletes).toBe(0);
+  });
+
+  it('executes an approved project-command child with its prepared command', async () => {
+    const root = await tempDir();
+    const store = new MemoryApprovalStore();
+    const service = new ApprovalRequestService(store);
+    const preview = { executable: 'pnpm', args: ['test', '--runInBand'] };
+    let previews = 0;
+    const starts: Array<{ readonly kind: unknown; readonly confirmed: unknown; readonly approved: unknown; readonly authorization: unknown }> = [];
+    const registry = new ToolRegistry({
+      process: {
+        async previewProjectCommand(): Promise<ReturnType<typeof ok>> {
+          previews += 1;
+          return ok(preview);
+        },
+        async startProjectCommand(
+          _actor: unknown,
+          _workspaceId: string,
+          kind: unknown,
+          _signal: unknown,
+          confirmed: unknown,
+          approved: unknown,
+          authorization: unknown,
+        ): Promise<ReturnType<typeof ok>> {
+          starts.push({ kind, confirmed, approved, authorization });
+          return ok({ processId: 'process-1' });
+        },
+      } as unknown as McpApplicationServices['process'],
+    }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: root }),
+      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: service,
+      approvalRequestCreationPort: service,
+    });
+    const input = { calls: [{ id: 'test', tool: 'project_test', arguments: { workspaceId } }] };
+    const { approvalId } = approvalDetails(await registry.invoke('tool_batch', input));
+    expect(await service.decideApproval(approvalId, 'approved', Date.now())).toBe(true);
+
+    const spent = await registry.invokeApproved('tool_batch', input, approvalId);
+    expect(spent.isError).not.toBe(true);
+    expect(spent.structuredContent).toMatchObject({ summary: { total: 1, succeeded: 1, failed: 0, skipped: 0 } });
+    expect(previews).toBeGreaterThanOrEqual(2);
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toMatchObject({
+      kind: 'test',
+      confirmed: false,
+      approved: preview,
+      authorization: { mode: 'standard', applicationApproved: true },
+    });
+    expect(store.records.get(approvalId)?.state).toBe('consumed');
+
+    const replay = await registry.invokeApproved('tool_batch', input, approvalId);
+    expect(replay).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(starts).toHaveLength(1);
+  });
+
+  it('does not leak the manifest grant into recursive tool_batch calls from a child', async () => {
+    const root = await tempDir();
+    await mkdir(path.join(root, 'dist'));
+    await writeFile(path.join(root, 'dist/a.js'), 'one');
+    await writeFile(path.join(root, 'dist/b.js'), 'two');
+    const store = new MemoryApprovalStore();
+    const service = new ApprovalRequestService(store);
+    let deletes = 0;
+    let nestedResponse: Awaited<ReturnType<ToolRegistry['invoke']>> | undefined;
+    const nestedInput = { calls: [{ id: 'nested-del', tool: 'delete_file', arguments: { workspaceId, path: 'dist/b.js' } }] };
+    const registry = new ToolRegistry({
+      file: {
+        async deleteFile(_actor: unknown, _workspaceId: string, request: { path?: unknown }): Promise<ReturnType<typeof ok>> {
+          deletes += 1;
+          if (request.path === 'dist/a.js') {
+            nestedResponse = await registry.invoke('tool_batch', nestedInput);
+          }
+          return ok(undefined);
+        },
+      } as McpApplicationServices['file'],
+    }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: root }),
+      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: service,
+      approvalRequestCreationPort: service,
+    });
+    const outerInput = { calls: [{ id: 'outer-del', tool: 'delete_file', arguments: { workspaceId, path: 'dist/a.js' } }] };
+    const outer = approvalDetails(await registry.invoke('tool_batch', outerInput));
+    expect(await service.decideApproval(outer.approvalId, 'approved', Date.now())).toBe(true);
+
+    const spent = await registry.invokeApproved('tool_batch', outerInput, outer.approvalId);
+    expect(spent.isError).not.toBe(true);
+    expect(deletes).toBe(1);
+    expect(nestedResponse).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(store.records.get(outer.approvalId)?.state).toBe('consumed');
+    expect([...store.records.values()].filter((record) => record.state === 'pending')).toHaveLength(1);
   });
 });

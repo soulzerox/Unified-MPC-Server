@@ -2,11 +2,11 @@ import { err, ok, type Result } from '@unified-mpc/domain';
 import { normalizeBatchManifest } from '../approval-batch.js';
 import { executeBatch, type BatchExecutionPlan } from '../parallel-tool-executor.js';
 import { type McpToolResponse } from '../result-mapper.js';
-import { defineTool, type McpToolDefinition } from './tool-types.js';
+import { defineTool, type BatchManifestGrant, type McpToolDefinition } from './tool-types.js';
 import { toolBatchSchema } from './schemas.js';
 
 export interface BatchToolInvoker {
-  invoke(name: string, input: unknown, signal?: AbortSignal): Promise<McpToolResponse>;
+  invoke(name: string, input: unknown, signal?: AbortSignal, grant?: BatchManifestGrant, callId?: string): Promise<McpToolResponse>;
   describe(name: string): Pick<McpToolDefinition, 'permission' | 'annotations'> | undefined;
 }
 
@@ -24,8 +24,13 @@ export function batchTools(invoker: BatchToolInvoker): readonly McpToolDefinitio
     permission: 'EXECUTE',
     annotations: { readOnlyHint: false, destructiveHint: true },
     inputSchema: toolBatchSchema,
-    async handler(rawInput, signal): Promise<Result<unknown>> {
-      const normalized = normalizeBatchManifest(rawInput, invoker.describe);
+    async handler(rawInput, signal, _authorization, _budget, context): Promise<Result<unknown>> {
+      // An approved batch executes exactly the consumed frozen manifest; raw
+      // input was normalized and prepared before the grant was spent.
+      const grant = context?.batchGrant;
+      const normalized = grant === undefined
+        ? normalizeBatchManifest(rawInput, invoker.describe)
+        : ok(grant.manifest);
       if (!normalized.ok) return normalized;
       const manifest = normalized.value;
       const plan: BatchExecutionPlan = {
@@ -36,7 +41,7 @@ export function batchTools(invoker: BatchToolInvoker): readonly McpToolDefinitio
 
       try {
         const result = await executeBatch(plan, async (call, childSignal) => {
-          const response = await invoker.invoke(call.tool, call.input, childSignal);
+          const response = await invoker.invoke(call.tool, call.input, childSignal, grant, call.id);
           if (response.isError === true) throw toChildError(response);
           return response;
         }, { signal, maxConcurrency: manifest.maxConcurrency });

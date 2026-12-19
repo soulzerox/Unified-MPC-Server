@@ -115,6 +115,7 @@ function registryFor(options: {
   readonly gitStatus?: () => readonly { readonly path: string; readonly kind: string }[];
   readonly creationPort?: ApprovalRequestCreationPort;
   readonly profile?: PermissionProfile;
+  readonly goalMutationFence?: McpApplicationServices['goalMutationFence'];
 }): { readonly registry: ToolRegistry; readonly store: MemoryApprovalStore; readonly service: ApprovalRequestService } {
   const store = options.store ?? new MemoryApprovalStore();
   const service = options.service ?? new ApprovalRequestService(store);
@@ -142,6 +143,7 @@ function registryFor(options: {
         return ok({ accepted: true });
       },
     },
+    ...(options.goalMutationFence === undefined ? {} : { goalMutationFence: options.goalMutationFence }),
   }, actor, {
     profileProvider: (): PermissionProfile => options.profile ?? permissionProfiles.balanced,
     activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: options.rootPath }),
@@ -632,6 +634,63 @@ describe('governed tool_batch manifest spend-side (#19 §12)', () => {
     const replay = await registry.invokeApproved('tool_batch', input, approvalId);
     expect(replay).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
     expect(deletes).toBe(1);
+  });
+
+  it('passes a child goalLease through the manifest grant under a live goal fence', async () => {
+    const root = await tempDir();
+    const goalLease = { goalId: 'goal-1', leaseToken: 'current-token', leaseGeneration: 2 };
+    let executes = 0;
+    let begins = 0;
+    let ends = 0;
+    const goalMutationFence = {
+      async inspectWorkspaceFence(): Promise<ReturnType<typeof ok>> {
+        return ok({ goalId: goalLease.goalId, leaseGeneration: goalLease.leaseGeneration });
+      },
+      async begin(_actor: unknown, _workspaceId: string, _callId: string, proof: unknown): Promise<ReturnType<typeof ok>> {
+        begins += 1;
+        expect(proof).toEqual(goalLease);
+        return ok({ goalId: goalLease.goalId, leaseGeneration: goalLease.leaseGeneration });
+      },
+      async heartbeat(): Promise<void> {},
+      async end(): Promise<void> {
+        ends += 1;
+      },
+    } as unknown as NonNullable<McpApplicationServices['goalMutationFence']>;
+    const { registry, service, store } = registryFor({
+      rootPath: root,
+      goalMutationFence,
+      shellRun: () => { executes += 1; },
+    });
+    const input = {
+      calls: [{
+        id: 'run',
+        tool: 'shell',
+        arguments: {
+          workspaceId,
+          operation: 'run',
+          executable: 'node',
+          arguments: ['-e', 'process.exit(0)'],
+          goalLease,
+        },
+      }],
+    };
+    const pending = await registry.invoke('tool_batch', input);
+    expect(executes).toBe(0);
+    const { approvalId } = approvalDetails(pending);
+    expect(store.records.get(approvalId)?.frozenActionJson).not.toContain('current-token');
+    expect(await service.decideApproval(approvalId, 'approved', Date.now())).toBe(true);
+
+    const spent = await registry.invokeApproved('tool_batch', input, approvalId);
+    expect(spent.isError).not.toBe(true);
+    expect(spent.structuredContent).toMatchObject({ summary: { total: 1, succeeded: 1, failed: 0, skipped: 0 } });
+    expect(executes).toBe(1);
+    expect(begins).toBe(1);
+    expect(ends).toBe(1);
+    expect(store.records.get(approvalId)?.state).toBe('consumed');
+
+    const replay = await registry.invokeApproved('tool_batch', input, approvalId);
+    expect(replay).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(executes).toBe(1);
   });
 
   it('refuses a changed manifest without consuming the grant or executing a child', async () => {

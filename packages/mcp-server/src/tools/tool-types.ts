@@ -1,4 +1,4 @@
-import { err, ok, type InvocationAuthorization, type MergeEvidenceDecision, type MergeReviewOutcome, type MergeVerificationRunOutcome, type RepositoryMergePolicy, type Result, type ResultBudget, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
+import { err, ok, type GoalLeaseProof, type InvocationAuthorization, type MergeEvidenceDecision, type MergeReviewOutcome, type MergeVerificationRunOutcome, type RepositoryMergePolicy, type Result, type ResultBudget, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
 import type { CapabilityService, EventLogBackendOptions, ShellHeavyAdmissionPort } from '@unified-mpc/capabilities';
 import type { ExtensionsService, InstallerService } from '@unified-mpc/extensions';
 import type {
@@ -534,6 +534,8 @@ export type McpPermissionLevel = 'READ' | 'WRITE' | 'EXECUTE' | 'DANGEROUS';
  */
 export interface BatchManifestGrant {
   readonly manifest: BatchManifest;
+  /** Runtime goal proof for a child; never part of the frozen manifest. */
+  goalLeaseFor(callId: string): GoalLeaseProof | undefined;
   claimChild(callId: string, tool: string, input: unknown): boolean;
 }
 

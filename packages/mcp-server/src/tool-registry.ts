@@ -306,6 +306,7 @@ interface EvaluatedBatchManifest {
   readonly manifest: BatchManifest;
   readonly orderedCalls: readonly BatchManifestCall[];
   readonly preparedManifest: BatchManifest;
+  readonly childGoalLeases: ReadonlyMap<string, GoalLeaseProof>;
   readonly children: readonly PreparedBatchChild[];
   readonly childWorkspaceIds: ReadonlySet<string>;
   readonly needsApproval: boolean;
@@ -760,7 +761,10 @@ export class ToolRegistry {
         await this.activity.end(callId, parsed.error.code, Date.now() - started, parsed.error.message);
         return response;
       }
-      const goalLease = readGoalLeaseProof(parsed.value);
+      const goalLease = readGoalLeaseProof(parsed.value)
+        ?? (batchGrantAuthorized && batchGrantContext !== undefined
+          ? batchGrantContext.grant.goalLeaseFor(batchGrantContext.callId)
+          : undefined);
       const agentRationale = readApprovalRationaleEnvelope(parsed.value);
       const parsedInput = stripCallerGoalCorrelation(stripGoalLeaseEnvelope(stripApprovalRationaleEnvelope(parsed.value)));
       let activeRoutedInput = await this.routeInputToActiveWorkspace(tool.name, parsedInput);
@@ -1256,6 +1260,9 @@ export class ToolRegistry {
           ];
           batchGrant = {
             manifest: batchPlan.preparedManifest,
+            goalLeaseFor(callId: string): GoalLeaseProof | undefined {
+              return batchPlan.childGoalLeases.get(callId);
+            },
             claimChild(childCallId: string, childTool: string, childInput: unknown): boolean {
               if (claimed.has(childCallId)) return false;
               const call = manifestCalls.find((candidate) => candidate.id === childCallId);
@@ -1730,6 +1737,7 @@ export class ToolRegistry {
     if (orderedCalls.length === 0) return fail('INVALID_INPUT', 'Batch approval requires at least one child call');
     const policy = this.destructivePolicyProvider();
     const preparedInputs = new Map<string, unknown>();
+    const childGoalLeases = new Map<string, GoalLeaseProof>();
     const childWorkspaceIds = new Set<string>();
     const approvedOnlyChildren: PreparedBatchChild[] = [];
     let needsApproval = false;
@@ -1750,6 +1758,12 @@ export class ToolRegistry {
       }
       const parsedChild = childTool.parse(call.input);
       if (!parsedChild.ok) return fail(parsedChild.error.code, parsedChild.error.message);
+      // The goal lease is a runtime proof, not part of the frozen manifest;
+      // keep it for child execution so the child's normal fence still runs.
+      if (SCHEDULED_CONTINUATION_FENCED_TOOLS.has(call.tool)) {
+        const childGoalLease = readGoalLeaseProof(parsedChild.value);
+        if (childGoalLease !== undefined) childGoalLeases.set(call.id, childGoalLease);
+      }
       // Mirror the standalone execution gates: strip caller/runtime envelopes
       // before routing so only the batch-level decision and proof apply, then
       // route absolute targets to the active workspace and bind explicit
@@ -1911,7 +1925,7 @@ export class ToolRegistry {
     };
     return {
       ok: true,
-      value: { manifest, orderedCalls, preparedManifest, children: approvedOnlyChildren, childWorkspaceIds, needsApproval, askingCount, highestMutationKind },
+      value: { manifest, orderedCalls, preparedManifest, childGoalLeases, children: approvedOnlyChildren, childWorkspaceIds, needsApproval, askingCount, highestMutationKind },
     };
   }
 

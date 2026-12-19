@@ -1827,7 +1827,7 @@ describe('MCP tool registry', () => {
     expect(buildToolApprovalRiskCategory('delete')).toBe('DESTRUCTIVE_FILE');
   });
 
-  it('never creates approvals for recursive batch subcalls (#19 phase 3)', async () => {
+  it('creates exactly one manifest request for a governed batch and never per-child records (#19 phase 3)', async () => {
     let executed = 0;
     let creations = 0;
     const countingPort: ApprovalRequestCreationPort = {
@@ -1835,19 +1835,17 @@ describe('MCP tool registry', () => {
     };
     const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      // Denying host: a suppressed subcall must follow the legacy host flow
-      // (denied here), never the creation port.
+      // Denying host: outer governed batch must use the creation port (one
+      // manifest request), never the host flow or a per-child request.
       hostMutationApprovalProvider: async (): Promise<boolean> => false,
       approvalRequestCreationPort: countingPort,
     });
     const batched = await registry.invoke('tool_batch', { calls: [
-      { id: 'mut', tool: 'git', arguments: { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] } },
+      { id: 'mut', tool: 'shell', arguments: { workspaceId: 'workspace-1', operation: 'run', executable: 'node', arguments: ['-e', 'process.exit(0)'] } },
     ] });
-    expect(batched.isError).not.toBe(true);
-    expect(batched.structuredContent).toMatchObject({ results: [
-      { id: 'mut', status: 'failed', error: { code: 'PERMISSION_DENIED' } },
-    ] });
-    expect(creations).toBe(0);
+    expect(batched).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(JSON.stringify(batched.structuredContent)).toContain('could not be created for this batch manifest');
+    expect(creations).toBe(1);
     expect(executed).toBe(0);
   });
 

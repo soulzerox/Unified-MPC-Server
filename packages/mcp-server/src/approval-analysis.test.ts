@@ -4,7 +4,6 @@ import { chmod, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
-  MAX_APPROVAL_BLAST_RADIUS_ENTRIES,
   MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH,
   MAX_APPROVAL_REVERSIBILITY_RECOVERY_LENGTH,
   MAX_APPROVAL_REVERSIBILITY_SUMMARY_LENGTH,
@@ -21,6 +20,7 @@ import {
   classifyToolApprovalRiskCategory,
   collectApprovalPathFacts,
   redactApprovalText,
+  SINGLE_ACTION_BLAST_RADIUS_ENTRIES,
 } from './approval-analysis.js';
 import { permissionProfiles } from '@unified-mpc/permissions';
 import type { CreateApprovalRequestInput, CreatedApprovalRequest } from '@unified-mpc/application';
@@ -112,7 +112,7 @@ describe('buildToolApprovalBlastRadius', () => {
   it('caps the list and says how many targets it did not list', () => {
     const files = Array.from({ length: 11 }, (_, index) => ({ path: `src/file-${index}.ts` }));
     const blastRadius = buildToolApprovalBlastRadius({ toolName: 'apply_patch', input: { files } });
-    expect(blastRadius).toHaveLength(MAX_APPROVAL_BLAST_RADIUS_ENTRIES);
+    expect(blastRadius).toHaveLength(SINGLE_ACTION_BLAST_RADIUS_ENTRIES);
     expect(blastRadius?.at(-1)).toBe('4 more targets not listed');
     expect(blastRadius?.slice(0, -1)).toEqual(files.slice(0, 7).map((file) => file.path));
   });

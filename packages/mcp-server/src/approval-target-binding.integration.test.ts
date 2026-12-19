@@ -359,3 +359,161 @@ describe('approval target-state binding integration (#19 §14)', () => {
     expect(gitUnreadable.store.records.size).toBe(0);
   });
 });
+
+describe('governed tool_batch manifest create-side (#19 §12)', () => {
+  it('creates one pending manifest request for a mixed batch, runs no child, and binds the composite target state', async () => {
+    const root = await tempDir();
+    await mkdir(path.join(root, 'dist'));
+    await writeFile(path.join(root, 'dist/target.js'), 'one');
+    let deletes = 0;
+    let gitRuns = 0;
+    const store = new MemoryApprovalStore();
+    const { registry } = registryFor({
+      rootPath: root,
+      store,
+      fileDelete: () => { deletes += 1; },
+      gitRun: () => { gitRuns += 1; },
+    });
+
+    const pending = await registry.invoke('tool_batch', {
+      calls: [
+        { id: 'del', tool: 'delete_file', arguments: { workspaceId, path: 'dist/target.js' } },
+        { id: 'read', tool: 'git', arguments: { workspaceId, args: ['status'] } },
+      ],
+    });
+    const approval = approvalDetails(pending);
+    expect(deletes).toBe(0);
+    expect(gitRuns).toBe(0);
+    expect(store.records.size).toBe(1);
+    const record = store.records.get(approval.approvalId);
+    expect(record?.state).toBe('pending');
+    expect(record?.category).toBe('DESTRUCTIVE_FILE');
+    expect(record?.effectSummary).toBe('Execute 2 exact actions: delete_file, git');
+    expect(record?.blastRadius).toEqual([
+      expect.stringContaining('del: delete_file — dist/target.js'),
+      expect.stringContaining('read: git — '),
+    ]);
+    expect(JSON.stringify(pending.structuredContent)).not.toContain('targetState');
+    expect(record?.targetStateRequired).toBe(true);
+    expect(record?.targetState?.version).toBe(1);
+    expect(record?.targetState?.kind).toBe('composite');
+    expect(record?.targetState?.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
+
+    const frozen = JSON.parse(record!.frozenActionJson) as {
+      readonly tool: string;
+      readonly input: { readonly calls: readonly Record<string, unknown>[] };
+    };
+    expect(frozen.tool).toBe('tool_batch');
+    expect(frozen.input.calls).toHaveLength(2);
+    expect(frozen.input.calls[0]).toMatchObject({
+      id: 'del',
+      tool: 'delete_file',
+      input: { workspaceId, path: 'dist/target.js' },
+      dependencies: [],
+      parallelSafe: false,
+    });
+    expect(frozen.input.calls[1]).toMatchObject({ id: 'read', tool: 'git', parallelSafe: false });
+  });
+
+  it('executes an all-ALLOW batch with no approval request and no grant', async () => {
+    const root = await tempDir();
+    const store = new MemoryApprovalStore();
+    let gitRuns = 0;
+    const { registry } = registryFor({ rootPath: root, store, gitRun: () => { gitRuns += 1; } });
+    const response = await registry.invoke('tool_batch', {
+      calls: [{ id: 'read', tool: 'git', arguments: { workspaceId, args: ['status'] } }],
+    });
+    expect(response.isError).not.toBe(true);
+    expect(gitRuns).toBe(1);
+    expect(store.records.size).toBe(0);
+  });
+
+  it('refuses the whole batch with no pending record when any child is profile-DENY', async () => {
+    const root = await tempDir();
+    const store = new MemoryApprovalStore();
+    let gitRuns = 0;
+    const { registry } = registryFor({
+      rootPath: root,
+      store,
+      profile: permissionProfiles.safe,
+      gitRun: () => { gitRuns += 1; },
+    });
+    const response = await registry.invoke('tool_batch', {
+      calls: [
+        { id: 'read', tool: 'git', arguments: { workspaceId, args: ['status'] } },
+        { id: 'denied', tool: 'git', arguments: { workspaceId, args: ['clean', '-fd'] } },
+      ],
+    });
+    expect(response).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(gitRuns).toBe(0);
+    expect(store.records.size).toBe(0);
+  });
+
+  it('refuses a governed batch whose child target state is unbounded with no pending record', async () => {
+    const root = await tempDir();
+    await mkdir(path.join(root, 'dist'));
+    await writeFile(path.join(root, 'dist/a.js'), 'one');
+    const store = new MemoryApprovalStore();
+    let runs = 0;
+    const { registry } = registryFor({ rootPath: root, store, shellRun: () => { runs += 1; } });
+    const unbounded = await registry.invoke('tool_batch', {
+      calls: [
+        { id: 'wild', tool: 'shell', arguments: { workspaceId, operation: 'run', executable: 'rm', arguments: ['dist/*'] } },
+      ],
+    });
+    expect(unbounded).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'PERMISSION_REQUIRED', message: expect.stringContaining('unbounded') } },
+    });
+    expect(store.records.size).toBe(0);
+    expect(runs).toBe(0);
+  });
+
+  it('records targetStateRequired false for a governed target-less manifest', async () => {
+    const root = await tempDir();
+    const store = new MemoryApprovalStore();
+    const { registry } = registryFor({ rootPath: root, store });
+    const pending = await registry.invoke('tool_batch', {
+      calls: [
+        { id: 'script', tool: 'shell', arguments: { workspaceId, operation: 'run', executable: 'node', arguments: ['-e', 'process.exit(0)'] } },
+      ],
+    });
+    const approval = approvalDetails(pending);
+    const record = store.records.get(approval.approvalId);
+    expect(record?.targetStateRequired).toBe(false);
+    expect(record?.targetState).toBeUndefined();
+  });
+
+  it('refuses a manifest whose canonical frozen action exceeds the record bound with no pending record', async () => {
+    const root = await tempDir();
+    const store = new MemoryApprovalStore();
+    const { registry } = registryFor({ rootPath: root, store, profile: permissionProfiles.safe });
+    const content = 'x'.repeat(4_000);
+    const calls = Array.from({ length: 20 }, (_, index) => ({
+      id: `w-${index}`,
+      tool: 'write_file',
+      arguments: { workspaceId, path: `out-${index}.txt`, content },
+    }));
+    const response = await registry.invoke('tool_batch', { calls });
+    expect(response).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'PERMISSION_REQUIRED', message: expect.stringContaining('frozen manifest exceeds') } },
+    });
+    expect(store.records.size).toBe(0);
+  });
+
+  it('refuses malformed and nested manifests with nothing created or executed', async () => {
+    const root = await tempDir();
+    const store = new MemoryApprovalStore();
+    let runs = 0;
+    const { registry } = registryFor({ rootPath: root, store, gitRun: () => { runs += 1; } });
+    const nested = await registry.invoke('tool_batch', {
+      calls: [{ id: 'nested', tool: 'tool_batch', arguments: { calls: [] } }],
+    });
+    expect(nested).toMatchObject({ isError: true, structuredContent: { error: { code: 'INVALID_INPUT' } } });
+    const malformed = await registry.invoke('tool_batch', { calls: 'nope' });
+    expect(malformed).toMatchObject({ isError: true, structuredContent: { error: { code: 'INVALID_INPUT' } } });
+    expect(store.records.size).toBe(0);
+    expect(runs).toBe(0);
+  });
+});

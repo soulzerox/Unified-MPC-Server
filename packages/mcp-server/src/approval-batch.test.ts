@@ -179,5 +179,20 @@ describe('normalizeBatchManifest', () => {
     })).not.toBe(baseline);
     expect(fingerprintOf({ ...base, maxConcurrency: 4 })).not.toBe(baseline);
     expect(fingerprintOf({ ...base, parallel: false })).not.toBe(baseline);
+    expect(fingerprintOf({ ...base, calls: [base.calls[0]] })).not.toBe(baseline);
+    // Tool metadata is derived into the manifest: a metadata change flipping
+    // `parallelSafe` changes the frozen action and requires a new approval.
+    const readAsNonParallel = (name: string): BatchManifestToolDescriptor | undefined => {
+      const descriptor = describeTool(name);
+      return name === 'read_file' && descriptor !== undefined
+        ? { ...descriptor, permission: 'EXECUTE' }
+        : descriptor;
+    };
+    const flipped = normalizeBatchManifest(base, readAsNonParallel);
+    expect(flipped.ok).toBe(true);
+    if (flipped.ok) {
+      expect(flipped.value.calls[0]?.parallelSafe).toBe(false);
+      expect(computeApprovalActionFingerprint({ tool: 'tool_batch', input: flipped.value })).not.toBe(baseline);
+    }
   });
 });

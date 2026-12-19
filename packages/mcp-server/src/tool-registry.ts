@@ -1581,10 +1581,15 @@ export class ToolRegistry {
       }
       const parsedChild = childTool.parse(call.input);
       if (!parsedChild.ok) return refusal(parsedChild.error.code, parsedChild.error.message);
-      // Mirror the standalone execution gates: route absolute targets to the
-      // active workspace and bind explicit command identities before any
-      // policy decision, target-state digest or frozen-manifest preparation.
-      let childInput = await this.routeInputToActiveWorkspace(call.tool, parsedChild.value);
+      // Mirror the standalone execution gates: strip caller/runtime envelopes
+      // before routing so only the batch-level decision and proof apply, then
+      // route absolute targets to the active workspace and bind explicit
+      // command identities before any policy decision, target-state digest or
+      // frozen-manifest preparation.
+      let childInput = await this.routeInputToActiveWorkspace(
+        call.tool,
+        stripCallerGoalCorrelation(stripGoalLeaseEnvelope(stripApprovalEnvelope(parsedChild.value))),
+      );
       const childHardBlocked = hardBlockedInvocationReason(call.tool, childInput);
       if (childHardBlocked !== undefined) return refusal('PERMISSION_DENIED', childHardBlocked);
       if (!params.fullBypass) {
@@ -1629,6 +1634,22 @@ export class ToolRegistry {
         childInput = identityBoundInput.value;
         childWorkspaceScope = explicitCommandWorkspaceScope.value;
       }
+      const childActivityWorkspaceId = childWorkspaceId ?? childWorkspaceScope?.workspaceId
+        ?? await this.resolveActivityWorkspaceId(call.tool, childInput) ?? params.mutationFenceWorkspaceId;
+      let gitCheckoutRefContext: GitCheckoutRefContext | undefined;
+      if (decision.kind === 'delete') {
+        const checkoutTarget = ambiguousGitCheckoutTargetForTool(call.tool, childInput);
+        if (checkoutTarget !== undefined) {
+          gitCheckoutRefContext = await this.resolveGitCheckoutRefContext(
+            checkoutTarget,
+            childWorkspaceId ?? childWorkspaceScope?.workspaceId ?? childActivityWorkspaceId,
+            params.parentSignal,
+          );
+          if (gitCheckoutRefContext?.resolvesAsGitRef?.(checkoutTarget) === true) {
+            decision = inspectMutationOperation(call.tool, childInput, childTool.permission, gitCheckoutRefContext);
+          }
+        }
+      }
       const policyAllowsScopedDestructive = !params.fullBypass && childWorkspaceId !== undefined
         && isScopedAutoApprovalAllowed(call.tool, childInput, decision, policy, childWorkspaceScope);
       const trustedInternalMemoryRag = TRUSTED_INTERNAL_MEMORY_RAG_TOOLS.has(call.tool);
@@ -1654,13 +1675,44 @@ export class ToolRegistry {
       }
       if (mutationRank[decision.kind] > mutationRank[highestMutationKind]) highestMutationKind = decision.kind;
       const childRoot = childWorkspaceScope?.rootPath ?? params.activeWorkspaceScope?.rootPath;
-      const childActivityWorkspaceId = childWorkspaceId ?? childWorkspaceScope?.workspaceId
-        ?? await this.resolveActivityWorkspaceId(call.tool, childInput) ?? params.mutationFenceWorkspaceId;
       if (childActivityWorkspaceId !== undefined) childWorkspaceIds.add(childActivityWorkspaceId);
-      if ((decision.kind !== 'read' && isCodingMutation(call.tool, childInput))
-        || (decision.kind !== 'read' && isPhaseDecidedMutation(call.tool))) {
+      if (call.tool === 'finish_goal' && isRecord(childInput) && childInput.status === 'completed') {
+        const finishGoalId = readTrimmedString(childInput.goalId);
+        const finishInvocation = finishGoalId === undefined ? undefined : await this.resolvePonytailInvocation(undefined, finishGoalId);
+        if (finishInvocation !== undefined && (finishInvocation.policy.mode === 'full' || finishInvocation.policy.mode === 'ultra')) {
+          const reviewState = this.ponytailActivation.state(finishInvocation.context, finishInvocation.policy);
+          const currentSource = await this.observeWorkspaceSourceIdentity(finishInvocation.context.workspaceId, params.parentSignal);
+          if (!currentSource.ok) {
+            return refusal('CONFLICT', `Ponytail ${finishInvocation.policy.mode.toUpperCase()} review freshness could not be verified: ${currentSource.error.message}`);
+          }
+          const sourceReviewStale = currentSource.value !== undefined
+            && classifyWorkspaceSourceEvidence(reviewState.reviewSourceIdentity, currentSource.value) !== 'fresh';
+          if (!reviewState.sessionSuppressed
+            && reviewState.codeMutationGeneration > 0
+            && (reviewState.reviewGeneration !== reviewState.codeMutationGeneration || sourceReviewStale)) {
+            return refusal('CONFLICT', `Ponytail ${finishInvocation.policy.mode.toUpperCase()} review is stale for the latest code/source state. Load ${BUNDLED_PONYTAIL_REVIEW_SKILL_ID}, run review_changes for this workspace/goal, then retry finish_goal.`);
+          }
+        }
+      }
+      if (call.tool === 'retry_goal_workspace_admission') {
+        const recoveryHarnessError = await this.validateUnstagedRecoveryPreparedPaths(childInput, params.parentSignal);
+        if (recoveryHarnessError !== undefined && !recoveryHarnessError.ok) {
+          return refusal(recoveryHarnessError.error.code, recoveryHarnessError.error.message);
+        }
+      }
+      const childCodingMutation = decision.kind !== 'read' && isCodingMutation(call.tool, childInput);
+      if (childCodingMutation || (decision.kind !== 'read' && isPhaseDecidedMutation(call.tool))) {
         const harnessCheck = await this.inspectHarnessMutationReadOnly(childActivityWorkspaceId, call.tool, childInput, params.parentSignal);
         if (!harnessCheck.ok) return refusal(harnessCheck.error.code, harnessCheck.error.message);
+      }
+      const childPonytailInvocation = childCodingMutation
+        ? await this.resolvePonytailInvocation(childActivityWorkspaceId, params.goalLease?.goalId)
+        : undefined;
+      if (childPonytailInvocation !== undefined && childPonytailInvocation.policy.mode !== 'off') {
+        const activation = this.ponytailActivation.state(childPonytailInvocation.context, childPonytailInvocation.policy);
+        if (!activation.primarySkillLoaded && !activation.sessionSuppressed) {
+          return refusal('CONFLICT', `Ponytail ${childPonytailInvocation.policy.mode.toUpperCase()} is active. Load ${BUNDLED_PONYTAIL_SKILL_ID} for this workspace/goal, then retry this code mutation.`);
+        }
       }
       const scopedChildInput = params.fullBypass || explicitCommandWorkspaceScope.value !== null
         ? { ok: true as const, value: childInput }
@@ -1684,6 +1736,7 @@ export class ToolRegistry {
         input: prepared.value,
         mutationKind: decision.kind,
         ...(childRoot === undefined ? {} : { workspaceRoot: childRoot }),
+        ...(gitCheckoutRefContext === undefined ? {} : { gitCheckoutRefContext }),
       });
       childAnalyses.push({
         callId: call.id,

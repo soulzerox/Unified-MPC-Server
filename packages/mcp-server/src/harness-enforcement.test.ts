@@ -1051,6 +1051,21 @@ describe('workspace engineering harness enforcement', () => {
     };
 
     expect((await registry.invoke('workspace_bootstrap', { workspaceId: 'workspace-1' })).isError).not.toBe(true);
+    const batchRegistry = new ToolRegistry(services, actor, {
+      ...options,
+      approvalRequestCreationPort: { async requestApproval(): Promise<null> { return null; } },
+    });
+    const batchRecovery = await batchRegistry.invoke('tool_batch', { calls: [
+      { id: 'recover', tool: 'retry_goal_workspace_admission', arguments: {
+        workspaceId: 'workspace-1', goalId: 'goal-1', leaseToken: 'lease-1', leaseGeneration: 1,
+        unstagedRecovery: recovery,
+      } },
+    ] });
+    expect(batchRecovery).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'CONFLICT', message: expect.stringContaining('prepare_code_change') } },
+    });
+    expect(recoveries).toBe(0);
     await expect(registry.invoke('retry_goal_workspace_admission', {
       workspaceId: 'workspace-1', goalId: 'goal-1', leaseToken: 'lease-1', leaseGeneration: 1,
       unstagedRecovery: recovery,

@@ -487,6 +487,41 @@ describe('governed tool_batch manifest create-side (#19 §12)', () => {
     expect(record?.targetState).toBeUndefined();
   });
 
+  it('strips child approval and goal-lease envelopes before freezing the manifest', async () => {
+    const root = await tempDir();
+    const store = new MemoryApprovalStore();
+    const { registry } = registryFor({ rootPath: root, store });
+    const pending = await registry.invoke('tool_batch', {
+      calls: [
+        {
+          id: 'script',
+          tool: 'shell',
+          arguments: {
+            workspaceId,
+            operation: 'run',
+            executable: 'node',
+            arguments: ['-e', 'process.exit(0)'],
+            userConfirmed: true,
+            agentRationale: 'caller rationale that must stay out of the frozen manifest',
+            goalLease: { goalId: 'goal-1', leaseToken: 'lease-secret', leaseGeneration: 1 },
+          },
+        },
+      ],
+    });
+    const approval = approvalDetails(pending);
+    const record = store.records.get(approval.approvalId);
+    expect(record?.frozenActionJson).not.toContain('lease-secret');
+    expect(record?.frozenActionJson).not.toContain('caller rationale');
+    const frozen = JSON.parse(record!.frozenActionJson) as {
+      readonly input: { readonly calls: readonly { readonly input: Record<string, unknown> }[] };
+    };
+    const frozenInput = frozen.input.calls[0]?.input;
+    expect(frozenInput).toMatchObject({ workspaceId, operation: 'run', executable: 'node', arguments: ['-e', 'process.exit(0)'] });
+    expect(frozenInput).not.toHaveProperty('userConfirmed');
+    expect(frozenInput).not.toHaveProperty('agentRationale');
+    expect(frozenInput).not.toHaveProperty('goalLease');
+  });
+
   it('refuses a manifest whose canonical frozen action exceeds the record bound with no pending record', async () => {
     const root = await tempDir();
     const store = new MemoryApprovalStore();

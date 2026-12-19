@@ -127,6 +127,18 @@ a standalone call, in manifest order.
   approvalId)` spends it. Child invocations must not create individual pending
   requests.
 
+The create-side harness/admission evaluation must be side-effect free.
+`validateHarnessMutation` is stateful: in `require_preparation` mode it consumes
+prepared paths (`harnessActivation.consumePath`), and in the default mode it
+auto-prepares paths and can bootstrap the harness. Running it before a human
+decision would spend preparations for an approval that may be denied and would
+mutate the workspace before approval. Create-side evaluation therefore uses a
+read-only preflight of the same gates (profile, scope, harness-active and
+prepared-state checks, opaque-gate decision) without bootstrap, preparation or
+claiming. The claiming `validateHarnessMutation` run stays on the approved
+execution path, so a denied, expired or cancelled request leaves the client's
+preparations untouched.
+
 The batch path owns creation before the generic dispatcher handling, so a
 profile that asks for confirmation even on reads never produces a second,
 dispatcher-level `tool_batch` request whose frozen action is the raw input. One
@@ -189,7 +201,8 @@ scope, expiry, goal liveness and target state. After the spend, the handler
 executes exactly the entries in the consumed normalized manifest:
 
 - Every child still runs its normal policy, profile `DENY`, workspace scope,
-  harness/admission, goal lease and input validation. The manifest grant
+  claiming harness/admission (bootstrap, preparation and path consumption happen
+  here, never at create), goal lease and input validation. The manifest grant
   substitutes only the `ASK` confirmation for an entry that is present in the
   consumed manifest with an identical tool and prepared input.
 - No child is added, removed, reordered or substituted at execution time. A
@@ -234,16 +247,39 @@ record fields carry the explanation; no storage migration is required.
   explanation while fingerprinting something larger.
 - Reversibility and safeguards are the aggregate of the children: undo is
   claimed only if every action is undoable, and any uncertainty is retained.
-  The category is the highest-risk child category.
+  The category is the highest-risk child category. This aggregation applies to
+  in-process creation; broker-created requests keep the absent
+  reversibility/safeguards/uncertainty fields described under Protocol and
+  storage.
 - Presentation never prints the target-state digest or turns the manifest into
   a broad grant. The existing `Approve <id>` / `Deny <id>` flow is unchanged.
 
 ### Protocol and storage
 
-No broker protocol version bump and no database migration are needed:
+No broker protocol version bump and no database migration are needed, but the
+broker path needs a small broker-side change:
 
-- `create` already carries an arbitrary frozen action, summary fields, scope,
-  target-state requirement and target-state digest.
+- The in-process `ApprovalRequestCreationPort` already carries the frozen
+  action, summary fields, scope, target-state requirement and target-state
+  digest.
+- Broker v4 `create` deliberately does **not** accept caller-written summaries:
+  its strict key allowlist is `workspaceId`, `goalId`, `category`,
+  `frozenAction`, `scope`, `targetStateRequired`, `targetState`, `ttlMs`, and
+  `buildBrokerApprovalSummaries` synthesizes generic prose in the broker.
+  Adding `effectSummary`/`blastRadius` to the wire would re-open caller-written
+  presentation text, so this slice keeps `create` unchanged: when
+  `frozenAction` is `{ tool: 'tool_batch', input: <manifest> }`, the broker
+  itself derives the explanation from the frozen manifest — exact action count
+  in `effectSummary` and one bounded blast-radius entry per manifest child, in
+  manifest order — and stores them on the created record. Reversibility,
+  safeguards and uncertainty stay absent on broker-created requests exactly as
+  they do today for single actions; the broker never accepts prose from the
+  caller. The same derivation refuses closed (no record) when the manifest
+  cannot be bounded into the record limits.
+- `APPROVAL_BROKER_MAX_REQUEST_BYTES` (64 KiB) caps the whole `create` line, so
+  on the broker path a manifest must fit inside that line along with the scope
+  and target state; an oversized create is refused before any record is
+  written, never truncated.
 - `decide`, `consume` and `invokeApproved` already validate the exact
   fingerprint/target state and consume once.
 - `ApprovalRequestRecord` already stores `frozenActionJson`, `scopeJson` and
@@ -293,6 +329,10 @@ No broker protocol version bump and no database migration are needed:
   and executes nothing; profile `DENY` is never overridden by a batch approval.
 - Unknown/preparation-failing child, malformed manifest, nested batch and
   over-limit manifest refuse with nothing created or executed.
+- Create-side evaluation is side-effect free: a governed batch does not
+  bootstrap the harness, prepare paths or consume prepared paths; a denied or
+  expired request leaves existing preparations intact, and the later approved
+  batch claims/consumes them once at spend.
 - Target state is required when any child has targets; any child
   `unbounded`/`unreadable`/`unsupported-platform` refuses create with no
   pending record; target-less batch records `targetStateRequired: false`.
@@ -323,6 +363,10 @@ No broker protocol version bump and no database migration are needed:
 
 - Broker create/decide/consume integration with a governed batch over real
   temp paths demonstrates one pending request and exact-manifest execution.
+- Broker create for a `tool_batch` manifest still accepts only the v4 key
+  allowlist (no caller prose), derives the exact count and one bounded
+  blast-radius entry per manifest child broker-side, and refuses a create line
+  over the 64 KiB cap with no record written.
 - Rendered approval presentation lists every manifest entry within bounds,
   states the exact count, describes decline accurately and never prints the
   target-state digest.
@@ -337,4 +381,5 @@ No broker protocol version bump and no database migration are needed:
    digest with fail-closed tests.
 3. Spend-side manifest grant context, replay/recursive-isolation tests and
    partial-failure behavior.
-4. Broker integration, presentation bounds and audit/issue evidence.
+4. Broker-side manifest summary derivation, presentation bounds and
+   audit/issue evidence.

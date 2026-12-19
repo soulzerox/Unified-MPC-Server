@@ -1,5 +1,6 @@
 import { err, ok, type Result } from '@unified-mpc/domain';
-import { executeBatch, type BatchExecutionPlan, type BatchInvocation } from '../parallel-tool-executor.js';
+import { normalizeBatchManifest } from '../approval-batch.js';
+import { executeBatch, type BatchExecutionPlan } from '../parallel-tool-executor.js';
 import { type McpToolResponse } from '../result-mapper.js';
 import { defineTool, type McpToolDefinition } from './tool-types.js';
 import { toolBatchSchema } from './schemas.js';
@@ -7,27 +8,6 @@ import { toolBatchSchema } from './schemas.js';
 export interface BatchToolInvoker {
   invoke(name: string, input: unknown, signal?: AbortSignal): Promise<McpToolResponse>;
   describe(name: string): Pick<McpToolDefinition, 'permission' | 'annotations'> | undefined;
-}
-
-interface BatchCallInput {
-  readonly id?: string;
-  readonly tool: string;
-  readonly arguments: Record<string, unknown>;
-  readonly dependsOn: readonly string[];
-  readonly timeoutMs?: number;
-}
-
-interface BatchGroupInput {
-  readonly id?: string;
-  readonly parallel: boolean;
-  readonly calls: readonly BatchCallInput[];
-}
-
-interface ToolBatchInput {
-  readonly parallel: boolean;
-  readonly maxConcurrency: number;
-  readonly calls?: readonly BatchCallInput[];
-  readonly groups?: readonly BatchGroupInput[];
 }
 
 class BatchChildError extends Error {
@@ -45,17 +25,21 @@ export function batchTools(invoker: BatchToolInvoker): readonly McpToolDefinitio
     annotations: { readOnlyHint: false, destructiveHint: true },
     inputSchema: toolBatchSchema,
     async handler(rawInput, signal): Promise<Result<unknown>> {
-      const input = rawInput as ToolBatchInput;
-      const normalized = normalizePlan(input, invoker);
+      const normalized = normalizeBatchManifest(rawInput, invoker.describe);
       if (!normalized.ok) return normalized;
+      const manifest = normalized.value;
+      const plan: BatchExecutionPlan = {
+        parallel: manifest.parallel,
+        calls: manifest.calls,
+        ...(manifest.groups === undefined ? {} : { groups: manifest.groups }),
+      };
 
       try {
-        const result = await executeBatch(normalized.value, async (call, childSignal) => {
-          if (call.tool === 'tool_batch') throw new BatchChildError('INVALID_INPUT', 'Nested tool_batch calls are not allowed');
+        const result = await executeBatch(plan, async (call, childSignal) => {
           const response = await invoker.invoke(call.tool, call.input, childSignal);
           if (response.isError === true) throw toChildError(response);
           return response;
-        }, { signal, maxConcurrency: input.maxConcurrency });
+        }, { signal, maxConcurrency: manifest.maxConcurrency });
         return ok(result);
       } catch (error: unknown) {
         return err({
@@ -66,39 +50,6 @@ export function batchTools(invoker: BatchToolInvoker): readonly McpToolDefinitio
       }
     },
   })];
-}
-
-function normalizePlan(input: ToolBatchInput, invoker: BatchToolInvoker): Result<BatchExecutionPlan> {
-  let nextId = 1;
-  const normalizeCall = (raw: BatchCallInput): BatchInvocation => {
-    const id = raw.id ?? `call-${nextId}`;
-    nextId += 1;
-    const metadata = invoker.describe(raw.tool);
-    const parallelSafe = metadata?.permission === 'READ'
-      && metadata.annotations.readOnlyHint
-      && !metadata.annotations.destructiveHint;
-    return {
-      id,
-      tool: raw.tool,
-      input: raw.arguments,
-      dependencies: raw.dependsOn,
-      ...(raw.timeoutMs === undefined ? {} : { timeoutMs: raw.timeoutMs }),
-      parallelSafe,
-    };
-  };
-
-  const calls = (input.calls ?? []).map(normalizeCall);
-  const groups = (input.groups ?? []).map((group, index) => ({
-    id: group.id ?? `group-${index + 1}`,
-    parallel: group.parallel,
-    calls: group.calls.map(normalizeCall),
-  }));
-
-  return ok({
-    parallel: input.parallel,
-    calls,
-    ...(groups.length === 0 ? {} : { groups }),
-  });
 }
 
 function toChildError(response: McpToolResponse): BatchChildError {

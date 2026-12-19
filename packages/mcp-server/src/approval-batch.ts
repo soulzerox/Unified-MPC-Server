@@ -51,7 +51,16 @@ export function normalizeBatchManifest(
   rawInput: unknown,
   describe: (name: string) => BatchManifestToolDescriptor | undefined,
 ): Result<BatchManifest> {
-  const parsed = toolBatchSchema.safeParse(rawInput);
+  // Every exposed tool schema carries the approval envelopes (`userConfirmed`,
+  // `agentRationale`) and the goal lease envelope (`goalLease`). They are not
+  // part of the batch plan: the registry still reads `userConfirmed` and the
+  // goal lease before the handler runs, so the manifest must ignore them
+  // instead of failing the strict schema as an unknown key.
+  const planInput = rawInput !== null && typeof rawInput === 'object' && !Array.isArray(rawInput)
+    ? Object.fromEntries(Object.entries(rawInput as Record<string, unknown>)
+      .filter(([key]) => key !== 'userConfirmed' && key !== 'agentRationale' && key !== 'goalLease'))
+    : rawInput;
+  const parsed = toolBatchSchema.safeParse(planInput);
   if (!parsed.success) {
     return err({
       code: 'INVALID_INPUT',

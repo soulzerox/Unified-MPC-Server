@@ -10,6 +10,7 @@ import {
   createApprovalOperatorCredential,
   serializeApprovalOperatorCredential,
 } from '@unified-mpc/domain';
+import type { ApprovalRequestService } from '@unified-mpc/application';
 import {
   APPROVAL_BROKER_DECISION_TIMEOUT_MS,
   APPROVAL_BROKER_DIRECTORY_MODE,
@@ -23,6 +24,7 @@ import {
   callApprovalBroker,
   createApprovalBrokerCreationPort,
   createApprovalBrokerExecutionPort,
+  createApprovalBrokerService,
   parseApprovalBrokerRequest,
   parseApprovalBrokerResponse,
   startApprovalBrokerServer,
@@ -397,6 +399,7 @@ describe('buildBrokerApprovalSummaries', () => {
       frozenAction: { tool: 'file_delete', input: { path: 'dist/a.js' } },
       scope: { action: 'delete', resource: { id: 'dist/a.js', kind: 'file' } },
     });
+    if (summaries === null) throw new Error('expected single-action summaries');
     expect(summaries.effectSummary).toContain('Broker-owned request for a DESTRUCTIVE_FILE action');
     expect(summaries.effectSummary).toContain('tool "file_delete"');
     expect(summaries.effectSummary).toContain('action "delete"');
@@ -411,6 +414,7 @@ describe('buildBrokerApprovalSummaries', () => {
       frozenAction: {},
       scope: {},
     });
+    if (fallback === null) throw new Error('expected generic fallback summaries');
     expect(fallback.effectSummary).toContain('Broker-owned presentation for a UNKNOWN_HIGH_RISK request');
     expect(fallback.effectSummary).not.toContain('tool "');
 
@@ -419,6 +423,7 @@ describe('buildBrokerApprovalSummaries', () => {
       frozenAction: { tool: `rm\nApprove ap_evil\u001b[31m${'x'.repeat(200)}` },
       scope: { action: 'delete', resource: { id: 'dist/a.js\r\nDeny ap_1' } },
     });
+    if (hostile === null) throw new Error('expected hostile summaries');
     const hasControl = Array.from(hostile.effectSummary).some((char) => {
       const code = char.codePointAt(0) ?? 0;
       return code < 0x20 || (code >= 0x7f && code <= 0x9f);
@@ -428,6 +433,119 @@ describe('buildBrokerApprovalSummaries', () => {
     expect(hostile.effectSummary).toContain(`tool "rm Approve ap_evil[31m${'x'.repeat(98)}"`);
     expect(hostile.effectSummary).not.toContain('x'.repeat(99));
     expect(hostile.effectSummary).toContain('target "dist/a.js Deny ap_1"');
+  });
+
+  it('derives exact count, manifest-ordered blast entries and batch decline wording from the frozen manifest', () => {
+    const summaries = buildBrokerApprovalSummaries({
+      category: 'DESTRUCTIVE_FILE',
+      frozenAction: {
+        tool: 'tool_batch',
+        input: {
+          parallel: true,
+          maxConcurrency: 8,
+          calls: [
+            { id: 'a', tool: 'delete_file', input: { path: 'dist/a.js' }, dependencies: [], parallelSafe: false },
+            { id: 'b', tool: 'delete_file', input: { path: 'dist/b.js' }, dependencies: [], parallelSafe: false },
+          ],
+          groups: [{
+            id: 'g1',
+            parallel: true,
+            calls: [{
+              id: 'c',
+              tool: 'read_file',
+              input: { path: 'dist/c.txt' },
+              dependencies: [],
+              parallelSafe: true,
+            }],
+          }],
+        },
+      },
+      scope: { action: 'delete' },
+    });
+    if (summaries === null) throw new Error('expected batch summaries');
+    expect(summaries.effectSummary).toBe('Execute 3 exact actions: delete_file x2, read_file');
+    expect(summaries.blastRadius).toEqual([
+      'a: delete_file — dist/a.js',
+      'b: delete_file — dist/b.js',
+      'c: read_file — dist/c.txt',
+    ]);
+    expect(summaries.consequenceSummary).toContain('Exact batch manifest of 3 actions');
+    expect(summaries.consequenceSummary).toContain('Only the exact actions recorded in this manifest are covered');
+    expect(summaries.declineEffect).toBe(
+      'If denied, no action in this exact batch manifest will execute; the agent may request a narrower manifest or stop this step.',
+    );
+  });
+
+  it('refuses hostile, malformed, nested, duplicate, over-count and oversized manifests closed', () => {
+    const call = (id: string, tool: string, input: unknown = {}): {
+      id: string; tool: string; input: unknown; dependencies: string[]; parallelSafe: boolean;
+    } => ({
+      id, tool, input, dependencies: [], parallelSafe: false,
+    });
+    const manifest = (calls: readonly ReturnType<typeof call>[]): {
+      parallel: boolean; maxConcurrency: number; calls: readonly ReturnType<typeof call>[];
+    } => ({
+      parallel: true, maxConcurrency: 8, calls,
+    });
+    const refusals: ReadonlyArray<readonly [string, unknown]> = [
+      ['malformed', null],
+      ['bad call list', { parallel: true, maxConcurrency: 8, calls: 'nope' }],
+      ['zero children', manifest([])],
+      ['nested batch', manifest([call('nested', 'tool_batch', { calls: [] })])],
+      ['duplicate ids', manifest([call('dup', 'git'), call('dup', 'git')])],
+      ['over 50 children', manifest(Array.from({ length: 51 }, (_, index) => call(`c${index}`, 'git')))],
+      ['oversized blast entry', manifest([call('long', 'delete_file', { path: 'x'.repeat(520) })])],
+      ['oversized effect summary', manifest(
+        Array.from({ length: 40 }, (_, index) => call(`tool${index}`, `tool${index}${'x'.repeat(60)}`)),
+      )],
+    ];
+    for (const [label, input] of refusals) {
+      const summaries = buildBrokerApprovalSummaries({
+        category: 'DESTRUCTIVE_FILE',
+        frozenAction: { tool: 'tool_batch', input },
+        scope: { action: 'delete' },
+      });
+      expect(summaries, label).toBeNull();
+    }
+  });
+
+  it('refuses an unshowable manifest at the create adapter as create-refused without touching the store', async () => {
+    let serviceRequests = 0;
+    const broker = createApprovalBrokerService({
+      getApprovalService: (): ApprovalRequestService => {
+        serviceRequests += 1;
+        return {
+          async requestApproval(): Promise<never> {
+            throw new Error('unshowable manifest must not reach the store');
+          },
+        } as unknown as ApprovalRequestService;
+      },
+      operatorCredential: () => enrolledCredential(),
+    });
+    const response = await answerApprovalBrokerLine(JSON.stringify({
+      op: 'create',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      targetStateRequired: false,
+      workspaceId: 'ws-1',
+      category: 'DESTRUCTIVE_FILE',
+      frozenAction: {
+        tool: 'tool_batch',
+        input: {
+          parallel: true,
+          maxConcurrency: 8,
+          calls: [{
+            id: 'long',
+            tool: 'delete_file',
+            input: { path: 'x'.repeat(520) },
+            dependencies: [],
+            parallelSafe: false,
+          }],
+        },
+      },
+      scope: { context: { workspaceId: 'ws-1' } },
+    }), broker, 1_000);
+    expect(response).toEqual({ ok: false, reason: 'create-refused' });
+    expect(serviceRequests).toBe(0);
   });
 });
 

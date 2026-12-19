@@ -1505,6 +1505,35 @@ describe('MCP tool registry', () => {
     expect(spends).toBe(0);
   });
 
+  it('executes an approved batch manifest ASK child when only the execution port is configured', async () => {
+    let executed = 0;
+    let spends = 0;
+    const hostApproval = vi.fn(async (): Promise<boolean> => true);
+    const port: ApprovalExecutionPort = {
+      async executeApproved(): Promise<ApprovalExecutionResult> { spends += 1; return { ok: true }; },
+    };
+    const registry = new ToolRegistry({
+      capabilities: { async execute(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ ok: true }); } },
+    }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath: path.resolve(tmpdir(), 'unified-mpc-policy-fixture') }),
+      hostMutationApprovalProvider: hostApproval,
+      approvalExecutionPort: port,
+    });
+    const response = await registry.invokeApproved('tool_batch', {
+      calls: [{
+        id: 'run',
+        tool: 'shell',
+        arguments: { workspaceId: 'workspace-1', operation: 'run', executable: 'node', arguments: ['-e', 'process.exit(0)'] },
+      }],
+    }, 'ap-1');
+    expect(response.isError).not.toBe(true);
+    expect(response.structuredContent).toMatchObject({ summary: { total: 1, succeeded: 1, failed: 0, skipped: 0 } });
+    expect(executed).toBe(1);
+    expect(spends).toBe(1);
+    expect(hostApproval).not.toHaveBeenCalled();
+  });
+
   it('creates a pending approval on ASK and spends it exactly once through the real service (#19 phase 3)', async () => {
     const store = new (class implements ApprovalRequestStorePort {
       private readonly records = new Map<string, StoredApprovalRequest>();

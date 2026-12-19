@@ -889,7 +889,7 @@ export class ToolRegistry {
         && !trustedInternalMemoryRag
         && !policyAllowsScopedDestructive
         && (permissionDecision === 'ASK' || hostApprovalRequired);
-      if (chatConfirmationRequired && approvalId === undefined && this.approvalRequestCreationPort === undefined && !hasExplicitUserConfirmation(activeRoutedInput)) {
+      if (chatConfirmationRequired && approvalId === undefined && this.approvalRequestCreationPort === undefined && !batchGrantAuthorized && !hasExplicitUserConfirmation(activeRoutedInput)) {
         const message = `Mutation requires explicit user confirmation: ${mutationDecision.reason}. Ask the user in chat first, then retry with userConfirmed: true`;
         const response = mapError(appError('PERMISSION_REQUIRED', message, true));
         await this.activity.end(callId, 'PERMISSION_REQUIRED', Date.now() - started, message);

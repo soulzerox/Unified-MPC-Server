@@ -154,6 +154,21 @@ export interface ApprovalRequestStorePort {
    */
   listPendingIds(workspaceId: string): Promise<readonly string[]>;
   /**
+   * True when the workspace still holds a live `pending` request for `goalId`
+   * other than `excludeApprovalId` at `now` (`state = 'pending' &&
+   * expiresAt > now`). Goal-scoped and uncapped, unlike `listPendingIds`:
+   * runtime approval projection needs an exact "last pending approval"
+   * predicate, not a bounded reply inbox, and expired-but-unswept rows are no
+   * longer waiting on a human. Optional so legacy stores remain valid; a
+   * projection that cannot answer skips publishing rather than guessing.
+   */
+  hasPendingApprovalForGoal?(
+    workspaceId: string,
+    goalId: string,
+    excludeApprovalId: string,
+    now: number,
+  ): Promise<boolean>;
+  /**
    * Terminal rows only (`approved`, `denied`, `expired`, `cancelled`, `consumed`)
    * for one workspace, newest first, at most `limit` and never more than
    * `MAX_APPROVAL_HISTORY_ENTRIES` (#19 observability). Ordering is

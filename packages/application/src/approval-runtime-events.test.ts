@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import type {
-  ApprovalRequestRecord,
-  ApprovalRequestStorePort,
-  GoalRuntimeEvent,
-  GoalRuntimeSnapshotRecord,
-  StoredApprovalRequest,
+import {
+  projectGoalRuntimeEvent,
+  type ApprovalRequestRecord,
+  type ApprovalRequestStorePort,
+  type GoalRuntimeEvent,
+  type GoalRuntimeSnapshotRecord,
+  type StoredApprovalRequest,
 } from '@unified-mpc/domain';
 import type { PolicyRequest } from '@unified-mpc/permissions';
 import {
@@ -25,7 +26,7 @@ const LATER2 = NOW + 2_000;
 
 class MemoryStore implements ApprovalRequestStorePort {
   public readonly records = new Map<string, StoredApprovalRequest>();
-  public failListPendingIds = false;
+  public failPendingGoalQuery = false;
   public failGetById = false;
 
   public async createPending(record: ApprovalRequestRecord): Promise<boolean> {
@@ -85,10 +86,25 @@ class MemoryStore implements ApprovalRequestStorePort {
     return swept;
   }
   public async listPendingIds(workspaceId: string): Promise<readonly string[]> {
-    if (this.failListPendingIds) throw new Error('store unavailable');
     return [...this.records.values()]
       .filter((record) => record.workspaceId === workspaceId && record.state === 'pending')
       .map((record) => record.id);
+  }
+  public async hasPendingApprovalForGoal(
+    workspaceId: string,
+    goalId: string,
+    excludeApprovalId: string,
+    now: number,
+  ): Promise<boolean> {
+    if (this.failPendingGoalQuery) throw new Error('store unavailable');
+    for (const record of this.records.values()) {
+      if (record.workspaceId === workspaceId
+        && record.goalId === goalId
+        && record.id !== excludeApprovalId
+        && record.state === 'pending'
+        && record.expiresAt > now) return true;
+    }
+    return false;
   }
 }
 
@@ -118,22 +134,34 @@ function runtimeSnapshot(
 function fakePublisher(
   snapshot: GoalRuntimeSnapshotRecord = runtimeSnapshot(),
   failures: { readonly failEnsure?: boolean; readonly failPublish?: boolean } = {},
+  beforeAppend?: () => Promise<void>,
 ): { readonly published: GoalRuntimeEvent[]; readonly publisher: ApprovalRuntimeEventSinkOptions['publisher'] } {
   const published: GoalRuntimeEvent[] = [];
-  return {
-    published,
-    publisher: {
-      ensureGoalSnapshot: vi.fn(async (): Promise<GoalRuntimeSnapshotRecord> => {
+  let current = snapshot;
+  let chain: Promise<void> = Promise.resolve();
+  const publisher: ApprovalRuntimeEventSinkOptions['publisher'] = {
+    publishGoalRuntimeEventWhen: (_goalId, prepare): Promise<GoalRuntimeSnapshotRecord> => {
+      const run = chain.then(async (): Promise<GoalRuntimeSnapshotRecord> => {
         if (failures.failEnsure === true) throw new Error('snapshot unavailable');
-        return snapshot;
-      }),
-      publishGoalRuntimeEvent: vi.fn(async (event: GoalRuntimeEvent): Promise<GoalRuntimeSnapshotRecord> => {
+        const event = await prepare(current);
+        if (event === undefined) return current;
+        if (beforeAppend !== undefined) await beforeAppend();
         if (failures.failPublish === true) throw new Error('projection rejected');
+        const projected = projectGoalRuntimeEvent(current.projection, event);
+        if (projected.decision.disposition !== 'apply') throw new Error('projection rejected');
+        current = {
+          ...current,
+          projection: projected.projection,
+          lastEventSequence: current.lastEventSequence + 1,
+        };
         published.push(event);
-        return snapshot;
-      }),
+        return current;
+      });
+      chain = run.then((): void => undefined, (): void => undefined);
+      return run;
     },
   };
+  return { published, publisher };
 }
 
 function scope(overrides: Partial<PolicyRequest> = {}): PolicyRequest {
@@ -165,7 +193,7 @@ function createInput(overrides: Partial<CreateApprovalRequestInput> = {}): Creat
 }
 
 function serviceFor(
-  store: ApprovalRequestStorePort,
+  store: MemoryStore,
   publisher: ApprovalRuntimeEventSinkOptions['publisher'],
 ): ApprovalRequestService {
   return new ApprovalRequestService(store, {
@@ -234,6 +262,29 @@ describe('approval runtime event sink (#19 gap 4)', () => {
     ]);
   });
 
+  it('publishes one approval_resolved when one expiry sweep resolves several pending approvals for the goal', async () => {
+    const store = new MemoryStore();
+    const { published, publisher } = fakePublisher();
+    const service = serviceFor(store, publisher);
+    await service.requestApproval(createInput({ id: 'ap-sweep-1', now: NOW }));
+    await service.requestApproval(createInput({ id: 'ap-sweep-2', now: NOW + 1 }));
+
+    expect(await service.expirePendingApprovals(WORKSPACE, NOW + 120_000)).toEqual(['ap-sweep-1', 'ap-sweep-2']);
+    expect(typesOf(published)).toEqual(['approval_required', 'approval_required', 'approval_resolved']);
+  });
+
+  it('publishes one approval_resolved when one goal cancellation sweep cancels several pending approvals', async () => {
+    const store = new MemoryStore();
+    const { published, publisher } = fakePublisher();
+    const service = serviceFor(store, publisher);
+    await service.requestApproval(createInput({ id: 'ap-cancel-1', now: NOW }));
+    await service.requestApproval(createInput({ id: 'ap-cancel-2', now: NOW + 1 }));
+
+    expect(await service.cancelGoalApprovals({ workspaceId: WORKSPACE, goalId: GOAL, now: LATER }))
+      .toEqual(['ap-cancel-1', 'ap-cancel-2']);
+    expect(typesOf(published)).toEqual(['approval_required', 'approval_required', 'approval_resolved']);
+  });
+
   it('publishes approval_resolved when a pending request is cancelled, not when an approved one is cancelled', async () => {
     const store = new MemoryStore();
     const { published, publisher } = fakePublisher();
@@ -299,6 +350,65 @@ describe('approval runtime event sink (#19 gap 4)', () => {
     expect(published).toEqual([]);
   });
 
+  it('uses the goal-scoped live pending predicate instead of the capped reply inbox list', async () => {
+    const store = new MemoryStore();
+    const { published, publisher } = fakePublisher();
+    const service = serviceFor(store, publisher);
+    const listSpy = vi.spyOn(store, 'listPendingIds').mockRejectedValue(new Error('capped inbox must not be used'));
+
+    // ap-stale is already past expiry but still `pending`; ap-other-goal belongs
+    // to another Goal, so neither keeps this Goal waiting after ap-live resolves.
+    await service.requestApproval(createInput({ id: 'ap-stale', now: NOW, ttlMs: 100 }));
+    await service.requestApproval(createInput({ id: 'ap-live', now: NOW + 100 }));
+    await service.requestApproval(createInput({ id: 'ap-other-goal', goalId: 'goal-2', now: NOW + 150 }));
+
+    expect(await service.decideApproval('ap-live', 'approved', NOW + 200)).toBe(true);
+    expect(store.records.get('ap-stale')).toMatchObject({ state: 'pending' });
+    expect(store.records.get('ap-other-goal')).toMatchObject({ state: 'pending' });
+    expect(typesOf(published)).toEqual(['approval_required', 'approval_required', 'approval_resolved']);
+    expect(listSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps the pending check and publication serialized against a concurrent request', async () => {
+    const store = new MemoryStore();
+    let markBlockedStarted!: () => void;
+    const blocked = new Promise<void>((resolve) => { markBlockedStarted = resolve; });
+    let releaseAppend!: () => void;
+    const appendGate = new Promise<void>((resolve) => { releaseAppend = resolve; });
+    let armed = false;
+    let blockedOnce = false;
+    const { published, publisher } = fakePublisher(runtimeSnapshot(), {}, async () => {
+      if (!armed || blockedOnce) return;
+      blockedOnce = true;
+      markBlockedStarted();
+      await appendGate;
+    });
+    const service = serviceFor(store, publisher);
+    await service.requestApproval(createInput({ id: 'ap-1' }));
+    armed = true;
+
+    const deciding = service.decideApproval('ap-1', 'approved', LATER);
+    await blocked;
+    const requesting = service.requestApproval(createInput({ id: 'ap-2', now: LATER }));
+    while (!store.records.has('ap-2')) await Promise.resolve();
+    releaseAppend();
+
+    expect(await deciding).toBe(true);
+    expect(await requesting).not.toBeNull();
+    // ap-2's approval_required cannot interleave inside the resolution append;
+    // it lands after approval_resolved, so the Goal ends waiting again.
+    expect(typesOf(published)).toEqual([
+      'approval_required',
+      'approval_resolved',
+      'approval_required',
+    ]);
+    expect(published[2]!.eventId).not.toBe(published[0]!.eventId);
+    expect(published[2]).toMatchObject({
+      type: 'approval_required',
+      occurredAt: new Date(LATER).toISOString(),
+    });
+  });
+
   it('fails closed without changing lifecycle outcomes when the publisher rejects or snapshot lookup throws', async () => {
     for (const failures of [{ failPublish: true }, { failEnsure: true }] as const) {
       const store = new MemoryStore();
@@ -317,7 +427,7 @@ describe('approval runtime event sink (#19 gap 4)', () => {
     const { published, publisher } = fakePublisher();
     const service = serviceFor(store, publisher);
     await service.requestApproval(createInput({ id: 'ap-read-fail' }));
-    store.failListPendingIds = true;
+    store.failPendingGoalQuery = true;
     expect(await service.decideApproval('ap-read-fail', 'approved', LATER)).toBe(true);
     expect(typesOf(published)).toEqual(['approval_required']);
   });

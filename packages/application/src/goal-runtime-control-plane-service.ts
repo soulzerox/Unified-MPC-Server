@@ -28,6 +28,17 @@ const INITIAL_ADMISSION_WORKFLOW_VERSION = 1;
 export interface GoalRuntimeEventPublisher {
   ensureGoalSnapshot(goalId: string): Promise<GoalRuntimeSnapshotRecord>;
   publishGoalRuntimeEvent(event: GoalRuntimeEvent): Promise<GoalRuntimeSnapshotRecord>;
+  /**
+   * Serialized read-decide-append on one Goal: `prepare` runs under the same
+   * per-Goal lock as every runtime append and may return the event to append
+   * or `undefined` to leave the projection untouched. A caller that derives
+   * an event from other durable state (e.g. pending approvals) uses this so
+   * its decision cannot race a concurrent append.
+   */
+  publishGoalRuntimeEventWhen?(
+    goalId: string,
+    prepare: (snapshot: GoalRuntimeSnapshotRecord) => Promise<GoalRuntimeEvent | undefined>,
+  ): Promise<GoalRuntimeSnapshotRecord>;
   refreshGoalWorkspaceTruth?(goalId: string): Promise<GoalRuntimeSnapshotRecord>;
 }
 
@@ -110,10 +121,19 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
   }
 
   public async publishGoalRuntimeEvent(event: GoalRuntimeEvent): Promise<GoalRuntimeSnapshotRecord> {
-    return this.withGoalLock(event.goalId, async () => {
-      let snapshot = await this.ensureGoalSnapshotUnlocked(event.goalId);
+    return this.publishGoalRuntimeEventWhen(event.goalId, async (): Promise<GoalRuntimeEvent> => event);
+  }
+
+  public async publishGoalRuntimeEventWhen(
+    goalId: string,
+    prepare: (snapshot: GoalRuntimeSnapshotRecord) => Promise<GoalRuntimeEvent | undefined>,
+  ): Promise<GoalRuntimeSnapshotRecord> {
+    return this.withGoalLock(goalId, async () => {
+      let snapshot = await this.ensureGoalSnapshotUnlocked(goalId);
       snapshot = await this.catchUpSnapshotUnlocked(snapshot);
 
+      const event = await prepare(snapshot);
+      if (event === undefined) return snapshot;
       snapshot = await this.appendAndReplayUnlocked(snapshot, event);
       return this.reconcileDurableBlockerTruthUnlocked(snapshot);
     });

@@ -3,13 +3,15 @@ import {
   isValidApprovalRequestRecord,
   type ApprovalRequestStorePort,
   type ExecutionScopedRuntimeEvent,
+  type GoalRuntimeProjection,
 } from '@unified-mpc/domain';
 import type { ApprovalLifecycleEvent, ApprovalLifecycleEventSink } from './approval-request-service.js';
 import type { GoalRuntimeEventPublisher } from './goal-runtime-control-plane-service.js';
 
 export interface ApprovalRuntimeEventSinkOptions {
-  readonly publisher: Pick<GoalRuntimeEventPublisher, 'ensureGoalSnapshot' | 'publishGoalRuntimeEvent'>;
-  readonly approvals: Pick<ApprovalRequestStorePort, 'getById' | 'listPendingIds'>;
+  readonly publisher: Required<Pick<GoalRuntimeEventPublisher, 'publishGoalRuntimeEventWhen'>>;
+  readonly approvals: Pick<ApprovalRequestStorePort, 'getById'>
+    & Required<Pick<ApprovalRequestStorePort, 'hasPendingApprovalForGoal'>>;
 }
 
 type ApprovalRuntimeResolutionType = 'approval_required' | 'approval_resolved';
@@ -24,10 +26,12 @@ const RESOLVING_EVENT_TYPES: ReadonlySet<ApprovalLifecycleEvent['type']> = new S
 /**
  * Projects #19 approval lifecycle transitions onto Goal runtime truth: a new
  * pending request enters `waiting_approval` via `approval_required`, and the
- * last pending request for that goal resolving leaves it via
- * `approval_resolved`. Best-effort: every failure (publisher rejection, store
- * error, missing active execution) skips the event and never changes the
- * approval outcome.
+ * last live pending request for that goal resolving leaves it via
+ * `approval_resolved`. The pending check and durable append run under the
+ * publisher's per-Goal lock, so a concurrent request cannot slip an
+ * `approval_required` between the check and the resolution. Best-effort:
+ * every failure (publisher rejection, store error, missing active execution)
+ * skips the event and never changes the approval outcome.
  */
 export function createApprovalRuntimeEventSink(options: ApprovalRuntimeEventSinkOptions): ApprovalLifecycleEventSink {
   if (options === null || typeof options !== 'object') {
@@ -35,13 +39,12 @@ export function createApprovalRuntimeEventSink(options: ApprovalRuntimeEventSink
   }
   const { publisher, approvals } = options;
   if (publisher === null || typeof publisher !== 'object'
-    || typeof publisher.ensureGoalSnapshot !== 'function'
-    || typeof publisher.publishGoalRuntimeEvent !== 'function') {
+    || typeof publisher.publishGoalRuntimeEventWhen !== 'function') {
     throw new TypeError('approval runtime event sink requires a goal runtime event publisher');
   }
   if (approvals === null || typeof approvals !== 'object'
     || typeof approvals.getById !== 'function'
-    || typeof approvals.listPendingIds !== 'function') {
+    || typeof approvals.hasPendingApprovalForGoal !== 'function') {
     throw new TypeError('approval runtime event sink requires an approval request store');
   }
   return {
@@ -49,14 +52,25 @@ export function createApprovalRuntimeEventSink(options: ApprovalRuntimeEventSink
       try {
         const goalId = event.goalId;
         if (goalId === undefined) return;
-        if (event.type === 'requested') {
-          await publishApprovalRuntimeEvent(publisher, event, goalId, 'approval_required');
-          return;
-        }
-        if (!RESOLVING_EVENT_TYPES.has(event.type)) return;
-        if (event.type === 'cancelled' && !(await cancelledWhilePending(approvals, event, goalId))) return;
-        if (await hasOtherPendingGoalApproval(approvals, event, goalId)) return;
-        await publishApprovalRuntimeEvent(publisher, event, goalId, 'approval_resolved');
+        if (event.type !== 'requested' && !RESOLVING_EVENT_TYPES.has(event.type)) return;
+        await publisher.publishGoalRuntimeEventWhen(goalId, async (snapshot) => {
+          const projection = snapshot.projection;
+          if (!matchesSnapshot(projection, event, goalId)) return undefined;
+          if (event.type === 'requested') {
+            return approvalRuntimeEvent(projection, event, goalId, 'approval_required');
+          }
+          if (event.type === 'cancelled' && !(await cancelledWhilePending(approvals, event, goalId))) {
+            return undefined;
+          }
+          // Multiple approvals for one Goal can resolve in one batch sweep
+          // (`expirePendingApprovals` / `cancelGoalApprovals`) after every row
+          // is already terminal. Only the first resolution sees the durable
+          // projection in waiting_approval; followers are no-ops instead of
+          // duplicate approval_resolved events.
+          if (projection.runtimeState !== 'waiting_approval') return undefined;
+          if (await hasOtherPendingGoalApproval(approvals, event, goalId)) return undefined;
+          return approvalRuntimeEvent(projection, event, goalId, 'approval_resolved');
+        });
       } catch {
         // Runtime projection is best-effort; a failed emit never alters the lifecycle outcome.
       }
@@ -109,39 +123,40 @@ async function hasOtherPendingGoalApproval(
   event: ApprovalLifecycleEvent,
   goalId: string,
 ): Promise<boolean> {
-  const pendingIds = await approvals.listPendingIds(event.workspaceId);
-  for (const id of pendingIds) {
-    if (typeof id !== 'string' || id === event.approvalId) continue;
-    const record = await approvals.getById(id);
-    if (record === null || record === undefined || !isValidApprovalRequestRecord(record)) continue;
-    if (record.id !== id || record.workspaceId !== event.workspaceId || record.goalId !== goalId) continue;
-    if (record.state === 'pending') return true;
-  }
-  return false;
+  return approvals.hasPendingApprovalForGoal(
+    event.workspaceId,
+    goalId,
+    event.approvalId,
+    event.at,
+  );
 }
 
-async function publishApprovalRuntimeEvent(
-  publisher: ApprovalRuntimeEventSinkOptions['publisher'],
+function matchesSnapshot(
+  projection: GoalRuntimeProjection,
+  event: ApprovalLifecycleEvent,
+  goalId: string,
+): boolean {
+  return projection.goalId === goalId
+    && projection.workspaceId === event.workspaceId
+    && projection.activeExecutionId !== undefined
+    && projection.executionGeneration !== undefined;
+}
+
+function approvalRuntimeEvent(
+  projection: GoalRuntimeProjection,
   event: ApprovalLifecycleEvent,
   goalId: string,
   type: ApprovalRuntimeResolutionType,
-): Promise<void> {
-  const snapshot = await publisher.ensureGoalSnapshot(goalId);
-  const projection = snapshot.projection;
-  if (projection.goalId !== goalId
-    || projection.workspaceId !== event.workspaceId
-    || projection.activeExecutionId === undefined
-    || projection.executionGeneration === undefined) return;
-  const runtimeEvent: ExecutionScopedRuntimeEvent = {
+): ExecutionScopedRuntimeEvent {
+  return {
     eventId: approvalRuntimeEventId(goalId, type, event.approvalId, event.at),
     type,
     workspaceId: event.workspaceId,
     goalId,
-    executionId: projection.activeExecutionId,
-    executionGeneration: projection.executionGeneration,
+    executionId: projection.activeExecutionId!,
+    executionGeneration: projection.executionGeneration!,
     occurredAt: new Date(event.at).toISOString(),
   };
-  await publisher.publishGoalRuntimeEvent(runtimeEvent);
 }
 
 function approvalRuntimeEventId(

@@ -1282,9 +1282,11 @@ export class ToolRegistry {
         }
       }
       // Mirror the two prompt guards exactly: spend only when a prompt
-      // would actually have fired — chat confirmation still outstanding,
-      // or host approval required without scoped-policy auto-approval.
-      const approvalSubstitutionRequired = (chatConfirmationRequired && !hasExplicitUserConfirmation(activeRoutedInput))
+      // would actually have fired — chat confirmation still outstanding (or
+      // required to be persisted when a creation port is configured), or host
+      // approval required without scoped-policy auto-approval.
+      const approvalSubstitutionRequired = (chatConfirmationRequired
+        && (this.approvalRequestCreationPort !== undefined || !hasExplicitUserConfirmation(activeRoutedInput)))
         || (hostApprovalRequired && !policyAllowsScopedDestructive);
       if (approvalId !== undefined && tool.name !== 'tool_batch' && approvalSubstitutionRequired) {
         const port = this.approvalExecutionPort;

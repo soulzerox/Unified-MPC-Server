@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { isAbsolute } from 'node:path';
 import type { ApprovalReplyRefusalReason } from '@unified-mpc/application';
-import { MIN_APPROVAL_OPERATOR_SECRET_LENGTH, appError, err, ok, type Result } from '@unified-mpc/domain';
+import { MIN_APPROVAL_OPERATOR_SECRET_LENGTH, appError, err, ok, renderApprovalSummaryFromRequest, type Result } from '@unified-mpc/domain';
 import { requestNativeApprovalDialog, type NativeApprovalDialogResult } from '@unified-mpc/mcp-server';
 import { readSecretFromTerminal } from './publish-credential.js';
 import type {
@@ -210,23 +210,26 @@ export async function confirmApprovalDecisionWithOperatingSystemDialog(
 }
 
 /**
- * Broker-owned decision dialog message (#1308). It prints the exact workspace,
- * approval id, action fingerprint and stored presentation the broker resolved,
- * with no caller-supplied text; the dialog has no TTY fallback.
+ * Broker-owned decision dialog message (#1308). It prints the exact request id
+ * and structured presentation the broker resolved, with no caller-supplied
+ * text; the dialog has no TTY fallback. The adapter contract receives only
+ * these presentation fields and the broker-allowed choice, never the frozen
+ * action, fingerprint, credential or store path.
  */
 export function formatApprovalBrokerDecisionDialogMessage(input: ApprovalBrokerDecisionDialogInput): string {
-  const decision = input.decision === 'approve' ? 'Approve' : 'Deny';
+  const choice = input.choices.length === 1
+    ? (input.choices[0] === 'approve' ? 'Approve' : 'Deny')
+    : input.choices.join(' / ');
   return [
     'Unified MPC approval decision (broker)',
     '',
-    `Workspace: ${input.workspaceId}`,
-    `Decision: ${decision} ${input.approvalId}`,
-    `Action fingerprint: ${input.actionFingerprint}`,
+    `Decision: ${choice} ${input.request.requestId}`,
+    `Expires: ${new Date(input.request.expiresAt).toISOString()}`,
     '',
     'Confirm only if you intend to record this exact decision for this exact request.',
     '',
     'Pending request:',
-    input.presentation,
+    renderApprovalSummaryFromRequest(input.request),
   ].join('\n');
 }
 
@@ -242,10 +245,18 @@ export async function requestBrokerDecisionWithOperatingSystemDialog(
   const requestDialog = options.requestDialog
     ?? ((message: string): Promise<NativeApprovalDialogResult> =>
       requestNativeApprovalDialog(message, { confirmLabel: 'Confirm', cancelLabel: 'Cancel' }));
+  const requested = input.choices.length === 1 ? input.choices[0] : undefined;
   try {
-    return await requestDialog(formatApprovalBrokerDecisionDialogMessage(input));
+    const result = await requestDialog(formatApprovalBrokerDecisionDialogMessage(input));
+    if (result === 'approved' && requested !== undefined) {
+      return { requestId: input.request.requestId, intent: requested };
+    }
+    if (result === 'denied' && requested === 'approve') {
+      return { requestId: input.request.requestId, intent: 'deny' };
+    }
+    return { requestId: input.request.requestId, intent: 'unavailable' };
   } catch {
-    return 'unavailable';
+    return { requestId: input.request.requestId, intent: 'unavailable' };
   }
 }
 

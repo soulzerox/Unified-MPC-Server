@@ -3,8 +3,11 @@ import { parseApprovalDecisionReply } from './approval-decision.js';
 import {
   APPROVAL_PRESENTATION_MESSAGES_EN,
   APPROVAL_PRESENTATION_MESSAGES_TH,
+  buildApprovalPresentationRequest,
+  parseApprovalPresentationIntent,
   renderApprovalPresentation,
   renderApprovalSummary,
+  renderApprovalSummaryFromRequest,
   resolveApprovalPresentationMessages,
 } from './approval-presentation.js';
 import { MAX_APPROVAL_SUMMARY_LENGTH, type ApprovalRequestRecord } from './approval-request.js';
@@ -77,6 +80,70 @@ describe('approval summary (#19 read-only surfaces)', () => {
   it('refuses a record the presentation would refuse', () => {
     expect(() => renderApprovalSummary(record({ id: 'ap 7f2c' }))).toThrow(TypeError);
     expect(() => renderApprovalSummary(record({ workspaceId: 'ws\u20281' }))).toThrow(TypeError);
+  });
+});
+
+describe('approval presentation adapter contract (#19 slice 43/2)', () => {
+  it('projects only broker-resolved structured presentation fields without authority material', () => {
+    const source = record({
+      blastRadius: ['dist/a.js'],
+      reversibility: { canUndo: false, summary: 'No undo path is known.' },
+      safeguards: ['Target-state digest is rechecked before spend.'],
+    });
+    const request = buildApprovalPresentationRequest(source);
+    expect(request).toEqual({
+      requestId: 'ap-7f2c',
+      category: 'DESTRUCTIVE_FILE',
+      agentRationale: 'The current build is using stale generated files.',
+      effectSummary: 'Deletes 3 generated build files from this project.',
+      blastRadius: ['dist/a.js'],
+      consequenceSummary: 'Only files inside dist are affected; source files are not included.',
+      reversibility: { canUndo: false, summary: 'No undo path is known.' },
+      safeguards: ['Target-state digest is rechecked before spend.'],
+      declineEffect: 'The cleanup step will be skipped; the agent can try a safer alternative.',
+      uncertainty: ['System-derived effect confidence is limited for scripted actions.'],
+      expiresAt: NOW + 900_000,
+    });
+    for (const forbidden of ['workspaceId', 'goalId', 'frozenActionJson', 'actionFingerprint', 'scopeJson']) {
+      expect(request).not.toHaveProperty(forbidden);
+    }
+    const serialized = JSON.stringify(request);
+    expect(serialized).not.toContain(FINGERPRINT);
+    expect(serialized).not.toContain('delete_file');
+    expect(serialized).not.toContain('sk-live-should-not-print');
+    expect(serialized).not.toContain('client-1');
+  });
+
+  it('renders a localized summary from the same structured fields without touching the record', () => {
+    const source = record();
+    const before = JSON.stringify(source);
+    const request = buildApprovalPresentationRequest(source);
+    expect(renderApprovalSummaryFromRequest(request, { locale: 'th' }))
+      .toBe(renderApprovalSummary(source, { locale: 'th' }));
+    expect(JSON.stringify(buildApprovalPresentationRequest(source))).toBe(JSON.stringify(request));
+    expect(JSON.stringify(source)).toBe(before);
+    expect(source.actionFingerprint).toBe(FINGERPRINT);
+  });
+
+  it('accepts only one explicit intent keyed to the exact broker request id', () => {
+    expect(parseApprovalPresentationIntent({ requestId: 'ap-7f2c', intent: 'approve' }, 'ap-7f2c'))
+      .toEqual({ requestId: 'ap-7f2c', intent: 'approve' });
+    expect(parseApprovalPresentationIntent({ requestId: 'ap-7f2c', intent: 'deny' }, 'ap-7f2c'))
+      .toEqual({ requestId: 'ap-7f2c', intent: 'deny' });
+    expect(parseApprovalPresentationIntent({ requestId: 'ap-7f2c', intent: 'unavailable' }, 'ap-7f2c'))
+      .toEqual({ requestId: 'ap-7f2c', intent: 'unavailable' });
+    for (const malformed of [
+      null,
+      'approved',
+      true,
+      [],
+      { requestId: 'ap-other', intent: 'approve' },
+      { requestId: 'ap-7f2c', intent: 'approved' },
+      { requestId: 'ap-7f2c', intent: 'approve', grant: true },
+      { requestId: 'ap-7f2c' },
+    ]) {
+      expect(parseApprovalPresentationIntent(malformed, 'ap-7f2c')).toBeNull();
+    }
   });
 });
 

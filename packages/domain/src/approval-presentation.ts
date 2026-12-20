@@ -1,6 +1,7 @@
 import {
   isValidApprovalRequestRecord,
   type ApprovalRequestRecord,
+  type ApprovalReversibility,
   type ApprovalRiskCategory,
 } from './approval-request.js';
 
@@ -58,6 +59,81 @@ export interface ApprovalPresentationMessages {
 export interface ApprovalPresentationOptions {
   /** Language tag such as `en`, `th` or `th-TH`. The base subtag picks the catalogue; unknown locales fall back to English. */
   readonly locale?: string;
+}
+
+/**
+ * Structured presentation fields one presentation adapter receives (#19 slice
+ * 43/2). Built from a validated stored record, it deliberately omits the frozen
+ * action, its fingerprint and the policy scope: an adapter can render or
+ * localize these fields, but cannot echo or alter the authority behind them.
+ */
+export interface ApprovalPresentationRequest {
+  readonly requestId: string;
+  readonly category: ApprovalRiskCategory;
+  readonly agentRationale?: string;
+  readonly effectSummary: string;
+  readonly blastRadius: readonly string[];
+  readonly consequenceSummary: string;
+  readonly reversibility?: ApprovalReversibility;
+  readonly safeguards: readonly string[];
+  readonly declineEffect: string;
+  readonly uncertainty: readonly string[];
+  readonly expiresAt: number;
+}
+
+export type ApprovalPresentationChoice = 'approve' | 'deny';
+export type ApprovalPresentationIntentValue = 'approve' | 'deny' | 'unavailable';
+
+/**
+ * The only thing an intent-capable presentation adapter returns: one explicit
+ * decision for the request id it was shown. It carries no fingerprint, scope
+ * or grant and is never written directly; the broker revalidates the stored
+ * record and owns the state transition.
+ */
+export interface ApprovalPresentationIntent {
+  readonly requestId: string;
+  readonly intent: ApprovalPresentationIntentValue;
+}
+
+/** Read-only adapter contract: present fields, return nothing and grant nothing. */
+export interface ApprovalReadOnlyPresentationAdapter {
+  present(request: ApprovalPresentationRequest): Promise<void> | void;
+}
+
+/**
+ * Intent adapter contract: present one structured request with the choices the
+ * broker allows and return only an intent keyed to the same explicit request
+ * id. Adapters never choose the display session, credential or store path, and
+ * an ambiguous reply is not an approval intent.
+ */
+export interface ApprovalIntentPresentationAdapter {
+  present(
+    request: ApprovalPresentationRequest,
+    choices: readonly ApprovalPresentationChoice[],
+  ): Promise<ApprovalPresentationIntent>;
+}
+
+export type ApprovalPresentationAdapter =
+  | ApprovalReadOnlyPresentationAdapter
+  | ApprovalIntentPresentationAdapter;
+
+/**
+ * Runtime guard for one adapter result. A value that is not exactly
+ * `{ requestId, intent }` for the broker-resolved request id is refused rather
+ * than coerced into a grant or a denial.
+ */
+export function parseApprovalPresentationIntent(
+  value: unknown,
+  requestId: string,
+): ApprovalPresentationIntent | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length !== 2 || !keys.includes('requestId') || !keys.includes('intent')) return null;
+  if (record.requestId !== requestId) return null;
+  const intent = record.intent;
+  if (intent !== 'approve' && intent !== 'deny' && intent !== 'unavailable') return null;
+  return { requestId, intent };
 }
 
 export const APPROVAL_PRESENTATION_MESSAGES_EN: ApprovalPresentationMessages = {
@@ -279,13 +355,59 @@ function isoTimestamp(value: number, field: string): string {
 }
 
 /**
+ * Project one stored record onto the structured presentation fields an adapter
+ * may see (#19 slice 43/2). Revalidates and sanitizes prose exactly as the
+ * renderer does, and throws `TypeError` instead of presenting a malformed
+ * record. Locale never enters this projection, so the stored record, action
+ * fingerprint and scope are untouched by presentation language.
+ */
+export function buildApprovalPresentationRequest(record: ApprovalRequestRecord): ApprovalPresentationRequest {
+  if (!isValidApprovalRequestRecord(record)) {
+    throw new TypeError('approval presentation requires a valid approval request record');
+  }
+  requireDisplayableId(record.id, 'request id');
+  requireDisplayableId(record.workspaceId, 'workspace id');
+  if (record.goalId !== undefined) requireDisplayableId(record.goalId, 'goal id');
+  const rationale = record.agentRationale === undefined ? '' : toProse(record.agentRationale);
+  const recordedRationale = rationale.length === 0 ? undefined : rationale;
+  const uncertainty = (record.uncertainty ?? [])
+    .map((entry) => toProse(entry))
+    .filter((entry) => entry.length > 0);
+  const blastRadius = (record.blastRadius ?? [])
+    .map((entry) => toProse(entry))
+    .filter((entry) => entry.length > 0);
+  const safeguards = (record.safeguards ?? [])
+    .map((entry) => toProse(entry))
+    .filter((entry) => entry.length > 0);
+  const reversibility = record.reversibility === undefined ? undefined : {
+    canUndo: record.reversibility.canUndo,
+    summary: toProse(record.reversibility.summary),
+    ...(record.reversibility.recovery === undefined ? {} : { recovery: toProse(record.reversibility.recovery) }),
+  };
+  return {
+    requestId: record.id,
+    category: record.category,
+    ...(recordedRationale === undefined ? {} : { agentRationale: recordedRationale }),
+    effectSummary: toProse(record.effectSummary),
+    blastRadius,
+    consequenceSummary: toProse(record.consequenceSummary),
+    ...(reversibility === undefined ? {} : { reversibility }),
+    safeguards,
+    declineEffect: toProse(record.declineEffect),
+    uncertainty,
+    expiresAt: record.expiresAt,
+  };
+}
+
+/**
  * Render the approval message a client shows before asking a human.
  * Throws `TypeError` for a record that would not pass storage validation, so a
  * malformed record is never presented as if it were a real pending request.
  */
 export function renderApprovalPresentation(record: ApprovalRequestRecord, options: ApprovalPresentationOptions = {}): string {
   const messages = resolveApprovalPresentationMessages(options.locale);
-  const summary = renderApprovalSummary(record, options);
+  const request = buildApprovalPresentationRequest(record);
+  const summary = renderApprovalSummaryFromRequest(request, options);
   const scope = readScopeFacts(record.scopeJson);
   const target = scope.resource === undefined
     ? undefined
@@ -313,43 +435,33 @@ export function renderApprovalPresentation(record: ApprovalRequestRecord, option
 }
 
 /**
- * Render the part of the approval message that is safe to show anywhere a
- * decision is not possible: the plain-language effect, why it was asked, what
- * may be affected, risk, reversibility and protections. It deliberately omits
- * the exact-scope block, the action fingerprint, the timestamps and the
- * `Approve`/`Deny` reply lines, so a read-only surface can present a request
- * without handing a client the frozen action's identity or a reply command it
- * must never issue on the operator's behalf.
+ * Render the read-only summary from structured presentation fields. This is
+ * the CLI/broker shared renderer an adapter can reuse: it prints only the
+ * plain-language effect, why it was asked, what may be affected, risk,
+ * reversibility and protections, never the exact-scope block, action
+ * fingerprint, timestamps or `Approve`/`Deny` reply lines.
  */
-export function renderApprovalSummary(record: ApprovalRequestRecord, options: ApprovalPresentationOptions = {}): string {
-  if (!isValidApprovalRequestRecord(record)) {
-    throw new TypeError('approval presentation requires a valid approval request record');
-  }
+export function renderApprovalSummaryFromRequest(
+  request: ApprovalPresentationRequest,
+  options: ApprovalPresentationOptions = {},
+): string {
   const messages = resolveApprovalPresentationMessages(options.locale);
-  requireDisplayableId(record.id, 'request id');
-  requireDisplayableId(record.workspaceId, 'workspace id');
-  if (record.goalId !== undefined) requireDisplayableId(record.goalId, 'goal id');
-  const rationale = record.agentRationale === undefined ? '' : toProse(record.agentRationale);
+  requireDisplayableId(request.requestId, 'request id');
+  const rationale = request.agentRationale === undefined ? '' : toProse(request.agentRationale);
   const recordedRationale = rationale.length === 0 ? undefined : rationale;
-  const uncertainty = (record.uncertainty ?? [])
-    .map((entry) => toProse(entry))
-    .filter((entry) => entry.length > 0);
-  const blastRadius = (record.blastRadius ?? [])
-    .map((entry) => toProse(entry))
-    .filter((entry) => entry.length > 0);
-  const safeguards = (record.safeguards ?? [])
-    .map((entry) => toProse(entry))
-    .filter((entry) => entry.length > 0);
-  const reversibility = record.reversibility === undefined ? undefined : {
-    canUndo: record.reversibility.canUndo,
-    summary: toProse(record.reversibility.summary),
-    recovery: record.reversibility.recovery === undefined ? undefined : toProse(record.reversibility.recovery),
+  const uncertainty = request.uncertainty.map((entry) => toProse(entry)).filter((entry) => entry.length > 0);
+  const blastRadius = request.blastRadius.map((entry) => toProse(entry)).filter((entry) => entry.length > 0);
+  const safeguards = request.safeguards.map((entry) => toProse(entry)).filter((entry) => entry.length > 0);
+  const reversibility = request.reversibility === undefined ? undefined : {
+    canUndo: request.reversibility.canUndo,
+    summary: toProse(request.reversibility.summary),
+    recovery: request.reversibility.recovery === undefined ? undefined : toProse(request.reversibility.recovery),
   };
   const lines: string[] = [
-    messages.title(record.id),
+    messages.title(request.requestId),
     '',
     messages.whatWillHappen,
-    toProse(record.effectSummary),
+    toProse(request.effectSummary),
     '',
     messages.whyIsNeeded,
     recordedRationale === undefined
@@ -357,13 +469,13 @@ export function renderApprovalSummary(record: ApprovalRequestRecord, options: Ap
       : messages.rationale(recordedRationale),
     '',
     messages.whatMayBeAffected,
-    toProse(record.consequenceSummary),
+    toProse(request.consequenceSummary),
   ];
   for (const entry of blastRadius) lines.push(`- ${entry}`);
   lines.push(
     '',
     messages.risk,
-    `${messages.categoryExplanations[record.category]} (${record.category})`,
+    `${messages.categoryExplanations[request.category]} (${request.category})`,
     '',
     messages.effectConfidence,
     ...(uncertainty.length > 0
@@ -388,6 +500,19 @@ export function renderApprovalSummary(record: ApprovalRequestRecord, options: Ap
   } else {
     lines.push(messages.noSafeguards);
   }
-  lines.push('', messages.ifYouDoNotApprove, toProse(record.declineEffect));
+  lines.push('', messages.ifYouDoNotApprove, toProse(request.declineEffect));
   return lines.join('\n');
+}
+
+/**
+ * Render the part of the approval message that is safe to show anywhere a
+ * decision is not possible: the plain-language effect, why it was asked, what
+ * may be affected, risk, reversibility and protections. It deliberately omits
+ * the exact-scope block, the action fingerprint, the timestamps and the
+ * `Approve`/`Deny` reply lines, so a read-only surface can present a request
+ * without handing a client the frozen action's identity or a reply command it
+ * must never issue on the operator's behalf.
+ */
+export function renderApprovalSummary(record: ApprovalRequestRecord, options: ApprovalPresentationOptions = {}): string {
+  return renderApprovalSummaryFromRequest(buildApprovalPresentationRequest(record), options);
 }

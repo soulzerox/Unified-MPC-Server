@@ -15,6 +15,10 @@ import {
   MAX_APPROVAL_SUMMARY_LENGTH,
   ok,
   parseApprovalOperatorCredential,
+  parseApprovalPresentationIntent,
+  type ApprovalPresentationChoice,
+  type ApprovalPresentationIntent,
+  type ApprovalPresentationRequest,
   type ApprovalRiskCategory,
   type ApprovalTargetState,
   type Result,
@@ -212,19 +216,22 @@ export interface ApprovalBrokerDecisionPreview {
   readonly approvalId: string;
   readonly workspaceId: string;
   readonly actionFingerprint: string;
-  /** Presentation rendered by the broker from the stored record. */
-  readonly presentation: string;
+  /** Structured presentation fields rendered by the broker from the stored record; no frozen action, fingerprint or scope. */
+  readonly presentationRequest: ApprovalPresentationRequest;
 }
 
+/**
+ * Intent-adapter input (#19 slice 43/2): only the structured presentation
+ * fields plus the choices the broker allows. It carries no workspace, frozen
+ * action, fingerprint, credential, display or store path, so a presentation
+ * adapter cannot select those or alter the recorded authority.
+ */
 export interface ApprovalBrokerDecisionDialogInput {
-  readonly workspaceId: string;
-  readonly approvalId: string;
-  readonly actionFingerprint: string;
-  readonly decision: 'approve' | 'deny';
-  readonly presentation: string;
+  readonly request: ApprovalPresentationRequest;
+  readonly choices: readonly ApprovalPresentationChoice[];
 }
 
-export type ApprovalBrokerDecisionDialogResult = 'approved' | 'denied' | 'unavailable';
+export type ApprovalBrokerDecisionDialogResult = ApprovalPresentationIntent;
 export type ApprovalBrokerDecisionDialog = (
   input: ApprovalBrokerDecisionDialogInput,
 ) => Promise<ApprovalBrokerDecisionDialogResult>;
@@ -241,7 +248,10 @@ export type ApprovalBrokerOperatorSecretPrompt = (
   input: ApprovalBrokerOperatorSecretPromptInput,
 ) => Promise<string | null>;
 
-const unavailableDecisionDialog: ApprovalBrokerDecisionDialog = async () => 'unavailable';
+const unavailableDecisionDialog: ApprovalBrokerDecisionDialog = async (input) => ({
+  requestId: input.request.requestId,
+  intent: 'unavailable',
+});
 const unavailableOperatorSecretPrompt: ApprovalBrokerOperatorSecretPrompt = async () => null;
 
 const APPROVAL_BROKER_DECIDE_KEYS: ReadonlySet<string> = new Set([
@@ -553,7 +563,7 @@ export function createApprovalBrokerService(options: ApprovalBrokerServiceAdapte
           approvalId: described.description.requestId,
           workspaceId: described.description.workspaceId,
           actionFingerprint: described.description.actionFingerprint,
-          presentation: described.description.presentation,
+          presentationRequest: described.description.presentationRequest,
         },
       };
     },
@@ -805,20 +815,21 @@ async function handleRequest(
       const evaluation = evaluateApprovalOperatorSecret(secret, credential);
       if (evaluation === 'unusable') return { ok: false, reason: 'credential-unusable' };
       if (evaluation !== 'match') return { ok: false, reason: 'credential-mismatch' };
-      let outcome: ApprovalBrokerDecisionDialogResult;
+      let outcome: unknown;
       try {
         outcome = await decisionDialog({
-          workspaceId: inspected.preview.workspaceId,
-          approvalId: inspected.preview.approvalId,
-          actionFingerprint: inspected.preview.actionFingerprint,
-          decision: request.decision,
-          presentation: inspected.preview.presentation,
+          request: inspected.preview.presentationRequest,
+          choices: [request.decision],
         });
       } catch {
-        outcome = 'unavailable';
+        outcome = null;
       }
-      if (outcome !== 'approved') {
-        return { ok: false, reason: outcome === 'denied' ? 'dialog-declined' : 'dialog-unavailable' };
+      const parsedIntent = parseApprovalPresentationIntent(outcome, inspected.preview.approvalId);
+      if (parsedIntent === null || parsedIntent.intent === 'unavailable') {
+        return { ok: false, reason: 'dialog-unavailable' };
+      }
+      if (parsedIntent.intent !== request.decision) {
+        return { ok: false, reason: 'dialog-declined' };
       }
       // Bound to the exact id + fingerprint the dialog displayed. The clock is
       // sampled again after the dialog so a row that expired while the operator

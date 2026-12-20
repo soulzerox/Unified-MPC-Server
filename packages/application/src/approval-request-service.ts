@@ -7,9 +7,11 @@ import {
   isValidApprovalRequestRecord,
   MAX_APPROVAL_HISTORY_ENTRIES,
   parseApprovalDecisionReply,
+  buildApprovalPresentationRequest,
   renderApprovalPresentation,
   renderApprovalSummary,
   type ApprovalPresentationOptions,
+  type ApprovalPresentationRequest,
   type ApprovalRequestRecord,
   type ApprovalRequestState,
   type ApprovalRequestStorePort,
@@ -171,6 +173,8 @@ export interface PendingApprovalSummary {
    * issue on the operator's behalf.
    */
   readonly summary: string;
+  /** Structured fields for read-only/intent presentation adapters (#19 slice 43/2). */
+  readonly presentationRequest: ApprovalPresentationRequest;
 }
 
 export type ListPendingApprovalsResult =
@@ -244,6 +248,8 @@ export interface ApprovalDecisionDescription {
   readonly actionFingerprint: string;
   /** Presentation rendered from the stored record, never caller-supplied text. */
   readonly presentation: string;
+  /** Structured fields a presentation adapter may see; no fingerprint or scope. */
+  readonly presentationRequest: ApprovalPresentationRequest;
 }
 
 export type DescribeApprovalDecisionResult =
@@ -473,7 +479,9 @@ export class ApprovalRequestService {
     const resolved = await this.readDecisionRecord(input.approvalId, input.actionFingerprint, input.now);
     if (!resolved.ok) return resolved;
     let presentation: string;
+    let presentationRequest: ApprovalPresentationRequest;
     try {
+      presentationRequest = buildApprovalPresentationRequest(resolved.record);
       presentation = renderApprovalPresentation(resolved.record, this.presentationOptions());
     } catch {
       return { ok: false, reason: 'malformed-request' };
@@ -485,6 +493,7 @@ export class ApprovalRequestService {
         workspaceId: resolved.record.workspaceId,
         actionFingerprint: resolved.record.actionFingerprint,
         presentation,
+        presentationRequest,
       },
     };
   }
@@ -619,13 +628,15 @@ export class ApprovalRequestService {
       if (stored.workspaceId !== input.workspaceId || stored.state !== 'pending') continue;
       let presentation: string;
       let summary: string;
+      let presentationRequest: ApprovalPresentationRequest;
       try {
+        presentationRequest = buildApprovalPresentationRequest(stored);
         presentation = renderApprovalPresentation(stored, this.presentationOptions());
         summary = renderApprovalSummary(stored, this.presentationOptions());
       } catch {
         continue;
       }
-      requests.push({ requestId: stored.id, expiresAt: stored.expiresAt, presentation, summary });
+      requests.push({ requestId: stored.id, expiresAt: stored.expiresAt, presentation, summary, presentationRequest });
     }
     return { ok: true, requests };
   }

@@ -76,7 +76,7 @@ async function setup(): Promise<Harness> {
     socketPath,
     service: broker,
     now: () => nowMs,
-    decisionDialog: async () => 'approved',
+    decisionDialog: async (input) => ({ requestId: input.request.requestId, intent: 'approve' }),
     operatorSecretPrompt: async () => OPERATOR_SECRET,
   });
   if (!started.ok) {

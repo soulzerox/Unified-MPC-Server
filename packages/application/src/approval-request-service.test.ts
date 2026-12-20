@@ -388,6 +388,13 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
       actionFingerprint: fingerprint,
     });
     expect(described.description.presentation).toContain('Deletes dist/a.js inside the workspace.');
+    expect(described.description.presentationRequest).toMatchObject({
+      requestId: 'ap-1',
+      effectSummary: 'Deletes dist/a.js inside the workspace.',
+    });
+    expect(described.description.presentationRequest).not.toHaveProperty('actionFingerprint');
+    expect(described.description.presentationRequest).not.toHaveProperty('scopeJson');
+    expect(JSON.stringify(described.description.presentationRequest)).not.toContain(fingerprint);
 
     const wrongFingerprint = computeApprovalActionFingerprint({ tool: 'delete', paths: ['dist/b.js'] });
     await expect(service.describeApprovalDecision({

@@ -139,6 +139,30 @@ describe('CheckpointService', () => {
     await expect(readFile(target, 'utf8')).resolves.toBe('before');
   });
 
+  it('guards checkpoint restores into legacy extension paths behind the escape hatch', async () => {
+    const { workspace, checkpoints } = await setup();
+    const skillDir = path.join(workspace.rootPath, '.claude', 'skills', 'demo');
+    await mkdir(skillDir, { recursive: true });
+    const target = path.join(skillDir, 'SKILL.md');
+    await writeFile(target, 'before', 'utf8');
+    const service = new CheckpointService(workspaces(workspace), checkpoints);
+    const actor = { clientId: 'client-1', clientName: 'test' };
+    const created = await service.createForFiles(actor, workspace.id, [path.join('.claude', 'skills', 'demo', 'SKILL.md')]);
+    if (!created.ok) throw new Error('checkpoint creation failed');
+    await writeFile(target, 'after', 'utf8');
+
+    await expect(service.restore(actor, workspace.id, created.value.id, { profile: permissionProfiles.full, userConfirmed: true }))
+      .resolves.toMatchObject({
+        ok: false,
+        error: { code: 'PERMISSION_DENIED', details: { canonicalOperation: 'extensions.skill.install', client: 'claude' } },
+      });
+    await expect(readFile(target, 'utf8')).resolves.toBe('after');
+    await expect(service.restore(actor, workspace.id, created.value.id, {
+      profile: permissionProfiles.full, userConfirmed: true, extensionScope: 'client-local',
+    })).resolves.toMatchObject({ ok: true });
+    await expect(readFile(target, 'utf8')).resolves.toBe('before');
+  });
+
   it('rejects a checkpoint path that no longer resolves inside the workspace', async () => {
     const { workspace, checkpoints } = await setup();
     await checkpoints.insert({ id: 'checkpoint-1', workspaceId: workspace.id, createdAt: new Date(0).toISOString(), files: [{ path: path.join('..', 'outside.txt'), content: 'secret', contentSha256: 'hash', size: 6 }] });

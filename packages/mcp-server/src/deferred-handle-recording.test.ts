@@ -26,7 +26,6 @@ function registryWith(recorder?: (record: DeferredHandleRecord) => void): {
   } as unknown as McpApplicationServices['process'];
   const registry = new ToolRegistry({ process }, actor, {
     activeWorkspaceScopeProvider: async (): Promise<{ workspaceId: string; rootPath: string }> => ({ workspaceId: 'workspace-a', rootPath: '/tmp/project-a' }),
-    hostMutationApprovalProvider: async (): Promise<boolean> => true,
     activity: { async record(event): Promise<void> { events.push(event); } },
     ...(recorder === undefined ? {} : { deferredHandleRecorder: recorder }),
   });
@@ -86,7 +85,6 @@ describe('recording a deferred settlement', () => {
     } as unknown as McpApplicationServices;
     const registry = new ToolRegistry(services, actor, {
       activeWorkspaceScopeProvider: async (): Promise<{ workspaceId: string; rootPath: string }> => ({ workspaceId: 'workspace-a', rootPath: '/tmp/project-a' }),
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
       activity: { async record(event): Promise<void> { events.push(event); } },
       deferredSettlementRecorder: recorder,
     });
@@ -131,7 +129,6 @@ describe('recording a deferred settlement', () => {
       },
     } as unknown as McpApplicationServices, actor, {
       activeWorkspaceScopeProvider: async (): Promise<{ workspaceId: string; rootPath: string }> => ({ workspaceId: 'workspace-a', rootPath: '/tmp/project-a' }),
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
       // The swarm tool is only registered when Codex tools are explicitly enabled.
       codexToolsEnabled: true,
       activity: { async record(event): Promise<void> { events.push(event); } },
@@ -158,7 +155,6 @@ describe('recording a deferred settlement', () => {
     const events: ActivitySinkEvent[] = [];
     const registry = new ToolRegistry({} as unknown as McpApplicationServices, actor, {
       activeWorkspaceScopeProvider: async (): Promise<{ workspaceId: string; rootPath: string }> => ({ workspaceId: 'workspace-a', rootPath: '/tmp/project-a' }),
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
       codexToolsEnabled: true,
       activity: { async record(event): Promise<void> { events.push(event); } },
       deferredSettlementRecorder: (record): void => { records.push(record); },
@@ -183,7 +179,6 @@ describe('recording a deferred settlement', () => {
     const records: DeferredSettlementRecord[] = [];
     const registry = new ToolRegistry({} as unknown as McpApplicationServices, actor, {
       activeWorkspaceScopeProvider: async (): Promise<{ workspaceId: string; rootPath: string }> => ({ workspaceId: 'workspace-a', rootPath: '/tmp/project-a' }),
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
       activity: { async record(): Promise<void> {} },
       deferredSettlementRecorder: (record): void => { records.push(record); },
     });
@@ -200,7 +195,6 @@ describe('recording a deferred settlement', () => {
     const records: DeferredSettlementRecord[] = [];
     const registry = new ToolRegistry({} as unknown as McpApplicationServices, actor, {
       activeWorkspaceScopeProvider: async (): Promise<{ workspaceId: string; rootPath: string }> => ({ workspaceId: 'workspace-a', rootPath: '/tmp/project-a' }),
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
       codexToolsEnabled: true,
       activity: { async record(): Promise<void> {} },
       deferredSettlementRecorder: (record): void => { records.push(record); },
@@ -217,7 +211,6 @@ describe('recording a deferred settlement', () => {
   it('never lets a throwing recorder fail a call refused before its handler', async (): Promise<void> => {
     const registry = new ToolRegistry({} as unknown as McpApplicationServices, actor, {
       activeWorkspaceScopeProvider: async (): Promise<{ workspaceId: string; rootPath: string }> => ({ workspaceId: 'workspace-a', rootPath: '/tmp/project-a' }),
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
       codexToolsEnabled: true,
       activity: { async record(): Promise<void> {} },
       deferredSettlementRecorder: (): void => { throw new Error('journal is down'); },

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ok } from '@unified-mpc/domain';
-import { ToolRegistry, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
+import { ToolRegistry, type ApprovalExecutionPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 
 const actor = { clientId: 'process-boundary', clientName: 'process-boundary-test' };
 const activeScope = async (): Promise<WorkspaceScope | null> => ({ workspaceId: 'workspace-a', rootPath: 'E:\\project-a' });
@@ -49,9 +49,9 @@ describe('process_start gateway boundary', () => {
     expect(approvals).toEqual([]);
     expect(starts).toEqual([]);
 
-    const approved = await registry.invoke('process_start', { workspaceId: 'workspace-a', executable, args, userConfirmed: true });
+    const approved = await registry.invokeApproved('process_start', { workspaceId: 'workspace-a', executable, args, userConfirmed: true }, 'ap-1');
     expect(approved.isError).not.toBe(true);
-    expect(approvals).toHaveLength(1);
+    expect(approvals).toEqual(['ap-1']);
     expect(starts).toHaveLength(1);
   });
 
@@ -93,9 +93,9 @@ describe('process_start gateway boundary', () => {
     const approvals: unknown[] = [];
     const starts: unknown[] = [];
     const registry = registryWithCapture(starts, approvals);
-    const response = await registry.invoke('process_start', {
+    const response = await registry.invokeApproved('process_start', {
       workspaceId: 'workspace-a', executable, args, userConfirmed: true,
-    });
+    }, 'ap-1');
     expect(response).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
     expect(approvals).toEqual([]);
     expect(starts).toEqual([]);
@@ -105,7 +105,7 @@ describe('process_start gateway boundary', () => {
     const approvals: unknown[] = [];
     const starts: unknown[] = [];
     const registry = registryWithCapture(starts, approvals);
-    const response = await registry.invoke('process_start', { workspaceId: 'workspace-a', executable: 'shutdown.exe', args: ['/s'], userConfirmed: true });
+    const response = await registry.invokeApproved('process_start', { workspaceId: 'workspace-a', executable: 'shutdown.exe', args: ['/s'], userConfirmed: true }, 'ap-1');
     expect(response).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
     expect(approvals).toEqual([]);
     expect(starts).toEqual([]);
@@ -121,11 +121,14 @@ function registryWithCapture(starts: unknown[], approvals: unknown[]): ToolRegis
       },
     } as McpApplicationServices['process'],
   };
+  const approvalExecutionPort: ApprovalExecutionPort = {
+    async executeApproved(approvalId): Promise<ReturnType<typeof ok>> {
+      approvals.push(approvalId);
+      return ok(undefined);
+    },
+  };
   return new ToolRegistry(services, actor, {
     activeWorkspaceScopeProvider: activeScope,
-    hostMutationApprovalProvider: async (request): Promise<boolean> => {
-      approvals.push(request);
-      return true;
-    },
+    approvalExecutionPort,
   });
 }

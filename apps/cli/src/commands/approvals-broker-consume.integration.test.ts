@@ -157,7 +157,6 @@ function gitToolRegistry(
     ...(rootPath === undefined ? {} : {
       activeWorkspaceScopeProvider: async (): Promise<{ readonly workspaceId: string; readonly rootPath: string }> => ({ workspaceId, rootPath }),
     }),
-    hostMutationApprovalProvider: async () => true,
     approvalExecutionPort: port,
   });
 }
@@ -278,7 +277,6 @@ describe('broker-backed consume execution port (#19 slice 37)', () => {
           workspaceId,
           rootPath: harness.root,
         }),
-        hostMutationApprovalProvider: async (): Promise<boolean> => true,
         approvalRequestCreationPort: createApprovalBrokerCreationPort(harness.socketPath),
         approvalExecutionPort: createApprovalBrokerExecutionPort({ socketPath: harness.socketPath }),
       });
@@ -421,7 +419,6 @@ describe('broker-owned tool_batch manifest presentation (#19 slice 42)', () => {
           workspaceId,
           rootPath: harness.root,
         }),
-        hostMutationApprovalProvider: async (): Promise<boolean> => true,
         approvalRequestCreationPort: createApprovalBrokerCreationPort(harness.socketPath),
         approvalExecutionPort: createApprovalBrokerExecutionPort({ socketPath: harness.socketPath }),
       });

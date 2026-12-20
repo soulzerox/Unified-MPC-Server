@@ -9,7 +9,7 @@ import type { CodeFileEvidenceInput, CodeFileEvidenceOutcome } from './tools/too
 import type { StructuralQueryReport } from '@unified-mpc/code-intelligence/structural-query-report';
 import { ResourceAdmissionController } from '@unified-mpc/workspace';
 import { ActivityTracker, type ActivitySinkEvent } from './activity-tracker.js';
-import { ToolRegistry, ALWAYS_CONFIRM_MUTATION_TOOLS, type McpApplicationServices, type WorkspaceScope, type WorkspaceScopeUnavailable } from './tool-registry.js';
+import { ToolRegistry, ALWAYS_CONFIRM_MUTATION_TOOLS, type ApprovalExecutionPort, type McpApplicationServices, type WorkspaceScope, type WorkspaceScopeUnavailable } from './tool-registry.js';
 import { UPGRADE_TOOL_CATALOG } from './upgrade-catalog.js';
 import { DELEGATED_EFFECT_TOOLS, HarnessActivationLedger, hashHarnessText } from './harness-runtime.js';
 
@@ -32,6 +32,7 @@ interface CheckpointFixture {
   readonly files: ReadonlyArray<{ readonly path: string; readonly contentSha256: string; readonly size: number }>;
 }
 const activeWorkspaceScopeProvider = async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath: '/tmp/workspace-1' });
+const harnessApprovalPort: ApprovalExecutionPort = { async executeApproved() { return { ok: true }; } };
 
 function createHarnessServices(): {
   services: McpApplicationServices;
@@ -683,7 +684,11 @@ describe('workspace engineering harness enforcement', () => {
     setFileContent('.unified-mpc/project-profile.json', JSON.stringify({
       workflowGate: { mutate: 'require_preparation', mutateOpaque: 'refuse' },
     }));
-    const registry = new ToolRegistry(services, actor, { harnessActivationLedger: new HarnessActivationLedger(), activeWorkspaceScopeProvider });
+    const registry = new ToolRegistry(services, actor, {
+      harnessActivationLedger: new HarnessActivationLedger(),
+      activeWorkspaceScopeProvider,
+      approvalExecutionPort: harnessApprovalPort,
+    });
     expect((await registry.invoke('workspace_bootstrap', { workspaceId: 'workspace-1' })).isError).not.toBe(true);
 
     // Every name the docs say the phase reaches is exercised here, not just the
@@ -697,7 +702,7 @@ describe('workspace engineering harness enforcement', () => {
       ['git', { args: ['commit', '-m', 'opaque'] }],
       ['process_start', { executable: 'touch', args: ['src/new.ts'] }],
     ] as const) {
-      await expect(registry.invoke(tool, { workspaceId: 'workspace-1', userConfirmed: true, ...input }), tool).resolves.toMatchObject({
+      await expect(registry.invokeApproved(tool, { workspaceId: 'workspace-1', userConfirmed: true, ...input }, 'ap-harness'), tool).resolves.toMatchObject({
         isError: true,
         structuredContent: {
           error: {
@@ -728,7 +733,11 @@ describe('workspace engineering harness enforcement', () => {
     setFileContent('.unified-mpc/project-profile.json', JSON.stringify({
       workflowGate: { mutate: 'require_preparation', mutateOpaque: 'refuse' },
     }));
-    const registry = new ToolRegistry(services, actor, { harnessActivationLedger: new HarnessActivationLedger(), activeWorkspaceScopeProvider });
+    const registry = new ToolRegistry(services, actor, {
+      harnessActivationLedger: new HarnessActivationLedger(),
+      activeWorkspaceScopeProvider,
+      approvalExecutionPort: harnessApprovalPort,
+    });
     expect((await registry.invoke('workspace_bootstrap', { workspaceId: 'workspace-1' })).isError).not.toBe(true);
 
     for (const [tool, input] of [
@@ -740,7 +749,7 @@ describe('workspace engineering harness enforcement', () => {
       // held only `shell` would be a filter over names.
       ['task_create', { executable: 'rm', arguments: ['-rf', 'build'] }],
     ] as const) {
-      await expect(registry.invoke(tool, { workspaceId: 'workspace-1', userConfirmed: true, ...input }), tool).resolves.toMatchObject({
+      await expect(registry.invokeApproved(tool, { workspaceId: 'workspace-1', userConfirmed: true, ...input }, 'ap-harness'), tool).resolves.toMatchObject({
         isError: true,
         structuredContent: {
           error: {
@@ -755,9 +764,9 @@ describe('workspace engineering harness enforcement', () => {
     // `scheduler` is a host mutation: its request carries no `workspaceId`, so
     // the phase falls back to the active workspace scope. It reaches the same
     // decision as a command, which is why it is in the reach.
-    await expect(registry.invoke('scheduler', {
+    await expect(registry.invokeApproved('scheduler', {
       action: 'create', task_name: 'nightly', command: 'echo', schedule: 'DAILY', userConfirmed: true,
-    })).resolves.toMatchObject({
+    }, 'ap-harness')).resolves.toMatchObject({
       isError: true,
       structuredContent: {
         error: {

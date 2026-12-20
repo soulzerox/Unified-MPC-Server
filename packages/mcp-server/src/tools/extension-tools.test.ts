@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { appError, err, ok } from '@unified-mpc/domain';
 import { ContextEconomyRuntime } from '../context-economy.js';
-import { ToolRegistry } from '../tool-registry.js';
+import { ToolRegistry, type ApprovalExecutionPort } from '../tool-registry.js';
+
+const approvedPort: ApprovalExecutionPort = { async executeApproved() { return { ok: true }; } };
 import { skillTools } from './skill-tools.js';
 import { summarizeSkillCatalog } from './skill-summary.js';
 import type { McpToolContext } from './tool-types.js';
@@ -34,7 +36,7 @@ describe('skills and mcp bridge tools', () => {
         installServer: async (input): Promise<{ ok: true; value: { name: string; targets: typeof input.targets; updatedConfigFiles: readonly string[] } }> => { installed.push(input); return ok({ name: input.name, targets: input.targets, updatedConfigFiles: ['/tmp/mcp.json'] }); },
       },
     }, { clientId: 'test', clientName: 'test' }, {
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
+      approvalExecutionPort: approvedPort,
     });
     const tools = registry.list();
     const names = tools.map((tool) => tool.name);
@@ -103,7 +105,7 @@ describe('skills and mcp bridge tools', () => {
     await expect(registry.invoke('policy_snapshot', {})).resolves.toMatchObject({
       structuredContent: { ready: true, policies: [expect.objectContaining({ id: 'session-start:ask-matt' }), expect.objectContaining({ id: 'auto:server:mock' })] },
     });
-    await expect(registry.invoke('mcp_call', { server: 'mock', tool: 'ping', arguments: {}, userConfirmed: true })).resolves.toMatchObject({
+    await expect(registry.invokeApproved('mcp_call', { server: 'mock', tool: 'ping', arguments: {}, userConfirmed: true }, 'ap-1')).resolves.toMatchObject({
       structuredContent: { content: [{ type: 'text', text: 'pong' }] },
     });
   });
@@ -122,16 +124,16 @@ describe('skills and mcp bridge tools', () => {
       close: async () => undefined,
     };
     const registry = new ToolRegistry({ extensions }, { clientId: 'output-budget', clientName: 'output-budget' }, {
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
+      approvalExecutionPort: approvedPort,
       diagnostic: (event): void => { diagnostics.push(event); },
       maxToolResultBytes: 2_048,
       maxMcpCallResultBytes: 1_024,
     });
 
-    await expect(registry.invoke('mcp_call', { server: 'mock', tool: 'small', arguments: {}, userConfirmed: true }))
+    await expect(registry.invokeApproved('mcp_call', { server: 'mock', tool: 'small', arguments: {}, userConfirmed: true }, 'ap-1'))
       .resolves.toMatchObject({ structuredContent: { content: [{ type: 'text', text: 'pong' }] } });
 
-    const child = await registry.invoke('mcp_call', { server: 'mock', tool: 'huge', arguments: {}, userConfirmed: true });
+    const child = await registry.invokeApproved('mcp_call', { server: 'mock', tool: 'huge', arguments: {}, userConfirmed: true }, 'ap-1');
     // The budget envelope is the result, so it must also be structured content:
     // MCP rejects a successful call whose tool declares an output schema and
     // sends none.
@@ -161,10 +163,10 @@ describe('skills and mcp bridge tools', () => {
       close: async () => undefined,
     };
     const registry = new ToolRegistry({ extensions }, { clientId: 'default-output-budget', clientName: 'default-output-budget' }, {
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
+      approvalExecutionPort: approvedPort,
     });
 
-    const child = await registry.invoke('mcp_call', { server: 'mock', tool: 'huge', arguments: {}, userConfirmed: true });
+    const child = await registry.invokeApproved('mcp_call', { server: 'mock', tool: 'huge', arguments: {}, userConfirmed: true }, 'ap-1');
     const childEnvelope = JSON.parse(child.content[0]?.type === 'text' ? child.content[0].text : '{}') as Record<string, unknown>;
     expect(childEnvelope).toMatchObject({ truncated: true, toolName: 'mcp_call', maxBytes: 256 * 1024 });
 
@@ -191,13 +193,13 @@ describe('skills and mcp bridge tools', () => {
       close: async () => undefined,
     };
     const registry = new ToolRegistry({ extensions }, { clientId: 'test', clientName: 'test' }, {
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
+      approvalExecutionPort: approvedPort,
     });
     const controller = new AbortController();
 
     await expect(registry.invoke('mcp_describe', { server: 'mock' }, undefined, controller.signal))
       .resolves.toMatchObject({ structuredContent: { server: 'mock', connected: true } });
-    await expect(registry.invoke('mcp_call', { server: 'mock', tool: 'ping', arguments: {}, userConfirmed: true }, undefined, controller.signal))
+    await expect(registry.invokeApproved('mcp_call', { server: 'mock', tool: 'ping', arguments: {}, userConfirmed: true }, 'ap-1', undefined, controller.signal))
       .resolves.toMatchObject({ structuredContent: { content: [] } });
 
     expect(observed).toHaveLength(2);

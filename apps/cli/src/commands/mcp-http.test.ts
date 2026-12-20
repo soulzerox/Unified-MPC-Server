@@ -100,32 +100,18 @@ describe('mcp http command', () => {
     expect(startup.state()).toEqual({ phase: 'degraded', error: 'owner socket is unavailable' });
   });
 
-  it('keeps the ChatGPT Web HTTP composition fail-closed even when a trusted host provider is supplied upstream', () => {
-    const hostMutationApprovalProvider = async (): Promise<boolean> => true;
+  it('preserves explicit Web HTTP options without injecting approval authority', () => {
     const webOptions = createWebMcpHttpServerOptions({
       port: 0,
       services: {},
       actor: { clientId: 'web-http-security', clientName: 'web-http-security' },
       allowedHostnames: ['mcp.example.com'],
-      hostMutationApprovalProvider,
     });
 
     expect(webOptions).not.toHaveProperty('hostMutationApprovalProvider');
+    expect(webOptions).not.toHaveProperty('approvalRequestCreationPort');
+    expect(webOptions).not.toHaveProperty('approvalExecutionPort');
     expect(webOptions.allowedHostnames).toEqual(['mcp.example.com']);
-  });
-
-  it('accepts only an explicitly brokered host approval provider for Web HTTP', () => {
-    const directProvider = async (): Promise<boolean> => true;
-    const brokerProvider = async (): Promise<boolean> => false;
-    const webOptions = createWebMcpHttpServerOptions({
-      port: 0,
-      services: {},
-      actor: { clientId: 'web-http-broker', clientName: 'web-http-broker' },
-      hostMutationApprovalProvider: directProvider,
-    }, brokerProvider);
-
-    expect(webOptions.hostMutationApprovalProvider).toBe(brokerProvider);
-    expect(webOptions.hostMutationApprovalProvider).not.toBe(directProvider);
   });
 
   it('gives an internal exception a stderr sink unless the caller supplied one (#766)', () => {
@@ -146,7 +132,7 @@ describe('mcp http command', () => {
     expect(withProvided.diagnostic).toBe(provided);
   });
 
-  it('resolves the configured workspace and strips trusted-host approval before starting HTTP', async () => {
+  it('resolves the configured workspace before starting HTTP', async () => {
     let startedWith: McpServerOptions | undefined;
     const starter: McpHttpServerStarter = {
       async start(options): Promise<McpHttpServerHandle> {
@@ -158,11 +144,10 @@ describe('mcp http command', () => {
     const result = await runMcpHttpCommand({
       workspaceReference: 'workspace-http-1',
       resolver: { resolve: async () => ok(workspace) },
-      createServerOptions: (selectedWorkspace) => ({
+      createServerOptions: (selectedWorkspace): McpServerOptions => ({
         port: 0,
         services: {},
         actor: { clientId: selectedWorkspace.id, clientName: 'unified-mpc-cli' },
-        hostMutationApprovalProvider: async (): Promise<boolean> => true,
       }),
       starter,
     });
@@ -170,6 +155,7 @@ describe('mcp http command', () => {
     expect(result.ok).toBe(true);
     expect(startedWith?.actor.clientId).toBe('workspace-http-1');
     expect(startedWith).not.toHaveProperty('hostMutationApprovalProvider');
+    expect(startedWith?.diagnostic).toBeTypeOf('function');
   });
 
   it('does not start when the workspace reference is invalid', async () => {

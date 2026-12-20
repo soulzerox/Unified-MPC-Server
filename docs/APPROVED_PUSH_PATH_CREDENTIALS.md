@@ -345,9 +345,10 @@ service cannot keep an abandoned secret past its TTL.
 ## 6. Trust model
 
 S2 does not upgrade the human gate. `userConfirmed: true` remains the caller's
-assertion of a chat approval (trust model B), the host exact-action dialog stays
-required in every built-in profile except Full Bypass, and Full Bypass still
-skips it. The receipt continues to bound *what* can be published; the lease and
+assertion of a chat approval (trust model B), broker-backed unified approval stays
+required in every built-in profile except Full Bypass (and fails closed without its
+configured broker), and Full Bypass still skips it. The receipt continues to bound
+*what* can be published; the lease and
 its fingerprint additionally bound *which host* may see a credential, for how
 long, and through which executable.
 

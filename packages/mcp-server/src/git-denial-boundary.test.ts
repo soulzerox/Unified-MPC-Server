@@ -10,9 +10,8 @@ describe('Git destructive deny boundary', () => {
     ['ambiguous checkout path', ['checkout', 'src/file.ts']],
     ['force branch rename', ['branch', '-M', 'old', 'existing']],
     ['force branch copy', ['branch', '-C', 'source', 'existing']],
-  ] as const)('denies confirmed %s before native approval and backend dispatch', async (_label, args) => {
+  ] as const)('denies confirmed %s before approval creation and backend dispatch', async (_label, args) => {
     let backendCalls = 0;
-    let approvalCalls = 0;
     const registry = new ToolRegistry({
       git: {
         async run(): Promise<ReturnType<typeof ok>> {
@@ -22,16 +21,11 @@ describe('Git destructive deny boundary', () => {
       } as McpApplicationServices['git'],
     }, actor, {
       activeWorkspaceScopeProvider: activeScope,
-      hostMutationApprovalProvider: async (): Promise<boolean> => {
-        approvalCalls += 1;
-        return true;
-      },
     });
 
     const response = await registry.invoke('git', { workspaceId: 'workspace-a', args, userConfirmed: true });
 
     expect(response).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
-    expect(approvalCalls).toBe(0);
     expect(backendCalls).toBe(0);
   });
 });

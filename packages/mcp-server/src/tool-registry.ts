@@ -61,7 +61,6 @@ import { ActivityTracker, describeStructuredResultDetail, summarizeStructuredRes
 import { recordableDeferredHandle, recordableDeferredSettlement, type DeferredHandleRecorder, type DeferredSettlementRecorder } from './deferred-handle-descriptor.js';
 import { ContextEngine } from './context-engine.js';
 import { ContextEconomyRuntime } from './context-economy.js';
-import { hasExplicitUserConfirmation } from './destructive-policy.js';
 import { isScopedAutoApprovalAllowed, type WorkspaceScope, type WorkspaceScopeUnavailable } from './destructive-scope.js';
 import { FilePageEngine } from './file-page-engine.js';
 import { IncrementalVerifier } from './incremental-verifier.js';
@@ -195,22 +194,20 @@ export interface ToolRegistryOptions {
   readonly activeWorkspaceScopeUnavailableProvider?: () => WorkspaceScopeUnavailable | null | Promise<WorkspaceScopeUnavailable | null>;
   /** @deprecated Compatibility alias for activeWorkspaceScopeProvider. */
   readonly activeProjectProvider?: () => WorkspaceScope | null;
-  /** Host-owned exact-action approval boundary, such as a native desktop confirmation dialog. */
-  readonly hostMutationApprovalProvider?: (request: HostMutationApprovalRequest) => boolean | Promise<boolean>;
   /**
    * #19 consume-side approval spend port (e.g. `ApprovalRequestService`).
-   * Opt-in: absent, `invokeApproved` fails closed and plain `invoke` is
-   * unchanged. Present, `invokeApproved` spends the approval once via this
-   * port before dispatch instead of accepting chat/host confirmation.
+   * Required for a governed action supplied with `approvalId`; absent, the
+   * call fails closed naming the approval broker configuration. `invokeApproved`
+   * spends the approval once via this port before dispatch.
    */
   readonly approvalExecutionPort?: ApprovalExecutionPort;
   /**
-   * #19 create-side seam (e.g. `ApprovalRequestService`). Opt-in: absent,
-   * ASK/host confirmation keeps the legacy chat/host flow. Present, a
-   * mutation needing chat/host confirmation (and lacking explicit chat
-   * confirmation) creates a pending approval at the exact-action point
-   * and returns `PERMISSION_REQUIRED` with the approval payload instead
-   * of executing or prompting the host.
+   * #19 create-side seam (e.g. `ApprovalRequestService`). Required for a
+   * governed mutation: a mutation needing confirmation creates a pending
+   * approval at the exact-action point and returns `PERMISSION_REQUIRED` with
+   * the approval payload instead of executing. Absent, a governed mutation
+   * fails closed naming the approval broker configuration; there is no
+   * native-prompt or chat-confirmation fallback.
    */
   readonly approvalRequestCreationPort?: ApprovalRequestCreationPort;
   /** Pending-approval lifetime for registry-created requests. Service-validated; invalid values fail closed at creation. */
@@ -250,14 +247,6 @@ export interface ToolRegistryOptions {
   readonly goalProcessAdmissionCost?: number;
 }
 
-export interface HostMutationApprovalScope {
-  readonly kind: 'automation_session';
-  /** Opaque parent-derived identity. Any session/workspace/resource/contract change must produce a different id. */
-  readonly id: string;
-  /** Human-readable scope shown by the trusted host before the session grant is created. */
-  readonly label: string;
-}
-
 export interface HostMutationApprovalRequest {
   readonly toolName: string;
   readonly mutationKind: MutationPolicyDecision['kind'];
@@ -269,8 +258,6 @@ export interface HostMutationApprovalRequest {
     readonly descriptorFingerprint: string;
     readonly catalogFingerprint?: string;
   };
-  /** Present only for non-destructive automation actions eligible for one informed trusted-session grant. */
-  readonly approvalScope?: HostMutationApprovalScope;
 }
 
 /**
@@ -448,7 +435,6 @@ export class ToolRegistry {
   private readonly activeWorkspaceScopesProvider: (() => Promise<readonly WorkspaceScope[]>) | undefined;
   private readonly activeWorkspaceScopeUnavailableProvider: (() => Promise<WorkspaceScopeUnavailable | null>) | undefined;
   private readonly enforceActiveWorkspaceScope: boolean;
-  private readonly hostMutationApprovalProvider: ToolRegistryOptions['hostMutationApprovalProvider'];
   private readonly approvalExecutionPort: ApprovalExecutionPort | undefined;
   private readonly approvalRequestCreationPort: ApprovalRequestCreationPort | undefined;
   private readonly approvalRequestTtlMs: number;
@@ -491,7 +477,6 @@ export class ToolRegistry {
       ? undefined
       : async (): Promise<WorkspaceScopeUnavailable | null> => options.activeWorkspaceScopeUnavailableProvider!();
     this.enforceActiveWorkspaceScope = options.activeWorkspaceScopesProvider !== undefined || options.activeWorkspaceScopeProvider !== undefined || options.activeProjectProvider !== undefined;
-    this.hostMutationApprovalProvider = options.hostMutationApprovalProvider;
     this.approvalExecutionPort = options.approvalExecutionPort;
     this.approvalRequestCreationPort = options.approvalRequestCreationPort;
     this.approvalRequestTtlMs = options.approvalRequestTtlMs ?? DEFAULT_TOOL_APPROVAL_REQUEST_TTL_MS;
@@ -616,8 +601,8 @@ export class ToolRegistry {
     this.describeBatchTool = describeBatchTool;
     const exposedBatchTools = batchTools({
       // Recursive batch children never create or spend approvals: each
-      // subcall keeps the legacy chat/host flow, so no orphan pending
-      // records are buried inside a batch result.
+      // subcall is covered only by the consumed exact batch manifest grant,
+      // so no orphan pending records are buried inside a batch result.
       invoke: (name, input, signal, grant, callId) => this.invokeInternal(
         name,
         input,
@@ -692,8 +677,8 @@ export class ToolRegistry {
   }
 
   /**
-   * #19 phase 3: when a chat/host confirmation substitution is actually
-   * required, execute only after the configured approval port spends
+   * #19 phase 3: when unified approval substitution is actually required,
+   * execute only after the configured approval port spends
    * `approvalId` once against the exact frozen action + derived attempt
    * scope. When no substitution is required (profile ALLOW, full bypass,
    * trusted internal, policy auto-approved), the approval is left unspent
@@ -750,7 +735,7 @@ export class ToolRegistry {
         batchGrantExpectedInput = input;
       }
       if (approvalId !== undefined && this.approvalExecutionPort === undefined) {
-        const message = 'Exact-action approval execution is unavailable; no approval port is configured';
+        const message = 'Exact-action approval execution is unavailable; configure the approval broker (UNIFIED_MPC_APPROVAL_BROKER_SOCKET) to consume an approval';
         const response = mapError(appError('PERMISSION_DENIED', message));
         await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
         return response;
@@ -875,8 +860,6 @@ export class ToolRegistry {
       const policyAllowsScopedDestructive = !fullBypass && mutationWorkspaceId !== undefined
         && isScopedAutoApprovalAllowed(tool.name, activeRoutedInput, mutationDecision, policy, activeWorkspaceScope);
       const trustedInternalMemoryRag = TRUSTED_INTERNAL_MEMORY_RAG_TOOLS.has(tool.name);
-      const hostApprovalRequired = !fullBypass && !trustedInternalMemoryRag
-        && requiresProfileMutationConfirmation(tool.name, mutationDecision, profile);
       const effectivePermission = permissionLevelForMutationDecision(mutationDecision);
       const permissionDecision = fullBypass || trustedInternalMemoryRag ? 'ALLOW' : this.permissionEngine.decide(profile, {
         action: 'mcp:' + tool.name,
@@ -885,30 +868,28 @@ export class ToolRegistry {
         target: tool.name,
         destructive: isDestructiveMutation(mutationDecision),
       });
-      const chatConfirmationRequired = permissionDecision !== 'DENY'
-        && !trustedInternalMemoryRag
+      // #19 §12 / slice 43/1: unified approval is the only security authority
+      // for a governed mutation. There is no native-prompt, chat-confirmation
+      // or `userConfirmed` fallback; Full Bypass is a separately configured
+      // runtime exception outside this protocol.
+      const governedApprovalRequired = !trustedInternalMemoryRag
         && !policyAllowsScopedDestructive
-        && (permissionDecision === 'ASK' || hostApprovalRequired);
-      if (chatConfirmationRequired && approvalId === undefined && this.approvalRequestCreationPort === undefined && !batchGrantAuthorized && !hasExplicitUserConfirmation(activeRoutedInput)) {
-        const message = `Mutation requires explicit user confirmation: ${mutationDecision.reason}. Ask the user in chat first, then retry with userConfirmed: true`;
-        const response = mapError(appError('PERMISSION_REQUIRED', message, true));
-        await this.activity.end(callId, 'PERMISSION_REQUIRED', Date.now() - started, message);
+        && (permissionDecision === 'ASK'
+          || (!fullBypass && requiresProfileMutationConfirmation(tool.name, mutationDecision, profile)));
+      // A profile DENY is never overridden by an approval or a batch grant.
+      if (permissionDecision === 'DENY') {
+        const message = 'MCP tool ' + tool.name + ' is denied by the active permission profile';
+        const response = mapError(appError('PERMISSION_DENIED', message));
+        await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
         return response;
       }
-      // A spent #19 approval may substitute ASK confirmation only; a profile
-      // DENY is never overridden by an approval.
-      const permissionApproved = permissionDecision === 'ALLOW'
-        || (approvalId !== undefined && permissionDecision === 'ASK')
-        || (batchGrantAuthorized && permissionDecision === 'ASK')
-        || (this.approvalRequestCreationPort !== undefined && approvalId === undefined && !approvalCreationSuppressed && permissionDecision === 'ASK')
-        || (permissionDecision === 'ASK' && (hasExplicitUserConfirmation(activeRoutedInput) || policyAllowsScopedDestructive));
-      if (!permissionApproved) {
-        const code = permissionDecision === 'DENY' ? 'PERMISSION_DENIED' : 'PERMISSION_REQUIRED';
-        const message = permissionDecision === 'DENY'
-          ? 'MCP tool ' + tool.name + ' is denied by the active permission profile'
-          : 'MCP tool ' + tool.name + ' requires permission approval';
-        const response = mapError(appError(code, message, permissionDecision === 'ASK'));
-        await this.activity.end(callId, code, Date.now() - started, message);
+      if (governedApprovalRequired && approvalId === undefined && !batchGrantAuthorized
+        && (approvalCreationSuppressed || this.approvalRequestCreationPort === undefined)) {
+        const message = approvalCreationSuppressed
+          ? `Batch child ${tool.name} requires a unified approval that only an exact batch manifest grant can supply; configure the approval broker (UNIFIED_MPC_APPROVAL_BROKER_SOCKET) to create a request`
+          : 'Unified approval creation is unavailable for this mutation; configure the approval broker (UNIFIED_MPC_APPROVAL_BROKER_SOCKET) to create a request';
+        const response = mapError(appError('PERMISSION_REQUIRED', message, true));
+        await this.activity.end(callId, 'PERMISSION_REQUIRED', Date.now() - started, message);
         return response;
       }
       if (tool.name === 'finish_goal' && isRecord(activeRoutedInput) && activeRoutedInput.status === 'completed') {
@@ -1013,7 +994,10 @@ export class ToolRegistry {
       // #19 §12: one exact `tool_batch` manifest is one governed action and
       // one approval request. Owned before the generic create point so a
       // batch never produces both a manifest request and a dispatcher-level
-      // `tool_batch` request for the raw input.
+      // `tool_batch` request for the raw input. Missing broker ports fail
+      // closed per child inside the dispatcher; structural batch validation
+      // stays with the approval-creation path so non-approval batches keep
+      // their per-child results.
       if (this.approvalRequestCreationPort !== undefined
         && approvalId === undefined
         && !approvalCreationSuppressed
@@ -1036,12 +1020,11 @@ export class ToolRegistry {
       // #19 create point: same post-preparation input the spend side
       // freezes, so a created fingerprint can match at spend time. Any
       // governed action needs a persisted request: explicit chat confirmation
-      // (`userConfirmed`) is human intent, never permission, so it cannot skip
-      // creation or fall through to the legacy host prompt. Creation refusal
-      // fails closed here in this call.
+      // or `userConfirmed` is human intent, never permission, so it cannot skip
+      // creation. Creation refusal fails closed here in this call.
       if (this.approvalRequestCreationPort !== undefined && approvalId === undefined && !approvalCreationSuppressed
         && tool.name !== 'tool_batch'
-        && chatConfirmationRequired) {
+        && governedApprovalRequired) {
         const facts = await this.collectApprovalFacts(tool.name, approvalExecutionInput, activeWorkspaceScope, mutationFenceWorkspaceId, goalLease?.goalId);
         const analysis = buildToolApprovalAnalysis({
           toolName: tool.name,
@@ -1121,52 +1104,6 @@ export class ToolRegistry {
         await this.activity.end(callId, 'PERMISSION_REQUIRED', Date.now() - started, message);
         return response;
       }
-      if (hostApprovalRequired && !policyAllowsScopedDestructive && approvalId === undefined && !batchGrantAuthorized) {
-        if (this.hostMutationApprovalProvider === undefined) {
-          const message = 'Host exact-action approval is unavailable for this mutation; use Desktop or a trusted host approval adapter';
-          const response = mapError(appError('PERMISSION_DENIED', message));
-          await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
-          return response;
-        }
-        const approvalScope = deriveHostAutomationApprovalScope(
-          tool.name,
-          approvalExecutionInput,
-          mutationDecision,
-          this.actor,
-          this.sessionId,
-          mutationFenceWorkspaceId,
-        );
-        let hostApproved = false;
-        try {
-          hostApproved = await this.hostMutationApprovalProvider({
-            toolName: tool.name,
-            mutationKind: mutationDecision.kind,
-            reason: mutationDecision.reason,
-            summary: summarizeMutationForApproval(tool.name, approvalExecutionInput, activeWorkspaceScope),
-            ...(mutationFenceWorkspaceId === undefined ? {} : { workspaceId: mutationFenceWorkspaceId }),
-            ...(activeWorkspaceScope === null ? {} : { workspaceRoot: activeWorkspaceScope.rootPath }),
-            ...(approvalScope === undefined ? {} : { approvalScope }),
-            ...(tool.name !== 'mcp_call' || !isRecord(approvalExecutionInput)
-              || typeof approvalExecutionInput.descriptorFingerprint !== 'string'
-              || typeof approvalExecutionInput.catalogFingerprint !== 'string'
-              ? {}
-              : {
-                  externalMcpContract: {
-                    descriptorFingerprint: approvalExecutionInput.descriptorFingerprint,
-                    catalogFingerprint: approvalExecutionInput.catalogFingerprint,
-                  },
-                }),
-          });
-        } catch {
-          hostApproved = false;
-        }
-        if (!hostApproved) {
-          const message = 'The host denied or could not verify exact-action approval for this mutation';
-          const response = mapError(appError('PERMISSION_DENIED', message));
-          await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
-          return response;
-        }
-      }
       // #19 spend point: after every registry validation above, before the
       // mutation fence and dispatch. Consumption is the authority and is
       // single-use — a refused spend executes nothing and burns nothing
@@ -1179,7 +1116,7 @@ export class ToolRegistry {
       if (tool.name === 'tool_batch' && approvalId !== undefined) {
         const port = this.approvalExecutionPort;
         if (port === undefined) {
-          const message = 'Exact-action approval execution is unavailable; no approval port is configured';
+          const message = 'Exact-action approval execution is unavailable; configure the approval broker (UNIFIED_MPC_APPROVAL_BROKER_SOCKET) to consume an approval';
           const response = mapError(appError('PERMISSION_DENIED', message));
           await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
           return response;
@@ -1281,17 +1218,13 @@ export class ToolRegistry {
           };
         }
       }
-      // Mirror the two prompt guards exactly: spend only when a prompt
-      // would actually have fired — chat confirmation still outstanding (or
-      // required to be persisted when a creation port is configured), or host
-      // approval required without scoped-policy auto-approval.
-      const approvalSubstitutionRequired = (chatConfirmationRequired
-        && (this.approvalRequestCreationPort !== undefined || !hasExplicitUserConfirmation(activeRoutedInput)))
-        || (hostApprovalRequired && !policyAllowsScopedDestructive);
+      // Spend exactly when the unified approval is substituting for the
+      // governed confirmation a plain call would have needed.
+      const approvalSubstitutionRequired = governedApprovalRequired;
       if (approvalId !== undefined && tool.name !== 'tool_batch' && approvalSubstitutionRequired) {
         const port = this.approvalExecutionPort;
         if (port === undefined) {
-          const message = 'Exact-action approval execution is unavailable; no approval port is configured';
+          const message = 'Exact-action approval execution is unavailable; configure the approval broker (UNIFIED_MPC_APPROVAL_BROKER_SOCKET) to consume an approval';
           const response = mapError(appError('PERMISSION_DENIED', message));
           await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
           return response;
@@ -1518,9 +1451,9 @@ export class ToolRegistry {
       this.activity.updateTarget(callId, resolvedTargetSummary);
       const invocationAuthorization = createInvocationAuthorization({
         fullBypass,
-        hostApprovalRequired,
+        governedApprovalRequired,
         policyAllowsScopedDestructive,
-        explicitUserConfirmation: hasExplicitUserConfirmation(activeRoutedInput) || approvalConsumed || batchGrantAuthorized,
+        approvedUnifiedAction: approvalConsumed || batchGrantAuthorized,
       });
       // A durable task started under a rolling goal keeps the goal and the
       // generation it was started under, so a later reader can tell task
@@ -1839,8 +1772,6 @@ export class ToolRegistry {
       const policyAllowsScopedDestructive = !params.fullBypass && childWorkspaceId !== undefined
         && isScopedAutoApprovalAllowed(call.tool, childInput, decision, policy, childWorkspaceScope);
       const trustedInternalMemoryRag = TRUSTED_INTERNAL_MEMORY_RAG_TOOLS.has(call.tool);
-      const hostApprovalRequired = !params.fullBypass && !trustedInternalMemoryRag
-        && requiresProfileMutationConfirmation(call.tool, decision, params.profile);
       const effectivePermission = permissionLevelForMutationDecision(decision);
       const permissionDecision = params.fullBypass || trustedInternalMemoryRag ? 'ALLOW' : this.permissionEngine.decide(params.profile, {
         action: 'mcp:' + call.tool,
@@ -1854,7 +1785,8 @@ export class ToolRegistry {
       }
       const childConfirmationRequired = !trustedInternalMemoryRag
         && !policyAllowsScopedDestructive
-        && (permissionDecision === 'ASK' || hostApprovalRequired);
+        && (permissionDecision === 'ASK'
+          || (!params.fullBypass && requiresProfileMutationConfirmation(call.tool, decision, params.profile)));
       if (childConfirmationRequired) {
         needsApproval = true;
         askingCount += 1;
@@ -1953,6 +1885,12 @@ export class ToolRegistry {
     // an all-ALLOW batch runs unchanged and must not be refused for a target
     // state that no approval record would bind.
     if (!needsApproval) return undefined;
+    if (this.approvalRequestCreationPort === undefined) {
+      return refusal(
+        'PERMISSION_REQUIRED',
+        'Unified approval creation is unavailable for this batch; configure the approval broker (UNIFIED_MPC_APPROVAL_BROKER_SOCKET) to create a request',
+      );
+    }
     for (const child of approvedOnlyChildren) {
       const childTargetState = await computeTargetStateDigest({
         toolName: child.toolName,
@@ -4478,51 +4416,6 @@ function unstagedRecoveryPaths(input: unknown): readonly string[] {
     .map((entry) => entry.trim());
 }
 
-const NATIVE_AUTOMATION_APPROVAL_TOOLS = new Set([
-  'dom_cdp', 'computer_use', 'accessibility', 'input_event', 'ui_target_action',
-]);
-
-function deriveHostAutomationApprovalScope(
-  toolName: string,
-  input: unknown,
-  mutationDecision: MutationPolicyDecision,
-  actor: FileActor,
-  sessionId: string | undefined,
-  workspaceId: string | undefined,
-): HostMutationApprovalScope | undefined {
-  if (mutationDecision.kind !== 'opaque_mutation' || !isRecord(input)) return undefined;
-  const subject = sessionId ?? actor.sessionId;
-  if (subject === undefined || subject.trim().length === 0) return undefined;
-  let resource: string;
-  let label: string;
-
-  if (toolName === 'mcp_call') {
-    const server = readTrimmedString(input.server)?.toLowerCase();
-    const descriptorFingerprint = readTrimmedString(input.descriptorFingerprint);
-    const catalogFingerprint = readTrimmedString(input.catalogFingerprint);
-    if (server !== 'playwright' || descriptorFingerprint === undefined || catalogFingerprint === undefined) return undefined;
-    resource = `mcp:${server}:${descriptorFingerprint}:${catalogFingerprint}`;
-    label = `Playwright automation${workspaceId === undefined ? '' : ` in ${workspaceId}`}`;
-  } else {
-    if (!NATIVE_AUTOMATION_APPROVAL_TOOLS.has(toolName)) return undefined;
-    resource = `native:${toolName}`;
-    label = `${toolName} automation${workspaceId === undefined ? '' : ` in ${workspaceId}`}`;
-  }
-
-  const id = [
-    'automation-session-v1',
-    actor.clientId,
-    subject,
-    workspaceId ?? '-',
-    resource,
-  ].join('|');
-  return {
-    kind: 'automation_session',
-    id,
-    label,
-  };
-}
-
 function readGoalLeaseProof(input: unknown): GoalLeaseProof | undefined {
   if (!isRecord(input) || input.goalLease === undefined) return undefined;
   const parsed = goalLeaseProofSchema.safeParse(input.goalLease);
@@ -4995,9 +4888,9 @@ export const ALWAYS_CONFIRM_MUTATION_TOOLS: ReadonlySet<string> = new Set([
   'audio', 'screen_record', 'publish_approve', 'git_publish',
 ]);
 
-// Issue #297: the publish pair is a human gate, not an ordinary execute. It asks
-// for host exact-action approval in every built-in profile, including the ones
-// whose EXECUTE default is ALLOW, so the documented "host dialog except Full
+// Issue #297: the publish pair is a human gate, not an ordinary execute. It
+// requires unified approval in every built-in profile, including the ones whose
+// EXECUTE default is ALLOW, so the documented "unified approval except Full
 // Bypass" promise holds for both tools.
 const ALWAYS_CONFIRM_IN_EVERY_PROFILE = new Set(['publish_approve', 'git_publish']);
 
@@ -5020,15 +4913,15 @@ function requiresProfileMutationConfirmation(toolName: string, decision: Mutatio
 
 function createInvocationAuthorization(input: {
   readonly fullBypass: boolean;
-  readonly hostApprovalRequired: boolean;
+  readonly governedApprovalRequired: boolean;
   readonly policyAllowsScopedDestructive: boolean;
-  readonly explicitUserConfirmation: boolean;
+  readonly approvedUnifiedAction: boolean;
 }): InvocationAuthorization {
   let source: InvocationAuthorizationSource = 'profile';
   if (input.fullBypass) source = 'full_bypass';
   else if (input.policyAllowsScopedDestructive) source = 'scoped_policy';
-  else if (input.hostApprovalRequired) source = 'host_approval';
-  else if (input.explicitUserConfirmation) source = 'explicit_user';
+  else if (input.governedApprovalRequired) source = 'governed_approval';
+  else if (input.approvedUnifiedAction) source = 'explicit_user';
   return {
     mode: input.fullBypass ? 'full_bypass' : 'standard',
     applicationApproved: true,

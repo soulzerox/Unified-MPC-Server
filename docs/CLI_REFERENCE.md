@@ -1252,8 +1252,9 @@ socket path installs the broker-backed create port (it only records pending
 requests) and the broker-backed execution port (it runs the caller-side
 goal-liveness fence, then sends the broker's single-use `consume` before the
 frozen action executes). Without that variable every `invokeApproved` call keeps
-refusing with "no approval port is configured", so recording a decision on an
-unconfigured runtime still executes nothing.
+refusing because the execution port is unavailable and names
+`UNIFIED_MPC_APPROVAL_BROKER_SOCKET`, so recording a decision on an unconfigured
+runtime still executes nothing.
 
 ### `unified-mpc approvals list`
 Prints each pending request with the same plain-language presentation the agent

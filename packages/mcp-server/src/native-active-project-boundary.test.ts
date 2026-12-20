@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { CAPABILITY_ACTIVE_WORKSPACE_ROOT_METADATA_KEY } from '@unified-mpc/capabilities';
 import { ok } from '@unified-mpc/domain';
-import { ToolRegistry, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
+import { ToolRegistry, type ApprovalExecutionPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 
 const actor = { clientId: 'native-active-project-test', clientName: 'native active project test' };
 const activeScope: WorkspaceScope = { workspaceId: 'workspace-a', rootPath: 'E:\\project-a' };
-const approveMutation = async (): Promise<boolean> => true;
+const approvedPort: ApprovalExecutionPort = { async executeApproved() { return { ok: true }; } };
 
 function registryWithCalls(calls: unknown[]): ToolRegistry {
   return new ToolRegistry({
@@ -34,7 +34,7 @@ function registryWithCalls(calls: unknown[]): ToolRegistry {
     },
   }, actor, {
     activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => activeScope,
-    hostMutationApprovalProvider: approveMutation,
+    approvalExecutionPort: approvedPort,
   });
 }
 
@@ -47,7 +47,7 @@ describe('native Active Project boundary', () => {
     const calls: unknown[] = [];
     const registry = registryWithCalls(calls);
 
-    const response = await registry.invoke(tool, input);
+    const response = await registry.invokeApproved(tool, input, 'ap-1');
 
     expect(response.isError).not.toBe(true);
     expect(calls).toHaveLength(1);

@@ -82,7 +82,6 @@ describe('Codex review flow', () => {
     const registry = new ToolRegistry(services, actor, {
       codexToolsEnabled: true,
       activeWorkspaceScopeProvider: async (): Promise<{ workspaceId: string; rootPath: string }> => ({ workspaceId, rootPath: fixtureRoot }),
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
     });
 
     try {

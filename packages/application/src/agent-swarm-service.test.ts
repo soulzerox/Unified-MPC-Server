@@ -17,7 +17,7 @@ const authorization: InvocationAuthorization = {
   mode: 'standard',
   applicationApproved: true,
   bypassApplicationAuthorization: false,
-  source: 'host_approval',
+  source: 'governed_approval',
 };
 
 function managed(codexTaskId: string, state: ManagedProcess['state'] = 'running'): ManagedProcess {

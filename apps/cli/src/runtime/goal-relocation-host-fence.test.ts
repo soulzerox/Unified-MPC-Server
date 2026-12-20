@@ -56,7 +56,7 @@ describe('first-party Goal relocation Host Approval fence #298', () => {
     });
     expect(requests[1]).toMatchObject({ toolName: 'goal_workspace_relocate' });
     expect(requests[0]?.summary).toContain('goal-original -> goal-clean');
-    expect(requests.every(approval => approval.approvalScope === undefined)).toBe(true);
+    expect(requests.every(approval => !('approvalScope' in approval))).toBe(true);
   });
 
   it('does not execute a denied action or an action whose authenticated actor changed while awaiting consent', async () => {

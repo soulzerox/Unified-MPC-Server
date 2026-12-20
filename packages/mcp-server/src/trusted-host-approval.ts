@@ -1,8 +1,4 @@
 import { spawn } from 'node:child_process';
-import { createReadStream, createWriteStream } from 'node:fs';
-import { createInterface } from 'node:readline/promises';
-import type { HostMutationApprovalRequest } from './tool-registry.js';
-import { startCrossClientHostApprovalWorker, type CrossClientHostApprovalWorker } from './cross-client-host-approval.js';
 
 const DEFAULT_APPROVAL_TIMEOUT_MS = 5 * 60_000;
 const MAX_COMMAND_STDOUT_BYTES = 4_096;
@@ -41,22 +37,6 @@ export interface HostApprovalCommandResult {
   readonly status: HostApprovalCommandStatus;
 }
 
-export interface TrustedHostMutationApprovalOptions {
-  readonly platform?: NodeJS.Platform;
-  readonly environment?: NodeJS.ProcessEnv;
-  readonly runCommand?: (request: HostApprovalCommandRequest) => Promise<HostApprovalCommandResult>;
-  readonly ttyPrompt?: (message: string, platform: NodeJS.Platform) => Promise<boolean | null>;
-  readonly timeoutMs?: number;
-  /** When set, this trusted local adapter also services cross-client approval requests from the shared local broker. */
-  readonly brokerDirectory?: string;
-  /** Injectable worker factory for lifecycle tests and alternate trusted host compositions. */
-  readonly startBrokerWorker?: typeof startCrossClientHostApprovalWorker;
-}
-
-export type TrustedHostMutationApprovalProvider = ((request: HostMutationApprovalRequest) => Promise<boolean>) & {
-  close(): Promise<void>;
-};
-
 export type NativeApprovalDialogResult = 'approved' | 'denied' | 'unavailable';
 
 export interface NativeApprovalDialogOptions {
@@ -75,6 +55,10 @@ export interface NativeApprovalDialogOptions {
  * is caller-supplied, so a caller controlling its own display/compositor can
  * still satisfy it. An explicit denial and an unavailable desktop both refuse
  * without falling through.
+ *
+ * #19 slice 43/1: this is a presentation helper only. It returns an intent, not
+ * a grant; the broker owns the operator secret, record revalidation and the
+ * state transition, and no host provider decides a governed mutation.
  */
 export async function requestNativeApprovalDialog(
   message: string,
@@ -95,97 +79,6 @@ export async function requestNativeApprovalDialog(
   }
 }
 
-export function formatHostMutationApprovalMessage(request: HostMutationApprovalRequest): string {
-  const lines = [
-    'Unified MPC exact-action approval',
-    '',
-    `Tool: ${request.toolName}`,
-    `Mutation: ${request.mutationKind}`,
-    `Reason: ${request.reason}`,
-    `Exact action: ${request.summary}`,
-  ];
-
-  if (request.workspaceId !== undefined) lines.push(`Workspace ID: ${request.workspaceId}`);
-  if (request.workspaceRoot !== undefined) lines.push(`Workspace root: ${request.workspaceRoot}`);
-  if (request.externalMcpContract !== undefined) {
-    lines.push(`Child descriptor fingerprint: ${request.externalMcpContract.descriptorFingerprint}`);
-    if (request.externalMcpContract.catalogFingerprint !== undefined) {
-      lines.push(`Child catalog fingerprint: ${request.externalMcpContract.catalogFingerprint}`);
-    }
-  }
-  if (request.approvalScope !== undefined) {
-    lines.push(
-      '',
-      `Automation session: ${request.approvalScope.label}`,
-      'One approval covers matching non-destructive automation actions for the remainder of this trusted host session, with no time or action-count limit.',
-      'A new approval is required if the session, workspace, automation resource, or child contract changes, or if an action is destructive.',
-    );
-  }
-
-  lines.push('', request.approvalScope === undefined
-    ? 'Approve only if this exact action is expected.'
-    : 'Approve only if this automation session scope and its first exact action are expected.');
-  return lines.join('\n');
-}
-
-export function createTrustedHostMutationApprovalProvider(
-  options: TrustedHostMutationApprovalOptions = {},
-): TrustedHostMutationApprovalProvider {
-  const platform = options.platform ?? process.platform;
-  const environment = options.environment ?? process.env;
-  const runCommand = options.runCommand ?? defaultRunApprovalCommand;
-  const ttyPrompt = options.ttyPrompt ?? defaultTtyPrompt;
-  const timeoutMs = normalizeTimeout(options.timeoutMs);
-  const sessionGrants = new Set<string>();
-  let queue: Promise<void> = Promise.resolve();
-  let closed = false;
-  let brokerWorker: CrossClientHostApprovalWorker | undefined;
-
-  const provider = (async (request: HostMutationApprovalRequest): Promise<boolean> => {
-    if (closed) return false;
-    const execute = async (): Promise<boolean> => {
-      try {
-        if (closed) return false;
-        const scope = request.approvalScope;
-        if (scope !== undefined && sessionGrants.has(scope.id)) return true;
-        const approved = await requestTrustedApproval(request, {
-          platform,
-          environment,
-          runCommand,
-          ttyPrompt,
-          timeoutMs,
-          confirmLabel: 'Approve',
-          cancelLabel: 'Deny',
-        });
-        if (closed) return false;
-        if (approved && scope !== undefined) sessionGrants.add(scope.id);
-        return approved;
-      } catch {
-        return false;
-      }
-    };
-
-    const current = queue.then(execute, execute);
-    queue = current.then(() => undefined, () => undefined);
-    return current;
-  }) as TrustedHostMutationApprovalProvider;
-
-  provider.close = async (): Promise<void> => {
-    if (closed) return;
-    closed = true;
-    sessionGrants.clear();
-    const worker = brokerWorker;
-    brokerWorker = undefined;
-    await worker?.close();
-  };
-
-  if (options.brokerDirectory !== undefined) {
-    const startBrokerWorker = options.startBrokerWorker ?? startCrossClientHostApprovalWorker;
-    brokerWorker = startBrokerWorker({ directory: options.brokerDirectory, provider });
-  }
-  return provider;
-}
-
 interface ResolvedGuiApprovalOptions {
   readonly platform: NodeJS.Platform;
   readonly environment: NodeJS.ProcessEnv;
@@ -193,22 +86,6 @@ interface ResolvedGuiApprovalOptions {
   readonly timeoutMs: number;
   readonly confirmLabel: string;
   readonly cancelLabel: string;
-}
-
-interface ResolvedApprovalOptions extends ResolvedGuiApprovalOptions {
-  readonly ttyPrompt: (message: string, platform: NodeJS.Platform) => Promise<boolean | null>;
-}
-
-async function requestTrustedApproval(
-  request: HostMutationApprovalRequest,
-  options: ResolvedApprovalOptions,
-): Promise<boolean> {
-  const message = formatHostMutationApprovalMessage(request);
-  const guiResult = await requestGuiApproval(message, options);
-  if (guiResult !== null) return guiResult;
-
-  const ttyResult = await options.ttyPrompt(message, options.platform);
-  return ttyResult === true;
 }
 
 async function requestGuiApproval(
@@ -413,42 +290,6 @@ async function defaultRunApprovalCommand(request: HostApprovalCommandRequest): P
       settle({ status: code === 0 ? 'approved' : 'denied' });
     });
   });
-}
-
-async function defaultTtyPrompt(message: string, platform: NodeJS.Platform): Promise<boolean | null> {
-  const inputPath = platform === 'win32' ? 'CONIN$' : '/dev/tty';
-  const outputPath = platform === 'win32' ? 'CONOUT$' : '/dev/tty';
-  const input = createReadStream(inputPath, { encoding: 'utf8' });
-  const output = createWriteStream(outputPath, { encoding: 'utf8' });
-
-  const streamReady = await new Promise<boolean>((resolve) => {
-    let resolved = false;
-    const finish = (value: boolean): void => {
-      if (resolved) return;
-      resolved = true;
-      resolve(value);
-    };
-    input.once('open', () => finish(true));
-    input.once('error', () => finish(false));
-    output.once('error', () => finish(false));
-  });
-  if (!streamReady) {
-    input.destroy();
-    output.destroy();
-    return null;
-  }
-
-  const rl = createInterface({ input, output, terminal: true });
-  try {
-    const answer = await rl.question(`${message}\n\nType APPROVE to continue, or anything else to deny: `);
-    return answer.trim() === 'APPROVE';
-  } catch {
-    return null;
-  } finally {
-    rl.close();
-    input.destroy();
-    output.end();
-  }
 }
 
 function isMissingExecutable(error: unknown): boolean {

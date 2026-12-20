@@ -10,7 +10,7 @@ import { RunBudgetGuard, type RunBudgetContext } from './run-budget.js';
 import { registerTasksProtocol } from './tasks-protocol.js';
 import { MODERN_TASKS_EXTENSION_ID } from './modern-tasks-protocol.js';
 import { registerModernTasksProtocol } from './modern-tasks-wire.js';
-import { ToolRegistry, type ActiveProjectScope, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type AuthorizationMode, type HostMutationApprovalRequest, type McpApplicationServices, type WorkspaceScope, type WorkspaceScopeUnavailable } from './tool-registry.js';
+import { ToolRegistry, type ActiveProjectScope, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type AuthorizationMode, type McpApplicationServices, type WorkspaceScope, type WorkspaceScopeUnavailable } from './tool-registry.js';
 import type { SetOfMarksObservationStore } from './set-of-marks-service.js';
 import { BUNDLED_PONYTAIL_SKILL_ID, PonytailActivationLedger } from './ponytail-runtime.js';
 import { HarnessActivationLedger } from './harness-runtime.js';
@@ -55,23 +55,23 @@ export interface McpServerOptions {
   /** Host-owned active project set. The first scope is the primary/default workspace. */
   readonly activeWorkspaceScopesProvider?: () => readonly WorkspaceScope[] | Promise<readonly WorkspaceScope[]>;
   /**
-   * #19 create-side approval port. Opt-in: absent keeps the legacy chat/host
-   * flow; present, a mutation that would need confirmation creates a pending
-   * approval and returns `PERMISSION_REQUIRED` instead of executing. Hosts
-   * pass the broker-backed port only when an approval broker socket is
-   * configured. The execution port is forwarded only when explicitly provided
-   * under the same absolute-socket gate.
+   * #19 create-side approval port. Opt-in to the separate-uid broker: present,
+   * a governed mutation creates a pending approval and returns
+   * `PERMISSION_REQUIRED` instead of executing. Absent, a governed mutation
+   * fails closed naming the broker configuration; there is no native-prompt
+   * or chat-confirmation fallback. Hosts pass the broker-backed port only when
+   * an approval broker socket is configured. The execution port is forwarded
+   * only when explicitly provided under the same absolute-socket gate.
    */
   readonly approvalRequestCreationPort?: ApprovalRequestCreationPort;
   /**
    * #19 consume-side approval port. Opt-in: a stdio/HTTP runtime installs the
    * broker-backed port only when `UNIFIED_MPC_APPROVAL_BROKER_SOCKET` names an
-   * absolute path; absent keeps every `invokeApproved` refusal.
+   * absolute path; absent fails closed naming the broker configuration.
    */
   readonly approvalExecutionPort?: ApprovalExecutionPort;
   /** Why no usable active scope exists, when the host can tell the causes apart (#428). */
   readonly activeWorkspaceScopeUnavailableProvider?: () => WorkspaceScopeUnavailable | null | Promise<WorkspaceScopeUnavailable | null>;
-  readonly hostMutationApprovalProvider?: (request: HostMutationApprovalRequest) => boolean | Promise<boolean>;
   /** @deprecated Request-selected workspace lookup is not an authorization boundary. */
   readonly workspaceScopeResolver?: (workspaceId: string) => WorkspaceScope | null | Promise<WorkspaceScope | null>;
   /** @deprecated Compatibility alias for activeWorkspaceScopeProvider. */
@@ -135,7 +135,6 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     ...(options.approvalRequestCreationPort === undefined ? {} : { approvalRequestCreationPort: options.approvalRequestCreationPort }),
     ...(options.approvalExecutionPort === undefined ? {} : { approvalExecutionPort: options.approvalExecutionPort }),
     ...(options.activeWorkspaceScopeUnavailableProvider === undefined ? {} : { activeWorkspaceScopeUnavailableProvider: options.activeWorkspaceScopeUnavailableProvider }),
-    ...(options.hostMutationApprovalProvider === undefined ? {} : { hostMutationApprovalProvider: options.hostMutationApprovalProvider }),
     ...(options.workspaceScopeResolver === undefined ? {} : { workspaceScopeResolver: options.workspaceScopeResolver }),
     ...(options.activeProjectProvider === undefined ? {} : { activeProjectProvider: options.activeProjectProvider }),
     ...(options.codexToolsEnabled === undefined ? {} : { codexToolsEnabled: options.codexToolsEnabled }),

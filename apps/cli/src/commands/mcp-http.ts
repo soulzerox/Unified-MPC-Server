@@ -114,14 +114,12 @@ export async function startMcpHttpBeforeProviderWithGeneration(
   return startup;
 }
 
-export type WebMcpHttpServerOptions = Omit<McpHttpServerOptions, 'hostMutationApprovalProvider'> & {
-  readonly hostMutationApprovalProvider?: NonNullable<McpHttpServerOptions['hostMutationApprovalProvider']>;
-};
+export type WebMcpHttpServerOptions = McpHttpServerOptions;
 
 /**
- * Web never inherits a direct trusted-host adapter from its upstream runtime.
- * A broker provider must be supplied explicitly through the second argument so
- * remote Web calls can only reach a separately connected trusted local worker.
+ * #19 slice 43/1: Web never inherits any host approval authority from its
+ * upstream runtime; the unified broker-backed approval ports are the only
+ * authority and they are wired by the caller on the options themselves.
  *
  * #766: an internal exception is redacted into a generic `INTERNAL_ERROR`
  * before it reaches the client, so the reason only survives through the
@@ -130,17 +128,11 @@ export type WebMcpHttpServerOptions = Omit<McpHttpServerOptions, 'hostMutationAp
  */
 export function createWebMcpHttpServerOptions(
   options: McpHttpServerOptions,
-  brokeredHostMutationApprovalProvider?: McpHttpServerOptions['hostMutationApprovalProvider'],
 ): WebMcpHttpServerOptions {
-  const { hostMutationApprovalProvider, ...webOptions } = options;
-  void hostMutationApprovalProvider;
-  const diagnosed: McpHttpServerOptions = {
-    ...webOptions,
-    diagnostic: webOptions.diagnostic ?? createStderrDiagnosticSink({ label: 'Unified-MPC MCP HTTP' }),
+  return {
+    ...options,
+    diagnostic: options.diagnostic ?? createStderrDiagnosticSink({ label: 'Unified-MPC MCP HTTP' }),
   };
-  return brokeredHostMutationApprovalProvider === undefined
-    ? diagnosed
-    : { ...diagnosed, hostMutationApprovalProvider: brokeredHostMutationApprovalProvider };
 }
 
 /**

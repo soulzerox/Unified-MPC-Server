@@ -1,22 +1,23 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { ok } from '@unified-mpc/domain';
 import { permissionProfiles, type PermissionProfile } from '@unified-mpc/permissions';
 import { DEFAULT_DESTRUCTIVE_AUTO_APPROVAL_POLICY, type DestructiveAutoApprovalPolicy } from '@unified-mpc/shared';
-import { ToolRegistry, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
+import { ToolRegistry, type ApprovalExecutionPort, type CreateApprovalRequestInput, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 
 const actor = { clientId: 'host-approval', clientName: 'host-approval-test' };
 const activeScope = async (): Promise<WorkspaceScope | null> => ({ workspaceId: 'workspace-a', rootPath: path.resolve(tmpdir(), 'unified-mpc-approval-fixture') });
 const balancedProfile = (): PermissionProfile => permissionProfiles.balanced;
+const approvedPort: ApprovalExecutionPort = { async executeApproved(): Promise<{ ok: true }> { return { ok: true }; } };
 
-describe('mandatory independent host approval', () => {
+describe('unified approval authority boundary', () => {
   it.each([
     ['write_file overwrite', 'write_file', { workspaceId: 'workspace-a', path: 'existing.txt', content: 'next', overwriteExisting: true, userConfirmed: true }],
     ['codex_run', 'codex_run', { workspaceId: 'workspace-a', instruction: 'edit the project', userConfirmed: true }],
     ['agent_swarm_run start', 'agent_swarm_run', { operation: 'start', workspaceId: 'workspace-a', idempotencyKey: '22222222-2222-4222-8222-222222222222', accessMode: 'read_only', tasks: [{ id: 'inspect', prompt: 'Inspect only.' }], userConfirmed: true }],
     ['mcp_call', 'mcp_call', { server: 'child', tool: 'write', arguments: { path: 'x' }, userConfirmed: true }],
-  ] as const)('denies %s when no trusted host approval provider exists', async (_label, tool, input) => {
+  ] as const)('fails %s closed when no unified approval creation port is configured', async (_label, tool, input) => {
     const calls: string[] = [];
     const registry = new ToolRegistry(servicesWithCalls(calls), actor, {
       activeWorkspaceScopeProvider: activeScope,
@@ -28,7 +29,7 @@ describe('mandatory independent host approval', () => {
 
     expect(response).toMatchObject({
       isError: true,
-      structuredContent: { error: { code: 'PERMISSION_DENIED', message: expect.stringContaining('Host exact-action approval') } },
+      structuredContent: { error: { code: 'PERMISSION_REQUIRED', message: expect.stringContaining('UNIFIED_MPC_APPROVAL_BROKER_SOCKET') } },
     });
     expect(calls).toEqual([]);
   });
@@ -36,13 +37,18 @@ describe('mandatory independent host approval', () => {
   it.each([
     ['shell inline Node editor', 'shell', { workspaceId: 'workspace-a', operation: 'run', executable: 'node.exe', arguments: ['-e', "const fs=require('fs'); const p='src/a.ts'; fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace('a', 'b'))"] }],
     ['process_start inline PowerShell editor', 'process_start', { workspaceId: 'workspace-a', executable: 'powershell.exe', args: ['-NoProfile', '-Command', "Set-Content -LiteralPath 'src/a.ts' -Value 'next'"] }],
-  ] as const)('rejects misrouted text editor %s before native approval is requested', async (_label, tool, input) => {
+  ] as const)('rejects misrouted text editor %s before unified approval is requested', async (_label, tool, input) => {
     const calls: string[] = [];
-    const approvals: string[] = [];
+    const created: CreateApprovalRequestInput[] = [];
     const registry = new ToolRegistry(servicesWithCalls(calls), actor, {
       activeWorkspaceScopeProvider: activeScope,
       profileProvider: balancedProfile,
-      hostMutationApprovalProvider: async (): Promise<boolean> => { approvals.push(tool); return true; },
+      approvalRequestCreationPort: {
+        async requestApproval(request): Promise<{ approvalId: string; actionFingerprint: string }> {
+          created.push(request);
+          return { approvalId: 'ap-1', actionFingerprint: `sha256:${'a'.repeat(64)}` };
+        },
+      },
     });
 
     const response = await registry.invoke(tool, input);
@@ -51,14 +57,14 @@ describe('mandatory independent host approval', () => {
       isError: true,
       structuredContent: { error: { code: 'PERMISSION_DENIED', message: expect.stringContaining('Use edit_file') } },
     });
-    expect(approvals).toEqual([]);
+    expect(created).toEqual([]);
     expect(calls).toEqual([]);
   });
 
   it.each([
     ['process_start', 'process_start', { workspaceId: 'workspace-a', executable: 'node.exe', args: ['script.js'] }],
     ['shell real run', 'shell', { workspaceId: 'workspace-a', operation: 'run', executable: 'node.exe', arguments: ['script.js'] }],
-  ] as const)('allows ordinary %s without a native host approval provider', async (_label, tool, input) => {
+  ] as const)('allows ordinary %s without unified approval', async (_label, tool, input) => {
     const calls: string[] = [];
     const registry = new ToolRegistry(servicesWithCalls(calls), actor, { activeWorkspaceScopeProvider: activeScope, profileProvider: balancedProfile });
     const response = await registry.invoke(tool, input);
@@ -66,9 +72,9 @@ describe('mandatory independent host approval', () => {
     expect(calls).toEqual([tool]);
   });
 
-  it('uses curated Thai-RAG recall and remember without native host approval or caller-managed fingerprints', async () => {
+  it('uses curated Thai-RAG recall and remember without approval or caller-managed fingerprints', async () => {
     const nativeCalls: Array<{ tool: string; arguments: Readonly<Record<string, unknown>> }> = [];
-    const approvals: string[] = [];
+    const created: CreateApprovalRequestInput[] = [];
     const services = servicesWithCalls([]);
     services.thaiRag = {
       health: async (): Promise<ReturnType<typeof ok>> => ok({ providerId: 'thai-rag', state: 'ready', embeddingIndexGeneration: 1 }),
@@ -80,7 +86,12 @@ describe('mandatory independent host approval', () => {
     const registry = new ToolRegistry(services, actor, {
       activeWorkspaceScopeProvider: activeScope,
       profileProvider: (): PermissionProfile => permissionProfiles.safe,
-      hostMutationApprovalProvider: async (request): Promise<boolean> => { approvals.push(request.toolName); return false; },
+      approvalRequestCreationPort: {
+        async requestApproval(request): Promise<{ approvalId: string; actionFingerprint: string }> {
+          created.push(request);
+          return { approvalId: 'ap-1', actionFingerprint: `sha256:${'a'.repeat(64)}` };
+        },
+      },
     });
 
     const recalled = await registry.invoke('rag_recall', { workspaceId: 'workspace-a', query: 'architecture decision', category: 'decision', limit: 5 });
@@ -88,7 +99,7 @@ describe('mandatory independent host approval', () => {
 
     expect(recalled.isError).not.toBe(true);
     expect(remembered.isError).not.toBe(true);
-    expect(approvals).toEqual([]);
+    expect(created).toEqual([]);
     expect(nativeCalls).toEqual([
       { tool: 'recall', arguments: { query: 'architecture decision', category: 'decision', workspace_id: 'workspace-a', limit: 5 } },
       { tool: 'remember', arguments: { content: 'Prefer native curated RAG operations.', category: 'decision', workspace_id: 'workspace-a' } },
@@ -108,10 +119,10 @@ describe('mandatory independent host approval', () => {
     const registry = new ToolRegistry(services, actor, {
       activeWorkspaceScopeProvider: activeScope,
       profileProvider: balancedProfile,
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
+      approvalExecutionPort: approvedPort,
     });
 
-    const result = await registry.invoke('rag_forget', { workspaceId: 'workspace-a', memoryId: 'memory-1', userConfirmed: true });
+    const result = await registry.invokeApproved('rag_forget', { workspaceId: 'workspace-a', memoryId: 'memory-1', userConfirmed: true }, 'ap-1');
 
     expect(result.isError).not.toBe(true);
     expect(nativeCalls).toEqual([{
@@ -141,7 +152,7 @@ describe('mandatory independent host approval', () => {
     ]);
   });
 
-  it('allows an exact parent-policy read-only child MCP call without native host approval', async () => {
+  it('allows an exact parent-policy read-only child MCP call without unified approval', async () => {
     const calls: string[] = [];
     const descriptorFingerprint = 'a'.repeat(64);
     const catalogFingerprint = 'b'.repeat(64);
@@ -201,7 +212,7 @@ describe('mandatory independent host approval', () => {
       server: 'child', tool: 'search', arguments: {}, descriptorFingerprint, catalogFingerprint, userConfirmed: true,
     });
 
-    expect(response).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED', message: expect.stringContaining('Host exact-action approval') } } });
+    expect(response).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED', message: expect.stringContaining('UNIFIED_MPC_APPROVAL_BROKER_SOCKET') } } });
     expect(calls).toEqual([]);
   });
 
@@ -231,48 +242,22 @@ describe('mandatory independent host approval', () => {
       server: 'child', tool: 'search', arguments: {}, descriptorFingerprint: 'a'.repeat(64), catalogFingerprint: 'b'.repeat(64), userConfirmed: true,
     });
 
-    expect(response).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED', message: expect.stringContaining('Host exact-action approval') } } });
+    expect(response).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED', message: expect.stringContaining('UNIFIED_MPC_APPROVAL_BROKER_SOCKET') } } });
     expect(calls).toEqual([]);
   });
 
-  it('offers one trusted-session approval scope for Playwright instead of prompting every opaque action', async () => {
-    const requests: import('./tool-registry.js').HostMutationApprovalRequest[] = [];
-    const descriptorFingerprint = 'a'.repeat(64);
-    const catalogFingerprint = 'b'.repeat(64);
+  it('creates one exact approval per governed action and never a reusable automation-session grant', async () => {
+    const created: CreateApprovalRequestInput[] = [];
     const registry = new ToolRegistry(servicesWithCalls([]), { ...actor, sessionId: 'session-a' }, {
       sessionId: 'session-a',
       activeWorkspaceScopeProvider: activeScope,
       profileProvider: balancedProfile,
-      hostMutationApprovalProvider: async (request): Promise<boolean> => { requests.push(request); return false; },
-    });
-
-    await registry.invoke('mcp_call', {
-      server: 'playwright',
-      tool: 'browser_click',
-      arguments: { element: 'Save', ref: 'e17' },
-      descriptorFingerprint,
-      catalogFingerprint,
-      userConfirmed: true,
-      goalLease: { goalId: 'goal-1', leaseToken: 'private-token', leaseGeneration: 7 },
-    });
-
-    expect(requests).toHaveLength(1);
-    expect(requests[0]?.approvalScope).toMatchObject({
-      kind: 'automation_session',
-      id: expect.any(String),
-      label: expect.stringContaining('Playwright'),
-    });
-    expect(requests[0]?.approvalScope).not.toHaveProperty('ttlMs');
-    expect(requests[0]?.approvalScope).not.toHaveProperty('maxUses');
-  });
-
-  it('keeps the same Playwright approval scope when only the durable lease generation changes inside one trusted session', async () => {
-    const requests: import('./tool-registry.js').HostMutationApprovalRequest[] = [];
-    const registry = new ToolRegistry(servicesWithCalls([]), { ...actor, sessionId: 'session-a' }, {
-      sessionId: 'session-a',
-      activeWorkspaceScopeProvider: activeScope,
-      profileProvider: balancedProfile,
-      hostMutationApprovalProvider: async (request): Promise<boolean> => { requests.push(request); return false; },
+      approvalRequestCreationPort: {
+        async requestApproval(request): Promise<{ approvalId: string; actionFingerprint: string }> {
+          created.push(request);
+          return { approvalId: `ap-${created.length}`, actionFingerprint: `sha256:${'a'.repeat(64)}` };
+        },
+      },
     });
     const base = {
       server: 'playwright', tool: 'browser_type', arguments: { element: 'Name', text: 'Ada' },
@@ -282,45 +267,10 @@ describe('mandatory independent host approval', () => {
     await registry.invoke('mcp_call', { ...base, goalLease: { goalId: 'goal-1', leaseToken: 'token-a', leaseGeneration: 7 } });
     await registry.invoke('mcp_call', { ...base, goalLease: { goalId: 'goal-1', leaseToken: 'token-b', leaseGeneration: 8 } });
 
-    expect(requests).toHaveLength(2);
-    expect(requests[0]?.approvalScope?.id).toBe(requests[1]?.approvalScope?.id);
-  });
-
-  it('changes the Playwright approval scope when the trusted host session changes', async () => {
-    const requests: import('./tool-registry.js').HostMutationApprovalRequest[] = [];
-    const base = {
-      server: 'playwright', tool: 'browser_click', arguments: { element: 'Save', ref: 'e17' },
-      descriptorFingerprint: 'a'.repeat(64), catalogFingerprint: 'b'.repeat(64), userConfirmed: true,
-    };
-    for (const sessionId of ['session-a', 'session-b']) {
-      const registry = new ToolRegistry(servicesWithCalls([]), { ...actor, sessionId }, {
-        sessionId,
-        activeWorkspaceScopeProvider: activeScope,
-        profileProvider: balancedProfile,
-        hostMutationApprovalProvider: async (request): Promise<boolean> => { requests.push(request); return false; },
-      });
-      await registry.invoke('mcp_call', base);
-    }
-
-    expect(requests).toHaveLength(2);
-    expect(requests[0]?.approvalScope?.id).not.toBe(requests[1]?.approvalScope?.id);
-  });
-
-  it('never grants automation-session scope to destructive child MCP actions or unrelated child servers', async () => {
-    const requests: import('./tool-registry.js').HostMutationApprovalRequest[] = [];
-    const registry = new ToolRegistry(servicesWithCalls([]), actor, {
-      activeWorkspaceScopeProvider: activeScope,
-      profileProvider: balancedProfile,
-      hostMutationApprovalProvider: async (request): Promise<boolean> => { requests.push(request); return false; },
-    });
-    const contract = { descriptorFingerprint: 'a'.repeat(64), catalogFingerprint: 'b'.repeat(64), userConfirmed: true };
-
-    await registry.invoke('mcp_call', { server: 'playwright', tool: 'browser_delete', arguments: {}, ...contract });
-    await registry.invoke('mcp_call', { server: 'filesystem', tool: 'write_file', arguments: { path: 'a.txt' }, ...contract });
-
-    expect(requests).toHaveLength(2);
-    expect(requests[0]?.approvalScope).toBeUndefined();
-    expect(requests[1]?.approvalScope).toBeUndefined();
+    expect(created).toHaveLength(2);
+    expect(created[0]?.id).not.toBe(created[1]?.id);
+    expect(created[0]).not.toHaveProperty('approvalScope');
+    expect(created[0]?.frozenAction).toMatchObject({ tool: 'mcp_call' });
   });
 
   it.each([
@@ -329,7 +279,7 @@ describe('mandatory independent host approval', () => {
     ['hook removal', 'hook_remove', { name: 'audit', userConfirmed: true }],
     ['worktree removal', 'git_worktree_remove', { workspaceId: 'workspace-a', worktreePath: '.worktrees/agent-1', dryRun: false, userConfirmed: true }],
     ['self-heal apply', 'self_heal_apply', { workspaceId: 'workspace-a', planId: 'reviewed-plan', dryRun: false, userConfirmed: true }],
-  ] as const)('denies destructive administrative operation %s without native host approval', async (_label, tool, input) => {
+  ] as const)('fails destructive administrative operation %s closed without unified approval creation', async (_label, tool, input) => {
     const calls: string[] = [];
     const registry = new ToolRegistry(servicesWithCalls(calls), actor, {
       activeWorkspaceScopeProvider: activeScope,
@@ -340,12 +290,12 @@ describe('mandatory independent host approval', () => {
 
     expect(response).toMatchObject({
       isError: true,
-      structuredContent: { error: { code: 'PERMISSION_DENIED', message: expect.stringContaining('Host exact-action approval') } },
+      structuredContent: { error: { code: 'PERMISSION_REQUIRED', message: expect.stringContaining('UNIFIED_MPC_APPROVAL_BROKER_SOCKET') } },
     });
     expect(calls).toEqual([]);
   });
 
-  it('allows exact recoverable auto-approved delete_file without a host prompt only inside the active workspace', async () => {
+  it('allows exact recoverable auto-approved delete_file without unified approval only inside the active workspace', async () => {
     const calls: string[] = [];
     const policy: DestructiveAutoApprovalPolicy = {
       ...DEFAULT_DESTRUCTIVE_AUTO_APPROVAL_POLICY,
@@ -362,15 +312,13 @@ describe('mandatory independent host approval', () => {
     expect(calls).toEqual(['delete_file']);
   });
 
-  it('creates one unified approval for an explicitly confirmed governed action and never calls the host provider', async () => {
+  it('creates one unified approval for an explicitly confirmed governed action and never dispatches', async () => {
     const calls: string[] = [];
-    const created: unknown[] = [];
-    const host = vi.fn(async (): Promise<boolean> => true);
+    const created: CreateApprovalRequestInput[] = [];
     const registry = new ToolRegistry(servicesWithCalls(calls), actor, {
       activeWorkspaceScopeProvider: activeScope,
       profileProvider: balancedProfile,
       codexToolsEnabled: true,
-      hostMutationApprovalProvider: host,
       approvalRequestCreationPort: {
         async requestApproval(input): Promise<{ approvalId: string; actionFingerprint: string }> {
           created.push(input);
@@ -385,7 +333,7 @@ describe('mandatory independent host approval', () => {
 
     expect(response).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     expect(created).toHaveLength(1);
-    expect(host).not.toHaveBeenCalled();
+    expect(created[0]).not.toHaveProperty('approvalScope');
     expect(calls).toEqual([]);
   });
 });

@@ -16,7 +16,6 @@ export * from './shared-activity-snapshot.js';
 export * from './runtime-diagnostics.js';
 export * from './stdio.js';
 export * from './trusted-host-approval.js';
-export * from './cross-client-host-approval.js';
 export * from './tool-registry.js';
 export * from './approval-batch.js';
 export { redactApprovalText } from './approval-analysis.js';

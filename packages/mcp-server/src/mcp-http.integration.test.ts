@@ -159,7 +159,7 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     }
   });
 
-  it('keeps HTTP/Web fail-closed when exact-action host approval is unavailable', async () => {
+  it('keeps HTTP/Web fail-closed when unified approval creation is unavailable', async () => {
     const client = new Client(
       { name: 'http-web-fail-closed-client', version: '0.1.0' },
       { versionNegotiation: { mode: { pin: '2026-07-28' } } },
@@ -181,8 +181,8 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       expect(result.isError).toBe(true);
       expect(result.structuredContent).toMatchObject({
         error: {
-          code: 'PERMISSION_DENIED',
-          message: expect.stringContaining('Host exact-action approval is unavailable'),
+          code: 'PERMISSION_REQUIRED',
+          message: expect.stringContaining('UNIFIED_MPC_APPROVAL_BROKER_SOCKET'),
         },
       });
     } finally {
@@ -759,7 +759,7 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
         },
       },
       actor: { clientId: 'som-http-test', clientName: 'som-http-test' },
-      hostMutationApprovalProvider: async () => true,
+      authorizationModeProvider: () => 'full_bypass',
     });
 
     const client = new Client(

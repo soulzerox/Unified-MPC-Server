@@ -4,7 +4,7 @@ export type InvocationAuthorizationSource =
   | 'profile'
   | 'explicit_user'
   | 'scoped_policy'
-  | 'host_approval'
+  | 'governed_approval'
   | 'full_bypass';
 
 /**

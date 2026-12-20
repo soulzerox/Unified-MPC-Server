@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { createCrossClientHostMutationApprovalProvider, createMcpRuntimeDiagnosticsProvider, hostApprovalBrokerDirectory, IncrementalVerifier, startMcpHttp } from '@unified-mpc/mcp-server';
+import { createMcpRuntimeDiagnosticsProvider, IncrementalVerifier, startMcpHttp } from '@unified-mpc/mcp-server';
 import { isUnrestricted, resolveDataPath as resolveDataPathFromShared } from '@unified-mpc/shared';
 import { assertStorageIdentitySafe, SqliteDatabase, SqliteSettingsRepository, SqliteWorkspaceRepository } from '@unified-mpc/storage';
 import { WorkspaceService, type Workspace } from '@unified-mpc/workspace';
@@ -45,9 +45,6 @@ async function main(): Promise<void> {
   });
   await runtime.activityReady;
   await runtime.recoveryReady;
-  const brokeredHostMutationApprovalProvider = createCrossClientHostMutationApprovalProvider({
-    directory: hostApprovalBrokerDirectory(dataPath),
-  });
   const incrementalVerifier = new IncrementalVerifier();
   const runtimeDiagnosticsProvider = createMcpRuntimeDiagnosticsProvider({
     services: runtime.services,
@@ -84,7 +81,7 @@ async function main(): Promise<void> {
       runtimeDiagnosticsProvider,
       allowedHostnamesProvider: (): readonly string[] | undefined => settingList(settings, 'mcp_allowed_hostnames', 'UNIFIED_MPC_MCP_ALLOWED_HOSTNAMES'),
       allowedOriginsProvider: (): readonly string[] | undefined => settingList(settings, 'mcp_allowed_origins', 'UNIFIED_MPC_MCP_ALLOWED_ORIGINS'),
-    }, brokeredHostMutationApprovalProvider)),
+    })),
     initializeProvider: runtime.initializeThaiRag,
   }, settings, runtimeAdmissionIdentity.runtimeGeneration);
   process.stderr.write(`Unified-MPC MCP HTTP ready endpoint=${startup.handle.endpoint.href} identity=${new URL('/_unified-mpc/identity', startup.handle.endpoint).href} thai-rag=starting\n`);

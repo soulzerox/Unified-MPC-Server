@@ -126,15 +126,17 @@ pnpm cli tools call working_memory_search '{"workspaceId":"<workspace-id>","quer
 
 ### 3.8 การยืนยัน Exact-Action สำหรับ Local STDIO / CLI / IDE
 
-Client แบบ non-Web ที่เข้า Unified-MPC ผ่าน `startMcpStdio` ใช้ trusted human approval adapter ชุดเดียวกันโดยอัตโนมัติ จึงครอบคลุม CLI, standalone local STDIO และ IDE ที่ launch Unified-MPC stdio entrypoint โดยไม่ต้องทำ adapter แยกราย IDE หาก host ฝัง provider ของตัวเองมา ระบบจะใช้ provider นั้นแทนค่าเริ่มต้น
+Unified approval เป็น security authority เพียงหนึ่งเดียวสำหรับ governed mutation บนทุก transport ไม่มี legacy host approval provider, native dialog fallback, chat confirmation หรือ session-scoped approval grant อีกต่อไป `userConfirmed: true` เป็นเพียงความตั้งใจ (intent) ของผู้ใช้ในแชต ไม่ใช่ permission และไม่สามารถข้ามการสร้าง Unified approval request หรือการ consume ได้
+
+พอร์ต `approvalRequestCreationPort` และ `approvalExecutionPort` เป็นแบบ opt-in ไปยัง separate-uid approval broker และจะถูก wire เฉพาะเมื่อ `UNIFIED_MPC_APPROVAL_BROKER_SOCKET` เป็น absolute socket path เท่านั้น หากไม่ได้ตั้งค่า governed mutation จะ fail closed ด้วย `PERMISSION_REQUIRED` ที่ระบุชื่อ configuration นี้ ไม่มี fallback ไปยัง native dialog หรือ MCP stdin
+
+Unified approval freeze exact action เดียวหรือ `tool_batch` manifest เดียว มี single-use และมีเวลา expiry จำกัด; host ทำหน้าที่เป็นเพียง presentation adapter สำหรับแสดงผลและรับ decision intent เท่านั้น ส่วน `requestNativeApprovalDialog` คงไว้เป็น helper ฝั่ง broker สำหรับแสดง dialog หลังตรวจสอบ operator credential แล้ว
 
 ในโหมด Thai-RAG single-host (#407) HTTP runtime เป็นเจ้าของ provider data root และ stdio entrypoint จะ follow host เท่านั้นโดยไม่ elect ตัวเอง หากใช้งาน standalone stdio ที่ไม่มี HTTP host ให้ตั้ง `UNIFIED_THAI_RAG_FORWARD_ONLY=0` เพื่อให้ process นั้นเป็น owner ได้
 
-STDIO entrypoint รองรับทั้ง MCP ยุค `2025-11-25` (เช่น Cline 4.1.17) และ modern `2026-07-28+` บน factory เดียวกัน โดยแยกความสามารถด้าน Tasks ตาม protocol era. Native Thai-RAG memory เป็น workspace-scoped และ selective; ไม่มีการบันทึก transcript ทุก turn และการเริ่ม task ใหม่ไม่ขึ้นกับ persistence ของ turn ก่อนหน้า ทั้งสองเส้นทางยังผ่าน trusted host approval boundary เดิม
+STDIO entrypoint รองรับทั้ง MCP ยุค `2025-11-25` (เช่น Cline 4.1.17) และ modern `2026-07-28+` บน factory เดียวกัน โดยแยกความสามารถด้าน Tasks ตาม protocol era. Native Thai-RAG memory เป็น workspace-scoped และ selective; ไม่มีการบันทึก transcript ทุก turn และการเริ่ม task ใหม่ไม่ขึ้นกับ persistence ของ turn ก่อนหน้า ทั้งสองเส้นทางใช้ Unified approval boundary เดียวกัน
 
-ช่องทางยืนยันถูกแยกออกจาก MCP protocol โดยเด็ดขาดและ **ไม่อ่าน MCP stdin**: Linux ใช้ `zenity`/`kdialog` เมื่อมี GUI และ fallback ไป controlling TTY, macOS ใช้ `osascript`, Windows ใช้ PowerShell/WinForms dialog หากผู้ใช้กดปฏิเสธจริงจะจบที่ Deny ทันทีและไม่วนไปถามช่องทางอื่น แต่ถ้า helper ใช้งานไม่ได้ ระบบจึงค่อย fallback ไปช่องทาง trusted ถัดไป; หากไม่มีช่องทางที่ถามมนุษย์ได้จริง mutation จะ fail closed ไม่มี environment variable สำหรับ auto-approve
-
-HTTP/Web จะ **ไม่รับ direct trusted-host approval adapter จาก upstream** และ `userConfirmed: true` ก็ยังไม่สามารถแทนการยืนยันจาก host ได้เหมือนเดิม แต่ packaged MCP HTTP/Web composition จะ inject เฉพาะ **cross-client Host Approval Broker** ที่ local เท่านั้น เมื่อมี trusted IDE/CLI STDIO session online คำขอจาก ChatGPT Web ที่ต้องใช้ host approval จะถูก route ไปยัง worker ของ session นั้นเพื่อแสดง OS dialog/TTY approval แล้วส่งผลกลับ Web; ถ้าไม่มี trusted worker, worker หลุด, หมดเวลา หรือ contract ใช้งานไม่ได้ ระบบจะ deny แบบ fail-closed เมื่อ trusted session ปิด worker จะถูกถอนและ session-scoped approval grant จะหมดทันที ส่วน generic/providerless HTTP ที่ไม่ได้ compose broker ยังถูกปฏิเสธตามเดิม Custom non-Web host ยังสามารถส่ง `hostMutationApprovalProvider` ของตัวเองหรือใช้ `createTrustedHostMutationApprovalProvider` ที่ export จาก `@unified-mpc/mcp-server` ได้
+HTTP/Web และ generic/providerless runtime ไม่ได้รับ direct trusted-host approval adapter จาก upstream และไม่ยิ่ง inherits host approval authority ใด ๆ: packaged HTTP/Web composition ส่งเฉพาะ broker-backed approval ports ที่ caller ตั้งค่าไว้เท่านั้น หากไม่มี absolute broker socket governed mutation จะถูกปฏิเสธแบบ fail-closed เช่นเดียวกับ stdio และ headless/Web client จะเห็นสถานะ `waiting_approval` แบบ read-only จนกว่า broker จะบันทึก decision
 
 ---
 

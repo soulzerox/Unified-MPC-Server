@@ -2,10 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { CAPABILITY_GOAL_CORRELATION_METADATA_KEY } from '@unified-mpc/capabilities';
 import { appError, err, ok } from '@unified-mpc/domain';
 import { permissionProfiles, type PermissionProfile } from '@unified-mpc/permissions';
-import { ToolRegistry, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
+import { ToolRegistry, type ApprovalExecutionPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 
 const actor = { clientId: 'client-1', clientName: 'test', sessionId: 'session-a' };
 type GoalRequestCancellation = NonNullable<McpApplicationServices['goalRequestCancellation']>;
+
+const approvedPort: ApprovalExecutionPort = { async executeApproved() { return { ok: true }; } };
 
 function activeFence(): ReturnType<typeof ok> {
   return ok({ goalId: 'goal-1', leaseGeneration: 2 });
@@ -265,7 +267,6 @@ describe('scheduled continuation mutation fence', () => {
     const registry = new ToolRegistry(services, actor, {
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath: '/workspace' }),
       profileProvider: (): PermissionProfile => permissionProfiles.full,
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
     });
 
     const response = await registry.invoke(name, {
@@ -294,7 +295,6 @@ describe('scheduled continuation mutation fence', () => {
       expect(JSON.stringify(args)).not.toContain('admissionGeneration');
       return ok({ status: 'ok' });
     });
-    const hostApproval = vi.fn().mockResolvedValue(true);
     const services = {
       goalMutationFence: { inspectWorkspaceFence, begin, heartbeat, end },
       thaiRag: { call },
@@ -302,18 +302,19 @@ describe('scheduled continuation mutation fence', () => {
     const registry = new ToolRegistry(services, actor, {
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath: '/workspace' }),
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      hostMutationApprovalProvider: hostApproval,
+      approvalExecutionPort: approvedPort,
     });
     const goalLease = { goalId: 'goal-1', leaseToken: 'current-token', leaseGeneration: 2, admissionGeneration: 987654321 };
 
-    const response = await registry.invoke(name, { ...input, goalLease });
+    const response = name === 'rag_forget'
+      ? await registry.invokeApproved(name, { ...input, goalLease }, 'ap-1')
+      : await registry.invoke(name, { ...input, goalLease });
 
     expect(response.isError).not.toBe(true);
     expect(begin).toHaveBeenCalledWith(actor, 'workspace-1', expect.any(String), goalLease);
     expect(begin).toHaveBeenCalledTimes(1);
     expect(call).toHaveBeenCalledTimes(1);
     expect(end).toHaveBeenCalledTimes(1);
-    expect(hostApproval).toHaveBeenCalledTimes(name === 'rag_forget' ? 1 : 0);
   });
 
   it.each(memoryMutationCases)('keeps unscheduled $name compatible without a goalLease', async ({ name, input, providerTool, expectedArgs }) => {
@@ -328,10 +329,12 @@ describe('scheduled continuation mutation fence', () => {
     const registry = new ToolRegistry(services, actor, {
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath: '/workspace' }),
       profileProvider: (): PermissionProfile => permissionProfiles.full,
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
+      approvalExecutionPort: approvedPort,
     });
 
-    const response = await registry.invoke(name, input);
+    const response = name === 'rag_forget'
+      ? await registry.invokeApproved(name, input, 'ap-1')
+      : await registry.invoke(name, input);
 
     expect(response.isError).not.toBe(true);
     expect(call).toHaveBeenCalledTimes(1);
@@ -452,8 +455,9 @@ describe('scheduled continuation mutation fence', () => {
   it('blocks opaque child MCP mutation without the current goalLease proof before host approval or child dispatch', async (): Promise<void> => {
     const inspectWorkspaceFence = vi.fn().mockResolvedValue(activeFence());
     const begin = vi.fn();
-    const hostApproval = vi.fn().mockResolvedValue(true);
     const callMcpTool = vi.fn().mockResolvedValue(ok({ ok: true }));
+    const approve = vi.fn();
+    const approvalExecutionPort: ApprovalExecutionPort = { async executeApproved(...args) { approve(...args); return { ok: true }; } };
     const services = {
       goalMutationFence: { inspectWorkspaceFence, begin, heartbeat: vi.fn(), end: vi.fn() },
       extensions: { callMcpTool },
@@ -461,18 +465,18 @@ describe('scheduled continuation mutation fence', () => {
     const registry = new ToolRegistry(services, actor, {
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath: '/workspace' }),
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      hostMutationApprovalProvider: hostApproval,
+      approvalExecutionPort,
     });
 
-    const response = await registry.invoke('mcp_call', {
+    const response = await registry.invokeApproved('mcp_call', {
       server: 'playwright', tool: 'browser_click', arguments: { element: 'Save', ref: 'e17' },
       descriptorFingerprint: 'a'.repeat(64), catalogFingerprint: 'b'.repeat(64), userConfirmed: true,
-    });
+    }, 'ap-1');
 
     expect(response.isError).toBe(true);
     expect(response.structuredContent).toMatchObject({ error: { code: 'CONFLICT' } });
     expect(inspectWorkspaceFence).toHaveBeenCalledWith(actor, 'workspace-1');
-    expect(hostApproval).not.toHaveBeenCalled();
+    expect(approve).not.toHaveBeenCalled();
     expect(begin).not.toHaveBeenCalled();
     expect(callMcpTool).not.toHaveBeenCalled();
   });
@@ -482,8 +486,8 @@ describe('scheduled continuation mutation fence', () => {
     const begin = vi.fn().mockResolvedValue(ok({ goalId: 'goal-1', leaseGeneration: 2 }));
     const heartbeat = vi.fn().mockResolvedValue(undefined);
     const end = vi.fn().mockResolvedValue(undefined);
-    const hostApproval = vi.fn().mockResolvedValue(true);
     const callMcpTool = vi.fn().mockResolvedValue(ok({ ok: true }));
+    const approve = vi.fn().mockResolvedValue({ ok: true });
     const services = {
       goalMutationFence: { inspectWorkspaceFence, begin, heartbeat, end },
       extensions: { callMcpTool },
@@ -491,18 +495,18 @@ describe('scheduled continuation mutation fence', () => {
     const registry = new ToolRegistry(services, actor, {
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath: '/workspace' }),
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      hostMutationApprovalProvider: hostApproval,
+      approvalExecutionPort: { executeApproved: approve },
     });
     const goalLease = { goalId: 'goal-1', leaseToken: 'current-token', leaseGeneration: 2 };
 
-    const response = await registry.invoke('mcp_call', {
+    const response = await registry.invokeApproved('mcp_call', {
       server: 'playwright', tool: 'browser_click', arguments: { element: 'Save', ref: 'e17' },
       descriptorFingerprint: 'a'.repeat(64), catalogFingerprint: 'b'.repeat(64), userConfirmed: true, goalLease,
-    });
+    }, 'ap-1');
 
     expect(response.isError).not.toBe(true);
     expect(begin).toHaveBeenCalledWith(actor, 'workspace-1', expect.any(String), goalLease);
-    expect(hostApproval).toHaveBeenCalledTimes(1);
+    expect(approve).toHaveBeenCalledTimes(1);
     expect(callMcpTool).toHaveBeenCalledTimes(1);
     expect(end).toHaveBeenCalledTimes(1);
   });
@@ -835,7 +839,6 @@ describe('scheduled continuation mutation fence', () => {
   it('rejects a stale opaque child MCP lease before child dispatch', async (): Promise<void> => {
     const inspectWorkspaceFence = vi.fn().mockResolvedValue(activeFence());
     const begin = vi.fn().mockResolvedValue(err(appError('CONFLICT', 'stale goal lease', true)));
-    const hostApproval = vi.fn().mockResolvedValue(true);
     const callMcpTool = vi.fn().mockResolvedValue(ok({ ok: true }));
     const services = {
       goalMutationFence: { inspectWorkspaceFence, begin, heartbeat: vi.fn(), end: vi.fn() },
@@ -844,14 +847,14 @@ describe('scheduled continuation mutation fence', () => {
     const registry = new ToolRegistry(services, actor, {
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath: '/workspace' }),
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      hostMutationApprovalProvider: hostApproval,
+      approvalExecutionPort: approvedPort,
     });
 
-    const response = await registry.invoke('mcp_call', {
+    const response = await registry.invokeApproved('mcp_call', {
       server: 'playwright', tool: 'browser_type', arguments: { element: 'Name', text: 'Ada' },
       descriptorFingerprint: 'a'.repeat(64), catalogFingerprint: 'b'.repeat(64), userConfirmed: true,
       goalLease: { goalId: 'goal-1', leaseToken: 'stale-token', leaseGeneration: 1 },
-    });
+    }, 'ap-1');
 
     expect(response.isError).toBe(true);
     expect(response.structuredContent).toMatchObject({ error: { code: 'CONFLICT', recoverable: true } });

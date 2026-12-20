@@ -28,10 +28,10 @@ is unchanged: see [APPROVED_PUSH_PATH_CREDENTIALS.md](APPROVED_PUSH_PATH_CREDENT
 
 Trust model B: `userConfirmed: true` is the calling model's assertion of an explicit
 chat approval, not an independently verified human verdict. Every built-in profile
-except Full Bypass also requires a host exact-action dialog that shows the exact
-binding, and Full Bypass skips that dialog by design; the receipt then bounds exactly
-what can be published (one remote, one branch, one commit, one spend, 15 minutes) but
-does not add human authority on its own.
+except Full Bypass also requires unified approval for the governed mutation (broker-
+backed; without the broker socket it fails closed), and Full Bypass skips that gate by
+design; the receipt then bounds exactly what can be published (one remote, one branch,
+one commit, one spend, 15 minutes) but does not add human authority on its own.
 
 SSH, `git://`, `file://` and local paths publish without any host-supplied credential;
 they are not denied by an unrelated helper because no helper can run on them (see §1).

@@ -2350,7 +2350,7 @@ export function createStdioMcpRuntime(
   });
 
   // #19: opt-in create-side broker adapter. Only an absolute socket path wires
-  // the port; anything else leaves the legacy chat/host flow untouched.
+  // the port; anything else leaves it unwired so governed mutations fail closed.
   const approvalBrokerSocketPath = (options.approvalBrokerSocketPath ?? process.env.UNIFIED_MPC_APPROVAL_BROKER_SOCKET)?.trim();
   const approvalRequestCreationPort: ApprovalRequestCreationPort | undefined = approvalBrokerSocketPath !== undefined
     && path.isAbsolute(approvalBrokerSocketPath)

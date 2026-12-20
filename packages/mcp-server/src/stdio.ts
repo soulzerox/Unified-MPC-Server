@@ -8,44 +8,13 @@ import { RunBudgetGuard } from './run-budget.js';
 import { PonytailActivationLedger } from './ponytail-runtime.js';
 import { HarnessActivationLedger } from './harness-runtime.js';
 import { createStdioRequestScope } from './request-scope.js';
-import { resolveDataPath } from '@unified-mpc/shared';
-import { createTrustedHostMutationApprovalProvider, type TrustedHostMutationApprovalProvider } from './trusted-host-approval.js';
-import { hostApprovalBrokerDirectory } from './cross-client-host-approval.js';
 
 export interface McpStdioOptions extends McpServerOptions {
   readonly onError?: (error: Error) => void;
 }
 
-type HostMutationApprovalProvider = NonNullable<McpServerOptions['hostMutationApprovalProvider']>;
-
 export function isBenignStdioPipeError(error: Error): boolean {
   return /EPIPE|ECONNRESET|broken pipe/i.test(error.message);
-}
-
-export function resolveStdioHostMutationApprovalProvider(
-  configured: McpServerOptions['hostMutationApprovalProvider'],
-  factory: () => HostMutationApprovalProvider = createTrustedHostMutationApprovalProvider,
-): HostMutationApprovalProvider {
-  return configured ?? factory();
-}
-
-export function bindStdioHostMutationApprovalLifecycle(
-  handle: StdioServerHandle,
-  ownedProvider: Pick<TrustedHostMutationApprovalProvider, 'close'> | undefined,
-): StdioServerHandle {
-  if (ownedProvider === undefined) return handle;
-  let closed = false;
-  return {
-    close: async (): Promise<void> => {
-      if (closed) return;
-      closed = true;
-      try {
-        await handle.close();
-      } finally {
-        await ownedProvider.close();
-      }
-    },
-  };
 }
 
 function writeStdioDiagnostic(error: Error): void {
@@ -63,22 +32,11 @@ export function startMcpStdio(options: McpStdioOptions): StdioServerHandle {
   const ponytailActivationLedger = options.ponytailActivationLedger ?? new PonytailActivationLedger();
   const harnessActivationLedger = options.harnessActivationLedger ?? new HarnessActivationLedger();
   const requestScope = options.requestScope ?? createStdioRequestScope();
-  let ownedHostMutationApprovalProvider: TrustedHostMutationApprovalProvider | undefined;
-  const hostMutationApprovalProvider = resolveStdioHostMutationApprovalProvider(
-    options.hostMutationApprovalProvider,
-    () => {
-      ownedHostMutationApprovalProvider = createTrustedHostMutationApprovalProvider({
-        brokerDirectory: hostApprovalBrokerDirectory(resolveDataPath()),
-      });
-      return ownedHostMutationApprovalProvider;
-    },
-  );
   const modernTasks = new ModernTasksProtocol(options.services, { actor: options.actor });
   const transport = createModernTasksTransport(new StdioServerTransport(), modernTasks);
-  const handle = serveStdio(
+  return serveStdio(
     (context) => createMcpServer({
       ...options,
-      hostMutationApprovalProvider,
       runBudgetGuard,
       incrementalVerifier,
       setOfMarksStore,
@@ -89,5 +47,4 @@ export function startMcpStdio(options: McpStdioOptions): StdioServerHandle {
     }),
     { legacy: 'serve', onerror: options.onError ?? writeStdioDiagnostic, transport },
   );
-  return bindStdioHostMutationApprovalLifecycle(handle, ownedHostMutationApprovalProvider);
 }

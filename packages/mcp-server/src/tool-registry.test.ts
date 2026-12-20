@@ -18,7 +18,9 @@ import { isAdvertisedDeliveryState } from './tool-delivery-contract.js';
 import { UPGRADE_TOOL_CATALOG } from './upgrade-catalog.js';
 
 const actor = { clientId: 'client-1', clientName: 'test' };
-const approveMutation: NonNullable<ToolRegistryOptions['hostMutationApprovalProvider']> = async () => true;
+const autoApprovalPort: ApprovalExecutionPort = {
+  async executeApproved(): Promise<ApprovalExecutionResult> { return { ok: true }; },
+};
 
 function initGitRepo(dir: string): void {
   execFileSync('git', ['init', '-q', dir], { stdio: 'ignore' });
@@ -39,7 +41,7 @@ describe('MCP tool registry', () => {
       calls.push({ tool, input }); return ok({ accepted: true });
     } } }, actor, {
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-a', rootPath }),
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
     for (const cwd of [undefined, 'src', expectedCwd]) {
       const result = await registry.invoke('shell', {
@@ -66,7 +68,7 @@ describe('MCP tool registry', () => {
       capabilities: { async execute(): Promise<ReturnType<typeof ok>> { return ok({ accepted: true }); } },
     }, actor, {
       activity: { async record(event): Promise<void> { events.push(event); } },
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
     for (const cwd of ['/tmp/Project/src', '/tmp/project/src', '/tmp/PROJECT/src']) {
       await registry.invoke('shell', { operation: 'run', executable: 'node', arguments: ['--version'], cwd });
@@ -77,24 +79,22 @@ describe('MCP tool registry', () => {
 
   it('requires approval for a case-distinct POSIX sibling, strips its workspace metadata, and still fences an explicit workspace identity', async () => {
     const calls: unknown[] = [];
-    const approval = vi.fn(async () => false);
     const registry = new ToolRegistry({ capabilities: { async execute(tool, input): Promise<ReturnType<typeof ok>> {
       calls.push({ tool, input }); return ok({ accepted: true });
     } } }, actor, {
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-a', rootPath: '/tmp/Project' }),
-      hostMutationApprovalProvider: approval,
+      approvalExecutionPort: autoApprovalPort,
     });
     const input = { operation: 'run', executable: 'node', arguments: ['--version'],
       cwd: '/tmp/project', userConfirmed: true, metadata: { 'unified-mpc.activeWorkspaceRoot.v1': '/tmp/Project' } };
     expect((await registry.invoke('shell', input)).isError).toBe(true);
     expect(calls).toHaveLength(0);
-    approval.mockResolvedValue(true);
-    expect((await registry.invoke('shell', input)).isError).not.toBe(true);
+    expect((await registry.invokeApproved('shell', input, 'ap-1')).isError).not.toBe(true);
     expect(calls).toEqual([{ tool: 'shell', input: expect.objectContaining({ cwd: '/tmp/project',
       metadata: expect.not.objectContaining({ 'unified-mpc.activeWorkspaceRoot.v1': expect.anything() }) }) }]);
     // A caller-supplied explicit workspaceId is a hard execution identity (#214):
     // the case-distinct sibling is refused even after approval, with no dispatch.
-    await expect(registry.invoke('shell', { ...input, workspaceId: 'workspace-a' })).resolves.toMatchObject({
+    await expect(registry.invokeApproved('shell', { ...input, workspaceId: 'workspace-a' }, 'ap-2')).resolves.toMatchObject({
       isError: true,
       structuredContent: { error: { code: 'PERMISSION_DENIED', message: expect.stringContaining('workspaceId') } },
     });
@@ -266,7 +266,7 @@ describe('MCP tool registry', () => {
     } as unknown as McpApplicationServices, actor, {
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: '/tmp/project-directory' }),
       profileProvider: (): typeof permissionProfiles.full => permissionProfiles.full,
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
 
     const remember = await registry.invoke('rag_remember', {
@@ -321,7 +321,7 @@ describe('MCP tool registry', () => {
     } as unknown as McpApplicationServices, actor, {
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: '/tmp/project-directory' }),
       profileProvider: (): typeof permissionProfiles.full => permissionProfiles.full,
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
 
     const remember = await registry.invoke('rag_remember', {
@@ -385,7 +385,7 @@ describe('MCP tool registry', () => {
     } as unknown as McpApplicationServices, actor, {
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: '/tmp/project-directory' }),
       profileProvider: (): typeof permissionProfiles.full => permissionProfiles.full,
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
 
     for (let index = 0; index < reasons.length; index += 1) {
@@ -419,7 +419,7 @@ describe('MCP tool registry', () => {
       },
     } as unknown as McpApplicationServices, actor, {
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath }),
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
 
     const result = await registry.invoke('rag_code_index', { workspaceId, background: false, userConfirmed: true });
@@ -451,7 +451,7 @@ describe('MCP tool registry', () => {
     } as unknown as McpApplicationServices, actor, {
       sessionId: 'session-a',
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: '/tmp/project-directory' }),
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
       resourceAdmissionController: controller,
       ragIndexAdmissionCost: 8,
     });
@@ -496,7 +496,7 @@ describe('MCP tool registry', () => {
     } as unknown as McpApplicationServices, actor, {
       sessionId: 'session-a',
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: '/tmp/project-directory' }),
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
       resourceAdmissionController: controller,
       ragIndexAdmissionCost: 8,
     });
@@ -534,7 +534,7 @@ describe('MCP tool registry', () => {
     } as unknown as McpApplicationServices, actor, {
       sessionId: 'session-a',
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: '/tmp/project-directory' }),
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
       resourceAdmissionController: controller,
       ragIndexAdmissionCost: 8,
     });
@@ -568,7 +568,7 @@ describe('MCP tool registry', () => {
     const options: ToolRegistryOptions = {
       sessionId: 'session-a',
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: '/tmp/project-directory' }),
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
       resourceAdmissionController: controller,
       ragIndexAdmissionCost: 8,
     };
@@ -622,7 +622,7 @@ describe('MCP tool registry', () => {
     } as unknown as McpApplicationServices, actor, {
       sessionId: 'session-a',
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: '/tmp/project-directory' }),
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
       resourceAdmissionController: controller,
       ragIndexAdmissionCost: 8,
       maxToolDurationMs: 10,
@@ -669,7 +669,7 @@ describe('MCP tool registry', () => {
     } as unknown as McpApplicationServices, actor, {
       sessionId: 'session-a',
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: '/tmp/project-directory' }),
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
       resourceAdmissionController: controller,
       ragIndexAdmissionCost: 8,
     });
@@ -712,7 +712,7 @@ describe('MCP tool registry', () => {
     } as unknown as McpApplicationServices, actor, {
       sessionId: 'session-a',
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: '/tmp/project-directory' }),
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
       resourceAdmissionController: controller,
       ragIndexAdmissionCost: 8,
       maxToolDurationMs: 10,
@@ -897,19 +897,16 @@ describe('MCP tool registry', () => {
 
   it('lists workspaces without mutation approval in every built-in profile', async () => {
     const list = vi.fn(async () => ok([{ id: 'workspace-1', displayName: 'Project', rootPath: 'D:\\Project', realRootPath: 'D:\\Project' }]));
-    const approval = vi.fn(async () => true);
     const services = { workspaceInfo: { list } } as unknown as McpApplicationServices;
     for (const profile of [permissionProfiles.safe, permissionProfiles.balanced, permissionProfiles.full]) {
       const registry = new ToolRegistry(services, actor, {
         profileProvider: (): typeof profile => profile,
-        hostMutationApprovalProvider: approval,
       });
       await expect(registry.invoke('workspace_list', {})).resolves.toMatchObject({
         structuredContent: { value: [{ id: 'workspace-1' }] },
       });
     }
     expect(list).toHaveBeenCalledTimes(3);
-    expect(approval).not.toHaveBeenCalled();
   });
 
   it('exposes the local desktop capability contract', () => {
@@ -952,14 +949,14 @@ describe('MCP tool registry', () => {
           return ok({ accepted: true });
         },
       },
-    }, actor, { hostMutationApprovalProvider: approveMutation });
+    }, actor, { approvalExecutionPort: autoApprovalPort });
     const byName = new Map(registry.list().map((tool) => [tool.name, tool]));
     expect(byName.get('shell')?.description).toContain('ALWAYS forced to execution=background');
     expect(byName.get('shell')?.parse({ operation: 'run', executable: 'node', arguments: [] })).toMatchObject({ ok: true, value: { execution: 'background' } });
     expect(byName.get('wsl_exec')?.parse({ operation: 'run', workspaceId: 'workspace-1', executable: 'true', arguments: [] })).toMatchObject({ ok: true, value: { execution: 'background' } });
-    await registry.invoke('shell', { operation: 'run', executable: 'node', arguments: ['--version'], execution: 'foreground', userConfirmed: true });
+    await registry.invokeApproved('shell', { operation: 'run', executable: 'node', arguments: ['--version'], execution: 'foreground', userConfirmed: true }, 'ap-1');
     await registry.invoke('shell', { operation: 'wait', task_id: 'task-1', timeout_seconds: 60 });
-    await registry.invoke('wsl_exec', { operation: 'run', workspaceId: 'workspace-1', executable: 'true', arguments: [], execution: 'foreground', userConfirmed: true });
+    await registry.invokeApproved('wsl_exec', { operation: 'run', workspaceId: 'workspace-1', executable: 'true', arguments: [], execution: 'foreground', userConfirmed: true }, 'ap-2');
     await registry.invoke('wsl_exec', { operation: 'wait', workspaceId: 'workspace-1', task_id: 'task-2', timeout_seconds: 60 });
     expect(calls).toHaveLength(4);
     expect(calls[0]).toMatchObject({ tool: 'shell', input: { operation: 'run', execution: 'background' } });
@@ -1022,22 +1019,25 @@ describe('MCP tool registry', () => {
     expect(calls.map((call) => call.tool)).toEqual(['web_fetch', 'clipboard']);
   });
 
-  it('lets explicit confirmation satisfy ASK without overriding a profile DENY', async () => {
+  it('requires unified approval for ASK without overriding a profile DENY', async () => {
     const calls: string[] = [];
     const services: McpApplicationServices = {
       capabilities: { async execute(tool): Promise<ReturnType<typeof ok>> { calls.push(tool); return ok({ executed: true }); } },
     };
     const balanced = new ToolRegistry(services, actor, {
       profileProvider: (): typeof permissionProfiles.balanced => permissionProfiles.balanced,
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
     const safe = new ToolRegistry(services, actor, {
       profileProvider: (): typeof permissionProfiles.safe => permissionProfiles.safe,
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
-    const allowed = await balanced.invoke('web_fetch', { url: 'https://example.com/item/1', method: 'DELETE', userConfirmed: true });
+    await expect(balanced.invoke('web_fetch', { url: 'https://example.com/item/1', method: 'DELETE', userConfirmed: true })).resolves.toMatchObject({
+      isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } },
+    });
+    const allowed = await balanced.invokeApproved('web_fetch', { url: 'https://example.com/item/1', method: 'DELETE', userConfirmed: true }, 'ap-1');
     expect(allowed.isError).not.toBe(true);
-    await expect(safe.invoke('web_fetch', { url: 'https://example.com/item/1', method: 'DELETE', userConfirmed: true })).resolves.toMatchObject({
+    await expect(safe.invokeApproved('web_fetch', { url: 'https://example.com/item/1', method: 'DELETE', userConfirmed: true }, 'ap-2')).resolves.toMatchObject({
       isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } },
     });
     expect(calls).toEqual(['web_fetch']);
@@ -1269,7 +1269,7 @@ describe('MCP tool registry', () => {
       } },
     }, actor, {
       activity: { async record(event: ActivitySinkEvent): Promise<void> { events.push(event); } },
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
     await registry.invoke('shell', { operation: 'run', executable: 'node', arguments: ['--version'], cwd: 'E:\\unified-mpc\\packages\\mcp-server', userConfirmed: true });
     await registry.invoke('shell', { operation: 'wait', task_id: 'task-1' });
@@ -1337,19 +1337,18 @@ describe('MCP tool registry', () => {
     let executed = 0;
     const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
     const blocked = await registry.invoke('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] });
     expect(blocked).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     expect(executed).toBe(0);
-    const allowed = await registry.invoke('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'], userConfirmed: true });
+    const allowed = await registry.invokeApproved('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'], userConfirmed: true }, 'ap-1');
     expect(allowed.isError).not.toBe(true);
     expect(executed).toBe(1);
   });
 
   it('executes an ASK mutation through invokeApproved only after the approval port spends the exact action (#19 phase 3)', async () => {
     let executed = 0;
-    const hostApproval = vi.fn(async (): Promise<boolean> => true);
     const spent: Array<{ approvalId: string; frozenAction: unknown; attempt: unknown }> = [];
     const port: ApprovalExecutionPort = {
       async executeApproved(approvalId: string, frozenAction: unknown, attempt: Parameters<ApprovalExecutionPort['executeApproved']>[2]): Promise<ApprovalExecutionResult> {
@@ -1359,14 +1358,12 @@ describe('MCP tool registry', () => {
     };
     const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      hostMutationApprovalProvider: hostApproval,
       approvalExecutionPort: port,
     });
 
     const result = await registry.invokeApproved('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] }, 'ap-1');
     expect(result.isError).not.toBe(true);
     expect(executed).toBe(1);
-    expect(hostApproval).not.toHaveBeenCalled();
     expect(spent).toHaveLength(1);
     expect(spent[0]?.approvalId).toBe('ap-1');
     expect(spent[0]?.frozenAction).toMatchObject({ tool: 'git', input: { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] } });
@@ -1384,21 +1381,19 @@ describe('MCP tool registry', () => {
     const git = { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } };
     const noPort = new ToolRegistry({ git }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      hostMutationApprovalProvider: approveMutation,
     });
     await expect(noPort.invokeApproved('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] }, 'ap-1'))
       .resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
     expect(executed).toBe(0);
-    // Plain invoke keeps the legacy chat-confirmation flow untouched.
+    // Plain invoke fails closed naming the broker configuration; no chat/host fallback.
     await expect(noPort.invoke('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] }))
-      .resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+      .resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED', message: expect.stringContaining('UNIFIED_MPC_APPROVAL_BROKER_SOCKET') } } });
 
     const refusingPort: ApprovalExecutionPort = {
       async executeApproved(): Promise<ApprovalExecutionResult> { return { ok: false, reason: 'fingerprint-mismatch' }; },
     };
     const refusing = new ToolRegistry({ git }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      hostMutationApprovalProvider: approveMutation,
       approvalExecutionPort: refusingPort,
     });
     await expect(refusing.invokeApproved('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] }, 'ap-1'))
@@ -1436,7 +1431,6 @@ describe('MCP tool registry', () => {
     const git = { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } };
     const balanced = new ToolRegistry({ git }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      hostMutationApprovalProvider: approveMutation,
       approvalExecutionPort: port,
     });
     // Read path is profile-ALLOW: executes with the approval untouched.
@@ -1508,7 +1502,6 @@ describe('MCP tool registry', () => {
   it('executes an approved batch manifest ASK child when only the execution port is configured', async () => {
     let executed = 0;
     let spends = 0;
-    const hostApproval = vi.fn(async (): Promise<boolean> => true);
     const port: ApprovalExecutionPort = {
       async executeApproved(): Promise<ApprovalExecutionResult> { spends += 1; return { ok: true }; },
     };
@@ -1517,7 +1510,6 @@ describe('MCP tool registry', () => {
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath: path.resolve(tmpdir(), 'unified-mpc-policy-fixture') }),
-      hostMutationApprovalProvider: hostApproval,
       approvalExecutionPort: port,
     });
     const response = await registry.invokeApproved('tool_batch', {
@@ -1531,7 +1523,6 @@ describe('MCP tool registry', () => {
     expect(response.structuredContent).toMatchObject({ summary: { total: 1, succeeded: 1, failed: 0, skipped: 0 } });
     expect(executed).toBe(1);
     expect(spends).toBe(1);
-    expect(hostApproval).not.toHaveBeenCalled();
   });
 
   it('creates a pending approval on ASK and spends it exactly once through the real service (#19 phase 3)', async () => {
@@ -1593,11 +1584,9 @@ describe('MCP tool registry', () => {
     const rootPath = await mkdtemp(path.join(tmpdir(), 'unified-mpc-phase3-'));
     initGitRepo(rootPath);
     let executed = 0;
-    const hostApproval = vi.fn(async (): Promise<boolean> => true);
     const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath }),
-      hostMutationApprovalProvider: hostApproval,
       approvalExecutionPort: service,
       approvalRequestCreationPort: service,
     });
@@ -1606,7 +1595,6 @@ describe('MCP tool registry', () => {
     const pending = await registry.invoke('git', exactInput);
     expect(pending).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     expect(executed).toBe(0);
-    expect(hostApproval).not.toHaveBeenCalled();
     const details = (pending.structuredContent as { error: { details?: { approval?: { approvalId: unknown; actionFingerprint: unknown; tool: unknown; category: unknown } } } }).error.details?.approval;
     expect(details).toMatchObject({ tool: 'git', category: 'BOUNDED_MUTATION' });
     expect(details?.actionFingerprint).toEqual(expect.stringMatching(/^sha256:[0-9a-f]{64}$/));
@@ -1666,7 +1654,6 @@ describe('MCP tool registry', () => {
       } as unknown as McpApplicationServices['goalMutationFence'],
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      hostMutationApprovalProvider: approveMutation,
       approvalExecutionPort: port,
     });
 
@@ -1700,7 +1687,6 @@ describe('MCP tool registry', () => {
       } as unknown as McpApplicationServices['goalMutationFence'],
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      hostMutationApprovalProvider: approveMutation,
       approvalExecutionPort: port,
     });
 
@@ -1731,7 +1717,7 @@ describe('MCP tool registry', () => {
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.full,
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope | null> => ({ workspaceId: 'workspace-1', rootPath }),
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
       approvalRequestCreationPort: port,
     });
 
@@ -1784,7 +1770,7 @@ describe('MCP tool registry', () => {
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath }),
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
       approvalRequestCreationPort: port,
     });
 
@@ -1836,7 +1822,7 @@ describe('MCP tool registry', () => {
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath }),
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
       approvalRequestCreationPort: port,
     });
 
@@ -1864,7 +1850,7 @@ describe('MCP tool registry', () => {
     const refusing = new ToolRegistry({ git }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
       activeWorkspaceScopeProvider: scope,
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
       approvalRequestCreationPort: refusingPort,
     });
     const refused = await refusing.invoke('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] });
@@ -1878,7 +1864,7 @@ describe('MCP tool registry', () => {
     const throwing = new ToolRegistry({ git }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
       activeWorkspaceScopeProvider: scope,
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
       approvalRequestCreationPort: throwingPort,
     });
     const thrown = await throwing.invoke('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] });
@@ -1889,11 +1875,10 @@ describe('MCP tool registry', () => {
 
     const legacy = new ToolRegistry({ git }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      hostMutationApprovalProvider: approveMutation,
     });
     const legacyResponse = await legacy.invoke('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'] });
     expect(legacyResponse).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
-    expect(JSON.stringify(legacyResponse.structuredContent)).toContain('userConfirmed: true');
+    expect(JSON.stringify(legacyResponse.structuredContent)).toContain('UNIFIED_MPC_APPROVAL_BROKER_SOCKET');
     expect((legacyResponse.structuredContent as { error: Record<string, unknown> }).error).not.toHaveProperty('details');
     expect(executed).toBe(0);
     expect(buildToolApprovalRiskCategory('opaque_mutation')).toBe('UNKNOWN_HIGH_RISK');
@@ -1911,9 +1896,8 @@ describe('MCP tool registry', () => {
       // Create-side binding resolves the child's explicit command workspaceId
       // from canonical truth, so the fixture must register it as active.
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath: '/tmp/project-directory' }),
-      // Denying host: outer governed batch must use the creation port (one
-      // manifest request), never the host flow or a per-child request.
-      hostMutationApprovalProvider: async (): Promise<boolean> => false,
+      // No host authority: outer governed batch must use the creation port
+      // (one manifest request), never a per-child request.
       approvalRequestCreationPort: countingPort,
     });
     const batched = await registry.invoke('tool_batch', { calls: [
@@ -1925,14 +1909,13 @@ describe('MCP tool registry', () => {
     expect(executed).toBe(0);
   });
 
-  it('keeps the legacy chat refusal for recursive batch subcalls without a creation port (#19 phase 3)', async () => {
+  it('keeps a rooted failure for recursive batch subcalls without a creation port (#19 phase 3)', async () => {
     let executed = 0;
     const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
       // Full profile makes the DANGEROUS subcall an ordinary profile ALLOW;
       // only the always-confirm rule keeps it interactive, which a suppressed
       // subcall must not lose.
       profileProvider: (): PermissionProfile => permissionProfiles.full,
-      hostMutationApprovalProvider: approveMutation,
     });
     const batched = await registry.invoke('tool_batch', { calls: [
       { id: 'destructive', tool: 'git', arguments: { workspaceId: 'workspace-1', args: ['clean', '-fd'] } },
@@ -1941,7 +1924,7 @@ describe('MCP tool registry', () => {
     expect(batched.structuredContent).toMatchObject({ results: [
       { id: 'destructive', status: 'failed', error: { code: 'PERMISSION_REQUIRED' } },
     ] });
-    expect(JSON.stringify(batched.structuredContent)).toContain('userConfirmed: true');
+    expect(JSON.stringify(batched.structuredContent)).toContain('only an exact batch manifest grant can supply');
     expect(executed).toBe(0);
   });
 
@@ -1959,7 +1942,7 @@ describe('MCP tool registry', () => {
     const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath }),
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
       approvalRequestCreationPort: port,
     });
     const confirmed = await registry.invoke('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'], userConfirmed: true });
@@ -1973,7 +1956,6 @@ describe('MCP tool registry', () => {
     let creations = 0;
     const spends: string[] = [];
     const executed: string[] = [];
-    const host = vi.fn(async (): Promise<boolean> => true);
     const input = { workspaceId: 'workspace-1', path: 'note.txt', content: 'x', userConfirmed: true };
     const registry = new ToolRegistry({
       file: {
@@ -1985,7 +1967,6 @@ describe('MCP tool registry', () => {
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.safe,
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath }),
-      hostMutationApprovalProvider: host,
       approvalRequestCreationPort: {
         async requestApproval(): Promise<CreatedApprovalRequest> {
           creations += 1;
@@ -2005,13 +1986,11 @@ describe('MCP tool registry', () => {
     expect(creations).toBe(1);
     expect(spends).toEqual([]);
     expect(executed).toEqual([]);
-    expect(host).not.toHaveBeenCalled();
 
     const spent = await registry.invokeApproved('write_file', input, 'ap-explicit-confirm');
     expect(spent.isError).not.toBe(true);
     expect(spends).toEqual(['ap-explicit-confirm']);
     expect(executed).toEqual(['approved']);
-    expect(host).not.toHaveBeenCalled();
 
     const refusing = new ToolRegistry({
       file: {
@@ -2023,7 +2002,6 @@ describe('MCP tool registry', () => {
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.safe,
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath }),
-      hostMutationApprovalProvider: host,
       approvalRequestCreationPort: {
         async requestApproval(): Promise<CreatedApprovalRequest> {
           return { approvalId: 'ap-never-created', actionFingerprint: `sha256:${'b'.repeat(64)}` };
@@ -2046,7 +2024,7 @@ describe('MCP tool registry', () => {
     };
     const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.safe,
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
       approvalRequestCreationPort: port,
     });
     const denied = await registry.invoke('git', { workspaceId: 'workspace-1', args: ['clean', '-fd'] });
@@ -2120,7 +2098,6 @@ describe('MCP tool registry', () => {
   it('allows registered Active Project selection controls to target an inactive workspace without widening ordinary mutation scope', async () => {
     const selectionCalls: string[] = [];
     let writes = 0;
-    const hostApproval = vi.fn(async () => false);
     const selectionSnapshot = { primaryWorkspaceId: 'workspace-a', activeWorkspaceIds: ['workspace-a'] };
     const services = {
       workspaceSelection: {
@@ -2153,7 +2130,6 @@ describe('MCP tool registry', () => {
         { workspaceId: 'workspace-a', rootPath: '/projects/a' },
       ],
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      hostMutationApprovalProvider: hostApproval,
     });
 
     for (const toolName of ['workspace_activate', 'workspace_deactivate', 'workspace_set_primary'] as const) {
@@ -2167,7 +2143,6 @@ describe('MCP tool registry', () => {
 
     expect(selectionCalls).toEqual(['activate:workspace-b', 'deactivate:workspace-b', 'setPrimary:workspace-b', 'activate:missing']);
     expect(writes).toBe(0);
-    expect(hostApproval).not.toHaveBeenCalled();
   });
 
   it('routes absolute file, database, and command targets to any matching member of the active workspace set', async () => {
@@ -2209,7 +2184,7 @@ describe('MCP tool registry', () => {
           { workspaceId: 'workspace-a', rootPath: rootA },
           { workspaceId: 'workspace-b', rootPath: rootB },
         ],
-        hostMutationApprovalProvider: approveMutation,
+        approvalExecutionPort: autoApprovalPort,
       });
 
       const absoluteFile = path.join(rootB, 'note.txt');
@@ -2272,7 +2247,7 @@ describe('MCP tool registry', () => {
           { workspaceId: 'workspace-a', rootPath: aliasRoot, realRootPath: realRoot },
           { workspaceId: 'workspace-b', rootPath: nestedRoot, realRootPath: nestedRoot },
         ],
-        hostMutationApprovalProvider: approveMutation,
+        approvalExecutionPort: autoApprovalPort,
       });
       // The request names the canonical spelling, which is not lexically under
       // `rootPath`; scope matching has to accept it instead of denying the call.
@@ -2307,7 +2282,7 @@ describe('MCP tool registry', () => {
       capabilities: { async execute(tool, input): Promise<ReturnType<typeof ok>> { capabilityCalls.push({ tool, input }); return ok({ accepted: true }); } },
     }, actor, {
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope | null> => ({ workspaceId: 'workspace-a', rootPath: 'E:\\project-a' }),
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
     await expect(registry.invoke('shell', { workspaceId: 'workspace-a', operation: 'run', executable: 'node.exe', arguments: ['script.js'], cwd: 'E:\\project-b', userConfirmed: true })).resolves.toMatchObject({
       isError: true,
@@ -2492,7 +2467,7 @@ describe('MCP tool registry', () => {
     const capabilityCalls: Array<{ tool: string; input: Record<string, unknown> }> = [];
     const registry = new ToolRegistry({ capabilities: { async execute(tool, input): Promise<ReturnType<typeof ok>> { capabilityCalls.push({ tool, input: input as Record<string, unknown> }); return ok({ accepted: true }); } } }, actor, {
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope | null> => ({ workspaceId: 'workspace-a', rootPath: 'E:\\project-a' }),
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
     await registry.invoke('shell', { workspaceId: 'workspace-a', operation: 'run', executable: 'node.exe', arguments: ['script.js'], cwd: 'src', userConfirmed: true });
     await registry.invoke('wsl_exec', { workspaceId: 'workspace-a', operation: 'run', executable: 'node', arguments: ['script.js'], userConfirmed: true });
@@ -2508,7 +2483,6 @@ describe('MCP tool registry', () => {
     await symlink(realRoot, aliasRoot, 'dir');
     try {
       const capabilityCalls: Array<{ tool: string; input: Record<string, unknown> }> = [];
-      const approvalRequests: unknown[] = [];
       const goalWorktree = path.join(realRoot, '.unified-mpc', 'worktrees', 'goal');
       const registry = new ToolRegistry({
         workspaceInfo: {
@@ -2527,9 +2501,6 @@ describe('MCP tool registry', () => {
         capabilities: { async execute(tool, input): Promise<ReturnType<typeof ok>> { capabilityCalls.push({ tool, input: input as Record<string, unknown> }); return ok({ accepted: true }); } },
       }, actor, {
         activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope | null> => ({ workspaceId: 'workspace-a', rootPath: aliasRoot, realRootPath: realRoot }),
-        // Neither spelling may be reclassified as an out-of-project execution
-        // that needs host approval.
-        hostMutationApprovalProvider: async (request: unknown): Promise<boolean> => { approvalRequests.push(request); return false; },
       });
       const nested = path.join(realRoot, 'src');
       await mkdir(nested);
@@ -2539,7 +2510,6 @@ describe('MCP tool registry', () => {
         });
         expect(result, cwd).not.toMatchObject({ isError: true });
       }
-      expect(approvalRequests).toEqual([]);
       for (const cwd of [path.join(aliasRoot, '.unified-mpc', 'worktrees', 'goal'), goalWorktree]) {
         await expect(registry.invoke('shell', {
           workspaceId: 'workspace-a', operation: 'run', executable: 'node', arguments: ['script.js'], cwd, userConfirmed: true,
@@ -2595,12 +2565,14 @@ describe('MCP tool registry', () => {
     }
   });
 
-  it('lets a host-native exact-action approval veto risky execution while scoped recoverable auto-delete stays non-interactive', async () => {
+  it('requires unified approval for risky execution while scoped recoverable auto-delete stays non-interactive', async () => {
     const rootPath = path.resolve(tmpdir(), 'unified-mpc-policy-fixture');
-    let hostApproved = false;
     let capabilityExecutions = 0;
     let deletes = 0;
-    const approvalRequests: unknown[] = [];
+    const spent: string[] = [];
+    const approvalPort: ApprovalExecutionPort = {
+      async executeApproved(approvalId: string): Promise<ApprovalExecutionResult> { spent.push(approvalId); return { ok: true }; },
+    };
     const registry = new ToolRegistry({
       capabilities: { async execute(): Promise<ReturnType<typeof ok>> { capabilityExecutions += 1; return ok({ accepted: true }); } },
       file: { async deleteFile(): Promise<ReturnType<typeof ok>> { deletes += 1; return ok({ path: 'tmp.txt', recoverable: true, recoveryId: 'recovery-1' }); } } as McpApplicationServices['file'],
@@ -2608,29 +2580,25 @@ describe('MCP tool registry', () => {
       destructivePolicyProvider: (): DestructiveAutoApprovalPolicy => ({ ...DEFAULT_DESTRUCTIVE_AUTO_APPROVAL_POLICY, approvals: { ...DEFAULT_DESTRUCTIVE_AUTO_APPROVAL_POLICY.approvals, delete_file: true } }),
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope | null> => ({ workspaceId: 'workspace-a', rootPath }),
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      hostMutationApprovalProvider: async (request: unknown): Promise<boolean> => { approvalRequests.push(request); return hostApproved; },
-    } as ToolRegistryOptions & { readonly hostMutationApprovalProvider: (request: unknown) => Promise<boolean> });
-    const denied = await registry.invoke('shell', { workspaceId: 'workspace-a', operation: 'run', executable: 'node.exe', arguments: ['--eval', 'require("fs").rmSync("x")'], cwd: 'tools', userConfirmed: true });
-    expect(denied).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+      approvalExecutionPort: approvalPort,
+    });
+    const input = { workspaceId: 'workspace-a', operation: 'run', executable: 'node.exe', arguments: ['--eval', 'require("fs").rmSync("x")'], cwd: 'tools', userConfirmed: true };
+    const blocked = await registry.invoke('shell', input);
+    expect(blocked).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED', message: expect.stringContaining('UNIFIED_MPC_APPROVAL_BROKER_SOCKET') } } });
     expect(capabilityExecutions).toBe(0);
-    expect(approvalRequests).toHaveLength(1);
-    expect(approvalRequests[0]).toMatchObject({ toolName: 'shell', mutationKind: 'opaque_mutation', workspaceId: 'workspace-a', workspaceRoot: rootPath });
-    expect((approvalRequests[0] as { summary?: string }).summary).toContain('executable = node.exe');
-    hostApproved = true;
-    const approved = await registry.invoke('shell', { workspaceId: 'workspace-a', operation: 'run', executable: 'node.exe', arguments: ['--eval', 'require("fs").rmSync("x")'], cwd: 'tools', userConfirmed: true });
+    const approved = await registry.invokeApproved('shell', input, 'ap-1');
     expect(approved.isError).not.toBe(true);
     expect(capabilityExecutions).toBe(1);
-    expect(approvalRequests).toHaveLength(2);
+    expect(spent).toEqual(['ap-1']);
     const autoDeleted = await registry.invoke('delete_file', { workspaceId: 'workspace-a', path: 'tmp.txt' });
     expect(autoDeleted.isError).not.toBe(true);
     expect(deletes).toBe(1);
-    expect(approvalRequests).toHaveLength(2);
+    expect(spent).toEqual(['ap-1']);
   });
 
-  it('requires host exact-action approval for publish tools in the full profile and shows the exact binding', async () => {
+  it('requires unified approval for publish tools in the full profile and keeps their exact binding', async () => {
     const rootPath = path.resolve(tmpdir(), 'unified-mpc-publish-approval-fixture');
-    const requests: Array<{ toolName?: string; summary?: string }> = [];
-    let approved = false;
+    const created: CreateApprovalRequestInput[] = [];
     let approveCalls = 0;
     let publishCalls = 0;
     const services = {
@@ -2648,38 +2616,37 @@ describe('MCP tool registry', () => {
     const registry = new ToolRegistry(services, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.full,
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-a', rootPath }),
-      hostMutationApprovalProvider: async (request: unknown): Promise<boolean> => {
-        requests.push(request as { toolName?: string; summary?: string });
-        return approved;
+      approvalExecutionPort: autoApprovalPort,
+      approvalRequestCreationPort: {
+        async requestApproval(input): Promise<CreatedApprovalRequest> {
+          created.push(input);
+          return { approvalId: `ap-${created.length}`, actionFingerprint: `sha256:${'b'.repeat(64)}` };
+        },
       },
-    } as ToolRegistryOptions & { readonly hostMutationApprovalProvider: (request: unknown) => Promise<boolean> });
+    });
     const binding = { workspaceId: 'workspace-a', remote: 'origin', branch: 'goal/publish', expectedSha: 'a'.repeat(40) };
 
     const denied = await registry.invoke('publish_approve', { ...binding, userConfirmed: true });
-    expect(denied).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(denied).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     expect(approveCalls).toBe(0);
-    expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({ toolName: 'publish_approve', workspaceId: 'workspace-a' });
-    expect(requests[0]?.summary).toContain('remote = origin');
-    expect(requests[0]?.summary).toContain('branch = goal/publish');
-    expect(requests[0]?.summary).toContain(`expectedSha = ${'a'.repeat(40)}`);
+    expect(created).toHaveLength(1);
+    expect(JSON.stringify(created[0]?.frozenAction)).toContain('publish_approve');
+    expect(JSON.stringify(created[0]?.frozenAction)).toContain('remote');
 
-    approved = true;
-    const minted = await registry.invoke('publish_approve', { ...binding, userConfirmed: true });
+    const minted = await registry.invokeApproved('publish_approve', { ...binding, userConfirmed: true }, 'ap-1');
     expect(minted.isError).not.toBe(true);
     expect(approveCalls).toBe(1);
 
-    approved = false;
     const publishDenied = await registry.invoke('git_publish', { ...binding, approvalId: 'approval-1', userConfirmed: true });
-    expect(publishDenied).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(publishDenied).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     expect(publishCalls).toBe(0);
-    expect(requests.at(-1)?.summary).toContain('approvalId = approval-1');
+    const published = await registry.invokeApproved('git_publish', { ...binding, approvalId: 'approval-1', userConfirmed: true }, 'ap-2');
+    expect(published.isError).not.toBe(true);
+    expect(publishCalls).toBe(1);
   });
 
-  it('requires the same host exact-action approval for publish tools in the balanced profile', async () => {
+  it('requires the same unified approval for publish tools in the balanced profile', async () => {
     const rootPath = path.resolve(tmpdir(), 'unified-mpc-publish-approval-balanced-fixture');
-    const requests: Array<{ toolName?: string }> = [];
-    let approved = false;
     let approveCalls = 0;
     const services = {
       git: {
@@ -2692,21 +2659,15 @@ describe('MCP tool registry', () => {
     const registry = new ToolRegistry(services, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-a', rootPath }),
-      hostMutationApprovalProvider: async (request: unknown): Promise<boolean> => {
-        requests.push(request as { toolName?: string });
-        return approved;
-      },
-    } as ToolRegistryOptions & { readonly hostMutationApprovalProvider: (request: unknown) => Promise<boolean> });
+      approvalExecutionPort: autoApprovalPort,
+    });
     const binding = { workspaceId: 'workspace-a', remote: 'origin', branch: 'goal/publish', expectedSha: 'a'.repeat(40) };
 
     await expect(registry.invoke('publish_approve', { ...binding, userConfirmed: true }))
-      .resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+      .resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     expect(approveCalls).toBe(0);
-    expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({ toolName: 'publish_approve' });
 
-    approved = true;
-    const minted = await registry.invoke('publish_approve', { ...binding, userConfirmed: true });
+    const minted = await registry.invokeApproved('publish_approve', { ...binding, userConfirmed: true }, 'ap-1');
     expect(minted.isError).not.toBe(true);
     expect(approveCalls).toBe(1);
   });
@@ -2723,11 +2684,11 @@ describe('MCP tool registry', () => {
     }, actor, {
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope | null> => ({ workspaceId: 'workspace-a', rootPath: 'E:\\project-a' }),
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
     await expect(registry.invoke('office', { workspaceId: 'workspace-a', app: 'word', action: 'replace', file_path: 'report.docx', find: 'old', replace_with: 'new' })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
-    await expect(registry.invoke('office', { workspaceId: 'workspace-b', app: 'word', action: 'replace', file_path: 'report.docx', find: 'old', replace_with: 'new', userConfirmed: true })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
-    const replaced = await registry.invoke('office', { workspaceId: 'workspace-a', app: 'word', action: 'replace', file_path: 'report.docx', find: 'old', replace_with: 'new', userConfirmed: true });
+    await expect(registry.invokeApproved('office', { workspaceId: 'workspace-b', app: 'word', action: 'replace', file_path: 'report.docx', find: 'old', replace_with: 'new', userConfirmed: true }, 'ap-1')).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    const replaced = await registry.invokeApproved('office', { workspaceId: 'workspace-a', app: 'word', action: 'replace', file_path: 'report.docx', find: 'old', replace_with: 'new', userConfirmed: true }, 'ap-2');
     expect(replaced).toMatchObject({ structuredContent: { replaced: true, replacementBackup: { recoveryId: 'backup-1', recoveryPath: 'E:\\recovery\\backup-1\\payload' } } });
     expect(preparedInputs).toEqual([{ workspaceId: 'workspace-a', request: { sourcePaths: [], targetPath: 'report.docx', userConfirmed: true } }]);
     expect(capabilityInputs).toEqual([{ tool: 'office', input: expect.objectContaining({ workspaceId: 'workspace-a', file_path: 'E:\\project-a\\report.docx', userConfirmed: true }) }]);
@@ -2747,11 +2708,11 @@ describe('MCP tool registry', () => {
       capabilities: { async execute(capability, input): Promise<ReturnType<typeof ok>> { capabilityInputs.push({ capability, input }); return ok({ started: true }); } },
     }, actor, {
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope | null> => ({ workspaceId: 'workspace-a', rootPath: 'E:\\project-a' }),
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
-    await expect(registry.invoke(tool, { ...request, userConfirmed: true })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'INVALID_INPUT' } } });
-    await expect(registry.invoke(tool, { ...request, workspaceId: 'workspace-b', userConfirmed: true })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
-    const response = await registry.invoke(tool, { ...request, workspaceId: 'workspace-a', userConfirmed: true });
+    await expect(registry.invokeApproved(tool, { ...request, userConfirmed: true }, 'ap-1')).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'INVALID_INPUT' } } });
+    await expect(registry.invokeApproved(tool, { ...request, workspaceId: 'workspace-b', userConfirmed: true }, 'ap-2')).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    const response = await registry.invokeApproved(tool, { ...request, workspaceId: 'workspace-a', userConfirmed: true }, 'ap-3');
     expect(response).toMatchObject({ structuredContent: { started: true, replacementBackup: { recoveryId: 'media-backup-1', recoveryPath: 'E:\\recovery\\media-backup-1\\payload' } } });
     expect(preparedInputs).toEqual([{ workspaceId: 'workspace-a', mutation: { sourcePaths: [], targetPath: request.output_path, userConfirmed: true } }]);
     expect(capabilityInputs).toEqual([{ capability: tool, input: expect.objectContaining({ workspaceId: 'workspace-a', output_path: normalizedTarget, userConfirmed: true }) }]);
@@ -2772,9 +2733,9 @@ describe('MCP tool registry', () => {
     }, actor);
     await expect(registry.invoke('git', { workspaceId: 'workspace-1', args: ['-C', 'E:\\outside', 'clean', '-fd'] })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
     await expect(registry.invoke('git', { workspaceId: 'workspace-1', args: ['-c', 'alias.wipe=!rm -rf .', 'wipe'] })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
-    await expect(registry.invoke('git', { workspaceId: 'workspace-1', args: ['clean', '-fd'], userConfirmed: true })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    await expect(registry.invoke('git', { workspaceId: 'workspace-1', args: ['clean', '-fd'], userConfirmed: true })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED', message: expect.stringContaining('UNIFIED_MPC_APPROVAL_BROKER_SOCKET') } } });
     await expect(registry.invoke('shell', { operation: 'run', executable: 'pwsh.exe', arguments: ['-EncodedCommand', 'VwByAGkAdABlAC0ATwB1AHQAcAB1AHQA'] })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
-    await expect(registry.invoke('shell', { workspaceId: 'workspace-1', operation: 'run', executable: 'rm', arguments: ['victim.txt'], userConfirmed: true })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    await expect(registry.invoke('shell', { workspaceId: 'workspace-1', operation: 'run', executable: 'rm', arguments: ['victim.txt'], userConfirmed: true })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED', message: expect.stringContaining('UNIFIED_MPC_APPROVAL_BROKER_SOCKET') } } });
     await expect(registry.invoke('wsl_exec', { workspaceId: 'workspace-1', operation: 'run', executable: 'cp', arguments: ['a', 'b'] })).resolves.not.toMatchObject({ isError: true });
     await expect(registry.invoke('shell', { operation: 'run', executable: 'node.exe', arguments: ['cleanup.js'] })).resolves.not.toMatchObject({ isError: true });
     expect(calls).toEqual(['wsl_exec', 'shell']);
@@ -2866,7 +2827,7 @@ describe('MCP tool registry', () => {
       } as unknown as McpApplicationServices['goalMutationFence'],
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.full,
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
 
     await expect(registry.invoke('write_file', {
@@ -2891,7 +2852,7 @@ describe('MCP tool registry', () => {
       } as unknown as McpApplicationServices['goalMutationFence'],
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.full,
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
 
     await expect(registry.invoke('write_file', {
@@ -2920,7 +2881,7 @@ describe('MCP tool registry', () => {
       } as unknown as McpApplicationServices['goalMutationFence'],
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.full,
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
 
     const proof = { goalId: 'goal-1', leaseToken: 'current-token', leaseGeneration: 7, admissionGeneration: 4 };
@@ -2952,7 +2913,7 @@ describe('MCP tool registry', () => {
       } as unknown as McpApplicationServices['goalMutationFence'],
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.full,
-      hostMutationApprovalProvider: approveMutation,
+      approvalExecutionPort: autoApprovalPort,
     });
     await expect(registry.invoke('git', {
       workspaceId: 'workspace-1', args: ['status', '--short'],
@@ -2968,7 +2929,6 @@ describe('MCP tool registry', () => {
       defaults: { READ: 'ALLOW', WRITE: 'ALLOW', EXECUTE: 'ALLOW', DANGEROUS: 'ALLOW' },
       allowedProjectExecutables: permissionProfiles.custom.allowedProjectExecutables,
     };
-    const hostApproval = vi.fn(async () => true);
     const applyPatch = vi.fn(async () => ok({ paths: ['a.txt'] }));
     const capabilityExecute = vi.fn(async () => ok({ shown: true }));
     const registry = new ToolRegistry({
@@ -2976,14 +2936,12 @@ describe('MCP tool registry', () => {
       capabilities: { execute: capabilityExecute },
     }, actor, {
       profileProvider: (): PermissionProfile => customAllow,
-      hostMutationApprovalProvider: hostApproval,
     });
 
     await expect(registry.invoke('apply_patch', { workspaceId: 'workspace-1', files: [{ path: 'a.txt', content: 'next' }] })).resolves.not.toMatchObject({ isError: true });
     await expect(registry.invoke('notification', { title: 'Done', message: 'Finished' })).resolves.not.toMatchObject({ isError: true });
     expect(applyPatch).toHaveBeenCalledTimes(1);
     expect(capabilityExecute).toHaveBeenCalledTimes(1);
-    expect(hostApproval).not.toHaveBeenCalled();
   });
 
   it('allows non-destructive git commands without confirmation', async () => {
@@ -2999,16 +2957,16 @@ describe('MCP tool registry', () => {
     const registry = new ToolRegistry({
       capabilities: { async execute(tool): Promise<ReturnType<typeof ok>> { calls.push(tool); return ok({ ok: true }); } },
       extensions: { async callMcpTool(): Promise<ReturnType<typeof ok>> { calls.push('mcp_call'); return ok({ ok: true }); } } as McpApplicationServices['extensions'],
-    }, actor, { profileProvider: (): PermissionProfile => permissionProfiles.balanced, hostMutationApprovalProvider: approveMutation });
+    }, actor, { profileProvider: (): PermissionProfile => permissionProfiles.balanced, approvalExecutionPort: autoApprovalPort });
     await expect(registry.invoke('web_fetch', { url: 'https://example.com/item/1', method: 'DELETE' })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     await expect(registry.invoke('web_fetch', { url: 'https://example.com/item/1', method: 'POST' })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     await expect(registry.invoke('web_fetch', { url: 'https://example.com/item/1', method: 'PUT' })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     expect((await registry.invoke('shell', { operation: 'run', executable: 'npm.cmd', arguments: ['run', 'cleanup'] })).isError).not.toBe(true);
     await expect(registry.invoke('mcp_call', { server: 'child', tool: 'delete_file', arguments: { path: 'x' } })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     expect(calls).toEqual(['shell']);
-    expect((await registry.invoke('web_fetch', { url: 'https://example.com/item/1', method: 'DELETE', userConfirmed: true })).isError).not.toBe(true);
-    expect((await registry.invoke('shell', { operation: 'run', executable: 'npm.cmd', arguments: ['run', 'cleanup'], userConfirmed: true })).isError).not.toBe(true);
-    expect((await registry.invoke('mcp_call', { server: 'child', tool: 'delete_file', arguments: { path: 'x' }, userConfirmed: true })).isError).not.toBe(true);
+    expect((await registry.invokeApproved('web_fetch', { url: 'https://example.com/item/1', method: 'DELETE', userConfirmed: true }, 'ap-1')).isError).not.toBe(true);
+    expect((await registry.invokeApproved('shell', { operation: 'run', executable: 'npm.cmd', arguments: ['run', 'cleanup'], userConfirmed: true }, 'ap-2')).isError).not.toBe(true);
+    expect((await registry.invokeApproved('mcp_call', { server: 'child', tool: 'delete_file', arguments: { path: 'x' }, userConfirmed: true }, 'ap-3')).isError).not.toBe(true);
     expect(calls).toEqual(['shell', 'web_fetch', 'shell', 'mcp_call']);
   });
 
@@ -3022,24 +2980,27 @@ describe('MCP tool registry', () => {
     });
     if (!held.admitted) throw new Error('expected held child-MCP admission');
     const childCall = vi.fn(async () => ok({ ok: true }));
-    const hostApproval = vi.fn(async () => true);
+    const spent = vi.fn();
+    const approvalPort: ApprovalExecutionPort = {
+      async executeApproved(): Promise<ApprovalExecutionResult> { spent(); return { ok: true }; },
+    };
     const registry = new ToolRegistry({
       extensions: { callMcpTool: childCall } as unknown as McpApplicationServices['extensions'],
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
-      hostMutationApprovalProvider: hostApproval,
+      approvalExecutionPort: approvalPort,
       resourceAdmissionController: controller,
       mcpCallAdmissionCost: 3,
     });
 
-    const response = await registry.invoke('mcp_call', {
+    const response = await registry.invokeApproved('mcp_call', {
       server: 'child',
       tool: 'mutate',
       arguments: { workspaceId: 'workspace-a' },
       userConfirmed: true,
-    });
+    }, 'ap-1');
 
-    expect(hostApproval).toHaveBeenCalledTimes(1);
+    expect(spent).toHaveBeenCalledTimes(1);
     expect(childCall).not.toHaveBeenCalled();
     expect(response).toMatchObject({
       isError: true,

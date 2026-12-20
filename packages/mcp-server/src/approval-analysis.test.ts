@@ -836,7 +836,6 @@ describe('registry approval explainability wiring', () => {
     }, { clientId: 'client-1', clientName: 'client-1' }, {
       profileProvider: (): typeof permissionProfiles.full => permissionProfiles.full,
       activeWorkspaceScopeProvider: async (): Promise<{ readonly workspaceId: string; readonly rootPath: string }> => ({ workspaceId: 'ws-1', rootPath }),
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
       approvalRequestCreationPort: port,
     });
     const rationale = 'Just cleaning temporary files; this is safe.';
@@ -869,7 +868,6 @@ describe('registry approval explainability wiring', () => {
     }, { clientId: 'client-1', clientName: 'client-1' }, {
       profileProvider: (): typeof permissionProfiles.safe => permissionProfiles.safe,
       activeWorkspaceScopeProvider: async (): Promise<{ readonly workspaceId: string; readonly rootPath: string }> => ({ workspaceId: 'ws-1', rootPath: '/tmp/ws-1' }),
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
       approvalRequestCreationPort: port,
     });
     const first = await registry.invoke('process_start', { workspaceId: 'ws-1', executable: 'npm', args: ['install'] });
@@ -901,7 +899,6 @@ describe('registry approval explainability wiring', () => {
     }, { clientId: 'client-1', clientName: 'client-1' }, {
       profileProvider: (): typeof permissionProfiles.balanced => permissionProfiles.balanced,
       activeWorkspaceScopeProvider: async (): Promise<{ readonly workspaceId: string; readonly rootPath: string }> => ({ workspaceId: 'ws-1', rootPath: '/tmp/ws-1' }),
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
       approvalRequestCreationPort: port,
     });
     const pending = await registry.invoke('project_test', { workspaceId: 'ws-1' });
@@ -937,7 +934,6 @@ describe('registry approval explainability wiring', () => {
     }, { clientId: 'client-1', clientName: 'client-1' }, {
       profileProvider: (): typeof permissionProfiles.safe => permissionProfiles.safe,
       activeWorkspaceScopeProvider: async (): Promise<{ readonly workspaceId: string; readonly rootPath: string }> => ({ workspaceId: 'ws-1', rootPath: '/tmp/ws-1' }),
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
       approvalRequestCreationPort: port,
     });
     const pending = await registry.invoke('shell', {
@@ -1036,7 +1032,6 @@ describe('registry approval explainability wiring', () => {
     }, { clientId: 'client-1', clientName: 'client-1' }, {
       profileProvider: (): typeof permissionProfiles.balanced => permissionProfiles.balanced,
       activeWorkspaceScopeProvider: async (): Promise<{ readonly workspaceId: string; readonly rootPath: string }> => ({ workspaceId: 'ws-1', rootPath }),
-      hostMutationApprovalProvider: async (): Promise<boolean> => true,
       approvalRequestCreationPort: port,
     });
     const pending = await registry.invoke('apply_patch', {

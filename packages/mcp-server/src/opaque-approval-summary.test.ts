@@ -1,13 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { ok, type Result } from '@unified-mpc/domain';
 import { permissionProfiles, type PermissionProfile } from '@unified-mpc/permissions';
-import { ToolRegistry, type HostMutationApprovalRequest, type McpApplicationServices } from './tool-registry.js';
+import { ToolRegistry, type ApprovalRequestCreationPort, type CreateApprovalRequestInput, type McpApplicationServices } from './tool-registry.js';
 
 const actor = { clientId: 'approval-summary-test', clientName: 'approval-summary-test' };
 const activeWorkspaceScopeProvider = async (): Promise<{ workspaceId: string; rootPath: string }> => ({ workspaceId: 'workspace-a', rootPath: 'E:\\project-a' });
 const balancedProfile = (): PermissionProfile => permissionProfiles.balanced;
 
-describe('opaque mutation native approval summaries', () => {
+function creationPort(created: CreateApprovalRequestInput[]): ApprovalRequestCreationPort {
+  return {
+    async requestApproval(input): Promise<{ approvalId: string; actionFingerprint: string }> {
+      created.push(input);
+      return { approvalId: `ap-${created.length}`, actionFingerprint: `sha256:${'a'.repeat(64)}` };
+    },
+  };
+}
+
+describe('opaque mutation unified approval summaries', () => {
   it('keeps mcp_list and mcp_describe read-only while mcp_call remains opaque', () => {
     const byName = new Map(new ToolRegistry({}, actor).list().map((tool) => [tool.name, tool]));
     expect(byName.get('mcp_list')).toMatchObject({ permission: 'READ', annotations: { readOnlyHint: true, destructiveHint: false } });
@@ -15,8 +24,8 @@ describe('opaque mutation native approval summaries', () => {
     expect(byName.get('mcp_call')).toMatchObject({ permission: 'DANGEROUS', annotations: { readOnlyHint: false, destructiveHint: true } });
   });
 
-  it('shows child MCP identity and stable recursively redacted arguments without dispatching on veto', async () => {
-    const requests: HostMutationApprovalRequest[] = [];
+  it('shows child MCP identity and stable recursively redacted arguments without dispatching', async () => {
+    const created: CreateApprovalRequestInput[] = [];
     let calls = 0;
     const registry = new ToolRegistry({
       extensions: {
@@ -25,7 +34,7 @@ describe('opaque mutation native approval summaries', () => {
     }, actor, {
       activeWorkspaceScopeProvider,
       profileProvider: balancedProfile,
-      hostMutationApprovalProvider: async (request): Promise<boolean> => { requests.push(request); return false; },
+      approvalRequestCreationPort: creationPort(created),
     });
 
     await expect(registry.invoke('mcp_call', {
@@ -37,11 +46,11 @@ describe('opaque mutation native approval summaries', () => {
         nested: { apiKey: 'super-secret-api-key', a: 1 },
       },
       userConfirmed: true,
-    })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
 
     expect(calls).toBe(0);
-    expect(requests).toHaveLength(1);
-    const summary = requests[0]?.summary ?? '';
+    expect(created).toHaveLength(1);
+    const summary = created[0]?.effectSummary ?? '';
     expect(summary).toContain('server = child-server');
     expect(summary).toContain('childTool = mutate');
     expect(summary).toContain('arguments = {"nested":{"a":1,"apiKey":"[redacted]"},"password":"[redacted]","z":2}');
@@ -50,8 +59,8 @@ describe('opaque mutation native approval summaries', () => {
     expect(summary.length).toBeLessThanOrEqual(8_192);
   });
 
-  it('binds host approval evidence to supplied external MCP contract fingerprints', async () => {
-    const requests: HostMutationApprovalRequest[] = [];
+  it('binds the frozen action to supplied external MCP contract fingerprints', async () => {
+    const created: CreateApprovalRequestInput[] = [];
     const registry = new ToolRegistry({
       extensions: {
         async callMcpTool(): Promise<Result<{ ok: boolean }>> { return ok({ ok: true }); },
@@ -59,7 +68,7 @@ describe('opaque mutation native approval summaries', () => {
     }, actor, {
       activeWorkspaceScopeProvider,
       profileProvider: balancedProfile,
-      hostMutationApprovalProvider: async (request): Promise<boolean> => { requests.push(request); return false; },
+      approvalRequestCreationPort: creationPort(created),
     });
 
     await registry.invoke('mcp_call', {
@@ -67,13 +76,17 @@ describe('opaque mutation native approval summaries', () => {
       descriptorFingerprint: 'a'.repeat(64), catalogFingerprint: 'b'.repeat(64), userConfirmed: true,
     });
 
-    expect(requests[0]).toMatchObject({ externalMcpContract: {
-      descriptorFingerprint: 'a'.repeat(64), catalogFingerprint: 'b'.repeat(64),
-    } });
+    expect(created[0]?.frozenAction).toMatchObject({
+      tool: 'mcp_call',
+      input: {
+        descriptorFingerprint: 'a'.repeat(64),
+        catalogFingerprint: 'b'.repeat(64),
+      },
+    });
   });
 
   it('shows canonical Codex workspace, redacted instruction and opaque warning while bounding long summaries', async () => {
-    const requests: HostMutationApprovalRequest[] = [];
+    const created: CreateApprovalRequestInput[] = [];
     let runs = 0;
     const registry = new ToolRegistry({
       codex: { async run(): Promise<Result<{ codexTaskId: string }>> { runs += 1; return ok({ codexTaskId: 'task-1' }); } } as McpApplicationServices['codex'],
@@ -81,7 +94,7 @@ describe('opaque mutation native approval summaries', () => {
       codexToolsEnabled: true,
       activeWorkspaceScopeProvider,
       profileProvider: balancedProfile,
-      hostMutationApprovalProvider: async (request): Promise<boolean> => { requests.push(request); return false; },
+      approvalRequestCreationPort: creationPort(created),
     });
 
     await registry.invoke('codex_run', {
@@ -96,18 +109,18 @@ describe('opaque mutation native approval summaries', () => {
     });
 
     expect(runs).toBe(0);
-    expect(requests).toHaveLength(2);
-    const summary = requests[0]?.summary ?? '';
+    expect(created).toHaveLength(2);
+    const summary = created[0]?.effectSummary ?? '';
     expect(summary).toContain('workspaceRoot = E:\\project-a');
     expect(summary).toContain('instruction = ');
     expect(summary).toMatch(/workspace-write child agent.*not.*Recovery Trash/i);
     expect(summary).not.toContain('super-secret-token');
     expect(summary.length).toBeLessThanOrEqual(8_192);
-    expect(requests[1]?.summary.length).toBeLessThanOrEqual(8_192);
+    expect(created[1]?.effectSummary.length).toBeLessThanOrEqual(8_192);
   });
 
-  it('previews project command before native approval and warns that script contents are opaque', async () => {
-    const requests: HostMutationApprovalRequest[] = [];
+  it('previews project command before approval creation and warns that script contents are opaque', async () => {
+    const created: CreateApprovalRequestInput[] = [];
     let previews = 0;
     let starts = 0;
     const processService = {
@@ -117,14 +130,14 @@ describe('opaque mutation native approval summaries', () => {
     const registry = new ToolRegistry({ process: processService }, actor, {
       activeWorkspaceScopeProvider,
       profileProvider: balancedProfile,
-      hostMutationApprovalProvider: async (request): Promise<boolean> => { requests.push(request); return false; },
+      approvalRequestCreationPort: creationPort(created),
     });
 
     await registry.invoke('project_test', { workspaceId: 'workspace-a', userConfirmed: true });
 
     expect(previews).toBe(1);
     expect(starts).toBe(0);
-    const summary = requests[0]?.summary ?? '';
+    const summary = created[0]?.effectSummary ?? '';
     expect(summary).toContain('projectCommand = test');
     expect(summary).toContain('executable = pnpm.cmd');
     expect(summary).toContain('arguments = ["test","--runInBand"]');

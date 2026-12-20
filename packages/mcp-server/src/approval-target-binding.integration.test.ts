@@ -17,8 +17,6 @@ import { ToolRegistry, type ApprovalRequestCreationPort, type McpApplicationServ
 
 const actor = { clientId: 'client-1', clientName: 'target-binding-test' };
 const workspaceId = 'workspace-1';
-const approveMutation = async (): Promise<boolean> => true;
-
 const temporaryRoots: string[] = [];
 
 afterEach(async () => {
@@ -147,7 +145,6 @@ function registryFor(options: {
   }, actor, {
     profileProvider: (): PermissionProfile => options.profile ?? permissionProfiles.balanced,
     activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: options.rootPath }),
-    hostMutationApprovalProvider: approveMutation,
     approvalExecutionPort: service,
     approvalRequestCreationPort: options.creationPort ?? service,
   });
@@ -768,7 +765,6 @@ describe('governed tool_batch manifest spend-side (#19 §12)', () => {
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: root }),
-      hostMutationApprovalProvider: approveMutation,
       approvalExecutionPort: service,
       approvalRequestCreationPort: service,
     });
@@ -933,7 +929,6 @@ describe('governed tool_batch manifest spend-side (#19 §12)', () => {
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: root }),
-      hostMutationApprovalProvider: approveMutation,
       approvalExecutionPort: service,
       approvalRequestCreationPort: service,
     });
@@ -982,7 +977,6 @@ describe('governed tool_batch manifest spend-side (#19 §12)', () => {
     }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: root }),
-      hostMutationApprovalProvider: approveMutation,
       approvalExecutionPort: service,
       approvalRequestCreationPort: service,
     });

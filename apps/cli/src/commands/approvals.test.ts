@@ -1215,38 +1215,52 @@ describe('approval broker operator secret prompt', () => {
 
 describe('approval broker operating-system gesture', () => {
   const input = {
-    workspaceId: 'ws-1',
-    approvalId: 'ap-1',
-    actionFingerprint: `sha256:${'a'.repeat(64)}`,
-    decision: 'approve' as const,
-    presentation: 'Approval required — ap-1\nDeletes dist/a.js.',
+    request: {
+      requestId: 'ap-1',
+      category: 'DESTRUCTIVE_FILE' as const,
+      effectSummary: 'Deletes dist/a.js.',
+      blastRadius: [],
+      consequenceSummary: 'Deletes one file inside the workspace.',
+      safeguards: [],
+      declineEffect: 'The frozen action will not run.',
+      uncertainty: [],
+      expiresAt: 1_000,
+    },
+    choices: ['approve'] as const,
   };
 
-  it('formats the broker dialog message with the exact id, fingerprint and stored presentation', () => {
+  it('formats the broker dialog from structured fields with the exact request id and broker choice only', () => {
     const message = formatApprovalBrokerDecisionDialogMessage(input);
-    expect(message).toContain('Workspace: ws-1');
     expect(message).toContain('Decision: Approve ap-1');
-    expect(message).toContain(`Action fingerprint: ${input.actionFingerprint}`);
+    expect(message).toContain(`Expires: ${new Date(input.request.expiresAt).toISOString()}`);
     expect(message).toContain('Deletes dist/a.js.');
+    expect(message).not.toContain('Action fingerprint');
+    expect(message).not.toContain('Workspace:');
 
-    const denial = formatApprovalBrokerDecisionDialogMessage({ ...input, decision: 'deny' });
+    const denial = formatApprovalBrokerDecisionDialogMessage({ ...input, choices: ['deny'] });
     expect(denial).toContain('Decision: Deny ap-1');
     expect(denial).not.toContain('Decision: Approve');
   });
 
-  it('passes through only the native dialog outcome and fails closed on a throw', async () => {
+  it('returns only an explicit intent for the broker request id and fails closed on a throw', async () => {
     await expect(requestBrokerDecisionWithOperatingSystemDialog(input, {
       requestDialog: async () => 'approved',
-    })).resolves.toBe('approved');
+    })).resolves.toEqual({ requestId: 'ap-1', intent: 'approve' });
     await expect(requestBrokerDecisionWithOperatingSystemDialog(input, {
       requestDialog: async () => 'denied',
-    })).resolves.toBe('denied');
+    })).resolves.toEqual({ requestId: 'ap-1', intent: 'deny' });
+    await expect(requestBrokerDecisionWithOperatingSystemDialog({ ...input, choices: ['deny'] }, {
+      requestDialog: async () => 'approved',
+    })).resolves.toEqual({ requestId: 'ap-1', intent: 'deny' });
+    await expect(requestBrokerDecisionWithOperatingSystemDialog({ ...input, choices: ['deny'] }, {
+      requestDialog: async () => 'denied',
+    })).resolves.toEqual({ requestId: 'ap-1', intent: 'unavailable' });
     await expect(requestBrokerDecisionWithOperatingSystemDialog(input, {
       requestDialog: async () => 'unavailable',
-    })).resolves.toBe('unavailable');
+    })).resolves.toEqual({ requestId: 'ap-1', intent: 'unavailable' });
     await expect(requestBrokerDecisionWithOperatingSystemDialog(input, {
       requestDialog: async () => { throw new Error('desktop failed'); },
-    })).resolves.toBe('unavailable');
+    })).resolves.toEqual({ requestId: 'ap-1', intent: 'unavailable' });
   });
 });
 

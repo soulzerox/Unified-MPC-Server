@@ -173,6 +173,10 @@ describe('listing a workspace approval inbox (#19 §15)', () => {
     expect(pending?.presentation.startsWith('ต้องขออนุมัติ — AP-1')).toBe(true);
     expect(pending?.summary.startsWith('ต้องขออนุมัติ — AP-1')).toBe(true);
     expect(pending?.presentation).toContain('Approve AP-1');
+    expect(pending?.presentationRequest).toMatchObject({ requestId: 'AP-1', expiresAt: NOW + 60_000 });
+    expect(pending?.presentationRequest).not.toHaveProperty('actionFingerprint');
+    expect(pending?.presentationRequest).not.toHaveProperty('scopeJson');
+    expect(JSON.stringify(pending?.presentationRequest)).not.toContain(FINGERPRINT);
     expect(JSON.stringify(store.rows.get(row.id))).toBe(before);
   });
 });

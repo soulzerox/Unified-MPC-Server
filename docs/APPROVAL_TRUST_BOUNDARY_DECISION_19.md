@@ -138,3 +138,38 @@ summary or credential data.
 - [x] Denial, expiry, cancellation and goal death still invalidate the grant end to end. Evidence: `approvals-broker-grant-invalidation.integration.test.ts` and `approvals-broker-goal-cancellation.integration.test.ts`.
 
 Refs #19
+
+## Follow-up migration design — host approval adapter becomes a presentation adapter (slice 43)
+
+Status: proposed design; no behavior change in this slice.
+
+### Remaining gap
+
+At `47767cc4`, the unified approval protocol owns frozen-action fingerprints, target-state binding, manifest-bound batch approvals, single-use consumption, lifecycle runtime events and the separate-uid broker. One legacy authority path remains:
+
+- `hostMutationApprovalProvider` is still the decision authority for `hostApprovalRequired` when no unified creation port is configured or an explicit `userConfirmed: true` skips unified creation. `startMcpStdio` installs `createTrustedHostMutationApprovalProvider` by default; HTTP composes the file-based `createCrossClientHostMutationApprovalProvider`.
+- The trusted host provider asks a same-uid native dialog/TTY prompt and caches `approvalScope` grants for a whole automation session. That session capability is broad authority, contrary to #19 §12, and it is not bound to a persisted exact-action approval record.
+- Unified broker-backed create/consume ports remain opt-in to `UNIFIED_MPC_APPROVAL_BROKER_SOCKET`. Nested `tool_batch` children also deliberately suppress creation and keep the legacy chat/host flow.
+
+### Decision
+
+Unified approval protocol is the only security authority for governed mutations. Hosts and clients are presentation adapters: they may render a stored request's structured explanation and collect a human decision intent, but they never return a boolean grant, never supply presentation prose that becomes the decision basis, and never execute or consume an action themselves.
+
+1. **No legacy authority fallback.** Remove `hostMutationApprovalProvider` from the `ToolRegistry` decision path and from default stdio/HTTP composition. A governed mutation without broker-backed create/consume ports fails closed with `PERMISSION_REQUIRED` / `PERMISSION_DENIED` naming the broker configuration; there is no native-prompt or chat-confirmation fallback.
+2. **Chat confirmation is intent, not permission.** `userConfirmed: true` and `.userConfirmed` envelopes must not bypass unified request creation or execution for a governed action. Chat can carry the user's intent to request the action; Unified still freezes the action, creates one pending request and requires an approved single-use spend. Full Bypass remains the separately configured runtime exception and is outside this protocol.
+3. **Exact action only; no session grants.** Delete `HostMutationApprovalScope` / `approvalScope` and the automation-session grant cache. Every approval is one exact frozen action or one exact `tool_batch` manifest, single-use and time-bounded. `requestNativeApprovalDialog` remains only as a broker-owned presentation helper used while recording a decision after operator credential verification.
+4. **Presentation adapter contract.** An adapter receives only the broker-resolved structured `ApprovalRequest` presentation fields (request id, risk category, effect summary, affected scope/blast radius, consequence, reversibility, safeguards, decline effect, uncertainty, expiry) plus the decision choices. It returns only an intent (`approve` / `deny` / `unavailable`) for one explicit request id. The broker owns the operator secret, dialog gesture, stored-record revalidation and state transition. Adapters cannot choose the display session/credential/store path for broker decisions, cannot infer a grant from an ambiguous "yes", and cannot alter the frozen action or fingerprint through localization.
+5. **Headless / multi-surface resolution.** A headless or Web client shows `waiting_approval` and the pending presentation read-only, while another authorized broker surface records the decision. The same lifecycle transition publishes `approval_resolved` through the existing goal runtime sink; WebUI approval cards stay read-only unless a future surface is added through the broker's authenticated decide protocol.
+
+### Migration slices
+
+- **43/1 — cut over authority.** Remove the host provider fallback and `userConfirmed` bypass for governed actions; keep broker-backed ports opt-in only as a fail-closed configuration gate. Drop the file-based cross-client host approval broker and session-grant type from production composition.
+- **43/2 — presentation contract.** Extract the structured presentation renderer used by CLI/broker, define the read-only/intent adapter contract above, and keep locale rendering out of the canonical fingerprint path. Broker decide stays the only write path.
+- **43/3 — conformance.** Add tests for stdio MCP, HTTP/Web, standalone/headless, CLI, delegated/batch children and concurrent pending approvals proving one protocol: no `userConfirmed` bypass, no host authority fallback, exact-id decisions, single-use spend, target-drift cancellation, `waiting_approval` resolution after a decision, and no secrets in presentation/history.
+
+### Non-goals
+
+- No broker protocol framing, storage schema or approval-record schema redesign in this migration beyond what removing host-only fields requires.
+- No weakening of the separate-uid trust boundary: a same-uid host process may render UI, but cannot record a decision or execute an approved action.
+
+Refs #19

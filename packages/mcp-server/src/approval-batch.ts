@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { err, ok, type Result } from '@unified-mpc/domain';
 import { toolBatchSchema } from './tools/schemas.js';
 import type { McpToolDefinition } from './tools/tool-types.js';
@@ -153,5 +154,86 @@ export function normalizeBatchManifest(
     maxConcurrency: value.maxConcurrency,
     calls,
     ...(groups.length === 0 ? {} : { groups }),
+  });
+}
+
+const normalizedBatchCallSchema = z.object({
+  id: z.string().trim().min(1).max(128),
+  tool: z.string().trim().min(1).max(128),
+  input: z.record(z.string(), z.unknown()),
+  dependencies: z.array(z.string().trim().min(1).max(128)).max(50),
+  timeoutMs: z.number().int().min(1).max(4 * 60 * 60 * 1000).optional(),
+  parallelSafe: z.boolean(),
+}).strict();
+
+const normalizedBatchGroupSchema = z.object({
+  id: z.string().trim().min(1).max(128),
+  parallel: z.boolean(),
+  calls: z.array(normalizedBatchCallSchema).min(1).max(50),
+}).strict();
+
+const normalizedBatchManifestSchema = z.object({
+  parallel: z.boolean(),
+  maxConcurrency: z.number().int().min(1).max(16),
+  calls: z.array(normalizedBatchCallSchema).max(50),
+  groups: z.array(normalizedBatchGroupSchema).max(20).optional(),
+}).strict();
+
+/**
+ * Validate one already-normalized `BatchManifest` as stored in a frozen
+ * `tool_batch` action. The broker receives the frozen manifest instead of the
+ * raw request, so this pins the normalized shape and delegates every semantic
+ * rule (at least one child, no nested batch, unique ids, known dependencies,
+ * later-group dependency refusal, 50-child cap) to `normalizeBatchManifest`.
+ */
+export function parseBatchManifest(value: unknown): Result<BatchManifest> {
+  const parsed = normalizedBatchManifestSchema.safeParse(value);
+  if (!parsed.success) {
+    return err({
+      code: 'INVALID_INPUT',
+      message: parsed.error.issues[0]?.message ?? 'Batch manifest is invalid',
+      recoverable: false,
+    });
+  }
+  const manifest = parsed.data;
+  const toRawCall = (call: z.infer<typeof normalizedBatchCallSchema>): RawBatchCall => ({
+    id: call.id,
+    tool: call.tool,
+    arguments: call.input,
+    dependsOn: call.dependencies,
+    ...(call.timeoutMs === undefined ? {} : { timeoutMs: call.timeoutMs }),
+  });
+  const validated = normalizeBatchManifest({
+    parallel: manifest.parallel,
+    maxConcurrency: manifest.maxConcurrency,
+    calls: manifest.calls.map(toRawCall),
+    ...(manifest.groups === undefined ? {} : {
+      groups: manifest.groups.map((group) => ({
+        id: group.id,
+        parallel: group.parallel,
+        calls: group.calls.map(toRawCall),
+      })),
+    }),
+  }, () => undefined);
+  if (!validated.ok) return validated;
+  const toManifestCall = (call: z.infer<typeof normalizedBatchCallSchema>): BatchManifestCall => ({
+    id: call.id,
+    tool: call.tool,
+    input: call.input,
+    dependencies: call.dependencies,
+    ...(call.timeoutMs === undefined ? {} : { timeoutMs: call.timeoutMs }),
+    parallelSafe: call.parallelSafe,
+  });
+  return ok({
+    parallel: manifest.parallel,
+    maxConcurrency: manifest.maxConcurrency,
+    calls: manifest.calls.map(toManifestCall),
+    ...(manifest.groups === undefined ? {} : {
+      groups: manifest.groups.map((group) => ({
+        id: group.id,
+        parallel: group.parallel,
+        calls: group.calls.map(toManifestCall),
+      })),
+    }),
   });
 }

@@ -10,6 +10,9 @@ import {
   isActionFingerprint,
   isApprovalRiskCategory,
   isApprovalTargetState,
+  MAX_APPROVAL_BLAST_RADIUS_ENTRIES,
+  MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH,
+  MAX_APPROVAL_SUMMARY_LENGTH,
   ok,
   parseApprovalOperatorCredential,
   type ApprovalRiskCategory,
@@ -17,7 +20,13 @@ import {
   type Result,
 } from '@unified-mpc/domain';
 import { MAX_APPROVAL_TTL_MS, type ApprovalIdentityRefusalReason, type ApprovalRequestService, type CreatedApprovalRequest } from '@unified-mpc/application';
-import type { ApprovalRequestCreationPort, ApprovalExecutionPort } from '@unified-mpc/mcp-server';
+import {
+  parseBatchManifest,
+  redactApprovalText,
+  summarizeBatchChildAction,
+  type ApprovalRequestCreationPort,
+  type ApprovalExecutionPort,
+} from '@unified-mpc/mcp-server';
 import type { ApprovalExecutionFailureReason, ApprovalExecutionResult, PolicyRequest } from '@unified-mpc/permissions';
 import {
   isUidInGroup,
@@ -300,22 +309,92 @@ function ownSummaryField(value: unknown, key: string): unknown {
   return descriptor !== undefined && descriptor.enumerable && 'value' in descriptor ? descriptor.value : undefined;
 }
 
+function singleLineBrokerText(value: string): string {
+  let cleaned = '';
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    cleaned += code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029
+      ? ' '
+      : char;
+  }
+  return cleaned.replace(/\s+/gu, ' ').trim();
+}
+
+export interface BrokerApprovalSummaries {
+  readonly effectSummary: string;
+  readonly consequenceSummary: string;
+  readonly declineEffect: string;
+  readonly blastRadius?: readonly string[];
+}
+
+/**
+ * Broker-side explanation of one frozen `tool_batch` manifest. Every child is
+ * listed in manifest order (top-level calls, then each group flattened in
+ * order); the explanation is derived from the frozen manifest alone, never
+ * from caller prose, and refuses closed when it cannot fit the record bounds
+ * instead of truncating what the human must read.
+ */
+function buildBrokerBatchApprovalSummaries(frozenAction: unknown): BrokerApprovalSummaries | null {
+  const parsed = parseBatchManifest(ownSummaryField(frozenAction, 'input'));
+  if (!parsed.ok) return null;
+  const ordered = [
+    ...parsed.value.calls,
+    ...(parsed.value.groups ?? []).flatMap((group) => group.calls),
+  ];
+  if (ordered.length === 0 || ordered.length > MAX_APPROVAL_BLAST_RADIUS_ENTRIES) return null;
+
+  const toolCounts = new Map<string, number>();
+  for (const call of ordered) {
+    const tool = singleLineBrokerText(redactApprovalText(call.tool));
+    if (tool.length === 0) return null;
+    toolCounts.set(tool, (toolCounts.get(tool) ?? 0) + 1);
+  }
+  const toolSummary = [...toolCounts.entries()]
+    .map(([tool, count]) => count === 1 ? tool : `${tool} x${count}`)
+    .join(', ');
+  const actionWord = ordered.length === 1 ? 'action' : 'actions';
+  const effectSummary = singleLineBrokerText(redactApprovalText(
+    `Execute ${ordered.length} exact ${actionWord}: ${toolSummary}`,
+  ));
+  const consequenceSummary = singleLineBrokerText(redactApprovalText(
+    `Exact batch manifest of ${ordered.length} ${actionWord}. Only the exact actions recorded in this manifest are covered; any other action or target is refused.`,
+  ));
+  const declineEffect = 'If denied, no action in this exact batch manifest will execute; the agent may request a narrower manifest or stop this step.';
+  if (effectSummary.length === 0
+    || effectSummary.length > MAX_APPROVAL_SUMMARY_LENGTH
+    || consequenceSummary.length > MAX_APPROVAL_SUMMARY_LENGTH
+    || declineEffect.length > MAX_APPROVAL_SUMMARY_LENGTH) return null;
+
+  const blastRadius: string[] = [];
+  for (const call of ordered) {
+    const callId = singleLineBrokerText(redactApprovalText(call.id));
+    const toolName = singleLineBrokerText(redactApprovalText(call.tool));
+    const action = singleLineBrokerText(redactApprovalText(summarizeBatchChildAction(call.tool, call.input)));
+    if (callId.length === 0 || toolName.length === 0) return null;
+    const entry = `${callId}: ${toolName} — ${action}`;
+    if (entry.length > MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH) return null;
+    blastRadius.push(entry);
+  }
+  return { effectSummary, consequenceSummary, declineEffect, blastRadius };
+}
+
 /**
  * Presentation text for a broker-created request. The broker owns these
  * strings; the create protocol carries only structured fields, so a caller
  * cannot write the prose a human reads in the decision dialog. Concrete facts
  * the record itself carries (tool, action, target) are named when present;
- * anything else stays explicitly generic rather than guessed.
+ * anything else stays explicitly generic rather than guessed. A frozen
+ * `tool_batch` manifest derives its exact documentation from that manifest, or
+ * refuses closed (`null`) when it cannot be shown within record bounds.
  */
 export function buildBrokerApprovalSummaries(input: {
   readonly category: ApprovalRiskCategory;
   readonly frozenAction: unknown;
   readonly scope: unknown;
-}): {
-  readonly effectSummary: string;
-  readonly consequenceSummary: string;
-  readonly declineEffect: string;
-} {
+}): BrokerApprovalSummaries | null {
+  if (ownSummaryField(input.frozenAction, 'tool') === 'tool_batch') {
+    return buildBrokerBatchApprovalSummaries(input.frozenAction);
+  }
   const tool = summaryField(ownSummaryField(input.frozenAction, 'tool'), 120);
   const action = summaryField(ownSummaryField(input.scope, 'action'), 120);
   const resource = summaryField(ownSummaryField(ownSummaryField(input.scope, 'resource'), 'id'), 120);
@@ -413,6 +492,7 @@ export function createApprovalBrokerService(options: ApprovalBrokerServiceAdapte
         frozenAction: request.frozenAction,
         scope: request.scope,
       });
+      if (summaries === null) return null;
       const record = await getApprovalService().requestApproval({
         id: randomUUID(),
         workspaceId: request.workspaceId,

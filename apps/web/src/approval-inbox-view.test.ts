@@ -12,6 +12,8 @@ import {
   type WorkspaceControlPort,
 } from './web-server.js';
 
+const CAPABILITY_TOKEN = 'approval-inbox-capability';
+
 const inbox: WebApprovalInboxProjection = {
   pending: [{
     requestId: 'ap-1',
@@ -61,6 +63,7 @@ async function withServer(
     port: 0,
     dataDir: root,
     gateway: new GatewayService({ localPort: 0 }),
+    capabilityToken: CAPABILITY_TOKEN,
     mcpIdentityProbe: async (): Promise<null> => null,
     workspaceControl: workspaceControl(),
     ...(probe === undefined ? {} : { approvalInboxProbe: probe }),
@@ -103,9 +106,12 @@ describe('approval inbox projection', () => {
       return inbox;
     }, async (baseUrl) => {
       for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
-        const response = await fetch(baseUrl + '/api/approvals?workspaceId=ws-1', { method });
-        expect(response.status).toBe(403);
-        expect(await response.json()).toEqual({ error: 'Origin header required for mutations' });
+        const response = await fetch(baseUrl + '/api/approvals?workspaceId=ws-1', {
+          method,
+          headers: { Origin: baseUrl, 'x-unified-mpc-capability': CAPABILITY_TOKEN },
+        });
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ error: 'Endpoint not found' });
       }
       expect(probed).toBe(false);
     });

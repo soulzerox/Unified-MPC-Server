@@ -1034,13 +1034,14 @@ export class ToolRegistry {
         }
       }
       // #19 create point: same post-preparation input the spend side
-      // freezes, so a created fingerprint can match at spend time. Only
-      // when a chat/host prompt would otherwise fire and no explicit chat
-      // confirmation was given; creation refusal fails closed here and
-      // never falls back to executing or prompting the host in this call.
+      // freezes, so a created fingerprint can match at spend time. Any
+      // governed action needs a persisted request: explicit chat confirmation
+      // (`userConfirmed`) is human intent, never permission, so it cannot skip
+      // creation or fall through to the legacy host prompt. Creation refusal
+      // fails closed here in this call.
       if (this.approvalRequestCreationPort !== undefined && approvalId === undefined && !approvalCreationSuppressed
         && tool.name !== 'tool_batch'
-        && chatConfirmationRequired && !hasExplicitUserConfirmation(activeRoutedInput)) {
+        && chatConfirmationRequired) {
         const facts = await this.collectApprovalFacts(tool.name, approvalExecutionInput, activeWorkspaceScope, mutationFenceWorkspaceId, goalLease?.goalId);
         const analysis = buildToolApprovalAnalysis({
           toolName: tool.name,
@@ -1281,9 +1282,11 @@ export class ToolRegistry {
         }
       }
       // Mirror the two prompt guards exactly: spend only when a prompt
-      // would actually have fired — chat confirmation still outstanding,
-      // or host approval required without scoped-policy auto-approval.
-      const approvalSubstitutionRequired = (chatConfirmationRequired && !hasExplicitUserConfirmation(activeRoutedInput))
+      // would actually have fired — chat confirmation still outstanding (or
+      // required to be persisted when a creation port is configured), or host
+      // approval required without scoped-policy auto-approval.
+      const approvalSubstitutionRequired = (chatConfirmationRequired
+        && (this.approvalRequestCreationPort !== undefined || !hasExplicitUserConfirmation(activeRoutedInput)))
         || (hostApprovalRequired && !policyAllowsScopedDestructive);
       if (approvalId !== undefined && tool.name !== 'tool_batch' && approvalSubstitutionRequired) {
         const port = this.approvalExecutionPort;

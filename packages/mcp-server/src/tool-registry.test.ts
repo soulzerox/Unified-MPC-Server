@@ -1945,21 +1945,97 @@ describe('MCP tool registry', () => {
     expect(executed).toBe(0);
   });
 
-  it('skips approval creation when the caller already confirmed explicitly (#19 phase 3)', async () => {
+  it('requires unified approval creation even when the caller already confirmed explicitly (#19 phase 3)', async () => {
+    const rootPath = await mkdtemp(path.join(tmpdir(), 'unified-mpc-explicit-confirm-fixture-'));
+    initGitRepo(rootPath);
     let executed = 0;
     let creations = 0;
     const port: ApprovalRequestCreationPort = {
-      async requestApproval(): Promise<null> { creations += 1; return null; },
+      async requestApproval(): Promise<CreatedApprovalRequest> {
+        creations += 1;
+        return { approvalId: 'ap-explicit-confirm', actionFingerprint: `sha256:${'a'.repeat(64)}` };
+      },
     };
     const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath }),
       hostMutationApprovalProvider: approveMutation,
       approvalRequestCreationPort: port,
     });
     const confirmed = await registry.invoke('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'], userConfirmed: true });
-    expect(confirmed.isError).not.toBe(true);
-    expect(executed).toBe(1);
-    expect(creations).toBe(0);
+    expect(confirmed).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(executed).toBe(0);
+    expect(creations).toBe(1);
+  });
+
+  it('spends the unified approval on invokeApproved even when the retry repeats userConfirmed: true (#19 phase 3)', async () => {
+    const rootPath = await mkdtemp(path.join(tmpdir(), 'unified-mpc-explicit-confirm-spend-fixture-'));
+    let creations = 0;
+    const spends: string[] = [];
+    const executed: string[] = [];
+    const host = vi.fn(async (): Promise<boolean> => true);
+    const input = { workspaceId: 'workspace-1', path: 'note.txt', content: 'x', userConfirmed: true };
+    const registry = new ToolRegistry({
+      file: {
+        async writeFile(): Promise<ReturnType<typeof ok>> {
+          executed.push('approved');
+          return ok({ path: 'note.txt', bytesWritten: 1 });
+        },
+      },
+    }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.safe,
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath }),
+      hostMutationApprovalProvider: host,
+      approvalRequestCreationPort: {
+        async requestApproval(): Promise<CreatedApprovalRequest> {
+          creations += 1;
+          return { approvalId: 'ap-explicit-confirm', actionFingerprint: `sha256:${'a'.repeat(64)}` };
+        },
+      },
+      approvalExecutionPort: {
+        async executeApproved(approvalId: string): Promise<ApprovalExecutionResult> {
+          spends.push(approvalId);
+          return { ok: true };
+        },
+      },
+    });
+
+    const pending = await registry.invoke('write_file', input);
+    expect(pending).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(creations).toBe(1);
+    expect(spends).toEqual([]);
+    expect(executed).toEqual([]);
+    expect(host).not.toHaveBeenCalled();
+
+    const spent = await registry.invokeApproved('write_file', input, 'ap-explicit-confirm');
+    expect(spent.isError).not.toBe(true);
+    expect(spends).toEqual(['ap-explicit-confirm']);
+    expect(executed).toEqual(['approved']);
+    expect(host).not.toHaveBeenCalled();
+
+    const refusing = new ToolRegistry({
+      file: {
+        async writeFile(): Promise<ReturnType<typeof ok>> {
+          executed.push('refused');
+          return ok({ path: 'note.txt', bytesWritten: 1 });
+        },
+      },
+    }, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.safe,
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath }),
+      hostMutationApprovalProvider: host,
+      approvalRequestCreationPort: {
+        async requestApproval(): Promise<CreatedApprovalRequest> {
+          return { approvalId: 'ap-never-created', actionFingerprint: `sha256:${'b'.repeat(64)}` };
+        },
+      },
+      approvalExecutionPort: {
+        async executeApproved(): Promise<ApprovalExecutionResult> { return { ok: false, reason: 'not-found' }; },
+      },
+    });
+    await expect(refusing.invokeApproved('write_file', input, 'unknown-approval'))
+      .resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+    expect(executed).toEqual(['approved']);
   });
 
   it('never creates an approval when the profile denies the tool (#19 phase 3)', async () => {

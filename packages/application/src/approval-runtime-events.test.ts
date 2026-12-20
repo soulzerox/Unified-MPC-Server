@@ -1,0 +1,353 @@
+import { describe, expect, it, vi } from 'vitest';
+import type {
+  ApprovalRequestRecord,
+  ApprovalRequestStorePort,
+  GoalRuntimeEvent,
+  GoalRuntimeSnapshotRecord,
+  StoredApprovalRequest,
+} from '@unified-mpc/domain';
+import type { PolicyRequest } from '@unified-mpc/permissions';
+import {
+  ApprovalRequestService,
+  type CreateApprovalRequestInput,
+} from './approval-request-service.js';
+import {
+  combineApprovalLifecycleEventSinks,
+  createApprovalRuntimeEventSink,
+  type ApprovalRuntimeEventSinkOptions,
+} from './approval-runtime-events.js';
+
+const WORKSPACE = 'ws-approval-runtime';
+const GOAL = 'goal-1';
+const NOW = 1_780_000_000_000;
+const LATER = NOW + 1_000;
+const LATER2 = NOW + 2_000;
+
+class MemoryStore implements ApprovalRequestStorePort {
+  public readonly records = new Map<string, StoredApprovalRequest>();
+  public failListPendingIds = false;
+  public failGetById = false;
+
+  public async createPending(record: ApprovalRequestRecord): Promise<boolean> {
+    if (this.records.has(record.id)) return false;
+    this.records.set(record.id, { ...record, state: 'pending', decidedAt: null, consumedAt: null });
+    return true;
+  }
+  public async getById(id: string): Promise<StoredApprovalRequest | null> {
+    if (this.failGetById) throw new Error('store unavailable');
+    return this.records.get(id) ?? null;
+  }
+  public async decide(id: string, decision: 'approved' | 'denied', now: number): Promise<boolean> {
+    const record = this.records.get(id);
+    if (record === undefined || record.state !== 'pending' || record.expiresAt <= now) return false;
+    this.records.set(id, { ...record, state: decision, decidedAt: now });
+    return true;
+  }
+  public async cancel(workspaceId: string, id: string, now: number): Promise<boolean> {
+    const record = this.records.get(id);
+    if (record === undefined || record.workspaceId !== workspaceId || record.consumedAt !== null) return false;
+    if (record.state !== 'approved' && !(record.state === 'pending' && record.expiresAt > now)) return false;
+    this.records.set(id, { ...record, state: 'cancelled', decidedAt: record.decidedAt ?? now });
+    return true;
+  }
+  public async cancelForGoal(workspaceId: string, goalId: string, now: number): Promise<readonly string[]> {
+    const cancelled: string[] = [];
+    for (const [id, record] of this.records) {
+      if (record.workspaceId !== workspaceId || record.goalId !== goalId || record.consumedAt !== null) continue;
+      if (record.state !== 'approved' && !(record.state === 'pending' && record.expiresAt > now)) continue;
+      this.records.set(id, { ...record, state: 'cancelled', decidedAt: record.decidedAt ?? now });
+      cancelled.push(id);
+    }
+    return cancelled;
+  }
+  public async cancelApprovedForTargetDrift(id: string, actionFingerprint: string, now: number): Promise<boolean> {
+    const record = this.records.get(id);
+    if (record === undefined || record.state !== 'approved' || record.consumedAt !== null
+      || record.actionFingerprint !== actionFingerprint) return false;
+    this.records.set(id, { ...record, state: 'cancelled', decidedAt: record.decidedAt ?? now });
+    return true;
+  }
+  public async consume(id: string, actionFingerprint: string, now: number): Promise<boolean> {
+    const record = this.records.get(id);
+    if (record === undefined || record.state !== 'approved' || record.consumedAt !== null
+      || record.expiresAt <= now || record.actionFingerprint !== actionFingerprint) return false;
+    this.records.set(id, { ...record, state: 'consumed', consumedAt: now });
+    return true;
+  }
+  public async expirePending(workspaceId: string, now: number): Promise<readonly string[]> {
+    const swept: string[] = [];
+    for (const [id, record] of this.records) {
+      if (record.workspaceId === workspaceId && record.state === 'pending' && record.expiresAt <= now) {
+        this.records.set(id, { ...record, state: 'expired' });
+        swept.push(id);
+      }
+    }
+    return swept;
+  }
+  public async listPendingIds(workspaceId: string): Promise<readonly string[]> {
+    if (this.failListPendingIds) throw new Error('store unavailable');
+    return [...this.records.values()]
+      .filter((record) => record.workspaceId === workspaceId && record.state === 'pending')
+      .map((record) => record.id);
+  }
+}
+
+function runtimeSnapshot(
+  overrides: Partial<GoalRuntimeSnapshotRecord['projection']> = {},
+): GoalRuntimeSnapshotRecord {
+  return {
+    projection: {
+      contractVersion: 1,
+      goalId: GOAL,
+      workspaceId: WORKSPACE,
+      lifecycleState: 'open',
+      runtimeState: 'waiting_approval',
+      desiredRuntimeState: 'running',
+      integrationState: 'unknown',
+      workspaceState: 'unknown',
+      activeExecutionId: 'exec-1',
+      executionGeneration: 2,
+      lastActivityAt: '2026-08-27T10:00:00.000Z',
+      ...overrides,
+    },
+    lastEventSequence: 1,
+    updatedAt: '2026-08-27T10:00:00.000Z',
+  };
+}
+
+function fakePublisher(
+  snapshot: GoalRuntimeSnapshotRecord = runtimeSnapshot(),
+  failures: { readonly failEnsure?: boolean; readonly failPublish?: boolean } = {},
+): { readonly published: GoalRuntimeEvent[]; readonly publisher: ApprovalRuntimeEventSinkOptions['publisher'] } {
+  const published: GoalRuntimeEvent[] = [];
+  return {
+    published,
+    publisher: {
+      ensureGoalSnapshot: vi.fn(async (): Promise<GoalRuntimeSnapshotRecord> => {
+        if (failures.failEnsure === true) throw new Error('snapshot unavailable');
+        return snapshot;
+      }),
+      publishGoalRuntimeEvent: vi.fn(async (event: GoalRuntimeEvent): Promise<GoalRuntimeSnapshotRecord> => {
+        if (failures.failPublish === true) throw new Error('projection rejected');
+        published.push(event);
+        return snapshot;
+      }),
+    },
+  };
+}
+
+function scope(overrides: Partial<PolicyRequest> = {}): PolicyRequest {
+  return {
+    principal: { kind: 'agent', id: 'agent-1' },
+    action: 'delete',
+    resource: { kind: 'file', id: 'dist/a.js' },
+    context: { workspaceId: WORKSPACE, goalId: GOAL },
+    ...overrides,
+  };
+}
+
+function createInput(overrides: Partial<CreateApprovalRequestInput> = {}): CreateApprovalRequestInput {
+  return {
+    id: 'ap-1',
+    workspaceId: WORKSPACE,
+    goalId: GOAL,
+    category: 'DESTRUCTIVE_FILE',
+    frozenAction: { tool: 'delete_file', input: { path: 'dist/a.js' } },
+    scope: scope(),
+    effectSummary: 'delete dist/a.js',
+    consequenceSummary: 'removes a generated file',
+    declineEffect: 'nothing changes',
+    blastRadius: ['dist/a.js'],
+    now: NOW,
+    ttlMs: 60_000,
+    ...overrides,
+  };
+}
+
+function serviceFor(
+  store: ApprovalRequestStorePort,
+  publisher: ApprovalRuntimeEventSinkOptions['publisher'],
+): ApprovalRequestService {
+  return new ApprovalRequestService(store, {
+    eventSink: createApprovalRuntimeEventSink({ publisher, approvals: store }),
+  });
+}
+
+function typesOf(published: readonly GoalRuntimeEvent[]): readonly string[] {
+  return published.map((event) => event.type);
+}
+
+describe('approval runtime event sink (#19 gap 4)', () => {
+  it('publishes approval_required with the snapshot active execution on request', async () => {
+    const store = new MemoryStore();
+    const { published, publisher } = fakePublisher();
+    const created = await serviceFor(store, publisher).requestApproval(createInput());
+    expect(created).not.toBeNull();
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({
+      type: 'approval_required',
+      workspaceId: WORKSPACE,
+      goalId: GOAL,
+      executionId: 'exec-1',
+      executionGeneration: 2,
+      occurredAt: new Date(NOW).toISOString(),
+    });
+    expect(published[0]!.eventId).toMatch(/^approval-runtime-[0-9a-f]{64}$/);
+  });
+
+  it('publishes approval_resolved only when the last pending approval for the goal resolves', async () => {
+    const store = new MemoryStore();
+    const { published, publisher } = fakePublisher();
+    const service = serviceFor(store, publisher);
+    await service.requestApproval(createInput({ id: 'ap-1' }));
+    await service.requestApproval(createInput({ id: 'ap-2' }));
+
+    expect(await service.decideApproval('ap-1', 'approved', LATER)).toBe(true);
+    expect(typesOf(published)).toEqual(['approval_required', 'approval_required']);
+
+    expect(await service.decideApproval('ap-2', 'approved', LATER2)).toBe(true);
+    expect(typesOf(published)).toEqual(['approval_required', 'approval_required', 'approval_resolved']);
+    expect(published[2]).toMatchObject({
+      type: 'approval_resolved',
+      workspaceId: WORKSPACE,
+      goalId: GOAL,
+      executionId: 'exec-1',
+      executionGeneration: 2,
+      occurredAt: new Date(LATER2).toISOString(),
+    });
+  });
+
+  it('publishes approval_resolved for denied and expired requests too', async () => {
+    const store = new MemoryStore();
+    const { published, publisher } = fakePublisher();
+    const service = serviceFor(store, publisher);
+    await service.requestApproval(createInput({ id: 'ap-deny' }));
+    expect(await service.decideApproval('ap-deny', 'denied', LATER)).toBe(true);
+    await service.requestApproval(createInput({ id: 'ap-expire', now: LATER }));
+    const expired = await service.expirePendingApprovals(WORKSPACE, LATER + 60_000);
+    expect(expired).toEqual(['ap-expire']);
+    expect(typesOf(published)).toEqual([
+      'approval_required',
+      'approval_resolved',
+      'approval_required',
+      'approval_resolved',
+    ]);
+  });
+
+  it('publishes approval_resolved when a pending request is cancelled, not when an approved one is cancelled', async () => {
+    const store = new MemoryStore();
+    const { published, publisher } = fakePublisher();
+    const service = serviceFor(store, publisher);
+
+    await service.requestApproval(createInput({ id: 'ap-pending' }));
+    expect(await service.cancelApproval(WORKSPACE, 'ap-pending', LATER)).toBe(true);
+    expect(typesOf(published)).toEqual(['approval_required', 'approval_resolved']);
+
+    await service.requestApproval(createInput({ id: 'ap-approved', now: LATER }));
+    expect(await service.decideApproval('ap-approved', 'approved', LATER2)).toBe(true);
+    expect(typesOf(published)).toEqual(['approval_required', 'approval_resolved', 'approval_required', 'approval_resolved']);
+
+    // Already-approved cancellation keeps its earlier decidedAt, so it does not resolve runtime state again.
+    expect(await service.cancelApproval(WORKSPACE, 'ap-approved', LATER2 + 500)).toBe(true);
+    expect(typesOf(published)).toEqual(['approval_required', 'approval_resolved', 'approval_required', 'approval_resolved']);
+  });
+
+  it('publishes nothing for consumed approvals', async () => {
+    const store = new MemoryStore();
+    const { published, publisher } = fakePublisher();
+    const service = serviceFor(store, publisher);
+    const created = await service.requestApproval(createInput({ id: 'ap-consume' }));
+    expect(created).not.toBeNull();
+    expect(await service.decideApproval('ap-consume', 'approved', LATER)).toBe(true);
+    const result = await service.consumeApprovedByFingerprint({
+      approvalId: 'ap-consume',
+      actionFingerprint: created!.actionFingerprint,
+      attempt: scope(),
+      now: LATER2,
+    });
+    expect(result.ok).toBe(true);
+    expect(typesOf(published)).toEqual(['approval_required', 'approval_resolved']);
+  });
+
+  it('publishes nothing when the approval has no goalId', async () => {
+    const store = new MemoryStore();
+    const { published, publisher } = fakePublisher();
+    const service = serviceFor(store, publisher);
+    const { goalId: _goalId, ...inputWithoutGoal } = createInput({ id: 'ap-no-goal' });
+    const created = await service.requestApproval(inputWithoutGoal);
+    expect(created).not.toBeNull();
+    expect(await service.decideApproval('ap-no-goal', 'approved', LATER)).toBe(true);
+    expect(published).toEqual([]);
+  });
+
+  it('skips publishing when the goal snapshot has no active execution', async () => {
+    const store = new MemoryStore();
+    const { activeExecutionId: _active, executionGeneration: _generation, ...idleProjection } = runtimeSnapshot().projection;
+    const idleSnapshot: GoalRuntimeSnapshotRecord = { ...runtimeSnapshot(), projection: idleProjection };
+    const { published, publisher } = fakePublisher(idleSnapshot);
+    const service = serviceFor(store, publisher);
+    await service.requestApproval(createInput({ id: 'ap-idle' }));
+    expect(await service.decideApproval('ap-idle', 'approved', LATER)).toBe(true);
+    expect(published).toEqual([]);
+  });
+
+  it('skips publishing when the goal snapshot belongs to another workspace', async () => {
+    const store = new MemoryStore();
+    const { published, publisher } = fakePublisher(runtimeSnapshot({ workspaceId: 'ws-other' }));
+    const service = serviceFor(store, publisher);
+    await service.requestApproval(createInput({ id: 'ap-foreign' }));
+    expect(published).toEqual([]);
+  });
+
+  it('fails closed without changing lifecycle outcomes when the publisher rejects or snapshot lookup throws', async () => {
+    for (const failures of [{ failPublish: true }, { failEnsure: true }] as const) {
+      const store = new MemoryStore();
+      const { published, publisher } = fakePublisher(runtimeSnapshot(), failures);
+      const service = serviceFor(store, publisher);
+      const created = await service.requestApproval(createInput({ id: 'ap-fail' }));
+      expect(created).not.toBeNull();
+      expect(await service.decideApproval('ap-fail', 'approved', LATER)).toBe(true);
+      expect(published).toEqual([]);
+      expect(store.records.get('ap-fail')?.state).toBe('approved');
+    }
+  });
+
+  it('fails closed without changing lifecycle outcomes when the approval store read fails during the pending check', async () => {
+    const store = new MemoryStore();
+    const { published, publisher } = fakePublisher();
+    const service = serviceFor(store, publisher);
+    await service.requestApproval(createInput({ id: 'ap-read-fail' }));
+    store.failListPendingIds = true;
+    expect(await service.decideApproval('ap-read-fail', 'approved', LATER)).toBe(true);
+    expect(typesOf(published)).toEqual(['approval_required']);
+  });
+
+  it('validates constructor options', () => {
+    expect(() => createApprovalRuntimeEventSink(null as unknown as ApprovalRuntimeEventSinkOptions)).toThrow(TypeError);
+    expect(() => createApprovalRuntimeEventSink({
+      publisher: {} as ApprovalRuntimeEventSinkOptions['publisher'],
+      approvals: new MemoryStore(),
+    })).toThrow(TypeError);
+    expect(() => createApprovalRuntimeEventSink({
+      publisher: fakePublisher().publisher,
+      approvals: {} as ApprovalRuntimeEventSinkOptions['approvals'],
+    })).toThrow(TypeError);
+  });
+});
+
+describe('combineApprovalLifecycleEventSinks', () => {
+  it('isolates a throwing sink so every other sink still records the event', async () => {
+    const received: string[] = [];
+    const combined = combineApprovalLifecycleEventSinks([
+      { record: (): void => { throw new Error('sync failure'); } },
+      { record: async (): Promise<void> => { throw new Error('async failure'); } },
+      { record: (event): void => { received.push(`first:${event.type}`); } },
+      { record: async (event): Promise<void> => { received.push(`second:${event.type}`); } },
+    ]);
+    const store = new MemoryStore();
+    const service = new ApprovalRequestService(store, { eventSink: combined });
+    const created = await service.requestApproval(createInput({ id: 'ap-combined' }));
+    expect(created).not.toBeNull();
+    expect(received).toEqual(['first:requested', 'second:requested']);
+  });
+});

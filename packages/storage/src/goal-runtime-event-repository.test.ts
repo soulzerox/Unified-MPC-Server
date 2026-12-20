@@ -37,6 +37,35 @@ async function fixture(options: { maxEventsPerWorkspace?: number; retentionSlack
   if (!acquired.acquired || acquired.goal.executionId === undefined) {
     throw new Error('goal execution fixture was not acquired');
   }
+  database.connection.prepare(`
+    INSERT INTO goal_runtime_snapshots (
+      goal_id, workspace_id, contract_version, lifecycle_state, runtime_state,
+      desired_runtime_state, integration_state, workspace_state,
+      active_execution_id, execution_generation, phase, progress_json,
+      last_activity_at, last_heartbeat_at, blocker_kind, blocker_detail,
+      blocker_observed_at, last_event_sequence, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    'goal-1',
+    'workspace-1',
+    1,
+    'open',
+    'running',
+    'running',
+    'unknown',
+    'unknown',
+    acquired.goal.executionId,
+    1,
+    null,
+    null,
+    now,
+    null,
+    null,
+    null,
+    null,
+    0,
+    now,
+  );
   return {
     database,
     events: new SqliteGoalRuntimeEventRepository(database, options),
@@ -47,7 +76,7 @@ async function fixture(options: { maxEventsPerWorkspace?: number; retentionSlack
 function executionEvent(
   eventId: string,
   executionId: string,
-  type: 'execution_started' | 'execution_heartbeat' | 'phase_started' = 'execution_heartbeat',
+  type: 'execution_started' | 'execution_heartbeat' | 'phase_started' | 'execution_completed' | 'execution_failed' | 'execution_cancelled' = 'execution_heartbeat',
 ): GoalRuntimeEvent {
   return {
     eventId,
@@ -512,6 +541,28 @@ describe('SqliteGoalRuntimeEventRepository approval transition fence (#19)', () 
         fence: { approvalId: 'ap-1', at: NOW_MS },
       });
       expect(skipped).toEqual({ disposition: 'skipped', reason: 'approval_not_pending' });
+    } finally {
+      runtime.database.close();
+    }
+  });
+
+  it('skips approval events rejected by the latest durable projection', async () => {
+    const runtime = await fixture();
+    try {
+      insertApproval(runtime.database, { id: 'ap-1', state: 'approved', expiresAt: NOW_MS + 60_000 });
+      await runtime.events.appendGoalRuntimeEvent({
+        event: executionEvent('completed-1', runtime.executionId, 'execution_completed'),
+        recordedAt: now,
+      });
+
+      const skipped = await runtime.events.appendApprovalRuntimeEvent({
+        event: approvalRuntimeEvent('resolved-1', runtime.executionId, 'approval_resolved'),
+        recordedAt: now,
+        fence: { approvalId: 'ap-1', at: NOW_MS + 10 },
+      });
+      expect(skipped).toEqual({ disposition: 'skipped', reason: 'projection_rejected' });
+      const events = await runtime.events.listGoalRuntimeEvents({ goalId: 'goal-1', limit: 10 });
+      expect(events.map((entry) => entry.event.type)).toEqual(['execution_completed']);
     } finally {
       runtime.database.close();
     }

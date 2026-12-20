@@ -5,6 +5,7 @@ import {
   isGoalScopedRuntimeEvent,
   isGoalWorkspaceState,
   isGoalScopedRuntimeEventType,
+  projectGoalRuntimeEvent,
   type AppendApprovalRuntimeEventRequest,
   type AppendApprovalRuntimeEventResult,
   type AppendGoalRuntimeEventRequest,
@@ -24,6 +25,7 @@ import {
   type ReplayWorkspaceGoalRuntimeEventsRequest,
 } from '@unified-mpc/domain';
 import type { SqliteDatabase } from './database.js';
+import { SqliteGoalRuntimeSnapshotRepository } from './goal-runtime-snapshot-repository.js';
 
 const DEFAULT_MAX_EVENTS_PER_WORKSPACE = 5_000;
 const DEFAULT_RETENTION_SLACK = 128;
@@ -176,6 +178,10 @@ export class SqliteGoalRuntimeEventRepository implements GoalRuntimeEventReposit
 
       const skip = this.approvalTransitionSkip(event, request.fence);
       if (skip !== undefined) return { disposition: 'skipped' as const, reason: skip };
+      const projectionSkip = this.approvalProjectionSkip(event);
+      if (projectionSkip !== undefined) {
+        return { disposition: 'skipped' as const, reason: projectionSkip };
+      }
 
       const inserted = this.database.connection.prepare(`
         INSERT INTO goal_runtime_events (
@@ -240,6 +246,35 @@ export class SqliteGoalRuntimeEventRepository implements GoalRuntimeEventReposit
       LIMIT 1
     `).get(event.goalId) as { event_type?: string } | undefined;
     return last?.event_type === 'approval_resolved' ? 'already_resolved' : undefined;
+  }
+
+  private approvalProjectionSkip(
+    event: ExecutionScopedRuntimeEvent,
+  ): 'projection_rejected' | 'projection_unavailable' | undefined {
+    const snapshot = new SqliteGoalRuntimeSnapshotRepository(this.database)
+      .readGoalRuntimeSnapshotSync(event.goalId);
+    if (snapshot === null || snapshot.projection.workspaceId !== event.workspaceId) {
+      return 'projection_unavailable';
+    }
+
+    // The snapshot can lag commits from another process; replay every durable
+    // event after its cursor before testing whether this transition still
+    // applies. A rejected event must never be inserted into the durable log.
+    let projection = snapshot.projection;
+    const pending = this.database.connection.prepare(`
+      SELECT * FROM goal_runtime_events
+      WHERE workspace_id = ? AND goal_id = ? AND sequence > ?
+      ORDER BY sequence ASC
+    `).all(event.workspaceId, event.goalId, snapshot.lastEventSequence);
+    for (const raw of pending) {
+      const record = this.toRecord(raw as unknown as GoalRuntimeEventRow);
+      const projected = projectGoalRuntimeEvent(projection, record.event);
+      if (projected.decision.disposition === 'reject') return 'projection_unavailable';
+      projection = projected.projection;
+    }
+
+    const next = projectGoalRuntimeEvent(projection, event);
+    return next.decision.disposition === 'apply' ? undefined : 'projection_rejected';
   }
 
   public async appendGoalRuntimeReconciliationEvent(

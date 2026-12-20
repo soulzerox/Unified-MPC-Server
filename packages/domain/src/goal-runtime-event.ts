@@ -129,7 +129,7 @@ export type AppendApprovalRuntimeEventResult =
   | { readonly disposition: 'appended' | 'duplicate'; readonly record: GoalRuntimeEventRecord }
   | {
       readonly disposition: 'skipped';
-      readonly reason: 'pending_approval' | 'already_resolved' | 'approval_not_pending';
+      readonly reason: 'pending_approval' | 'already_resolved' | 'approval_not_pending' | 'projection_rejected' | 'projection_unavailable';
     };
 
 export interface GoalRuntimeScheduledContinuationFence {

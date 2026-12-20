@@ -1068,7 +1068,7 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
       && (event.type === 'approval_required' || event.type === 'approval_resolved')
       && this.events.appendApprovalRuntimeEvent !== undefined) {
       const fenced = await this.events.appendApprovalRuntimeEvent({ event, recordedAt, fence: approvalFence });
-      if (fenced.disposition === 'skipped') return snapshot;
+      if (fenced.disposition === 'skipped') return this.catchUpSnapshotUnlocked(snapshot);
       if (fenced.record.sequence <= snapshot.lastEventSequence) return snapshot;
       return this.catchUpSnapshotUnlocked(snapshot);
     }

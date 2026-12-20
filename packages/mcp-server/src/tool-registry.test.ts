@@ -1945,21 +1945,27 @@ describe('MCP tool registry', () => {
     expect(executed).toBe(0);
   });
 
-  it('skips approval creation when the caller already confirmed explicitly (#19 phase 3)', async () => {
+  it('requires unified approval creation even when the caller already confirmed explicitly (#19 phase 3)', async () => {
+    const rootPath = await mkdtemp(path.join(tmpdir(), 'unified-mpc-explicit-confirm-fixture-'));
+    initGitRepo(rootPath);
     let executed = 0;
     let creations = 0;
     const port: ApprovalRequestCreationPort = {
-      async requestApproval(): Promise<null> { creations += 1; return null; },
+      async requestApproval(): Promise<CreatedApprovalRequest> {
+        creations += 1;
+        return { approvalId: 'ap-explicit-confirm', actionFingerprint: `sha256:${'a'.repeat(64)}` };
+      },
     };
     const registry = new ToolRegistry({ git: { async run(): Promise<ReturnType<typeof ok>> { executed += 1; return ok({ exitCode: 0, stdout: '', stderr: '' }); } } }, actor, {
       profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath }),
       hostMutationApprovalProvider: approveMutation,
       approvalRequestCreationPort: port,
     });
     const confirmed = await registry.invoke('git', { workspaceId: 'workspace-1', args: ['add', '--', 'src/file.ts'], userConfirmed: true });
-    expect(confirmed.isError).not.toBe(true);
-    expect(executed).toBe(1);
-    expect(creations).toBe(0);
+    expect(confirmed).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(executed).toBe(0);
+    expect(creations).toBe(1);
   });
 
   it('never creates an approval when the profile denies the tool (#19 phase 3)', async () => {

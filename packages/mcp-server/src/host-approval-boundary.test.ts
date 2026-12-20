@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { ok } from '@unified-mpc/domain';
@@ -360,6 +360,33 @@ describe('mandatory independent host approval', () => {
 
     expect(response.isError).not.toBe(true);
     expect(calls).toEqual(['delete_file']);
+  });
+
+  it('creates one unified approval for an explicitly confirmed governed action and never calls the host provider', async () => {
+    const calls: string[] = [];
+    const created: unknown[] = [];
+    const host = vi.fn(async (): Promise<boolean> => true);
+    const registry = new ToolRegistry(servicesWithCalls(calls), actor, {
+      activeWorkspaceScopeProvider: activeScope,
+      profileProvider: balancedProfile,
+      codexToolsEnabled: true,
+      hostMutationApprovalProvider: host,
+      approvalRequestCreationPort: {
+        async requestApproval(input): Promise<{ approvalId: string; actionFingerprint: string }> {
+          created.push(input);
+          return { approvalId: 'ap-1', actionFingerprint: `sha256:${'a'.repeat(64)}` };
+        },
+      },
+    });
+
+    const response = await registry.invoke('codex_run', {
+      workspaceId: 'workspace-a', instruction: 'edit the project', userConfirmed: true,
+    });
+
+    expect(response).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    expect(created).toHaveLength(1);
+    expect(host).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
   });
 });
 

@@ -5,11 +5,15 @@ import {
   isGoalScopedRuntimeEvent,
   isGoalWorkspaceState,
   isGoalScopedRuntimeEventType,
+  projectGoalRuntimeEvent,
+  type AppendApprovalRuntimeEventRequest,
+  type AppendApprovalRuntimeEventResult,
   type AppendGoalRuntimeEventRequest,
   type AppendGoalRuntimeEventResult,
   type AppendGoalRuntimeReconciliationEventRequest,
   type AppendGoalRuntimeReconciliationEventResult,
   type ExecutionScopedRuntimeEvent,
+  type GoalRuntimeApprovalTransitionFence,
   type GoalRuntimeEvent,
   type GoalRuntimeEventRecord,
   type GoalRuntimeEventReplayPage,
@@ -21,6 +25,7 @@ import {
   type ReplayWorkspaceGoalRuntimeEventsRequest,
 } from '@unified-mpc/domain';
 import type { SqliteDatabase } from './database.js';
+import { SqliteGoalRuntimeSnapshotRepository } from './goal-runtime-snapshot-repository.js';
 
 const DEFAULT_MAX_EVENTS_PER_WORKSPACE = 5_000;
 const DEFAULT_RETENTION_SLACK = 128;
@@ -132,6 +137,144 @@ export class SqliteGoalRuntimeEventRepository implements GoalRuntimeEventReposit
       );
     }
     return { appended: false, record };
+  }
+
+  /**
+   * Cross-process approval fence: the approval guard and the event insert are
+   * one `BEGIN IMMEDIATE` transaction, so a concurrent writer on another
+   * connection cannot slip a pending sibling between the check and the append
+   * (or emit a duplicate resolution during a batch sweep).
+   */
+  public async appendApprovalRuntimeEvent(
+    request: AppendApprovalRuntimeEventRequest,
+  ): Promise<AppendApprovalRuntimeEventResult> {
+    const event = request.event;
+    validateEvent(event);
+    validateIso(request.recordedAt, 'recordedAt');
+    nonNegativeInteger(request.fence.at, 'approvalFence.at');
+    if (event.type !== 'approval_required' && event.type !== 'approval_resolved') {
+      throw new GoalRuntimeEventStoreError(
+        'invalid_event',
+        `Approval transition fence does not apply to '${event.type}'`,
+      );
+    }
+
+    return this.transaction(() => {
+      this.validateStoredScope(event);
+
+      const duplicateRow = this.database.connection.prepare(
+        'SELECT * FROM goal_runtime_events WHERE event_id = ?',
+      ).get(event.eventId);
+      if (duplicateRow !== undefined) {
+        const record = this.toRecord(this.requireRow(duplicateRow));
+        if (!sameEvent(record.event, event)) {
+          throw new GoalRuntimeEventStoreError(
+            'event_id_conflict',
+            `Goal runtime event ID '${event.eventId}' already identifies different content`,
+          );
+        }
+        return { disposition: 'duplicate' as const, record };
+      }
+
+      const skip = this.approvalTransitionSkip(event, request.fence);
+      if (skip !== undefined) return { disposition: 'skipped' as const, reason: skip };
+      const projectionSkip = this.approvalProjectionSkip(event);
+      if (projectionSkip !== undefined) {
+        return { disposition: 'skipped' as const, reason: projectionSkip };
+      }
+
+      const inserted = this.database.connection.prepare(`
+        INSERT INTO goal_runtime_events (
+          event_id, workspace_id, goal_id, event_type,
+          execution_id, execution_generation,
+          occurred_at, detail, phase, task_id, checkpoint_id, blocker_kind, workspace_state, integration_state, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        event.eventId,
+        event.workspaceId,
+        event.goalId,
+        event.type,
+        event.executionId,
+        event.executionGeneration,
+        event.occurredAt,
+        event.detail ?? null,
+        event.phase ?? null,
+        event.taskId ?? null,
+        event.checkpointId ?? null,
+        event.blockerKind ?? null,
+        null,
+        null,
+        request.recordedAt,
+      );
+      if (Number(inserted.changes) !== 1) {
+        throw new GoalRuntimeEventStoreError('corrupt', 'Approval runtime event insert did not create exactly one row');
+      }
+      const record = this.toRecord(this.requireEventById(event.eventId));
+      this.enforceWorkspaceRetention(event.workspaceId);
+      return { disposition: 'appended' as const, record };
+    });
+  }
+
+  private approvalTransitionSkip(
+    event: ExecutionScopedRuntimeEvent,
+    fence: GoalRuntimeApprovalTransitionFence,
+  ): 'pending_approval' | 'already_resolved' | 'approval_not_pending' | undefined {
+    if (event.type === 'approval_required') {
+      // A request already terminal must not re-enter waiting_approval.
+      const row = this.database.connection.prepare(`
+        SELECT state FROM approval_requests
+        WHERE id = ? AND workspace_id = ? AND goal_id = ?
+      `).get(fence.approvalId, event.workspaceId, event.goalId) as { state?: string } | undefined;
+      return row?.state === 'pending' ? undefined : 'approval_not_pending';
+    }
+
+    // An unswept but expired sibling is not waiting for a human at `at`.
+    const pending = this.database.connection.prepare(`
+      SELECT 1 AS present FROM approval_requests
+      WHERE workspace_id = ? AND goal_id = ? AND id <> ?
+        AND state = 'pending' AND expires_at > ?
+      LIMIT 1
+    `).get(event.workspaceId, event.goalId, fence.approvalId, fence.at);
+    if (pending !== undefined) return 'pending_approval';
+
+    // A batch sweep resolves every row before emitting, so followers see the
+    // first resolution as the latest approval projection input.
+    const last = this.database.connection.prepare(`
+      SELECT event_type FROM goal_runtime_events
+      WHERE goal_id = ? AND event_type IN ('approval_required', 'approval_resolved')
+      ORDER BY sequence DESC
+      LIMIT 1
+    `).get(event.goalId) as { event_type?: string } | undefined;
+    return last?.event_type === 'approval_resolved' ? 'already_resolved' : undefined;
+  }
+
+  private approvalProjectionSkip(
+    event: ExecutionScopedRuntimeEvent,
+  ): 'projection_rejected' | 'projection_unavailable' | undefined {
+    const snapshot = new SqliteGoalRuntimeSnapshotRepository(this.database)
+      .readGoalRuntimeSnapshotSync(event.goalId);
+    if (snapshot === null || snapshot.projection.workspaceId !== event.workspaceId) {
+      return 'projection_unavailable';
+    }
+
+    // The snapshot can lag commits from another process; replay every durable
+    // event after its cursor before testing whether this transition still
+    // applies. A rejected event must never be inserted into the durable log.
+    let projection = snapshot.projection;
+    const pending = this.database.connection.prepare(`
+      SELECT * FROM goal_runtime_events
+      WHERE workspace_id = ? AND goal_id = ? AND sequence > ?
+      ORDER BY sequence ASC
+    `).all(event.workspaceId, event.goalId, snapshot.lastEventSequence);
+    for (const raw of pending) {
+      const record = this.toRecord(raw as unknown as GoalRuntimeEventRow);
+      const projected = projectGoalRuntimeEvent(projection, record.event);
+      if (projected.decision.disposition === 'reject') return 'projection_unavailable';
+      projection = projected.projection;
+    }
+
+    const next = projectGoalRuntimeEvent(projection, event);
+    return next.decision.disposition === 'apply' ? undefined : 'projection_rejected';
   }
 
   public async appendGoalRuntimeReconciliationEvent(

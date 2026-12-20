@@ -5,7 +5,9 @@ import path from 'node:path';
 import {
   AgentSwarmService,
   ApprovalRequestService,
+  combineApprovalLifecycleEventSinks,
   createApprovalAuditEventSink,
+  createApprovalRuntimeEventSink,
   CheckpointService,
   CodexService,
   FileService,
@@ -1603,11 +1605,18 @@ export function createStdioMcpRuntime(
         && isLiveApprovalGoalStatus(goal.status);
     },
   };
-  const approvalRequestService = new ApprovalRequestService(new SqliteApprovalRequestRepository(database), {
-    eventSink: createApprovalAuditEventSink(auditService, {
-      actorId: 'approval-runtime',
-      actorName: 'Unified Approval Runtime',
-    }),
+  const approvalRequestRepository = new SqliteApprovalRequestRepository(database);
+  const approvalRequestService = new ApprovalRequestService(approvalRequestRepository, {
+    eventSink: combineApprovalLifecycleEventSinks([
+      createApprovalAuditEventSink(auditService, {
+        actorId: 'approval-runtime',
+        actorName: 'Unified Approval Runtime',
+      }),
+      createApprovalRuntimeEventSink({
+        publisher: goalRuntimeControlPlane,
+        approvals: approvalRequestRepository,
+      }),
+    ]),
     goalLiveness: approvalGoalLiveness,
   });
   const goalService = new GoalContinuationService(workspaceRepository, goalRepository, {

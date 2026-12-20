@@ -33,6 +33,7 @@ export * from './scheduled-continuation-service.js';
 export * from './tool-availability-service.js';
 export * from './approval-request-service.js';
 export * from './approval-audit.js';
+export * from './approval-runtime-events.js';
 export * from './machine-root-sync.js';
 export * from './project-service.js';
 export * from './process-service.js';

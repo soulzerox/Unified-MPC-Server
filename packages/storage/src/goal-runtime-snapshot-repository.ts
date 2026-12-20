@@ -59,6 +59,14 @@ export class SqliteGoalRuntimeSnapshotRepository implements GoalRuntimeSnapshotR
   public constructor(private readonly database: SqliteDatabase) {}
 
   public async getGoalRuntimeSnapshot(goalId: string): Promise<GoalRuntimeSnapshotRecord | null> {
+    return this.readGoalRuntimeSnapshotSync(goalId);
+  }
+
+  /**
+   * Synchronous read so a write transaction can verify projected state against
+   * the latest durable snapshot without yielding the SQLite transaction.
+   */
+  public readGoalRuntimeSnapshotSync(goalId: string): GoalRuntimeSnapshotRecord | null {
     requireIdentifier(goalId, 'goalId');
     const row = this.database.connection.prepare(
       'SELECT * FROM goal_runtime_snapshots WHERE goal_id = ?',

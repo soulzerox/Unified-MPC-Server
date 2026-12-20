@@ -254,6 +254,41 @@ describe('SqliteApprovalRequestRepository (#19)', () => {
     expect(ids).not.toContain('ap-0');
   });
 
+  it('answers goal-scoped live pending checks without the inbox cap or expired rows', async (): Promise<void> => {
+    const { repository } = await setup();
+    for (let index = 0; index < MAX_PENDING_APPROVAL_IDS + 5; index += 1) {
+      await expect(repository.createPending(requestRecord({
+        id: `ap-${index}`, createdAt: NOW + index,
+      }))).resolves.toBe(true);
+    }
+    await repository.createPending(requestRecord({
+      id: 'ap-other-goal', goalId: 'goal-2', createdAt: NOW + 200,
+    }));
+    await repository.createPending(requestRecord({
+      id: 'ap-expired-only', goalId: 'goal-3', createdAt: NOW + 201, expiresAt: NOW + 300,
+    }));
+
+    // Even excluding a newest row, the oldest live sibling beyond the capped
+    // inbox window still keeps the Goal waiting.
+    await expect(repository.hasPendingApprovalForGoal(WORKSPACE, 'goal-1', 'ap-104', NOW + 1_000))
+      .resolves.toBe(true);
+    await expect(repository.hasPendingApprovalForGoal(WORKSPACE, 'goal-1', 'ap-1', NOW + 1_000))
+      .resolves.toBe(true);
+    await expect(repository.hasPendingApprovalForGoal(WORKSPACE, 'goal-2', 'ap-none', NOW + 1_000))
+      .resolves.toBe(true);
+    // Excluded/expired/foreign-scope rows never block.
+    await expect(repository.hasPendingApprovalForGoal(WORKSPACE, 'goal-3', 'ap-none', NOW + 1_000))
+      .resolves.toBe(false);
+    await expect(repository.hasPendingApprovalForGoal(WORKSPACE, 'goal-2', 'ap-other-goal', NOW + 1_000))
+      .resolves.toBe(false);
+    await expect(repository.hasPendingApprovalForGoal('ws-other', 'goal-1', 'ap-1', NOW + 1_000))
+      .resolves.toBe(false);
+    await expect(repository.hasPendingApprovalForGoal(WORKSPACE, 'goal-1', 'ap-1', NOW + 900_000))
+      .resolves.toBe(false);
+    await expect(repository.hasPendingApprovalForGoal('', 'goal-1', 'ap-1', NOW))
+      .rejects.toThrow(RangeError);
+  });
+
   it('lists decided history newest first, excluding pending rows and other workspaces', async (): Promise<void> => {
     const { database, repository } = await setup();
     await new SqliteWorkspaceRepository(database).insert({

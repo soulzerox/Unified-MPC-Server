@@ -493,6 +493,31 @@ export class SqliteApprovalRequestRepository implements ApprovalRequestStorePort
   }
 
   /**
+   * Uncapped goal-scoped pending predicate for runtime projection: an
+   * unswept but expired row is not waiting for a human at `now`, and a
+   * workspace with more pending rows than the reply-inbox cap must still
+   * answer truthfully. Invalid arguments throw so a caller fails closed.
+   */
+  public async hasPendingApprovalForGoal(
+    workspaceId: string,
+    goalId: string,
+    excludeApprovalId: string,
+    now: number,
+  ): Promise<boolean> {
+    if (!isBoundedId(workspaceId) || !isBoundedId(goalId) || !isBoundedId(excludeApprovalId) || !validNow(now)) {
+      throw new RangeError('Invalid approval goal-pending query');
+    }
+    const row = this.database.connection.prepare(`
+      SELECT 1 AS present
+      FROM approval_requests
+      WHERE workspace_id = ? AND goal_id = ? AND id <> ?
+        AND state = 'pending' AND expires_at > ?
+      LIMIT 1
+    `).get(workspaceId, goalId, excludeApprovalId, now) as { present?: number } | undefined;
+    return row !== undefined;
+  }
+
+  /**
    * Terminal rows for one workspace (#19 observability), newest first. `pending`
    * is excluded because the pending inbox is a separate read; `limit` is clamped
    * to `MAX_APPROVAL_HISTORY_ENTRIES` so no caller can ask for an unbounded scan.

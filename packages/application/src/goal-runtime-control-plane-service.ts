@@ -4,6 +4,7 @@ import {
   projectGoalRuntimeEvent,
   type GoalRecord,
   type GoalRepository,
+  type GoalRuntimeApprovalTransitionFence,
   type GoalRuntimeEvent,
   type GoalRuntimeEventRepository,
   type GoalRuntimeProjection,
@@ -25,9 +26,30 @@ const EVENT_REPLAY_PAGE_SIZE = 500;
 const MAX_DURABLE_GOAL_BLOCKER_DETAIL = 2_000;
 const INITIAL_ADMISSION_WORKFLOW_VERSION = 1;
 
+export interface GoalRuntimePublicationOptions {
+  /**
+   * Cross-process fence for approval lifecycle transitions. When present the
+   * event store evaluates the pending/duplicate guard and inserts the event in
+   * one write transaction; a skipped transition leaves the projection as is.
+   */
+  readonly approvalFence?: GoalRuntimeApprovalTransitionFence;
+}
+
 export interface GoalRuntimeEventPublisher {
   ensureGoalSnapshot(goalId: string): Promise<GoalRuntimeSnapshotRecord>;
   publishGoalRuntimeEvent(event: GoalRuntimeEvent): Promise<GoalRuntimeSnapshotRecord>;
+  /**
+   * Serialized read-decide-append on one Goal: `prepare` runs under the same
+   * per-Goal lock as every runtime append and may return the event to append
+   * or `undefined` to leave the projection untouched. A caller that derives
+   * an event from other durable state (e.g. pending approvals) uses this so
+   * its decision cannot race a concurrent append.
+   */
+  publishGoalRuntimeEventWhen?(
+    goalId: string,
+    prepare: (snapshot: GoalRuntimeSnapshotRecord) => Promise<GoalRuntimeEvent | undefined>,
+    options?: GoalRuntimePublicationOptions,
+  ): Promise<GoalRuntimeSnapshotRecord>;
   refreshGoalWorkspaceTruth?(goalId: string): Promise<GoalRuntimeSnapshotRecord>;
 }
 
@@ -110,11 +132,21 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
   }
 
   public async publishGoalRuntimeEvent(event: GoalRuntimeEvent): Promise<GoalRuntimeSnapshotRecord> {
-    return this.withGoalLock(event.goalId, async () => {
-      let snapshot = await this.ensureGoalSnapshotUnlocked(event.goalId);
+    return this.publishGoalRuntimeEventWhen(event.goalId, async (): Promise<GoalRuntimeEvent> => event);
+  }
+
+  public async publishGoalRuntimeEventWhen(
+    goalId: string,
+    prepare: (snapshot: GoalRuntimeSnapshotRecord) => Promise<GoalRuntimeEvent | undefined>,
+    options: GoalRuntimePublicationOptions = {},
+  ): Promise<GoalRuntimeSnapshotRecord> {
+    return this.withGoalLock(goalId, async () => {
+      let snapshot = await this.ensureGoalSnapshotUnlocked(goalId);
       snapshot = await this.catchUpSnapshotUnlocked(snapshot);
 
-      snapshot = await this.appendAndReplayUnlocked(snapshot, event);
+      const event = await prepare(snapshot);
+      if (event === undefined) return snapshot;
+      snapshot = await this.appendAndReplayUnlocked(snapshot, event, options.approvalFence);
       return this.reconcileDurableBlockerTruthUnlocked(snapshot);
     });
   }
@@ -1021,6 +1053,7 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
   private async appendAndReplayUnlocked(
     snapshot: GoalRuntimeSnapshotRecord,
     event: GoalRuntimeEvent,
+    approvalFence?: GoalRuntimeApprovalTransitionFence,
   ): Promise<GoalRuntimeSnapshotRecord> {
     const preview = projectGoalRuntimeEvent(snapshot.projection, event);
     if (preview.decision.disposition === 'reject') {
@@ -1030,10 +1063,17 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
       );
     }
 
-    const appended = await this.events.appendGoalRuntimeEvent({
-      event,
-      recordedAt: new Date().toISOString(),
-    });
+    const recordedAt = new Date().toISOString();
+    if (approvalFence !== undefined
+      && (event.type === 'approval_required' || event.type === 'approval_resolved')
+      && this.events.appendApprovalRuntimeEvent !== undefined) {
+      const fenced = await this.events.appendApprovalRuntimeEvent({ event, recordedAt, fence: approvalFence });
+      if (fenced.disposition === 'skipped') return this.catchUpSnapshotUnlocked(snapshot);
+      if (fenced.record.sequence <= snapshot.lastEventSequence) return snapshot;
+      return this.catchUpSnapshotUnlocked(snapshot);
+    }
+
+    const appended = await this.events.appendGoalRuntimeEvent({ event, recordedAt });
     if (appended.record.sequence <= snapshot.lastEventSequence) return snapshot;
 
     // Replay from the snapshot cursor instead of blindly storing the preview.

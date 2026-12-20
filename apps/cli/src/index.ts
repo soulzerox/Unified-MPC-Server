@@ -31,7 +31,7 @@ import {
   type StructuralQueryRequest,
 } from '@unified-mpc/code-intelligence';
 import { formatCodexDiscoveryError, type CodexDiscoveryResult } from '@unified-mpc/codex';
-import { ApprovalRequestService, DoctorService, WorkspaceSelectionService, createApprovalAuditEventSink, createGoalWorktreeRemovalPreviewPort, goalCompletionWorktreeBlockers, type DoctorProbes, type DoctorReport, type WorkspaceSelectionSnapshot } from '@unified-mpc/application';
+import { ApprovalRequestService, DoctorService, GoalRuntimeControlPlaneService, WorkspaceSelectionService, combineApprovalLifecycleEventSinks, createApprovalAuditEventSink, createApprovalRuntimeEventSink, createGoalWorktreeRemovalPreviewPort, goalCompletionWorktreeBlockers, type DoctorProbes, type DoctorReport, type WorkspaceSelectionSnapshot } from '@unified-mpc/application';
 import {
   advanceRevisionFromGit,
   ArtifactQuarantineStore,
@@ -80,7 +80,7 @@ import { createGoalWorkspaceCleanupPort, goalWorkspaceCleanupInputs } from './co
 import { ThaiRagIndexJobStore, type ThaiRagIndexJobListing } from '@unified-mpc/thai-rag';
 import { recordPublishCredentialSweep } from './runtime/publish-credential-sweep.js';
 import { USER_SETTING_KEYS, resolveDataPath as resolveDataPathFromShared } from '@unified-mpc/shared';
-import { assertStorageIdentitySafe, recoverHistoricalStorageIdentity, SecretToolSecretStore, SqliteApprovalRequestRepository, SqliteAuditRepository, SqliteDatabase, SqliteGoalRepository, SqliteGoalRuntimeSnapshotRepository, SqlitePublishCredentialRepository, SqliteSettingsRepository, SqliteStructuralRecordStore, SqliteWorkspaceJournalRepository, SqliteWorkspaceRepository, type SqlitePhysicalMetrics, type StorageRecoveryResult } from '@unified-mpc/storage';
+import { assertStorageIdentitySafe, recoverHistoricalStorageIdentity, SecretToolSecretStore, SqliteApprovalRequestRepository, SqliteAuditRepository, SqliteDatabase, SqliteGoalRepository, SqliteGoalRuntimeEventRepository, SqliteGoalRuntimeSnapshotRepository, SqlitePublishCredentialRepository, SqliteSettingsRepository, SqliteStructuralRecordStore, SqliteWorkspaceJournalRepository, SqliteWorkspaceRepository, type SqlitePhysicalMetrics, type StorageRecoveryResult } from '@unified-mpc/storage';
 import { HarnessActivationLedger, ToolRegistry } from '@unified-mpc/mcp-server';
 import {
   createLocalExtensionsService,
@@ -1593,11 +1593,24 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
   let approvalService: ApprovalRequestService | undefined;
   const getApprovalService = (): ApprovalRequestService => {
     if (approvalService === undefined) {
-      approvalService = new ApprovalRequestService(new SqliteApprovalRequestRepository(getWorkspaceState().database), {
-        eventSink: createApprovalAuditEventSink(getAuditService(), {
-          actorId: 'cli',
-          actorName: 'Unified-MPC CLI',
-        }),
+      const { database } = getWorkspaceState();
+      const approvals = new SqliteApprovalRequestRepository(database);
+      const goalRuntimeControlPlane = new GoalRuntimeControlPlaneService(
+        new SqliteGoalRepository(database),
+        new SqliteGoalRuntimeSnapshotRepository(database),
+        new SqliteGoalRuntimeEventRepository(database),
+      );
+      approvalService = new ApprovalRequestService(approvals, {
+        eventSink: combineApprovalLifecycleEventSinks([
+          createApprovalAuditEventSink(getAuditService(), {
+            actorId: 'cli',
+            actorName: 'Unified-MPC CLI',
+          }),
+          createApprovalRuntimeEventSink({
+            publisher: goalRuntimeControlPlane,
+            approvals,
+          }),
+        ]),
       });
     }
     return approvalService;

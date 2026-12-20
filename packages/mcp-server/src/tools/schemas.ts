@@ -85,14 +85,16 @@ export const gitPublishSchema = z.object({
   expectedSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
   approvalId: z.string().min(1).max(128),
 }).strict();
+export const legacyExtensionScopeSchema = z.enum(['unified', 'client-local']);
 export const writeFileSchema = z.object({
   workspaceId: optionalWorkspaceIdSchema,
   path: pathSchema,
   content: z.string().refine((value) => Buffer.byteLength(value, 'utf8') <= MAX_MULTI_FILE_BYTES, 'File is too large'),
   overwriteExisting: z.boolean().optional(),
   userConfirmed: z.boolean().optional(),
+  extensionScope: legacyExtensionScopeSchema.optional(),
 }).strict();
-export const applyPatchSchema = z.object({ workspaceId: optionalWorkspaceIdSchema, files: z.array(z.object({ path: pathSchema, content: z.string().refine((value) => Buffer.byteLength(value, 'utf8') <= MAX_MULTI_FILE_BYTES, 'File is too large') }).strict()).min(1).max(20), userConfirmed: z.boolean().optional() }).strict();
+export const applyPatchSchema = z.object({ workspaceId: optionalWorkspaceIdSchema, files: z.array(z.object({ path: pathSchema, content: z.string().refine((value) => Buffer.byteLength(value, 'utf8') <= MAX_MULTI_FILE_BYTES, 'File is too large') }).strict()).min(1).max(20), userConfirmed: z.boolean().optional(), extensionScope: legacyExtensionScopeSchema.optional() }).strict();
 export const editFileSchema = z.object({
   workspaceId: optionalWorkspaceIdSchema,
   path: pathSchema,
@@ -100,24 +102,34 @@ export const editFileSchema = z.object({
   newText: z.string().refine((value) => Buffer.byteLength(value, 'utf8') <= MAX_MULTI_FILE_BYTES, 'Replacement text is too large'),
   expectedOccurrences: z.number().int().min(1).max(100).optional(),
   userConfirmed: z.boolean().optional(),
+  extensionScope: legacyExtensionScopeSchema.optional(),
 }).strict();
 export const moveFileSchema = z.object({
   workspaceId: optionalWorkspaceIdSchema,
   sourcePath: pathSchema,
   destinationPath: pathSchema,
   userConfirmed: z.boolean().optional(),
+  extensionScope: legacyExtensionScopeSchema.optional(),
 }).strict();
-export const copyFileSchema = z.object({ workspaceId: optionalWorkspaceIdSchema, sourcePath: pathSchema, destinationPath: pathSchema }).strict();
+export const copyFileSchema = z.object({
+  workspaceId: optionalWorkspaceIdSchema,
+  sourcePath: pathSchema,
+  destinationPath: pathSchema,
+  userConfirmed: z.boolean().optional(),
+  extensionScope: legacyExtensionScopeSchema.optional(),
+}).strict();
 export const deleteFileSchema = z.object({
   workspaceId: optionalWorkspaceIdSchema,
   path: pathSchema,
   /** True only after caller-supplied human confirmation. Trusted policy/Full Bypass authorization is carried out-of-band and never forged into this field. */
   userConfirmed: z.boolean().optional(),
+  extensionScope: legacyExtensionScopeSchema.optional(),
 }).strict();
 export const restoreDeletedFileSchema = z.object({
   workspaceId: workspaceIdSchema,
   recoveryId: z.string().uuid(),
   userConfirmed: z.boolean().optional(),
+  extensionScope: legacyExtensionScopeSchema.optional(),
 }).strict();
 export const listRecoveryItemsSchema = z.object({ workspaceId: workspaceIdSchema }).strict();
 export const listCheckpointsSchema = z.object({

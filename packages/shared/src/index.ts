@@ -35,6 +35,11 @@ export {
 } from './agent-policy.js';
 
 export { prohibitedAgentCommandReason, prohibitedTypedTextReason, prohibitedUnscopedGitPushReason, prohibitedUnscopedPullRequestMergeReason, riskyAgentCommandReason } from './agent-command-policy.js';
+export {
+  classifyLegacyExtensionPath,
+  type LegacyExtensionKind,
+  type LegacyExtensionPathMatch,
+} from './legacy-extension-path-policy.js';
 export { isProvablyReadOnlyGitInvocation, parseGitInvocation, parseGitPushArguments, prohibitedAgentGitInvocationReason, prohibitedDefaultBranchPushReason, prohibitedGitConfigMutationReason, prohibitedGitPushConfigOverrideReason, prohibitedGitPushGlobalOptionReason, prohibitedGitSubcommandReason } from './git-mutation-policy.js';
 export type { GitMutationPolicyOptions, GitPushArguments } from './git-mutation-policy.js';
 

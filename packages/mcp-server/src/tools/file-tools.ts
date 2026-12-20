@@ -60,6 +60,7 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
           content: input.content,
           ...(input.overwriteExisting === undefined ? {} : { overwriteExisting: input.overwriteExisting }),
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
+          ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
         }, signal, authorization),
     }),
     defineTool({
@@ -73,6 +74,7 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
         : context.services.file.applyPatch(context.actor, input.workspaceId, {
           files: input.files,
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
+          ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
         }, signal, authorization),
     }),
     defineTool({
@@ -89,6 +91,7 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
           newText: input.newText,
           ...(input.expectedOccurrences === undefined ? {} : { expectedOccurrences: input.expectedOccurrences }),
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
+          ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
         }, signal, authorization),
     }),
     defineTool({
@@ -103,6 +106,7 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
           sourcePath: input.sourcePath,
           destinationPath: input.destinationPath,
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
+          ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
         }, signal, authorization),
     }),
     defineTool({
@@ -113,7 +117,12 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
       inputSchema: copyFileSchema,
       handler: async (input, signal, authorization) => context.services.file === undefined
         ? missingService()
-        : context.services.file.copyFile(context.actor, input.workspaceId, { sourcePath: input.sourcePath, destinationPath: input.destinationPath }, signal, authorization),
+        : context.services.file.copyFile(context.actor, input.workspaceId, {
+          sourcePath: input.sourcePath,
+          destinationPath: input.destinationPath,
+          ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
+          ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
+        }, signal, authorization),
     }),
     defineTool({
       name: 'delete_file',
@@ -126,6 +135,7 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
         : context.services.file.deleteFile(context.actor, input.workspaceId, {
           path: input.path,
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
+          ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
         }, signal, authorization),
     }),
     defineTool({
@@ -149,6 +159,7 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
         : context.services.file.restoreDeletedFile(context.actor, input.workspaceId, {
           recoveryId: input.recoveryId,
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
+          ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
         }, signal, authorization),
     }),
     defineTool({

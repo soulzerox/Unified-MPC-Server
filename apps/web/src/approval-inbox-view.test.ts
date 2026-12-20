@@ -96,6 +96,21 @@ describe('approval inbox projection', () => {
     });
   });
 
+  it('never decides or mutates through the Web inbox route', async () => {
+    let probed = false;
+    await withServer(async () => {
+      probed = true;
+      return inbox;
+    }, async (baseUrl) => {
+      for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+        const response = await fetch(baseUrl + '/api/approvals?workspaceId=ws-1', { method });
+        expect(response.status).toBe(403);
+        expect(await response.json()).toEqual({ error: 'Origin header required for mutations' });
+      }
+      expect(probed).toBe(false);
+    });
+  });
+
   it('defaults the limit when it is not supplied', async () => {
     let limit: number | undefined = -1;
     await withServer(async (input) => {

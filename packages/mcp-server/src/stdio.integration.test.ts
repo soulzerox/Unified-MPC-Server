@@ -153,6 +153,38 @@ describe('MCP stdio transport', () => {
     }
   }, 30_000);
 
+  it('fails a governed stdio mutation closed without a broker socket or userConfirmed bypass', async () => {
+    const { client, transport, diagnostics } = createClientAndTransport();
+
+    try {
+      try {
+        await client.connect(transport);
+      } catch (error: unknown) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`${detail}; child diagnostics: ${diagnostics().trim() || '[none]'}`, { cause: error });
+      }
+      const result = await client.callTool({
+        name: 'web_fetch',
+        arguments: {
+          url: 'https://example.com/',
+          method: 'POST',
+          body: 'no network call should occur',
+          userConfirmed: true,
+        },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: 'PERMISSION_REQUIRED',
+          message: expect.stringContaining('UNIFIED_MPC_APPROVAL_BROKER_SOCKET'),
+        },
+      });
+    } finally {
+      await client.close();
+    }
+  }, 30_000);
+
   for (const clientName of ['Cline', 'OpenCode', 'Antigravity', 'standalone-mcp-client']) {
     it(`keeps harness lifecycle callable for ${clientName} over stdio`, async () => {
       const { client, transport, diagnostics } = createClientAndTransport({ clientName });

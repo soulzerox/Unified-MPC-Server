@@ -469,4 +469,51 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
     await expect(service.expirePendingApprovals(WORKSPACE, NOW + 900_000)).resolves.toEqual(['ap-2']);
     await expect(store.getById('ap-2')).resolves.toMatchObject({ state: 'expired' });
   });
+
+  it('keeps concurrent pending approvals isolated by exact id and spends each grant once', async (): Promise<void> => {
+    const { store, service } = await setup();
+    const secondAction = { tool: 'delete', paths: ['dist/b.js'], cwd: '/srv/ws' };
+    const secondScope = (): PolicyRequest => scope({ resource: { kind: 'file', id: 'dist/b.js' } });
+    await service.requestApproval(createInput());
+    await service.requestApproval(createInput({
+      id: 'ap-2',
+      frozenAction: secondAction,
+      scope: secondScope(),
+    }));
+    expect(await service.listPendingRequests({ workspaceId: WORKSPACE, now: NOW + 10 }))
+      .toMatchObject({ ok: true, requests: [{ requestId: 'ap-1' }, { requestId: 'ap-2' }] });
+
+    const secondFingerprint = computeApprovalActionFingerprint(secondAction);
+    await expect(service.decideApprovalByIdentity({
+      approvalId: 'ap-2',
+      actionFingerprint: computeApprovalActionFingerprint(frozenAction()),
+      decision: 'approve',
+      now: NOW + 20,
+    })).resolves.toEqual({ ok: false, reason: 'fingerprint-mismatch' });
+
+    await expect(service.decideApprovalByIdentity({
+      approvalId: 'ap-1',
+      actionFingerprint: computeApprovalActionFingerprint(frozenAction()),
+      decision: 'approve',
+      now: NOW + 30,
+    })).resolves.toEqual({ ok: true, requestId: 'ap-1', state: 'approved' });
+    await expect(store.getById('ap-2')).resolves.toMatchObject({ state: 'pending', decidedAt: null });
+    await expect(service.executeApproved('ap-2', secondAction, secondScope(), NOW + 40))
+      .resolves.toEqual({ ok: false, reason: 'not-approved' });
+    await expect(service.executeApproved('ap-1', frozenAction(), scope(), NOW + 50))
+      .resolves.toEqual({ ok: true });
+    await expect(service.executeApproved('ap-1', frozenAction(), scope(), NOW + 60))
+      .resolves.toEqual({ ok: false, reason: 'not-approved' });
+
+    await expect(service.decideApprovalByIdentity({
+      approvalId: 'ap-2',
+      actionFingerprint: secondFingerprint,
+      decision: 'deny',
+      now: NOW + 70,
+    })).resolves.toEqual({ ok: true, requestId: 'ap-2', state: 'denied' });
+    await expect(service.executeApproved('ap-2', secondAction, secondScope(), NOW + 80))
+      .resolves.toEqual({ ok: false, reason: 'not-approved' });
+    await expect(store.getById('ap-1')).resolves.toMatchObject({ state: 'consumed', consumedAt: NOW + 50 });
+    await expect(store.getById('ap-2')).resolves.toMatchObject({ state: 'denied', consumedAt: null });
+  });
 });

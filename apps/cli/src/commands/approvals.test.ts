@@ -587,6 +587,70 @@ describe('approvals command against the real ledger', () => {
     }
   });
 
+  it('refuses an id-less decision among concurrent pending approvals and never prints a frozen action secret', async () => {
+    const { database, service } = await openLedger();
+    try {
+      const secret = 'sk-live-conformance-secret-1234';
+      expect(await service.requestApproval(createInput(Date.now(), {
+        frozenAction: { tool: 'delete', paths: ['dist/a.js'], cwd: '/srv/ws', credential: secret },
+      }))).not.toBeNull();
+      expect(await service.requestApproval(createInput(Date.now(), { id: 'ap-cli-2' }))).not.toBeNull();
+
+      const output: string[] = [];
+      const write = (text: string): void => { output.push(text); };
+      expect(await runCli(
+        ['approvals', 'list', '--workspace', WORKSPACE],
+        { ...dependencies(service), write, writeError: write },
+      )).toBe(0);
+      expect(output.join('\n')).toContain('2 pending approval requests');
+      expect(output.join('\n')).not.toContain(secret);
+
+      output.length = 0;
+      let confirmations = 0;
+      expect(await runCli(
+        ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Approve'],
+        {
+          ...dependencies(service),
+          confirmApprovalDecision: async (): Promise<Result<void>> => {
+            confirmations += 1;
+            return ok(undefined);
+          },
+          write,
+          writeError: write,
+        },
+      )).toBe(1);
+      expect(confirmations).toBe(0);
+      expect(output.join('\n')).toContain('more than one request is pending');
+      expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
+        .toMatchObject({ state: 'pending' });
+      expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-2'))
+        .toMatchObject({ state: 'pending' });
+
+      output.length = 0;
+      expect(await runCli(
+        ['approvals', 'decide', '--workspace', WORKSPACE, '--reply', 'Deny ap-cli-2'],
+        { ...dependencies(service), write, writeError: write },
+      )).toBe(0);
+      expect(output.join('\n')).toBe('denied ap-cli-2');
+      expect(output.join('\n')).not.toContain(secret);
+      expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-1'))
+        .toMatchObject({ state: 'pending' });
+      expect(await new SqliteApprovalRequestRepository(database).getById('ap-cli-2'))
+        .toMatchObject({ state: 'denied' });
+
+      output.length = 0;
+      expect(await runCli(
+        ['approvals', 'history', '--workspace', WORKSPACE],
+        { ...dependencies(service), write, writeError: write },
+      )).toBe(0);
+      expect(output.join('\n')).toContain('ap-cli-2  denied');
+      expect(output.join('\n')).not.toContain('ap-cli-1');
+      expect(output.join('\n')).not.toContain(secret);
+    } finally {
+      database.close();
+    }
+  });
+
   it('exits non-zero and decides nothing when the reply is not a command', async () => {
     const { database, service } = await openLedger();
     try {

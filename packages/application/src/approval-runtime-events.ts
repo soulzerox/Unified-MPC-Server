@@ -28,8 +28,9 @@ const RESOLVING_EVENT_TYPES: ReadonlySet<ApprovalLifecycleEvent['type']> = new S
  * pending request enters `waiting_approval` via `approval_required`, and the
  * last live pending request for that goal resolving leaves it via
  * `approval_resolved`. The pending check and durable append run under the
- * publisher's per-Goal lock, so a concurrent request cannot slip an
- * `approval_required` between the check and the resolution. Best-effort:
+ * publisher's per-Goal lock plus the event store's approval fence, so another
+ * process over the same database cannot slip a pending sibling between the
+ * check and the append or emit a duplicate batch resolution. Best-effort:
  * every failure (publisher rejection, store error, missing active execution)
  * skips the event and never changes the approval outcome.
  */
@@ -70,6 +71,8 @@ export function createApprovalRuntimeEventSink(options: ApprovalRuntimeEventSink
           if (projection.runtimeState !== 'waiting_approval') return undefined;
           if (await hasOtherPendingGoalApproval(approvals, event, goalId)) return undefined;
           return approvalRuntimeEvent(projection, event, goalId, 'approval_resolved');
+        }, {
+          approvalFence: { approvalId: event.approvalId, at: event.at },
         });
       } catch {
         // Runtime projection is best-effort; a failed emit never alters the lifecycle outcome.

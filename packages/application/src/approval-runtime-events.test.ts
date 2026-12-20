@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   projectGoalRuntimeEvent,
@@ -9,9 +12,18 @@ import {
 } from '@unified-mpc/domain';
 import type { PolicyRequest } from '@unified-mpc/permissions';
 import {
+  SqliteApprovalRequestRepository,
+  SqliteDatabase,
+  SqliteGoalRepository,
+  SqliteGoalRuntimeEventRepository,
+  SqliteGoalRuntimeSnapshotRepository,
+  SqliteWorkspaceRepository,
+} from '@unified-mpc/storage';
+import {
   ApprovalRequestService,
   type CreateApprovalRequestInput,
 } from './approval-request-service.js';
+import { GoalRuntimeControlPlaneService } from './goal-runtime-control-plane-service.js';
 import {
   combineApprovalLifecycleEventSinks,
   createApprovalRuntimeEventSink,
@@ -459,5 +471,148 @@ describe('combineApprovalLifecycleEventSinks', () => {
     const created = await service.requestApproval(createInput({ id: 'ap-combined' }));
     expect(created).not.toBeNull();
     expect(received).toEqual(['first:requested', 'second:requested']);
+  });
+});
+
+describe('approval runtime event fence across processes (#19)', () => {
+  it('skips approval_resolved when another process commits a pending sibling after the check', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'unified-approval-fence-'));
+    const databasePath = join(directory, 'runtime.sqlite');
+    const brokerDb = new SqliteDatabase(databasePath);
+    const runtimeDb = new SqliteDatabase(databasePath);
+    try {
+      const workspaceId = 'ws-approval-fence';
+      const goalId = 'goal-fence';
+      const createdAt = '2026-12-20T05:00:00.000Z';
+      const at = Date.parse(createdAt);
+      const fingerprint = `sha256:${'a'.repeat(64)}`;
+
+      await new SqliteWorkspaceRepository(brokerDb).insert({
+        id: workspaceId,
+        displayName: 'Approval fence workspace',
+        rootPath: '/tmp/unified-approval-fence',
+        realRootPath: '/tmp/unified-approval-fence',
+        createdAt,
+        lifecycleKind: 'goal',
+      });
+      const brokerGoals = new SqliteGoalRepository(brokerDb);
+      const acquired = await brokerGoals.acquire({
+        goalId,
+        workspaceId,
+        goalKey: 'approval-fence',
+        ownerClientId: 'broker',
+        ownerSessionId: 'broker-session',
+        objective: 'Project approval lifecycle into goal runtime truth.',
+        plan: { steps: [] },
+        leaseTokenHash: 'lease-hash',
+        leaseSeconds: 60,
+        now: createdAt,
+      });
+      expect(acquired.acquired).toBe(true);
+
+      const brokerEvents = new SqliteGoalRuntimeEventRepository(brokerDb);
+      const brokerRuntime = new GoalRuntimeControlPlaneService(
+        brokerGoals,
+        new SqliteGoalRuntimeSnapshotRepository(brokerDb),
+        brokerEvents,
+      );
+      await brokerRuntime.publishGoalRuntimeEvent({
+        eventId: 'execution-started-1',
+        type: 'execution_started',
+        workspaceId,
+        goalId,
+        executionId: acquired.goal.executionId!,
+        executionGeneration: 1,
+        occurredAt: createdAt,
+      });
+      const runtimeEvents = new SqliteGoalRuntimeEventRepository(runtimeDb);
+      const runtimeControl = new GoalRuntimeControlPlaneService(
+        new SqliteGoalRepository(runtimeDb),
+        new SqliteGoalRuntimeSnapshotRepository(runtimeDb),
+        runtimeEvents,
+      );
+      const brokerApprovals = new SqliteApprovalRequestRepository(brokerDb);
+      const runtimeApprovals = new SqliteApprovalRequestRepository(runtimeDb);
+
+      const insertApproval = (database: SqliteDatabase, id: string, expiresAt: number): void => {
+        database.connection.prepare(`
+          INSERT INTO approval_requests (
+            id, workspace_id, goal_id, category, frozen_action_json, action_fingerprint, scope_json,
+            effect_summary, consequence_summary, decline_effect, created_at, expires_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          id, workspaceId, goalId, 'DESTRUCTIVE_FILE', '{}', fingerprint, '{}',
+          'summary', 'consequence', 'decline', at, expiresAt,
+        );
+      };
+
+      insertApproval(brokerDb, 'ap-broker', at + 60_000);
+
+      let raced = false;
+      const brokerSink = createApprovalRuntimeEventSink({
+        publisher: brokerRuntime,
+        approvals: {
+          getById: (id) => brokerApprovals.getById(id),
+          hasPendingApprovalForGoal: async (workspace, goal, excludeId, now) => {
+            const pending = await brokerApprovals.hasPendingApprovalForGoal(workspace, goal, excludeId, now);
+            if (pending || raced) return pending;
+            raced = true;
+            // The MCP runtime process commits a new pending approval and its
+            // approval_required between the broker's check and append.
+            insertApproval(runtimeDb, 'ap-runtime', at + 60_000);
+            await runtimeSink.record({
+              type: 'requested',
+              at: at + 1,
+              approvalId: 'ap-runtime',
+              workspaceId,
+              goalId,
+              category: 'DESTRUCTIVE_FILE',
+              actionFingerprint: fingerprint,
+            });
+            return pending;
+          },
+        },
+      });
+      const runtimeSink = createApprovalRuntimeEventSink({
+        publisher: runtimeControl,
+        approvals: runtimeApprovals,
+      });
+
+      await brokerSink.record({
+        type: 'requested', at, approvalId: 'ap-broker', workspaceId, goalId,
+        category: 'DESTRUCTIVE_FILE', actionFingerprint: fingerprint,
+      });
+      brokerDb.connection.prepare(
+        "UPDATE approval_requests SET state = 'approved', decided_at = ? WHERE id = ?",
+      ).run(at + 10, 'ap-broker');
+      await brokerSink.record({
+        type: 'approved', at: at + 10, approvalId: 'ap-broker', workspaceId, goalId,
+        category: 'DESTRUCTIVE_FILE', actionFingerprint: fingerprint,
+      });
+
+      expect(raced).toBe(true);
+      const events = await brokerEvents.listGoalRuntimeEvents({ goalId, limit: 50 });
+      expect(events
+        .filter((entry) => entry.event.type === 'approval_required' || entry.event.type === 'approval_resolved')
+        .map((entry) => entry.event.type)).toEqual(['approval_required', 'approval_required']);
+      expect((await runtimeControl.ensureGoalSnapshot(goalId)).projection.runtimeState)
+        .toBe('waiting_approval');
+
+      brokerDb.connection.prepare(
+        "UPDATE approval_requests SET state = 'approved', decided_at = ? WHERE id = ?",
+      ).run(at + 20, 'ap-runtime');
+      await brokerSink.record({
+        type: 'approved', at: at + 20, approvalId: 'ap-runtime', workspaceId, goalId,
+        category: 'DESTRUCTIVE_FILE', actionFingerprint: fingerprint,
+      });
+
+      const after = await brokerEvents.listGoalRuntimeEvents({ goalId, limit: 50 });
+      expect(after.filter((entry) => entry.event.type === 'approval_resolved')).toHaveLength(1);
+      expect((await runtimeControl.ensureGoalSnapshot(goalId)).projection.runtimeState).toBe('running');
+    } finally {
+      brokerDb.close();
+      runtimeDb.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

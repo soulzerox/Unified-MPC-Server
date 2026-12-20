@@ -108,6 +108,30 @@ export interface AppendGoalRuntimeEventResult {
   readonly record: GoalRuntimeEventRecord;
 }
 
+/**
+ * Identity of the approval lifecycle transition a runtime event projects.
+ * `at` is the transition instant in epoch milliseconds; an expired but
+ * unswept sibling approval is not waiting for a human at `at` and must not
+ * block a resolution.
+ */
+export interface GoalRuntimeApprovalTransitionFence {
+  readonly approvalId: string;
+  readonly at: number;
+}
+
+export interface AppendApprovalRuntimeEventRequest {
+  readonly event: ExecutionScopedRuntimeEvent;
+  readonly recordedAt: string;
+  readonly fence: GoalRuntimeApprovalTransitionFence;
+}
+
+export type AppendApprovalRuntimeEventResult =
+  | { readonly disposition: 'appended' | 'duplicate'; readonly record: GoalRuntimeEventRecord }
+  | {
+      readonly disposition: 'skipped';
+      readonly reason: 'pending_approval' | 'already_resolved' | 'approval_not_pending';
+    };
+
 export interface GoalRuntimeScheduledContinuationFence {
   readonly continuationId: string;
   readonly version: number;
@@ -187,6 +211,13 @@ export interface MultiplexedGoalRuntimeEventReplayPage extends GoalRuntimeEventR
 
 export interface GoalRuntimeEventRepository {
   appendGoalRuntimeEvent(request: AppendGoalRuntimeEventRequest): Promise<AppendGoalRuntimeEventResult>;
+  /**
+   * Atomic approval-transition append: the approval guard and the insert
+   * commit in one write transaction, so two processes over one database
+   * cannot interleave a new pending sibling or emit a duplicate resolution.
+   * Optional so in-memory repositories can omit the cross-process fence.
+   */
+  appendApprovalRuntimeEvent?(request: AppendApprovalRuntimeEventRequest): Promise<AppendApprovalRuntimeEventResult>;
   replayWorkspaceGoalRuntimeEvents(request: ReplayWorkspaceGoalRuntimeEventsRequest): Promise<GoalRuntimeEventReplayPage>;
   replayGoalRuntimeEvents?(request: ReplayGoalRuntimeEventsRequest): Promise<MultiplexedGoalRuntimeEventReplayPage>;
   listGoalRuntimeEvents(request: ListGoalRuntimeEventsRequest): Promise<readonly GoalRuntimeEventRecord[]>;

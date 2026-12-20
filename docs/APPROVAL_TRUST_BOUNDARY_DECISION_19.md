@@ -139,11 +139,11 @@ summary or credential data.
 
 Refs #19
 
-## Follow-up migration design — host approval adapter becomes a presentation adapter (slice 43)
+## Follow-up migration — host approval adapter becomes a presentation adapter (slice 43)
 
-Status: proposed design; no behavior change in this slice.
+Status: implemented by slices 43/1–43/3 (`#1349`, `#1350`, `#1351`, `#1352`, `#1353`) on 2026-12-20.
 
-### Remaining gap
+### Problem at design time
 
 At `47767cc4`, the unified approval protocol owns frozen-action fingerprints, target-state binding, manifest-bound batch approvals, single-use consumption, lifecycle runtime events and the separate-uid broker. One legacy authority path remains:
 
@@ -166,6 +166,12 @@ Unified approval protocol is the only security authority for governed mutations.
 - **43/1 — cut over authority.** Remove the host provider fallback and `userConfirmed` bypass for governed actions; keep broker-backed ports opt-in only as a fail-closed configuration gate. Drop the file-based cross-client host approval broker and session-grant type from production composition.
 - **43/2 — presentation contract.** Extract the structured presentation renderer used by CLI/broker, define the read-only/intent adapter contract above, and keep locale rendering out of the canonical fingerprint path. Broker decide stays the only write path.
 - **43/3 — conformance.** Add tests for stdio MCP, HTTP/Web, standalone/headless, CLI, delegated/batch children and concurrent pending approvals proving one protocol: no `userConfirmed` bypass, no host authority fallback, exact-id decisions, single-use spend, target-drift cancellation, `waiting_approval` resolution after a decision, and no secrets in presentation/history.
+
+### Landed evidence
+
+- Authority cutover landed in `#1349` and `#1350`: explicit confirmations create unified requests, `invokeApproved` spends them single-use, legacy `hostMutationApprovalProvider` wiring and the file-based cross-client host approval broker are removed from production composition, and runtimes without broker-backed ports fail closed naming `UNIFIED_MPC_APPROVAL_BROKER_SOCKET`. Evidence: `packages/mcp-server/src/host-approval-boundary.test.ts`, `packages/mcp-server/src/tool-registry.test.ts`, `apps/cli/src/commands/mcp-http.test.ts`, `apps/cli/src/runtime/stdio-mcp-runtime.test.ts`.
+- Presentation contract landed in `#1351`: structured presentation fields, localized rendering outside the canonical fingerprint, read-only/intent adapter contract, and broker-owned decision dialog/secret prompt remain the only write path. Evidence: `packages/domain/src/approval-presentation.test.ts`, `apps/cli/src/commands/approvals-broker.test.ts`, `apps/cli/src/commands/approvals.test.ts`.
+- Cross-client conformance landed in `#1352` and `#1353`: governed stdio mutation fails closed with `PERMISSION_REQUIRED`; Web route mutations reach dispatch only with authenticated capability and have no handler (`404 Endpoint not found`), with the read-only inbox probe untouched; CLI/broker decisions require exact ids under concurrent pending requests and never print frozen action secrets; concurrent pending approvals stay isolated by exact id and fingerprint with single-use grants. Evidence: `packages/mcp-server/src/stdio.integration.test.ts`, `apps/web/src/approval-inbox-view.test.ts`, `apps/cli/src/commands/approvals.test.ts`, `packages/application/src/approval-request-service.test.ts`.
 
 ### Non-goals
 

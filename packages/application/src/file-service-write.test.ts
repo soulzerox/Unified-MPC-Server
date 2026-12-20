@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -391,6 +391,47 @@ describe('FileService writes', () => {
     await expect(service.copyFile(actor, workspace.id, {
       sourcePath: path.join('.cursor', 'skills', 'demo', 'SKILL.md'), destinationPath: path.join('src', 'imported.md'),
     })).resolves.toMatchObject({ ok: true });
+  });
+
+  it('blocks new legacy targets reached through a symlinked ancestor', async () => {
+    const workspace = await createWorkspace();
+    const service = new FileService(repository(workspace), undefined, undefined, { checkpointService: checkpointService() });
+    const legacyRoot = path.join(workspace.rootPath, '.claude', 'skills');
+    await mkdir(legacyRoot, { recursive: true });
+    await symlink(legacyRoot, path.join(workspace.rootPath, 'alias'));
+
+    await expect(service.writeFile(actor, workspace.id, {
+      path: path.join('alias', 'demo', 'SKILL.md'), content: 'hidden',
+    })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'PERMISSION_DENIED', details: { canonicalOperation: 'extensions.skill.install', client: 'claude' } },
+    });
+    await expect(readFile(path.join(legacyRoot, 'demo', 'SKILL.md'), 'utf8')).rejects.toThrow();
+  });
+
+  it('blocks directory transfers that move legacy ancestors or install into them', async () => {
+    const workspace = await createWorkspace();
+    const service = new FileService(repository(workspace), undefined, undefined, { checkpointService: checkpointService() });
+    const legacyRoot = path.join(workspace.rootPath, '.claude');
+    await mkdir(path.join(legacyRoot, 'skills', 'demo'), { recursive: true });
+    await writeFile(path.join(legacyRoot, 'skills', 'demo', 'SKILL.md'), 'legacy', 'utf8');
+    const seed = path.join(workspace.rootPath, 'seed', 'skills', 'demo');
+    await mkdir(seed, { recursive: true });
+    await writeFile(path.join(seed, 'SKILL.md'), 'seed', 'utf8');
+
+    await expect(service.moveFile(actor, workspace.id, {
+      sourcePath: '.claude', destinationPath: 'moved-claude', userConfirmed: true,
+    })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'PERMISSION_DENIED', details: { canonicalOperation: 'extensions.skill.remove' } },
+    });
+    await expect(service.copyFile(actor, workspace.id, {
+      sourcePath: 'seed', destinationPath: '.claude',
+    })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'PERMISSION_DENIED', details: { canonicalOperation: 'extensions.skill.install' } },
+    });
+    await expect(readFile(path.join(legacyRoot, 'skills', 'demo', 'SKILL.md'), 'utf8')).resolves.toBe('legacy');
   });
 
   it('creates a checkpoint and moves delete_file targets into recovery trash', async () => {

@@ -140,6 +140,7 @@ export const restoreCheckpointSchema = z.object({
   workspaceId: workspaceIdSchema,
   checkpointId: z.string().uuid(),
   userConfirmed: z.boolean().optional(),
+  extensionScope: legacyExtensionScopeSchema.optional(),
 }).strict();
 
 export const workspaceListSchema = z.object({}).strict();

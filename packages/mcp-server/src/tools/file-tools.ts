@@ -182,7 +182,10 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
         if (input.userConfirmed !== true && authorization?.applicationApproved !== true) return err(appError('PERMISSION_REQUIRED', 'Checkpoint restore requires explicit user confirmation'));
         return context.services.checkpoint === undefined
           ? missingService()
-          : context.services.checkpoint.restore(context.actor, input.workspaceId, input.checkpointId, { userConfirmed: input.userConfirmed === true }, authorization);
+          : context.services.checkpoint.restore(context.actor, input.workspaceId, input.checkpointId, {
+            userConfirmed: input.userConfirmed === true,
+            ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
+          }, authorization);
       },
     }),
   ];

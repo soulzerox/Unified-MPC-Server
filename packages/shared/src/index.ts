@@ -36,6 +36,7 @@ export {
 
 export { prohibitedAgentCommandReason, prohibitedTypedTextReason, prohibitedUnscopedGitPushReason, prohibitedUnscopedPullRequestMergeReason, riskyAgentCommandReason } from './agent-command-policy.js';
 export {
+  classifyLegacyExtensionAncestor,
   classifyLegacyExtensionPath,
   type LegacyExtensionKind,
   type LegacyExtensionPathMatch,

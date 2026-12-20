@@ -5,12 +5,13 @@ import { AtomicFileWriter, MAX_FILE_WRITE_BYTES } from '@unified-mpc/filesystem'
 import { DefaultPermissionEngine, permissionProfiles, type PermissionEngine, type PermissionProfile } from '@unified-mpc/permissions';
 import { WorkspacePathGuard, type Checkpoint, type CheckpointFile, type CheckpointRepository, type Workspace, type WorkspaceRepository } from '@unified-mpc/workspace';
 import type { FileActor } from './file-service.js';
+import { legacyExtensionMutationBlock, type LegacyExtensionMutationOptions } from './legacy-extension-mutation.js';
 
 export interface CheckpointServicePort {
   createForFiles(actor: FileActor, workspaceId: string, paths: readonly string[]): Promise<Result<Checkpoint>>;
 }
 
-export interface RestoreOptions {
+export interface RestoreOptions extends LegacyExtensionMutationOptions {
   readonly profile?: PermissionProfile;
   readonly expectedCurrentHashes?: Readonly<Record<string, string>>;
   /** Required after a human reviews and confirms the restore. */
@@ -133,6 +134,8 @@ export class CheckpointService implements CheckpointServicePort {
     for (const file of checkpoint.files) {
       const resolved = await this.guard.resolveForWrite(workspace.value, file.path);
       if (!resolved.ok) return resolved;
+      const legacyBlock = await legacyExtensionMutationBlock(actor, resolved.value, 'install', options);
+      if (legacyBlock !== undefined) return legacyBlock;
       if (!resolved.value.exists) return err(appError('INVALID_INPUT', 'Checkpoint restore target is missing; use Recovery Trash for deleted paths'));
       if (options.expectedCurrentHashes !== undefined) {
         const currentHash = await this.hashCurrentFile(resolved.value.realPath ?? resolved.value.absolutePath);

@@ -13,9 +13,14 @@ import {
  * rewritten under its parent. Capacity is ceilinged so broker state stays
  * bounded; eviction/restart persistence over the real store is wiring.
  *
- * ponytail: durable persistence, lease pinning and restart rebuild over
- * the shared evidence store are the broker wiring phase — add them behind
- * this lifecycle contract, never fake a durable store with this map.
+ * Leases (#143 phase 3): an active execution pins the capsules and evidence
+ * refs it still needs so retention/GC cannot reclaim them; release or expiry
+ * lets normal retention resume. A lease is a pin, not a copy — it names ids
+ * that live in the capsule and evidence stores.
+ *
+ * ponytail: durable persistence and restart rebuild over the shared evidence
+ * store are the broker wiring phase — add them behind this lifecycle contract,
+ * never fake a durable store with this map.
  */
 
 export const MAX_CONTEXT_CAPSULES = 10_000;
@@ -147,4 +152,177 @@ function canonical(capsule: ContextCapsule): string {
 
 function compareStrings(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export const MAX_CONTEXT_LEASES = 10_000;
+export const DEFAULT_MAX_CONTEXT_LEASES = 1_000;
+
+/**
+ * One active execution's pin on broker state. `ownerId` names the execution
+ * (delegation or generation id) so a host can audit who holds a pin; the
+ * pinned ids must exist in the capsule/evidence stores, but this registry does
+ * not resolve them, so a pin never resurrects a reclaimed artifact by itself.
+ */
+export interface ContextLease {
+  readonly leaseId: string;
+  readonly ownerId: string;
+  readonly workspaceId: string;
+  readonly acquiredAtMs: number;
+  /** Absent means the lease is released explicitly; present must be after `acquiredAtMs`. */
+  readonly expiresAtMs?: number;
+  readonly capsuleIds: readonly string[];
+  readonly evidenceRefIds: readonly string[];
+}
+
+export interface ContextLeaseRegistryOptions {
+  readonly maxLeases?: number;
+}
+
+export function validateContextLease(lease: ContextLease): ContextLease {
+  requireId('leaseId', lease.leaseId);
+  requireId('ownerId', lease.ownerId);
+  requireId('workspaceId', lease.workspaceId);
+  requireTimestamp('acquiredAtMs', lease.acquiredAtMs);
+  if (lease.expiresAtMs !== undefined) {
+    requireTimestamp('expiresAtMs', lease.expiresAtMs);
+    if (lease.expiresAtMs <= lease.acquiredAtMs) {
+      throw new RangeError('expiresAtMs must be after acquiredAtMs');
+    }
+  }
+  requireUniqueIds('capsuleIds', lease.capsuleIds);
+  requireUniqueIds('evidenceRefIds', lease.evidenceRefIds);
+  if (lease.capsuleIds.length === 0 && lease.evidenceRefIds.length === 0) {
+    throw new TypeError('a lease must pin at least one capsule or evidence ref');
+  }
+  return lease;
+}
+
+/** Expired means `expiresAtMs <= nowMs`; a lease without expiry stays active until released. */
+export function isContextLeaseActive(lease: ContextLease, nowMs: number): boolean {
+  return lease.expiresAtMs === undefined || lease.expiresAtMs > nowMs;
+}
+
+/**
+ * Registry of active leases (#143 phase 3). Acquisition is defensive-copy in
+ * and out, an identical re-acquire is idempotent and a conflicting one
+ * refuses, so an execution cannot silently widen or narrow an existing pin.
+ */
+export class ContextLeaseRegistry {
+  private readonly maxLeases: number;
+  private readonly byId = new Map<string, ContextLease>();
+
+  public constructor(options: ContextLeaseRegistryOptions = {}) {
+    const maxLeases = options.maxLeases ?? DEFAULT_MAX_CONTEXT_LEASES;
+    if (!Number.isSafeInteger(maxLeases) || maxLeases < 1 || maxLeases > MAX_CONTEXT_LEASES) {
+      throw new RangeError(`maxLeases must be a safe integer in [1, ${MAX_CONTEXT_LEASES}]`);
+    }
+    this.maxLeases = maxLeases;
+  }
+
+  public acquire(lease: ContextLease): ContextLease {
+    const copy = copyLease(validateContextLease(lease));
+    const existing = this.byId.get(copy.leaseId);
+    if (existing !== undefined) {
+      if (canonicalLease(existing) !== canonicalLease(copy)) {
+        throw new TypeError(`lease ${copy.leaseId} already exists with different content`);
+      }
+      return copyLease(existing);
+    }
+    if (this.byId.size >= this.maxLeases) {
+      throw new RangeError(`lease registry capacity ${this.maxLeases} exceeded`);
+    }
+    this.byId.set(copy.leaseId, copy);
+    return copyLease(copy);
+  }
+
+  /** Release by id: releasing an unknown or already released lease is a no-op. */
+  public release(leaseId: string): boolean {
+    return this.byId.delete(leaseId);
+  }
+
+  /** Drops every lease expired at `nowMs`; returns how many were removed. */
+  public pruneExpired(nowMs: number): number {
+    requireTimestamp('nowMs', nowMs);
+    let removed = 0;
+    for (const [leaseId, lease] of this.byId) {
+      if (!isContextLeaseActive(lease, nowMs)) {
+        this.byId.delete(leaseId);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  /** Leases still active at `nowMs`, sorted by leaseId for determinism. */
+  public activeLeases(nowMs: number): readonly ContextLease[] {
+    requireTimestamp('nowMs', nowMs);
+    return [...this.byId.values()]
+      .filter((lease) => isContextLeaseActive(lease, nowMs))
+      .sort((a, b) => compareStrings(a.leaseId, b.leaseId))
+      .map(copyLease);
+  }
+
+  /** Union of capsules pinned by active leases, optionally only in one workspace. */
+  public pinnedCapsuleIds(nowMs: number, workspaceId?: string): readonly string[] {
+    return this.pinnedIds(nowMs, workspaceId, (lease) => lease.capsuleIds);
+  }
+
+  /** Union of evidence refs pinned by active leases, optionally only in one workspace. */
+  public pinnedEvidenceRefIds(nowMs: number, workspaceId?: string): readonly string[] {
+    return this.pinnedIds(nowMs, workspaceId, (lease) => lease.evidenceRefIds);
+  }
+
+  public get size(): number {
+    return this.byId.size;
+  }
+
+  private pinnedIds(
+    nowMs: number,
+    workspaceId: string | undefined,
+    select: (lease: ContextLease) => readonly string[],
+  ): readonly string[] {
+    const pinned = new Set<string>();
+    requireTimestamp('nowMs', nowMs);
+    for (const lease of this.byId.values()) {
+      if (!isContextLeaseActive(lease, nowMs)) continue;
+      if (workspaceId !== undefined && lease.workspaceId !== workspaceId) continue;
+      for (const id of select(lease)) pinned.add(id);
+    }
+    return [...pinned].sort(compareStrings);
+  }
+}
+
+function copyLease(lease: ContextLease): ContextLease {
+  return {
+    leaseId: lease.leaseId,
+    ownerId: lease.ownerId,
+    workspaceId: lease.workspaceId,
+    acquiredAtMs: lease.acquiredAtMs,
+    ...(lease.expiresAtMs !== undefined ? { expiresAtMs: lease.expiresAtMs } : {}),
+    capsuleIds: [...lease.capsuleIds],
+    evidenceRefIds: [...lease.evidenceRefIds],
+  };
+}
+
+function canonicalLease(lease: ContextLease): string {
+  return JSON.stringify(copyLease(lease));
+}
+
+function requireId(name: string, value: string): void {
+  if (value.trim().length === 0) throw new TypeError(`${name} must be non-empty`);
+}
+
+function requireTimestamp(name: string, value: number): void {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError(`${name} must be a non-negative safe integer`);
+  }
+}
+
+function requireUniqueIds(name: string, ids: readonly string[]): void {
+  const seen = new Set<string>();
+  for (const id of ids) {
+    requireId(`${name} entry`, id);
+    if (seen.has(id)) throw new TypeError(`duplicate ${name} entry: ${id}`);
+    seen.add(id);
+  }
 }

@@ -208,6 +208,30 @@ describe('ContextLeaseRegistry (#143 lease pinning)', () => {
       .not.toThrow();
   });
 
+  it('releases every lease of one owner, including expired ones, without touching other owners', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-1'));
+    registry.acquire(lease('lease-2', { capsuleIds: ['cap-2'], evidenceRefIds: ['e2'] }));
+    registry.acquire(lease('lease-expired', {
+      acquiredAtMs: 500,
+      expiresAtMs: 900,
+      capsuleIds: ['cap-expired'],
+      evidenceRefIds: ['e-expired'],
+    }));
+    registry.acquire(lease('lease-other', { capsuleIds: ['cap-other'], evidenceRefIds: ['e-other'] }));
+    expect(registry.releaseByOwner('owner-lease-1')).toBe(1);
+    expect(registry.size).toBe(3);
+    expect(registry.releaseByOwner('owner-missing')).toBe(0);
+    expect(() => registry.releaseByOwner(' ')).toThrow(/ownerId/);
+    expect(registry.size).toBe(3);
+    expect(registry.releaseByOwner('owner-lease-expired')).toBe(1);
+    expect(registry.list().map((l) => l.leaseId)).toEqual(['lease-2', 'lease-other']);
+    expect(registry.pinnedCapsuleIds(1_000)).toEqual(['cap-2', 'cap-other']);
+    expect(registry.releaseByOwner('owner-lease-1')).toBe(0);
+    expect(() => registry.acquire(lease('lease-1'))).not.toThrow();
+    expect(registry.size).toBe(3);
+  });
+
   it('renews an owned active expiry forward without touching pins or acquisition time', () => {
     const registry = new ContextLeaseRegistry();
     registry.acquire(lease('lease-1', { expiresAtMs: 2_000 }));

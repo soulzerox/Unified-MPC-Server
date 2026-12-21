@@ -346,6 +346,43 @@ describe('FileService writes', () => {
     await expect(readFile(config, 'utf8')).resolves.toBe('{"mcpServers":{}}');
   });
 
+  it('blocks deleting a strict legacy ancestor directory with removal provenance and honors the client-local escape hatch', async () => {
+    const workspace = await createWorkspace();
+    const events: LegacyExtensionMutationAuditInput[] = [];
+    await mkdir(path.join(workspace.rootPath, '.claude'));
+    const service = new FileService(repository(workspace), undefined, undefined, {
+      profile: permissionProfiles.full,
+      legacyExtensionAudit: {
+        async recordLegacyExtensionMutation(input): Promise<void> { events.push(input); },
+      },
+    });
+
+    await expect(service.deleteFile(actor, workspace.id, { path: '.claude', userConfirmed: true }))
+      .resolves.toMatchObject({
+        ok: false,
+        error: {
+          code: 'PERMISSION_DENIED',
+          details: { reason: 'legacy-extension-path-mutation', extensionKind: 'skill', client: 'claude', canonicalOperation: 'extensions.skill.remove' },
+        },
+      });
+    await expect(service.deleteFile(actor, workspace.id, { path: '.claude', extensionScope: 'client-local', userConfirmed: true }))
+      .resolves.toMatchObject({ ok: true });
+    await expect(service.deleteFile(actor, workspace.id, { path: 'src', userConfirmed: true }))
+      .resolves.toMatchObject({ ok: true });
+    expect(events).toMatchObject([
+      {
+        workspaceId: workspace.id,
+        extensionKind: 'skill', client: 'claude', operation: 'remove',
+        requestedPath: '.claude', canonicalOperation: 'extensions.skill.remove',
+        outcome: 'blocked', userConfirmed: true, resultCode: 'PERMISSION_DENIED',
+      },
+      {
+        outcome: 'client_local_allowed', extensionScope: 'client-local',
+        userConfirmed: true, resultCode: 'OK',
+      },
+    ]);
+  });
+
   it('allows unrelated files under the same client directory', async () => {
     const workspace = await createWorkspace();
     const service = new FileService(repository(workspace), undefined, undefined, { checkpointService: checkpointService() });

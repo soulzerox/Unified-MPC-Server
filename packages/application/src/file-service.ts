@@ -680,7 +680,16 @@ export class FileService {
     const resolved = await this.guard.resolveForRead(workspaceResult.value, request.path, authorization);
     if (isAborted(signal)) return cancelledFileMutation();
     if (!resolved.ok) return resolved;
-    const legacyBlock = await this.guardLegacyExtensionMutation(actor, resolved.value, 'remove', request, workspaceResult.value.id);
+    const targetPath = resolved.value.realPath ?? resolved.value.absolutePath;
+    const existingTarget = await lstat(targetPath).catch(() => undefined);
+    const legacyBlock = await this.guardLegacyExtensionMutation(
+      actor,
+      resolved.value,
+      'remove',
+      request,
+      workspaceResult.value.id,
+      existingTarget?.isDirectory() === true ? { includeAncestors: true } : {},
+    );
     if (legacyBlock !== undefined) return legacyBlock;
     if ((resolved.value.outsideWorkspace !== true && resolved.value.relativePath.length === 0)
       || isFilesystemRoot(resolved.value.realPath ?? resolved.value.absolutePath)) {
@@ -699,7 +708,6 @@ export class FileService {
       authorization,
     );
     if (!permission.ok) return permission;
-    const targetPath = resolved.value.realPath ?? resolved.value.absolutePath;
     try {
       const target = await lstat(targetPath);
       if (isAborted(signal)) return cancelledFileMutation();

@@ -1851,8 +1851,8 @@ describe('LocalExtensionsService MCP bridge', () => {
           name: 'parent-skill',
           removedPaths: [canonicalSkill],
           legacyDuplicates: [
-            { target: 'cursor', scope: 'global', path: legacySkill },
-            { target: 'claude', scope: 'workspace', path: workspaceLegacySkill },
+            { client: 'cursor', scope: 'global', path: legacySkill },
+            { client: 'claude', scope: 'workspace', path: workspaceLegacySkill },
           ],
         },
       });

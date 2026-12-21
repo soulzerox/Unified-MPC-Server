@@ -484,4 +484,37 @@ describe('McpConfigLoader', () => {
     expect(discoveredNames).toContain('cursor-ws-server');
     expect(discoveredNames).toContain('claude-ws-server');
   });
+
+  it('returns every declaring source when dedupe is disabled', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-no-dedupe-'));
+    temporaryRoots.push(home);
+    await mkdir(path.join(home, '.cursor'), { recursive: true });
+    await writeFile(path.join(home, '.cursor', 'mcp.json'), JSON.stringify({
+      mcpServers: { serena: { command: 'cursor-serena' } },
+    }), 'utf8');
+    const settings = {
+      ...DEFAULT_EXTENSIONS_SETTINGS,
+      extraMcpServers: { serena: { command: 'settings-serena' } },
+    };
+
+    const deduped = await new McpConfigLoader({
+      homeDir: home,
+      appDataDir: path.join(home, 'appdata'),
+      settings,
+    }).discover();
+    expect(deduped.filter((server) => server.name === 'serena')).toEqual([
+      expect.objectContaining({ source: 'unified-mpc-settings', config: { command: 'settings-serena' } }),
+    ]);
+
+    const raw = await new McpConfigLoader({
+      homeDir: home,
+      appDataDir: path.join(home, 'appdata'),
+      settings,
+      dedupe: false,
+    }).discover();
+    expect(raw.filter((server) => server.name === 'serena').map((server) => server.source).sort()).toEqual([
+      'cursor',
+      'unified-mpc-settings',
+    ]);
+  });
 });

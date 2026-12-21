@@ -748,6 +748,25 @@ export function fingerprintExternalMcpValue(value: unknown): string {
   return createHash('sha256').update(stableJson(value), 'utf8').digest('hex');
 }
 
+/**
+ * Canonical launch fingerprint matching what InstallerService has always
+ * persisted: remote servers are `{url, type}`, while stdio servers omit the
+ * default transport (`command, args?, env?, cwd?`). Discovery normalizes
+ * configs to a different shape, so both sides fingerprint this canonical form.
+ */
+export function fingerprintMcpLaunchConfig(config: McpServerLaunchConfig): string {
+  const type = config.type?.trim().toLowerCase();
+  if ((type === 'http' || type === 'sse') && config.url !== undefined) {
+    return fingerprintExternalMcpValue({ url: config.url, type });
+  }
+  return fingerprintExternalMcpValue({
+    command: config.command,
+    ...(config.args === undefined ? {} : { args: [...config.args] }),
+    ...(config.env === undefined ? {} : { env: { ...config.env } }),
+    ...(config.cwd === undefined ? {} : { cwd: config.cwd }),
+  });
+}
+
 function stableJson(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'undefined';
   if (Array.isArray(value)) return `[${value.map((entry) => stableJson(entry)).join(',')}]`;

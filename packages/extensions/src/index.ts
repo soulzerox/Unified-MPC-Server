@@ -38,6 +38,17 @@ export {
   type SkillInventoryCanonicalState,
   type SkillInventoryClassification,
 } from './skill-inventory-audit.js';
+export {
+  McpLegacyDriftAuditService,
+  type McpLegacyDriftAuditOptions,
+  type McpLegacyDriftCanonicalState,
+  type McpLegacyDriftClassification,
+  type McpLegacyDriftEntry,
+  type McpLegacyDriftName,
+  type McpLegacyDriftReport,
+  type McpLegacyDriftSource,
+  type McpLegacyDriftSummary,
+} from './mcp-legacy-drift-audit.js';
 export { McpConfigLoader, exclusionReason, normalizeLaunchConfig, stripJsonComments } from './mcp-config-loader.js';
 export {
   McpSessionManager,

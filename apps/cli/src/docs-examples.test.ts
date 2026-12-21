@@ -8,7 +8,7 @@ import {
   type Result,
 } from '@unified-mpc/domain';
 import type { DoctorReport } from '@unified-mpc/application';
-import type { InstallServerResult, InstallSkillResult, PruneServerResult, PruneSkillResult, SkillInventoryAuditReport } from '@unified-mpc/extensions';
+import type { InstallServerResult, InstallSkillResult, McpLegacyDriftReport, PruneServerResult, PruneSkillResult, SkillInventoryAuditReport } from '@unified-mpc/extensions';
 import type { SqlitePhysicalMetrics, StorageRecoveryResult } from '@unified-mpc/storage';
 import type { CanonicalStatusReport, CanonicalRevisionListReport, CanonicalRevisionPinReport, CanonicalStoreRepairReport, GcCycleReport, GcExpireReport, GcStatusReport, GitRevisionAdvanceResult, LogicalSpaceReport, MaintenanceCycleReport, RevisionPruneReport } from '@unified-mpc/workspace';
 import type { ThaiRagIndexJobListing } from '@unified-mpc/thai-rag';
@@ -110,6 +110,7 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc index job list(?:\s|$)/, kind: 'index-job-list', dispatch: 'indexJobList' },
   { pattern: /^unified-mpc index space(?:\s|$)/, kind: 'index-space', dispatch: 'canonicalLogicalSpace' },
   { pattern: /^unified-mpc skill audit(?:\s|$)/, kind: 'skill-audit', dispatch: 'skillAudit' },
+  { pattern: /^unified-mpc mcp audit(?:\s|$)/, kind: 'mcp-audit', dispatch: 'mcpAudit' },
   { pattern: /^unified-mpc code index(?:\s|$)/, kind: 'code-index', dispatch: 'structuralIndex' },
   { pattern: /^unified-mpc code query(?:\s|$)/, kind: 'code-query', dispatch: 'structuralQuery' },
   { pattern: /^unified-mpc code impact(?:\s|$)/, kind: 'code-impact', dispatch: 'structuralImpact' },
@@ -179,6 +180,31 @@ function replayDependencies(calls: string[]): CliDependencies {
           canonicalAbsentNames: 0,
           duplicateCanonicalNames: 0,
           canonicalUnverifiedNames: 0,
+        },
+      });
+    },
+    mcpAudit: async (): Promise<Result<McpLegacyDriftReport>> => {
+      calls.push('mcpAudit');
+      return ok({
+        schemaVersion: 1,
+        generation: 0,
+        names: [],
+        sources: [],
+        summary: {
+          sources: 0,
+          declaredNames: 0,
+          uniqueNames: 0,
+          identicalNames: 0,
+          divergentNames: 0,
+          unverifiedNames: 0,
+          canonicalPresentNames: 0,
+          canonicalMatchNames: 0,
+          canonicalDivergingNames: 0,
+          canonicalOnlyNames: 0,
+          canonicalAbsentNames: 0,
+          duplicateCanonicalNames: 0,
+          canonicalUnverifiedNames: 0,
+          legacyDuplicateNames: 0,
         },
       });
     },

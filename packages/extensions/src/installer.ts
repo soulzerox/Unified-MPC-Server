@@ -27,8 +27,8 @@ import { CanonicalMcpMigrationCutoverStateStore } from './canonical-mcp-migratio
 import { CanonicalSkillMigrationCutoverStateStore } from './canonical-skill-migration-cutover-state.js';
 import { fingerprintCanonicalSkillDirectory } from './canonical-skill-migration-stager.js';
 import { parseSkillMarkdown } from './skill-catalog.js';
-import { exclusionReason, stripJsonComments } from './mcp-config-loader.js';
-import { fingerprintExternalMcpValue } from './mcp-session-manager.js';
+import { exclusionReason, normalizeLaunchConfig, stripJsonComments } from './mcp-config-loader.js';
+import { fingerprintMcpLaunchConfig } from './mcp-session-manager.js';
 import { resolveCodexHome, writeAtomic } from './ide-sync.js';
 import { withConfigMutationTransaction } from './config-mutation-lock.js';
 
@@ -850,7 +850,12 @@ export class InstallerService {
               originType: 'url' as const,
               origin: new URL(input.url!).href,
             };
-      const serverFingerprint = fingerprintExternalMcpValue(serverEntry);
+      const launchConfig = normalizeLaunchConfig(serverEntry, workspaceRoot, process.env);
+      if (launchConfig === undefined) {
+        if (managedVersionRoot !== undefined) await rm(managedVersionRoot, { recursive: true, force: true }).catch(() => undefined);
+        return err(appError('INVALID_INPUT', 'Installed MCP server has no usable launch configuration'));
+      }
+      const serverFingerprint = fingerprintMcpLaunchConfig(launchConfig);
       const gate = this.checkProvenanceGate({
         sourceId: provenance.origin,
         contentHashHex: serverFingerprint,

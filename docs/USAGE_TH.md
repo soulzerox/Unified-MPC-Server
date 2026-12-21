@@ -99,8 +99,12 @@ pnpm cli install server sqlite-db \
 ### 3.5 ลบส่วนขยายที่ไม่ใช้งาน (`prune`)
 ล้างข้อมูล Skill หรือ Server ออกจากระบบอย่างปลอดภัย:
 ```bash
-pnpm cli prune skill obsolete-skill --targets all
-pnpm cli prune server deprecated-server --targets all
+# ลบจาก canonical Unified store (ค่าเริ่มต้น)
+pnpm cli prune skill obsolete-skill
+pnpm cli prune server deprecated-server
+
+# ลบเจาะจง legacy client targets ต้องเปิด escape hatch ชัดเจน
+pnpm cli prune skill obsolete-skill --targets all --extension-scope client-local --user-confirmed
 ```
 
 ### 3.6 เริ่มต้น Web Control Plane (`web`)

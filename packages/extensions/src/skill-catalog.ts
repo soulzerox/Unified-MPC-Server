@@ -8,6 +8,8 @@ import type { ExtensionTrustTier, ExtensionsSettings, SkillContent, SkillSummary
 
 export interface SkillCatalogOptions {
   readonly homeDir?: string;
+  /** Explicit Codex home. Overrides ambient `CODEX_HOME` resolution when the caller already resolved it. */
+  readonly codexHome?: string;
   readonly workspaceRoot?: string;
   readonly settings: ExtensionsSettings;
   readonly bundledRoots?: readonly string[];
@@ -139,7 +141,10 @@ export class SkillCatalog {
     }
 
     const home = this.options.homeDir ?? os.homedir();
-    const codexHome = resolveCodexHome(home, this.options.homeDir);
+    const configuredCodexHome = this.options.codexHome?.trim();
+    const codexHome = configuredCodexHome === undefined || configuredCodexHome.length === 0
+      ? resolveCodexHome(home, this.options.homeDir)
+      : path.resolve(configuredCodexHome);
     const defaults: { readonly source: string; readonly path: string }[] = [
       // Antigravity (global)
       { source: 'antigravity-config-skills', path: path.join(home, '.gemini', 'config', 'skills') },
@@ -197,6 +202,42 @@ export class SkillCatalog {
     }
     return defaults;
   }
+}
+
+/**
+ * Legacy client that owns a discovered Skill root source, mirroring the
+ * default roots above. Returns undefined for managed, bundled, workspace-root
+ * and `extra:` roots that are not client-owned legacy locations.
+ */
+const LEGACY_SKILL_SOURCE_CLIENTS: Readonly<Record<string, string>> = {
+  'antigravity-config-skills': 'antigravity',
+  'antigravity-skills': 'antigravity',
+  'antigravity-builtin-skills': 'antigravity',
+  'cline-skills': 'cline',
+  'opencode-config-skill': 'opencode',
+  'opencode-config-skills': 'opencode',
+  'omp-skills': 'omp',
+  'cursor-skills-cursor': 'cursor',
+  'cursor-skills': 'cursor',
+  'claude-skills': 'claude',
+  'agents-skills': 'agents',
+  'codex-skills': 'codex',
+  'codex-plugin-skills': 'codex',
+  'workspace-antigravity-skills': 'antigravity',
+  'workspace-cline-skills': 'cline',
+  'workspace-opencode-skills': 'opencode',
+  'workspace-opencode-skill': 'opencode',
+  'workspace-omp-skills': 'omp',
+  'workspace-cursor-skills': 'cursor',
+  'workspace-cursor-skills-cursor': 'cursor',
+  'workspace-claude-skills': 'claude',
+  'workspace-agents-skills': 'agents',
+  'workspace-codex-skills': 'codex',
+  'workspace-github-skills': 'github',
+};
+
+export function legacySkillClientForSource(source: string): string | undefined {
+  return Object.hasOwn(LEGACY_SKILL_SOURCE_CLIENTS, source) ? LEGACY_SKILL_SOURCE_CLIENTS[source] : undefined;
 }
 
 export function parseSkillMarkdown(content: string, fallbackName: string): { readonly name: string; readonly description: string } {

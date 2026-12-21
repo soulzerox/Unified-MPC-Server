@@ -1804,6 +1804,8 @@ describe('LocalExtensionsService MCP bridge', () => {
       const legacySkill = path.join(home, '.cursor', 'skills', 'parent-skill');
       const workspace = path.join(root, 'workspace');
       const workspaceLegacySkill = path.join(workspace, '.claude', 'skills', 'parent-skill');
+      const disabledGithubRoot = path.join(workspace, '.github', 'skills');
+      const disabledGithubSkill = path.join(disabledGithubRoot, 'parent-skill');
       const mcpRegistryDir = path.join(dataDir, 'extensions', 'mcp');
       const mcpRegistryFile = path.join(mcpRegistryDir, 'registry.json');
       const managedServer = path.join(mcpRegistryDir, 'parent-child');
@@ -1811,11 +1813,13 @@ describe('LocalExtensionsService MCP bridge', () => {
       await mkdir(canonicalSkill, { recursive: true });
       await mkdir(legacySkill, { recursive: true });
       await mkdir(workspaceLegacySkill, { recursive: true });
+      await mkdir(disabledGithubSkill, { recursive: true });
       await mkdir(managedServer, { recursive: true });
       await mkdir(path.dirname(legacyCursorMcp), { recursive: true });
       await writeFile(path.join(canonicalSkill, 'SKILL.md'), '---\nname: parent-skill\ndescription: parent managed\n---\n# Parent\n', 'utf8');
       await writeFile(path.join(legacySkill, 'SKILL.md'), '# Legacy copy\n', 'utf8');
       await writeFile(path.join(workspaceLegacySkill, 'SKILL.md'), '# Workspace legacy copy\n', 'utf8');
+      await writeFile(path.join(disabledGithubSkill, 'SKILL.md'), '# Disabled root copy\n', 'utf8');
       await writeFile(mcpRegistryFile, JSON.stringify({ mcpServers: { 'parent-child': { command: 'node', args: ['server.js'] } } }), 'utf8');
       await writeFile(legacyCursorMcp, JSON.stringify({ mcpServers: { 'parent-child': { command: 'node' } } }), 'utf8');
       const fingerprint = 'a'.repeat(64);
@@ -1838,7 +1842,7 @@ describe('LocalExtensionsService MCP bridge', () => {
       expect(seeded.ok).toBe(true);
 
       const service = new LocalExtensionsService({
-        settings: DEFAULT_EXTENSIONS_SETTINGS,
+        settings: { ...DEFAULT_EXTENSIONS_SETTINGS, disabledSkillRoots: [disabledGithubRoot] },
         homeDir: home,
         dataDir,
         workspaceRootProvider: async () => workspace,
@@ -1851,8 +1855,8 @@ describe('LocalExtensionsService MCP bridge', () => {
           name: 'parent-skill',
           removedPaths: [canonicalSkill],
           legacyDuplicates: [
-            { target: 'cursor', scope: 'global', path: legacySkill },
-            { target: 'claude', scope: 'workspace', path: workspaceLegacySkill },
+            { client: 'cursor', scope: 'global', path: legacySkill },
+            { client: 'claude', scope: 'workspace', path: workspaceLegacySkill },
           ],
         },
       });

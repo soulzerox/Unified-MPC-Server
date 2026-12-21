@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 import { CanonicalExtensionRegistry } from './canonical-extension-registry.js';
+import { legacySkillClientForSource, SkillCatalog } from './skill-catalog.js';
 import type {
   InstallExtensionScope,
   InstallScope,
@@ -30,7 +31,8 @@ export interface PruneSkillInput {
 }
 
 export interface LegacySkillDuplicate {
-  readonly target: InstallTarget;
+  /** Legacy client that owns the copy (`cursor`, `claude`, `agents`, `omp`, `github`, `opencode`, `antigravity`, `cline`, `codex`). */
+  readonly client: string;
   readonly scope: InstallScope;
   readonly path: string;
 }
@@ -306,18 +308,41 @@ export class PrunerService {
     });
   }
 
+  /**
+   * Legacy client copies are discovered through `SkillCatalog` and classified
+   * by the catalog root source, so every root the catalog reads (`.agents`,
+   * `.omp`, `.github`, `.cursor/skills-cursor`, nested Codex plugin caches and
+   * a custom `CODEX_HOME`, …) is reported instead of only the installer write
+   * targets (#75).
+   */
   private async findLegacySkillDuplicates(
     skillName: string,
     workspaceRoot: string | undefined,
   ): Promise<readonly LegacySkillDuplicate[]> {
+    const workspace = workspaceRoot?.trim();
+    const normalizedWorkspace = workspace !== undefined && workspace.length > 0 ? path.resolve(workspace) : undefined;
+    const listed = await new SkillCatalog({
+      homeDir: this.home,
+      codexHome: this.codexHome,
+      settings: this.settings,
+      ...(normalizedWorkspace === undefined ? {} : { workspaceRoot: normalizedWorkspace }),
+    }).list();
+    if (!listed.ok) return [];
+
     const duplicates: LegacySkillDuplicate[] = [];
-    for (const scope of ['global', 'workspace'] as const) {
-      for (const target of ALL_TARGETS) {
-        const targetDir = this.skillTargetDirectory(target, scope, skillName, workspaceRoot);
-        if (targetDir === undefined) continue;
-        const exists = await lstat(targetDir).then(() => true, () => false);
-        if (exists) duplicates.push({ target, scope, path: targetDir });
-      }
+    const seen = new Set<string>();
+    for (const skill of listed.value.skills) {
+      const directory = path.dirname(skill.skillPath);
+      if (path.basename(directory) !== skillName) continue;
+      const client = legacySkillClientForSource(skill.source);
+      if (client === undefined) continue;
+      if (seen.has(directory)) continue;
+      seen.add(directory);
+      duplicates.push({
+        client,
+        scope: skill.source.startsWith('workspace-') ? 'workspace' : 'global',
+        path: directory,
+      });
     }
     return duplicates;
   }

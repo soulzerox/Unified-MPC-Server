@@ -313,6 +313,7 @@ export class LocalExtensionsService implements ExtensionsService {
     const workspaceRoot = await this.workspaceRootProvider();
     const pruner = new PrunerService({
       dataDir: this.dataDir,
+      settings: this.settingsProvider(),
       ...(this.homeDir === undefined ? {} : { homeDir: this.homeDir }),
       ...(this.appDataDir === undefined ? {} : { appDataDir: this.appDataDir }),
       ...(workspaceRoot === undefined ? {} : { workspaceRoot }),

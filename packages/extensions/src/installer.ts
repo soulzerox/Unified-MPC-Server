@@ -42,6 +42,7 @@ export type InstallerLegacyAuditOutcome = 'blocked' | 'confirmation_required' | 
 export interface InstallerLegacyAuditInput {
   readonly actorId: string;
   readonly actorName: string;
+  readonly sessionId?: string;
   readonly extensionKind: 'skill' | 'mcp';
   readonly client: string;
   readonly operation: 'install';
@@ -854,6 +855,15 @@ export class InstallerService {
       return err(appError('INVALID_INPUT', `Unsupported transport: "${String(input.transport)}"`));
     }
 
+    const scope: InstallScope = input.scope ?? 'global';
+    if (scope !== 'global' && scope !== 'workspace') {
+      return err(appError('INVALID_INPUT', `Unsupported install scope: "${String(input.scope)}"`));
+    }
+    const workspaceRoot = input.workspaceRoot?.trim() ?? this.workspace;
+    if (scope === 'workspace' && (workspaceRoot === undefined || workspaceRoot.length === 0)) {
+      return err(appError('WORKSPACE_NOT_FOUND', 'Workspace root is required for workspace-scoped server installation'));
+    }
+
     let managedSourcePath: string | undefined;
     let managedVersionRoot: string | undefined;
     let managedProvenanceJson: string | undefined;
@@ -870,28 +880,6 @@ export class InstallerService {
         if (effectiveCommand !== undefined && effectiveCommand.length > 0) {
           return err(appError('INVALID_INPUT', 'Specify either source or command for stdio transport, not both'));
         }
-        const materialized = await this.materializeServerSource(serverName, input.source);
-        if (!materialized.ok) return err(materialized.error);
-        managedSourcePath = materialized.value.path;
-        managedVersionRoot = materialized.value.versionRoot;
-        managedProvenanceJson = materialized.value.provenanceJson;
-        sourceRevision = materialized.value.revision;
-        sourceContentSha256 = materialized.value.contentSha256;
-        const compatibility = await this.validateDeclaredCompatibility(managedSourcePath);
-        if (!compatibility.ok) {
-          await rm(managedVersionRoot, { recursive: true, force: true }).catch(() => undefined);
-          return err(compatibility.error);
-        }
-        declaredCompatibility = compatibility.value.compatibility;
-        compatibilityCommands = compatibility.value.availableCommands;
-        const launch = await resolveNodePackageLaunch(managedSourcePath, serverName);
-        if (!launch.ok) {
-          await rm(managedVersionRoot, { recursive: true, force: true }).catch(() => undefined);
-          return err(launch.error);
-        }
-        effectiveCommand = launch.value.command;
-        effectiveArgs = launch.value.args;
-        effectiveCwd = launch.value.cwd;
       } else if (effectiveCommand === undefined || effectiveCommand.length === 0) {
         return err(appError('INVALID_INPUT', 'Command is required for stdio transport (or provide an HTTPS Git source)'));
       }
@@ -916,21 +904,11 @@ export class InstallerService {
       : { command: process.execPath };
     const exclusion = exclusionReason(serverName, checkConfig);
     if (exclusion !== undefined) {
-      if (managedVersionRoot !== undefined) await rm(managedVersionRoot, { recursive: true, force: true }).catch(() => undefined);
       return err(appError('INVALID_INPUT', exclusion));
     }
 
-    const scope: InstallScope = input.scope ?? 'global';
-    if (scope !== 'global' && scope !== 'workspace') {
-      if (managedVersionRoot !== undefined) await rm(managedVersionRoot, { recursive: true, force: true }).catch(() => undefined);
-      return err(appError('INVALID_INPUT', `Unsupported install scope: "${String(input.scope)}"`));
-    }
-    const workspaceRoot = input.workspaceRoot?.trim() ?? this.workspace;
-    if (scope === 'workspace' && (workspaceRoot === undefined || workspaceRoot.length === 0)) {
-      if (managedVersionRoot !== undefined) await rm(managedVersionRoot, { recursive: true, force: true }).catch(() => undefined);
-      return err(appError('WORKSPACE_NOT_FOUND', 'Workspace root is required for workspace-scoped server installation'));
-    }
-
+    // Guard legacy targets before materializing a remote source so a refused
+    // client-local install does not clone a repository or touch dataDir (#75).
     const block = await this.clientLocalInstallBlock({
       kind: 'mcp',
       targets: input.targets,
@@ -940,9 +918,31 @@ export class InstallerService {
       extensionScope: input.extensionScope,
       userConfirmed: input.userConfirmed === true,
     });
-    if (block !== undefined) {
-      if (managedVersionRoot !== undefined) await rm(managedVersionRoot, { recursive: true, force: true }).catch(() => undefined);
-      return block;
+    if (block !== undefined) return block;
+
+    if (input.transport === 'stdio' && input.source !== undefined) {
+      const materialized = await this.materializeServerSource(serverName, input.source);
+      if (!materialized.ok) return err(materialized.error);
+      managedSourcePath = materialized.value.path;
+      managedVersionRoot = materialized.value.versionRoot;
+      managedProvenanceJson = materialized.value.provenanceJson;
+      sourceRevision = materialized.value.revision;
+      sourceContentSha256 = materialized.value.contentSha256;
+      const compatibility = await this.validateDeclaredCompatibility(managedSourcePath);
+      if (!compatibility.ok) {
+        await rm(managedVersionRoot, { recursive: true, force: true }).catch(() => undefined);
+        return err(compatibility.error);
+      }
+      declaredCompatibility = compatibility.value.compatibility;
+      compatibilityCommands = compatibility.value.availableCommands;
+      const launch = await resolveNodePackageLaunch(managedSourcePath, serverName);
+      if (!launch.ok) {
+        await rm(managedVersionRoot, { recursive: true, force: true }).catch(() => undefined);
+        return err(launch.error);
+      }
+      effectiveCommand = launch.value.command;
+      effectiveArgs = launch.value.args;
+      effectiveCwd = launch.value.cwd;
     }
 
     const serverEntry: Record<string, unknown> = {};

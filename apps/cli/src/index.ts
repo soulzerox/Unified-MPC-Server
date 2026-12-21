@@ -1826,10 +1826,12 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
     installSkill: async (input: InstallSkillInput): Promise<Result<InstallSkillResult>> => new InstallerService({
       dataDir: resolveDataPathFromShared(),
       legacyExtensionAudit: getAuditService(),
+      legacyExtensionActor: { clientId: 'cli', clientName: 'unified-mpc-cli' },
     }).installSkill(input),
     installServer: async (input: InstallServerInput): Promise<Result<InstallServerResult>> => new InstallerService({
       dataDir: resolveDataPathFromShared(),
       legacyExtensionAudit: getAuditService(),
+      legacyExtensionActor: { clientId: 'cli', clientName: 'unified-mpc-cli' },
     }).installServer(input),
     pruneSkill: async (input: PruneSkillInput): Promise<Result<PruneSkillResult>> => new PrunerService({ dataDir: resolveDataPathFromShared() }).pruneSkill(input),
     pruneServer: async (input: PruneServerInput): Promise<Result<PruneServerResult>> => new PrunerService({ dataDir: resolveDataPathFromShared() }).pruneServer(input),

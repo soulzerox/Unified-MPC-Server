@@ -1859,4 +1859,96 @@ describe('InstallerService - client-local legacy target guard (#75)', () => {
     }
     await expect(readFile(path.join(home, '.cursor', 'skills', 'guarded-skill', 'SKILL.md'), 'utf8')).rejects.toThrow();
   });
+
+  it('blocks legacy server targets by default and records the blocked decision', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'installer-guard-server-default-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const audit = auditRecorder();
+
+    const result = await new InstallerService({
+      homeDir: home,
+      dataDir,
+      legacyExtensionAudit: audit.sink,
+    }).installServer({
+      name: 'guarded-child',
+      transport: 'stdio',
+      command: 'node',
+      args: ['server.js'],
+      targets: ['cursor'],
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('PERMISSION_DENIED');
+    expect(audit.records).toEqual([
+      expect.objectContaining({
+        extensionKind: 'mcp',
+        client: 'cursor',
+        operation: 'install',
+        canonicalOperation: 'extensions.mcp.install',
+        outcome: 'blocked',
+        userConfirmed: false,
+        resultCode: 'PERMISSION_DENIED',
+      }),
+    ]);
+    await expect(readFile(path.join(home, '.cursor', 'mcp.json'), 'utf8')).rejects.toThrow();
+  });
+
+  it('refuses a confirmed client-local server install when provenance cannot be recorded', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'installer-guard-server-audit-down-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const audit = auditRecorder(true);
+
+    const result = await new InstallerService({
+      homeDir: home,
+      dataDir,
+      legacyExtensionAudit: audit.sink,
+    }).installServer({
+      name: 'guarded-child',
+      transport: 'stdio',
+      command: 'node',
+      args: ['server.js'],
+      targets: ['claude'],
+      ...CLIENT_LOCAL,
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('INTERNAL_ERROR');
+      expect(result.error.message).toContain('provenance could not be recorded');
+    }
+    await expect(readFile(path.join(home, '.config', 'Claude', 'claude_desktop_config.json'), 'utf8')).rejects.toThrow();
+  });
+
+  it('refuses a legacy server source install before materializing the remote repository', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'installer-guard-server-source-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    let gitCalls = 0;
+
+    const result = await new InstallerService({
+      homeDir: home,
+      dataDir,
+      gitRunner: {
+        async run(): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+          gitCalls += 1;
+          return { exitCode: 1, stdout: '', stderr: 'git should not be invoked' };
+        },
+      },
+    }).installServer({
+      name: 'guarded-remote',
+      transport: 'stdio',
+      source: 'https://github.com/example/guarded-remote.git',
+      targets: ['cursor'],
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('PERMISSION_DENIED');
+    expect(gitCalls).toBe(0);
+    await expect(readdir(path.join(dataDir, 'extensions', 'mcp', 'guarded-remote'))).rejects.toThrow();
+  });
 });

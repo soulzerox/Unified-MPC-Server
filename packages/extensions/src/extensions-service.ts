@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { mkdir, readFile } from 'node:fs/promises';
 import { appError, err, ok, type Result, type ResultBudget } from '@unified-mpc/domain';
 import { McpConfigLoader } from './mcp-config-loader.js';
 import { fingerprintExternalMcpValue, McpSessionManager, type McpClientFactory } from './mcp-session-manager.js';
@@ -10,6 +11,7 @@ import { fingerprintCanonicalSkillDirectory } from './canonical-skill-migration-
 import { InstallerService } from './installer.js';
 import { PrunerService, type PruneServerResult, type PruneSkillResult } from './pruner.js';
 import { SkillCatalog } from './skill-catalog.js';
+import { writeAtomic } from './ide-sync.js';
 import type {
   DiscoveredMcpServer,
   ExtensionsService,
@@ -311,12 +313,16 @@ export class LocalExtensionsService implements ExtensionsService {
       ...(this.homeDir === undefined ? {} : { homeDir: this.homeDir }),
       ...(this.appDataDir === undefined ? {} : { appDataDir: this.appDataDir }),
     });
-    return pruner.pruneSkill({
+    const removed = await pruner.pruneSkill({
       name: input.name,
       targets: ['unified-mpc'],
       scope: 'global',
       ...(canonicalDirectory === undefined ? {} : { canonicalDirectory }),
     });
+    if (!removed.ok || removed.value.removedPaths.length === 0) return removed;
+    const recorded = await this.recordRemovedBundledSkillName(input.name);
+    if (!recorded.ok) return err(recorded.error);
+    return removed;
   }
 
   public async removeServer(input: { readonly name: string }): Promise<Result<PruneServerResult>> {
@@ -375,6 +381,50 @@ export class LocalExtensionsService implements ExtensionsService {
     return this.bundledSkillReconciliation;
   }
 
+  private removedBundledSkillsPath(): string | undefined {
+    return this.dataDir === undefined
+      ? undefined
+      : path.join(this.dataDir, 'extensions', 'state', 'bundled-skill-removals.json');
+  }
+
+  private async loadRemovedBundledSkillNames(): Promise<Result<ReadonlySet<string>>> {
+    const file = this.removedBundledSkillsPath();
+    if (file === undefined) return ok(new Set<string>());
+    try {
+      const parsed: unknown = JSON.parse(await readFile(file, 'utf8'));
+      if (!Array.isArray(parsed) || !parsed.every((value) => typeof value === 'string')) {
+        return err(appError('INTERNAL_ERROR', `Bundled Skill removal state is malformed: "${file}"`, true));
+      }
+      return ok(new Set(parsed));
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ok(new Set<string>());
+      return err(appError(
+        'INTERNAL_ERROR',
+        `Failed to read bundled Skill removal state: ${error instanceof Error ? error.message : String(error)}`,
+        true,
+      ));
+    }
+  }
+
+  private async recordRemovedBundledSkillName(name: string): Promise<Result<undefined>> {
+    const file = this.removedBundledSkillsPath();
+    if (file === undefined) return ok(undefined);
+    const loaded = await this.loadRemovedBundledSkillNames();
+    if (!loaded.ok) return err(loaded.error);
+    const next = [...loaded.value, name].sort();
+    try {
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
+      return ok(undefined);
+    } catch (error: unknown) {
+      return err(appError(
+        'INTERNAL_ERROR',
+        `Failed to persist bundled Skill removal state: ${error instanceof Error ? error.message : String(error)}`,
+        true,
+      ));
+    }
+  }
+
   private async performBundledSkillReconciliation(): Promise<Result<undefined>> {
     if (this.dataDir === undefined) return ok(undefined);
 
@@ -403,7 +453,11 @@ export class LocalExtensionsService implements ExtensionsService {
       ...(this.appDataDir === undefined ? {} : { appDataDir: this.appDataDir }),
     });
 
+    const removedNames = await this.loadRemovedBundledSkillNames();
+    if (!removedNames.ok) return err(removedNames.error);
+
     for (const skill of selectedByName.values()) {
+      if (removedNames.value.has(skill.name)) continue;
       const bundledDirectory = path.dirname(skill.skillPath);
       const bundledFingerprint = await fingerprintCanonicalSkillDirectory(bundledDirectory);
       if (!bundledFingerprint.ok) return err(bundledFingerprint.error);

@@ -218,6 +218,45 @@ describe('LocalExtensionsService MCP bridge', () => {
     }
   });
 
+  it('keeps a removed bundled Skill removed across fresh service reconciliation', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-bundled-removal-durable-'));
+    try {
+      const dataDir = path.join(root, 'data');
+      const bundledRoot = path.join(root, 'bundled');
+      const bundledSkill = path.join(bundledRoot, 'ponytail');
+      await mkdir(bundledSkill, { recursive: true });
+      await writeFile(
+        path.join(bundledSkill, 'SKILL.md'),
+        '---\nname: ponytail\ndescription: Bundled Ponytail\n---\n# Ponytail\n',
+        'utf8',
+      );
+      const options = {
+        settings: DEFAULT_EXTENSIONS_SETTINGS,
+        homeDir: path.join(root, 'home'),
+        dataDir,
+        bundledSkillRoots: [bundledRoot],
+      };
+      const first = new LocalExtensionsService(options as never);
+      const initial = await first.listSkills({ query: 'ponytail' });
+      expect(initial).toMatchObject({
+        ok: true,
+        value: { skills: [expect.objectContaining({ id: 'unified-mpc-skills/ponytail' })] },
+      });
+
+      const removed = await first.removeSkill({ name: 'ponytail' });
+      expect(removed).toMatchObject({ ok: true, value: { name: 'ponytail' } });
+      await first.close();
+
+      const fresh = new LocalExtensionsService(options as never);
+      const afterRestart = await fresh.listSkills({ query: 'ponytail' });
+      expect(afterRestart).toMatchObject({ ok: true, value: { skills: [] } });
+      await expect(stat(path.join(dataDir, 'extensions', 'skills', 'ponytail'))).rejects.toThrow();
+      await fresh.close();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('reconciles bundled first-party upgrades deterministically while same-version restarts stay idempotent', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-bundled-upgrade-'));
     try {

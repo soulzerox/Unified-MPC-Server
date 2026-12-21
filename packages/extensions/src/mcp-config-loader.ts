@@ -25,6 +25,8 @@ export interface McpConfigLoaderOptions {
    * source instead of only the survivor.
    */
   readonly dedupe?: boolean;
+  /** Include Codex global/workspace `mcp.json` legacy targets (read-only drift diagnostics opt in). */
+  readonly includeCodex?: boolean;
 }
 
 export class McpConfigLoader {
@@ -35,6 +37,10 @@ export class McpConfigLoader {
     const platform = this.options.platform ?? process.platform;
     const pathApi = path.posix;
     const environment = this.options.env ?? process.env;
+    const configuredCodexHome = this.options.homeDir === undefined ? environment.CODEX_HOME?.trim() : undefined;
+    const codexHome = configuredCodexHome !== undefined && configuredCodexHome.length > 0
+      ? path.resolve(configuredCodexHome)
+      : path.join(home, '.codex');
     const configuredAppData = this.options.appDataDir?.trim();
     const appData = configuredAppData !== undefined && configuredAppData.length > 0 && pathApi.isAbsolute(configuredAppData)
       ? configuredAppData
@@ -112,6 +118,10 @@ export class McpConfigLoader {
     // Oh My Pi (OMP) global
     await this.loadFile(discovered, pathApi.join(home, '.omp', 'config.json'), 'omp-config');
 
+    if (this.options.includeCodex === true) {
+      await this.loadFile(discovered, pathApi.join(codexHome, 'mcp.json'), 'codex');
+    }
+
     // Workspace configs
     const workspaceRoot = this.options.workspaceRoot?.trim();
     if (workspaceRoot !== undefined && workspaceRoot.length > 0) {
@@ -121,6 +131,9 @@ export class McpConfigLoader {
       await this.loadFile(discovered, pathApi.join(workspaceRoot, '.omp', 'mcp.json'), 'workspace-omp');
       await this.loadFile(discovered, pathApi.join(workspaceRoot, '.cursor', 'mcp.json'), 'workspace-cursor');
       await this.loadFile(discovered, pathApi.join(workspaceRoot, '.claude', 'mcp.json'), 'workspace-claude');
+      if (this.options.includeCodex === true) {
+        await this.loadFile(discovered, pathApi.join(workspaceRoot, '.codex', 'mcp.json'), 'workspace-codex');
+      }
     }
 
     for (const [name, config] of Object.entries(this.options.settings.extraMcpServers)) {

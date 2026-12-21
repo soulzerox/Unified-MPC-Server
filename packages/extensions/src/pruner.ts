@@ -112,18 +112,23 @@ export class PrunerService {
     const targetError = validateTargets(input.targets ?? ['all']);
     if (targetError !== undefined) return err(targetError);
 
+    const targets = this.expandTargets(input.targets ?? ['all']);
     let canonicalDirectory: string | undefined;
-    if (input.canonicalDirectory !== undefined) {
-      const safe = await this.resolveSafeCanonicalSkillDirectory(input.canonicalDirectory);
+    if (targets.includes('unified-mpc')) {
+      const candidate = input.canonicalDirectory
+        ?? this.skillTargetDirectory('unified-mpc', scope, skillName, workspaceRoot);
+      if (candidate === undefined) {
+        return err(appError('INTERNAL_ERROR', `Canonical Skill directory unavailable for "${input.name}"`, true));
+      }
+      const safe = await this.resolveSafeCanonicalSkillDirectory(candidate);
       if (!safe.ok) return err(safe.error);
       canonicalDirectory = safe.value;
     }
 
-    const targets = this.expandTargets(input.targets ?? ['all']);
     const removedPaths: string[] = [];
 
     for (const target of targets) {
-      const targetDir = target === 'unified-mpc' && canonicalDirectory !== undefined
+      const targetDir = target === 'unified-mpc'
         ? canonicalDirectory
         : this.skillTargetDirectory(target, scope, skillName, workspaceRoot);
       if (targetDir === undefined) continue;

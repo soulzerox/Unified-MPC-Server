@@ -332,14 +332,17 @@ export class LocalExtensionsService implements ExtensionsService {
     const promoted = await new CanonicalMcpMigrationCutoverStateStore({ dataDir: this.dataDir })
       .promoteActiveGenerationToDirectStore();
     if (!promoted.ok) return err(promoted.error);
+    const server = await this.findServer(input.name);
+    if (!server.ok) return server;
+    const serverName = server.value.name;
     const pruner = new PrunerService({
       dataDir: this.dataDir,
       sessionManager: this.sessions,
       ...(this.homeDir === undefined ? {} : { homeDir: this.homeDir }),
       ...(this.appDataDir === undefined ? {} : { appDataDir: this.appDataDir }),
     });
-    const removed = await pruner.pruneServer({ name: input.name, targets: ['unified-mpc'], scope: 'global' });
-    if (removed.ok) this.sessions.unpin(input.name);
+    const removed = await pruner.pruneServer({ name: serverName, targets: ['unified-mpc'], scope: 'global' });
+    if (removed.ok) this.sessions.unpin(serverName);
     return removed;
   }
 

@@ -1861,6 +1861,56 @@ describe('LocalExtensionsService MCP bridge', () => {
     }
   });
 
+  it('resolves canonical MCP server names case-insensitively before removal', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-extension-removal-case-'));
+    try {
+      const home = path.join(root, 'home');
+      const dataDir = path.join(root, 'data');
+      const mcpRegistryDir = path.join(dataDir, 'extensions', 'mcp');
+      const mcpRegistryFile = path.join(mcpRegistryDir, 'registry.json');
+      const managedServer = path.join(mcpRegistryDir, 'ParentChild');
+      await mkdir(managedServer, { recursive: true });
+      await writeFile(mcpRegistryFile, JSON.stringify({ mcpServers: { ParentChild: { command: 'node', args: ['server.js'] } } }), 'utf8');
+      const fingerprint = 'a'.repeat(64);
+      const canonicalRegistry = new CanonicalExtensionRegistry({ dataDir });
+      const seeded = await canonicalRegistry.save({
+        entries: [{
+          kind: 'mcp_server',
+          id: 'mcp:ParentChild',
+          name: 'ParentChild',
+          fingerprint,
+          enabled: true,
+          compatibility: { platforms: ['linux'] as const },
+          compatibilityState: 'compatible' as const,
+          conflict: false,
+          variantFingerprints: [fingerprint],
+          provenance: [{ originType: 'managed' as const, origin: 'unified-mpc:test:ParentChild' }],
+        }],
+      });
+      expect(seeded.ok).toBe(true);
+
+      const service = new LocalExtensionsService({
+        settings: DEFAULT_EXTENSIONS_SETTINGS,
+        homeDir: home,
+        dataDir,
+      } as never);
+
+      const removedServer = await service.removeServer({ name: 'parentchild' });
+      expect(removedServer).toMatchObject({
+        ok: true,
+        value: { name: 'ParentChild', processTerminated: true, updatedConfigFiles: [mcpRegistryFile] },
+      });
+      if (removedServer.ok) expect(removedServer.value.removedPaths).toContain(managedServer);
+      await expect(stat(managedServer)).rejects.toThrow();
+      const after = await canonicalRegistry.load();
+      expect(after.ok).toBe(true);
+      if (after.ok) expect(after.value.entries).toEqual([]);
+      await service.close();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('promotes active staged generations before canonical skill and MCP removal', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-extension-removal-staged-'));
     try {

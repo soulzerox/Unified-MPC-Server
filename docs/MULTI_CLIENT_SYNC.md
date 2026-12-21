@@ -42,6 +42,17 @@ Users can add/remove entries, edit enforcement and required-tool metadata, and r
 
 ---
 
+## Generated Extension Lifecycle Guidance
+
+Every compiled policy block also carries defense-in-depth guidance for connected clients:
+
+- Use the canonical Unified lifecycle tools (`skills_install`, `skills_remove`, `mcp_install`, `mcp_remove`) for Skill and MCP install/uninstall.
+- Do not write or delete Skill files or MCP config entries directly under legacy client paths such as `.claude/`, `.cline/`, `.codex/`, `.cursor/`, `.opencode/`, `.agents/skills/`, or client MCP config files.
+- Use the `extensionScope: "client-local"` escape hatch with `userConfirmed: true` only for explicit human requests, never as an automatic fallback when Unified is unavailable.
+- Treat the instructions as defense-in-depth only; the filesystem mutation guard and canonical lifecycle validation remain the enforcement boundary.
+
+---
+
 ## Atomic Block Synchronization Mechanism
 
 Policy synchronization preserves user-customized instructions in target rule files by injecting an identifiable, delimited block:

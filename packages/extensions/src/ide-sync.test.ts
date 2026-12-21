@@ -128,6 +128,17 @@ describe('IdeSyncService', () => {
     });
   });
 
+  it('compiles canonical extension lifecycle guidance into generated client policy blocks', () => {
+    const service = new IdeSyncService({});
+    const compiled = service.compile();
+
+    expect(compiled).toContain('## Extension Lifecycle');
+    expect(compiled).toContain('`skills_install`, `skills_remove`, `mcp_install`, `mcp_remove`');
+    expect(compiled).toContain('Do not write or delete Skill files or MCP config entries directly under legacy client paths');
+    expect(compiled).toContain('`extensionScope: "client-local"` with `userConfirmed: true`');
+    expect(compiled).toContain('defense-in-depth only; the filesystem mutation guard and canonical lifecycle validation remain the enforcement boundary');
+  });
+
   it('does not let the legacy mandatory server list override an explicit optional Godkiller policy', () => {
     const policies = configuredPolicies({
       ...DEFAULT_EXTENSIONS_SETTINGS,

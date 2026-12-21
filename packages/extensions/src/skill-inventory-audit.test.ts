@@ -218,35 +218,44 @@ describe('SkillInventoryAuditService', () => {
     expect(report.value.summary.duplicateCanonicalNames).toBe(1);
   });
 
-  it('fingerprints symbolic links by target without following them', async () => {
+  it('fingerprints symbolic links by relative path and target without following them', async () => {
     const home = await createHome();
     const canonicalRoot = path.join(home, 'canonical-skills');
     const legacy = await writeSkill(path.join(home, '.claude', 'skills'), 'gamma', 'gamma', 'legacy\n');
     await writeSkill(canonicalRoot, 'gamma', 'gamma', 'canonical\n');
     const outside = path.join(home, 'outside.md');
+    const otherOutside = path.join(home, 'other-outside.md');
     await writeFile(outside, 'first\n', 'utf8');
-    await symlink(outside, path.join(legacy, 'linked.md'));
+    await writeFile(otherOutside, 'other\n', 'utf8');
+    const link = path.join(legacy, 'linked.md');
+    await symlink(outside, link);
 
-    const first = await audit(home, canonicalRoot).audit();
-    expect(first.ok).toBe(true);
-    if (!first.ok) return;
+    const legacyFingerprintOf = async (): Promise<string | undefined> => {
+      const report = await audit(home, canonicalRoot).audit();
+      expect(report.ok).toBe(true);
+      if (!report.ok) return undefined;
+      const gamma = report.value.names.find((entry) => entry.name === 'gamma');
+      expect(gamma).toMatchObject({ classification: 'divergent', canonicalState: 'diverges' });
+      expect(gamma?.variantFingerprints).toHaveLength(2);
+      expect(report.value.skipped).toEqual([]);
+      expect(report.value.summary.unverifiedNames).toBe(0);
+      const fingerprint = gamma?.entries.find((entry) => !entry.isCanonical)?.fingerprint;
+      expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
+      return fingerprint;
+    };
 
-    const gamma = first.value.names.find((entry) => entry.name === 'gamma');
-    expect(gamma).toMatchObject({ classification: 'divergent', canonicalState: 'diverges' });
-    expect(gamma?.variantFingerprints).toHaveLength(2);
-    expect(first.value.skipped).toEqual([]);
-    expect(first.value.summary.unverifiedNames).toBe(0);
-    const legacyFingerprint = gamma?.entries.find((entry) => !entry.isCanonical)?.fingerprint;
-    expect(legacyFingerprint).toMatch(/^[0-9a-f]{64}$/);
-
+    const legacyFingerprint = await legacyFingerprintOf();
     await writeFile(outside, 'second\n', 'utf8');
-    const second = await audit(home, canonicalRoot).audit();
-    expect(second.ok).toBe(true);
-    if (!second.ok) return;
-    expect(
-      second.value.names.find((entry) => entry.name === 'gamma')
-        ?.entries.find((entry) => !entry.isCanonical)?.fingerprint,
-    ).toBe(legacyFingerprint);
+    expect(await legacyFingerprintOf()).toBe(legacyFingerprint);
+
+    await rm(link);
+    await symlink(otherOutside, link);
+    const retargetedFingerprint = await legacyFingerprintOf();
+    expect(retargetedFingerprint).not.toBe(legacyFingerprint);
+
+    await rm(link);
+    await symlink(otherOutside, path.join(legacy, 'renamed-linked.md'));
+    expect(await legacyFingerprintOf()).not.toBe(retargetedFingerprint);
   });
 
   it.runIf(process.platform !== 'win32')('refuses to count variants when a copy cannot be fingerprinted', async () => {

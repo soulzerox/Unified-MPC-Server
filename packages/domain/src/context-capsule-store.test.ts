@@ -194,14 +194,41 @@ describe('ContextLeaseRegistry (#143 lease pinning)', () => {
     expect(() => new ContextLeaseRegistry({ maxLeases: MAX_CONTEXT_LEASES + 1 })).toThrow();
   });
 
-  it('releases leases and allows re-acquire afterwards', () => {
+  it('releases leases only for the recorded owner and allows re-acquire afterwards', () => {
     const registry = new ContextLeaseRegistry();
     registry.acquire(lease('lease-1'));
-    expect(registry.release('lease-1')).toBe(true);
-    expect(registry.release('lease-1')).toBe(false);
+    expect(() => registry.release('lease-1', 'other-owner')).toThrow(/not owned/);
+    expect(registry.size).toBe(1);
+    expect(registry.release('lease-1', 'owner-lease-1')).toBe(true);
+    expect(registry.release('lease-1', 'owner-lease-1')).toBe(false);
+    expect(registry.release('missing-lease', 'owner-missing')).toBe(false);
+    expect(() => registry.release('lease-1', ' ')).toThrow(/ownerId/);
     expect(registry.size).toBe(0);
     expect(() => registry.acquire(lease('lease-1', { capsuleIds: ['cap-other'], evidenceRefIds: [] })))
       .not.toThrow();
+  });
+
+  it('renews an owned active expiry forward without touching pins or acquisition time', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-1', { expiresAtMs: 2_000 }));
+    const renewed = registry.renew('lease-1', 'owner-lease-1', 5_000, 1_500);
+    expect(renewed).toEqual(lease('lease-1', { expiresAtMs: 5_000 }));
+    expect(renewed).not.toBe(registry.list()[0]);
+    expect(registry.activeLeases(4_000)).toEqual([lease('lease-1', { expiresAtMs: 5_000 })]);
+    expect(() => registry.renew('lease-1', 'other-owner', 6_000, 1_600)).toThrow(/not owned/);
+    expect(() => registry.renew('lease-1', 'owner-lease-1', 5_000, 1_600)).toThrow(/after current expiry/);
+    expect(() => registry.renew('lease-1', 'owner-lease-1', 4_000, 1_600)).toThrow(/after current expiry/);
+    expect(() => registry.renew('lease-1', 'owner-lease-1', 6_000, 5_000)).toThrow(/not active/);
+    expect(() => registry.renew('missing-lease', 'owner-missing', 6_000, 1_600)).toThrow(/does not exist/);
+    expect(() => registry.renew('lease-1', 'owner-lease-1', -1, 1_600)).toThrow(/expiresAtMs/);
+    expect(registry.activeLeases(4_000)).toEqual([lease('lease-1', { expiresAtMs: 5_000 })]);
+  });
+
+  it('refuses to renew an open-ended lease', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-open'));
+    expect(() => registry.renew('lease-open', 'owner-lease-open', 3_000, 1_500)).toThrow(/no expiry/);
+    expect(registry.activeLeases(9_000)).toEqual([lease('lease-open')]);
   });
 
   it('treats expiry as inactive and prunes expired leases', () => {
@@ -286,7 +313,7 @@ describe('planContextReclaim (#132 §13 / #143 pin-aware retention)', () => {
       evidenceRefIds: ['e-old'],
     }));
     registry.acquire(lease('lease-released'));
-    registry.release('lease-released');
+    registry.release('lease-released', 'owner-lease-released');
     const plan = planContextReclaim(
       { capsuleIds: ['cap-old', 'cap-parent'], evidenceRefIds: ['e-old', 'e1'] },
       registry,

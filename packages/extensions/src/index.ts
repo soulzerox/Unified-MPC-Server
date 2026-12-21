@@ -175,6 +175,7 @@ export {
   cleanOrphanedArtifacts,
   type PruneSkillInput,
   type PruneSkillResult,
+  type LegacySkillDuplicate,
   type PruneServerInput,
   type PruneServerResult,
   type PrunerServiceOptions,

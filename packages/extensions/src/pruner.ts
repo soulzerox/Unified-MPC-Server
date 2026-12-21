@@ -19,9 +19,17 @@ export interface PruneSkillInput {
   readonly canonicalDirectory?: string;
 }
 
+export interface LegacySkillDuplicate {
+  readonly target: InstallTarget;
+  readonly scope: InstallScope;
+  readonly path: string;
+}
+
 export interface PruneSkillResult {
   readonly name: string;
   readonly removedPaths: readonly string[];
+  /** Legacy client copies still present after pruning (#75 uninstall diagnostics, read-only report). */
+  readonly legacyDuplicates: readonly LegacySkillDuplicate[];
 }
 
 export interface PruneServerInput {
@@ -155,7 +163,24 @@ export class PrunerService {
     return ok({
       name: skillName,
       removedPaths,
+      legacyDuplicates: await this.findLegacySkillDuplicates(skillName, workspaceRoot),
     });
+  }
+
+  private async findLegacySkillDuplicates(
+    skillName: string,
+    workspaceRoot: string | undefined,
+  ): Promise<readonly LegacySkillDuplicate[]> {
+    const duplicates: LegacySkillDuplicate[] = [];
+    for (const scope of ['global', 'workspace'] as const) {
+      for (const target of ALL_TARGETS) {
+        const targetDir = this.skillTargetDirectory(target, scope, skillName, workspaceRoot);
+        if (targetDir === undefined) continue;
+        const exists = await lstat(targetDir).then(() => true, () => false);
+        if (exists) duplicates.push({ target, scope, path: targetDir });
+      }
+    }
+    return duplicates;
   }
 
   private async pruneCanonicalSkill(

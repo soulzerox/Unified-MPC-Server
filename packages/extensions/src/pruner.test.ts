@@ -213,6 +213,39 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
     expect(afterRepeated.value.generation).toBe(after.value.generation);
   });
 
+  it('reports remaining legacy client copies after a canonical Skill removal', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-legacy-duplicates-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const workspace = path.join(root, 'workspace');
+    const dataDir = path.join(root, 'data');
+    const canonicalSkill = path.join(dataDir, 'extensions', 'skills', 'dup-skill');
+    const globalCursor = path.join(home, '.cursor', 'skills', 'dup-skill');
+    const workspaceClaude = path.join(workspace, '.claude', 'skills', 'dup-skill');
+    for (const dir of [canonicalSkill, globalCursor, workspaceClaude]) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'SKILL.md'), '# Dup Skill\n', 'utf8');
+    }
+    await seedCanonicalRegistry(dataDir, [canonicalEntry('skill', 'dup-skill', 'd')]);
+
+    const result = await new PrunerService({ homeDir: home, dataDir, workspaceRoot: workspace }).pruneSkill({
+      name: 'dup-skill',
+      targets: ['unified-mpc'],
+      scope: 'global',
+      workspaceRoot: workspace,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.removedPaths).toEqual([canonicalSkill]);
+    expect(result.value.legacyDuplicates).toEqual([
+      { target: 'cursor', scope: 'global', path: globalCursor },
+      { target: 'claude', scope: 'workspace', path: workspaceClaude },
+    ]);
+    await expect(stat(globalCursor)).resolves.toBeDefined();
+    await expect(stat(workspaceClaude)).resolves.toBeDefined();
+  });
+
   it('rejects a canonical Skill directory reached through a symlink', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-canonical-skill-symlink-'));
     temporaryRoots.push(root);

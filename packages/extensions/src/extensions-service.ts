@@ -310,15 +310,18 @@ export class LocalExtensionsService implements ExtensionsService {
       return err(appError('INVALID_INPUT', `Skill name is ambiguous in the canonical store: ${name}`));
     }
     const canonicalDirectory = matches[0] === undefined ? undefined : path.dirname(matches[0].skillPath);
+    const workspaceRoot = await this.workspaceRootProvider();
     const pruner = new PrunerService({
       dataDir: this.dataDir,
       ...(this.homeDir === undefined ? {} : { homeDir: this.homeDir }),
       ...(this.appDataDir === undefined ? {} : { appDataDir: this.appDataDir }),
+      ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
     });
     const removed = await pruner.pruneSkill({
       name,
       targets: ['unified-mpc'],
       scope: 'global',
+      ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
       ...(canonicalDirectory === undefined ? {} : { canonicalDirectory }),
     });
     if (!removed.ok || removed.value.removedPaths.length === 0) return removed;

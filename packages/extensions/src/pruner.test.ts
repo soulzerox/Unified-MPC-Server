@@ -253,18 +253,29 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
     const dataDir = path.join(root, 'data');
     const canonicalSkill = path.join(dataDir, 'extensions', 'skills', 'blank-skill');
     const globalClaude = path.join(home, '.claude', 'skills', 'blank-skill');
-    for (const dir of [canonicalSkill, globalClaude]) {
+    // A cwd-relative decoy makes the un-normalized `''` root visible: without
+    // normalization the scan resolves `.claude/skills/blank-skill` against cwd.
+    const decoyRoot = path.join(root, 'decoy');
+    const decoyClaude = path.join(decoyRoot, '.claude', 'skills', 'blank-skill');
+    for (const dir of [canonicalSkill, globalClaude, decoyClaude]) {
       await mkdir(dir, { recursive: true });
       await writeFile(path.join(dir, 'SKILL.md'), '# Blank Skill\n', 'utf8');
     }
     await seedCanonicalRegistry(dataDir, [canonicalEntry('skill', 'blank-skill', 'e')]);
 
-    const result = await new PrunerService({ homeDir: home, dataDir }).pruneSkill({
-      name: 'blank-skill',
-      targets: ['unified-mpc'],
-      scope: 'global',
-      workspaceRoot: '   ',
-    });
+    const originalCwd = process.cwd();
+    process.chdir(decoyRoot);
+    let result: Awaited<ReturnType<PrunerService['pruneSkill']>>;
+    try {
+      result = await new PrunerService({ homeDir: home, dataDir }).pruneSkill({
+        name: 'blank-skill',
+        targets: ['unified-mpc'],
+        scope: 'global',
+        workspaceRoot: '   ',
+      });
+    } finally {
+      process.chdir(originalCwd);
+    }
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;

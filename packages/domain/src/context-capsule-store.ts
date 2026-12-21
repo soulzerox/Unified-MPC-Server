@@ -253,6 +253,23 @@ export class ContextLeaseRegistry {
   }
 
   /**
+   * Drops every stored lease owned by `ownerId` (expired ones included) so a
+   * completed or dead execution can release all its pins without enumerating
+   * lease ids. Other owners are untouched; returns how many were removed.
+   */
+  public releaseByOwner(ownerId: string): number {
+    requireId('ownerId', ownerId);
+    let removed = 0;
+    for (const [leaseId, lease] of this.byId) {
+      if (lease.ownerId === ownerId) {
+        this.byId.delete(leaseId);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  /**
    * Extend a still-active, owned lease's expiry. Renewal never shortens an
    * expiry, adds one to an open-ended lease, or revives an expired lease.
    */

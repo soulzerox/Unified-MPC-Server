@@ -83,7 +83,7 @@ pnpm cli sync --targets cursor,cline,antigravity
 
 **ติดตั้ง Skill:**
 ```bash
-pnpm cli install skill my-skill ./path/to/my-skill --targets unified-mpc --scope workspace
+pnpm cli install skill my-skill ./path/to/my-skill --targets unified-mpc
 ```
 
 **ติดตั้ง MCP Server:**

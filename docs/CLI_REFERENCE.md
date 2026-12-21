@@ -65,8 +65,8 @@ unified-mpc install skill agy-customizations /path/to/skill --targets unified-mp
 # Example: Explicit client-local install into legacy client paths (escape hatch)
 unified-mpc install skill agy-customizations /path/to/skill --targets antigravity,cursor --extension-scope client-local --user-confirmed
 
-# Example: Install skill into workspace .gemini/skills/
-unified-mpc install skill local-helper /path/to/skill --workspace /home/user/project
+# Example: Install skill into workspace .gemini/skills/ (legacy antigravity path, escape hatch)
+unified-mpc install skill local-helper /path/to/skill --targets antigravity --scope workspace --workspace /home/user/project --extension-scope client-local --user-confirmed
 ```
 
 The install name must match the `name:` declared in the skill's `SKILL.md`

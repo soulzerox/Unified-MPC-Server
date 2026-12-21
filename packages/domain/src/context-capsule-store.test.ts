@@ -4,7 +4,15 @@ import {
   type ContextCapsule,
   type EvidenceRef,
 } from './context-capsule.js';
-import { ContextCapsuleStore, MAX_CONTEXT_CAPSULES } from './context-capsule-store.js';
+import {
+  ContextCapsuleStore,
+  ContextLeaseRegistry,
+  MAX_CONTEXT_CAPSULES,
+  MAX_CONTEXT_LEASES,
+  isContextLeaseActive,
+  validateContextLease,
+  type ContextLease,
+} from './context-capsule-store.js';
 
 const ref = (refId: string, over: Partial<EvidenceRef> = {}): EvidenceRef => ({
   refId,
@@ -129,5 +137,114 @@ describe('ContextCapsuleStore (#143 broker lifecycle)', () => {
     store.put(a);
     store.put(b);
     expect(() => store.lineage('cap-a')).toThrow(/cycle/);
+  });
+});
+
+const lease = (leaseId: string, over: Partial<ContextLease> = {}): ContextLease => ({
+  leaseId,
+  ownerId: `owner-${leaseId}`,
+  workspaceId: 'ws-1',
+  acquiredAtMs: 1_000,
+  capsuleIds: ['cap-parent'],
+  evidenceRefIds: ['e1'],
+  ...over,
+});
+
+describe('ContextLeaseRegistry (#143 lease pinning)', () => {
+  it('acquires leases defensively', () => {
+    const registry = new ContextLeaseRegistry();
+    const input = lease('lease-1');
+    const stored = registry.acquire(input);
+    expect(stored).toEqual(input);
+    expect(stored).not.toBe(input);
+    (input.capsuleIds as string[]).push('cap-other');
+    (stored.evidenceRefIds as string[]).push('e2');
+    expect(registry.activeLeases(1_000)).toEqual([lease('lease-1')]);
+    expect(registry.size).toBe(1);
+  });
+
+  it('treats leases as immutable: identical re-acquire is idempotent, conflicting re-acquire refuses', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-1'));
+    expect(() => registry.acquire(lease('lease-1'))).not.toThrow();
+    expect(registry.size).toBe(1);
+    expect(() => registry.acquire(lease('lease-1', { capsuleIds: ['cap-parent', 'cap-other'] })))
+      .toThrow(/already exists/);
+    expect(() => registry.acquire(lease('lease-1', { expiresAtMs: 2_000 }))).toThrow(/already exists/);
+    expect(() => registry.acquire(lease('lease-1', { ownerId: 'other-owner' }))).toThrow(/already exists/);
+  });
+
+  it('validates lease shape and enforces the capacity ceiling', () => {
+    const registry = new ContextLeaseRegistry({ maxLeases: 1 });
+    expect(() => registry.acquire(lease('lease-1', { leaseId: ' ' }))).toThrow(/leaseId/);
+    expect(() => registry.acquire(lease('lease-1', { ownerId: '' }))).toThrow(/ownerId/);
+    expect(() => registry.acquire(lease('lease-1', { workspaceId: '' }))).toThrow(/workspaceId/);
+    expect(() => registry.acquire(lease('lease-1', { capsuleIds: [], evidenceRefIds: [] })))
+      .toThrow(/at least one/);
+    expect(() => registry.acquire(lease('lease-1', { capsuleIds: ['cap-a', 'cap-a'] }))).toThrow(/duplicate/);
+    expect(() => registry.acquire(lease('lease-1', { evidenceRefIds: ['e1', 'e1'] }))).toThrow(/duplicate/);
+    expect(() => registry.acquire(lease('lease-1', { acquiredAtMs: -1 }))).toThrow(/acquiredAtMs/);
+    expect(() => registry.acquire(lease('lease-1', { acquiredAtMs: 1.5 }))).toThrow(/acquiredAtMs/);
+    expect(() => registry.acquire(lease('lease-1', { expiresAtMs: 1_000 }))).toThrow(/after acquiredAtMs/);
+    expect(registry.size).toBe(0);
+    registry.acquire(lease('lease-1'));
+    expect(() => registry.acquire(lease('lease-2'))).toThrow(/capacity/);
+    expect(() => new ContextLeaseRegistry({ maxLeases: 0 })).toThrow();
+    expect(() => new ContextLeaseRegistry({ maxLeases: MAX_CONTEXT_LEASES + 1 })).toThrow();
+  });
+
+  it('releases leases and allows re-acquire afterwards', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-1'));
+    expect(registry.release('lease-1')).toBe(true);
+    expect(registry.release('lease-1')).toBe(false);
+    expect(registry.size).toBe(0);
+    expect(() => registry.acquire(lease('lease-1', { capsuleIds: ['cap-other'], evidenceRefIds: [] })))
+      .not.toThrow();
+  });
+
+  it('treats expiry as inactive and prunes expired leases', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-open'));
+    registry.acquire(lease('lease-expiring', { expiresAtMs: 2_000 }));
+    expect(isContextLeaseActive(lease('lease-expiring', { expiresAtMs: 2_000 }), 2_000)).toBe(false);
+    expect(isContextLeaseActive(lease('lease-expiring', { expiresAtMs: 2_000 }), 1_999)).toBe(true);
+    expect(registry.activeLeases(1_999).map((l) => l.leaseId)).toEqual(['lease-expiring', 'lease-open']);
+    expect(registry.activeLeases(2_000).map((l) => l.leaseId)).toEqual(['lease-open']);
+    expect(registry.size).toBe(2);
+    expect(registry.pruneExpired(2_000)).toBe(1);
+    expect(registry.pruneExpired(2_000)).toBe(0);
+    expect(registry.size).toBe(1);
+  });
+
+  it('unions pinned ids deterministically, with an optional workspace filter', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-b', { capsuleIds: ['cap-b', 'cap-a'], evidenceRefIds: ['e2'] }));
+    registry.acquire(lease('lease-a', { capsuleIds: ['cap-a'], evidenceRefIds: ['e1'] }));
+    registry.acquire(lease('lease-other-ws', {
+      workspaceId: 'ws-2',
+      capsuleIds: ['cap-ws2'],
+      evidenceRefIds: ['e-ws2'],
+    }));
+    registry.acquire(lease('lease-expired', {
+      acquiredAtMs: 500,
+      expiresAtMs: 900,
+      capsuleIds: ['cap-expired'],
+      evidenceRefIds: ['e-expired'],
+    }));
+    expect(registry.pinnedCapsuleIds(1_000)).toEqual(['cap-a', 'cap-b', 'cap-ws2']);
+    expect(registry.pinnedEvidenceRefIds(1_000)).toEqual(['e-ws2', 'e1', 'e2']);
+    expect(registry.pinnedCapsuleIds(1_000, 'ws-1')).toEqual(['cap-a', 'cap-b']);
+    expect(registry.pinnedEvidenceRefIds(1_000, 'ws-1')).toEqual(['e1', 'e2']);
+    expect(registry.pinnedCapsuleIds(1_000, 'ws-missing')).toEqual([]);
+    expect(registry.pinnedCapsuleIds(2_000)).toEqual(['cap-a', 'cap-b', 'cap-ws2']);
+    expect(registry.pinnedEvidenceRefIds(2_000, 'ws-2')).toEqual(['e-ws2']);
+    expect(() => registry.pinnedCapsuleIds(-1)).toThrow(/nowMs/);
+  });
+
+  it('validates leases through the exported helper', () => {
+    expect(() => validateContextLease(lease('lease-1'))).not.toThrow();
+    expect(() => validateContextLease(lease('lease-1', { expiresAtMs: 999 }))).toThrow(/after acquiredAtMs/);
+    expect(() => validateContextLease(lease('lease-1', { capsuleIds: [], evidenceRefIds: ['e1'] }))).not.toThrow();
   });
 });

@@ -64,28 +64,33 @@ export async function legacyExtensionMutationBlock(
   const recordAudit = async (
     outcome: LegacyExtensionMutationAuditOutcome,
     resultCode: string,
-  ): Promise<void> => {
-    if (options.audit === undefined) return;
-    await options.audit.recordLegacyExtensionMutation({
-      actorId: actor.clientId,
-      actorName: actor.clientName,
-      ...(actor.sessionId === undefined ? {} : { sessionId: actor.sessionId }),
-      ...(options.workspaceId === undefined ? {} : { workspaceId: options.workspaceId }),
-      extensionKind: match.kind,
-      client: match.client,
-      operation: action,
-      requestedPath,
-      canonicalOperation,
-      outcome,
-      ...(request.extensionScope === undefined ? {} : { extensionScope: request.extensionScope }),
-      userConfirmed: request.userConfirmed === true,
-      resultCode,
-      durationMs: Math.max(0, Date.now() - startedAt),
-    });
+  ): Promise<boolean> => {
+    if (options.audit === undefined) return false;
+    try {
+      await options.audit.recordLegacyExtensionMutation({
+        actorId: actor.clientId,
+        actorName: actor.clientName,
+        ...(actor.sessionId === undefined ? {} : { sessionId: actor.sessionId }),
+        ...(options.workspaceId === undefined ? {} : { workspaceId: options.workspaceId }),
+        extensionKind: match.kind,
+        client: match.client,
+        operation: action,
+        requestedPath,
+        canonicalOperation,
+        outcome,
+        ...(request.extensionScope === undefined ? {} : { extensionScope: request.extensionScope }),
+        userConfirmed: request.userConfirmed === true,
+        resultCode,
+        durationMs: Math.max(0, Date.now() - startedAt),
+      });
+      return true;
+    } catch {
+      return false;
+    }
   };
   if (request.extensionScope === 'client-local') {
     if (request.userConfirmed === true) {
-      const recorded = await recordAudit('client_local_allowed', 'OK').then(() => true, () => false);
+      const recorded = await recordAudit('client_local_allowed', 'OK');
       if (!recorded) {
         return err(appError(
           'INTERNAL_ERROR',
@@ -95,7 +100,7 @@ export async function legacyExtensionMutationBlock(
       }
       return undefined;
     }
-    await recordAudit('confirmation_required', 'PERMISSION_REQUIRED').catch(() => undefined);
+    await recordAudit('confirmation_required', 'PERMISSION_REQUIRED');
     return err(appError(
       'PERMISSION_REQUIRED',
       `Client-local ${extensionLabel} mutation requires explicit human confirmation; prefer canonical Unified ${canonicalOperation}`,
@@ -103,7 +108,7 @@ export async function legacyExtensionMutationBlock(
       details,
     ));
   }
-  await recordAudit('blocked', 'PERMISSION_DENIED').catch(() => undefined);
+  await recordAudit('blocked', 'PERMISSION_DENIED');
   return err(appError(
     'PERMISSION_DENIED',
     `Direct ${extensionLabel} mutation in legacy ${match.client} path is blocked; use canonical Unified ${canonicalOperation}`,

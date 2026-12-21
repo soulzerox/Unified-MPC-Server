@@ -88,7 +88,7 @@ export function mcpBridgeTools(context: McpToolContext): McpToolDefinition[] {
     }),
     defineTool({
       name: 'mcp_remove',
-      description: 'Remove one child MCP server from the canonical Unified MCP registry, stop its live child session, and remove the parent-managed source copy. This is a destructive, approval-guarded lifecycle operation: it never edits legacy Cursor/Cline/Claude/Codex/Antigravity/OpenCode config files or deletes user-owned data directories.',
+      description: 'Remove one child MCP server from the canonical Unified MCP registry, stop its live child session, and remove the parent-managed source copy. This is a destructive, approval-guarded lifecycle operation: it never edits legacy Cursor/Cline/Claude/Codex/Antigravity/OpenCode config files or deletes user-owned data directories; leftover legacy config entries are reported in legacyDuplicates.',
       permission: 'DANGEROUS',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       inputSchema: mcpRemoveSchema,

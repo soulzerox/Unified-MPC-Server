@@ -159,14 +159,19 @@ export class McpConfigLoader {
       for (const [name, entry] of Object.entries(servers)) {
         const config = normalizeLaunchConfig(entry, this.options.workspaceRoot, this.options.env ?? process.env);
         if (config === undefined) continue;
-        target.push(this.toServer(name, source, config));
+        target.push(this.toServer(name, source, config, filePath));
       }
     } catch {
       // Missing or invalid config files are ignored.
     }
   }
 
-  private toServer(name: string, source: string, config: McpServerLaunchConfig): DiscoveredMcpServer {
+  private toServer(
+    name: string,
+    source: string,
+    config: McpServerLaunchConfig,
+    configPath?: string,
+  ): DiscoveredMcpServer {
     const normalizedName = name.trim();
     const exclusion = exclusionReason(normalizedName, config);
     const enabled = exclusion === undefined && isServerEnabled(normalizedName, this.options.settings);
@@ -177,6 +182,7 @@ export class McpConfigLoader {
       excluded: exclusion !== undefined,
       ...(exclusion === undefined ? {} : { exclusionReason: exclusion }),
       config,
+      ...(configPath === undefined ? {} : { configPath }),
     };
   }
 }

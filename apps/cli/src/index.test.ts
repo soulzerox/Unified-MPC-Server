@@ -1402,6 +1402,7 @@ describe('CLI execution dispatcher', () => {
         removedPaths: [],
         recoveryStatus: 'completed',
         recoveryIds: [],
+        legacyDuplicates: [{ source: 'cursor', scope: 'global', path: '/home/user/.cursor/mcp.json' }],
       }),
       write: (text) => output.push(text),
     };
@@ -1409,6 +1410,7 @@ describe('CLI execution dispatcher', () => {
     const code = await runCli(['prune', 'server', 'sqlite'], deps);
     expect(code).toBe(0);
     expect(output[0]).toContain('Pruned server "sqlite"');
+    expect(output[1]).toContain('/home/user/.cursor/mcp.json');
   });
 
   it('executes sync command', async () => {

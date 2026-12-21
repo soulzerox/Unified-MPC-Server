@@ -27,7 +27,7 @@ describe('skills and mcp bridge tools', () => {
       describeMcpServer: async () => ok({ server: 'mock', enabled: true, connected: true, tools: [{ name: 'ping', description: 'Ping' }] }),
       callMcpTool: async () => ok({ content: [{ type: 'text', text: 'pong' }] }),
       removeSkill: async (input) => ok({ name: input.name, removedPaths: ['/tmp/canonical/skills/' + input.name], legacyDuplicates: [] }),
-      removeServer: async (input) => ok({ name: input.name, updatedConfigFiles: [], processTerminated: true, removedPaths: [], recoveryStatus: 'completed', recoveryIds: [] }),
+      removeServer: async (input) => ok({ name: input.name, updatedConfigFiles: [], processTerminated: true, removedPaths: [], recoveryStatus: 'completed', recoveryIds: [], legacyDuplicates: [] }),
       close: async () => undefined,
     };
     const installed: unknown[] = [];

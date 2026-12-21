@@ -240,6 +240,7 @@ function replayDependencies(calls: string[]): CliDependencies {
         removedPaths: [],
         recoveryStatus: 'completed',
         recoveryIds: [],
+        legacyDuplicates: [],
       });
     },
     sync: async (): Promise<Result<{ readonly updatedFiles: readonly string[] }>> => {

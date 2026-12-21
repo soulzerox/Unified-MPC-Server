@@ -384,13 +384,23 @@ export function planContextReclaim(
     kind: ContextReclaimTargetKind,
     select: (lease: ContextLease) => readonly string[],
   ): { reclaimable: string[]; blocked: ContextReclaimBlocker[] } => {
+    // One pass over active leases builds id -> holder set, so the decision is
+    // linear in pinned ids rather than candidates x leases.
+    const holders = new Map<string, Set<string>>();
+    for (const lease of active) {
+      for (const id of select(lease)) {
+        let set = holders.get(id);
+        if (set === undefined) {
+          set = new Set<string>();
+          holders.set(id, set);
+        }
+        set.add(lease.leaseId);
+      }
+    }
     const reclaimable: string[] = [];
     const blocked: ContextReclaimBlocker[] = [];
     for (const id of [...ids].sort(compareStrings)) {
-      const leaseIds = active
-        .filter((lease) => select(lease).includes(id))
-        .map((lease) => lease.leaseId)
-        .sort(compareStrings);
+      const leaseIds = [...(holders.get(id) ?? [])].sort(compareStrings);
       if (leaseIds.length === 0) reclaimable.push(id);
       else blocked.push({ id, kind, reason: 'pinned-by-lease', leaseIds });
     }

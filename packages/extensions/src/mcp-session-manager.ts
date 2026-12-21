@@ -748,6 +748,28 @@ export function fingerprintExternalMcpValue(value: unknown): string {
   return createHash('sha256').update(stableJson(value), 'utf8').digest('hex');
 }
 
+/**
+ * Canonical launch shape for MCP registry fingerprints. Stdio is the default
+ * transport, so an explicit `type: 'stdio'` is dropped; remote configs keep
+ * their normalized `{command, type, url}` shape so installer records and
+ * discovered client configs fingerprint the same server identically.
+ */
+export function canonicalMcpLaunchConfigForFingerprint(config: McpServerLaunchConfig): McpServerLaunchConfig {
+  const type = config.type?.trim().toLowerCase();
+  return {
+    command: config.command,
+    ...(config.args === undefined ? {} : { args: [...config.args] }),
+    ...(config.env === undefined ? {} : { env: { ...config.env } }),
+    ...(config.cwd === undefined ? {} : { cwd: config.cwd }),
+    ...(config.url === undefined ? {} : { url: config.url }),
+    ...(type === undefined || type === 'stdio' ? {} : { type }),
+  };
+}
+
+export function fingerprintMcpLaunchConfig(config: McpServerLaunchConfig): string {
+  return fingerprintExternalMcpValue(canonicalMcpLaunchConfigForFingerprint(config));
+}
+
 function stableJson(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'undefined';
   if (Array.isArray(value)) return `[${value.map((entry) => stableJson(entry)).join(',')}]`;

@@ -4,7 +4,7 @@ import {
   type CanonicalExtensionEntry,
 } from './canonical-extension-registry.js';
 import { McpConfigLoader } from './mcp-config-loader.js';
-import { fingerprintExternalMcpValue } from './mcp-session-manager.js';
+import { fingerprintMcpLaunchConfig } from './mcp-session-manager.js';
 import type { ExtensionsSettings } from './types.js';
 
 /** Source name the audit assigns to the canonical MCP registry snapshot. */
@@ -135,7 +135,7 @@ export class McpLegacyDriftAuditService {
         source: server.source,
         isCanonical: server.source === CANONICAL_SOURCE || server.source === UNIFIED_SETTINGS_SOURCE,
         enabled: server.enabled,
-        fingerprint: fingerprintExternalMcpValue(server.config),
+        fingerprint: fingerprintMcpLaunchConfig(server.config),
       });
       grouped.set(server.name, group);
     }

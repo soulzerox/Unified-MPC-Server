@@ -6,6 +6,7 @@ import {
   canonicalExtensionRegistryPath,
   type CanonicalExtensionEntry,
 } from './canonical-extension-registry.js';
+import { InstallerService } from './installer.js';
 import { McpLegacyDriftAuditService } from './mcp-legacy-drift-audit.js';
 import { fingerprintExternalMcpValue } from './mcp-session-manager.js';
 import { DEFAULT_EXTENSIONS_SETTINGS } from './types.js';
@@ -40,7 +41,7 @@ async function writeRegistry(dataDir: string, entries: readonly CanonicalExtensi
   await writeFile(registryPath, JSON.stringify({ schemaVersion: 1, generation: 7, entries }), 'utf8');
 }
 
-async function writeCursorConfig(home: string, servers: Record<string, { command: string }>): Promise<void> {
+async function writeCursorConfig(home: string, servers: Record<string, Record<string, unknown>>): Promise<void> {
   await mkdir(path.join(home, '.cursor'), { recursive: true });
   await writeFile(path.join(home, '.cursor', 'mcp.json'), JSON.stringify({ mcpServers: servers }), 'utf8');
 }
@@ -192,6 +193,54 @@ describe('McpLegacyDriftAuditService', () => {
       duplicateCanonicalNames: 1,
       canonicalUnverifiedNames: 1,
       legacyDuplicateNames: 0,
+    });
+  });
+
+  it('matches installer-recorded remote and explicit-type stdio fingerprints', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-drift-audit-installer-'));
+    temporaryRoots.push(home);
+    const dataDir = path.join(home, 'data');
+    const installer = new InstallerService({ homeDir: home, dataDir });
+    const remote = await installer.installServer({
+      name: 'remote',
+      transport: 'http',
+      url: 'https://mcp.example.com/rpc',
+      targets: ['unified-mpc'],
+    });
+    expect(remote.ok).toBe(true);
+    const local = await installer.installServer({
+      name: 'typed',
+      transport: 'stdio',
+      command: 'node',
+      args: ['typed.js'],
+      targets: ['unified-mpc'],
+    });
+    expect(local.ok).toBe(true);
+
+    await writeCursorConfig(home, {
+      remote: { type: 'http', url: 'https://mcp.example.com/rpc' },
+      typed: { command: 'node', args: ['typed.js'], type: 'stdio' },
+    });
+
+    const audit = await new McpLegacyDriftAuditService({
+      dataDir,
+      homeDir: home,
+      appDataDir: path.join(home, 'appdata'),
+      settings: DEFAULT_EXTENSIONS_SETTINGS,
+    }).audit();
+
+    expect(audit.ok).toBe(true);
+    if (!audit.ok) return;
+    const byName = new Map(audit.value.names.map((name) => [name.name, name]));
+    expect(byName.get('remote')).toMatchObject({
+      classification: 'identical',
+      canonicalState: 'matches',
+      legacyDuplicate: true,
+    });
+    expect(byName.get('typed')).toMatchObject({
+      classification: 'identical',
+      canonicalState: 'matches',
+      legacyDuplicate: true,
     });
   });
 

@@ -8,18 +8,23 @@ import {
 } from './context-capsule.js';
 import {
   ContextCapsuleStore,
+  ContextLeaseRegistry,
   DEFAULT_MAX_CONTEXT_CAPSULES,
+  DEFAULT_MAX_CONTEXT_LEASES,
+  validateContextLease,
   type ContextCapsuleStoreOptions,
+  type ContextLease,
+  type ContextLeaseRegistryOptions,
 } from './context-capsule-store.js';
 
 /**
- * Context capsule serialization (#143 phase 3): canonical JSON records
- * for restart rebuild over the lifecycle store — a store serializes to
- * one sorted, versioned envelope and parses back through the same
- * `put()` validation and capacity ceiling, so a rebuilt store carries
- * exactly the invariants the live one enforced. Text only: durable
- * persistence (file/object store writes) stays broker wiring, never
- * faked here.
+ * Context capsule and lease serialization (#143 restart rebuild): canonical
+ * JSON records for a lifecycle store and a lease registry — each serializes
+ * to one sorted, versioned envelope and parses back through the same
+ * `put()` / `acquire()` validation and capacity ceiling, so a rebuilt object
+ * carries exactly the invariants the live one enforced. Text only: durable
+ * persistence (file/object store writes) stays broker wiring, never faked
+ * here.
  *
  * Strict at both boundaries:
  * - serialize validates first (shared capsule validator plus the enum /
@@ -52,6 +57,9 @@ const CAPSULE_KEYS: ReadonlySet<string> = new Set([
   'objective', 'constraints', 'authorityActions', 'evidenceRefs', 'tokenBudget',
 ]);
 const REF_KEYS: ReadonlySet<string> = new Set(['refId', 'kind', 'workspaceId', 'sourceFingerprint', 'restricted']);
+const LEASE_KEYS: ReadonlySet<string> = new Set([
+  'leaseId', 'ownerId', 'workspaceId', 'acquiredAtMs', 'expiresAtMs', 'capsuleIds', 'evidenceRefIds',
+]);
 
 export function serializeContextCapsule(capsule: ContextCapsule): string {
   const valid = parseCapsuleRecord(toRecord(validateContextCapsule(capsule)));
@@ -100,12 +108,44 @@ function storeCapacity(options: ContextCapsuleStoreOptions): number {
   return options.maxCapsules ?? DEFAULT_MAX_CONTEXT_CAPSULES;
 }
 
+export function serializeContextLeaseRegistry(registry: ContextLeaseRegistry): string {
+  const leases = registry.list().map((lease) => parseLeaseRecord(toLeaseRecord(lease)));
+  return JSON.stringify({ schemaVersion: 1, leases });
+}
+
+export function parseContextLeaseRegistry(
+  text: string,
+  options: ContextLeaseRegistryOptions = {},
+): ContextLeaseRegistry {
+  const envelope = parseJson(text);
+  if (envelope === null || typeof envelope !== 'object' || Array.isArray(envelope)) {
+    throw new TypeError('lease registry envelope must be an object');
+  }
+  const record = envelope as Record<string, unknown>;
+  requireExactKeys(record, new Set(['schemaVersion', 'leases']), 'lease registry envelope');
+  if (record['schemaVersion'] !== 1) throw new TypeError('lease registry schemaVersion must be 1');
+  const records = record['leases'];
+  if (!Array.isArray(records)) throw new TypeError('lease registry leases must be an array');
+  const registry = new ContextLeaseRegistry(options);
+  if (records.length > (options.maxLeases ?? DEFAULT_MAX_CONTEXT_LEASES)) {
+    throw new RangeError('lease registry record count exceeds the rebuilt registry capacity');
+  }
+  const seen = new Set<string>();
+  for (const record of records) {
+    const lease = parseLeaseRecord(record);
+    if (seen.has(lease.leaseId)) throw new TypeError(`duplicate lease in serialization: ${lease.leaseId}`);
+    seen.add(lease.leaseId);
+    registry.acquire(lease);
+  }
+  return registry;
+}
+
 function parseJson(text: string): unknown {
-  if (typeof text !== 'string') throw new TypeError('serialized capsule text must be a string');
+  if (typeof text !== 'string') throw new TypeError('serialized context text must be a string');
   try {
     return JSON.parse(text) as unknown;
   } catch {
-    throw new TypeError('serialized capsule text is not valid JSON');
+    throw new TypeError('serialized context text is not valid JSON');
   }
 }
 
@@ -159,6 +199,37 @@ function parseRefRecord(value: unknown): EvidenceRef {
     ...(record['restricted'] !== undefined
       ? { restricted: requireBoolean('evidence restricted', record['restricted']) }
       : {}),
+  };
+}
+
+function parseLeaseRecord(value: unknown): ContextLease {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError('lease record must be an object');
+  }
+  const record = value as Record<string, unknown>;
+  requireExactKeys(record, LEASE_KEYS, 'lease');
+  return validateContextLease({
+    leaseId: requireIdString('leaseId', record['leaseId']),
+    ownerId: requireIdString('ownerId', record['ownerId']),
+    workspaceId: requireIdString('workspaceId', record['workspaceId']),
+    acquiredAtMs: requireSafeInteger('acquiredAtMs', record['acquiredAtMs']),
+    ...(record['expiresAtMs'] !== undefined
+      ? { expiresAtMs: requireSafeInteger('expiresAtMs', record['expiresAtMs']) }
+      : {}),
+    capsuleIds: requireStringArray('capsuleIds', record['capsuleIds']),
+    evidenceRefIds: requireStringArray('evidenceRefIds', record['evidenceRefIds']),
+  });
+}
+
+function toLeaseRecord(lease: ContextLease): Record<string, unknown> {
+  return {
+    leaseId: lease.leaseId,
+    ownerId: lease.ownerId,
+    workspaceId: lease.workspaceId,
+    acquiredAtMs: lease.acquiredAtMs,
+    ...(lease.expiresAtMs !== undefined ? { expiresAtMs: lease.expiresAtMs } : {}),
+    capsuleIds: [...lease.capsuleIds],
+    evidenceRefIds: [...lease.evidenceRefIds],
   };
 }
 
@@ -227,4 +298,9 @@ function requireSafeInteger(name: string, value: unknown): number {
     throw new TypeError(`${name} must be a safe integer`);
   }
   return value;
+}
+
+function requireStringArray(name: string, value: unknown): readonly string[] {
+  if (!Array.isArray(value)) throw new TypeError(`${name} must be an array`);
+  return value.map((entry) => requireString(`${name} entry`, entry));
 }

@@ -262,6 +262,13 @@ export class ContextLeaseRegistry {
       .map(copyLease);
   }
 
+  /** All stored leases (including expired, not-yet-pruned ones), sorted by leaseId. */
+  public list(): readonly ContextLease[] {
+    return [...this.byId.values()]
+      .sort((a, b) => compareStrings(a.leaseId, b.leaseId))
+      .map(copyLease);
+  }
+
   /** Union of capsules pinned by active leases, optionally only in one workspace. */
   public pinnedCapsuleIds(nowMs: number, workspaceId?: string): readonly string[] {
     return this.pinnedIds(nowMs, workspaceId, (lease) => lease.capsuleIds);
@@ -319,8 +326,10 @@ function requireTimestamp(name: string, value: number): void {
 }
 
 function requireUniqueIds(name: string, ids: readonly string[]): void {
+  if (!Array.isArray(ids)) throw new TypeError(`${name} must be an array`);
   const seen = new Set<string>();
   for (const id of ids) {
+    if (typeof id !== 'string') throw new TypeError(`${name} entries must be strings`);
     requireId(`${name} entry`, id);
     if (seen.has(id)) throw new TypeError(`duplicate ${name} entry: ${id}`);
     seen.add(id);

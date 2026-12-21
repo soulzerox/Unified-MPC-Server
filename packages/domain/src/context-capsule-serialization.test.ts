@@ -4,12 +4,14 @@ import {
   type ContextCapsule,
   type EvidenceRef,
 } from './context-capsule.js';
-import { ContextCapsuleStore } from './context-capsule-store.js';
+import { ContextCapsuleStore, ContextLeaseRegistry, type ContextLease } from './context-capsule-store.js';
 import {
   parseContextCapsule,
   parseContextCapsuleStore,
+  parseContextLeaseRegistry,
   serializeContextCapsule,
   serializeContextCapsuleStore,
+  serializeContextLeaseRegistry,
 } from './context-capsule-serialization.js';
 
 const ref = (refId: string, over: Partial<EvidenceRef> = {}): EvidenceRef => ({
@@ -151,5 +153,102 @@ describe('context capsule serialization (#143 restart rebuild)', () => {
     const obj = JSON.parse(serializeContextCapsule(child)) as Record<string, unknown>;
     expect(() => parseContextCapsule(JSON.stringify({ ...obj, parentCapsuleId: ' ' }))).toThrow();
     expect(() => parseContextCapsule(JSON.stringify({ ...obj, delegationId: '' }))).toThrow();
+  });
+});
+
+const lease = (leaseId: string, over: Partial<ContextLease> = {}): ContextLease => ({
+  leaseId,
+  ownerId: `owner-${leaseId}`,
+  workspaceId: 'ws-1',
+  acquiredAtMs: 1_000,
+  capsuleIds: ['cap-parent'],
+  evidenceRefIds: ['e1'],
+  ...over,
+});
+
+describe('context lease registry serialization (#143 restart rebuild)', () => {
+  it('round-trips a whole registry sorted by leaseId, keeping expired stored leases', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-b', { expiresAtMs: 2_000, capsuleIds: ['cap-b', 'cap-a'], evidenceRefIds: [] }));
+    registry.acquire(lease('lease-a'));
+    registry.acquire(lease('lease-expired', { acquiredAtMs: 500, expiresAtMs: 900, capsuleIds: [], evidenceRefIds: ['e-old'] }));
+    const text = serializeContextLeaseRegistry(registry);
+    expect(JSON.parse(text).leases.map((l: { leaseId: string }) => l.leaseId))
+      .toEqual(['lease-a', 'lease-b', 'lease-expired']);
+    const rebuilt = parseContextLeaseRegistry(text);
+    expect(rebuilt.list()).toEqual(registry.list());
+    expect(serializeContextLeaseRegistry(rebuilt)).toBe(text);
+    expect(rebuilt.activeLeases(1_000)).toEqual(registry.activeLeases(1_000));
+    expect(rebuilt.pinnedCapsuleIds(1_000, 'ws-1')).toEqual(['cap-a', 'cap-b', 'cap-parent']);
+    expect(rebuilt.pruneExpired(1_500)).toBe(1);
+    expect(rebuilt.list().map((l) => l.leaseId)).toEqual(['lease-a', 'lease-b']);
+  });
+
+  it('omits absent expiry and round-trips its presence', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-open'));
+    registry.acquire(lease('lease-expiring', { expiresAtMs: 2_000 }));
+    const text = serializeContextLeaseRegistry(registry);
+    const leases = JSON.parse(text).leases as Record<string, unknown>[];
+    expect(leases.map((l) => l['leaseId'])).toEqual(['lease-expiring', 'lease-open']);
+    expect('expiresAtMs' in leases[0]!).toBe(true);
+    expect(leases[0]!['expiresAtMs']).toBe(2_000);
+    expect('expiresAtMs' in leases[1]!).toBe(false);
+    expect(serializeContextLeaseRegistry(parseContextLeaseRegistry(text))).toBe(text);
+  });
+
+  it('refuses malformed JSON, non-object roots and envelope drift', () => {
+    expect(() => parseContextLeaseRegistry('{nope')).toThrow();
+    expect(() => parseContextLeaseRegistry('[]')).toThrow();
+    expect(() => parseContextLeaseRegistry('null')).toThrow();
+    const envelope = JSON.parse(serializeContextLeaseRegistry(new ContextLeaseRegistry())) as Record<string, unknown>;
+    expect(() => parseContextLeaseRegistry(JSON.stringify({ ...envelope, schemaVersion: 9 }))).toThrow();
+    expect(() => parseContextLeaseRegistry(JSON.stringify({ ...envelope, extra: 1 }))).toThrow(/unknown/);
+    expect(() => parseContextLeaseRegistry(JSON.stringify({ schemaVersion: 1, leases: 'no' }))).toThrow();
+    expect(() => parseContextLeaseRegistry('{"schemaVersion":1,"leases":[1]}')).toThrow();
+  });
+
+  it('refuses unknown keys, type drift and lease validation failures', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-a', { expiresAtMs: 2_000 }));
+    const base = (): { schemaVersion: number; leases: Record<string, unknown>[] } =>
+      JSON.parse(serializeContextLeaseRegistry(registry)) as { schemaVersion: number; leases: Record<string, unknown>[] };
+    const bad = (patch: Record<string, unknown>): string => {
+      const doc = base();
+      doc.leases[0] = { ...doc.leases[0]!, ...patch };
+      return JSON.stringify(doc);
+    };
+    expect(() => parseContextLeaseRegistry(bad({ injected: 'x' }))).toThrow(/unknown/);
+    expect(() => parseContextLeaseRegistry(bad({ leaseId: ' ' }))).toThrow(/leaseId/);
+    expect(() => parseContextLeaseRegistry(bad({ ownerId: '' }))).toThrow(/ownerId/);
+    expect(() => parseContextLeaseRegistry(bad({ workspaceId: '   ' }))).toThrow(/workspaceId/);
+    expect(() => parseContextLeaseRegistry(bad({ acquiredAtMs: 1.5 }))).toThrow(/acquiredAtMs/);
+    expect(() => parseContextLeaseRegistry(bad({ acquiredAtMs: -1 }))).toThrow(/acquiredAtMs/);
+    expect(() => parseContextLeaseRegistry(bad({ expiresAtMs: 500 }))).toThrow(/after acquiredAtMs/);
+    expect(() => parseContextLeaseRegistry(bad({ expiresAtMs: '2000' }))).toThrow(/expiresAtMs/);
+    expect(() => parseContextLeaseRegistry(bad({ capsuleIds: 'cap-a' }))).toThrow(/capsuleIds/);
+    expect(() => parseContextLeaseRegistry(bad({ capsuleIds: [42] }))).toThrow(/capsuleIds/);
+    expect(() => parseContextLeaseRegistry(bad({ capsuleIds: ['cap-a', 'cap-a'] }))).toThrow(/duplicate/);
+    expect(() => parseContextLeaseRegistry(bad({ capsuleIds: [], evidenceRefIds: [] }))).toThrow(/at least one/);
+    expect(() => parseContextLeaseRegistry(bad({ capsuleIds: ['cap-a'], evidenceRefIds: ['e1', 'e1'] }))).toThrow(/duplicate/);
+  });
+
+  it('refuses duplicate leases and over-capacity rebuilds', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-a'));
+    const doc = JSON.parse(serializeContextLeaseRegistry(registry)) as { leases: unknown[] };
+    expect(() => parseContextLeaseRegistry(JSON.stringify({ schemaVersion: 1, leases: [...doc.leases, ...doc.leases] })))
+      .toThrow(/duplicate/);
+    expect(() => parseContextLeaseRegistry(serializeContextLeaseRegistry(registry), { maxLeases: 0 })).toThrow();
+    expect(() => parseContextLeaseRegistry(serializeContextLeaseRegistry(registry), { maxLeases: 1 })).not.toThrow();
+    registry.acquire(lease('lease-b'));
+    expect(() => parseContextLeaseRegistry(serializeContextLeaseRegistry(registry), { maxLeases: 1 })).toThrow(/exceeds/);
+  });
+
+  it('lease validation refuses non-array and non-string pin ids', () => {
+    expect(() => new ContextLeaseRegistry().acquire(lease('lease-a', { capsuleIds: 'cap-a' as never })))
+      .toThrow(/capsuleIds/);
+    expect(() => new ContextLeaseRegistry().acquire(lease('lease-a', { evidenceRefIds: [42 as never] })))
+      .toThrow(/evidenceRefIds/);
   });
 });

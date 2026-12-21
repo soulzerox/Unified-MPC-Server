@@ -947,6 +947,45 @@ use --json for the full inventory, including identical and unique names
 
 ---
 
+## 10.1 MCP Legacy Drift Audit
+
+### `unified-mpc mcp audit [--json]`
+
+Read-only comparison of every legacy MCP client config this host can discover
+against the canonical MCP registry. Discovery normally collapses one server
+name to its winning source; the audit turns that off so a legacy copy that
+bypasses Unified is reported instead of hidden. Nothing is imported, pruned or
+rewritten.
+
+```bash
+$ unified-mpc mcp audit
+mcp config drift: 12 declared names across 4 client sources
+  unique 7 · identical 2 · divergent 3 · unverified 0
+canonical 4 matching · 3 diverging · 2 only copy · 3 absent · 0 duplicate · 0 unverified
+legacy duplicates 7
+names needing a decision (8):
+  serena  [divergent] canonical diverges  legacy duplicate  variants 2
+    <fingerprint>  cursor                   enabled
+    <fingerprint>  unified-mpc-registry     enabled
+use --json for the full inventory, including identical and unique names
+```
+
+- `canonicalState` relates the canonical registry entry to the legacy copies
+  advertising the same name: `duplicate` (more than one registry entry declares
+  the name), `unverified` (registry entry has no fingerprint), `absent` (no
+  registry entry), `only-canonical` (no legacy client copy remains), `matches`
+  (a legacy copy has the canonical fingerprint), `diverges`.
+- `legacyDuplicate` marks the #75 drift: the canonical registry owns a name
+  while at least one legacy client config still declares it. Parent-owned
+  `unified-mpc-settings` is not counted as a legacy copy.
+- `--json` prints the full `McpLegacyDriftReport`; `--workspace <path>` adds
+  that workspace's workspace-local MCP configs to the audit.
+- Exit `0` normally, `1` when a canonical duplicate or a legacy duplicate
+  remains (`duplicateCanonicalNames > 0 || legacyDuplicateNames > 0`), `2` for
+  argument errors.
+
+---
+
 ## 11. Workspace Registry Commands
 
 The registry is the source of truth for project roots: path containment, Active

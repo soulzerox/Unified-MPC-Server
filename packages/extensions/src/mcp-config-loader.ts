@@ -19,6 +19,12 @@ export interface McpConfigLoaderOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly managedRegistryMode?: 'supplemental' | 'exclusive';
   readonly managedServers?: readonly McpConfigLoaderManagedServer[];
+  /**
+   * Collapse one server name to its winning source. Discovery keeps it on
+   * (later sources win); a drift audit turns it off to see every declaring
+   * source instead of only the survivor.
+   */
+  readonly dedupe?: boolean;
 }
 
 export class McpConfigLoader {
@@ -52,7 +58,7 @@ export class McpConfigLoader {
           discovered.push(this.toServer(server.name, 'unified-mpc-registry', server.config));
         }
       }
-      return dedupeServers(discovered);
+      return this.finish(discovered);
     }
 
     // Cursor global
@@ -134,7 +140,11 @@ export class McpConfigLoader {
       discovered.push(this.toServer(server.name, 'unified-mpc-registry', server.config));
     }
 
-    return dedupeServers(discovered);
+    return this.finish(discovered);
+  }
+
+  private finish(discovered: readonly DiscoveredMcpServer[]): readonly DiscoveredMcpServer[] {
+    return this.options.dedupe === false ? discovered : dedupeServers(discovered);
   }
 
   private async loadFile(target: DiscoveredMcpServer[], filePath: string, source: string): Promise<void> {

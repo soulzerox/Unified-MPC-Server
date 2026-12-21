@@ -87,6 +87,7 @@ import {
   EXTENSIONS_SETTINGS_KEY,
   IdeSyncService,
   InstallerService,
+  McpLegacyDriftAuditService,
   parseExtensionsSettings,
   PrunerService,
   SkillInventoryAuditService,
@@ -94,6 +95,7 @@ import {
   type InstallServerResult,
   type InstallSkillInput,
   type InstallSkillResult,
+  type McpLegacyDriftReport,
   type PruneServerInput,
   type PruneServerResult,
   type PruneSkillInput,
@@ -226,6 +228,12 @@ import {
   skillAuditExitCode,
   type SkillAuditCommand,
 } from './commands/skill-audit.js';
+import {
+  formatMcpLegacyDriftAudit,
+  mcpAuditExitCode,
+  parseMcpAuditArgs,
+  type McpAuditCommand,
+} from './commands/mcp-audit.js';
 import { createCanonicalGitSource } from './runtime/canonical-git-source.js';
 import { runAdmittedCodeIndex } from './runtime/code-index-admission.js';
 import { resolveStructuralIdentity } from './runtime/structural-identity.js';
@@ -281,6 +289,7 @@ export * from './commands/index-repair.js';
 export * from './commands/index-gc.js';
 export * from './commands/index-gc-expire.js';
 export * from './commands/skill-audit.js';
+export * from './commands/mcp-audit.js';
 export * from './commands/publish-credential.js';
 
 export type CliCommand =
@@ -316,6 +325,7 @@ export type CliCommand =
   | IndexSpaceCommand
   | CodeCommand
   | SkillAuditCommand
+  | McpAuditCommand
   | PublishCredentialCommand
   | WebCommand
   | ToolsCommand
@@ -409,6 +419,9 @@ export interface CliDependencies {
     readonly canonicalRoot?: string;
     readonly workspaceRoot?: string;
   }): Promise<Result<SkillInventoryAuditReport>>;
+  mcpAudit?(input: {
+    readonly workspaceRoot?: string;
+  }): Promise<Result<McpLegacyDriftReport>>;
   canonicalRevisionList?(options?: { readonly limit?: number }): Promise<CanonicalRevisionListReport>;
   canonicalRevisionPin?(input: {
     readonly action: 'pin' | 'unpin';
@@ -494,6 +507,7 @@ export function parseCliArgs(args: readonly string[]): Result<CliCommand> {
     return args.length === 2 ? ok({ kind: 'codex-doctor' }) : unexpectedOption(args[2]!);
   }
   if (args[0] === 'workspace') return parseWorkspaceArgs(args);
+  if (args[0] === 'mcp' && args[1] === 'audit') return parseMcpAuditArgs(args.slice(1));
   if (args[0] === 'mcp') return parseMcpArgs(args);
   if (args[0] === 'install') return parseInstallArgs(args.slice(1));
   if (args[0] === 'prune') return parsePruneArgs(args.slice(1));
@@ -586,6 +600,7 @@ Commands:
   code retention delete <generation-id> Delete one unreferenced generation, refusing while it is pinned
   code retention sweep --keep <n>        Apply the reference-aware plan to every stored repository
   skill audit [--json]                   Inventory every discoverable Skill copy and its canonical match
+  mcp audit [--json]                     Report legacy MCP config copies and canonical drift
   publish-credential grant <remote>      Grant a publish credential lease from stdin
   publish-credential revoke <lease>      Revoke a publish credential lease
   publish-credential status <lease>      Show lease expiry and hosts without the secret
@@ -914,6 +929,23 @@ Commands:
         ? JSON.stringify(audit.value, null, 2)
         : formatSkillInventoryAudit(audit.value));
       return skillAuditExitCode(audit.value);
+    }
+    case 'mcp-audit': {
+      if (dependencies.mcpAudit === undefined) {
+        writeError('MCP legacy drift audit is not available');
+        return 1;
+      }
+      const audit = await dependencies.mcpAudit({
+        ...(parsed.value.workspaceRoot === undefined ? {} : { workspaceRoot: parsed.value.workspaceRoot }),
+      });
+      if (!audit.ok) {
+        writeError(audit.error.message);
+        return 1;
+      }
+      write(parsed.value.json
+        ? JSON.stringify(audit.value, null, 2)
+        : formatMcpLegacyDriftAudit(audit.value));
+      return mcpAuditExitCode(audit.value);
     }
     case 'publish-credential-grant':
     case 'publish-credential-revoke':
@@ -2106,6 +2138,11 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
         bundledRoots: [],
       }).audit();
     },
+    mcpAudit: async (input): Promise<Result<McpLegacyDriftReport>> => new McpLegacyDriftAuditService({
+      dataDir: resolveDataPathFromShared(),
+      settings: getAuditSettings(),
+      ...(input.workspaceRoot === undefined ? {} : { workspaceRoot: path.resolve(input.workspaceRoot) }),
+    }).audit(),
     canonicalRevisionPin: async (input): Promise<CanonicalRevisionPinReport> => {
       const dataPath = resolveDataPathFromShared();
       assertStorageIdentitySafe(dataPath);

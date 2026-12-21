@@ -237,9 +237,48 @@ export class ContextLeaseRegistry {
     return copyLease(copy);
   }
 
-  /** Release by id: releasing an unknown or already released lease is a no-op. */
-  public release(leaseId: string): boolean {
+  /**
+   * Owner-checked release: unknown lease ids are a no-op, while a mismatched
+   * owner refuses instead of releasing another execution's pin.
+   */
+  public release(leaseId: string, ownerId: string): boolean {
+    requireId('leaseId', leaseId);
+    requireId('ownerId', ownerId);
+    const existing = this.byId.get(leaseId);
+    if (existing === undefined) return false;
+    if (existing.ownerId !== ownerId) {
+      throw new TypeError(`lease ${leaseId} is not owned by ${ownerId}`);
+    }
     return this.byId.delete(leaseId);
+  }
+
+  /**
+   * Extend a still-active, owned lease's expiry. Renewal never shortens an
+   * expiry, adds one to an open-ended lease, or revives an expired lease.
+   */
+  public renew(leaseId: string, ownerId: string, expiresAtMs: number, nowMs: number): ContextLease {
+    requireId('leaseId', leaseId);
+    requireId('ownerId', ownerId);
+    requireTimestamp('expiresAtMs', expiresAtMs);
+    requireTimestamp('nowMs', nowMs);
+    const existing = this.byId.get(leaseId);
+    if (existing === undefined) throw new RangeError(`lease ${leaseId} does not exist`);
+    if (existing.ownerId !== ownerId) {
+      throw new TypeError(`lease ${leaseId} is not owned by ${ownerId}`);
+    }
+    if (existing.expiresAtMs === undefined) {
+      throw new RangeError(`lease ${leaseId} has no expiry to renew`);
+    }
+    if (!isContextLeaseActive(existing, nowMs)) {
+      throw new RangeError(`lease ${leaseId} is not active at ${nowMs}`);
+    }
+    if (expiresAtMs <= existing.expiresAtMs) {
+      throw new RangeError(`renewed expiresAtMs must be after current expiry ${existing.expiresAtMs}`);
+    }
+    const renewed = copyLease({ ...existing, expiresAtMs });
+    validateContextLease(renewed);
+    this.byId.set(leaseId, renewed);
+    return copyLease(renewed);
   }
 
   /** Drops every lease expired at `nowMs`; returns how many were removed. */

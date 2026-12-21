@@ -29,6 +29,34 @@ describe('prune CLI commands', () => {
       });
     });
 
+    it('parses the explicit client-local escape hatch flags', () => {
+      const parsed = parsePruneSkillArgs([
+        'my-skill',
+        '--targets',
+        'cursor',
+        '--extension-scope',
+        'client-local',
+        '--user-confirmed',
+      ]);
+      expect(parsed).toEqual({
+        ok: true,
+        value: {
+          kind: 'prune-skill',
+          name: 'my-skill',
+          targets: ['cursor'],
+          extensionScope: 'client-local',
+          userConfirmed: true,
+        },
+      });
+    });
+
+    it('rejects an unsupported extension scope', () => {
+      const parsed = parsePruneSkillArgs(['my-skill', '--extension-scope', 'local-only']);
+      expect(parsed.ok).toBe(false);
+      if (parsed.ok) return;
+      expect(parsed.error.message).toContain('Unsupported extension scope');
+    });
+
     it('returns error when skill name is missing', () => {
       const parsed = parsePruneSkillArgs([]);
       expect(parsed.ok).toBe(false);
@@ -67,6 +95,35 @@ describe('prune CLI commands', () => {
           killProcess: true,
         },
       });
+    });
+
+    it('parses the explicit client-local escape hatch flags', () => {
+      const parsed = parsePruneServerArgs([
+        'sqlite',
+        '--targets',
+        'cline',
+        '--extension-scope',
+        'client-local',
+        '--user-confirmed',
+      ]);
+      expect(parsed).toEqual({
+        ok: true,
+        value: {
+          kind: 'prune-server',
+          name: 'sqlite',
+          targets: ['cline'],
+          killProcess: true,
+          extensionScope: 'client-local',
+          userConfirmed: true,
+        },
+      });
+    });
+
+    it('rejects an unsupported extension scope', () => {
+      const parsed = parsePruneServerArgs(['sqlite', '--extension-scope', 'local-only']);
+      expect(parsed.ok).toBe(false);
+      if (parsed.ok) return;
+      expect(parsed.error.message).toContain('Unsupported extension scope');
     });
 
     it('returns error when server name is missing', () => {

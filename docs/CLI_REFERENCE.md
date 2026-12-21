@@ -94,24 +94,29 @@ Legacy client targets (`cursor`, `claude`, `codex`, `cline`, `opencode`, `antigr
 ## 3. Zero-Artifact Pruning Commands
 
 ### `unified-mpc prune skill`
-Removes an installed skill across target IDE directories and clears residual directories. The default target is the canonical `unified-mpc` store; pass legacy targets explicitly to prune client copies.
+Removes an installed skill across target IDE directories and clears residual directories. The default target is the canonical `unified-mpc` store; legacy client targets require the explicit `client-local` escape hatch.
 ```bash
 # Syntax
-unified-mpc prune skill <name> [--targets <targets>] [--scope global|workspace] [--workspace <path>]
+unified-mpc prune skill <name> [--targets <targets>] [--scope global|workspace] [--workspace <path>] [--extension-scope unified|client-local] [--user-confirmed]
 
 # Example
 unified-mpc prune skill local-helper --workspace /home/user/project
+
+# Example: Explicit client-local prune from a legacy client path (escape hatch)
+unified-mpc prune skill local-helper --targets claude --extension-scope client-local --user-confirmed
 ```
 
 ### `unified-mpc prune server`
-Purges the server entry from all target IDE config files and removes its skill links and runtime data. The default target is the canonical `unified-mpc` registry; pass legacy targets explicitly to purge client configs. The CLI does not own the server process, so it does not signal or kill it; an embedded host that injects a session manager also drops that server's live MCP session.
+Purges the server entry from all target IDE config files and removes its skill links and runtime data. The default target is the canonical `unified-mpc` registry; legacy client targets require the explicit `client-local` escape hatch. The CLI does not own the server process, so it does not signal or kill it; an embedded host that injects a session manager also drops that server's live MCP session.
 ```bash
 # Syntax
-unified-mpc prune server <name> [--targets <targets>] [--scope global|workspace] [--workspace <path>]
+unified-mpc prune server <name> [--targets <targets>] [--scope global|workspace] [--workspace <path>] [--extension-scope unified|client-local] [--user-confirmed]
 
-# Example
-unified-mpc prune server sqlite --targets cline,opencode
+# Example: Explicit client-local prune from legacy client configs (escape hatch)
+unified-mpc prune server sqlite --targets cline,opencode --extension-scope client-local --user-confirmed
 ```
+
+Legacy client targets (`cursor`, `claude`, `codex`, `cline`, `opencode`, `antigravity`, or `all`) delete directly under client-owned paths and are refused unless the explicit `--extension-scope client-local --user-confirmed` escape hatch is supplied. `unified-mpc` targets the canonical Unified store and needs no escape hatch. Pruner guard decisions and allowed client-local removals are recorded in the legacy extension audit ledger.
 
 Data purge moves approved paths into Recovery Trash before success. Successful results include `recoveryStatus: "completed"` and `recoveryIds`; later failure reports `recoveryStatus` as `partial` or `rollback_failed`. Successful results also include read-only `legacyDuplicates` listing legacy client MCP config files that still declare the removed server name; the command never edits those files for a canonical `unified-mpc` prune.
 

@@ -4,7 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 import { CanonicalExtensionRegistry } from './canonical-extension-registry.js';
-import type { InstallScope, InstallTarget } from './installer.js';
+import type {
+  InstallExtensionScope,
+  InstallScope,
+  InstallTarget,
+  InstallerLegacyAuditOutcome,
+  InstallerLegacyAuditSink,
+} from './installer.js';
 import { McpConfigLoader, stripJsonComments } from './mcp-config-loader.js';
 import { resolveCodexHome, writeAtomic } from './ide-sync.js';
 import type { McpSessionManager } from './mcp-session-manager.js';
@@ -18,6 +24,9 @@ export interface PruneSkillInput {
   readonly workspaceRoot?: string;
   /** Canonical Skill directory resolved by the caller when the managed layout is not name-keyed (for example a promoted migration hash directory). */
   readonly canonicalDirectory?: string;
+  /** `client-local` is the explicit non-canonical escape hatch for legacy targets and requires userConfirmed. */
+  readonly extensionScope?: InstallExtensionScope;
+  readonly userConfirmed?: boolean;
 }
 
 export interface LegacySkillDuplicate {
@@ -39,6 +48,9 @@ export interface PruneServerInput {
   readonly scope?: InstallScope;
   readonly workspaceRoot?: string;
   readonly purgeDataDirs?: readonly string[];
+  /** `client-local` is the explicit non-canonical escape hatch for legacy targets and requires userConfirmed. */
+  readonly extensionScope?: InstallExtensionScope;
+  readonly userConfirmed?: boolean;
 }
 
 export interface LegacyServerDuplicate {
@@ -68,6 +80,14 @@ export interface PrunerServiceOptions {
   readonly sessionManager?: McpSessionManager;
   readonly recoveryTrashRoot?: string;
   readonly settings?: ExtensionsSettings;
+  /** Records pruner legacy-target guard decisions and client-local escape-hatch provenance (#75). */
+  readonly legacyExtensionAudit?: InstallerLegacyAuditSink;
+  /** Actor recorded as the origin of pruner legacy-target guard decisions. */
+  readonly legacyExtensionActor?: {
+    readonly clientId: string;
+    readonly clientName: string;
+    readonly sessionId?: string;
+  };
 }
 
 const ALL_TARGETS: readonly InstallTarget[] = [
@@ -103,6 +123,12 @@ export class PrunerService {
   private readonly sessionManager: McpSessionManager | undefined;
   private readonly recoveryTrashRoot: string;
   private readonly settings: ExtensionsSettings;
+  private readonly legacyExtensionAudit: InstallerLegacyAuditSink | undefined;
+  private readonly legacyExtensionActor: {
+    readonly clientId: string;
+    readonly clientName: string;
+    readonly sessionId?: string;
+  };
 
   public constructor(options: PrunerServiceOptions = {}) {
     this.home = options.homeDir ?? os.homedir();
@@ -114,6 +140,97 @@ export class PrunerService {
     this.sessionManager = options.sessionManager;
     this.recoveryTrashRoot = options.recoveryTrashRoot ?? path.join(this.home, '.unified-mpc', 'recovery-trash');
     this.settings = options.settings ?? DEFAULT_EXTENSIONS_SETTINGS;
+    this.legacyExtensionAudit = options.legacyExtensionAudit;
+    this.legacyExtensionActor = options.legacyExtensionActor ?? {
+      clientId: 'pruner',
+      clientName: 'Unified-MPC Pruner',
+    };
+  }
+
+  /**
+   * Legacy client targets (Cursor, Cline, Claude, Codex, Antigravity, OpenCode)
+   * delete directly under client-owned paths, so they require the explicit
+   * `client-local` escape hatch with human confirmation (#75). Canonical
+   * `unified-mpc` targets stay unguarded.
+   */
+  private async clientLocalRemoveBlock(input: {
+    readonly kind: 'skill' | 'mcp';
+    readonly targets: readonly InstallTarget[];
+    readonly scope: InstallScope;
+    readonly workspaceRoot: string | undefined;
+    readonly name: string;
+    readonly extensionScope: InstallExtensionScope | undefined;
+    readonly userConfirmed: boolean;
+  }): Promise<Result<never> | undefined> {
+    const legacyTargets = this.expandTargets(input.targets).filter((target) => target !== 'unified-mpc');
+    if (legacyTargets.length === 0) return undefined;
+    const extensionLabel = input.kind === 'skill' ? 'Skill' : 'MCP server';
+    const canonicalOperation = `extensions.${input.kind}.remove`;
+    const extensionScope = input.extensionScope;
+    const confirmed = extensionScope === 'client-local' && input.userConfirmed;
+    const outcome: InstallerLegacyAuditOutcome = confirmed
+      ? 'client_local_allowed'
+      : extensionScope === 'client-local'
+        ? 'confirmation_required'
+        : 'blocked';
+    const startedAt = Date.now();
+    let denial: Result<never> | undefined;
+    for (const target of legacyTargets) {
+      const requestedPath = input.kind === 'skill'
+        ? this.skillTargetDirectory(target, input.scope, input.name, input.workspaceRoot)
+        : this.serverTargetConfigFile(target, input.scope, input.workspaceRoot);
+      if (requestedPath === undefined) continue;
+      const details = {
+        reason: 'legacy-extension-path-mutation',
+        extensionKind: input.kind,
+        client: target,
+        requestedPath,
+        canonicalOperation,
+        escapeHatch: {
+          extensionScope: 'client-local',
+          requiresUserConfirmed: true,
+        },
+      } as const;
+      if (this.legacyExtensionAudit !== undefined) {
+        const recorded = await this.legacyExtensionAudit.recordLegacyExtensionMutation({
+          actorId: this.legacyExtensionActor.clientId,
+          actorName: this.legacyExtensionActor.clientName,
+          ...(this.legacyExtensionActor.sessionId === undefined ? {} : { sessionId: this.legacyExtensionActor.sessionId }),
+          extensionKind: input.kind,
+          client: target,
+          operation: 'remove',
+          requestedPath,
+          canonicalOperation,
+          outcome,
+          ...(extensionScope === undefined ? {} : { extensionScope }),
+          userConfirmed: input.userConfirmed,
+          resultCode: confirmed ? 'OK' : outcome === 'blocked' ? 'PERMISSION_DENIED' : 'PERMISSION_REQUIRED',
+          durationMs: Math.max(0, Date.now() - startedAt),
+        }).then(() => true, () => false);
+        if (confirmed && !recorded) {
+          return err(appError(
+            'INTERNAL_ERROR',
+            `Client-local ${extensionLabel} removal provenance could not be recorded; refusing the non-canonical mutation`,
+            true,
+          ));
+        }
+      }
+      if (confirmed) continue;
+      denial ??= outcome === 'blocked'
+        ? err(appError(
+            'PERMISSION_DENIED',
+            `Direct ${extensionLabel} removal from legacy ${target} path is blocked; use the canonical 'unified-mpc' target or request extensionScope 'client-local' with userConfirmed: true`,
+            false,
+            details,
+          ))
+        : err(appError(
+            'PERMISSION_REQUIRED',
+            `Client-local ${extensionLabel} removal requires explicit human confirmation; prefer the canonical Unified ${canonicalOperation}`,
+            false,
+            details,
+          ));
+    }
+    return denial;
   }
 
   public async pruneSkill(input: PruneSkillInput): Promise<Result<PruneSkillResult>> {
@@ -129,10 +246,20 @@ export class PrunerService {
       return err(appError('WORKSPACE_NOT_FOUND', 'Workspace root is required for workspace-scoped skill pruning'));
     }
 
-    const targetError = validateTargets(input.targets ?? ['all']);
+    const targetError = validateTargets(input.targets ?? ['unified-mpc']);
     if (targetError !== undefined) return err(targetError);
 
-    const targets = this.expandTargets(input.targets ?? ['all']);
+    const targets = this.expandTargets(input.targets ?? ['unified-mpc']);
+    const block = await this.clientLocalRemoveBlock({
+      kind: 'skill',
+      targets,
+      scope,
+      workspaceRoot,
+      name: skillName,
+      extensionScope: input.extensionScope,
+      userConfirmed: input.userConfirmed === true,
+    });
+    if (block !== undefined) return block;
     let canonicalDirectory: string | undefined;
     if (targets.includes('unified-mpc')) {
       const candidate = input.canonicalDirectory
@@ -376,7 +503,7 @@ export class PrunerService {
     }
     const recoveryWorkspaceRoot = workspaceRoot ?? this.workspace;
 
-    const targetError = validateTargets(input.targets ?? ['all']);
+    const targetError = validateTargets(input.targets ?? ['unified-mpc']);
     if (targetError !== undefined) return err(targetError);
 
     // Validate purgeDataDirs against path traversal and symlink boundaries before mutation.
@@ -388,7 +515,17 @@ export class PrunerService {
       }
     }
 
-    const targets = this.expandTargets(input.targets ?? ['all']);
+    const targets = this.expandTargets(input.targets ?? ['unified-mpc']);
+    const block = await this.clientLocalRemoveBlock({
+      kind: 'mcp',
+      targets,
+      scope,
+      workspaceRoot,
+      name: serverName,
+      extensionScope: input.extensionScope,
+      userConfirmed: input.userConfirmed === true,
+    });
+    if (block !== undefined) return block;
     const configFiles = targets
       .map((target) => this.serverTargetConfigFile(target, scope, workspaceRoot))
       .filter((configFile): configFile is string => configFile !== undefined);

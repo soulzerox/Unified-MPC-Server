@@ -45,7 +45,7 @@ export interface InstallerLegacyAuditInput {
   readonly sessionId?: string;
   readonly extensionKind: 'skill' | 'mcp';
   readonly client: string;
-  readonly operation: 'install';
+  readonly operation: 'install' | 'remove';
   readonly requestedPath: string;
   readonly canonicalOperation: string;
   readonly outcome: InstallerLegacyAuditOutcome;

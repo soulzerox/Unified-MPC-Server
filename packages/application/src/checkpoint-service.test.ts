@@ -146,7 +146,9 @@ describe('CheckpointService', () => {
     await mkdir(skillDir, { recursive: true });
     const target = path.join(skillDir, 'SKILL.md');
     await writeFile(target, 'before', 'utf8');
-    const service = new CheckpointService(workspaces(workspace), checkpoints);
+    const service = new CheckpointService(workspaces(workspace), checkpoints, {
+      legacyExtensionAudit: { async recordLegacyExtensionMutation(): Promise<void> {} },
+    });
     const actor = { clientId: 'client-1', clientName: 'test' };
     const created = await service.createForFiles(actor, workspace.id, [path.join('.claude', 'skills', 'demo', 'SKILL.md')]);
     if (!created.ok) throw new Error('checkpoint creation failed');

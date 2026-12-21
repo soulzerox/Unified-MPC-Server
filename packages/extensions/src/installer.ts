@@ -268,8 +268,9 @@ export class InstallerService {
           requiresUserConfirmed: true,
         },
       } as const;
-      if (this.legacyExtensionAudit !== undefined) {
-        const recorded = await this.legacyExtensionAudit.recordLegacyExtensionMutation({
+      const auditRecorded = this.legacyExtensionAudit === undefined
+        ? false
+        : await this.legacyExtensionAudit.recordLegacyExtensionMutation({
           actorId: this.legacyExtensionActor.clientId,
           actorName: this.legacyExtensionActor.clientName,
           ...(this.legacyExtensionActor.sessionId === undefined ? {} : { sessionId: this.legacyExtensionActor.sessionId }),
@@ -284,13 +285,12 @@ export class InstallerService {
           resultCode: confirmed ? 'OK' : outcome === 'blocked' ? 'PERMISSION_DENIED' : 'PERMISSION_REQUIRED',
           durationMs: Math.max(0, Date.now() - startedAt),
         }).then(() => true, () => false);
-        if (confirmed && !recorded) {
-          return err(appError(
-            'INTERNAL_ERROR',
-            `Client-local ${extensionLabel} install provenance could not be recorded; refusing the non-canonical mutation`,
-            true,
-          ));
-        }
+      if (confirmed && !auditRecorded) {
+        return err(appError(
+          'INTERNAL_ERROR',
+          `Client-local ${extensionLabel} install provenance could not be recorded; refusing the non-canonical mutation`,
+          true,
+        ));
       }
       if (confirmed) continue;
       denial ??= outcome === 'blocked'

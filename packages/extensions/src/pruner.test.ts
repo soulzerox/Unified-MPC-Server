@@ -10,6 +10,13 @@ import type { McpSessionManager } from './mcp-session-manager.js';
 const temporaryRoots: string[] = [];
 const CLIENT_LOCAL = { extensionScope: 'client-local', userConfirmed: true } as const;
 
+function createPruner(options: ConstructorParameters<typeof PrunerService>[0] = {}): PrunerService {
+  return new PrunerService({
+    legacyExtensionAudit: { recordLegacyExtensionMutation: async (): Promise<void> => undefined },
+    ...options,
+  });
+}
+
 function canonicalEntry(
   kind: CanonicalExtensionEntry['kind'],
   name: string,
@@ -68,7 +75,7 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
       await writeFile(path.join(dir, 'extra.txt'), 'extra\n', 'utf8');
     }
 
-    const pruner = new PrunerService({ homeDir: home });
+    const pruner = createPruner({ homeDir: home });
     const result = await pruner.pruneSkill({
       name: 'old-skill',
       targets: ['antigravity', 'cline', 'cursor', 'claude', 'opencode'],
@@ -108,7 +115,7 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
       await writeFile(path.join(dir, 'SKILL.md'), '# WS Skill\n', 'utf8');
     }
 
-    const pruner = new PrunerService({ homeDir: home, workspaceRoot: workspace });
+    const pruner = createPruner({ homeDir: home, workspaceRoot: workspace });
     const result = await pruner.pruneSkill({
       name: 'ws-skill',
       targets: ['all'],
@@ -131,7 +138,7 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
     const home = path.join(root, 'home');
     await mkdir(home, { recursive: true });
 
-    const pruner = new PrunerService({ homeDir: home });
+    const pruner = createPruner({ homeDir: home });
     const result = await pruner.pruneSkill({
       name: 'non-existent-skill',
       targets: ['antigravity', 'cursor'],
@@ -144,7 +151,7 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
   });
 
   it('rejects invalid skill names and path traversal attempts with INVALID_INPUT', async () => {
-    const pruner = new PrunerService({ homeDir: '/tmp' });
+    const pruner = createPruner({ homeDir: '/tmp' });
     const cases = ['', '   ', '../../etc', 'invalid/name', 'skill name', 'name$*'];
     for (const name of cases) {
       const result = await pruner.pruneSkill({ name, targets: ['antigravity'] });
@@ -156,7 +163,7 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
   });
 
   it('rejects unsupported skill targets instead of reporting success', async () => {
-    const result = await new PrunerService({ homeDir: '/tmp' }).pruneSkill({
+    const result = await createPruner({ homeDir: '/tmp' }).pruneSkill({
       name: 'fixture',
       targets: ['unknown' as never],
     });
@@ -184,7 +191,7 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
     expect(before.ok).toBe(true);
     if (!before.ok) return;
 
-    const pruner = new PrunerService({ homeDir: home, dataDir });
+    const pruner = createPruner({ homeDir: home, dataDir });
     const result = await pruner.pruneSkill({
       name: 'parent-skill',
       targets: ['unified-mpc'],
@@ -232,7 +239,7 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
     }
     await seedCanonicalRegistry(dataDir, [canonicalEntry('skill', 'dup-skill', 'd')]);
 
-    const result = await new PrunerService({ homeDir: home, dataDir, workspaceRoot: workspace }).pruneSkill({
+    const result = await createPruner({ homeDir: home, dataDir, workspaceRoot: workspace }).pruneSkill({
       name: 'dup-skill',
       targets: ['unified-mpc'],
       scope: 'global',
@@ -271,7 +278,7 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
     process.chdir(decoyRoot);
     let result: Awaited<ReturnType<PrunerService['pruneSkill']>>;
     try {
-      result = await new PrunerService({ homeDir: home, dataDir }).pruneSkill({
+      result = await createPruner({ homeDir: home, dataDir }).pruneSkill({
         name: 'blank-skill',
         targets: ['unified-mpc'],
         scope: 'global',
@@ -300,7 +307,7 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
     const linked = path.join(skillsRoot, 'linked-skill');
     await symlink(outside, linked, 'dir');
 
-    const result = await new PrunerService({ dataDir }).pruneSkill({
+    const result = await createPruner({ dataDir }).pruneSkill({
       name: 'linked-skill',
       targets: ['unified-mpc'],
       canonicalDirectory: linked,
@@ -323,7 +330,7 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
     await writeFile(path.join(outsideSkill, 'SKILL.md'), '# Outside\n', 'utf8');
     await symlink(outside, skillsRoot, 'dir');
 
-    const result = await new PrunerService({ dataDir }).pruneSkill({
+    const result = await createPruner({ dataDir }).pruneSkill({
       name: 'root-linked-skill',
       targets: ['unified-mpc'],
     });
@@ -344,7 +351,7 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
     await writeFile(path.join(parentSkill, 'SKILL.md'), '# Parent Skill\n', 'utf8');
     await writeFile(registryFile, '{"schemaVersion":1,"generation":"bad","entries":[]}\n', 'utf8');
 
-    const result = await new PrunerService({ dataDir }).pruneSkill({
+    const result = await createPruner({ dataDir }).pruneSkill({
       name: 'parent-skill',
       targets: ['unified-mpc'],
     });
@@ -414,7 +421,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
       },
     }), 'utf8');
 
-    const pruner = new PrunerService({ homeDir: home, appDataDir: appData });
+    const pruner = createPruner({ homeDir: home, appDataDir: appData });
     const result = await pruner.pruneServer({
       name: 'doomed-server',
       targets: ['antigravity', 'cursor', 'claude', 'cline', 'opencode'],
@@ -484,7 +491,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     expect(canonicalBefore.ok).toBe(true);
     if (!canonicalBefore.ok) return;
 
-    const pruner = new PrunerService({ homeDir: home, dataDir });
+    const pruner = createPruner({ homeDir: home, dataDir });
     const result = await pruner.pruneServer({
       name: 'parent-child',
       targets: ['unified-mpc'],
@@ -553,7 +560,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     }), 'utf8');
     await seedCanonicalRegistry(dataDir, [canonicalEntry('mcp_server', 'codex-child', 'f')]);
 
-    const result = await new PrunerService({ homeDir: home, dataDir }).pruneServer({
+    const result = await createPruner({ homeDir: home, dataDir }).pruneServer({
       name: 'codex-child',
       targets: ['unified-mpc'],
       workspaceRoot: workspace,
@@ -583,7 +590,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     }), 'utf8');
     await seedCanonicalRegistry(dataDir, [canonicalEntry('mcp_server', 'toString', 'f')]);
 
-    const result = await new PrunerService({ homeDir: home, dataDir }).pruneServer({
+    const result = await createPruner({ homeDir: home, dataDir }).pruneServer({
       name: 'toString',
       targets: ['unified-mpc'],
     });
@@ -602,7 +609,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     const original = JSON.stringify({ mcpServers: { keep: { command: 'node' } } });
     await writeFile(cursorConfig, original, 'utf8');
 
-    const result = await new PrunerService({ homeDir: home }).pruneServer({
+    const result = await createPruner({ homeDir: home }).pruneServer({
       name: 'toString',
       targets: ['cursor'],
       scope: 'global',
@@ -632,7 +639,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     await writeFile(path.join(managedServerRoot, 'artifact.txt'), 'keep me\n', 'utf8');
     await writeFile(registryFile, '{"schemaVersion":1,"generation":"bad","entries":[]}\n', 'utf8');
 
-    const result = await new PrunerService({ dataDir }).pruneServer({
+    const result = await createPruner({ dataDir }).pruneServer({
       name: 'parent-child',
       targets: ['unified-mpc'],
     });
@@ -654,7 +661,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     await mkdir(dataDir, { recursive: true });
     await writeFile(path.join(dataDir, 'cache.bin'), 'data', 'utf8');
 
-    const pruner = new PrunerService({ homeDir: home, workspaceId: 'workspace-1' });
+    const pruner = createPruner({ homeDir: home, workspaceId: 'workspace-1' });
     const result = await pruner.pruneServer({
       name: 'cached-server',
       targets: ['antigravity'],
@@ -682,7 +689,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     await mkdir(victim, { recursive: true });
     await symlink(outside, path.join(home, 'link'));
 
-    const result = await new PrunerService({ homeDir: home, workspaceId: 'workspace-1' }).pruneServer({
+    const result = await createPruner({ homeDir: home, workspaceId: 'workspace-1' }).pruneServer({
       name: 'fixture',
       targets: ['antigravity'],
       scope: 'workspace',
@@ -728,7 +735,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
   });
 
   it('rejects invalid server names and path traversal attempts with INVALID_INPUT', async () => {
-    const pruner = new PrunerService({ homeDir: '/tmp' });
+    const pruner = createPruner({ homeDir: '/tmp' });
     const cases = ['', '   ', '../../etc', 'invalid/name', 'server name', 'name$*'];
     for (const name of cases) {
       const result = await pruner.pruneServer({ name, targets: ['antigravity'] });
@@ -746,7 +753,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     const safeDataDir = path.join(home, '.config', 'my-server-data');
     await mkdir(safeDataDir, { recursive: true });
 
-    const pruner = new PrunerService({ homeDir: home, workspaceId: 'workspace-1' });
+    const pruner = createPruner({ homeDir: home, workspaceId: 'workspace-1' });
 
     // Attempting to purge unsafe paths (system root, /etc, parent traversal, home itself)
     const unsafePaths = ['/etc', '/usr', '/', home, path.join(home, '..')];
@@ -774,7 +781,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     await mkdir(dataDir, { recursive: true });
     await writeFile(path.join(dataDir, 'state.json'), '{"safe":true}\n', 'utf8');
 
-    const result = await new PrunerService({ homeDir: home, recoveryTrashRoot: recoveryRoot }).pruneServer({
+    const result = await createPruner({ homeDir: home, recoveryTrashRoot: recoveryRoot }).pruneServer({
       name: 'fixture',
       targets: ['antigravity'],
       purgeDataDirs: [dataDir],
@@ -790,7 +797,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     temporaryRoots.push(root);
     const dataDir = path.join(root, 'data');
     await mkdir(dataDir, { recursive: true });
-    const result = await new PrunerService({ homeDir: root, workspaceId: 'workspace-1' }).pruneServer({
+    const result = await createPruner({ homeDir: root, workspaceId: 'workspace-1' }).pruneServer({
       name: 'fixture', targets: ['antigravity'], purgeDataDirs: [dataDir],
       ...CLIENT_LOCAL,
     });
@@ -807,7 +814,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     await mkdir(dataDir, { recursive: true });
     await writeFile(path.join(dataDir, 'state.json'), '{"safe":true}\n', 'utf8');
 
-    const result = await new PrunerService({
+    const result = await createPruner({
       homeDir: home,
       recoveryTrashRoot: recoveryRoot,
       workspaceId: 'workspace-1',
@@ -837,7 +844,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     await mkdir(dataDir, { recursive: true });
     await writeFile(path.join(dataDir, 'state.json'), '{"safe":true}\n', 'utf8');
 
-    const result = await new PrunerService({ homeDir: home }).pruneServer({
+    const result = await createPruner({ homeDir: home }).pruneServer({
       name: 'fixture',
       targets: ['antigravity'],
       workspaceRoot: home,
@@ -856,7 +863,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     const dataDir = path.join(home, '.config', 'server-data');
     await mkdir(dataDir, { recursive: true });
     await writeFile(path.join(dataDir, 'state.json'), 'preserve me', 'utf8');
-    const result = await new PrunerService({
+    const result = await createPruner({
       homeDir: home,
       recoveryTrashRoot: path.join(root, 'recovery-trash'),
       workspaceId: 'workspace-1',
@@ -888,7 +895,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
       mcpServers: { 'ws-server': { command: 'node' } },
     }), 'utf8');
 
-    const pruner = new PrunerService({ homeDir: home, workspaceRoot: workspace });
+    const pruner = createPruner({ homeDir: home, workspaceRoot: workspace });
     const result = await pruner.pruneServer({
       name: 'ws-server',
       targets: ['antigravity', 'cursor'],
@@ -912,7 +919,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     await mkdir(path.dirname(configFile), { recursive: true });
     await writeFile(configFile, '{ malformed', 'utf8');
 
-    const result = await new PrunerService({ homeDir: home }).pruneServer({
+    const result = await createPruner({ homeDir: home }).pruneServer({
       name: 'fixture',
       targets: ['cursor'],
       scope: 'global',
@@ -936,7 +943,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
       },
     };
 
-    const pruner = new PrunerService({
+    const pruner = createPruner({
       homeDir: home,
       sessionManager: fakeSessionManager as unknown as McpSessionManager,
     });
@@ -955,7 +962,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
 
   it('fails closed when session termination fails', async () => {
     const sessionManager = { dropServer: async (): Promise<void> => { throw new Error('termination failed'); } };
-    const result = await new PrunerService({ sessionManager: sessionManager as unknown as McpSessionManager }).pruneServer({
+    const result = await createPruner({ sessionManager: sessionManager as unknown as McpSessionManager }).pruneServer({
       name: 'active-session-server',
       targets: ['antigravity'],
       ...CLIENT_LOCAL,
@@ -974,7 +981,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     await writeFile(configFile, original, 'utf8');
     const sessionManager = { dropServer: async (): Promise<void> => { throw new Error('termination failed'); } };
 
-    const result = await new PrunerService({
+    const result = await createPruner({
       homeDir: home,
       sessionManager: sessionManager as unknown as McpSessionManager,
     }).pruneServer({ name: 'active-session-server', targets: ['cursor'], scope: 'global', ...CLIENT_LOCAL });
@@ -996,8 +1003,11 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     );
     await writeFile(configFile, JSON.stringify({ mcpServers: existingServers }), 'utf8');
 
-    const installer = new InstallerService({ homeDir: home });
-    const pruner = new PrunerService({ homeDir: home });
+    const installer = new InstallerService({
+      homeDir: home,
+      legacyExtensionAudit: { recordLegacyExtensionMutation: async (): Promise<void> => undefined },
+    });
+    const pruner = createPruner({ homeDir: home });
     const operations = [
       ...Array.from({ length: 10 }, (_, index) => installer.installServer({
         name: `new-${index}`,
@@ -1064,7 +1074,7 @@ describe('PrunerService - Codex home resolution', () => {
     const skillDir = await seedCodexSkill(codexHome);
 
     await withEnv({ CODEX_HOME: codexHome, HOME: isolatedHome }, async () => {
-      const result = await new PrunerService({}).pruneSkill({
+      const result = await createPruner({}).pruneSkill({
         name: 'codex-skill',
         targets: ['codex'],
         scope: 'global',
@@ -1087,7 +1097,7 @@ describe('PrunerService - Codex home resolution', () => {
     const skillDir = await seedCodexSkill(path.join(isolatedHome, '.codex'));
 
     await withEnv({ CODEX_HOME: undefined, HOME: isolatedHome }, async () => {
-      const result = await new PrunerService({}).pruneSkill({
+      const result = await createPruner({}).pruneSkill({
         name: 'codex-skill',
         targets: ['codex'],
         scope: 'global',
@@ -1109,7 +1119,7 @@ describe('PrunerService - Codex home resolution', () => {
     for (const configured of ['', '   ']) {
       const skillDir = await seedCodexSkill(path.join(isolatedHome, '.codex'));
       await withEnv({ CODEX_HOME: configured, HOME: isolatedHome }, async () => {
-        const result = await new PrunerService({}).pruneSkill({
+        const result = await createPruner({}).pruneSkill({
           name: 'codex-skill',
           targets: ['codex'],
           scope: 'global',
@@ -1137,7 +1147,7 @@ describe('PrunerService - Codex home resolution', () => {
     );
 
     await withEnv({ CODEX_HOME: undefined, HOME: isolatedHome }, async () => {
-      const result = await new PrunerService({}).pruneServer({
+      const result = await createPruner({}).pruneServer({
         name: 'codex-child',
         targets: ['codex'],
         scope: 'global',
@@ -1160,7 +1170,7 @@ describe('PrunerService - Codex home resolution', () => {
     const skillDir = await seedCodexSkill(path.join(home, '.codex'));
 
     await withEnv({ CODEX_HOME: decoyCodexHome }, async () => {
-      const result = await new PrunerService({ homeDir: home }).pruneSkill({
+      const result = await createPruner({ homeDir: home }).pruneSkill({
         name: 'codex-skill',
         targets: ['codex'],
         scope: 'global',
@@ -1190,7 +1200,7 @@ describe('PrunerService - Codex home resolution', () => {
     );
 
     await withEnv({ CODEX_HOME: codexHome, HOME: isolatedHome }, async () => {
-      const result = await new PrunerService({}).pruneServer({
+      const result = await createPruner({}).pruneServer({
         name: 'codex-child',
         targets: ['codex'],
         scope: 'global',
@@ -1234,7 +1244,7 @@ describe('PrunerService - client-local legacy target guard (#75)', () => {
     await writeFile(path.join(cursorSkill, 'SKILL.md'), '# Guarded\n', 'utf8');
     const audit = auditRecorder();
 
-    const result = await new PrunerService({
+    const result = await createPruner({
       homeDir: home,
       dataDir,
       legacyExtensionAudit: audit.sink,
@@ -1271,7 +1281,7 @@ describe('PrunerService - client-local legacy target guard (#75)', () => {
     await writeFile(path.join(cursorSkill, 'SKILL.md'), '# Guarded\n', 'utf8');
     const audit = auditRecorder();
 
-    const result = await new PrunerService({
+    const result = await createPruner({
       homeDir: home,
       dataDir,
       legacyExtensionAudit: audit.sink,
@@ -1306,7 +1316,7 @@ describe('PrunerService - client-local legacy target guard (#75)', () => {
     await writeFile(path.join(cursorSkill, 'SKILL.md'), '# Guarded\n', 'utf8');
     const audit = auditRecorder();
 
-    const result = await new PrunerService({
+    const result = await createPruner({
       homeDir: home,
       dataDir,
       legacyExtensionAudit: audit.sink,
@@ -1346,7 +1356,7 @@ describe('PrunerService - client-local legacy target guard (#75)', () => {
       'utf8',
     );
     const audit = auditRecorder();
-    const pruner = new PrunerService({
+    const pruner = createPruner({
       homeDir: home,
       dataDir,
       legacyExtensionAudit: audit.sink,
@@ -1405,7 +1415,7 @@ describe('PrunerService - client-local legacy target guard (#75)', () => {
     await seedCanonicalRegistry(dataDir, [canonicalEntry('skill', 'guarded-skill', 'a')]);
     const audit = auditRecorder();
 
-    const result = await new PrunerService({
+    const result = await createPruner({
       homeDir: home,
       dataDir,
       legacyExtensionAudit: audit.sink,
@@ -1420,6 +1430,30 @@ describe('PrunerService - client-local legacy target guard (#75)', () => {
     expect(audit.records).toEqual([]);
   });
 
+  it('refuses a confirmed client-local skill prune when no audit sink is configured', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-guard-no-audit-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const cursorSkill = path.join(home, '.cursor', 'skills', 'guarded-skill');
+    await mkdir(cursorSkill, { recursive: true });
+    await writeFile(path.join(cursorSkill, 'SKILL.md'), '# Guarded\n', 'utf8');
+
+    const result = await new PrunerService({ homeDir: home, dataDir }).pruneSkill({
+      name: 'guarded-skill',
+      targets: ['cursor'],
+      scope: 'global',
+      ...CLIENT_LOCAL,
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('INTERNAL_ERROR');
+      expect(result.error.message).toContain('provenance could not be recorded');
+    }
+    await expect(readFile(path.join(cursorSkill, 'SKILL.md'), 'utf8')).resolves.toBe('# Guarded\n');
+  });
+
   it('refuses a confirmed client-local skill prune when provenance cannot be recorded', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-guard-skill-audit-down-'));
     temporaryRoots.push(root);
@@ -1430,7 +1464,7 @@ describe('PrunerService - client-local legacy target guard (#75)', () => {
     await writeFile(path.join(cursorSkill, 'SKILL.md'), '# Guarded\n', 'utf8');
     const audit = auditRecorder(true);
 
-    const result = await new PrunerService({
+    const result = await createPruner({
       homeDir: home,
       dataDir,
       legacyExtensionAudit: audit.sink,
@@ -1460,7 +1494,7 @@ describe('PrunerService - client-local legacy target guard (#75)', () => {
     await writeFile(cursorConfig, original, 'utf8');
     const audit = auditRecorder(true);
 
-    const result = await new PrunerService({
+    const result = await createPruner({
       homeDir: home,
       dataDir,
       legacyExtensionAudit: audit.sink,

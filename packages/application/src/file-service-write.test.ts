@@ -358,7 +358,10 @@ describe('FileService writes', () => {
 
   it('requires explicit client-local scope plus human confirmation for the escape hatch', async () => {
     const workspace = await createWorkspace();
-    const service = new FileService(repository(workspace), undefined, undefined, { checkpointService: checkpointService() });
+    const service = new FileService(repository(workspace), undefined, undefined, {
+      checkpointService: checkpointService(),
+      legacyExtensionAudit: { async recordLegacyExtensionMutation(): Promise<void> {} },
+    });
     const target = path.join('.claude', 'skills', 'demo', 'SKILL.md');
 
     await expect(service.writeFile(actor, workspace.id, { path: target, content: 'local', extensionScope: 'client-local' }))
@@ -421,6 +424,19 @@ describe('FileService writes', () => {
 
     await expect(service.writeFile(actor, workspace.id, { path: target, content: 'local', userConfirmed: true }))
       .resolves.toMatchObject({ ok: false, error: { code: 'PERMISSION_DENIED' } });
+    await expect(service.writeFile(actor, workspace.id, {
+      path: target, content: 'local', extensionScope: 'client-local', userConfirmed: true,
+    })).resolves.toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
+    await expect(readFile(path.join(workspace.rootPath, target), 'utf8')).rejects.toThrow();
+  });
+
+  it('refuses client-local escape hatch without configured provenance sink', async () => {
+    const workspace = await createWorkspace();
+    const service = new FileService(repository(workspace), undefined, undefined, {
+      checkpointService: checkpointService(),
+    });
+    const target = path.join('.claude', 'skills', 'demo', 'SKILL.md');
+
     await expect(service.writeFile(actor, workspace.id, {
       path: target, content: 'local', extensionScope: 'client-local', userConfirmed: true,
     })).resolves.toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });

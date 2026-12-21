@@ -6,6 +6,13 @@ import { InstallerService, type InstallServerInput } from './index.js';
 
 const temporaryRoots: string[] = [];
 
+function createInstaller(options: ConstructorParameters<typeof InstallerService>[0] = {}): InstallerService {
+  return new InstallerService({
+    legacyExtensionAudit: { recordLegacyExtensionMutation: async (): Promise<void> => undefined },
+    ...options,
+  });
+}
+
 afterEach(async () => {
   await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
@@ -16,7 +23,7 @@ describe('Milestone 3 - Stress Test & Edge Case Ingestion Audit', () => {
       const root = await mkdtemp(path.join(os.tmpdir(), 'm3-proto-'));
       temporaryRoots.push(root);
       const home = path.join(root, 'home');
-      const installer = new InstallerService({ homeDir: home });
+      const installer = createInstaller({ homeDir: home });
 
       for (const dangerousName of ['constructor', '__proto__', 'prototype', 'CONSTRUCTOR']) {
         const result = await installer.installServer({
@@ -37,7 +44,7 @@ describe('Milestone 3 - Stress Test & Edge Case Ingestion Audit', () => {
       const root = await mkdtemp(path.join(os.tmpdir(), 'm3-targets-'));
       temporaryRoots.push(root);
       const home = path.join(root, 'home');
-      const installer = new InstallerService({ homeDir: home });
+      const installer = createInstaller({ homeDir: home });
 
       const serverRes = await installer.installServer({
         name: 'valid-server',
@@ -70,7 +77,7 @@ describe('Milestone 3 - Stress Test & Edge Case Ingestion Audit', () => {
       const root = await mkdtemp(path.join(os.tmpdir(), 'm3-urls-'));
       temporaryRoots.push(root);
       const home = path.join(root, 'home');
-      const installer = new InstallerService({ homeDir: home });
+      const installer = createInstaller({ homeDir: home });
 
       const dangerousUrls = [
         'javascript:alert(1)',
@@ -97,7 +104,7 @@ describe('Milestone 3 - Stress Test & Edge Case Ingestion Audit', () => {
       const root = await mkdtemp(path.join(os.tmpdir(), 'm3-self-'));
       temporaryRoots.push(root);
       const home = path.join(root, 'home');
-      const installer = new InstallerService({ homeDir: home });
+      const installer = createInstaller({ homeDir: home });
 
       const loopConfigs: InstallServerInput[] = [
         {
@@ -141,7 +148,7 @@ describe('Milestone 3 - Stress Test & Edge Case Ingestion Audit', () => {
       const home = path.join(root, 'home');
       await mkdir(home, { recursive: true });
 
-      const installer = new InstallerService({ homeDir: home });
+      const installer = createInstaller({ homeDir: home });
 
       // Run 20 concurrent install operations on Cursor mcp.json
       const count = 20;
@@ -200,7 +207,7 @@ describe('Milestone 3 - Stress Test & Edge Case Ingestion Audit', () => {
       `;
       await writeFile(path.join(cursorDir, 'mcp.json'), messyJsonc, 'utf8');
 
-      const installer = new InstallerService({ homeDir: home });
+      const installer = createInstaller({ homeDir: home });
       const res = await installer.installServer({
         name: 'new-server',
         transport: 'stdio',

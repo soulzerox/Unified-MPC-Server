@@ -15,6 +15,13 @@ import { DEFAULT_EXTENSIONS_SETTINGS } from './types.js';
 
 const CLIENT_LOCAL = { extensionScope: 'client-local', userConfirmed: true } as const;
 
+function createInstaller(options: ConstructorParameters<typeof InstallerService>[0] = {}): InstallerService {
+  return new InstallerService({
+    legacyExtensionAudit: { recordLegacyExtensionMutation: async (): Promise<void> => undefined },
+    ...options,
+  });
+}
+
 const temporaryRoots: string[] = [];
 const FIXTURE_REVISION = '0123456789abcdef0123456789abcdef01234567';
 
@@ -49,7 +56,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
     await mkdir(sourceDir, { recursive: true });
     await writeFile(path.join(sourceDir, 'SKILL.md'), '---\nname: parent-skill\ndescription: Parent-owned skill\n---\n# Parent Skill\n', 'utf8');
 
-    const result = await new InstallerService({ homeDir: home, dataDir }).installSkill({
+    const result = await createInstaller({ homeDir: home, dataDir }).installSkill({
       name: 'parent-skill',
       source: sourceDir,
       targets: ['unified-mpc' as never],
@@ -113,7 +120,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
     expect(activated.ok).toBe(true);
     if (!activated.ok) return;
 
-    const installed = await new InstallerService({ dataDir }).installSkill({
+    const installed = await createInstaller({ dataDir }).installSkill({
       name: 'beta',
       source: betaDir,
       targets: ['unified-mpc'],
@@ -154,7 +161,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
     );
     await symlink(realSource, linkedSource);
 
-    const installed = await new InstallerService({ homeDir: home, dataDir }).installSkill({
+    const installed = await createInstaller({ homeDir: home, dataDir }).installSkill({
       name: 'linked-skill',
       source: linkedSource,
       targets: ['unified-mpc', 'cline'],
@@ -175,7 +182,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
     // staged copy, so re-install used to short-circuit and keep the link.
     await rm(canonicalDir, { recursive: true, force: true });
     await symlink(realSource, canonicalDir);
-    const repaired = await new InstallerService({ homeDir: home, dataDir }).installSkill({
+    const repaired = await createInstaller({ homeDir: home, dataDir }).installSkill({
       name: 'linked-skill',
       source: linkedSource,
       targets: ['unified-mpc', 'cline'],
@@ -221,7 +228,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
     expect(fingerprint.ok).toBe(true);
     if (!fingerprint.ok) return;
 
-    const installer = new InstallerService({ homeDir: home, dataDir });
+    const installer = createInstaller({ homeDir: home, dataDir });
     const first = await installer.installSkill({
       name: 'persisted-skill',
       source: sourceDir,
@@ -291,7 +298,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
     await writeFile(outside, 'outside\n', 'utf8');
     await symlink(outside, path.join(replacementDir, 'unsafe-link'));
 
-    const installer = new InstallerService({ homeDir: home, dataDir });
+    const installer = createInstaller({ homeDir: home, dataDir });
     const installed = await installer.installSkill({
       name: 'rollback-skill',
       source: originalDir,
@@ -337,7 +344,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
       'utf8',
     );
 
-    const installer = new InstallerService({ homeDir: home, dataDir });
+    const installer = createInstaller({ homeDir: home, dataDir });
     const installed = await installer.installSkill({
       name: 'activation-skill',
       source: originalDir,
@@ -378,7 +385,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
       compatibility: { platforms: ['win32'] },
     }), 'utf8');
 
-    const result = await new InstallerService({
+    const result = await createInstaller({
       homeDir: home,
       dataDir,
       platform: 'linux',
@@ -411,7 +418,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
       compatibility: { platforms: ['linux'], requiresCommands: ['missing-tool'] },
     }), 'utf8');
 
-    const result = await new InstallerService({
+    const result = await createInstaller({
       homeDir: home,
       dataDir,
       platform: 'linux',
@@ -447,7 +454,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
       },
     }), 'utf8');
 
-    const result = await new InstallerService({
+    const result = await createInstaller({
       homeDir: home,
       dataDir,
       platform: 'linux',
@@ -471,7 +478,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
     await mkdir(fixture, { recursive: true });
     await writeFile(path.join(fixture, 'SKILL.md'), '---\nname: remote-skill\ndescription: Remote fixture\n---\n# Remote Skill\n', 'utf8');
 
-    const installer = new InstallerService({ homeDir: home, gitRunner: fixtureGitRunner(fixture) });
+    const installer = createInstaller({ homeDir: home, gitRunner: fixtureGitRunner(fixture) });
     const result = await installer.installSkill({
       name: 'remote-skill',
       source: 'https://github.com/example/remote-skill.git',
@@ -492,7 +499,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
     await writeFile(path.join(fixture, 'SKILL.md'), '---\nname: remote-skill\ndescription: Remote fixture\n---\n# Remote Skill\n', 'utf8');
     await writeFile(path.join(fixture, '.git', 'HEAD'), 'ref: refs/heads/main\n', 'utf8');
 
-    const result = await new InstallerService({ homeDir: home, gitRunner: fixtureGitRunner(fixture) }).installSkill({
+    const result = await createInstaller({ homeDir: home, gitRunner: fixtureGitRunner(fixture) }).installSkill({
       name: 'remote-skill',
       source: 'https://github.com/example/remote-skill.git',
       targets: ['cursor'],
@@ -515,7 +522,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
     await writeFile(outside, 'outside\n', 'utf8');
     await symlink(outside, path.join(fixture, 'outside-link'));
 
-    const result = await new InstallerService({ homeDir: home, gitRunner: fixtureGitRunner(fixture) }).installSkill({
+    const result = await createInstaller({ homeDir: home, gitRunner: fixtureGitRunner(fixture) }).installSkill({
       name: 'remote-skill',
       source: 'https://github.com/example/remote-skill.git',
       targets: ['cursor'],
@@ -537,7 +544,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
     await mkdir(home, { recursive: true });
     await mkdir(emptySource, { recursive: true });
 
-    const installer = new InstallerService({ homeDir: home });
+    const installer = createInstaller({ homeDir: home });
     const input: InstallSkillInput = {
       name: 'broken-skill',
       source: emptySource,
@@ -568,7 +575,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
     );
     await writeFile(path.join(sourceDir, 'helper.sh'), '#!/bin/bash\necho "hello"\n', 'utf8');
 
-    const installer = new InstallerService({ homeDir: home });
+    const installer = createInstaller({ homeDir: home });
     const result = await installer.installSkill({
       name: 'my-skill',
       source: sourceDir,
@@ -630,7 +637,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
       'utf8',
     );
 
-    const installer = new InstallerService({
+    const installer = createInstaller({
       homeDir: home,
       workspaceRoot: workspace,
     });
@@ -676,7 +683,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
     await writeFile(path.join(canonicalDir, 'SKILL.md'), skillMarkdown, 'utf8');
     await writeFile(path.join(duplicateDir, 'SKILL.md'), skillMarkdown, 'utf8');
 
-    const installer = new InstallerService({ dataDir });
+    const installer = createInstaller({ dataDir });
     const first = await installer.installSkill({
       name: 'ui-ux-pro-max',
       source: canonicalDir,
@@ -717,7 +724,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
       'utf8',
     );
 
-    const result = await new InstallerService({ dataDir }).installSkill({
+    const result = await createInstaller({ dataDir }).installSkill({
       name: 'legacy-alias',
       source: sourceDir,
       targets: ['unified-mpc'],
@@ -749,7 +756,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
       'utf8',
     );
 
-    const result = await new InstallerService({
+    const result = await createInstaller({
       homeDir: home,
       dataDir: path.join(root, 'data'),
     }).installSkill({
@@ -781,7 +788,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
     const home = path.join(root, 'home');
     const dataDir = path.join(root, 'data');
 
-    const result = await new InstallerService({ homeDir: home, dataDir }).installServer({
+    const result = await createInstaller({ homeDir: home, dataDir }).installServer({
       name: 'parent-child',
       transport: 'stdio',
       command: 'node',
@@ -816,7 +823,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
     expect(canonicalEntry.fingerprint).toMatch(/^[a-f0-9]{64}$/);
     expect(canonicalEntry.variantFingerprints).toEqual([canonicalEntry.fingerprint]);
 
-    const repeated = await new InstallerService({ homeDir: home, dataDir }).installServer({
+    const repeated = await createInstaller({ homeDir: home, dataDir }).installServer({
       name: 'parent-child',
       transport: 'stdio',
       command: 'node',
@@ -865,7 +872,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
     expect(activated.ok).toBe(true);
     if (!activated.ok) return;
 
-    const installed = await new InstallerService({ dataDir }).installServer({
+    const installed = await createInstaller({ dataDir }).installServer({
       name: 'beta',
       transport: 'stdio',
       command: 'node',
@@ -905,7 +912,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
     });
     await writeFile(canonicalRegistryFile, invalidRegistry, 'utf8');
 
-    const result = await new InstallerService({ homeDir: home, dataDir }).installServer({
+    const result = await createInstaller({ homeDir: home, dataDir }).installServer({
       name: 'blocked-child',
       transport: 'stdio',
       command: 'node',
@@ -934,7 +941,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
       compatibility: { platforms: ['win32'] },
     }), 'utf8');
 
-    const result = await new InstallerService({
+    const result = await createInstaller({
       homeDir: home,
       dataDir,
       gitRunner: fixtureGitRunner(fixture),
@@ -965,7 +972,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
     await writeFile(path.join(fixture, 'package.json'), JSON.stringify({ name: 'remote-mcp', bin: 'server.js' }), 'utf8');
     await writeFile(path.join(fixture, 'server.js'), '#!/usr/bin/env node\n', 'utf8');
 
-    const installer = new InstallerService({ homeDir: home, dataDir, gitRunner: fixtureGitRunner(fixture) });
+    const installer = createInstaller({ homeDir: home, dataDir, gitRunner: fixtureGitRunner(fixture) });
     const result = await installer.installServer({
       name: 'remote-mcp',
       transport: 'stdio',
@@ -1006,7 +1013,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
       },
     }), 'utf8');
 
-    const result = await new InstallerService({
+    const result = await createInstaller({
       homeDir: home,
       dataDir,
       gitRunner: fixtureGitRunner(fixture),
@@ -1074,7 +1081,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
 
     const install = async (revisionDigit: string, label: string, targets: readonly ('cursor' | 'unified-mpc')[]): ReturnType<InstallerService['installServer']> => {
       await writeFile(path.join(fixture, 'server.js'), `#!/usr/bin/env node\nconsole.log(${JSON.stringify(label)})\n`, 'utf8');
-      return new InstallerService({
+      return createInstaller({
         homeDir: home,
         dataDir,
         gitRunner: fixtureGitRunner(fixture, revisionDigit.repeat(40)),
@@ -1120,7 +1127,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
     }), 'utf8');
     await writeFile(path.join(fixture, 'server.js'), '#!/usr/bin/env node\n', 'utf8');
 
-    const result = await new InstallerService({ homeDir: home, gitRunner: fixtureGitRunner(fixture) }).installServer({
+    const result = await createInstaller({ homeDir: home, gitRunner: fixtureGitRunner(fixture) }).installServer({
       name: 'remote-mcp',
       transport: 'stdio',
       source: 'https://github.com/example/remote-mcp.git',
@@ -1136,7 +1143,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
   });
 
   it('rejects self-aggregation attempts to install unified-mpc', async () => {
-    const installer = new InstallerService();
+    const installer = createInstaller();
     const result = await installer.installServer({
       name: 'unified-mpc',
       transport: 'stdio',
@@ -1153,7 +1160,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
   });
 
   it('rejects unsupported targets instead of reporting a no-op success', async () => {
-    const installer = new InstallerService({ homeDir: '/tmp/unified-mpc-installer-test' });
+    const installer = createInstaller({ homeDir: '/tmp/unified-mpc-installer-test' });
     const result = await installer.installServer({
       name: 'fixture',
       transport: 'stdio',
@@ -1170,7 +1177,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
   });
 
   it('rejects stdio server when command is missing', async () => {
-    const installer = new InstallerService();
+    const installer = createInstaller();
     const result = await installer.installServer({
       name: 'broken-server',
       transport: 'stdio',
@@ -1186,7 +1193,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
   });
 
   it('rejects invalid server identifiers, transports, and scopes at runtime', async () => {
-    const installer = new InstallerService();
+    const installer = createInstaller();
     const cases = [
       { name: 'bad/name', transport: 'stdio', command: 'node', targets: ['cursor'] },
       { name: 'fixture', transport: 'ws', url: 'https://example.com', targets: ['cursor'] },
@@ -1208,7 +1215,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
     const configFile = path.join(cursorDir, 'mcp.json');
     await writeFile(configFile, '{ malformed', 'utf8');
 
-    const result = await new InstallerService({ homeDir: home }).installServer({
+    const result = await createInstaller({ homeDir: home }).installServer({
       name: 'fixture', transport: 'stdio', command: 'node', targets: ['cursor'], scope: 'global',
       ...CLIENT_LOCAL,
     });
@@ -1226,7 +1233,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
     await writeFile(claudeFile, '{ malformed', 'utf8');
 
     const cursorFile = path.join(home, '.cursor', 'mcp.json');
-    const result = await new InstallerService({ homeDir: home, appDataDir: appData }).installServer({
+    const result = await createInstaller({ homeDir: home, appDataDir: appData }).installServer({
       name: 'rollback-server',
       transport: 'stdio',
       command: 'node',
@@ -1254,7 +1261,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
       mcpServers: { 'existing-server': { command: 'existing-bin' } },
     }), 'utf8');
 
-    const installer = new InstallerService({
+    const installer = createInstaller({
       homeDir: home,
       appDataDir: appData,
     });
@@ -1314,7 +1321,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
     await mkdir(home, { recursive: true });
     await mkdir(workspace, { recursive: true });
 
-    const installer = new InstallerService({
+    const installer = createInstaller({
       homeDir: home,
       workspaceRoot: workspace,
     });
@@ -1394,7 +1401,7 @@ describe('InstallerService - Codex home resolution', () => {
     const source = await writeCodexSkillSource(root);
 
     await withEnv({ CODEX_HOME: codexHome, HOME: isolatedHome }, async () => {
-      const result = await new InstallerService({ dataDir }).installSkill({
+      const result = await createInstaller({ dataDir }).installSkill({
         name: 'codex-skill',
         source,
         targets: ['codex'],
@@ -1420,7 +1427,7 @@ describe('InstallerService - Codex home resolution', () => {
     const source = await writeCodexSkillSource(root);
 
     await withEnv({ CODEX_HOME: undefined, HOME: isolatedHome }, async () => {
-      const result = await new InstallerService({ dataDir }).installSkill({
+      const result = await createInstaller({ dataDir }).installSkill({
         name: 'codex-skill',
         source,
         targets: ['codex'],
@@ -1445,7 +1452,7 @@ describe('InstallerService - Codex home resolution', () => {
 
     for (const configured of ['', '   ']) {
       await withEnv({ CODEX_HOME: configured, HOME: isolatedHome }, async () => {
-        const result = await new InstallerService({ dataDir }).installSkill({
+        const result = await createInstaller({ dataDir }).installSkill({
           name: 'codex-skill',
           source,
           targets: ['codex'],
@@ -1467,7 +1474,7 @@ describe('InstallerService - Codex home resolution', () => {
     const isolatedHome = path.join(root, 'isolated-home');
 
     await withEnv({ CODEX_HOME: undefined, HOME: isolatedHome }, async () => {
-      const result = await new InstallerService({ dataDir }).installServer({
+      const result = await createInstaller({ dataDir }).installServer({
         name: 'codex-child',
         transport: 'stdio',
         command: 'node',
@@ -1493,7 +1500,7 @@ describe('InstallerService - Codex home resolution', () => {
     const source = await writeCodexSkillSource(root);
 
     await withEnv({ CODEX_HOME: decoyCodexHome }, async () => {
-      const result = await new InstallerService({ homeDir: home, dataDir }).installSkill({
+      const result = await createInstaller({ homeDir: home, dataDir }).installSkill({
         name: 'codex-skill',
         source,
         targets: ['codex'],
@@ -1516,7 +1523,7 @@ describe('InstallerService - Codex home resolution', () => {
     const isolatedHome = path.join(root, 'isolated-home');
 
     await withEnv({ CODEX_HOME: codexHome, HOME: isolatedHome }, async () => {
-      const result = await new InstallerService({ dataDir }).installServer({
+      const result = await createInstaller({ dataDir }).installServer({
         name: 'codex-child',
         transport: 'stdio',
         command: 'node',
@@ -1555,7 +1562,7 @@ describe('InstallerService - provenance activation gate (#138 phase 4)', () => {
     const dataDir = path.join(root, 'data');
     const sourceDir = await skillSource(root);
 
-    const result = await new InstallerService({
+    const result = await createInstaller({
       homeDir: home,
       dataDir,
       provenancePolicy: { trustedSigners: [], allowUnsignedSourceIds: [] },
@@ -1576,7 +1583,7 @@ describe('InstallerService - provenance activation gate (#138 phase 4)', () => {
     const sourceDir = await skillSource(root);
     const { realpath } = await import('node:fs/promises');
 
-    const result = await new InstallerService({
+    const result = await createInstaller({
       dataDir,
       provenancePolicy: { trustedSigners: [], allowUnsignedSourceIds: [await realpath(sourceDir)] },
     }).installSkill({ name: 'gated-skill', source: sourceDir, targets: ['unified-mpc'] });
@@ -1594,7 +1601,7 @@ describe('InstallerService - provenance activation gate (#138 phase 4)', () => {
     const seenHashes: string[] = [];
     const policy = { trustedSigners: ['signer:ci'], allowUnsignedSourceIds: [await import('node:fs/promises').then((fs) => fs.realpath(sourceDir))] };
 
-    const verified = await new InstallerService({
+    const verified = await createInstaller({
       dataDir,
       provenancePolicy: policy,
       provenanceSignerIdentity: 'signer:ci',
@@ -1607,7 +1614,7 @@ describe('InstallerService - provenance activation gate (#138 phase 4)', () => {
     expect(seenHashes).toHaveLength(1);
     expect(seenHashes[0]).toMatch(/^sha256:[0-9a-f]{64}$/);
 
-    const failed = await new InstallerService({
+    const failed = await createInstaller({
       dataDir: path.join(root, 'data-failed'),
       provenancePolicy: policy,
       provenanceSignerIdentity: 'signer:ci',
@@ -1616,7 +1623,7 @@ describe('InstallerService - provenance activation gate (#138 phase 4)', () => {
     expect(failed.ok).toBe(false);
     if (!failed.ok) expect(failed.error.message).toContain('verification-failed');
 
-    const throwing = await new InstallerService({
+    const throwing = await createInstaller({
       dataDir: path.join(root, 'data-throwing'),
       provenancePolicy: policy,
       provenanceVerifier: (): string => {
@@ -1635,7 +1642,7 @@ describe('InstallerService - provenance activation gate (#138 phase 4)', () => {
     temporaryRoots.push(root);
     const dataDir = path.join(root, 'data');
 
-    const denied = await new InstallerService({
+    const denied = await createInstaller({
       dataDir,
       provenancePolicy: { trustedSigners: [], allowUnsignedSourceIds: [] },
     }).installServer({
@@ -1649,7 +1656,7 @@ describe('InstallerService - provenance activation gate (#138 phase 4)', () => {
     if (!denied.ok) expect(denied.error.code).toBe('PERMISSION_DENIED');
     await expect(readFile(path.join(dataDir, 'extensions', 'mcp', 'registry.json'), 'utf8')).rejects.toThrow();
 
-    const allowed = await new InstallerService({
+    const allowed = await createInstaller({
       dataDir,
       provenancePolicy: { trustedSigners: [], allowUnsignedSourceIds: ['unified-mpc:mcp_install'] },
     }).installServer({
@@ -1699,7 +1706,7 @@ describe('InstallerService - client-local legacy target guard (#75)', () => {
     const sourceDir = await guardedSkillSource(root);
     const audit = auditRecorder();
 
-    const result = await new InstallerService({
+    const result = await createInstaller({
       homeDir: home,
       dataDir,
       legacyExtensionAudit: audit.sink,
@@ -1732,7 +1739,7 @@ describe('InstallerService - client-local legacy target guard (#75)', () => {
     const sourceDir = await guardedSkillSource(root);
     const audit = auditRecorder();
 
-    const result = await new InstallerService({
+    const result = await createInstaller({
       homeDir: home,
       dataDir,
       legacyExtensionAudit: audit.sink,
@@ -1765,7 +1772,7 @@ describe('InstallerService - client-local legacy target guard (#75)', () => {
     const sourceDir = await guardedSkillSource(root);
     const appDataDir = path.join(root, 'appdata');
     const audit = auditRecorder();
-    const installer = new InstallerService({
+    const installer = createInstaller({
       homeDir: home,
       appDataDir,
       dataDir,
@@ -1823,7 +1830,7 @@ describe('InstallerService - client-local legacy target guard (#75)', () => {
     const sourceDir = await guardedSkillSource(root);
     const audit = auditRecorder();
 
-    const result = await new InstallerService({
+    const result = await createInstaller({
       homeDir: home,
       dataDir,
       legacyExtensionAudit: audit.sink,
@@ -1841,11 +1848,33 @@ describe('InstallerService - client-local legacy target guard (#75)', () => {
     const sourceDir = await guardedSkillSource(root);
     const audit = auditRecorder(true);
 
-    const result = await new InstallerService({
+    const result = await createInstaller({
       homeDir: home,
       dataDir,
       legacyExtensionAudit: audit.sink,
     }).installSkill({
+      name: 'guarded-skill',
+      source: sourceDir,
+      targets: ['cursor'],
+      ...CLIENT_LOCAL,
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('INTERNAL_ERROR');
+      expect(result.error.message).toContain('provenance could not be recorded');
+    }
+    await expect(readFile(path.join(home, '.cursor', 'skills', 'guarded-skill', 'SKILL.md'), 'utf8')).rejects.toThrow();
+  });
+
+  it('refuses a confirmed client-local install when no audit sink is configured', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'installer-guard-no-audit-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const sourceDir = await guardedSkillSource(root);
+
+    const result = await new InstallerService({ homeDir: home, dataDir }).installSkill({
       name: 'guarded-skill',
       source: sourceDir,
       targets: ['cursor'],
@@ -1867,7 +1896,7 @@ describe('InstallerService - client-local legacy target guard (#75)', () => {
     const dataDir = path.join(root, 'data');
     const audit = auditRecorder();
 
-    const result = await new InstallerService({
+    const result = await createInstaller({
       homeDir: home,
       dataDir,
       legacyExtensionAudit: audit.sink,
@@ -1902,7 +1931,7 @@ describe('InstallerService - client-local legacy target guard (#75)', () => {
     const dataDir = path.join(root, 'data');
     const audit = auditRecorder(true);
 
-    const result = await new InstallerService({
+    const result = await createInstaller({
       homeDir: home,
       dataDir,
       legacyExtensionAudit: audit.sink,
@@ -1930,7 +1959,7 @@ describe('InstallerService - client-local legacy target guard (#75)', () => {
     const dataDir = path.join(root, 'data');
     let gitCalls = 0;
 
-    const result = await new InstallerService({
+    const result = await createInstaller({
       homeDir: home,
       dataDir,
       gitRunner: {

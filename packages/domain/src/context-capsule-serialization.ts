@@ -22,9 +22,10 @@ import {
  * JSON records for a lifecycle store and a lease registry — each serializes
  * to one sorted, versioned envelope and parses back through the same
  * `put()` / `acquire()` validation and capacity ceiling, so a rebuilt object
- * carries exactly the invariants the live one enforced. Text only: durable
- * persistence (file/object store writes) stays broker wiring, never faked
- * here.
+ * carries exactly the invariants the live one enforced. A combined broker
+ * snapshot packs both envelopes into one record for atomic restart rebuild;
+ * text only, durable persistence (file/object store writes) stays broker
+ * wiring, never faked here.
  *
  * Strict at both boundaries:
  * - serialize validates first (shared capsule validator plus the enum /
@@ -88,6 +89,13 @@ export function parseContextCapsuleStore(
   if (record['schemaVersion'] !== 1) throw new TypeError('capsule store schemaVersion must be 1');
   const records = record['capsules'];
   if (!Array.isArray(records)) throw new TypeError('capsule store capsules must be an array');
+  return rebuildCapsuleStore(records, options);
+}
+
+function rebuildCapsuleStore(
+  records: readonly unknown[],
+  options: ContextCapsuleStoreOptions,
+): ContextCapsuleStore {
   const store = new ContextCapsuleStore(options);
   if (records.length > storeCapacity(options)) {
     throw new RangeError('capsule store record count exceeds the rebuilt store capacity');
@@ -126,6 +134,13 @@ export function parseContextLeaseRegistry(
   if (record['schemaVersion'] !== 1) throw new TypeError('lease registry schemaVersion must be 1');
   const records = record['leases'];
   if (!Array.isArray(records)) throw new TypeError('lease registry leases must be an array');
+  return rebuildLeaseRegistry(records, options);
+}
+
+function rebuildLeaseRegistry(
+  records: readonly unknown[],
+  options: ContextLeaseRegistryOptions,
+): ContextLeaseRegistry {
   const registry = new ContextLeaseRegistry(options);
   if (records.length > (options.maxLeases ?? DEFAULT_MAX_CONTEXT_LEASES)) {
     throw new RangeError('lease registry record count exceeds the rebuilt registry capacity');
@@ -138,6 +153,49 @@ export function parseContextLeaseRegistry(
     registry.acquire(lease);
   }
   return registry;
+}
+
+export interface ContextBrokerSnapshot {
+  readonly capsules: ContextCapsuleStore;
+  readonly leases: ContextLeaseRegistry;
+}
+
+export interface ContextBrokerSnapshotOptions {
+  readonly capsules?: ContextCapsuleStoreOptions;
+  readonly leases?: ContextLeaseRegistryOptions;
+}
+
+/**
+ * One atomic restart payload for both broker stores, sorted by id inside each
+ * section. Parsing rebuilds both through the shared validators and capacity
+ * ceilings, so a snapshot never restores a capsule or lease the live stores
+ * would refuse.
+ */
+export function serializeContextBrokerSnapshot(snapshot: ContextBrokerSnapshot): string {
+  const capsules = snapshot.capsules.list().map((capsule) => parseCapsuleRecord(toRecord(capsule)));
+  const leases = snapshot.leases.list().map((lease) => parseLeaseRecord(toLeaseRecord(lease)));
+  return JSON.stringify({ schemaVersion: 1, capsules, leases });
+}
+
+export function parseContextBrokerSnapshot(
+  text: string,
+  options: ContextBrokerSnapshotOptions = {},
+): ContextBrokerSnapshot {
+  const envelope = parseJson(text);
+  if (envelope === null || typeof envelope !== 'object' || Array.isArray(envelope)) {
+    throw new TypeError('context broker snapshot envelope must be an object');
+  }
+  const record = envelope as Record<string, unknown>;
+  requireExactKeys(record, new Set(['schemaVersion', 'capsules', 'leases']), 'context broker snapshot envelope');
+  if (record['schemaVersion'] !== 1) throw new TypeError('context broker snapshot schemaVersion must be 1');
+  const capsuleRecords = record['capsules'];
+  if (!Array.isArray(capsuleRecords)) throw new TypeError('context broker snapshot capsules must be an array');
+  const leaseRecords = record['leases'];
+  if (!Array.isArray(leaseRecords)) throw new TypeError('context broker snapshot leases must be an array');
+  return {
+    capsules: rebuildCapsuleStore(capsuleRecords, options.capsules ?? {}),
+    leases: rebuildLeaseRegistry(leaseRecords, options.leases ?? {}),
+  };
 }
 
 function parseJson(text: string): unknown {

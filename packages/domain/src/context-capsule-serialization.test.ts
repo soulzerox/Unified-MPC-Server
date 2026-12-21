@@ -6,9 +6,11 @@ import {
 } from './context-capsule.js';
 import { ContextCapsuleStore, ContextLeaseRegistry, type ContextLease } from './context-capsule-store.js';
 import {
+  parseContextBrokerSnapshot,
   parseContextCapsule,
   parseContextCapsuleStore,
   parseContextLeaseRegistry,
+  serializeContextBrokerSnapshot,
   serializeContextCapsule,
   serializeContextCapsuleStore,
   serializeContextLeaseRegistry,
@@ -250,5 +252,70 @@ describe('context lease registry serialization (#143 restart rebuild)', () => {
       .toThrow(/capsuleIds/);
     expect(() => new ContextLeaseRegistry().acquire(lease('lease-a', { evidenceRefIds: [42 as never] })))
       .toThrow(/evidenceRefIds/);
+  });
+});
+
+describe('context broker snapshot serialization (#143 atomic restart rebuild)', () => {
+  it('round-trips capsules and leases together in one sorted envelope', () => {
+    const capsules = new ContextCapsuleStore();
+    capsules.put(child);
+    capsules.put(parent);
+    const leases = new ContextLeaseRegistry();
+    leases.acquire(lease('lease-b', { expiresAtMs: 2_000, capsuleIds: ['cap-b', 'cap-a'], evidenceRefIds: [] }));
+    leases.acquire(lease('lease-renewed', { expiresAtMs: 2_000 }));
+    leases.renew('lease-renewed', 'owner-lease-renewed', 5_000, 1_500);
+    leases.acquire(lease('lease-open'));
+    const text = serializeContextBrokerSnapshot({ capsules, leases });
+    const doc = JSON.parse(text) as {
+      capsules: { capsuleId: string }[];
+      leases: { leaseId: string }[];
+    };
+    expect(doc.capsules.map((c) => c.capsuleId)).toEqual(['cap-child', 'cap-parent']);
+    expect(doc.leases.map((l) => l.leaseId)).toEqual(['lease-b', 'lease-open', 'lease-renewed']);
+    const rebuilt = parseContextBrokerSnapshot(text);
+    expect(rebuilt.capsules.list()).toEqual(capsules.list());
+    expect(rebuilt.leases.list()).toEqual(leases.list());
+    expect(rebuilt.capsules.lineage('cap-child')?.map((c) => c.capsuleId)).toEqual(['cap-parent', 'cap-child']);
+    expect(rebuilt.leases.activeLeases(4_000)).toEqual(leases.activeLeases(4_000));
+    expect(serializeContextBrokerSnapshot(rebuilt)).toBe(text);
+  });
+
+  it('refuses malformed snapshot envelopes and drift', () => {
+    const snapshot = {
+      capsules: new ContextCapsuleStore(),
+      leases: new ContextLeaseRegistry(),
+    };
+    const empty = JSON.parse(serializeContextBrokerSnapshot(snapshot)) as Record<string, unknown>;
+    expect(() => parseContextBrokerSnapshot('{nope')).toThrow();
+    expect(() => parseContextBrokerSnapshot('[]')).toThrow();
+    expect(() => parseContextBrokerSnapshot('null')).toThrow();
+    expect(() => parseContextBrokerSnapshot(JSON.stringify({ ...empty, schemaVersion: 2 }))).toThrow(/schemaVersion/);
+    expect(() => parseContextBrokerSnapshot(JSON.stringify({ ...empty, extra: 1 }))).toThrow(/unknown/);
+    expect(() => parseContextBrokerSnapshot(JSON.stringify({ schemaVersion: 1, capsules: {}, leases: [] }))).toThrow();
+    expect(() => parseContextBrokerSnapshot(JSON.stringify({ schemaVersion: 1, capsules: [], leases: 'no' }))).toThrow();
+    expect(() => parseContextBrokerSnapshot('{"schemaVersion":1,"capsules":[1],"leases":[]}')).toThrow();
+  });
+
+  it('refuses duplicates and over-capacity rebuilds in either section', () => {
+    const capsules = new ContextCapsuleStore();
+    capsules.put(parent);
+    const leases = new ContextLeaseRegistry();
+    leases.acquire(lease('lease-a'));
+    const text = serializeContextBrokerSnapshot({ capsules, leases });
+    const doc = JSON.parse(text) as { capsules: unknown[]; leases: unknown[] };
+    expect(() => parseContextBrokerSnapshot(JSON.stringify({
+      schemaVersion: 1, capsules: [...doc.capsules, ...doc.capsules], leases: doc.leases,
+    }))).toThrow(/duplicate capsule/);
+    expect(() => parseContextBrokerSnapshot(JSON.stringify({
+      schemaVersion: 1, capsules: doc.capsules, leases: [...doc.leases, ...doc.leases],
+    }))).toThrow(/duplicate lease/);
+    expect(() => parseContextBrokerSnapshot(text, { capsules: { maxCapsules: 0 } })).toThrow();
+    expect(() => parseContextBrokerSnapshot(text, { leases: { maxLeases: 0 } })).toThrow();
+    expect(() => parseContextBrokerSnapshot(text, { capsules: { maxCapsules: 1 }, leases: { maxLeases: 1 } })).not.toThrow();
+    capsules.put(child);
+    leases.acquire(lease('lease-b'));
+    const bigger = serializeContextBrokerSnapshot({ capsules, leases });
+    expect(() => parseContextBrokerSnapshot(bigger, { capsules: { maxCapsules: 1 } })).toThrow(/exceeds/);
+    expect(() => parseContextBrokerSnapshot(bigger, { leases: { maxLeases: 1 } })).toThrow(/exceeds/);
   });
 });

@@ -222,9 +222,6 @@ importers:
       '@unified-mpc/git':
         specifier: workspace:*
         version: link:../git
-      '@unified-mpc/shared':
-        specifier: workspace:*
-        version: link:../shared
 
   packages/filesystem:
     dependencies:

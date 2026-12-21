@@ -15,7 +15,6 @@
   "dependencies": {
     "@unified-mpc/domain": "workspace:*",
     "@unified-mpc/git": "workspace:*",
-    "@unified-mpc/shared": "workspace:*",
     "@modelcontextprotocol/client": "2.0.0"
   },
   "scripts": {

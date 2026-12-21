@@ -1867,11 +1867,13 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
     }).installServer(input),
     pruneSkill: async (input: PruneSkillInput): Promise<Result<PruneSkillResult>> => new PrunerService({
       dataDir: resolveDataPathFromShared(),
+      settings: getAuditSettings(),
       legacyExtensionAudit: getAuditService(),
       legacyExtensionActor: { clientId: 'cli', clientName: 'unified-mpc-cli' },
     }).pruneSkill(input),
     pruneServer: async (input: PruneServerInput): Promise<Result<PruneServerResult>> => new PrunerService({
       dataDir: resolveDataPathFromShared(),
+      settings: getAuditSettings(),
       legacyExtensionAudit: getAuditService(),
       legacyExtensionActor: { clientId: 'cli', clientName: 'unified-mpc-cli' },
     }).pruneServer(input),

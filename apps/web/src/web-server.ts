@@ -1782,7 +1782,7 @@ export class ControlPlaneServer {
   }
 
   private currentPruner(): PrunerService {
-    return this.prunerOverride ?? new PrunerService({ dataDir: this.dataDir });
+    return this.prunerOverride ?? new PrunerService({ dataDir: this.dataDir, settings: this.extensionsSettings() });
   }
 
   private async policySnapshot(): Promise<RuntimePolicySnapshot> {

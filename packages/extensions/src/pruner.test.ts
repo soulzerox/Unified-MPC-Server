@@ -246,6 +246,33 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
     await expect(stat(workspaceClaude)).resolves.toBeDefined();
   });
 
+  it('ignores a blank workspaceRoot when reporting legacy Skill duplicates', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-blank-workspace-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const canonicalSkill = path.join(dataDir, 'extensions', 'skills', 'blank-skill');
+    const globalClaude = path.join(home, '.claude', 'skills', 'blank-skill');
+    for (const dir of [canonicalSkill, globalClaude]) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'SKILL.md'), '# Blank Skill\n', 'utf8');
+    }
+    await seedCanonicalRegistry(dataDir, [canonicalEntry('skill', 'blank-skill', 'e')]);
+
+    const result = await new PrunerService({ homeDir: home, dataDir }).pruneSkill({
+      name: 'blank-skill',
+      targets: ['unified-mpc'],
+      scope: 'global',
+      workspaceRoot: '   ',
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.legacyDuplicates).toEqual([
+      { target: 'claude', scope: 'global', path: globalClaude },
+    ]);
+  });
+
   it('rejects a canonical Skill directory reached through a symlink', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-canonical-skill-symlink-'));
     temporaryRoots.push(root);

@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { LegacyExtensionMutationAuditInput } from '@unified-mpc/audit';
 import { permissionProfiles, type PermissionProfile, type PermissionProfileName } from '@unified-mpc/permissions';
 import type { Checkpoint, CheckpointRepository, Workspace, WorkspaceRepository } from '@unified-mpc/workspace';
 import { CheckpointService } from './checkpoint-service.js';
@@ -161,6 +162,42 @@ describe('CheckpointService', () => {
       profile: permissionProfiles.full, userConfirmed: true, extensionScope: 'client-local',
     })).resolves.toMatchObject({ ok: true });
     await expect(readFile(target, 'utf8')).resolves.toBe('before');
+  });
+
+  it('records checkpoint restore escape-hatch provenance through the audit sink', async () => {
+    const { workspace, checkpoints } = await setup();
+    const skillDir = path.join(workspace.rootPath, '.claude', 'skills', 'demo');
+    await mkdir(skillDir, { recursive: true });
+    const target = path.join(skillDir, 'SKILL.md');
+    await writeFile(target, 'before', 'utf8');
+    const events: LegacyExtensionMutationAuditInput[] = [];
+    const service = new CheckpointService(workspaces(workspace), checkpoints, {
+      legacyExtensionAudit: {
+        async recordLegacyExtensionMutation(input): Promise<void> { events.push(input); },
+      },
+    });
+    const actor = { clientId: 'client-1', clientName: 'test' };
+    const created = await service.createForFiles(actor, workspace.id, [path.join('.claude', 'skills', 'demo', 'SKILL.md')]);
+    if (!created.ok) throw new Error('checkpoint creation failed');
+
+    await expect(service.restore(actor, workspace.id, created.value.id, {
+      profile: permissionProfiles.full, userConfirmed: true,
+    })).resolves.toMatchObject({ ok: false, error: { code: 'PERMISSION_DENIED' } });
+    await expect(service.restore(actor, workspace.id, created.value.id, {
+      profile: permissionProfiles.full, userConfirmed: true, extensionScope: 'client-local',
+    })).resolves.toMatchObject({ ok: true });
+
+    expect(events).toMatchObject([
+      {
+        workspaceId: workspace.id, extensionKind: 'skill', client: 'claude', operation: 'install',
+        requestedPath: path.join('.claude', 'skills', 'demo', 'SKILL.md'),
+        canonicalOperation: 'extensions.skill.install', outcome: 'blocked', resultCode: 'PERMISSION_DENIED',
+      },
+      {
+        workspaceId: workspace.id, extensionScope: 'client-local', userConfirmed: true,
+        outcome: 'client_local_allowed', resultCode: 'OK',
+      },
+    ]);
   });
 
   it('rejects a checkpoint path that no longer resolves inside the workspace', async () => {

@@ -861,6 +861,7 @@ export function createStdioMcpRuntime(
   const checkpointService = new CheckpointService(workspaceRepository, checkpointRepository, {
     profile: activeProfile,
     platform: process.platform,
+    legacyExtensionAudit: auditService,
   });
   const pathGuard = new WorkspacePathGuard(new SecretPolicy(), { unrestricted: effectiveUnrestricted, trustedWorkspaceAccess: !strictRoots });
   const fileService = new FileService(workspaceRepository, pathGuard, undefined, {
@@ -872,6 +873,7 @@ export function createStdioMcpRuntime(
     protectCriticalFiles: (): boolean => !fullBypassAllProvider() && destructivePolicyProvider().protectCriticalFiles,
     recoverableDelete: (): boolean => destructivePolicyProvider().recoverableDelete,
     recoveryTrashRoot: path.join(dataPath, 'recovery-trash'),
+    legacyExtensionAudit: auditService,
   });
   const fileRecoveryReady = fileService.reconcileRecoveryItemsForWorkspace(workspace).then((result) => {
     if (!result.ok) throw new Error(result.error.message);

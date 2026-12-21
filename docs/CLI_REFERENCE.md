@@ -957,10 +957,10 @@ use --json for the full inventory, including identical and unique names
 ### `unified-mpc mcp audit [--json]`
 
 Read-only comparison of every legacy MCP client config this host can discover
-against the canonical MCP registry. Discovery normally collapses one server
-name to its winning source; the audit turns that off so a legacy copy that
-bypasses Unified is reported instead of hidden. Nothing is imported, pruned or
-rewritten.
+against the canonical MCP registry, including Codex global/workspace `mcp.json`
+targets. Discovery normally collapses one server name to its winning source;
+the audit turns that off so a legacy copy that bypasses Unified is reported
+instead of hidden. Nothing is imported, pruned or rewritten.
 
 ```bash
 $ unified-mpc mcp audit

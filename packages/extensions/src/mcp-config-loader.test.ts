@@ -201,6 +201,42 @@ describe('McpConfigLoader', () => {
     expect(servers.find((server) => server.name === 'settings-child')).not.toHaveProperty('configPath');
   });
 
+  it('loads Codex global and workspace MCP configs only when opted in', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-codex-opt-in-'));
+    temporaryRoots.push(home);
+    const workspace = path.join(home, 'workspace');
+    const codexGlobal = path.join(home, '.codex', 'mcp.json');
+    const codexWorkspace = path.join(workspace, '.codex', 'mcp.json');
+    await mkdir(path.dirname(codexGlobal), { recursive: true });
+    await mkdir(path.dirname(codexWorkspace), { recursive: true });
+    await writeFile(codexGlobal, JSON.stringify({
+      mcpServers: { 'codex-global-child': { command: 'node' } },
+    }), 'utf8');
+    await writeFile(codexWorkspace, JSON.stringify({
+      mcp: { 'codex-workspace-child': { command: 'node' } },
+    }), 'utf8');
+    const options = {
+      homeDir: home,
+      appDataDir: path.join(home, 'appdata'),
+      workspaceRoot: workspace,
+      settings: DEFAULT_EXTENSIONS_SETTINGS,
+      env: {},
+    };
+
+    const defaultServers = await new McpConfigLoader(options).discover();
+    expect(defaultServers.some((server) => server.name.startsWith('codex-'))).toBe(false);
+
+    const servers = await new McpConfigLoader({ ...options, includeCodex: true }).discover();
+    expect(servers.find((server) => server.name === 'codex-global-child')).toEqual(expect.objectContaining({
+      source: 'codex',
+      configPath: codexGlobal,
+    }));
+    expect(servers.find((server) => server.name === 'codex-workspace-child')).toEqual(expect.objectContaining({
+      source: 'workspace-codex',
+      configPath: codexWorkspace,
+    }));
+  });
+
   it('lets explicit unified-mpc settings override the same server discovered from Cursor', async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-override-'));
     temporaryRoots.push(home);

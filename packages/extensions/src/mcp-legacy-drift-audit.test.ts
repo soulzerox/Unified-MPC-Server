@@ -257,6 +257,64 @@ describe('McpLegacyDriftAuditService', () => {
     });
   });
 
+  it('includes Codex global and workspace configs in legacy drift detection', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-drift-audit-codex-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const workspace = path.join(root, 'workspace');
+    const dataDir = path.join(root, 'data');
+    const sharedFingerprint = fingerprintExternalMcpValue({ command: 'node', args: ['shared.js'] });
+    await writeRegistry(dataDir, [entry('shared', sharedFingerprint)]);
+    const codexGlobal = path.join(home, '.codex', 'mcp.json');
+    const codexWorkspace = path.join(workspace, '.codex', 'mcp.json');
+    await mkdir(path.dirname(codexGlobal), { recursive: true });
+    await mkdir(path.dirname(codexWorkspace), { recursive: true });
+    await writeFile(codexGlobal, JSON.stringify({
+      mcpServers: { shared: { command: 'node', args: ['shared.js'] } },
+    }), 'utf8');
+    await writeFile(codexWorkspace, JSON.stringify({
+      mcp: {
+        shared: { command: 'node', args: ['drifted.js'] },
+        'codex-only': { command: 'node' },
+      },
+    }), 'utf8');
+
+    const audit = await new McpLegacyDriftAuditService({
+      dataDir,
+      homeDir: home,
+      appDataDir: path.join(home, 'appdata'),
+      workspaceRoot: workspace,
+      settings: DEFAULT_EXTENSIONS_SETTINGS,
+      env: {},
+    }).audit();
+
+    expect(audit.ok).toBe(true);
+    if (!audit.ok) return;
+    expect(audit.value.sources).toEqual([
+      { source: 'codex', servers: 1 },
+      { source: 'workspace-codex', servers: 2 },
+    ]);
+    const byName = new Map(audit.value.names.map((name) => [name.name, name]));
+    expect(byName.get('shared')).toMatchObject({
+      classification: 'divergent',
+      canonicalState: 'matches',
+      legacyDuplicate: true,
+    });
+    expect(byName.get('shared')?.entries.map((copy) => copy.source)).toEqual([
+      'codex',
+      'unified-mpc-registry',
+      'workspace-codex',
+    ]);
+    expect(byName.get('codex-only')).toMatchObject({
+      canonicalState: 'absent',
+      legacyDuplicate: false,
+    });
+    expect(audit.value.summary).toMatchObject({
+      declaredNames: 2,
+      legacyDuplicateNames: 1,
+    });
+  });
+
   it('rejects an empty data directory', async () => {
     const audit = await new McpLegacyDriftAuditService({
       dataDir: '  ',

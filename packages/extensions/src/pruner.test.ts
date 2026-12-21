@@ -566,6 +566,28 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     expect(JSON.parse(await readFile(workspaceCodexConfig, 'utf8')).mcp['codex-child']).toBeDefined();
   });
 
+  it('does not treat inherited Object.prototype names as Codex MCP declarations', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-codex-own-property-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const globalCodexConfig = path.join(home, '.codex', 'mcp.json');
+    await mkdir(path.dirname(globalCodexConfig), { recursive: true });
+    await writeFile(globalCodexConfig, JSON.stringify({
+      mcpServers: { keep: { command: 'node' } },
+    }), 'utf8');
+    await seedCanonicalRegistry(dataDir, [canonicalEntry('mcp_server', 'toString', 'f')]);
+
+    const result = await new PrunerService({ homeDir: home, dataDir }).pruneServer({
+      name: 'toString',
+      targets: ['unified-mpc'],
+    });
+
+    expect(result.ok, result.ok ? '' : `${result.error.code}: ${result.error.message}`).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.legacyDuplicates).toEqual([]);
+  });
+
   it('fails closed and preserves canonical MCP config when installed-state is malformed', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-parent-server-malformed-registry-'));
     temporaryRoots.push(root);

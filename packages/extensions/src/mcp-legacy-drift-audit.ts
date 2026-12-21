@@ -118,6 +118,7 @@ export class McpLegacyDriftAuditService {
     const discovered = await new McpConfigLoader({
       settings: this.options.settings,
       dedupe: false,
+      includeCodex: true,
       ...(this.options.homeDir === undefined ? {} : { homeDir: this.options.homeDir }),
       ...(this.options.appDataDir === undefined ? {} : { appDataDir: this.options.appDataDir }),
       ...(this.options.platform === undefined ? {} : { platform: this.options.platform }),

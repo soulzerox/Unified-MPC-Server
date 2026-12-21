@@ -544,7 +544,7 @@ export class PrunerService {
         path: server.configPath,
       });
     }
-    // Codex configs are managed write targets that McpConfigLoader deliberately does not ingest.
+    // Codex configs are managed write targets that default McpConfigLoader discovery skips.
     const codexScopes: readonly InstallScope[] = workspaceRoot !== undefined && workspaceRoot.length > 0
       ? ['global', 'workspace']
       : ['global'];
@@ -671,7 +671,7 @@ async function configFileDeclaresServer(configFile: string, serverName: string):
       return typeof servers === 'object'
         && servers !== null
         && !Array.isArray(servers)
-        && serverName in (servers as Record<string, unknown>);
+        && Object.hasOwn(servers, serverName);
     });
   } catch {
     return false;

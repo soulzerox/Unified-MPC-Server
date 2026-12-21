@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -15,6 +16,17 @@ async function createHome(): Promise<string> {
   const home = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-skill-audit-'));
   temporaryRoots.push(home);
   return home;
+}
+
+async function listenOnUnixSocket(socketPath: string): Promise<() => Promise<void>> {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(socketPath, () => resolve());
+  });
+  return () => new Promise<void>((resolve, reject) => {
+    server.close((error) => (error === undefined ? resolve() : reject(error)));
+  });
 }
 
 async function writeSkill(
@@ -162,25 +174,28 @@ describe('SkillInventoryAuditService', () => {
     expect(canonicalPartition(summary)).toBe(summary.declaredNames);
   });
 
-  it('partitions an unfingerprintable legacy-only name instead of dropping it', async () => {
+  it.runIf(process.platform !== 'win32')('partitions an unfingerprintable legacy-only name instead of dropping it', async () => {
     const home = await createHome();
     const canonicalRoot = path.join(home, 'canonical-skills');
     const legacy = await writeSkill(path.join(home, '.claude', 'skills'), 'delta', 'delta', 'legacy\n');
-    await symlink(path.join(home, 'outside.md'), path.join(legacy, 'linked.md'));
+    const closeSocket = await listenOnUnixSocket(path.join(legacy, 'unsupported.sock'));
+    try {
+      const report = await audit(home, canonicalRoot).audit();
+      expect(report.ok).toBe(true);
+      if (!report.ok) return;
 
-    const report = await audit(home, canonicalRoot).audit();
-    expect(report.ok).toBe(true);
-    if (!report.ok) return;
-
-    const summary = report.value.summary;
-    expect(summary).toMatchObject({
-      declaredNames: 1,
-      canonicalPresentNames: 0,
-      canonicalAbsentNames: 0,
-      canonicalUnverifiedNames: 1,
-      canonicalMatchNames: 0,
-    });
-    expect(canonicalPartition(summary)).toBe(summary.declaredNames);
+      const summary = report.value.summary;
+      expect(summary).toMatchObject({
+        declaredNames: 1,
+        canonicalPresentNames: 0,
+        canonicalAbsentNames: 0,
+        canonicalUnverifiedNames: 1,
+        canonicalMatchNames: 0,
+      });
+      expect(canonicalPartition(summary)).toBe(summary.declaredNames);
+    } finally {
+      await closeSocket();
+    }
   });
 
   it('surfaces two canonical directories advertising one logical name as a duplicate', async () => {
@@ -203,24 +218,58 @@ describe('SkillInventoryAuditService', () => {
     expect(report.value.summary.duplicateCanonicalNames).toBe(1);
   });
 
-  it('refuses to count variants when a copy cannot be fingerprinted', async () => {
+  it('fingerprints symbolic links by target without following them', async () => {
+    const home = await createHome();
+    const canonicalRoot = path.join(home, 'canonical-skills');
+    const legacy = await writeSkill(path.join(home, '.claude', 'skills'), 'gamma', 'gamma', 'legacy\n');
+    await writeSkill(canonicalRoot, 'gamma', 'gamma', 'canonical\n');
+    const outside = path.join(home, 'outside.md');
+    await writeFile(outside, 'first\n', 'utf8');
+    await symlink(outside, path.join(legacy, 'linked.md'));
+
+    const first = await audit(home, canonicalRoot).audit();
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+
+    const gamma = first.value.names.find((entry) => entry.name === 'gamma');
+    expect(gamma).toMatchObject({ classification: 'divergent', canonicalState: 'diverges' });
+    expect(gamma?.variantFingerprints).toHaveLength(2);
+    expect(first.value.skipped).toEqual([]);
+    expect(first.value.summary.unverifiedNames).toBe(0);
+    const legacyFingerprint = gamma?.entries.find((entry) => !entry.isCanonical)?.fingerprint;
+    expect(legacyFingerprint).toMatch(/^[0-9a-f]{64}$/);
+
+    await writeFile(outside, 'second\n', 'utf8');
+    const second = await audit(home, canonicalRoot).audit();
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(
+      second.value.names.find((entry) => entry.name === 'gamma')
+        ?.entries.find((entry) => !entry.isCanonical)?.fingerprint,
+    ).toBe(legacyFingerprint);
+  });
+
+  it.runIf(process.platform !== 'win32')('refuses to count variants when a copy cannot be fingerprinted', async () => {
     const home = await createHome();
     const canonicalRoot = path.join(home, 'canonical-skills');
     const legacy = await writeSkill(path.join(home, '.claude', 'skills'), 'gamma', 'gamma', 'legacy\n');
     await writeSkill(canonicalRoot, 'gamma', 'gamma', 'legacy\n');
-    await symlink(path.join(home, 'outside.md'), path.join(legacy, 'linked.md'));
+    const closeSocket = await listenOnUnixSocket(path.join(legacy, 'unsupported.sock'));
+    try {
+      const report = await audit(home, canonicalRoot).audit();
+      expect(report.ok).toBe(true);
+      if (!report.ok) return;
 
-    const report = await audit(home, canonicalRoot).audit();
-    expect(report.ok).toBe(true);
-    if (!report.ok) return;
-
-    const gamma = report.value.names.find((entry) => entry.name === 'gamma');
-    expect(gamma).toMatchObject({ classification: 'unverified', canonicalState: 'unverified' });
-    expect(gamma?.variantFingerprints).toHaveLength(1);
-    expect(report.value.skipped).toHaveLength(1);
-    expect(report.value.skipped[0]?.skillPath).toBe(path.join(legacy, 'SKILL.md'));
-    expect(report.value.skipped[0]?.reason).toContain('symbolic links');
-    expect(report.value.summary.unverifiedNames).toBe(1);
+      const gamma = report.value.names.find((entry) => entry.name === 'gamma');
+      expect(gamma).toMatchObject({ classification: 'unverified', canonicalState: 'unverified' });
+      expect(gamma?.variantFingerprints).toHaveLength(1);
+      expect(report.value.skipped).toHaveLength(1);
+      expect(report.value.skipped[0]?.skillPath).toBe(path.join(legacy, 'SKILL.md'));
+      expect(report.value.skipped[0]?.reason).toContain('unsupported filesystem entry');
+      expect(report.value.summary.unverifiedNames).toBe(1);
+    } finally {
+      await closeSocket();
+    }
   });
 
   it('keeps the report deterministic across runs', async () => {

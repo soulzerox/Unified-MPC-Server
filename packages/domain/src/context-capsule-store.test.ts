@@ -11,6 +11,7 @@ import {
   MAX_CONTEXT_LEASES,
   isContextLeaseActive,
   planContextReclaim,
+  reclaimContextCapsules,
   validateContextLease,
   type ContextLease,
 } from './context-capsule-store.js';
@@ -392,5 +393,53 @@ describe('planContextReclaim (#132 §13 / #143 pin-aware retention)', () => {
     expect(() => planContextReclaim({ capsuleIds: [], evidenceRefIds: [], workspaceId: ' ' }, registry, 1_000))
       .toThrow(/workspaceId/);
     expect(() => planContextReclaim({ capsuleIds: [], evidenceRefIds: [] }, registry, -1)).toThrow(/nowMs/);
+  });
+});
+
+describe('reclaimContextCapsules (#143 pin-aware capsule reclaim)', () => {
+  it('removes only reclaimable capsules and leaves pinned or unknown ids untouched', () => {
+    const store = new ContextCapsuleStore();
+    store.put(parent);
+    store.put(childOf('cap-a'));
+    store.put(childOf('cap-b'));
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-pin', { capsuleIds: ['cap-a'], evidenceRefIds: ['e1'] }));
+    const result = reclaimContextCapsules(
+      store,
+      { capsuleIds: ['cap-a', 'cap-b', 'cap-parent', 'cap-missing'], evidenceRefIds: ['e1'] },
+      registry,
+      1_000,
+    );
+    expect(result.plan.reclaimableCapsuleIds).toEqual(['cap-b', 'cap-missing', 'cap-parent']);
+    expect(result.plan.reclaimableEvidenceRefIds).toEqual([]);
+    expect(result.removedCapsuleIds).toEqual(['cap-b', 'cap-parent']);
+    expect(store.list().map((c) => c.capsuleId)).toEqual(['cap-a']);
+    expect(result.plan.blockedCapsules).toEqual([
+      { id: 'cap-a', kind: 'capsule', reason: 'pinned-by-lease', leaseIds: ['lease-pin'] },
+    ]);
+  });
+
+  it('reclaims a capsule once its owner releases the pin', () => {
+    const store = new ContextCapsuleStore();
+    store.put(childOf('cap-a'));
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-pin', { ownerId: 'exec-1', capsuleIds: ['cap-a'], evidenceRefIds: ['e1'] }));
+    expect(reclaimContextCapsules(store, { capsuleIds: ['cap-a'], evidenceRefIds: [] }, registry, 1_000)
+      .removedCapsuleIds).toEqual([]);
+    expect(registry.releaseByOwner('exec-1')).toBe(1);
+    expect(reclaimContextCapsules(store, { capsuleIds: ['cap-a'], evidenceRefIds: [] }, registry, 1_000)
+      .removedCapsuleIds).toEqual(['cap-a']);
+    expect(store.size).toBe(0);
+  });
+
+  it('refuses malformed candidates before deleting anything', () => {
+    const store = new ContextCapsuleStore();
+    store.put(childOf('cap-a'));
+    const registry = new ContextLeaseRegistry();
+    expect(() => reclaimContextCapsules(store, { capsuleIds: ['cap-a', 'cap-a'], evidenceRefIds: [] }, registry, 1_000))
+      .toThrow(/duplicate/);
+    expect(() => reclaimContextCapsules(store, { capsuleIds: ['cap-a'], evidenceRefIds: [] }, registry, -1))
+      .toThrow(/nowMs/);
+    expect(store.size).toBe(1);
   });
 });

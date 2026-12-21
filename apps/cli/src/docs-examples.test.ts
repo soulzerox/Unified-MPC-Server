@@ -8,6 +8,7 @@ import {
   type Result,
 } from '@unified-mpc/domain';
 import type { DoctorReport } from '@unified-mpc/application';
+import type { LegacyExtensionMutationReport } from '@unified-mpc/audit';
 import type { InstallServerResult, InstallSkillResult, McpLegacyDriftReport, PruneServerResult, PruneSkillResult, SkillInventoryAuditReport } from '@unified-mpc/extensions';
 import type { SqlitePhysicalMetrics, StorageRecoveryResult } from '@unified-mpc/storage';
 import type { CanonicalStatusReport, CanonicalRevisionListReport, CanonicalRevisionPinReport, CanonicalStoreRepairReport, GcCycleReport, GcExpireReport, GcStatusReport, GitRevisionAdvanceResult, LogicalSpaceReport, MaintenanceCycleReport, RevisionPruneReport } from '@unified-mpc/workspace';
@@ -111,6 +112,7 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc index space(?:\s|$)/, kind: 'index-space', dispatch: 'canonicalLogicalSpace' },
   { pattern: /^unified-mpc skill audit(?:\s|$)/, kind: 'skill-audit', dispatch: 'skillAudit' },
   { pattern: /^unified-mpc mcp audit(?:\s|$)/, kind: 'mcp-audit', dispatch: 'mcpAudit' },
+  { pattern: /^unified-mpc extensions audit(?:\s|$)/, kind: 'extensions-audit', dispatch: 'legacyExtensionAudit' },
   { pattern: /^unified-mpc code index(?:\s|$)/, kind: 'code-index', dispatch: 'structuralIndex' },
   { pattern: /^unified-mpc code query(?:\s|$)/, kind: 'code-query', dispatch: 'structuralQuery' },
   { pattern: /^unified-mpc code impact(?:\s|$)/, kind: 'code-impact', dispatch: 'structuralImpact' },
@@ -206,6 +208,19 @@ function replayDependencies(calls: string[]): CliDependencies {
           canonicalUnverifiedNames: 0,
           legacyDuplicateNames: 0,
         },
+      });
+    },
+    legacyExtensionAudit: async (): Promise<Result<LegacyExtensionMutationReport>> => {
+      calls.push('legacyExtensionAudit');
+      return ok({
+        summary: {
+          total: 0,
+          blocked: 0,
+          confirmationRequired: 0,
+          clientLocalAllowed: 0,
+          ignored: 0,
+        },
+        events: [],
       });
     },
     installServer: async (): Promise<Result<InstallServerResult>> => {

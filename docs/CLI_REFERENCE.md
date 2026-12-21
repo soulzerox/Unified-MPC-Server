@@ -991,6 +991,33 @@ use --json for the full inventory, including identical and unique names
 
 ---
 
+## 10.2 Legacy Extension Guard Audit
+
+### `unified-mpc extensions audit [--json] [--limit <n>]`
+
+Read-only view of the `legacy_extension_mutation` audit events recorded by the
+#75 legacy-path guard and the installer escape hatch. It shows blocked bypass
+attempts, confirmation-required attempts, and allowed client-local mutations
+with the originating actor/session, requested path, and canonical operation.
+
+```bash
+$ unified-mpc extensions audit
+legacy extension guard: 2 events (1 blocked · 0 confirmation required · 1 client-local allowed)
+  2026-12-21T00:00:00.000Z  blocked  skill install  cursor  .cursor/skills/foo/SKILL.md session=session-1  actor=cursor (cursor-agent)  -> extensions.skill.install  (PERMISSION_DENIED)
+  2026-12-21T00:01:00.000Z  client-local allowed  mcp install  claude  .mcp.json scope=client-local  actor=cli (unified-mpc-cli)  -> extensions.mcp.install  (OK)
+```
+
+- Events are returned newest-first by the audit repository and bounded by
+  `--limit <n>` (1-500, default 100).
+- `--json` prints the structured `LegacyExtensionMutationReport` with summary
+  counts (`blocked`, `confirmationRequired`, `clientLocalAllowed`, `ignored`)
+  and per-event entries. Malformed guard rows are counted as `ignored` rather
+  than failing the command.
+- Exit `0` normally (this is a historical diagnostic, not a current-state
+  gate), `2` for argument errors.
+
+---
+
 ## 11. Workspace Registry Commands
 
 The registry is the source of truth for project roots: path containment, Active

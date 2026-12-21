@@ -17,7 +17,7 @@ import {
   type GoalRuntimeProjection,
   type Result,
 } from '@unified-mpc/domain';
-import { AuditService } from '@unified-mpc/audit';
+import { AuditService, summarizeLegacyExtensionMutations, type LegacyExtensionMutationReport } from '@unified-mpc/audit';
 import { CODE_INTELLIGENCE_CAPABILITY_ID } from '@unified-mpc/capabilities';
 import {
   deleteStructuralGeneration,
@@ -234,6 +234,11 @@ import {
   parseMcpAuditArgs,
   type McpAuditCommand,
 } from './commands/mcp-audit.js';
+import {
+  formatLegacyExtensionMutationAudit,
+  parseExtensionsAuditArgs,
+  type ExtensionsAuditCommand,
+} from './commands/extensions-audit.js';
 import { createCanonicalGitSource } from './runtime/canonical-git-source.js';
 import { runAdmittedCodeIndex } from './runtime/code-index-admission.js';
 import { resolveStructuralIdentity } from './runtime/structural-identity.js';
@@ -290,6 +295,7 @@ export * from './commands/index-gc.js';
 export * from './commands/index-gc-expire.js';
 export * from './commands/skill-audit.js';
 export * from './commands/mcp-audit.js';
+export * from './commands/extensions-audit.js';
 export * from './commands/publish-credential.js';
 
 export type CliCommand =
@@ -326,6 +332,7 @@ export type CliCommand =
   | CodeCommand
   | SkillAuditCommand
   | McpAuditCommand
+  | ExtensionsAuditCommand
   | PublishCredentialCommand
   | WebCommand
   | ToolsCommand
@@ -422,6 +429,9 @@ export interface CliDependencies {
   mcpAudit?(input: {
     readonly workspaceRoot?: string;
   }): Promise<Result<McpLegacyDriftReport>>;
+  legacyExtensionAudit?(input: {
+    readonly limit?: number;
+  }): Promise<Result<LegacyExtensionMutationReport>>;
   canonicalRevisionList?(options?: { readonly limit?: number }): Promise<CanonicalRevisionListReport>;
   canonicalRevisionPin?(input: {
     readonly action: 'pin' | 'unpin';
@@ -508,6 +518,7 @@ export function parseCliArgs(args: readonly string[]): Result<CliCommand> {
   }
   if (args[0] === 'workspace') return parseWorkspaceArgs(args);
   if (args[0] === 'mcp' && args[1] === 'audit') return parseMcpAuditArgs(args.slice(1));
+  if (args[0] === 'extensions') return parseExtensionsAuditArgs(args.slice(1));
   if (args[0] === 'mcp') return parseMcpArgs(args);
   if (args[0] === 'install') return parseInstallArgs(args.slice(1));
   if (args[0] === 'prune') return parsePruneArgs(args.slice(1));
@@ -601,6 +612,7 @@ Commands:
   code retention sweep --keep <n>        Apply the reference-aware plan to every stored repository
   skill audit [--json]                   Inventory every discoverable Skill copy and its canonical match
   mcp audit [--json]                     Report legacy MCP config copies and canonical drift
+  extensions audit [--json] [--limit <n>] Report legacy extension guard outcomes and escape-hatch uses
   publish-credential grant <remote>      Grant a publish credential lease from stdin
   publish-credential revoke <lease>      Revoke a publish credential lease
   publish-credential status <lease>      Show lease expiry and hosts without the secret
@@ -946,6 +958,23 @@ Commands:
         ? JSON.stringify(audit.value, null, 2)
         : formatMcpLegacyDriftAudit(audit.value));
       return mcpAuditExitCode(audit.value);
+    }
+    case 'extensions-audit': {
+      if (dependencies.legacyExtensionAudit === undefined) {
+        writeError('Legacy extension guard audit is not available');
+        return 1;
+      }
+      const audit = await dependencies.legacyExtensionAudit({
+        ...(parsed.value.limit === undefined ? {} : { limit: parsed.value.limit }),
+      });
+      if (!audit.ok) {
+        writeError(audit.error.message);
+        return 1;
+      }
+      write(parsed.value.json
+        ? JSON.stringify(audit.value, null, 2)
+        : formatLegacyExtensionMutationAudit(audit.value));
+      return 0;
     }
     case 'publish-credential-grant':
     case 'publish-credential-revoke':
@@ -2154,6 +2183,13 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       settings: getAuditSettings(),
       ...(input.workspaceRoot === undefined ? {} : { workspaceRoot: path.resolve(input.workspaceRoot) }),
     }).audit(),
+    legacyExtensionAudit: async (input): Promise<Result<LegacyExtensionMutationReport>> => {
+      const events = await new SqliteAuditRepository(getWorkspaceState().database).listScoped(
+        { actionPrefix: 'legacy_extension_mutation' },
+        input.limit ?? 100,
+      );
+      return ok(summarizeLegacyExtensionMutations(events));
+    },
     canonicalRevisionPin: async (input): Promise<CanonicalRevisionPinReport> => {
       const dataPath = resolveDataPathFromShared();
       assertStorageIdentitySafe(dataPath);

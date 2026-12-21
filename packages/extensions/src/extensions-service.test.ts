@@ -243,7 +243,9 @@ describe('LocalExtensionsService MCP bridge', () => {
         value: { skills: [expect.objectContaining({ id: 'unified-mpc-skills/ponytail' })] },
       });
 
-      const removed = await first.removeSkill({ name: 'ponytail' });
+      await expect(first.removeSkill({ name: '   ' }))
+        .resolves.toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+      const removed = await first.removeSkill({ name: '  ponytail  ' });
       expect(removed).toMatchObject({ ok: true, value: { name: 'ponytail' } });
       await first.close();
 

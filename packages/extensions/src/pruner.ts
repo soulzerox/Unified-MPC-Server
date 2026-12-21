@@ -693,7 +693,7 @@ async function purgeServerFromConfigFile(configFile: string, serverName: string)
       const servers = doc[key];
       if (typeof servers === 'object' && servers !== null && !Array.isArray(servers)) {
         const record = servers as Record<string, unknown>;
-        if (serverName in record) {
+        if (Object.hasOwn(record, serverName)) {
           delete record[serverName];
           modified = true;
         }

@@ -6,7 +6,7 @@ import { writeAtomic } from './atomic-write.js';
 import { withConfigMutationLock } from './config-mutation-lock.js';
 import { DEFAULT_EXTENSIONS_SETTINGS, type ExtensionsSettings, type PolicyEntry, type RuntimePolicySnapshot } from './types.js';
 import { DEFAULT_POLICIES as RUNTIME_DEFAULT_POLICIES, configuredPolicies, reconcileRuntimePolicies } from './runtime-policy.js';
-import { McpConfigLoader } from './mcp-config-loader.js';
+import { McpConfigLoader, resolveCodexHome } from './mcp-config-loader.js';
 import { SkillCatalog } from './skill-catalog.js';
 
 export { writeAtomic } from './atomic-write.js';
@@ -294,16 +294,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * Codex reads global instructions from `$CODEX_HOME/AGENTS.md`. Honor that
- * variable the same way `SkillCatalog` does, but only when the caller did not
- * pin `homeDir`: an explicit home is authoritative, so tests and embedded
- * callers are never redirected by the ambient environment.
- */
-export function resolveCodexHome(home: string, explicitHome: string | undefined): string {
-  const configured = explicitHome === undefined ? process.env.CODEX_HOME?.trim() : undefined;
-  return configured === undefined || configured.length === 0 ? path.join(home, '.codex') : path.resolve(configured);
-}
+export { resolveCodexHome } from './mcp-config-loader.js';
 
 /**
  * `--targets` values reach the service through a type cast in the CLI, so an

@@ -104,6 +104,14 @@ export class IdeSyncService {
     }
 
     lines.push('');
+    lines.push('## Extension Lifecycle');
+    lines.push('');
+    lines.push('- When connected to Unified, manage Skills and MCP servers only through the canonical Unified lifecycle tools (`skills_install`, `skills_remove`, `mcp_install`, `mcp_remove`).');
+    lines.push('- Do not write or delete Skill files or MCP config entries directly under legacy client paths such as `.claude/`, `.cline/`, `.codex/`, `.cursor/`, `.opencode/`, `.agents/skills/`, or client MCP config files.');
+    lines.push('- An explicit human-requested client-local fallback must use `extensionScope: "client-local"` with `userConfirmed: true`; never use it as an automatic fallback when Unified is unavailable.');
+    lines.push('- These instructions are defense-in-depth only; the filesystem mutation guard and canonical lifecycle validation remain the enforcement boundary.');
+
+    lines.push('');
     lines.push(POLICY_BLOCK_END);
     return lines.join('\n');
   }

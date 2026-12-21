@@ -8,6 +8,7 @@ import { CanonicalMcpMigrationCutoverStateStore } from './canonical-mcp-migratio
 import { CanonicalExtensionRegistry } from './canonical-extension-registry.js';
 import { fingerprintCanonicalSkillDirectory } from './canonical-skill-migration-stager.js';
 import { InstallerService } from './installer.js';
+import { PrunerService, type PruneServerResult, type PruneSkillResult } from './pruner.js';
 import { SkillCatalog } from './skill-catalog.js';
 import type {
   DiscoveredMcpServer,
@@ -285,6 +286,33 @@ export class LocalExtensionsService implements ExtensionsService {
       expected,
       budget,
     );
+  }
+
+  public async removeSkill(input: { readonly name: string }): Promise<Result<PruneSkillResult>> {
+    if (this.dataDir === undefined) {
+      return err(appError('INTERNAL_ERROR', 'Canonical Skill removal requires a configured Unified data directory', true));
+    }
+    const pruner = new PrunerService({
+      dataDir: this.dataDir,
+      ...(this.homeDir === undefined ? {} : { homeDir: this.homeDir }),
+      ...(this.appDataDir === undefined ? {} : { appDataDir: this.appDataDir }),
+    });
+    return pruner.pruneSkill({ name: input.name, targets: ['unified-mpc'], scope: 'global' });
+  }
+
+  public async removeServer(input: { readonly name: string }): Promise<Result<PruneServerResult>> {
+    if (this.dataDir === undefined) {
+      return err(appError('INTERNAL_ERROR', 'Canonical MCP server removal requires a configured Unified data directory', true));
+    }
+    const pruner = new PrunerService({
+      dataDir: this.dataDir,
+      sessionManager: this.sessions,
+      ...(this.homeDir === undefined ? {} : { homeDir: this.homeDir }),
+      ...(this.appDataDir === undefined ? {} : { appDataDir: this.appDataDir }),
+    });
+    const removed = await pruner.pruneServer({ name: input.name, targets: ['unified-mpc'], scope: 'global' });
+    if (removed.ok) this.sessions.unpin(input.name);
+    return removed;
   }
 
   public async close(): Promise<void> {

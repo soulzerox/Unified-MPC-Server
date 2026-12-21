@@ -358,7 +358,7 @@ export function classifyToolApprovalRiskCategory(
     return mutationKind === 'opaque_mutation' ? 'UNKNOWN_HIGH_RISK' : 'EXTERNAL_SIDE_EFFECT';
   }
   if (['plugin_install', 'mcp_install', 'skills_install'].includes(toolName)) return 'PACKAGE_INSTALL';
-  if (['plugin_remove', 'hook_remove', 'rag_forget'].includes(toolName)) return 'DESTRUCTIVE_FILE';
+  if (['plugin_remove', 'hook_remove', 'skills_remove', 'mcp_remove', 'rag_forget'].includes(toolName)) return 'DESTRUCTIVE_FILE';
   if (toolName === 'hook_register') return 'SYSTEM_CONFIGURATION';
   if (mutationKind === 'delete') return 'DESTRUCTIVE_FILE';
   if (mutationKind === 'replace' || mutationKind === 'bounded_write') return 'BOUNDED_MUTATION';
@@ -775,7 +775,7 @@ export function buildToolApprovalScopeFacts(
   if (['computer_use', 'dom_cdp', 'accessibility', 'input_event', 'ui_target_action', 'window', 'clipboard', 'audio', 'screen_record'].includes(toolName)) {
     pushFact(`External UI/browser side effect via \`${toolName}\`; affects the live desktop/browser surface outside workspace files.`);
   }
-  if (['plugin_install', 'mcp_install', 'skills_install', 'plugin_remove', 'hook_remove', 'hook_register', 'rag_forget'].includes(toolName)) {
+  if (['plugin_install', 'mcp_install', 'skills_install', 'skills_remove', 'mcp_remove', 'plugin_remove', 'hook_remove', 'hook_register', 'rag_forget'].includes(toolName)) {
     const target = stringField(record, 'name') ?? stringField(record, 'id') ?? stringField(record, 'plugin') ?? stringField(record, 'server');
     pushFact(`Configuration/extension change via \`${toolName}\`${target === undefined ? '' : ` for ${target}`}.`);
   }

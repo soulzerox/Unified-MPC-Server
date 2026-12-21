@@ -1672,7 +1672,10 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
   };
   let extensions: ReturnType<typeof createLocalExtensionsService> | undefined;
   const getExtensions = (): ReturnType<typeof createLocalExtensionsService> => {
-    extensions ??= createLocalExtensionsService({ workspaceRootProvider: async (): Promise<string> => process.cwd() });
+    extensions ??= createLocalExtensionsService({
+      workspaceRootProvider: async (): Promise<string> => process.cwd(),
+      dataDir: resolveDataPathFromShared(),
+    });
     return extensions;
   };
   // The audit must honour the same root enable/disable rules as discovery, so it

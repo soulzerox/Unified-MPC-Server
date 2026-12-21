@@ -133,6 +133,9 @@ export function inspectMutationOperation(
     case 'skills_install':
     case 'mcp_install':
       return boundedWrite(`${toolName} installs validated extension state without executing repository install scripts`);
+    case 'skills_remove':
+    case 'mcp_remove':
+      return deletion(`${toolName} removes canonical Unified extension state`);
     case 'working_memory_record':
     case 'workspace_memory_record':
       return boundedWrite(`${toolName} records bounded selective workspace memory through the parent-owned native Thai-RAG provider`);

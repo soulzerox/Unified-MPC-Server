@@ -26,6 +26,8 @@ describe('skills and mcp bridge tools', () => {
       ] }),
       describeMcpServer: async () => ok({ server: 'mock', enabled: true, connected: true, tools: [{ name: 'ping', description: 'Ping' }] }),
       callMcpTool: async () => ok({ content: [{ type: 'text', text: 'pong' }] }),
+      removeSkill: async (input) => ok({ name: input.name, removedPaths: ['/tmp/canonical/skills/' + input.name] }),
+      removeServer: async (input) => ok({ name: input.name, updatedConfigFiles: [], processTerminated: true, removedPaths: [], recoveryStatus: 'completed', recoveryIds: [] }),
       close: async () => undefined,
     };
     const installed: unknown[] = [];
@@ -40,7 +42,7 @@ describe('skills and mcp bridge tools', () => {
     });
     const tools = registry.list();
     const names = tools.map((tool) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(['skills_list', 'skills_read', 'skills_install', 'task_bootstrap', 'policy_snapshot', 'mcp_list', 'mcp_describe', 'mcp_install', 'mcp_call']));
+    expect(names).toEqual(expect.arrayContaining(['skills_list', 'skills_read', 'skills_install', 'skills_remove', 'task_bootstrap', 'policy_snapshot', 'mcp_list', 'mcp_describe', 'mcp_install', 'mcp_remove', 'mcp_call']));
 
     for (const name of ['skills_list', 'skills_read']) {
       const tool = tools.find((entry) => entry.name === name);
@@ -68,6 +70,13 @@ describe('skills and mcp bridge tools', () => {
     expect(mcpCall?.annotations.readOnlyHint).toBe(false);
     expect(mcpCall?.annotations.destructiveHint).toBe(true);
 
+    for (const name of ['skills_remove', 'mcp_remove']) {
+      const tool = tools.find((entry) => entry.name === name);
+      expect(tool?.permission).toBe('DANGEROUS');
+      expect(tool?.annotations.readOnlyHint).toBe(false);
+      expect(tool?.annotations.destructiveHint).toBe(true);
+    }
+
     await expect(registry.invoke('skills_list', {})).resolves.toMatchObject({
       structuredContent: { skills: [expect.objectContaining({ id: 'a/b' })] },
     });
@@ -87,9 +96,17 @@ describe('skills and mcp bridge tools', () => {
     await expect(registry.invoke('skills_install', {
       name: 'legacy-skill', source: '/tmp/legacy', targets: ['cursor'],
     })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'INVALID_INPUT' } } });
-    await expect(registry.invoke('mcp_install', {
+    await expect(registry.invoke('skills_remove', { name: 'remote-skill' }))
+      .resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    await expect(registry.invoke('mcp_remove', { name: 'remote-mcp' }))
+      .resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+    await expect(registry.invokeApproved('skills_remove', { name: 'remote-skill' }, 'ap-remove-skill'))
+      .resolves.toMatchObject({ structuredContent: { name: 'remote-skill', removedPaths: ['/tmp/canonical/skills/remote-skill'] } });
+    await expect(registry.invokeApproved('mcp_remove', { name: 'remote-mcp' }, 'ap-remove-mcp'))
+      .resolves.toMatchObject({ structuredContent: { name: 'remote-mcp', processTerminated: true } });
+    await expect(registry.invokeApproved('mcp_install', {
       name: 'legacy-mcp', transport: 'stdio', command: 'node', targets: ['cursor'],
-    })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'INVALID_INPUT' } } });
+    }, 'ap-bad-install')).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'INVALID_INPUT' } } });
     await expect(registry.invoke('task_bootstrap', {})).resolves.toMatchObject({
       structuredContent: {
         ready: true,

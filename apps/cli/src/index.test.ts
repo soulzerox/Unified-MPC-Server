@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ok, err, type Result } from '@unified-mpc/domain';
 import { canonicalManifestId, canonicalRevisionId, computeTreeOid, fileArtifactId } from '@unified-mpc/domain';
 import type { ExtensionsService } from '@unified-mpc/extensions';
+import { EXTENSIONS_SETTINGS_KEY } from '@unified-mpc/extensions';
 import {
   advanceRevisionFromGit,
   ArtifactQuarantineStore,
@@ -20,7 +21,7 @@ import {
   RevisionPinRegistry,
   type StoredManifest,
 } from '@unified-mpc/workspace';
-import { SqliteApprovalRequestRepository, SqliteDatabase, SqliteStructuralRecordStore, SqliteWorkspaceRepository } from '@unified-mpc/storage';
+import { SqliteApprovalRequestRepository, SqliteDatabase, SqliteSettingsRepository, SqliteStructuralRecordStore, SqliteWorkspaceRepository } from '@unified-mpc/storage';
 import { createDefaultCliDependencies, parseCliArgs, runCli, type CliDependencies } from './index.js';
 import { createCanonicalGitSource } from './runtime/canonical-git-source.js';
 import { createStdioMcpRuntime } from './runtime/stdio-mcp-runtime.js';
@@ -958,6 +959,66 @@ describe('CLI default dependency lifecycle', () => {
       });
       expect(pruned).toMatchObject({ ok: true });
       expect(existsSync(path.join(canonical, 'extensions', 'skills', 'path-skill'))).toBe(false);
+    } finally {
+      if (previousDataPath === undefined) delete process.env.UNIFIED_MPC_DATA_PATH;
+      else process.env.UNIFIED_MPC_DATA_PATH = previousDataPath;
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousXdgDataHome;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('uses persisted extension settings in runCli fallback prune skill handlers', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-fallback-prune-settings-'));
+    const canonical = path.join(root, 'canonical');
+    const home = path.join(root, 'home');
+    const source = path.join(root, 'source-skill');
+    const disabledRoot = path.join(home, '.agents', 'skills');
+    const disabledCopy = path.join(disabledRoot, 'path-skill');
+    const reportedCopy = path.join(home, '.omp', 'skills', 'path-skill');
+    await mkdir(source, { recursive: true });
+    await mkdir(canonical, { recursive: true });
+    await writeFile(path.join(source, 'SKILL.md'), '---\nname: path-skill\ndescription: path skill\n---\n# Path\n', 'utf8');
+    for (const dir of [disabledCopy, reportedCopy]) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'SKILL.md'), '---\nname: path-skill\ndescription: legacy path skill\n---\n# Legacy\n', 'utf8');
+    }
+    const database = new SqliteDatabase(path.join(canonical, 'unified-mpc.sqlite'));
+    new SqliteSettingsRepository(database).set(EXTENSIONS_SETTINGS_KEY, JSON.stringify({
+      mode: 'enable_all',
+      disabledSkillRoots: [disabledRoot],
+    }));
+    database.close();
+
+    const previousDataPath = process.env.UNIFIED_MPC_DATA_PATH;
+    const previousHome = process.env.HOME;
+    const previousXdgDataHome = process.env.XDG_DATA_HOME;
+    process.env.UNIFIED_MPC_DATA_PATH = canonical;
+    process.env.HOME = home;
+    process.env.XDG_DATA_HOME = path.join(root, 'xdg');
+
+    try {
+      const dependencies = createDefaultCliDependencies();
+      const installed = await dependencies.installSkill({
+        name: 'path-skill',
+        source,
+        targets: ['unified-mpc'],
+        scope: 'global',
+      });
+      expect(installed).toMatchObject({ ok: true });
+      const fallbackDependencies = { ...dependencies };
+      delete fallbackDependencies.pruneSkill;
+      const output: string[] = [];
+      const code = await runCli(['prune', 'skill', 'path-skill'], {
+        ...fallbackDependencies,
+        write: (text) => output.push(text),
+      });
+      expect(code).toBe(0);
+      expect(output[0]).toContain('Pruned skill "path-skill"');
+      expect(output.join('\n')).toContain(reportedCopy);
+      expect(output.join('\n')).not.toContain(disabledCopy);
     } finally {
       if (previousDataPath === undefined) delete process.env.UNIFIED_MPC_DATA_PATH;
       else process.env.UNIFIED_MPC_DATA_PATH = previousDataPath;

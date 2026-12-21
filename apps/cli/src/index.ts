@@ -1012,7 +1012,7 @@ Commands:
     case 'prune-skill': {
       const pruner = dependencies.pruneSkill !== undefined
         ? { pruneSkill: dependencies.pruneSkill }
-        : new PrunerService({ dataDir: resolveDataPathFromShared() });
+        : { pruneSkill: createDefaultCliDependencies().pruneSkill };
       const result = await runPruneSkill(pruner, parsed.value);
       if (!result.ok) {
         writeError(result.error.message);
@@ -1027,7 +1027,7 @@ Commands:
     case 'prune-server': {
       const pruner = dependencies.pruneServer !== undefined
         ? { pruneServer: dependencies.pruneServer }
-        : new PrunerService({ dataDir: resolveDataPathFromShared() });
+        : { pruneServer: createDefaultCliDependencies().pruneServer };
       const result = await runPruneServer(pruner, parsed.value);
       if (!result.ok) {
         writeError(result.error.message);
@@ -1460,6 +1460,11 @@ export interface DefaultCliDependenciesOptions {
   readonly doctorProbes?: DoctorProbes;
 }
 
+export type DefaultCliDependencies = CliDependencies & Required<Pick<
+  CliDependencies,
+  'pruneSkill' | 'pruneServer'
+>>;
+
 /**
  * How long one CLI GC pass may hold the single-owner cleanup lease.
  *
@@ -1620,7 +1625,7 @@ function availableDiskBytes(target: string): number | null {
   }
 }
 
-export function createDefaultCliDependencies(options: DefaultCliDependenciesOptions = {}): CliDependencies {
+export function createDefaultCliDependencies(options: DefaultCliDependenciesOptions = {}): DefaultCliDependencies {
   let workspaceState: {
     readonly database: SqliteDatabase;
     readonly repository: SqliteWorkspaceRepository;

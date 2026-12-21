@@ -2280,6 +2280,78 @@ describe('ControlPlaneServer - Local Web Control Plane & Telemetry', () => {
     }
   });
 
+  it('honors persisted disabledSkillRoots in the default Web pruner', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'web-pruner-settings-'));
+    const dataDir = path.join(root, 'data');
+    const home = path.join(root, 'home');
+    const canonicalSkill = path.join(dataDir, 'extensions', 'skills', 'web-pruner-skill');
+    const disabledRoot = path.join(home, '.agents', 'skills');
+    const disabledCopy = path.join(disabledRoot, 'web-pruner-skill');
+    const reportedCopy = path.join(home, '.omp', 'skills', 'web-pruner-skill');
+    for (const dir of [canonicalSkill, disabledCopy, reportedCopy]) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'SKILL.md'), '---\nname: web-pruner-skill\ndescription: Web pruner skill\n---\n# Pruner\n', 'utf8');
+    }
+    const registry = new CanonicalExtensionRegistry({ dataDir });
+    const saved = await registry.save({
+      entries: [{
+        kind: 'skill',
+        id: 'skill:web-pruner-skill',
+        name: 'web-pruner-skill',
+        fingerprint: 'a'.repeat(64),
+        enabled: true,
+        compatibility: { platforms: ['linux'] },
+        compatibilityState: 'compatible',
+        conflict: false,
+        variantFingerprints: ['a'.repeat(64)],
+        provenance: [{ originType: 'managed', origin: 'unified-mpc:test:web-pruner-skill' }],
+      }],
+    });
+    expect(saved).toMatchObject({ ok: true });
+    const settings = new Map<string, string>([[
+      'extensions',
+      JSON.stringify({
+        mode: 'enable_all',
+        disabledSkillRoots: [disabledRoot],
+      }),
+    ]]);
+    const previousHome = process.env.HOME;
+    process.env.HOME = home;
+    const dynamic = new ControlPlaneServer({
+      port: 0,
+      gateway: new GatewayService(gatewayOptions),
+      capabilityToken,
+      dataDir,
+      settingsRepository: {
+        get: (key: string): string | null => settings.get(key) ?? null,
+        set: (key: string, value: string): void => { settings.set(key, value); },
+        delete: (key: string): void => { settings.delete(key); },
+      },
+    });
+    await dynamic.listen();
+    try {
+      const response = await fetch(`http://127.0.0.1:${dynamic.port}/api/skills/prune`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: `http://127.0.0.1:${dynamic.port}`, 'x-unified-mpc-capability': capabilityToken },
+        body: JSON.stringify({ name: 'web-pruner-skill' }),
+      });
+      expect(response.status).toBe(200);
+      const payload = await response.json() as {
+        ok: boolean;
+        value?: { legacyDuplicates?: readonly { path: string }[] };
+      };
+      expect(payload.ok).toBe(true);
+      const paths = payload.value?.legacyDuplicates?.map((duplicate) => duplicate.path) ?? [];
+      expect(paths).toContain(reportedCopy);
+      expect(paths).not.toContain(disabledCopy);
+    } finally {
+      await dynamic.close();
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('uses the shared canonical data path when no explicit Web dataDir is supplied', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'web-canonical-data-path-'));
     const dataDir = path.join(root, 'managed-data');

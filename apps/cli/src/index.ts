@@ -1019,6 +1019,9 @@ Commands:
         return 1;
       }
       write(`Pruned skill "${result.value.name}" from: ${result.value.removedPaths.join(', ')}`);
+      if (result.value.legacyDuplicates.length > 0) {
+        write(`Legacy Skill copies still exist for "${result.value.name}": ${result.value.legacyDuplicates.map((duplicate) => duplicate.path).join(', ')}`);
+      }
       return 0;
     }
     case 'prune-server': {

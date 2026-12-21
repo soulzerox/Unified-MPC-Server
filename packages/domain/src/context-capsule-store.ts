@@ -16,7 +16,9 @@ import {
  * Leases (#143 phase 3): an active execution pins the capsules and evidence
  * refs it still needs so retention/GC cannot reclaim them; release or expiry
  * lets normal retention resume. A lease is a pin, not a copy — it names ids
- * that live in the capsule and evidence stores.
+ * that live in the capsule and evidence stores. `planContextReclaim` turns
+ * that pin into the retention/GC decision: candidate ids split into
+ * reclaimable and blocked-by-lease, with the blocking lease ids reported.
  *
  * ponytail: durable persistence and restart rebuild over the shared evidence
  * store are the broker wiring phase — add them behind this lifecycle contract,
@@ -334,4 +336,72 @@ function requireUniqueIds(name: string, ids: readonly string[]): void {
     if (seen.has(id)) throw new TypeError(`duplicate ${name} entry: ${id}`);
     seen.add(id);
   }
+}
+
+export type ContextReclaimTargetKind = 'capsule' | 'evidence-ref';
+export type ContextReclaimBlockerReason = 'pinned-by-lease';
+
+export interface ContextReclaimBlocker {
+  readonly id: string;
+  readonly kind: ContextReclaimTargetKind;
+  readonly reason: ContextReclaimBlockerReason;
+  readonly leaseIds: readonly string[];
+}
+
+export interface ContextReclaimPlan {
+  readonly reclaimableCapsuleIds: readonly string[];
+  readonly reclaimableEvidenceRefIds: readonly string[];
+  readonly blockedCapsules: readonly ContextReclaimBlocker[];
+  readonly blockedEvidenceRefs: readonly ContextReclaimBlocker[];
+}
+
+export interface ContextReclaimCandidates {
+  readonly capsuleIds: readonly string[];
+  readonly evidenceRefIds: readonly string[];
+  /** When set, only leases in this workspace can block a candidate. */
+  readonly workspaceId?: string;
+}
+
+/**
+ * Pin-aware retention/GC decision (#132 §13, #143): splits candidate ids into
+ * reclaimable and blocked-by-lease. A candidate is blocked only by an active
+ * lease at `nowMs`; blocked entries name the sorted lease ids holding the pin.
+ * Decision only — this deletes nothing and never resolves store contents.
+ */
+export function planContextReclaim(
+  candidates: ContextReclaimCandidates,
+  registry: ContextLeaseRegistry,
+  nowMs: number,
+): ContextReclaimPlan {
+  requireTimestamp('nowMs', nowMs);
+  requireUniqueIds('capsuleIds', candidates.capsuleIds);
+  requireUniqueIds('evidenceRefIds', candidates.evidenceRefIds);
+  if (candidates.workspaceId !== undefined) requireId('workspaceId', candidates.workspaceId);
+  const active = registry.activeLeases(nowMs)
+    .filter((lease) => candidates.workspaceId === undefined || lease.workspaceId === candidates.workspaceId);
+  const plan = (
+    ids: readonly string[],
+    kind: ContextReclaimTargetKind,
+    select: (lease: ContextLease) => readonly string[],
+  ): { reclaimable: string[]; blocked: ContextReclaimBlocker[] } => {
+    const reclaimable: string[] = [];
+    const blocked: ContextReclaimBlocker[] = [];
+    for (const id of [...ids].sort(compareStrings)) {
+      const leaseIds = active
+        .filter((lease) => select(lease).includes(id))
+        .map((lease) => lease.leaseId)
+        .sort(compareStrings);
+      if (leaseIds.length === 0) reclaimable.push(id);
+      else blocked.push({ id, kind, reason: 'pinned-by-lease', leaseIds });
+    }
+    return { reclaimable, blocked };
+  };
+  const capsules = plan(candidates.capsuleIds, 'capsule', (lease) => lease.capsuleIds);
+  const evidenceRefs = plan(candidates.evidenceRefIds, 'evidence-ref', (lease) => lease.evidenceRefIds);
+  return {
+    reclaimableCapsuleIds: capsules.reclaimable,
+    reclaimableEvidenceRefIds: evidenceRefs.reclaimable,
+    blockedCapsules: capsules.blocked,
+    blockedEvidenceRefs: evidenceRefs.blocked,
+  };
 }

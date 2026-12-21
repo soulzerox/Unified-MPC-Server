@@ -1822,6 +1822,79 @@ describe('LocalExtensionsService MCP bridge', () => {
     }
   });
 
+  it('promotes active staged generations before canonical skill and MCP removal', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-extension-removal-staged-'));
+    try {
+      const home = path.join(root, 'home');
+      const dataDir = path.join(root, 'data');
+      const sourcePath = path.join(root, 'migration-source');
+      await mkdir(sourcePath, { recursive: true });
+      await writeFile(path.join(sourcePath, 'SKILL.md'), '---\nname: staged-skill\ndescription: staged skill\n---\n# Staged\n', 'utf8');
+      const skillFingerprint = await fingerprintCanonicalSkillDirectory(sourcePath);
+      expect(skillFingerprint.ok).toBe(true);
+      if (!skillFingerprint.ok) return;
+      const skillManifest = buildCanonicalExtensionMigrationManifest([{
+        kind: 'skill',
+        id: 'skill:staged-skill',
+        name: 'staged-skill',
+        fingerprint: skillFingerprint.value,
+        enabled: true,
+        sourcePath,
+        provenance: { originType: 'client-import', origin: sourcePath, sourceClient: 'cline' },
+        compatibility: { platforms: ['linux'] },
+      }], { platform: 'linux', architecture: 'x64', availableCommands: new Set(['git']) });
+      expect(skillManifest.ok).toBe(true);
+      if (!skillManifest.ok) return;
+      const stagedSkills = await new CanonicalSkillMigrationStager({ dataDir }).stage(skillManifest.value);
+      expect(stagedSkills.ok).toBe(true);
+      if (!stagedSkills.ok) return;
+      const skillStore = new CanonicalSkillMigrationCutoverStateStore({ dataDir });
+      expect((await skillStore.activate(skillManifest.value, stagedSkills.value)).ok).toBe(true);
+
+      const serverConfig = { command: 'node', args: ['staged.js'] };
+      const mcpManifest = buildCanonicalExtensionMigrationManifest([{
+        kind: 'mcp_server',
+        id: 'mcp:staged-server',
+        name: 'staged-server',
+        fingerprint: fingerprintExternalMcpValue(serverConfig),
+        enabled: true,
+        launchConfig: serverConfig,
+        provenance: { originType: 'client-import', origin: path.join(root, 'server-source'), sourceClient: 'cline' },
+        compatibility: { platforms: ['linux'] },
+      }], { platform: 'linux', architecture: 'x64', availableCommands: new Set(['node']) });
+      expect(mcpManifest.ok).toBe(true);
+      if (!mcpManifest.ok) return;
+      const stagedMcp = await new CanonicalMcpMigrationStager({ dataDir }).stage(mcpManifest.value);
+      expect(stagedMcp.ok).toBe(true);
+      if (!stagedMcp.ok) return;
+      const mcpStore = new CanonicalMcpMigrationCutoverStateStore({ dataDir });
+      expect((await mcpStore.activate(mcpManifest.value, stagedMcp.value)).ok).toBe(true);
+
+      const service = new LocalExtensionsService({
+        settings: DEFAULT_EXTENSIONS_SETTINGS,
+        homeDir: home,
+        dataDir,
+      } as never);
+
+      const removedSkill = await service.removeSkill({ name: 'staged-skill' });
+      expect(removedSkill.ok).toBe(true);
+      if (!removedSkill.ok) return;
+      expect(removedSkill.value.name).toBe('staged-skill');
+      expect(removedSkill.value.removedPaths).toHaveLength(1);
+      await expect(stat(removedSkill.value.removedPaths[0]!)).rejects.toThrow();
+      await expect(skillStore.resolveActiveGeneration()).resolves.toMatchObject({ ok: true, value: undefined });
+      await expect(service.listSkills({})).resolves.toMatchObject({ ok: true, value: { skills: [] } });
+
+      const removedServer = await service.removeServer({ name: 'staged-server' });
+      expect(removedServer).toMatchObject({ ok: true, value: { name: 'staged-server', processTerminated: true } });
+      await expect(mcpStore.resolveActiveGeneration()).resolves.toMatchObject({ ok: true, value: undefined });
+      await expect(service.listMcpServers()).resolves.toMatchObject({ ok: true, value: { servers: [] } });
+      await service.close();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('reconciles auto-route policy entries when child MCP servers are installed or removed', async () => {
     let liveSettings = {
       ...DEFAULT_EXTENSIONS_SETTINGS,

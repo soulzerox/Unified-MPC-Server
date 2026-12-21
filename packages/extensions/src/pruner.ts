@@ -15,6 +15,8 @@ export interface PruneSkillInput {
   readonly targets?: readonly InstallTarget[];
   readonly scope?: InstallScope;
   readonly workspaceRoot?: string;
+  /** Canonical Skill directory resolved by the caller when the managed layout is not name-keyed (for example a promoted migration hash directory). */
+  readonly canonicalDirectory?: string;
 }
 
 export interface PruneSkillResult {
@@ -110,11 +112,26 @@ export class PrunerService {
     const targetError = validateTargets(input.targets ?? ['all']);
     if (targetError !== undefined) return err(targetError);
 
+    let canonicalDirectory: string | undefined;
+    if (input.canonicalDirectory !== undefined) {
+      const canonicalRoot = path.resolve(this.dataDir, 'extensions', 'skills');
+      const resolved = path.resolve(input.canonicalDirectory);
+      if (resolved === canonicalRoot || !resolved.startsWith(canonicalRoot + path.sep)) {
+        return err(appError(
+          'PERMISSION_DENIED',
+          `Canonical Skill directory is outside the managed Skill store: "${input.canonicalDirectory}"`,
+        ));
+      }
+      canonicalDirectory = resolved;
+    }
+
     const targets = this.expandTargets(input.targets ?? ['all']);
     const removedPaths: string[] = [];
 
     for (const target of targets) {
-      const targetDir = this.skillTargetDirectory(target, scope, skillName, workspaceRoot);
+      const targetDir = target === 'unified-mpc' && canonicalDirectory !== undefined
+        ? canonicalDirectory
+        : this.skillTargetDirectory(target, scope, skillName, workspaceRoot);
       if (targetDir === undefined) continue;
 
       if (target === 'unified-mpc') {

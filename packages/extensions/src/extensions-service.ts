@@ -292,18 +292,40 @@ export class LocalExtensionsService implements ExtensionsService {
     if (this.dataDir === undefined) {
       return err(appError('INTERNAL_ERROR', 'Canonical Skill removal requires a configured Unified data directory', true));
     }
+    const promoted = await new CanonicalSkillMigrationCutoverStateStore({ dataDir: this.dataDir })
+      .promoteActiveGenerationToDirectStore();
+    if (!promoted.ok) return err(promoted.error);
+    const catalog = await this.skillCatalog();
+    if (!catalog.ok) return err(catalog.error);
+    const listed = await catalog.value.list({ query: input.name });
+    if (!listed.ok) return err(listed.error);
+    const matches = listed.value.skills.filter((skill) => (
+      skill.name === input.name && skill.source === 'unified-mpc-skills'
+    ));
+    if (matches.length > 1) {
+      return err(appError('INVALID_INPUT', `Skill name is ambiguous in the canonical store: ${input.name}`));
+    }
+    const canonicalDirectory = matches[0] === undefined ? undefined : path.dirname(matches[0].skillPath);
     const pruner = new PrunerService({
       dataDir: this.dataDir,
       ...(this.homeDir === undefined ? {} : { homeDir: this.homeDir }),
       ...(this.appDataDir === undefined ? {} : { appDataDir: this.appDataDir }),
     });
-    return pruner.pruneSkill({ name: input.name, targets: ['unified-mpc'], scope: 'global' });
+    return pruner.pruneSkill({
+      name: input.name,
+      targets: ['unified-mpc'],
+      scope: 'global',
+      ...(canonicalDirectory === undefined ? {} : { canonicalDirectory }),
+    });
   }
 
   public async removeServer(input: { readonly name: string }): Promise<Result<PruneServerResult>> {
     if (this.dataDir === undefined) {
       return err(appError('INTERNAL_ERROR', 'Canonical MCP server removal requires a configured Unified data directory', true));
     }
+    const promoted = await new CanonicalMcpMigrationCutoverStateStore({ dataDir: this.dataDir })
+      .promoteActiveGenerationToDirectStore();
+    if (!promoted.ok) return err(promoted.error);
     const pruner = new PrunerService({
       dataDir: this.dataDir,
       sessionManager: this.sessions,

@@ -97,7 +97,7 @@ export class PrunerService {
     this.home = options.homeDir ?? os.homedir();
     this.codexHome = resolveCodexHome(this.home, options.homeDir);
     this.appData = options.appDataDir?.trim() ?? path.join(this.home, '.config');
-    this.workspace = options.workspaceRoot?.trim();
+    this.workspace = options.workspaceRoot?.trim() || undefined;
     this.dataDir = options.dataDir?.trim() ?? path.join(this.home, '.local', 'share', 'unified-mpc');
     this.workspaceId = options.workspaceId?.trim();
     this.sessionManager = options.sessionManager;
@@ -110,7 +110,7 @@ export class PrunerService {
       return err(appError('INVALID_INPUT', `Invalid skill name: "${input.name}"`));
     }
 
-    const workspaceRoot = input.workspaceRoot?.trim() ?? this.workspace;
+    const workspaceRoot = input.workspaceRoot?.trim() || this.workspace;
     const scope: InstallScope = input.scope ?? (workspaceRoot !== undefined && workspaceRoot.length > 0 ? 'workspace' : 'global');
 
     if (scope === 'workspace' && (workspaceRoot === undefined || workspaceRoot.length === 0)) {

@@ -1381,6 +1381,7 @@ describe('CLI execution dispatcher', () => {
       pruneSkill: async (input) => ok({
         name: input.name,
         removedPaths: ['/home/user/.gemini/antigravity/skills/my-skill'],
+        legacyDuplicates: [],
       }),
       write: (text) => output.push(text),
     };

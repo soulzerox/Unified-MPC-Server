@@ -214,7 +214,7 @@ function replayDependencies(calls: string[]): CliDependencies {
     },
     pruneSkill: async (): Promise<Result<PruneSkillResult>> => {
       calls.push('pruneSkill');
-      return ok({ name: 'documented-skill', removedPaths: [] });
+      return ok({ name: 'documented-skill', removedPaths: [], legacyDuplicates: [] });
     },
     pruneServer: async (): Promise<Result<PruneServerResult>> => {
       calls.push('pruneServer');

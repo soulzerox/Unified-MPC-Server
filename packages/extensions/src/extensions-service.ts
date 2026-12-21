@@ -297,15 +297,17 @@ export class LocalExtensionsService implements ExtensionsService {
     const promoted = await new CanonicalSkillMigrationCutoverStateStore({ dataDir: this.dataDir })
       .promoteActiveGenerationToDirectStore();
     if (!promoted.ok) return err(promoted.error);
+    const name = input.name.trim();
+    if (name.length === 0) return err(appError('INVALID_INPUT', 'Skill name is required'));
     const catalog = await this.skillCatalog();
     if (!catalog.ok) return err(catalog.error);
-    const listed = await catalog.value.list({ query: input.name });
+    const listed = await catalog.value.list({ query: name });
     if (!listed.ok) return err(listed.error);
     const matches = listed.value.skills.filter((skill) => (
-      skill.name === input.name && skill.source === 'unified-mpc-skills'
+      skill.name === name && skill.source === 'unified-mpc-skills'
     ));
     if (matches.length > 1) {
-      return err(appError('INVALID_INPUT', `Skill name is ambiguous in the canonical store: ${input.name}`));
+      return err(appError('INVALID_INPUT', `Skill name is ambiguous in the canonical store: ${name}`));
     }
     const canonicalDirectory = matches[0] === undefined ? undefined : path.dirname(matches[0].skillPath);
     const pruner = new PrunerService({
@@ -314,13 +316,13 @@ export class LocalExtensionsService implements ExtensionsService {
       ...(this.appDataDir === undefined ? {} : { appDataDir: this.appDataDir }),
     });
     const removed = await pruner.pruneSkill({
-      name: input.name,
+      name,
       targets: ['unified-mpc'],
       scope: 'global',
       ...(canonicalDirectory === undefined ? {} : { canonicalDirectory }),
     });
     if (!removed.ok || removed.value.removedPaths.length === 0) return removed;
-    const recorded = await this.recordRemovedBundledSkillName(input.name);
+    const recorded = await this.recordRemovedBundledSkillName(name);
     if (!recorded.ok) return err(recorded.error);
     return removed;
   }

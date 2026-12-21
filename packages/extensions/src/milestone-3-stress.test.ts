@@ -153,6 +153,8 @@ describe('Milestone 3 - Stress Test & Edge Case Ingestion Audit', () => {
           args: [`worker-${i}.js`],
           env: { WORKER_ID: `${i}` },
           targets: ['cursor'],
+          extensionScope: 'client-local',
+          userConfirmed: true,
         })
       );
 
@@ -205,6 +207,8 @@ describe('Milestone 3 - Stress Test & Edge Case Ingestion Audit', () => {
         command: 'node',
         args: ['new.js'],
         targets: ['cursor'],
+        extensionScope: 'client-local',
+        userConfirmed: true,
       });
 
       expect(res.ok).toBe(true);

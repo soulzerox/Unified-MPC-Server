@@ -40,6 +40,44 @@ describe('install CLI commands', () => {
       });
     });
 
+    it('parses the explicit client-local escape hatch flags', () => {
+      const parsed = parseInstallSkillArgs([
+        'my-skill',
+        '/path/to/skill',
+        '--targets',
+        'cursor',
+        '--extension-scope',
+        'client-local',
+        '--user-confirmed',
+      ]);
+      expect(parsed).toEqual({
+        ok: true,
+        value: {
+          kind: 'install-skill',
+          name: 'my-skill',
+          source: '/path/to/skill',
+          targets: ['cursor'],
+          scope: 'global',
+          extensionScope: 'client-local',
+          userConfirmed: true,
+        },
+      });
+    });
+
+    it('rejects an unsupported extension scope', () => {
+      const parsed = parseInstallSkillArgs([
+        'my-skill',
+        '/path/to/skill',
+        '--targets',
+        'cursor',
+        '--extension-scope',
+        'local-only',
+      ]);
+      expect(parsed.ok).toBe(false);
+      if (parsed.ok) return;
+      expect(parsed.error.message).toContain('Unsupported extension scope');
+    });
+
     it('returns error when arguments are missing', () => {
       const parsed = parseInstallSkillArgs(['my-skill']);
       expect(parsed.ok).toBe(false);

@@ -162,12 +162,16 @@ export {
 } from './ide-sync.js';
 export {
   InstallerService,
+  type InstallExtensionScope,
   type InstallTarget,
   type InstallScope,
   type InstallSkillInput,
   type InstallSkillResult,
   type InstallServerInput,
   type InstallServerResult,
+  type InstallerLegacyAuditInput,
+  type InstallerLegacyAuditOutcome,
+  type InstallerLegacyAuditSink,
   type InstallerServiceOptions,
 } from './installer.js';
 export {

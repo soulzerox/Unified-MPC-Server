@@ -35,12 +35,38 @@ import { withConfigMutationTransaction } from './config-mutation-lock.js';
 export type InstallTarget = 'unified-mpc' | 'antigravity' | 'cursor' | 'claude' | 'codex' | 'cline' | 'opencode' | 'all';
 export type InstallScope = 'global' | 'workspace';
 
+export type InstallExtensionScope = 'unified' | 'client-local';
+
+export type InstallerLegacyAuditOutcome = 'blocked' | 'confirmation_required' | 'client_local_allowed';
+
+export interface InstallerLegacyAuditInput {
+  readonly actorId: string;
+  readonly actorName: string;
+  readonly extensionKind: 'skill' | 'mcp';
+  readonly client: string;
+  readonly operation: 'install';
+  readonly requestedPath: string;
+  readonly canonicalOperation: string;
+  readonly outcome: InstallerLegacyAuditOutcome;
+  readonly extensionScope?: InstallExtensionScope;
+  readonly userConfirmed?: boolean;
+  readonly resultCode: string;
+  readonly durationMs?: number;
+}
+
+export interface InstallerLegacyAuditSink {
+  recordLegacyExtensionMutation(input: InstallerLegacyAuditInput): Promise<void>;
+}
+
 export interface InstallSkillInput {
   readonly name: string;
   readonly source: string;
   readonly targets: readonly InstallTarget[];
   readonly scope?: InstallScope;
   readonly workspaceRoot?: string;
+  /** `client-local` is the explicit non-canonical escape hatch for legacy targets and requires userConfirmed. */
+  readonly extensionScope?: InstallExtensionScope;
+  readonly userConfirmed?: boolean;
 }
 
 export interface InstallSkillResult {
@@ -61,6 +87,9 @@ export interface InstallServerInput {
   readonly targets: readonly InstallTarget[];
   readonly scope?: InstallScope;
   readonly workspaceRoot?: string;
+  /** `client-local` is the explicit non-canonical escape hatch for legacy targets and requires userConfirmed. */
+  readonly extensionScope?: InstallExtensionScope;
+  readonly userConfirmed?: boolean;
 }
 
 export interface InstallServerResult {
@@ -94,6 +123,14 @@ export interface InstallerServiceOptions {
   /** Signer identity a `verified` outcome must name; a real Sigstore provider replaces this config later. */
   readonly provenanceSignerIdentity?: string;
   readonly provenanceBundleRef?: string;
+  /** Records installer legacy-target guard decisions and client-local escape-hatch provenance (#75). */
+  readonly legacyExtensionAudit?: InstallerLegacyAuditSink;
+  /** Actor recorded as the origin of installer legacy-target guard decisions. */
+  readonly legacyExtensionActor?: {
+    readonly clientId: string;
+    readonly clientName: string;
+    readonly sessionId?: string;
+  };
 }
 
 interface DeclaredCompatibilityEvaluation {
@@ -158,6 +195,12 @@ export class InstallerService {
   private readonly provenanceVerifier: ProvenanceVerifierFn | undefined;
   private readonly provenanceSignerIdentity: string | undefined;
   private readonly provenanceBundleRef: string | undefined;
+  private readonly legacyExtensionAudit: InstallerLegacyAuditSink | undefined;
+  private readonly legacyExtensionActor: {
+    readonly clientId: string;
+    readonly clientName: string;
+    readonly sessionId?: string;
+  };
 
   public constructor(options: InstallerServiceOptions = {}) {
     this.home = options.homeDir ?? os.homedir();
@@ -173,6 +216,97 @@ export class InstallerService {
     this.provenanceVerifier = options.provenanceVerifier;
     this.provenanceSignerIdentity = options.provenanceSignerIdentity?.trim() || undefined;
     this.provenanceBundleRef = options.provenanceBundleRef?.trim() || undefined;
+    this.legacyExtensionAudit = options.legacyExtensionAudit;
+    this.legacyExtensionActor = options.legacyExtensionActor ?? {
+      clientId: 'installer',
+      clientName: 'Unified-MPC Installer',
+    };
+  }
+
+  /**
+   * Legacy client targets (Cursor, Cline, Claude, Codex, Antigravity, OpenCode)
+   * write directly into client-owned paths, so they require the explicit
+   * `client-local` escape hatch with human confirmation (#75). Canonical
+   * `unified-mpc` targets stay unguarded.
+   */
+  private async clientLocalInstallBlock(input: {
+    readonly kind: 'skill' | 'mcp';
+    readonly targets: readonly InstallTarget[];
+    readonly scope: InstallScope;
+    readonly workspaceRoot: string | undefined;
+    readonly name: string;
+    readonly extensionScope: InstallExtensionScope | undefined;
+    readonly userConfirmed: boolean;
+  }): Promise<Result<never> | undefined> {
+    const legacyTargets = this.expandTargets(input.targets).filter((target) => target !== 'unified-mpc');
+    if (legacyTargets.length === 0) return undefined;
+    const extensionLabel = input.kind === 'skill' ? 'Skill' : 'MCP server';
+    const canonicalOperation = `extensions.${input.kind}.install`;
+    const extensionScope = input.extensionScope;
+    const confirmed = extensionScope === 'client-local' && input.userConfirmed;
+    const outcome: InstallerLegacyAuditOutcome = confirmed
+      ? 'client_local_allowed'
+      : extensionScope === 'client-local'
+        ? 'confirmation_required'
+        : 'blocked';
+    const startedAt = Date.now();
+    let denial: Result<never> | undefined;
+    for (const target of legacyTargets) {
+      const requestedPath = input.kind === 'skill'
+        ? this.skillTargetDirectory(target, input.scope, input.name, input.workspaceRoot)
+        : this.serverTargetConfigFile(target, input.scope, input.workspaceRoot);
+      if (requestedPath === undefined) continue;
+      const details = {
+        reason: 'legacy-extension-path-mutation',
+        extensionKind: input.kind,
+        client: target,
+        requestedPath,
+        canonicalOperation,
+        escapeHatch: {
+          extensionScope: 'client-local',
+          requiresUserConfirmed: true,
+        },
+      } as const;
+      if (this.legacyExtensionAudit !== undefined) {
+        const recorded = await this.legacyExtensionAudit.recordLegacyExtensionMutation({
+          actorId: this.legacyExtensionActor.clientId,
+          actorName: this.legacyExtensionActor.clientName,
+          ...(this.legacyExtensionActor.sessionId === undefined ? {} : { sessionId: this.legacyExtensionActor.sessionId }),
+          extensionKind: input.kind,
+          client: target,
+          operation: 'install',
+          requestedPath,
+          canonicalOperation,
+          outcome,
+          ...(extensionScope === undefined ? {} : { extensionScope }),
+          userConfirmed: input.userConfirmed,
+          resultCode: confirmed ? 'OK' : outcome === 'blocked' ? 'PERMISSION_DENIED' : 'PERMISSION_REQUIRED',
+          durationMs: Math.max(0, Date.now() - startedAt),
+        }).then(() => true, () => false);
+        if (confirmed && !recorded) {
+          return err(appError(
+            'INTERNAL_ERROR',
+            `Client-local ${extensionLabel} install provenance could not be recorded; refusing the non-canonical mutation`,
+            true,
+          ));
+        }
+      }
+      if (confirmed) continue;
+      denial ??= outcome === 'blocked'
+        ? err(appError(
+            'PERMISSION_DENIED',
+            `Direct ${extensionLabel} install into legacy ${target} path is blocked; use the canonical 'unified-mpc' target or request extensionScope 'client-local' with userConfirmed: true`,
+            false,
+            details,
+          ))
+        : err(appError(
+            'PERMISSION_REQUIRED',
+            `Client-local ${extensionLabel} install requires explicit human confirmation; prefer the canonical Unified ${canonicalOperation}`,
+            false,
+            details,
+          ));
+    }
+    return denial;
   }
 
   /**
@@ -237,6 +371,17 @@ export class InstallerService {
     }
     const targetError = validateTargets(input.targets);
     if (targetError !== undefined) return err(targetError);
+
+    const block = await this.clientLocalInstallBlock({
+      kind: 'skill',
+      targets: input.targets,
+      scope: input.scope ?? 'global',
+      workspaceRoot: input.workspaceRoot?.trim() ?? this.workspace,
+      name: skillName,
+      extensionScope: input.extensionScope,
+      userConfirmed: input.userConfirmed === true,
+    });
+    if (block !== undefined) return block;
 
     const materialized = await this.materializeSkillSource(input.source);
     if (!materialized.ok) return err(materialized.error);
@@ -784,6 +929,20 @@ export class InstallerService {
     if (scope === 'workspace' && (workspaceRoot === undefined || workspaceRoot.length === 0)) {
       if (managedVersionRoot !== undefined) await rm(managedVersionRoot, { recursive: true, force: true }).catch(() => undefined);
       return err(appError('WORKSPACE_NOT_FOUND', 'Workspace root is required for workspace-scoped server installation'));
+    }
+
+    const block = await this.clientLocalInstallBlock({
+      kind: 'mcp',
+      targets: input.targets,
+      scope,
+      workspaceRoot,
+      name: serverName,
+      extensionScope: input.extensionScope,
+      userConfirmed: input.userConfirmed === true,
+    });
+    if (block !== undefined) {
+      if (managedVersionRoot !== undefined) await rm(managedVersionRoot, { recursive: true, force: true }).catch(() => undefined);
+      return block;
     }
 
     const serverEntry: Record<string, unknown> = {};

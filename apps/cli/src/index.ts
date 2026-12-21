@@ -1823,8 +1823,14 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
         capabilities: { instructionMode: null, names: [] },
       });
     },
-    installSkill: async (input: InstallSkillInput): Promise<Result<InstallSkillResult>> => new InstallerService({ dataDir: resolveDataPathFromShared() }).installSkill(input),
-    installServer: async (input: InstallServerInput): Promise<Result<InstallServerResult>> => new InstallerService({ dataDir: resolveDataPathFromShared() }).installServer(input),
+    installSkill: async (input: InstallSkillInput): Promise<Result<InstallSkillResult>> => new InstallerService({
+      dataDir: resolveDataPathFromShared(),
+      legacyExtensionAudit: getAuditService(),
+    }).installSkill(input),
+    installServer: async (input: InstallServerInput): Promise<Result<InstallServerResult>> => new InstallerService({
+      dataDir: resolveDataPathFromShared(),
+      legacyExtensionAudit: getAuditService(),
+    }).installServer(input),
     pruneSkill: async (input: PruneSkillInput): Promise<Result<PruneSkillResult>> => new PrunerService({ dataDir: resolveDataPathFromShared() }).pruneSkill(input),
     pruneServer: async (input: PruneServerInput): Promise<Result<PruneServerResult>> => new PrunerService({ dataDir: resolveDataPathFromShared() }).pruneServer(input),
     sync: async (targets?: readonly SyncTarget[], workspaceRoot?: string): Promise<Result<{ readonly updatedFiles: readonly string[] }>> => {

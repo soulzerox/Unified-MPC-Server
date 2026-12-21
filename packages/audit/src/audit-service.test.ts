@@ -223,4 +223,74 @@ describe('AuditService', () => {
     });
     expect(repository.events[1]?.metadata).not.toHaveProperty('count');
   });
+
+  it('records legacy extension guard decisions and client-local escape-hatch provenance', async () => {
+    const repository = new MemoryAuditRepository();
+    const service = new AuditService(repository);
+    await service.recordLegacyExtensionMutation({
+      actorId: 'client-1',
+      actorName: 'test',
+      workspaceId: 'workspace-1',
+      sessionId: 'session-1',
+      extensionKind: 'skill',
+      client: 'claude',
+      operation: 'install',
+      requestedPath: '.claude/skills/demo/SKILL.md',
+      canonicalOperation: 'extensions.skill.install',
+      outcome: 'client_local_allowed',
+      extensionScope: 'client-local',
+      userConfirmed: true,
+      resultCode: 'OK',
+      durationMs: 13,
+    });
+    await service.recordLegacyExtensionMutation({
+      actorId: 'client-1',
+      actorName: 'test',
+      workspaceId: 'workspace-1',
+      extensionKind: 'mcp',
+      client: 'cline',
+      operation: 'remove',
+      requestedPath: '.cline/mcp.json',
+      canonicalOperation: 'extensions.mcp.remove',
+      outcome: 'blocked',
+      userConfirmed: true,
+      resultCode: 'PERMISSION_DENIED',
+    });
+
+    expect(repository.events[0]).toMatchObject({
+      action: 'legacy_extension_mutation',
+      workspaceId: 'workspace-1',
+      sessionId: 'session-1',
+      targetSummary: 'install skill (claude): .claude/skills/demo/SKILL.md',
+      permissionDecision: 'ALLOW',
+      resultCode: 'OK',
+      durationMs: 13,
+      metadata: {
+        extensionKind: 'skill',
+        client: 'claude',
+        operation: 'install',
+        requestedPath: '.claude/skills/demo/SKILL.md',
+        canonicalOperation: 'extensions.skill.install',
+        outcome: 'client_local_allowed',
+        extensionScope: 'client-local',
+        userConfirmed: true,
+      },
+    });
+    expect(repository.events[1]).toMatchObject({
+      action: 'legacy_extension_mutation',
+      targetSummary: 'remove mcp (cline): .cline/mcp.json',
+      permissionDecision: 'DENY',
+      resultCode: 'PERMISSION_DENIED',
+      durationMs: 0,
+      metadata: {
+        extensionKind: 'mcp',
+        client: 'cline',
+        operation: 'remove',
+        canonicalOperation: 'extensions.mcp.remove',
+        outcome: 'blocked',
+        userConfirmed: true,
+      },
+    });
+    expect(repository.events[1]?.metadata).not.toHaveProperty('extensionScope');
+  });
 });

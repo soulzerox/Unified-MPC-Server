@@ -1,5 +1,9 @@
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import type {
+  LegacyExtensionMutationAuditOutcome,
+  LegacyExtensionMutationAuditSink,
+} from '@unified-mpc/audit';
 import { appError, err, type Result } from '@unified-mpc/domain';
 import { nodeErrorCode } from '@unified-mpc/filesystem';
 import { classifyLegacyExtensionAncestor, classifyLegacyExtensionPath, type LegacyExtensionPathMatch } from '@unified-mpc/shared';
@@ -22,6 +26,8 @@ interface LegacyExtensionActor {
 export interface LegacyExtensionGuardOptions {
   /** Directory transfers/deletes also guard strict ancestors of legacy roots. */
   readonly includeAncestors?: boolean;
+  readonly workspaceId?: string;
+  readonly audit?: LegacyExtensionMutationAuditSink;
 }
 
 export async function legacyExtensionMutationBlock(
@@ -31,6 +37,7 @@ export async function legacyExtensionMutationBlock(
   request: LegacyExtensionMutationOptions,
   options: LegacyExtensionGuardOptions = {},
 ): Promise<Result<never> | undefined> {
+  const startedAt = Date.now();
   const match = await findLegacyExtensionMatch(resolved, options.includeAncestors === true);
   if (match === undefined) return undefined;
   const canonicalOperation = `extensions.${match.kind}.${action}`;
@@ -54,8 +61,41 @@ export async function legacyExtensionMutationBlock(
       ...(actor.sessionId === undefined ? {} : { sessionId: actor.sessionId }),
     },
   } as const;
+  const recordAudit = async (
+    outcome: LegacyExtensionMutationAuditOutcome,
+    resultCode: string,
+  ): Promise<void> => {
+    if (options.audit === undefined) return;
+    await options.audit.recordLegacyExtensionMutation({
+      actorId: actor.clientId,
+      actorName: actor.clientName,
+      ...(actor.sessionId === undefined ? {} : { sessionId: actor.sessionId }),
+      ...(options.workspaceId === undefined ? {} : { workspaceId: options.workspaceId }),
+      extensionKind: match.kind,
+      client: match.client,
+      operation: action,
+      requestedPath,
+      canonicalOperation,
+      outcome,
+      ...(request.extensionScope === undefined ? {} : { extensionScope: request.extensionScope }),
+      userConfirmed: request.userConfirmed === true,
+      resultCode,
+      durationMs: Math.max(0, Date.now() - startedAt),
+    });
+  };
   if (request.extensionScope === 'client-local') {
-    if (request.userConfirmed === true) return undefined;
+    if (request.userConfirmed === true) {
+      const recorded = await recordAudit('client_local_allowed', 'OK').then(() => true, () => false);
+      if (!recorded) {
+        return err(appError(
+          'INTERNAL_ERROR',
+          `Client-local ${extensionLabel} mutation provenance could not be recorded; refusing the non-canonical mutation`,
+          true,
+        ));
+      }
+      return undefined;
+    }
+    await recordAudit('confirmation_required', 'PERMISSION_REQUIRED').catch(() => undefined);
     return err(appError(
       'PERMISSION_REQUIRED',
       `Client-local ${extensionLabel} mutation requires explicit human confirmation; prefer canonical Unified ${canonicalOperation}`,
@@ -63,6 +103,7 @@ export async function legacyExtensionMutationBlock(
       details,
     ));
   }
+  await recordAudit('blocked', 'PERMISSION_DENIED').catch(() => undefined);
   return err(appError(
     'PERMISSION_DENIED',
     `Direct ${extensionLabel} mutation in legacy ${match.client} path is blocked; use canonical Unified ${canonicalOperation}`,

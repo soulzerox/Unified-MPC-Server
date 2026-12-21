@@ -2,6 +2,7 @@ import { constants as fsConstants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { copyFile, cp, lstat, mkdir, readFile as readFsFile, readdir, rename, rm, rmdir, unlink, writeFile as writeFsFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { LegacyExtensionMutationAuditSink } from '@unified-mpc/audit';
 import {
   appError,
   err,
@@ -29,7 +30,7 @@ import { DefaultPermissionEngine, permissionProfiles, type PermissionEngine, typ
 import { isProtectedCriticalPath } from '@unified-mpc/shared';
 import { isFilesystemRoot, isWithin, WorkspacePathGuard, type ResolvedWorkspacePath, type Workspace, type WorkspaceRepository } from '@unified-mpc/workspace';
 import type { CheckpointServicePort } from './checkpoint-service.js';
-import { legacyExtensionMutationBlock, type LegacyExtensionMutationOptions } from './legacy-extension-mutation.js';
+import { legacyExtensionMutationBlock, type LegacyExtensionGuardOptions, type LegacyExtensionMutationAction, type LegacyExtensionMutationOptions } from './legacy-extension-mutation.js';
 import { resolveSharedWorkspace, resolveWorkspaceForPath } from './workspace-locator.js';
 
 export interface FileActor {
@@ -80,6 +81,8 @@ export interface FileServiceDependencies {
   /** Move deleted targets to recovery trash instead of permanently unlinking them. */
   readonly recoverableDelete?: () => boolean;
   readonly recoveryTrashRoot?: string;
+  /** Records legacy-path guard decisions and client-local escape-hatch provenance. */
+  readonly legacyExtensionAudit?: LegacyExtensionMutationAuditSink;
 }
 
 export type FileExtensionMutationScope = 'unified' | 'client-local';
@@ -226,6 +229,7 @@ export class FileService {
   private readonly protectCriticalFiles: () => boolean;
   private readonly recoverableDelete: () => boolean;
   private readonly recoveryTrashRoot: string | undefined;
+  private readonly legacyExtensionAudit: LegacyExtensionMutationAuditSink | undefined;
 
   public constructor(
     private readonly workspaces: WorkspaceRepository,
@@ -245,6 +249,7 @@ export class FileService {
     this.protectCriticalFiles = dependencies.protectCriticalFiles ?? ((): boolean => true);
     this.recoverableDelete = dependencies.recoverableDelete ?? ((): boolean => true);
     this.recoveryTrashRoot = dependencies.recoveryTrashRoot;
+    this.legacyExtensionAudit = dependencies.legacyExtensionAudit;
   }
 
   private isTrustedWorkspace(workspace: Workspace): boolean {
@@ -376,7 +381,7 @@ export class FileService {
     const resolved = await this.guard.resolveForWrite(workspace, request.path, authorization);
     if (isAborted(signal)) return cancelledFileMutation();
     if (!resolved.ok) return resolved;
-    const legacyBlock = await legacyExtensionMutationBlock(actor, resolved.value, 'install', request);
+    const legacyBlock = await this.guardLegacyExtensionMutation(actor, resolved.value, 'install', request, workspace.id);
     if (legacyBlock !== undefined) return legacyBlock;
     const existing = await this.inspectExistingFile(resolved.value.absolutePath);
     if (isAborted(signal)) return cancelledFileMutation();
@@ -435,7 +440,7 @@ export class FileService {
       const resolved = await this.guard.resolveForWrite(workspace, patch.path, authorization);
       if (isAborted(signal)) return cancelledFileMutation();
       if (!resolved.ok) return resolved;
-      const legacyBlock = await legacyExtensionMutationBlock(actor, resolved.value, 'install', request);
+      const legacyBlock = await this.guardLegacyExtensionMutation(actor, resolved.value, 'install', request, workspace.id);
       if (legacyBlock !== undefined) return legacyBlock;
       const existing = await this.inspectExistingFile(resolved.value.absolutePath);
       if (isAborted(signal)) return cancelledFileMutation();
@@ -488,7 +493,7 @@ export class FileService {
     const workspace = workspaceResult.value;
     const resolved = await this.guard.resolveForRead(workspace, request.path, authorization);
     if (!resolved.ok) return resolved;
-    const legacyBlock = await legacyExtensionMutationBlock(actor, resolved.value, 'install', request);
+    const legacyBlock = await this.guardLegacyExtensionMutation(actor, resolved.value, 'install', request, workspace.id);
     if (legacyBlock !== undefined) return legacyBlock;
     const applicationApproved = isApplicationAuthorized(authorization, request.userConfirmed === true);
     if (!isFullBypassAuthorization(authorization) && !applicationApproved && this.protectCriticalFiles() && isProtectedCriticalPath(resolved.value.relativePath)) {
@@ -607,7 +612,7 @@ export class FileService {
 
     const target = await this.guard.resolveForWrite(workspace, request.targetPath, authorization);
     if (!target.ok) return target;
-    const legacyBlock = await legacyExtensionMutationBlock(actor, target.value, 'install', request);
+    const legacyBlock = await this.guardLegacyExtensionMutation(actor, target.value, 'install', request, workspaceId);
     if (legacyBlock !== undefined) return legacyBlock;
     if (target.value.outsideWorkspace !== true && target.value.relativePath.length === 0) return err(appError('PERMISSION_DENIED', 'Workspace root cannot be an external mutation target'));
     const targetType = await this.inspectExistingFile(target.value.realPath ?? target.value.absolutePath);
@@ -675,7 +680,7 @@ export class FileService {
     const resolved = await this.guard.resolveForRead(workspaceResult.value, request.path, authorization);
     if (isAborted(signal)) return cancelledFileMutation();
     if (!resolved.ok) return resolved;
-    const legacyBlock = await legacyExtensionMutationBlock(actor, resolved.value, 'remove', request);
+    const legacyBlock = await this.guardLegacyExtensionMutation(actor, resolved.value, 'remove', request, workspaceResult.value.id);
     if (legacyBlock !== undefined) return legacyBlock;
     if ((resolved.value.outsideWorkspace !== true && resolved.value.relativePath.length === 0)
       || isFilesystemRoot(resolved.value.realPath ?? resolved.value.absolutePath)) {
@@ -820,7 +825,7 @@ export class FileService {
     if (isAborted(signal)) return cancelledFileMutation();
     const destination = await this.guard.resolveForWrite(workspace, metadata.relativePath, authorization);
     if (!destination.ok) return destination;
-    const legacyBlock = await legacyExtensionMutationBlock(actor, destination.value, 'install', request, metadata.isDirectory ? { includeAncestors: true } : {});
+    const legacyBlock = await this.guardLegacyExtensionMutation(actor, destination.value, 'install', request, workspaceId, metadata.isDirectory ? { includeAncestors: true } : {});
     if (legacyBlock !== undefined) return legacyBlock;
     const kind = recoveryKind(metadata);
     if (destination.value.exists && kind === 'deleted') return err(appError('INVALID_INPUT', 'Restore target already exists; refusing to overwrite it'));
@@ -1072,10 +1077,10 @@ export class FileService {
     if (!sourceType.value) return err(appError('FILE_NOT_FOUND', 'Source file was not found'));
     const guardOptions = sourceType.value === 'directory' ? { includeAncestors: true } : {};
     if (action === 'move_file') {
-      const sourceLegacyBlock = await legacyExtensionMutationBlock(actor, source.value, 'remove', request, guardOptions);
+      const sourceLegacyBlock = await this.guardLegacyExtensionMutation(actor, source.value, 'remove', request, workspace.id, guardOptions);
       if (sourceLegacyBlock !== undefined) return sourceLegacyBlock;
     }
-    const destinationLegacyBlock = await legacyExtensionMutationBlock(actor, destination.value, 'install', request, guardOptions);
+    const destinationLegacyBlock = await this.guardLegacyExtensionMutation(actor, destination.value, 'install', request, workspace.id, guardOptions);
     if (destinationLegacyBlock !== undefined) return destinationLegacyBlock;
     const destinationType = await this.inspectExistingFile(destinationAbs);
     if (isAborted(signal)) return cancelledFileMutation();
@@ -1096,6 +1101,21 @@ export class FileService {
       isDirectory: sourceType.value === 'directory',
       sourceRelative: resultPath(source.value),
       destinationRelative: resultPath(destination.value),
+    });
+  }
+
+  private guardLegacyExtensionMutation(
+    actor: FileActor,
+    resolved: Pick<ResolvedWorkspacePath, 'relativePath' | 'absolutePath' | 'realPath' | 'outsideWorkspace'>,
+    action: LegacyExtensionMutationAction,
+    request: LegacyExtensionMutationOptions,
+    workspaceId: string,
+    options: LegacyExtensionGuardOptions = {},
+  ): Promise<Result<never> | undefined> {
+    return legacyExtensionMutationBlock(actor, resolved, action, request, {
+      ...options,
+      workspaceId,
+      ...(this.legacyExtensionAudit === undefined ? {} : { audit: this.legacyExtensionAudit }),
     });
   }
 

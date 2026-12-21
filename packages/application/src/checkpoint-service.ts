@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
+import type { LegacyExtensionMutationAuditSink } from '@unified-mpc/audit';
 import { appError, err, isApplicationAuthorized, ok, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
 import { AtomicFileWriter, MAX_FILE_WRITE_BYTES } from '@unified-mpc/filesystem';
 import { DefaultPermissionEngine, permissionProfiles, type PermissionEngine, type PermissionProfile } from '@unified-mpc/permissions';
@@ -43,6 +44,8 @@ export interface CheckpointServiceDependencies {
   readonly profileProvider?: () => PermissionProfile;
   /** Test/fixture override; production composition uses the real host. */
   readonly platform?: NodeJS.Platform;
+  /** Records legacy-path guard decisions and client-local escape-hatch provenance. */
+  readonly legacyExtensionAudit?: LegacyExtensionMutationAuditSink;
 }
 
 export class CheckpointService implements CheckpointServicePort {
@@ -51,6 +54,7 @@ export class CheckpointService implements CheckpointServicePort {
   private readonly permissionEngine: PermissionEngine;
   private readonly profileProvider: () => PermissionProfile;
   private readonly platform: NodeJS.Platform;
+  private readonly legacyExtensionAudit: LegacyExtensionMutationAuditSink | undefined;
 
   public constructor(
     private readonly workspaces: WorkspaceRepository,
@@ -62,6 +66,7 @@ export class CheckpointService implements CheckpointServicePort {
     this.permissionEngine = dependencies.permissionEngine ?? new DefaultPermissionEngine();
     this.profileProvider = dependencies.profileProvider ?? ((): PermissionProfile => dependencies.profile ?? permissionProfiles.balanced);
     this.platform = dependencies.platform ?? process.platform;
+    this.legacyExtensionAudit = dependencies.legacyExtensionAudit;
   }
 
   public async createForFiles(actor: FileActor, workspaceId: string, paths: readonly string[]): Promise<Result<Checkpoint>> {
@@ -134,7 +139,10 @@ export class CheckpointService implements CheckpointServicePort {
     for (const file of checkpoint.files) {
       const resolved = await this.guard.resolveForWrite(workspace.value, file.path);
       if (!resolved.ok) return resolved;
-      const legacyBlock = await legacyExtensionMutationBlock(actor, resolved.value, 'install', options);
+      const legacyBlock = await legacyExtensionMutationBlock(actor, resolved.value, 'install', options, {
+        workspaceId,
+        ...(this.legacyExtensionAudit === undefined ? {} : { audit: this.legacyExtensionAudit }),
+      });
       if (legacyBlock !== undefined) return legacyBlock;
       if (!resolved.value.exists) return err(appError('INVALID_INPUT', 'Checkpoint restore target is missing; use Recovery Trash for deleted paths'));
       if (options.expectedCurrentHashes !== undefined) {

@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { LegacyExtensionMutationAuditInput } from '@unified-mpc/audit';
 import { ok, type Result } from '@unified-mpc/domain';
 import { permissionProfiles } from '@unified-mpc/permissions';
 import { WorkspacePathGuard, type Checkpoint, type Workspace, type WorkspaceRepository } from '@unified-mpc/workspace';
@@ -368,6 +369,62 @@ describe('FileService writes', () => {
       path: target, content: 'local', extensionScope: 'client-local', userConfirmed: true,
     })).resolves.toMatchObject({ ok: true });
     await expect(readFile(path.join(workspace.rootPath, target), 'utf8')).resolves.toBe('local');
+  });
+
+  it('records blocked legacy attempts and client-local escape-hatch provenance', async () => {
+    const workspace = await createWorkspace();
+    const events: LegacyExtensionMutationAuditInput[] = [];
+    const service = new FileService(repository(workspace), undefined, undefined, {
+      checkpointService: checkpointService(),
+      legacyExtensionAudit: {
+        async recordLegacyExtensionMutation(input): Promise<void> { events.push(input); },
+      },
+    });
+    const target = path.join('.claude', 'skills', 'demo', 'SKILL.md');
+
+    await expect(service.writeFile(actor, workspace.id, { path: target, content: 'local', userConfirmed: true }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'PERMISSION_DENIED' } });
+    await expect(service.writeFile(actor, workspace.id, { path: target, content: 'local', extensionScope: 'client-local' }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'PERMISSION_REQUIRED' } });
+    await expect(service.writeFile(actor, workspace.id, {
+      path: target, content: 'local', extensionScope: 'client-local', userConfirmed: true,
+    })).resolves.toMatchObject({ ok: true });
+
+    expect(events).toMatchObject([
+      {
+        actorId: 'client-1', actorName: 'test', workspaceId: workspace.id,
+        extensionKind: 'skill', client: 'claude', operation: 'install',
+        requestedPath: target, canonicalOperation: 'extensions.skill.install',
+        outcome: 'blocked', userConfirmed: true, resultCode: 'PERMISSION_DENIED',
+      },
+      {
+        outcome: 'confirmation_required', extensionScope: 'client-local',
+        userConfirmed: false, resultCode: 'PERMISSION_REQUIRED',
+      },
+      {
+        outcome: 'client_local_allowed', extensionScope: 'client-local',
+        userConfirmed: true, resultCode: 'OK',
+      },
+    ]);
+    expect(events.every((event) => typeof event.durationMs === 'number')).toBe(true);
+  });
+
+  it('fails closed when client-local escape-hatch provenance cannot be recorded', async () => {
+    const workspace = await createWorkspace();
+    const service = new FileService(repository(workspace), undefined, undefined, {
+      checkpointService: checkpointService(),
+      legacyExtensionAudit: {
+        async recordLegacyExtensionMutation(): Promise<void> { throw new Error('audit unavailable'); },
+      },
+    });
+    const target = path.join('.claude', 'skills', 'demo', 'SKILL.md');
+
+    await expect(service.writeFile(actor, workspace.id, { path: target, content: 'local', userConfirmed: true }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'PERMISSION_DENIED' } });
+    await expect(service.writeFile(actor, workspace.id, {
+      path: target, content: 'local', extensionScope: 'client-local', userConfirmed: true,
+    })).resolves.toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
+    await expect(readFile(path.join(workspace.rootPath, target), 'utf8')).rejects.toThrow();
   });
 
   it('guards legacy copy destinations and move sources without blocking legacy reads', async () => {

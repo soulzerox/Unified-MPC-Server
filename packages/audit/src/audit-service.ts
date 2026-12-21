@@ -6,6 +6,7 @@ import type {
   AuditEventInput,
   AuditEventRepository,
   CodexRunAuditInput,
+  LegacyExtensionMutationAuditInput,
   McpToolAuditInput,
   PublishAuditInput,
 } from './audit-types.js';
@@ -104,6 +105,38 @@ export class AuditService {
     });
   }
 
+  /**
+   * Record one legacy extension path guard decision. Metadata is a closed list
+   * of path/origin fields and is still redacted by `record`.
+   */
+  public recordLegacyExtensionMutation(input: LegacyExtensionMutationAuditInput): Promise<void> {
+    const permissionDecision = input.outcome === 'blocked'
+      ? 'DENY'
+      : input.outcome === 'confirmation_required' ? 'ASK' : 'ALLOW';
+    return this.record({
+      ...(input.timestamp === undefined ? {} : { timestamp: input.timestamp }),
+      actorId: input.actorId,
+      actorName: input.actorName,
+      ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
+      ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+      action: 'legacy_extension_mutation',
+      targetSummary: `${input.operation} ${input.extensionKind} (${input.client}): ${input.requestedPath}`.slice(0, 512),
+      permissionDecision,
+      resultCode: input.resultCode,
+      durationMs: input.durationMs ?? 0,
+      metadata: {
+        extensionKind: input.extensionKind,
+        client: input.client,
+        operation: input.operation,
+        requestedPath: input.requestedPath,
+        canonicalOperation: input.canonicalOperation,
+        outcome: input.outcome,
+        ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
+        ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
+      },
+    });
+  }
+
   public recordMcpTool(input: McpToolAuditInput): Promise<void> {
     return this.record({
       ...(input.timestamp === undefined ? {} : { timestamp: input.timestamp }),
@@ -159,6 +192,9 @@ export type {
   AuditEventQuery,
   AuditEventRepository,
   CodexRunAuditInput,
+  LegacyExtensionMutationAuditInput,
+  LegacyExtensionMutationAuditOutcome,
+  LegacyExtensionMutationAuditSink,
   McpToolAuditInput,
   PublishAuditAction,
   PublishAuditInput,

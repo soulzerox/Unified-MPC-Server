@@ -171,6 +171,39 @@ export interface ApprovalAuditSink {
   recordApproval(input: ApprovalAuditInput): Promise<void>;
 }
 
+/** Outcome of one guarded mutation under a known legacy client extension path. */
+export type LegacyExtensionMutationAuditOutcome =
+  | 'blocked'
+  | 'confirmation_required'
+  | 'client_local_allowed';
+
+/**
+ * One legacy extension path guard decision (#75). Only closed identity and path
+ * fields cross this seam; file contents, environment values and credentials
+ * never enter the audit ledger.
+ */
+export interface LegacyExtensionMutationAuditInput {
+  readonly timestamp?: string;
+  readonly actorId: string;
+  readonly actorName: string;
+  readonly workspaceId?: string;
+  readonly sessionId?: string;
+  readonly extensionKind: 'skill' | 'mcp';
+  readonly client: string;
+  readonly operation: 'install' | 'remove';
+  readonly requestedPath: string;
+  readonly canonicalOperation: string;
+  readonly outcome: LegacyExtensionMutationAuditOutcome;
+  readonly extensionScope?: 'unified' | 'client-local';
+  readonly userConfirmed?: boolean;
+  readonly resultCode: string;
+  readonly durationMs?: number;
+}
+
+export interface LegacyExtensionMutationAuditSink {
+  recordLegacyExtensionMutation(input: LegacyExtensionMutationAuditInput): Promise<void>;
+}
+
 export interface McpToolAuditInput {
   readonly timestamp?: string;
   readonly actorId: string;

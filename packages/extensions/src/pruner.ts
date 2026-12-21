@@ -15,6 +15,8 @@ export interface PruneSkillInput {
   readonly targets?: readonly InstallTarget[];
   readonly scope?: InstallScope;
   readonly workspaceRoot?: string;
+  /** Canonical Skill directory resolved by the caller when the managed layout is not name-keyed (for example a promoted migration hash directory). */
+  readonly canonicalDirectory?: string;
 }
 
 export interface PruneSkillResult {
@@ -111,10 +113,24 @@ export class PrunerService {
     if (targetError !== undefined) return err(targetError);
 
     const targets = this.expandTargets(input.targets ?? ['all']);
+    let canonicalDirectory: string | undefined;
+    if (targets.includes('unified-mpc')) {
+      const candidate = input.canonicalDirectory
+        ?? this.skillTargetDirectory('unified-mpc', scope, skillName, workspaceRoot);
+      if (candidate === undefined) {
+        return err(appError('INTERNAL_ERROR', `Canonical Skill directory unavailable for "${input.name}"`, true));
+      }
+      const safe = await this.resolveSafeCanonicalSkillDirectory(candidate);
+      if (!safe.ok) return err(safe.error);
+      canonicalDirectory = safe.value;
+    }
+
     const removedPaths: string[] = [];
 
     for (const target of targets) {
-      const targetDir = this.skillTargetDirectory(target, scope, skillName, workspaceRoot);
+      const targetDir = target === 'unified-mpc'
+        ? canonicalDirectory
+        : this.skillTargetDirectory(target, scope, skillName, workspaceRoot);
       if (targetDir === undefined) continue;
 
       if (target === 'unified-mpc') {
@@ -191,6 +207,57 @@ export class PrunerService {
       moved = false;
     }
     return ok(removed.value.operationValue);
+  }
+
+  private async resolveSafeCanonicalSkillDirectory(input: string): Promise<Result<string>> {
+    const canonicalRoot = path.resolve(this.dataDir, 'extensions', 'skills');
+    const resolved = path.resolve(input);
+    if (resolved === canonicalRoot || !resolved.startsWith(canonicalRoot + path.sep)) {
+      return err(appError(
+        'PERMISSION_DENIED',
+        `Canonical Skill directory is outside the managed Skill store: "${input}"`,
+      ));
+    }
+
+    try {
+      const rootStat = await lstat(canonicalRoot);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+        return err(appError(
+          'PERMISSION_DENIED',
+          `Canonical Skill store is not a real directory: "${canonicalRoot}"`,
+        ));
+      }
+    } catch (error: unknown) {
+      if (isMissingPath(error)) return ok(resolved);
+      return err(appError(
+        'INTERNAL_ERROR',
+        `Failed to inspect canonical Skill store: ${error instanceof Error ? error.message : String(error)}`,
+        true,
+      ));
+    }
+
+    const relative = path.relative(canonicalRoot, resolved);
+    let current = canonicalRoot;
+    for (const segment of relative.split(path.sep)) {
+      current = path.join(current, segment);
+      try {
+        const metadata = await lstat(current);
+        if (metadata.isSymbolicLink()) {
+          return err(appError(
+            'PERMISSION_DENIED',
+            `Canonical Skill directory traverses a symbolic link: "${input}"`,
+          ));
+        }
+      } catch (error: unknown) {
+        if (isMissingPath(error)) return ok(resolved);
+        return err(appError(
+          'INTERNAL_ERROR',
+          `Failed to inspect canonical Skill directory: ${error instanceof Error ? error.message : String(error)}`,
+          true,
+        ));
+      }
+    }
+    return ok(resolved);
   }
 
   private expandTargets(targets: readonly InstallTarget[]): readonly InstallTarget[] {

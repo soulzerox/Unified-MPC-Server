@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -211,6 +211,51 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
     expect(afterRepeated.ok).toBe(true);
     if (!afterRepeated.ok) return;
     expect(afterRepeated.value.generation).toBe(after.value.generation);
+  });
+
+  it('rejects a canonical Skill directory reached through a symlink', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-canonical-skill-symlink-'));
+    temporaryRoots.push(root);
+    const dataDir = path.join(root, 'data');
+    const outside = path.join(root, 'outside');
+    const skillsRoot = path.join(dataDir, 'extensions', 'skills');
+    await mkdir(outside, { recursive: true });
+    await mkdir(skillsRoot, { recursive: true });
+    await writeFile(path.join(outside, 'SKILL.md'), '# Outside\n', 'utf8');
+    const linked = path.join(skillsRoot, 'linked-skill');
+    await symlink(outside, linked, 'dir');
+
+    const result = await new PrunerService({ dataDir }).pruneSkill({
+      name: 'linked-skill',
+      targets: ['unified-mpc'],
+      canonicalDirectory: linked,
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('PERMISSION_DENIED');
+    await expect(stat(outside)).resolves.toBeDefined();
+  });
+
+  it('rejects a canonical Skill path when the unified-mpc skills root is a symlink', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-canonical-skills-root-symlink-'));
+    temporaryRoots.push(root);
+    const dataDir = path.join(root, 'data');
+    const outside = path.join(root, 'outside');
+    const skillsRoot = path.join(dataDir, 'extensions', 'skills');
+    const outsideSkill = path.join(outside, 'root-linked-skill');
+    await mkdir(outsideSkill, { recursive: true });
+    await mkdir(path.dirname(skillsRoot), { recursive: true });
+    await writeFile(path.join(outsideSkill, 'SKILL.md'), '# Outside\n', 'utf8');
+    await symlink(outside, skillsRoot, 'dir');
+
+    const result = await new PrunerService({ dataDir }).pruneSkill({
+      name: 'root-linked-skill',
+      targets: ['unified-mpc'],
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('PERMISSION_DENIED');
+    await expect(stat(outsideSkill)).resolves.toBeDefined();
   });
 
   it('fails closed and preserves the canonical Skill when installed-state is malformed', async () => {

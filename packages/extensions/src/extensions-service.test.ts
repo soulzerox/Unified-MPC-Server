@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -10,7 +10,7 @@ import { bundledSkillRootCandidates } from './create-local-extensions.js';
 import { buildCanonicalExtensionMigrationManifest } from './canonical-extension-migration-manifest.js';
 import { CanonicalSkillMigrationStager, fingerprintCanonicalSkillDirectory } from './canonical-skill-migration-stager.js';
 import { CanonicalSkillMigrationCutoverStateStore } from './canonical-skill-migration-cutover-state.js';
-import { CanonicalExtensionRegistry } from './canonical-extension-registry.js';
+import { CanonicalExtensionRegistry, type CanonicalExtensionEntry } from './canonical-extension-registry.js';
 import { CanonicalMcpMigrationStager } from './canonical-mcp-migration-stager.js';
 import { CanonicalMcpMigrationCutoverStateStore } from './canonical-mcp-migration-cutover-state.js';
 import { attachChildStderrDrain, fingerprintExternalMcpValue, McpSessionManager, type McpClientFactory, type McpClientSession } from './mcp-session-manager.js';
@@ -213,6 +213,45 @@ describe('LocalExtensionsService MCP bridge', () => {
         },
       });
       await service.close();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a removed bundled Skill removed across fresh service reconciliation', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-bundled-removal-durable-'));
+    try {
+      const dataDir = path.join(root, 'data');
+      const bundledRoot = path.join(root, 'bundled');
+      const bundledSkill = path.join(bundledRoot, 'ponytail');
+      await mkdir(bundledSkill, { recursive: true });
+      await writeFile(
+        path.join(bundledSkill, 'SKILL.md'),
+        '---\nname: ponytail\ndescription: Bundled Ponytail\n---\n# Ponytail\n',
+        'utf8',
+      );
+      const options = {
+        settings: DEFAULT_EXTENSIONS_SETTINGS,
+        homeDir: path.join(root, 'home'),
+        dataDir,
+        bundledSkillRoots: [bundledRoot],
+      };
+      const first = new LocalExtensionsService(options as never);
+      const initial = await first.listSkills({ query: 'ponytail' });
+      expect(initial).toMatchObject({
+        ok: true,
+        value: { skills: [expect.objectContaining({ id: 'unified-mpc-skills/ponytail' })] },
+      });
+
+      const removed = await first.removeSkill({ name: 'ponytail' });
+      expect(removed).toMatchObject({ ok: true, value: { name: 'ponytail' } });
+      await first.close();
+
+      const fresh = new LocalExtensionsService(options as never);
+      const afterRestart = await fresh.listSkills({ query: 'ponytail' });
+      expect(afterRestart).toMatchObject({ ok: true, value: { skills: [] } });
+      await expect(stat(path.join(dataDir, 'extensions', 'skills', 'ponytail'))).rejects.toThrow();
+      await fresh.close();
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -1752,6 +1791,197 @@ describe('LocalExtensionsService MCP bridge', () => {
       value: { servers: [expect.objectContaining({ name: 'mock', connected: true, pinned: true, required: true })] },
     });
     await service.close();
+  });
+
+  it('removes canonical skills and child MCP servers without touching legacy client state', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-extension-removal-'));
+    try {
+      const home = path.join(root, 'home');
+      const dataDir = path.join(root, 'data');
+      const canonicalSkill = path.join(dataDir, 'extensions', 'skills', 'parent-skill');
+      const legacySkill = path.join(home, '.cursor', 'skills', 'parent-skill');
+      const mcpRegistryDir = path.join(dataDir, 'extensions', 'mcp');
+      const mcpRegistryFile = path.join(mcpRegistryDir, 'registry.json');
+      const managedServer = path.join(mcpRegistryDir, 'parent-child');
+      const legacyCursorMcp = path.join(home, '.cursor', 'mcp.json');
+      await mkdir(canonicalSkill, { recursive: true });
+      await mkdir(legacySkill, { recursive: true });
+      await mkdir(managedServer, { recursive: true });
+      await mkdir(path.dirname(legacyCursorMcp), { recursive: true });
+      await writeFile(path.join(canonicalSkill, 'SKILL.md'), '---\nname: parent-skill\ndescription: parent managed\n---\n# Parent\n', 'utf8');
+      await writeFile(path.join(legacySkill, 'SKILL.md'), '# Legacy copy\n', 'utf8');
+      await writeFile(mcpRegistryFile, JSON.stringify({ mcpServers: { 'parent-child': { command: 'node', args: ['server.js'] } } }), 'utf8');
+      await writeFile(legacyCursorMcp, JSON.stringify({ mcpServers: { 'parent-child': { command: 'node' } } }), 'utf8');
+      const fingerprint = 'a'.repeat(64);
+      const entry = (kind: 'skill' | 'mcp_server', name: string): CanonicalExtensionEntry => ({
+        kind,
+        id: `${kind === 'skill' ? 'skill' : 'mcp'}:${name}`,
+        name,
+        fingerprint,
+        enabled: true,
+        compatibility: { platforms: ['linux'] as const },
+        compatibilityState: 'compatible' as const,
+        conflict: false,
+        variantFingerprints: [fingerprint],
+        provenance: [{ originType: 'managed' as const, origin: `unified-mpc:test:${name}` }],
+      });
+      const canonicalRegistry = new CanonicalExtensionRegistry({ dataDir });
+      const seeded = await canonicalRegistry.save({
+        entries: [entry('skill', 'parent-skill'), entry('mcp_server', 'parent-child')],
+      });
+      expect(seeded.ok).toBe(true);
+
+      const service = new LocalExtensionsService({
+        settings: DEFAULT_EXTENSIONS_SETTINGS,
+        homeDir: home,
+        dataDir,
+      } as never);
+
+      const removedSkill = await service.removeSkill({ name: 'parent-skill' });
+      expect(removedSkill).toMatchObject({ ok: true, value: { name: 'parent-skill', removedPaths: [canonicalSkill] } });
+      await expect(stat(canonicalSkill)).rejects.toThrow();
+      await expect(readFile(path.join(legacySkill, 'SKILL.md'), 'utf8')).resolves.toBe('# Legacy copy\n');
+
+      const removedServer = await service.removeServer({ name: 'parent-child' });
+      expect(removedServer).toMatchObject({
+        ok: true,
+        value: { name: 'parent-child', processTerminated: true, updatedConfigFiles: [mcpRegistryFile] },
+      });
+      if (removedServer.ok) expect(removedServer.value.removedPaths).toContain(managedServer);
+      await expect(stat(managedServer)).rejects.toThrow();
+      const cursorMcp = JSON.parse(await readFile(legacyCursorMcp, 'utf8')) as { mcpServers: Record<string, unknown> };
+      expect(cursorMcp.mcpServers['parent-child']).toBeDefined();
+
+      const after = await canonicalRegistry.load();
+      expect(after.ok).toBe(true);
+      if (after.ok) expect(after.value.entries).toEqual([]);
+      await service.close();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves canonical MCP server names case-insensitively before removal', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-extension-removal-case-'));
+    try {
+      const home = path.join(root, 'home');
+      const dataDir = path.join(root, 'data');
+      const mcpRegistryDir = path.join(dataDir, 'extensions', 'mcp');
+      const mcpRegistryFile = path.join(mcpRegistryDir, 'registry.json');
+      const managedServer = path.join(mcpRegistryDir, 'ParentChild');
+      await mkdir(managedServer, { recursive: true });
+      await writeFile(mcpRegistryFile, JSON.stringify({ mcpServers: { ParentChild: { command: 'node', args: ['server.js'] } } }), 'utf8');
+      const fingerprint = 'a'.repeat(64);
+      const canonicalRegistry = new CanonicalExtensionRegistry({ dataDir });
+      const seeded = await canonicalRegistry.save({
+        entries: [{
+          kind: 'mcp_server',
+          id: 'mcp:ParentChild',
+          name: 'ParentChild',
+          fingerprint,
+          enabled: true,
+          compatibility: { platforms: ['linux'] as const },
+          compatibilityState: 'compatible' as const,
+          conflict: false,
+          variantFingerprints: [fingerprint],
+          provenance: [{ originType: 'managed' as const, origin: 'unified-mpc:test:ParentChild' }],
+        }],
+      });
+      expect(seeded.ok).toBe(true);
+
+      const service = new LocalExtensionsService({
+        settings: DEFAULT_EXTENSIONS_SETTINGS,
+        homeDir: home,
+        dataDir,
+      } as never);
+
+      const removedServer = await service.removeServer({ name: 'parentchild' });
+      expect(removedServer).toMatchObject({
+        ok: true,
+        value: { name: 'ParentChild', processTerminated: true, updatedConfigFiles: [mcpRegistryFile] },
+      });
+      if (removedServer.ok) expect(removedServer.value.removedPaths).toContain(managedServer);
+      await expect(stat(managedServer)).rejects.toThrow();
+      const after = await canonicalRegistry.load();
+      expect(after.ok).toBe(true);
+      if (after.ok) expect(after.value.entries).toEqual([]);
+      await service.close();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('promotes active staged generations before canonical skill and MCP removal', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-extension-removal-staged-'));
+    try {
+      const home = path.join(root, 'home');
+      const dataDir = path.join(root, 'data');
+      const sourcePath = path.join(root, 'migration-source');
+      await mkdir(sourcePath, { recursive: true });
+      await writeFile(path.join(sourcePath, 'SKILL.md'), '---\nname: staged-skill\ndescription: staged skill\n---\n# Staged\n', 'utf8');
+      const skillFingerprint = await fingerprintCanonicalSkillDirectory(sourcePath);
+      expect(skillFingerprint.ok).toBe(true);
+      if (!skillFingerprint.ok) return;
+      const skillManifest = buildCanonicalExtensionMigrationManifest([{
+        kind: 'skill',
+        id: 'skill:staged-skill',
+        name: 'staged-skill',
+        fingerprint: skillFingerprint.value,
+        enabled: true,
+        sourcePath,
+        provenance: { originType: 'client-import', origin: sourcePath, sourceClient: 'cline' },
+        compatibility: { platforms: ['linux'] },
+      }], { platform: 'linux', architecture: 'x64', availableCommands: new Set(['git']) });
+      expect(skillManifest.ok).toBe(true);
+      if (!skillManifest.ok) return;
+      const stagedSkills = await new CanonicalSkillMigrationStager({ dataDir }).stage(skillManifest.value);
+      expect(stagedSkills.ok).toBe(true);
+      if (!stagedSkills.ok) return;
+      const skillStore = new CanonicalSkillMigrationCutoverStateStore({ dataDir });
+      expect((await skillStore.activate(skillManifest.value, stagedSkills.value)).ok).toBe(true);
+
+      const serverConfig = { command: 'node', args: ['staged.js'] };
+      const mcpManifest = buildCanonicalExtensionMigrationManifest([{
+        kind: 'mcp_server',
+        id: 'mcp:staged-server',
+        name: 'staged-server',
+        fingerprint: fingerprintExternalMcpValue(serverConfig),
+        enabled: true,
+        launchConfig: serverConfig,
+        provenance: { originType: 'client-import', origin: path.join(root, 'server-source'), sourceClient: 'cline' },
+        compatibility: { platforms: ['linux'] },
+      }], { platform: 'linux', architecture: 'x64', availableCommands: new Set(['node']) });
+      expect(mcpManifest.ok).toBe(true);
+      if (!mcpManifest.ok) return;
+      const stagedMcp = await new CanonicalMcpMigrationStager({ dataDir }).stage(mcpManifest.value);
+      expect(stagedMcp.ok).toBe(true);
+      if (!stagedMcp.ok) return;
+      const mcpStore = new CanonicalMcpMigrationCutoverStateStore({ dataDir });
+      expect((await mcpStore.activate(mcpManifest.value, stagedMcp.value)).ok).toBe(true);
+
+      const service = new LocalExtensionsService({
+        settings: DEFAULT_EXTENSIONS_SETTINGS,
+        homeDir: home,
+        dataDir,
+      } as never);
+
+      const removedSkill = await service.removeSkill({ name: 'staged-skill' });
+      expect(removedSkill.ok).toBe(true);
+      if (!removedSkill.ok) return;
+      expect(removedSkill.value.name).toBe('staged-skill');
+      expect(removedSkill.value.removedPaths).toHaveLength(1);
+      await expect(stat(removedSkill.value.removedPaths[0]!)).rejects.toThrow();
+      await expect(skillStore.resolveActiveGeneration()).resolves.toMatchObject({ ok: true, value: undefined });
+      await expect(service.listSkills({})).resolves.toMatchObject({ ok: true, value: { skills: [] } });
+
+      const removedServer = await service.removeServer({ name: 'staged-server' });
+      expect(removedServer).toMatchObject({ ok: true, value: { name: 'staged-server', processTerminated: true } });
+      await expect(mcpStore.resolveActiveGeneration()).resolves.toMatchObject({ ok: true, value: undefined });
+      await expect(service.listMcpServers()).resolves.toMatchObject({ ok: true, value: { servers: [] } });
+      await service.close();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('reconciles auto-route policy entries when child MCP servers are installed or removed', async () => {

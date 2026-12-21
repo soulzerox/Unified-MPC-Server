@@ -1,4 +1,5 @@
 import type { Result, ResultBudget } from '@unified-mpc/domain';
+import type { PruneServerResult, PruneSkillResult } from './pruner.js';
 
 export type ExtensionsMode = 'enable_all' | 'allowlist';
 export type PolicyResourceType = 'server' | 'skill' | 'capability';
@@ -161,6 +162,10 @@ export interface ExtensionsService {
     readonly descriptorFingerprint?: string;
     readonly catalogFingerprint?: string;
   }, signal?: AbortSignal, budget?: ResultBudget): Promise<Result<unknown>>;
+  /** Remove one canonical Skill from the parent-owned store without touching legacy client copies. */
+  removeSkill(input: { readonly name: string }): Promise<Result<PruneSkillResult>>;
+  /** Remove one canonical MCP server registration, stopping its live child session and managed source. */
+  removeServer(input: { readonly name: string }): Promise<Result<PruneServerResult>>;
   close(): Promise<void>;
 }
 

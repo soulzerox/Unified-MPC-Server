@@ -13,6 +13,10 @@ const mcpInstallSchema = z.object({
   cwd: z.string().min(1).optional(),
 }).strict();
 
+const mcpRemoveSchema = z.object({
+  name: z.string().trim().min(1).max(256),
+}).strict();
+
 const readOnlyInspection = {
   permission: 'READ' as const,
   annotations: { readOnlyHint: true, destructiveHint: false },
@@ -81,6 +85,16 @@ export function mcpBridgeTools(context: McpToolContext): McpToolDefinition[] {
           ...(input.source === undefined ? {} : { source: input.source }),
           ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
         }),
+    }),
+    defineTool({
+      name: 'mcp_remove',
+      description: 'Remove one child MCP server from the canonical Unified MCP registry, stop its live child session, and remove the parent-managed source copy. This is a destructive, approval-guarded lifecycle operation: it never edits legacy Cursor/Cline/Claude/Codex/Antigravity/OpenCode config files or deletes user-owned data directories.',
+      permission: 'DANGEROUS',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      inputSchema: mcpRemoveSchema,
+      handler: async (input) => context.services.extensions === undefined
+        ? missingService()
+        : context.services.extensions.removeServer({ name: input.name }),
     }),
     defineTool({
       name: 'mcp_call',

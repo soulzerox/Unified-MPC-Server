@@ -959,7 +959,7 @@ Commands:
     case 'install-skill': {
       const installer = dependencies.installSkill !== undefined
         ? { installSkill: dependencies.installSkill }
-        : new InstallerService();
+        : new InstallerService({ dataDir: resolveDataPathFromShared() });
       const result = await runInstallSkill(installer, parsed.value);
       if (!result.ok) {
         writeError(result.error.message);
@@ -971,7 +971,7 @@ Commands:
     case 'install-server': {
       const installer = dependencies.installServer !== undefined
         ? { installServer: dependencies.installServer }
-        : new InstallerService();
+        : new InstallerService({ dataDir: resolveDataPathFromShared() });
       const result = await runInstallServer(installer, parsed.value);
       if (!result.ok) {
         writeError(result.error.message);
@@ -983,7 +983,7 @@ Commands:
     case 'prune-skill': {
       const pruner = dependencies.pruneSkill !== undefined
         ? { pruneSkill: dependencies.pruneSkill }
-        : new PrunerService();
+        : new PrunerService({ dataDir: resolveDataPathFromShared() });
       const result = await runPruneSkill(pruner, parsed.value);
       if (!result.ok) {
         writeError(result.error.message);
@@ -995,7 +995,7 @@ Commands:
     case 'prune-server': {
       const pruner = dependencies.pruneServer !== undefined
         ? { pruneServer: dependencies.pruneServer }
-        : new PrunerService();
+        : new PrunerService({ dataDir: resolveDataPathFromShared() });
       const result = await runPruneServer(pruner, parsed.value);
       if (!result.ok) {
         writeError(result.error.message);
@@ -1672,7 +1672,10 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
   };
   let extensions: ReturnType<typeof createLocalExtensionsService> | undefined;
   const getExtensions = (): ReturnType<typeof createLocalExtensionsService> => {
-    extensions ??= createLocalExtensionsService({ workspaceRootProvider: async (): Promise<string> => process.cwd() });
+    extensions ??= createLocalExtensionsService({
+      workspaceRootProvider: async (): Promise<string> => process.cwd(),
+      dataDir: resolveDataPathFromShared(),
+    });
     return extensions;
   };
   // The audit must honour the same root enable/disable rules as discovery, so it
@@ -1729,7 +1732,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       });
       await mcpRuntime.recoveryReady;
     }
-    const services = mcpRuntime?.services ?? { extensions: options.extensions ?? getExtensions(), installer: new InstallerService({ workspaceRoot: process.cwd() }) };
+    const services = mcpRuntime?.services ?? { extensions: options.extensions ?? getExtensions(), installer: new InstallerService({ workspaceRoot: process.cwd(), dataDir: resolveDataPathFromShared() }) };
     toolRegistry = new ToolRegistry(
       services,
       { clientId: 'cli', clientName: 'unified-mpc-cli' },
@@ -1820,10 +1823,10 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
         capabilities: { instructionMode: null, names: [] },
       });
     },
-    installSkill: async (input: InstallSkillInput): Promise<Result<InstallSkillResult>> => new InstallerService().installSkill(input),
-    installServer: async (input: InstallServerInput): Promise<Result<InstallServerResult>> => new InstallerService().installServer(input),
-    pruneSkill: async (input: PruneSkillInput): Promise<Result<PruneSkillResult>> => new PrunerService().pruneSkill(input),
-    pruneServer: async (input: PruneServerInput): Promise<Result<PruneServerResult>> => new PrunerService().pruneServer(input),
+    installSkill: async (input: InstallSkillInput): Promise<Result<InstallSkillResult>> => new InstallerService({ dataDir: resolveDataPathFromShared() }).installSkill(input),
+    installServer: async (input: InstallServerInput): Promise<Result<InstallServerResult>> => new InstallerService({ dataDir: resolveDataPathFromShared() }).installServer(input),
+    pruneSkill: async (input: PruneSkillInput): Promise<Result<PruneSkillResult>> => new PrunerService({ dataDir: resolveDataPathFromShared() }).pruneSkill(input),
+    pruneServer: async (input: PruneServerInput): Promise<Result<PruneServerResult>> => new PrunerService({ dataDir: resolveDataPathFromShared() }).pruneServer(input),
     sync: async (targets?: readonly SyncTarget[], workspaceRoot?: string): Promise<Result<{ readonly updatedFiles: readonly string[] }>> => {
       // The managed policy block must come from the persisted document, not from
       // DEFAULT_POLICIES: a host that curated its policies would otherwise lose

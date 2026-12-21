@@ -16,6 +16,10 @@ const skillInstallSchema = z.object({
   source: z.string().min(1),
 }).strict();
 
+const skillRemoveSchema = z.object({
+  name: z.string().trim().min(1).max(256),
+}).strict();
+
 const readOnlyInspection = {
   permission: 'READ' as const,
   annotations: { readOnlyHint: true, destructiveHint: false },
@@ -67,6 +71,16 @@ export function skillTools(context: McpToolContext): McpToolDefinition[] {
           targets: ['unified-mpc'],
           scope: 'global',
         }),
+    }),
+    defineTool({
+      name: 'skills_remove',
+      description: 'Remove one installed Skill from the canonical Unified MCP skill store and its canonical registry entry. This is a destructive, approval-guarded lifecycle operation: it never deletes legacy cursor/cline/claude/codex/opencode/antigravity copies, upstream source repositories, or user-owned files.',
+      permission: 'DANGEROUS',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      inputSchema: skillRemoveSchema,
+      handler: async (input) => context.services.extensions === undefined
+        ? missingService()
+        : context.services.extensions.removeSkill({ name: input.name }),
     }),
     defineTool({
       name: 'ponytail_session',

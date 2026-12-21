@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  readlink,
   realpath,
   rename,
   rm,
@@ -197,6 +198,7 @@ export class CanonicalSkillMigrationStager {
 
 export async function fingerprintCanonicalSkillDirectory(
   sourcePath: string,
+  options: { readonly recordSymbolicLinks?: boolean } = {},
 ): Promise<Result<string>> {
   const root = path.resolve(sourcePath);
   try {
@@ -205,7 +207,7 @@ export async function fingerprintCanonicalSkillDirectory(
       return err(appError('INVALID_INPUT', `Canonical skill source must be a directory: ${sourcePath}`));
     }
     const hash = createHash('sha256');
-    await hashSkillTree(root, root, hash);
+    await hashSkillTree(root, root, hash, options.recordSymbolicLinks === true);
     return ok(hash.digest('hex'));
   } catch (error: unknown) {
     if (error instanceof UnsupportedSkillTreeEntryError) {
@@ -444,6 +446,7 @@ async function hashSkillTree(
   root: string,
   directory: string,
   hash: ReturnType<typeof createHash>,
+  recordSymbolicLinks: boolean,
 ): Promise<void> {
   const relativeDirectory = path.relative(root, directory).split(path.sep).join('/');
   const entries = (await readdir(directory, { withFileTypes: true }))
@@ -457,13 +460,19 @@ async function hashSkillTree(
       : `${relativeDirectory}/${entry.name}`;
 
     if (entry.isSymbolicLink()) {
+      if (recordSymbolicLinks) {
+        hash.update(`symlink\0${relativePath}\0`);
+        hash.update(await readlink(absolutePath));
+        hash.update('\0');
+        continue;
+      }
       throw new UnsupportedSkillTreeEntryError(
         `Canonical skill migration does not stage symbolic links: ${relativePath}`,
       );
     }
     if (entry.isDirectory()) {
       hash.update(`dir\0${relativePath}\0`);
-      await hashSkillTree(root, absolutePath, hash);
+      await hashSkillTree(root, absolutePath, hash, recordSymbolicLinks);
       continue;
     }
     if (entry.isFile()) {

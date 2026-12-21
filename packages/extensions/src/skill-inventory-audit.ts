@@ -146,7 +146,11 @@ export class SkillInventoryAuditService {
     const grouped = new Map<string, NamedInventoryEntry[]>();
 
     for (const skill of listed.value.skills) {
-      const fingerprinted = await fingerprintCanonicalSkillDirectory(path.dirname(skill.skillPath));
+      // The audit is read-only: record symlink targets instead of following
+      // them, while canonical migration keeps its strict rejection.
+      const fingerprinted = await fingerprintCanonicalSkillDirectory(path.dirname(skill.skillPath), {
+        recordSymbolicLinks: true,
+      });
       const entry: NamedInventoryEntry = {
         name: skill.name,
         source: skill.source,

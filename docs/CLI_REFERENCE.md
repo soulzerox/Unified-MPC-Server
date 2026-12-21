@@ -928,6 +928,11 @@ use --json for the full inventory, including identical and unique names
   copy), `identical` (several copies, one fingerprint), `divergent` (several
   fingerprints), `unverified` (a copy could not be fingerprinted, so no variant
   count is claimed — the operator line prints no `variants` value for it).
+- Full-directory fingerprints record a symbolic link as its relative path plus
+  target string without following it, so a client tree containing symlinked
+  tool artifacts still gets a content fingerprint. A copy that fails to read, or
+  contains an entry that is neither a file, directory nor symbolic link, remains
+  `unverified`.
 - `canonicalState` relates the canonical copy to its legacy siblings:
   `duplicate` (two canonical directories declare one name), `unverified`,
   `absent`, `only-canonical`, `matches`, `diverges`.

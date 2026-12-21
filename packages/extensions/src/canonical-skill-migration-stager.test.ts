@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -79,6 +79,21 @@ function candidate(input: {
     ...(input.sourcePath === undefined ? {} : { sourcePath: input.sourcePath }),
   };
 }
+
+describe('fingerprintCanonicalSkillDirectory', () => {
+  it('keeps rejecting symbolic links for canonical migration fingerprints', async () => {
+    const root = await fixtureRoot('canonical-skill-symlink-');
+    const source = await createSkill(root, 'linked-skill', 'linked-skill');
+    const outside = path.join(root, 'outside.txt');
+    await writeFile(outside, 'outside\n', 'utf8');
+    await symlink(outside, path.join(source.sourcePath, 'outside-link'));
+
+    const fingerprint = await fingerprintCanonicalSkillDirectory(source.sourcePath);
+    expect(fingerprint).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    if (fingerprint.ok) return;
+    expect(fingerprint.error.message).toContain('symbolic links');
+  });
+});
 
 describe('CanonicalSkillMigrationStager', () => {
   it('stages one deterministic inactive generation and reuses it idempotently', async () => {

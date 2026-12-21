@@ -94,14 +94,16 @@ for every name if you need to check one.
 | `wizard` | `a3ee969b4c91` | 3 | agents-skills, cline-skills |
 | `writing-plans` | `f29a99c25156` | 2 | agents-skills |
 
-## Not settled by this decision
+## Resolved unverified name
 
-- `seo` — `unverified`: exactly one copy could not be fingerprinted
-  (`~/.agents/skills/seo/SKILL.md`; the audit reports one skipped entry, reason
-  `does not stage symbolic links: .venv/bin/python`). The canonical entry is
-  clean and fingerprintable; the legacy root is the unreadable side. The audit
-  therefore refuses to state the relationship for this name and it stays as-is
-  until that root is fixed.
+- `seo` — previously reported `unverified` because its legacy copy contains
+  `.venv` symbolic links. The read-only inventory fingerprint now records a
+  symlink as its relative path plus target string without following it, so the
+  host audit reports `divergent / canonical diverges`: canonical
+  `4fdb9f66b395…` versus legacy `bf56bf638f48…` (which includes `.venv`). The
+  canonical-entry-wins rule above still selects the canonical copy as owner.
+  Canonical migration and installer fingerprints continue to refuse symbolic
+  links; only the read-only audit records them.
 
 ## Rollback
 
@@ -126,6 +128,8 @@ is replaced instead of being kept by the idempotency fingerprint. The five
 affected entries were re-installed after that merge, which is why the table above
 says `owned copy` for all 12.
 
-A symlink *inside* a Skill tree is still refused by the fingerprint guard: that
-refusal is evidence-escape protection, not part of this gap, so the `seo` name
-below stays `unverified` until its `.venv` links are removed.
+A symlink *inside* a Skill tree is still refused by the canonical
+migration/installer fingerprint guard: that refusal is evidence-escape
+protection for staged copies. The read-only inventory audit records symlink
+targets instead and never follows them, so `seo` is classified without reading
+through its `.venv` links.

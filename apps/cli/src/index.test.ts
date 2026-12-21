@@ -1030,6 +1030,53 @@ describe('CLI default dependency lifecycle', () => {
     }
   });
 
+  it('records legacy guard audit through the runCli fallback prune server handler', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-fallback-prune-server-audit-'));
+    const canonical = path.join(root, 'canonical');
+    const home = path.join(root, 'home');
+    const previousDataPath = process.env.UNIFIED_MPC_DATA_PATH;
+    const previousHome = process.env.HOME;
+    const previousXdgDataHome = process.env.XDG_DATA_HOME;
+    process.env.UNIFIED_MPC_DATA_PATH = canonical;
+    process.env.HOME = home;
+    process.env.XDG_DATA_HOME = path.join(root, 'xdg');
+
+    try {
+      const dependencies = createDefaultCliDependencies();
+      const fallbackDependencies = { ...dependencies };
+      delete fallbackDependencies.pruneServer;
+      const errors: string[] = [];
+      const code = await runCli(['prune', 'server', 'legacy-server', '--targets', 'cursor'], {
+        ...fallbackDependencies,
+        writeError: (text) => errors.push(text),
+      });
+      expect(code).toBe(1);
+      expect(errors.join('\n')).toContain('blocked');
+
+      const audit = await dependencies.legacyExtensionAudit?.({ limit: 10 });
+      expect(audit).toMatchObject({ ok: true });
+      if (audit?.ok) {
+        expect(audit.value.events).toEqual([
+          expect.objectContaining({
+            extensionKind: 'mcp',
+            client: 'cursor',
+            operation: 'remove',
+            outcome: 'blocked',
+            resultCode: 'PERMISSION_DENIED',
+          }),
+        ]);
+      }
+    } finally {
+      if (previousDataPath === undefined) delete process.env.UNIFIED_MPC_DATA_PATH;
+      else process.env.UNIFIED_MPC_DATA_PATH = previousDataPath;
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousXdgDataHome;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('fails visibly before creating a fresh canonical DB when a historical HOME DB contains gateway settings', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-storage-drift-'));
     const canonical = path.join(root, 'canonical');

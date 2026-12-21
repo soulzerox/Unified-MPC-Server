@@ -88,6 +88,7 @@ describe('prune CLI commands', () => {
       const fakeResult: PruneSkillResult = {
         name: 'my-skill',
         removedPaths: ['/home/user/.gemini/antigravity/skills/my-skill'],
+        legacyDuplicates: [],
       };
       const service = {
         pruneSkill: async (input: PruneSkillInput): Promise<Result<PruneSkillResult, unknown>> => {

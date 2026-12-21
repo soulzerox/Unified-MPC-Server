@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -216,6 +216,19 @@ describe('McpLegacyDriftAuditService', () => {
       targets: ['unified-mpc'],
     });
     expect(local.ok).toBe(true);
+
+    const registry = JSON.parse(await readFile(canonicalExtensionRegistryPath(dataDir), 'utf8')) as {
+      entries: readonly CanonicalExtensionEntry[];
+    };
+    const registryFingerprint = (name: string): string | undefined => registry.entries.find((entry) => entry.name === name)?.fingerprint;
+    expect(registryFingerprint('remote')).toBe(fingerprintExternalMcpValue({
+      url: 'https://mcp.example.com/rpc',
+      type: 'http',
+    }));
+    expect(registryFingerprint('typed')).toBe(fingerprintExternalMcpValue({
+      command: 'node',
+      args: ['typed.js'],
+    }));
 
     await writeCursorConfig(home, {
       remote: { type: 'http', url: 'https://mcp.example.com/rpc' },

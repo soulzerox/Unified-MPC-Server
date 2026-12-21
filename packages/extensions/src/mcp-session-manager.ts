@@ -749,25 +749,22 @@ export function fingerprintExternalMcpValue(value: unknown): string {
 }
 
 /**
- * Canonical launch shape for MCP registry fingerprints. Stdio is the default
- * transport, so an explicit `type: 'stdio'` is dropped; remote configs keep
- * their normalized `{command, type, url}` shape so installer records and
- * discovered client configs fingerprint the same server identically.
+ * Canonical launch fingerprint matching what InstallerService has always
+ * persisted: remote servers are `{url, type}`, while stdio servers omit the
+ * default transport (`command, args?, env?, cwd?`). Discovery normalizes
+ * configs to a different shape, so both sides fingerprint this canonical form.
  */
-export function canonicalMcpLaunchConfigForFingerprint(config: McpServerLaunchConfig): McpServerLaunchConfig {
+export function fingerprintMcpLaunchConfig(config: McpServerLaunchConfig): string {
   const type = config.type?.trim().toLowerCase();
-  return {
+  if ((type === 'http' || type === 'sse') && config.url !== undefined) {
+    return fingerprintExternalMcpValue({ url: config.url, type });
+  }
+  return fingerprintExternalMcpValue({
     command: config.command,
     ...(config.args === undefined ? {} : { args: [...config.args] }),
     ...(config.env === undefined ? {} : { env: { ...config.env } }),
     ...(config.cwd === undefined ? {} : { cwd: config.cwd }),
-    ...(config.url === undefined ? {} : { url: config.url }),
-    ...(type === undefined || type === 'stdio' ? {} : { type }),
-  };
-}
-
-export function fingerprintMcpLaunchConfig(config: McpServerLaunchConfig): string {
-  return fingerprintExternalMcpValue(canonicalMcpLaunchConfigForFingerprint(config));
+  });
 }
 
 function stableJson(value: unknown): string {

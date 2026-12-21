@@ -1031,6 +1031,9 @@ Commands:
         return 1;
       }
       write(`Pruned server "${result.value.name}" from: ${result.value.updatedConfigFiles.join(', ')}`);
+      if (result.value.legacyDuplicates.length > 0) {
+        write(`Legacy MCP configs still declare "${result.value.name}": ${result.value.legacyDuplicates.map((duplicate) => duplicate.path).join(', ')}`);
+      }
       return 0;
     }
     case 'sync': {

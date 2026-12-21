@@ -452,8 +452,11 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     const managedServerRoot = path.join(registryDir, 'parent-child');
     const managedVersion = path.join(managedServerRoot, 'versions', 'version-old', 'repo');
     const cursorConfig = path.join(home, '.cursor', 'mcp.json');
+    const workspace = path.join(root, 'workspace');
+    const workspaceClaudeConfig = path.join(workspace, '.claude', 'mcp.json');
     await mkdir(registryDir, { recursive: true });
     await mkdir(managedVersion, { recursive: true });
+    await mkdir(path.dirname(workspaceClaudeConfig), { recursive: true });
     await writeFile(path.join(managedVersion, 'server.js'), '#!/usr/bin/env node\n', 'utf8');
     await mkdir(path.dirname(cursorConfig), { recursive: true });
     await writeFile(registryFile, JSON.stringify({ mcpServers: {
@@ -462,6 +465,10 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     } }), 'utf8');
     await writeFile(cursorConfig, JSON.stringify({ mcpServers: {
       'parent-child': { command: 'node', args: ['exported.js'] },
+      keeper: { command: 'node', args: ['keep.js'] },
+    } }), 'utf8');
+    await writeFile(workspaceClaudeConfig, JSON.stringify({ mcpServers: {
+      'parent-child': { command: 'node', args: ['workspace-exported.js'] },
     } }), 'utf8');
     const canonicalRegistry = await seedCanonicalRegistry(dataDir, [
       canonicalEntry('mcp_server', 'parent-child', 'a'),
@@ -476,12 +483,17 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     const result = await pruner.pruneServer({
       name: 'parent-child',
       targets: ['unified-mpc'],
+      workspaceRoot: workspace,
     });
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.updatedConfigFiles).toEqual([registryFile]);
     expect(result.value.processTerminated).toBe(false);
+    expect(result.value.legacyDuplicates).toEqual([
+      { source: 'cursor', scope: 'global', path: cursorConfig },
+      { source: 'workspace-claude', scope: 'workspace', path: workspaceClaudeConfig },
+    ]);
     const configRegistry = JSON.parse(await readFile(registryFile, 'utf8'));
     expect(configRegistry.mcpServers['parent-child']).toBeUndefined();
     expect(configRegistry.mcpServers.keeper).toEqual({ command: 'node', args: ['keep.js'] });
@@ -489,6 +501,8 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     await expect(stat(managedServerRoot)).rejects.toThrow();
     const cursor = JSON.parse(await readFile(cursorConfig, 'utf8'));
     expect(cursor.mcpServers['parent-child']).toBeDefined();
+    const workspaceClaude = JSON.parse(await readFile(workspaceClaudeConfig, 'utf8'));
+    expect(workspaceClaude.mcpServers['parent-child']).toBeDefined();
 
     const canonicalAfter = await canonicalRegistry.load();
     expect(canonicalAfter.ok).toBe(true);
@@ -509,6 +523,47 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     expect(canonicalAfterRepeated.ok).toBe(true);
     if (!canonicalAfterRepeated.ok) return;
     expect(canonicalAfterRepeated.value.generation).toBe(canonicalAfter.value.generation);
+  });
+
+  it('reports leftover Codex MCP configs after canonical server removal', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-legacy-codex-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const workspace = path.join(root, 'workspace');
+    const dataDir = path.join(root, 'data');
+    const registryFile = path.join(dataDir, 'extensions', 'mcp', 'registry.json');
+    const globalCodexConfig = path.join(home, '.codex', 'mcp.json');
+    const workspaceCodexConfig = path.join(workspace, '.codex', 'mcp.json');
+    await mkdir(path.dirname(registryFile), { recursive: true });
+    await mkdir(path.dirname(globalCodexConfig), { recursive: true });
+    await mkdir(path.dirname(workspaceCodexConfig), { recursive: true });
+    await writeFile(registryFile, JSON.stringify({
+      mcpServers: { 'codex-child': { command: 'node' } },
+    }), 'utf8');
+    await writeFile(globalCodexConfig, JSON.stringify({
+      mcpServers: { 'codex-child': { command: 'node' } },
+    }), 'utf8');
+    await writeFile(workspaceCodexConfig, JSON.stringify({
+      mcp: { 'codex-child': { command: 'node' } },
+    }), 'utf8');
+    await seedCanonicalRegistry(dataDir, [canonicalEntry('mcp_server', 'codex-child', 'f')]);
+
+    const result = await new PrunerService({ homeDir: home, dataDir }).pruneServer({
+      name: 'codex-child',
+      targets: ['unified-mpc'],
+      workspaceRoot: workspace,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.updatedConfigFiles).toEqual([registryFile]);
+    expect(result.value.removedPaths).toEqual([]);
+    expect(result.value.legacyDuplicates).toEqual([
+      { source: 'codex', scope: 'global', path: globalCodexConfig },
+      { source: 'workspace-codex', scope: 'workspace', path: workspaceCodexConfig },
+    ]);
+    expect(JSON.parse(await readFile(globalCodexConfig, 'utf8')).mcpServers['codex-child']).toBeDefined();
+    expect(JSON.parse(await readFile(workspaceCodexConfig, 'utf8')).mcp['codex-child']).toBeDefined();
   });
 
   it('fails closed and preserves canonical MCP config when installed-state is malformed', async () => {

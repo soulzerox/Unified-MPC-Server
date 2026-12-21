@@ -105,6 +105,8 @@ export interface DiscoveredMcpServer {
   readonly excluded: boolean;
   readonly exclusionReason?: string;
   readonly config: McpServerLaunchConfig;
+  /** Legacy config file the entry was read from; absent for registry/settings entries. */
+  readonly configPath?: string;
 }
 
 export interface McpToolSummary {

@@ -5,10 +5,11 @@ import path from 'node:path';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 import { CanonicalExtensionRegistry } from './canonical-extension-registry.js';
 import type { InstallScope, InstallTarget } from './installer.js';
-import { stripJsonComments } from './mcp-config-loader.js';
+import { McpConfigLoader, stripJsonComments } from './mcp-config-loader.js';
 import { resolveCodexHome, writeAtomic } from './ide-sync.js';
 import type { McpSessionManager } from './mcp-session-manager.js';
 import { withConfigMutationTransaction } from './config-mutation-lock.js';
+import { DEFAULT_EXTENSIONS_SETTINGS, type ExtensionsSettings } from './types.js';
 
 export interface PruneSkillInput {
   readonly name: string;
@@ -40,6 +41,12 @@ export interface PruneServerInput {
   readonly purgeDataDirs?: readonly string[];
 }
 
+export interface LegacyServerDuplicate {
+  readonly source: string;
+  readonly scope: InstallScope;
+  readonly path: string;
+}
+
 export interface PruneServerResult {
   readonly name: string;
   readonly updatedConfigFiles: readonly string[];
@@ -47,6 +54,8 @@ export interface PruneServerResult {
   readonly removedPaths: readonly string[];
   readonly recoveryStatus: 'completed';
   readonly recoveryIds: readonly string[];
+  /** Legacy client MCP configs still declaring the removed server name (#75 uninstall diagnostics, read-only report). */
+  readonly legacyDuplicates: readonly LegacyServerDuplicate[];
 }
 
 export interface PrunerServiceOptions {
@@ -58,6 +67,7 @@ export interface PrunerServiceOptions {
   readonly workspaceId?: string;
   readonly sessionManager?: McpSessionManager;
   readonly recoveryTrashRoot?: string;
+  readonly settings?: ExtensionsSettings;
 }
 
 const ALL_TARGETS: readonly InstallTarget[] = [
@@ -92,6 +102,7 @@ export class PrunerService {
   private readonly workspaceId: string | undefined;
   private readonly sessionManager: McpSessionManager | undefined;
   private readonly recoveryTrashRoot: string;
+  private readonly settings: ExtensionsSettings;
 
   public constructor(options: PrunerServiceOptions = {}) {
     this.home = options.homeDir ?? os.homedir();
@@ -102,6 +113,7 @@ export class PrunerService {
     this.workspaceId = options.workspaceId?.trim();
     this.sessionManager = options.sessionManager;
     this.recoveryTrashRoot = options.recoveryTrashRoot ?? path.join(this.home, '.unified-mpc', 'recovery-trash');
+    this.settings = options.settings ?? DEFAULT_EXTENSIONS_SETTINGS;
   }
 
   public async pruneSkill(input: PruneSkillInput): Promise<Result<PruneSkillResult>> {
@@ -503,7 +515,50 @@ export class PrunerService {
       removedPaths,
       recoveryStatus: 'completed',
       recoveryIds,
+      legacyDuplicates: await this.findLegacyServerDuplicates(serverName, workspaceRoot),
     });
+  }
+
+  private async findLegacyServerDuplicates(
+    serverName: string,
+    workspaceRoot: string | undefined,
+  ): Promise<readonly LegacyServerDuplicate[]> {
+    const discovered = await new McpConfigLoader({
+      settings: this.settings,
+      homeDir: this.home,
+      appDataDir: this.appData,
+      dedupe: false,
+      ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+    }).discover();
+    const seen = new Set<string>();
+    const duplicates: LegacyServerDuplicate[] = [];
+    for (const server of discovered) {
+      if (server.name !== serverName || server.configPath === undefined) continue;
+      if (server.source === 'unified-mpc-registry' || server.source === 'unified-mpc-settings') continue;
+      const key = `${server.source}\0${server.configPath}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      duplicates.push({
+        source: server.source,
+        scope: server.source.startsWith('workspace-') ? 'workspace' : 'global',
+        path: server.configPath,
+      });
+    }
+    // Codex configs are managed write targets that McpConfigLoader deliberately does not ingest.
+    const codexScopes: readonly InstallScope[] = workspaceRoot !== undefined && workspaceRoot.length > 0
+      ? ['global', 'workspace']
+      : ['global'];
+    for (const scope of codexScopes) {
+      const configPath = this.serverTargetConfigFile('codex', scope, workspaceRoot);
+      if (configPath === undefined) continue;
+      const source = scope === 'workspace' ? 'workspace-codex' : 'codex';
+      const key = `${source}\0${configPath}`;
+      if (seen.has(key)) continue;
+      if (!(await configFileDeclaresServer(configPath, serverName))) continue;
+      seen.add(key);
+      duplicates.push({ source, scope, path: configPath });
+    }
+    return duplicates;
   }
 
   private async isSafePurgePath(dir: string, workspaceRoot?: string): Promise<boolean> {
@@ -604,6 +659,23 @@ export class PrunerService {
 
 function isMissingPath(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && (error as { code?: unknown }).code === 'ENOENT';
+}
+
+async function configFileDeclaresServer(configFile: string, serverName: string): Promise<boolean> {
+  try {
+    const parsed: unknown = JSON.parse(stripJsonComments(await readFile(configFile, 'utf8')));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
+    const doc = parsed as Record<string, unknown>;
+    return ['mcpServers', 'mcp'].some((key) => {
+      const servers = doc[key];
+      return typeof servers === 'object'
+        && servers !== null
+        && !Array.isArray(servers)
+        && serverName in (servers as Record<string, unknown>);
+    });
+  } catch {
+    return false;
+  }
 }
 
 async function purgeServerFromConfigFile(configFile: string, serverName: string): Promise<boolean> {

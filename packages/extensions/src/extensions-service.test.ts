@@ -1862,7 +1862,12 @@ describe('LocalExtensionsService MCP bridge', () => {
       const removedServer = await service.removeServer({ name: 'parent-child' });
       expect(removedServer).toMatchObject({
         ok: true,
-        value: { name: 'parent-child', processTerminated: true, updatedConfigFiles: [mcpRegistryFile] },
+        value: {
+          name: 'parent-child',
+          processTerminated: true,
+          updatedConfigFiles: [mcpRegistryFile],
+          legacyDuplicates: [{ source: 'cursor', scope: 'global', path: legacyCursorMcp }],
+        },
       });
       if (removedServer.ok) expect(removedServer.value.removedPaths).toContain(managedServer);
       await expect(stat(managedServer)).rejects.toThrow();

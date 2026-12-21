@@ -113,7 +113,7 @@ unified-mpc prune server <name> [--targets <targets>] [--scope global|workspace]
 unified-mpc prune server sqlite --targets cline,opencode
 ```
 
-Data purge moves approved paths into Recovery Trash before success. Successful results include `recoveryStatus: "completed"` and `recoveryIds`; later failure reports `recoveryStatus` as `partial` or `rollback_failed`.
+Data purge moves approved paths into Recovery Trash before success. Successful results include `recoveryStatus: "completed"` and `recoveryIds`; later failure reports `recoveryStatus` as `partial` or `rollback_failed`. Successful results also include read-only `legacyDuplicates` listing legacy client MCP config files that still declare the removed server name; the command never edits those files for a canonical `unified-mpc` prune.
 
 ---
 

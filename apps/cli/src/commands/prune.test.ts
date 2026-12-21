@@ -118,6 +118,7 @@ describe('prune CLI commands', () => {
         removedPaths: [],
         recoveryStatus: 'completed',
         recoveryIds: [],
+        legacyDuplicates: [],
       };
       const service = {
         pruneServer: async (input: PruneServerInput): Promise<Result<PruneServerResult, unknown>> => {

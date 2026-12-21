@@ -167,6 +167,40 @@ describe('McpConfigLoader', () => {
     ]);
   });
 
+  it('records configPath only for legacy config entries, not canonical registry or settings', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-config-path-'));
+    temporaryRoots.push(home);
+    const appData = path.join(home, 'appdata');
+    const dataDir = path.join(home, 'data');
+    const cursorConfig = path.join(home, '.cursor', 'mcp.json');
+    await mkdir(path.dirname(cursorConfig), { recursive: true });
+    await mkdir(path.join(dataDir, 'extensions', 'mcp'), { recursive: true });
+    await writeFile(cursorConfig, JSON.stringify({
+      mcpServers: { 'legacy-cursor': { command: 'cursor-command' } },
+    }), 'utf8');
+    await writeFile(path.join(dataDir, 'extensions', 'mcp', 'registry.json'), JSON.stringify({
+      mcpServers: { 'canonical-child': { command: 'canonical-command' } },
+    }), 'utf8');
+    const settings = {
+      ...DEFAULT_EXTENSIONS_SETTINGS,
+      extraMcpServers: { 'settings-child': { command: 'settings-command' } },
+    };
+
+    const servers = await new McpConfigLoader({
+      homeDir: home,
+      appDataDir: appData,
+      dataDir,
+      settings,
+    }).discover();
+
+    expect(servers.find((server) => server.name === 'legacy-cursor')).toEqual(expect.objectContaining({
+      source: 'cursor',
+      configPath: cursorConfig,
+    }));
+    expect(servers.find((server) => server.name === 'canonical-child')).not.toHaveProperty('configPath');
+    expect(servers.find((server) => server.name === 'settings-child')).not.toHaveProperty('configPath');
+  });
+
   it('lets explicit unified-mpc settings override the same server discovered from Cursor', async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-override-'));
     temporaryRoots.push(home);

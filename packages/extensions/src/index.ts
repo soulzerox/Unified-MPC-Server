@@ -180,6 +180,7 @@ export {
   type PruneSkillInput,
   type PruneSkillResult,
   type LegacySkillDuplicate,
+  type LegacyServerDuplicate,
   type PruneServerInput,
   type PruneServerResult,
   type PrunerServiceOptions,

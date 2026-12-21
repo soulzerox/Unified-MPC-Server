@@ -340,13 +340,21 @@ export class LocalExtensionsService implements ExtensionsService {
     const server = await this.findServer(input.name);
     if (!server.ok) return server;
     const serverName = server.value.name;
+    const workspaceRoot = await this.workspaceRootProvider();
     const pruner = new PrunerService({
       dataDir: this.dataDir,
       sessionManager: this.sessions,
+      settings: this.settingsProvider(),
       ...(this.homeDir === undefined ? {} : { homeDir: this.homeDir }),
       ...(this.appDataDir === undefined ? {} : { appDataDir: this.appDataDir }),
+      ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
     });
-    const removed = await pruner.pruneServer({ name: serverName, targets: ['unified-mpc'], scope: 'global' });
+    const removed = await pruner.pruneServer({
+      name: serverName,
+      targets: ['unified-mpc'],
+      scope: 'global',
+      ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+    });
     if (removed.ok) this.sessions.unpin(serverName);
     return removed;
   }

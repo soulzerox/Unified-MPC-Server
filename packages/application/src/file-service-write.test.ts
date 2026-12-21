@@ -356,6 +356,38 @@ describe('FileService writes', () => {
     await expect(readFile(rulesFile, 'utf8')).resolves.toBe('rules');
   });
 
+  it('guards legacy Codex roots under a custom CODEX_HOME', async () => {
+    const workspace = await createWorkspace();
+    const codexHome = path.join(workspace.rootPath, 'custom-codex-home');
+    const previousCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = codexHome;
+    try {
+      const service = new FileService(repository(workspace), undefined, undefined, { checkpointService: checkpointService() });
+
+      await expect(service.writeFile(actor, workspace.id, {
+        path: path.join('custom-codex-home', 'skills', 'demo', 'SKILL.md'), content: 'local',
+      })).resolves.toMatchObject({
+        ok: false,
+        error: {
+          code: 'PERMISSION_DENIED',
+          details: { reason: 'legacy-extension-path-mutation', extensionKind: 'skill', client: 'codex', canonicalOperation: 'extensions.skill.install' },
+        },
+      });
+      await expect(service.writeFile(actor, workspace.id, {
+        path: path.join('custom-codex-home', 'mcp.json'), content: '{}',
+      })).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'PERMISSION_DENIED', details: { extensionKind: 'mcp', client: 'codex', canonicalOperation: 'extensions.mcp.install' } },
+      });
+      await expect(service.writeFile(actor, workspace.id, {
+        path: path.join('custom-codex-home', 'notes.txt'), content: 'unrelated',
+      })).resolves.toMatchObject({ ok: true });
+    } finally {
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
+    }
+  });
+
   it('requires explicit client-local scope plus human confirmation for the escape hatch', async () => {
     const workspace = await createWorkspace();
     const service = new FileService(repository(workspace), undefined, undefined, {

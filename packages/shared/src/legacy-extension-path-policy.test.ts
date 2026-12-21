@@ -55,6 +55,28 @@ describe('classifyLegacyExtensionPath', () => {
     }
   });
 
+  it('recognizes legacy Codex paths under a custom CODEX_HOME', () => {
+    const options = { env: { CODEX_HOME: '/opt/custom-codex' } };
+    expect(classifyLegacyExtensionPath('/opt/custom-codex/skills/demo/SKILL.md', options))
+      .toMatchObject({ kind: 'skill', client: 'codex' });
+    expect(classifyLegacyExtensionPath('/opt/custom-codex/plugins/cache/demo/SKILL.md', options))
+      .toMatchObject({ kind: 'skill', client: 'codex' });
+    expect(classifyLegacyExtensionPath('/opt/custom-codex/mcp.json', options))
+      .toMatchObject({ kind: 'mcp', client: 'codex' });
+    expect(classifyLegacyExtensionPath('/opt/custom-codex/notes.txt', options)).toBeUndefined();
+    expect(classifyLegacyExtensionPath('/opt/other/skills/demo/SKILL.md', options)).toBeUndefined();
+    expect(classifyLegacyExtensionAncestor('/opt/custom-codex', options)).toMatchObject({ kind: 'skill', client: 'codex' });
+    expect(classifyLegacyExtensionAncestor('/opt/custom-codex/plugins', options)).toMatchObject({ kind: 'skill', client: 'codex' });
+    expect(classifyLegacyExtensionAncestor('/opt', options)).toBeUndefined();
+  });
+
+  it('resolves a pinned home directory without consulting ambient CODEX_HOME', () => {
+    const pinned = { env: { CODEX_HOME: '/opt/ambient-codex' }, homeDir: '/home/u' };
+    expect(classifyLegacyExtensionPath('/home/u/.codex/skills/demo/SKILL.md', pinned))
+      .toMatchObject({ kind: 'skill', client: 'codex' });
+    expect(classifyLegacyExtensionPath('/opt/ambient-codex/skills/demo/SKILL.md', pinned)).toBeUndefined();
+  });
+
   it('recognizes strict ancestors of legacy roots for directory transfers', () => {
     expect(classifyLegacyExtensionAncestor('.claude')).toMatchObject({ kind: 'skill', client: 'claude' });
     expect(classifyLegacyExtensionAncestor('/home/u/.config/opencode')).toMatchObject({ kind: 'skill', client: 'opencode' });

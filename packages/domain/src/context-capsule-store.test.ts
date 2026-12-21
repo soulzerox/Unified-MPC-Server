@@ -10,6 +10,7 @@ import {
   MAX_CONTEXT_CAPSULES,
   MAX_CONTEXT_LEASES,
   isContextLeaseActive,
+  planContextReclaim,
   validateContextLease,
   type ContextLease,
 } from './context-capsule-store.js';
@@ -246,5 +247,99 @@ describe('ContextLeaseRegistry (#143 lease pinning)', () => {
     expect(() => validateContextLease(lease('lease-1'))).not.toThrow();
     expect(() => validateContextLease(lease('lease-1', { expiresAtMs: 999 }))).toThrow(/after acquiredAtMs/);
     expect(() => validateContextLease(lease('lease-1', { capsuleIds: [], evidenceRefIds: ['e1'] }))).not.toThrow();
+  });
+});
+
+describe('planContextReclaim (#132 §13 / #143 pin-aware retention)', () => {
+  it('splits candidates into reclaimable and lease-pinned blockers with sorted lease ids', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-b', { capsuleIds: ['cap-b'], evidenceRefIds: ['e2'] }));
+    registry.acquire(lease('lease-a', { capsuleIds: ['cap-a', 'cap-pinned'], evidenceRefIds: ['e-pinned'] }));
+    registry.acquire(lease('lease-c', { capsuleIds: ['cap-pinned'], evidenceRefIds: ['e-pinned'] }));
+    const plan = planContextReclaim(
+      {
+        capsuleIds: ['cap-pinned', 'cap-a', 'cap-free', 'cap-b'],
+        evidenceRefIds: ['e2', 'e-free', 'e-pinned'],
+      },
+      registry,
+      1_000,
+    );
+    expect(plan.reclaimableCapsuleIds).toEqual(['cap-free']);
+    expect(plan.blockedCapsules).toEqual([
+      { id: 'cap-a', kind: 'capsule', reason: 'pinned-by-lease', leaseIds: ['lease-a'] },
+      { id: 'cap-b', kind: 'capsule', reason: 'pinned-by-lease', leaseIds: ['lease-b'] },
+      { id: 'cap-pinned', kind: 'capsule', reason: 'pinned-by-lease', leaseIds: ['lease-a', 'lease-c'] },
+    ]);
+    expect(plan.reclaimableEvidenceRefIds).toEqual(['e-free']);
+    expect(plan.blockedEvidenceRefs).toEqual([
+      { id: 'e-pinned', kind: 'evidence-ref', reason: 'pinned-by-lease', leaseIds: ['lease-a', 'lease-c'] },
+      { id: 'e2', kind: 'evidence-ref', reason: 'pinned-by-lease', leaseIds: ['lease-b'] },
+    ]);
+  });
+
+  it('ignores expired and released leases when deciding blockers', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-expired', {
+      acquiredAtMs: 500,
+      expiresAtMs: 900,
+      capsuleIds: ['cap-old'],
+      evidenceRefIds: ['e-old'],
+    }));
+    registry.acquire(lease('lease-released'));
+    registry.release('lease-released');
+    const plan = planContextReclaim(
+      { capsuleIds: ['cap-old', 'cap-parent'], evidenceRefIds: ['e-old', 'e1'] },
+      registry,
+      1_000,
+    );
+    expect(plan.reclaimableCapsuleIds).toEqual(['cap-old', 'cap-parent']);
+    expect(plan.reclaimableEvidenceRefIds).toEqual(['e-old', 'e1']);
+    expect(plan.blockedCapsules).toEqual([]);
+    expect(plan.blockedEvidenceRefs).toEqual([]);
+  });
+
+  it('applies the optional workspace filter to blocking leases', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-ws1', { workspaceId: 'ws-1', capsuleIds: ['cap-shared'], evidenceRefIds: ['e-shared'] }));
+    registry.acquire(lease('lease-ws2', { workspaceId: 'ws-2', capsuleIds: ['cap-shared', 'cap-only-2'], evidenceRefIds: ['e-shared'] }));
+    const ws1 = planContextReclaim(
+      { capsuleIds: ['cap-shared', 'cap-only-2'], evidenceRefIds: ['e-shared'], workspaceId: 'ws-1' },
+      registry,
+      1_000,
+    );
+    expect(ws1.reclaimableCapsuleIds).toEqual(['cap-only-2']);
+    expect(ws1.blockedCapsules).toEqual([
+      { id: 'cap-shared', kind: 'capsule', reason: 'pinned-by-lease', leaseIds: ['lease-ws1'] },
+    ]);
+    expect(ws1.blockedEvidenceRefs).toEqual([
+      { id: 'e-shared', kind: 'evidence-ref', reason: 'pinned-by-lease', leaseIds: ['lease-ws1'] },
+    ]);
+    const all = planContextReclaim(
+      { capsuleIds: ['cap-shared', 'cap-only-2'], evidenceRefIds: ['e-shared'] },
+      registry,
+      1_000,
+    );
+    expect(all.blockedCapsules.map((b) => [b.id, b.leaseIds])).toEqual([
+      ['cap-only-2', ['lease-ws2']],
+      ['cap-shared', ['lease-ws1', 'lease-ws2']],
+    ]);
+    expect(planContextReclaim({ capsuleIds: [], evidenceRefIds: [] }, registry, 1_000)).toEqual({
+      reclaimableCapsuleIds: [],
+      reclaimableEvidenceRefIds: [],
+      blockedCapsules: [],
+      blockedEvidenceRefs: [],
+    });
+  });
+
+  it('refuses malformed candidates and timestamps', () => {
+    const registry = new ContextLeaseRegistry();
+    expect(() => planContextReclaim({ capsuleIds: [' '], evidenceRefIds: [] }, registry, 1_000)).toThrow(/capsuleIds/);
+    expect(() => planContextReclaim({ capsuleIds: ['cap-a', 'cap-a'], evidenceRefIds: [] }, registry, 1_000))
+      .toThrow(/duplicate/);
+    expect(() => planContextReclaim({ capsuleIds: [], evidenceRefIds: 'e1' as never }, registry, 1_000))
+      .toThrow(/evidenceRefIds/);
+    expect(() => planContextReclaim({ capsuleIds: [], evidenceRefIds: [], workspaceId: ' ' }, registry, 1_000))
+      .toThrow(/workspaceId/);
+    expect(() => planContextReclaim({ capsuleIds: [], evidenceRefIds: [] }, registry, -1)).toThrow(/nowMs/);
   });
 });

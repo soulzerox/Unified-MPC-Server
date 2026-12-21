@@ -9,6 +9,8 @@ import type {
 } from '@unified-mpc/extensions';
 import { missingOptionValue, unexpectedOption } from './options.js';
 
+export type InstallExtensionScope = 'unified' | 'client-local';
+
 export interface InstallSkillCommand {
   readonly kind: 'install-skill';
   readonly name: string;
@@ -16,6 +18,8 @@ export interface InstallSkillCommand {
   readonly targets: readonly InstallTarget[];
   readonly scope?: InstallScope;
   readonly workspaceRoot?: string;
+  readonly extensionScope?: InstallExtensionScope;
+  readonly userConfirmed?: boolean;
 }
 
 export interface InstallServerCommand {
@@ -31,6 +35,8 @@ export interface InstallServerCommand {
   readonly targets: readonly InstallTarget[];
   readonly scope?: InstallScope;
   readonly workspaceRoot?: string;
+  readonly extensionScope?: InstallExtensionScope;
+  readonly userConfirmed?: boolean;
 }
 
 export function parseInstallSkillArgs(args: readonly string[]): Result<InstallSkillCommand> {
@@ -53,6 +59,8 @@ export function parseInstallSkillArgs(args: readonly string[]): Result<InstallSk
   let targets: InstallTarget[] = ['all'];
   let scope: InstallScope = 'global';
   let workspaceRoot: string | undefined;
+  let extensionScope: InstallExtensionScope | undefined;
+  let userConfirmed = false;
 
   for (let i = 2; i < args.length; i += 1) {
     const flag = args[i]!;
@@ -69,6 +77,16 @@ export function parseInstallSkillArgs(args: readonly string[]): Result<InstallSk
       if (value === undefined) return missingOptionValue(flag);
       workspaceRoot = value.trim();
       i += 1;
+    } else if (flag === '--extension-scope') {
+      if (value === undefined) return missingOptionValue(flag);
+      const parsed = value.trim();
+      if (parsed !== 'unified' && parsed !== 'client-local') {
+        return err(appError('INVALID_INPUT', `Unsupported extension scope: "${parsed}"`));
+      }
+      extensionScope = parsed;
+      i += 1;
+    } else if (flag === '--user-confirmed') {
+      userConfirmed = true;
     } else {
       return unexpectedOption(flag);
     }
@@ -81,6 +99,8 @@ export function parseInstallSkillArgs(args: readonly string[]): Result<InstallSk
     targets,
     scope,
     ...(workspaceRoot ? { workspaceRoot } : {}),
+    ...(extensionScope ? { extensionScope } : {}),
+    ...(userConfirmed ? { userConfirmed } : {}),
   });
 }
 
@@ -107,6 +127,8 @@ export function parseInstallServerArgs(args: readonly string[]): Result<InstallS
   let targets: InstallTarget[] = ['all'];
   let scope: InstallScope = 'global';
   let workspaceRoot: string | undefined;
+  let extensionScope: InstallExtensionScope | undefined;
+  let userConfirmed = false;
 
   for (let i = 1; i < args.length; i += 1) {
     const flag = args[i]!;
@@ -158,6 +180,16 @@ export function parseInstallServerArgs(args: readonly string[]): Result<InstallS
       if (value === undefined) return missingOptionValue(flag);
       workspaceRoot = value.trim();
       i += 1;
+    } else if (flag === '--extension-scope') {
+      if (value === undefined) return missingOptionValue(flag);
+      const parsed = value.trim();
+      if (parsed !== 'unified' && parsed !== 'client-local') {
+        return err(appError('INVALID_INPUT', `Unsupported extension scope: "${parsed}"`));
+      }
+      extensionScope = parsed;
+      i += 1;
+    } else if (flag === '--user-confirmed') {
+      userConfirmed = true;
     } else {
       return unexpectedOption(flag);
     }
@@ -190,6 +222,8 @@ export function parseInstallServerArgs(args: readonly string[]): Result<InstallS
     targets,
     scope,
     ...(workspaceRoot ? { workspaceRoot } : {}),
+    ...(extensionScope ? { extensionScope } : {}),
+    ...(userConfirmed ? { userConfirmed } : {}),
   });
 }
 

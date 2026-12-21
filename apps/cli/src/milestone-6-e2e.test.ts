@@ -99,7 +99,7 @@ describe('Milestone 6 - Unified CLI End-to-End Smoketest', { timeout: 30_000 }, 
     // 1. Install skill
     const installRes = await execFileAsync(
       'node',
-      [CLI_BIN, 'install', 'skill', 'e2e-skill', sourceDir, '--targets', 'cline'],
+      [CLI_BIN, 'install', 'skill', 'e2e-skill', sourceDir, '--targets', 'cline', '--extension-scope', 'client-local', '--user-confirmed'],
       { env }
     );
     expect(installRes.stderr).toBe('');
@@ -134,7 +134,7 @@ describe('Milestone 6 - Unified CLI End-to-End Smoketest', { timeout: 30_000 }, 
     // 1. Install server
     const installRes = await execFileAsync(
       'node',
-      [CLI_BIN, 'install', 'server', 'test-server', '--command', 'node', '--args', 'test.js', '--targets', 'cursor'],
+      [CLI_BIN, 'install', 'server', 'test-server', '--command', 'node', '--args', 'test.js', '--targets', 'cursor', '--extension-scope', 'client-local', '--user-confirmed'],
       { env }
     );
     expect(installRes.stderr).toBe('');

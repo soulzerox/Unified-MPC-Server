@@ -83,7 +83,7 @@ pnpm cli sync --targets cursor,cline,antigravity
 
 **ติดตั้ง Skill:**
 ```bash
-pnpm cli install skill my-skill ./path/to/my-skill --targets antigravity --scope workspace
+pnpm cli install skill my-skill ./path/to/my-skill --targets unified-mpc --scope workspace
 ```
 
 **ติดตั้ง MCP Server:**
@@ -92,7 +92,8 @@ pnpm cli install server sqlite-db \
   --transport stdio \
   --command npx \
   --args "-y,mcp-server-sqlite,--db,/tmp/test.db" \
-  --targets cursor
+  --targets cursor \
+  --extension-scope client-local --user-confirmed
 ```
 
 ### 3.5 ลบส่วนขยายที่ไม่ใช้งาน (`prune`)

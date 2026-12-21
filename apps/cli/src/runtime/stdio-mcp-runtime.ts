@@ -2275,8 +2275,18 @@ export function createStdioMcpRuntime(
     mergeReconciliation,
     thaiRag: thaiRagPort,
     installer: {
-      installSkill: async (input) => new InstallerService({ workspaceRoot: await primaryWorkspaceRoot(), dataDir: dataPath }).installSkill(input),
-      installServer: async (input) => new InstallerService({ workspaceRoot: await primaryWorkspaceRoot(), dataDir: dataPath }).installServer(input),
+      installSkill: async (input) => new InstallerService({
+        workspaceRoot: await primaryWorkspaceRoot(),
+        dataDir: dataPath,
+        legacyExtensionAudit: auditService,
+        legacyExtensionActor: actor,
+      }).installSkill(input),
+      installServer: async (input) => new InstallerService({
+        workspaceRoot: await primaryWorkspaceRoot(),
+        dataDir: dataPath,
+        legacyExtensionAudit: auditService,
+        legacyExtensionActor: actor,
+      }).installServer(input),
     },
     workspaceInfo: new WorkspaceInfoService(workspaceRepository, workspaceService, effectiveUnrestricted),
     workspaceAdmissionProjection: goalRuntimeControlPlane,

@@ -9,9 +9,11 @@ import { CanonicalMcpMigrationStager } from './canonical-mcp-migration-stager.js
 import { CanonicalSkillMigrationCutoverStateStore } from './canonical-skill-migration-cutover-state.js';
 import { CanonicalSkillMigrationStager, fingerprintCanonicalSkillDirectory } from './canonical-skill-migration-stager.js';
 import { LocalExtensionsService } from './extensions-service.js';
-import { InstallerService, type InstallSkillInput } from './installer.js';
+import { InstallerService, type InstallerLegacyAuditInput, type InstallerLegacyAuditSink, type InstallSkillInput } from './installer.js';
 import { fingerprintExternalMcpValue } from './mcp-session-manager.js';
 import { DEFAULT_EXTENSIONS_SETTINGS } from './types.js';
+
+const CLIENT_LOCAL = { extensionScope: 'client-local', userConfirmed: true } as const;
 
 const temporaryRoots: string[] = [];
 const FIXTURE_REVISION = '0123456789abcdef0123456789abcdef01234567';
@@ -156,6 +158,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
       name: 'linked-skill',
       source: linkedSource,
       targets: ['unified-mpc', 'cline'],
+      ...CLIENT_LOCAL,
     });
     expect(installed.ok).toBe(true);
 
@@ -176,6 +179,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
       name: 'linked-skill',
       source: linkedSource,
       targets: ['unified-mpc', 'cline'],
+      ...CLIENT_LOCAL,
     });
     expect(repaired.ok).toBe(true);
     expect((await lstatEntry(canonicalDir)).isSymbolicLink()).toBe(false);
@@ -472,6 +476,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
       name: 'remote-skill',
       source: 'https://github.com/example/remote-skill.git',
       targets: ['cursor'],
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(true);
@@ -491,6 +496,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
       name: 'remote-skill',
       source: 'https://github.com/example/remote-skill.git',
       targets: ['cursor'],
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(true);
@@ -513,6 +519,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
       name: 'remote-skill',
       source: 'https://github.com/example/remote-skill.git',
       targets: ['cursor'],
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(false);
@@ -535,6 +542,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
       name: 'broken-skill',
       source: emptySource,
       targets: ['antigravity'],
+      ...CLIENT_LOCAL,
     };
 
     const result = await installer.installSkill(input);
@@ -566,6 +574,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
       source: sourceDir,
       targets: ['antigravity', 'cline', 'cursor', 'claude', 'opencode'],
       scope: 'global',
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(true);
@@ -632,6 +641,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
       targets: ['all'],
       scope: 'workspace',
       workspaceRoot: workspace,
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(true);
@@ -746,6 +756,7 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
       name: 'legacy-alias',
       source: sourceDir,
       targets: ['cursor'],
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(false);
@@ -960,6 +971,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
       transport: 'stdio',
       source: 'https://github.com/example/remote-mcp.git',
       targets: ['cursor'],
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(true);
@@ -1071,6 +1083,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
         transport: 'stdio',
         source: 'https://github.com/example/remote-mcp.git',
         targets,
+        ...(targets.includes('cursor') ? CLIENT_LOCAL : {}),
       });
     };
 
@@ -1112,6 +1125,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
       transport: 'stdio',
       source: 'https://github.com/example/remote-mcp.git',
       targets: ['cursor'],
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(false);
@@ -1128,6 +1142,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
       transport: 'stdio',
       command: 'node',
       targets: ['antigravity'],
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(false);
@@ -1160,6 +1175,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
       name: 'broken-server',
       transport: 'stdio',
       targets: ['cursor'],
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(false);
@@ -1194,6 +1210,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
 
     const result = await new InstallerService({ homeDir: home }).installServer({
       name: 'fixture', transport: 'stdio', command: 'node', targets: ['cursor'], scope: 'global',
+      ...CLIENT_LOCAL,
     });
     expect(result.ok).toBe(false);
     expect(await readFile(configFile, 'utf8')).toBe('{ malformed');
@@ -1215,6 +1232,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
       command: 'node',
       targets: ['cursor', 'claude'],
       scope: 'global',
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(false);
@@ -1249,6 +1267,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
       env: { DEBUG: 'pw:*' },
       targets: ['antigravity', 'cursor', 'claude', 'cline', 'opencode'],
       scope: 'global',
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(true);
@@ -1308,6 +1327,7 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
       targets: ['all'],
       scope: 'workspace',
       workspaceRoot: workspace,
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(true);
@@ -1378,6 +1398,7 @@ describe('InstallerService - Codex home resolution', () => {
         name: 'codex-skill',
         source,
         targets: ['codex'],
+        ...CLIENT_LOCAL,
       });
 
       expect(result.ok).toBe(true);
@@ -1403,6 +1424,7 @@ describe('InstallerService - Codex home resolution', () => {
         name: 'codex-skill',
         source,
         targets: ['codex'],
+        ...CLIENT_LOCAL,
       });
 
       expect(result.ok).toBe(true);
@@ -1427,6 +1449,7 @@ describe('InstallerService - Codex home resolution', () => {
           name: 'codex-skill',
           source,
           targets: ['codex'],
+          ...CLIENT_LOCAL,
         });
 
         expect(result.ok).toBe(true);
@@ -1449,6 +1472,7 @@ describe('InstallerService - Codex home resolution', () => {
         transport: 'stdio',
         command: 'node',
         targets: ['codex'],
+        ...CLIENT_LOCAL,
       });
 
       expect(result.ok).toBe(true);
@@ -1473,6 +1497,7 @@ describe('InstallerService - Codex home resolution', () => {
         name: 'codex-skill',
         source,
         targets: ['codex'],
+        ...CLIENT_LOCAL,
       });
 
       expect(result.ok).toBe(true);
@@ -1496,6 +1521,7 @@ describe('InstallerService - Codex home resolution', () => {
         transport: 'stdio',
         command: 'node',
         targets: ['codex'],
+        ...CLIENT_LOCAL,
       });
 
       expect(result.ok).toBe(true);
@@ -1533,7 +1559,7 @@ describe('InstallerService - provenance activation gate (#138 phase 4)', () => {
       homeDir: home,
       dataDir,
       provenancePolicy: { trustedSigners: [], allowUnsignedSourceIds: [] },
-    }).installSkill({ name: 'gated-skill', source: sourceDir, targets: ['unified-mpc', 'cursor'] });
+    }).installSkill({ name: 'gated-skill', source: sourceDir, targets: ['unified-mpc', 'cursor'] , ...CLIENT_LOCAL});
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -1634,5 +1660,203 @@ describe('InstallerService - provenance activation gate (#138 phase 4)', () => {
       targets: ['unified-mpc'],
     });
     expect(allowed.ok).toBe(true);
+  });
+});
+
+describe('InstallerService - client-local legacy target guard (#75)', () => {
+  function auditRecorder(fail = false): {
+    readonly records: InstallerLegacyAuditInput[];
+    readonly sink: InstallerLegacyAuditSink;
+  } {
+    const records: InstallerLegacyAuditInput[] = [];
+    return {
+      records,
+      sink: {
+        recordLegacyExtensionMutation: async (input): Promise<void> => {
+          if (fail) throw new Error('audit unavailable');
+          records.push(input);
+        },
+      },
+    };
+  }
+
+  async function guardedSkillSource(root: string): Promise<string> {
+    const sourceDir = path.join(root, 'guarded-skill');
+    await mkdir(sourceDir, { recursive: true });
+    await writeFile(
+      path.join(sourceDir, 'SKILL.md'),
+      '---\nname: guarded-skill\ndescription: Guarded skill\n---\n# Guarded\n',
+      'utf8',
+    );
+    return sourceDir;
+  }
+
+  it('blocks legacy client targets by default and records the blocked decision', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'installer-guard-default-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const sourceDir = await guardedSkillSource(root);
+    const audit = auditRecorder();
+
+    const result = await new InstallerService({
+      homeDir: home,
+      dataDir,
+      legacyExtensionAudit: audit.sink,
+    }).installSkill({ name: 'guarded-skill', source: sourceDir, targets: ['cursor'] });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('PERMISSION_DENIED');
+    const expectedPath = path.join(home, '.cursor', 'skills', 'guarded-skill');
+    expect(audit.records).toEqual([
+      expect.objectContaining({
+        extensionKind: 'skill',
+        client: 'cursor',
+        operation: 'install',
+        requestedPath: expectedPath,
+        canonicalOperation: 'extensions.skill.install',
+        outcome: 'blocked',
+        userConfirmed: false,
+        resultCode: 'PERMISSION_DENIED',
+      }),
+    ]);
+    await expect(readFile(path.join(expectedPath, 'SKILL.md'), 'utf8')).rejects.toThrow();
+    await expect(readFile(path.join(dataDir, 'extensions', 'skills', 'guarded-skill', 'SKILL.md'), 'utf8')).rejects.toThrow();
+  });
+
+  it('requires human confirmation for the client-local escape hatch', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'installer-guard-confirm-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const sourceDir = await guardedSkillSource(root);
+    const audit = auditRecorder();
+
+    const result = await new InstallerService({
+      homeDir: home,
+      dataDir,
+      legacyExtensionAudit: audit.sink,
+    }).installSkill({
+      name: 'guarded-skill',
+      source: sourceDir,
+      targets: ['cursor'],
+      extensionScope: 'client-local',
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('PERMISSION_REQUIRED');
+    expect(audit.records).toEqual([
+      expect.objectContaining({
+        client: 'cursor',
+        outcome: 'confirmation_required',
+        extensionScope: 'client-local',
+        userConfirmed: false,
+        resultCode: 'PERMISSION_REQUIRED',
+      }),
+    ]);
+    await expect(readFile(path.join(home, '.cursor', 'skills', 'guarded-skill', 'SKILL.md'), 'utf8')).rejects.toThrow();
+  });
+
+  it('allows confirmed client-local installs and records provenance for skills and servers', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'installer-guard-allowed-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const sourceDir = await guardedSkillSource(root);
+    const appDataDir = path.join(root, 'appdata');
+    const audit = auditRecorder();
+    const installer = new InstallerService({
+      homeDir: home,
+      appDataDir,
+      dataDir,
+      legacyExtensionAudit: audit.sink,
+      legacyExtensionActor: { clientId: 'test-actor', clientName: 'Test Actor' },
+    });
+
+    const skill = await installer.installSkill({
+      name: 'guarded-skill',
+      source: sourceDir,
+      targets: ['cursor'],
+      ...CLIENT_LOCAL,
+    });
+    expect(skill.ok).toBe(true);
+    await expect(readFile(path.join(home, '.cursor', 'skills', 'guarded-skill', 'SKILL.md'), 'utf8'))
+      .resolves.toContain('# Guarded');
+
+    const server = await installer.installServer({
+      name: 'guarded-child',
+      transport: 'stdio',
+      command: 'node',
+      args: ['server.js'],
+      targets: ['claude'],
+      ...CLIENT_LOCAL,
+    });
+    expect(server.ok).toBe(true);
+    await expect(readFile(path.join(appDataDir, 'Claude', 'claude_desktop_config.json'), 'utf8'))
+      .resolves.toContain('guarded-child');
+
+    expect(audit.records).toHaveLength(2);
+    expect(audit.records[0]).toEqual(expect.objectContaining({
+      actorId: 'test-actor',
+      actorName: 'Test Actor',
+      extensionKind: 'skill',
+      client: 'cursor',
+      outcome: 'client_local_allowed',
+      extensionScope: 'client-local',
+      userConfirmed: true,
+      resultCode: 'OK',
+    }));
+    expect(audit.records[1]).toEqual(expect.objectContaining({
+      extensionKind: 'mcp',
+      client: 'claude',
+      operation: 'install',
+      canonicalOperation: 'extensions.mcp.install',
+      outcome: 'client_local_allowed',
+    }));
+  });
+
+  it('keeps canonical unified-mpc installs unguarded', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'installer-guard-canonical-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const sourceDir = await guardedSkillSource(root);
+    const audit = auditRecorder();
+
+    const result = await new InstallerService({
+      homeDir: home,
+      dataDir,
+      legacyExtensionAudit: audit.sink,
+    }).installSkill({ name: 'guarded-skill', source: sourceDir, targets: ['unified-mpc'] });
+
+    expect(result.ok).toBe(true);
+    expect(audit.records).toEqual([]);
+  });
+
+  it('refuses a confirmed client-local install when provenance cannot be recorded', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'installer-guard-audit-down-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const sourceDir = await guardedSkillSource(root);
+    const audit = auditRecorder(true);
+
+    const result = await new InstallerService({
+      homeDir: home,
+      dataDir,
+      legacyExtensionAudit: audit.sink,
+    }).installSkill({
+      name: 'guarded-skill',
+      source: sourceDir,
+      targets: ['cursor'],
+      ...CLIENT_LOCAL,
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('INTERNAL_ERROR');
+      expect(result.error.message).toContain('provenance could not be recorded');
+    }
+    await expect(readFile(path.join(home, '.cursor', 'skills', 'guarded-skill', 'SKILL.md'), 'utf8')).rejects.toThrow();
   });
 });

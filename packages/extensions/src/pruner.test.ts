@@ -892,6 +892,8 @@ describe('PrunerService - Server Pruning Pipeline', () => {
         transport: 'stdio' as const,
         command: 'node',
         targets: ['cursor' as const],
+        extensionScope: 'client-local' as const,
+        userConfirmed: true,
       })),
       ...Array.from({ length: 10 }, (_, index) => pruner.pruneServer({
         name: `old-${index}`,

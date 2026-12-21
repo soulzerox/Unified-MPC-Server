@@ -209,21 +209,24 @@ unified-mpc sync
 unified-mpc sync --targets antigravity,cursor,cline
 
 # Install an Agent Skill (local folder or HTTPS Git repository)
-unified-mpc install skill my-skill /path/to/skill-folder --targets all
-unified-mpc install skill remote-skill https://github.com/example/remote-skill.git --targets cursor
+unified-mpc install skill my-skill /path/to/skill-folder --targets unified-mpc
+unified-mpc install skill remote-skill https://github.com/example/remote-skill.git --targets cursor \
+  --extension-scope client-local --user-confirmed
 
 # Install an executable MCP Server from an explicit command
 unified-mpc install server sqlite-db \
   --transport stdio \
   --command npx \
   --args "-y,mcp-server-sqlite,--db,/tmp/dev.db" \
-  --targets antigravity,cursor
+  --targets antigravity,cursor \
+  --extension-scope client-local --user-confirmed
 
 # Or register a self-contained/prebuilt MCP server from an HTTPS Git repository
 unified-mpc install server remote-mcp \
   --transport stdio \
   --source https://github.com/example/remote-mcp.git \
-  --targets cursor
+  --targets cursor \
+  --extension-scope client-local --user-confirmed
 
 # Atomically prune a Skill
 unified-mpc prune skill my-skill

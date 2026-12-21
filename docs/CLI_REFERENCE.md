@@ -57,10 +57,13 @@ when discovery itself fails.
 Installs an Agent Skill package from a directory or git repository into target IDE skill directories without spawning background daemons.
 ```bash
 # Syntax
-unified-mpc install skill <name> <source-path> [--targets <target1,target2,...>] [--scope global|workspace] [--workspace <path>]
+unified-mpc install skill <name> <source-path> [--targets <target1,target2,...>] [--scope global|workspace] [--workspace <path>] [--extension-scope unified|client-local] [--user-confirmed]
 
-# Example: Install skill globally for Antigravity and Cursor
-unified-mpc install skill agy-customizations /path/to/skill --targets antigravity,cursor
+# Example: Install skill into the canonical Unified store
+unified-mpc install skill agy-customizations /path/to/skill --targets unified-mpc
+
+# Example: Explicit client-local install into legacy client paths (escape hatch)
+unified-mpc install skill agy-customizations /path/to/skill --targets antigravity,cursor --extension-scope client-local --user-confirmed
 
 # Example: Install skill into workspace .gemini/skills/
 unified-mpc install skill local-helper /path/to/skill --workspace /home/user/project
@@ -75,14 +78,16 @@ Skill under two IDs (issue #294).
 Installs and registers an executable MCP Server into target IDE configurations.
 ```bash
 # Syntax (stdio transport)
-unified-mpc install server <name> --transport stdio --command <cmd> [--args <arg1,arg2,...>] [--env <KEY=VAL,...>] [--targets <targets>]
+unified-mpc install server <name> --transport stdio --command <cmd> [--args <arg1,arg2,...>] [--env <KEY=VAL,...>] [--targets <targets>] [--extension-scope unified|client-local] [--user-confirmed]
 
 # Syntax (SSE or HTTP transport)
-unified-mpc install server <name> --transport sse --url <http://endpoint:port/sse> [--targets <targets>]
+unified-mpc install server <name> --transport sse --url <http://endpoint:port/sse> [--targets <targets>] [--extension-scope unified|client-local] [--user-confirmed]
 
 # Example: Install SQLite MCP server
-unified-mpc install server sqlite --transport stdio --command uvx --args mcp-server-sqlite,--db,app.db --targets cline,opencode
+unified-mpc install server sqlite --transport stdio --command uvx --args mcp-server-sqlite,--db,app.db --targets cline,opencode --extension-scope client-local --user-confirmed
 ```
+
+Legacy client targets (`cursor`, `claude`, `codex`, `cline`, `opencode`, `antigravity`, or `all`) write directly into client-owned paths and are refused unless the explicit `--extension-scope client-local --user-confirmed` escape hatch is supplied. `unified-mpc` targets the canonical Unified store and needs no escape hatch.
 
 ---
 

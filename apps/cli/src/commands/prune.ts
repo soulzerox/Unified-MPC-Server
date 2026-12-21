@@ -39,7 +39,7 @@ export function parsePruneSkillArgs(args: readonly string[]): Result<PruneSkillC
     return err(appError('INVALID_INPUT', `Skill name must not start with '-': "${name}"`));
   }
 
-  let targets: InstallTarget[] = ['all'];
+  let targets: InstallTarget[] = ['unified-mpc'];
   let scope: InstallScope | undefined;
   let workspaceRoot: string | undefined;
 
@@ -85,7 +85,7 @@ export function parsePruneServerArgs(args: readonly string[]): Result<PruneServe
     return err(appError('INVALID_INPUT', `Server name must not start with '-': "${name}"`));
   }
 
-  let targets: InstallTarget[] = ['all'];
+  let targets: InstallTarget[] = ['unified-mpc'];
   let scope: InstallScope | undefined;
   let workspaceRoot: string | undefined;
   let killProcess = true;

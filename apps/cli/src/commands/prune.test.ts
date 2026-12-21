@@ -12,7 +12,7 @@ describe('prune CLI commands', () => {
         value: {
           kind: 'prune-skill',
           name: 'my-skill',
-          targets: ['all'],
+          targets: ['unified-mpc'],
         },
       });
     });
@@ -50,7 +50,7 @@ describe('prune CLI commands', () => {
         value: {
           kind: 'prune-server',
           name: 'sqlite',
-          targets: ['all'],
+          targets: ['unified-mpc'],
           killProcess: true,
         },
       });

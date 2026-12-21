@@ -13,7 +13,7 @@ describe('install CLI commands', () => {
           kind: 'install-skill',
           name: 'my-skill',
           source: '/path/to/skill',
-          targets: ['all'],
+          targets: ['unified-mpc'],
           scope: 'global',
         },
       });

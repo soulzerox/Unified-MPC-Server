@@ -112,7 +112,7 @@ describe('Milestone 6 - Unified CLI End-to-End Smoketest', { timeout: 30_000 }, 
     // 2. Prune skill
     const pruneRes = await execFileAsync(
       'node',
-      [CLI_BIN, 'prune', 'skill', 'e2e-skill', '--targets', 'cline'],
+      [CLI_BIN, 'prune', 'skill', 'e2e-skill', '--targets', 'cline', '--extension-scope', 'client-local', '--user-confirmed'],
       { env }
     );
     expect(pruneRes.stderr).toBe('');
@@ -148,7 +148,7 @@ describe('Milestone 6 - Unified CLI End-to-End Smoketest', { timeout: 30_000 }, 
     // 2. Prune server
     const pruneRes = await execFileAsync(
       'node',
-      [CLI_BIN, 'prune', 'server', 'test-server', '--targets', 'cursor'],
+      [CLI_BIN, 'prune', 'server', 'test-server', '--targets', 'cursor', '--extension-scope', 'client-local', '--user-confirmed'],
       { env }
     );
     expect(pruneRes.stderr).toBe('');

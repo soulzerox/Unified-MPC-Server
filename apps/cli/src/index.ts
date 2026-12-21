@@ -1865,8 +1865,16 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       legacyExtensionAudit: getAuditService(),
       legacyExtensionActor: { clientId: 'cli', clientName: 'unified-mpc-cli' },
     }).installServer(input),
-    pruneSkill: async (input: PruneSkillInput): Promise<Result<PruneSkillResult>> => new PrunerService({ dataDir: resolveDataPathFromShared() }).pruneSkill(input),
-    pruneServer: async (input: PruneServerInput): Promise<Result<PruneServerResult>> => new PrunerService({ dataDir: resolveDataPathFromShared() }).pruneServer(input),
+    pruneSkill: async (input: PruneSkillInput): Promise<Result<PruneSkillResult>> => new PrunerService({
+      dataDir: resolveDataPathFromShared(),
+      legacyExtensionAudit: getAuditService(),
+      legacyExtensionActor: { clientId: 'cli', clientName: 'unified-mpc-cli' },
+    }).pruneSkill(input),
+    pruneServer: async (input: PruneServerInput): Promise<Result<PruneServerResult>> => new PrunerService({
+      dataDir: resolveDataPathFromShared(),
+      legacyExtensionAudit: getAuditService(),
+      legacyExtensionActor: { clientId: 'cli', clientName: 'unified-mpc-cli' },
+    }).pruneServer(input),
     sync: async (targets?: readonly SyncTarget[], workspaceRoot?: string): Promise<Result<{ readonly updatedFiles: readonly string[] }>> => {
       // The managed policy block must come from the persisted document, not from
       // DEFAULT_POLICIES: a host that curated its policies would otherwise lose

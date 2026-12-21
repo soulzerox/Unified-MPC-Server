@@ -3,11 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CanonicalExtensionRegistry, type CanonicalExtensionEntry } from './canonical-extension-registry.js';
-import { InstallerService } from './installer.js';
+import { InstallerService, type InstallerLegacyAuditInput, type InstallerLegacyAuditSink } from './installer.js';
 import { PrunerService } from './pruner.js';
 import type { McpSessionManager } from './mcp-session-manager.js';
 
 const temporaryRoots: string[] = [];
+const CLIENT_LOCAL = { extensionScope: 'client-local', userConfirmed: true } as const;
 
 function canonicalEntry(
   kind: CanonicalExtensionEntry['kind'],
@@ -72,6 +73,7 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
       name: 'old-skill',
       targets: ['antigravity', 'cline', 'cursor', 'claude', 'opencode'],
       scope: 'global',
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(true);
@@ -112,6 +114,7 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
       targets: ['all'],
       scope: 'workspace',
       workspaceRoot: workspace,
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(true);
@@ -132,6 +135,7 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
     const result = await pruner.pruneSkill({
       name: 'non-existent-skill',
       targets: ['antigravity', 'cursor'],
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(true);
@@ -415,6 +419,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
       name: 'doomed-server',
       targets: ['antigravity', 'cursor', 'claude', 'cline', 'opencode'],
       scope: 'global',
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(true);
@@ -601,6 +606,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
       name: 'toString',
       targets: ['cursor'],
       scope: 'global',
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok, result.ok ? '' : `${result.error.code}: ${result.error.message}`).toBe(true);
@@ -655,6 +661,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
       scope: 'workspace',
       workspaceRoot: home,
       purgeDataDirs: [dataDir],
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(true);
@@ -771,6 +778,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
       name: 'fixture',
       targets: ['antigravity'],
       purgeDataDirs: [dataDir],
+      ...CLIENT_LOCAL,
     });
 
     expect(result).toMatchObject({ ok: false, error: { code: 'WORKSPACE_NOT_FOUND' } });
@@ -784,6 +792,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     await mkdir(dataDir, { recursive: true });
     const result = await new PrunerService({ homeDir: root, workspaceId: 'workspace-1' }).pruneServer({
       name: 'fixture', targets: ['antigravity'], purgeDataDirs: [dataDir],
+      ...CLIENT_LOCAL,
     });
     expect(result).toMatchObject({ ok: false, error: { code: 'WORKSPACE_NOT_FOUND' } });
     await expect(stat(dataDir)).resolves.toBeDefined();
@@ -808,6 +817,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
       workspaceRoot: home,
       scope: 'workspace',
       purgeDataDirs: [dataDir],
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(true);
@@ -851,7 +861,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
       recoveryTrashRoot: path.join(root, 'recovery-trash'),
       workspaceId: 'workspace-1',
       sessionManager: { dropServer: async (): Promise<void> => { throw new Error('stop failed'); } } as unknown as McpSessionManager,
-    }).pruneServer({ name: 'fixture', targets: ['antigravity'], scope: 'workspace', workspaceRoot: home, purgeDataDirs: [dataDir] });
+    }).pruneServer({ name: 'fixture', targets: ['antigravity'], scope: 'workspace', workspaceRoot: home, purgeDataDirs: [dataDir], ...CLIENT_LOCAL });
 
     expect(result).toMatchObject({ ok: false, error: { details: { recoveryStatus: 'partial' } } });
     expect(await readFile(path.join(dataDir, 'state.json'), 'utf8')).toBe('preserve me');
@@ -884,6 +894,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
       targets: ['antigravity', 'cursor'],
       scope: 'workspace',
       workspaceRoot: workspace,
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(true);
@@ -905,6 +916,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
       name: 'fixture',
       targets: ['cursor'],
       scope: 'global',
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(false);
@@ -932,6 +944,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     const result = await pruner.pruneServer({
       name: 'active-session-server',
       targets: ['antigravity'],
+      ...CLIENT_LOCAL,
     });
 
     expect(result.ok).toBe(true);
@@ -945,6 +958,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     const result = await new PrunerService({ sessionManager: sessionManager as unknown as McpSessionManager }).pruneServer({
       name: 'active-session-server',
       targets: ['antigravity'],
+      ...CLIENT_LOCAL,
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe('INTERNAL_ERROR');
@@ -963,7 +977,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     const result = await new PrunerService({
       homeDir: home,
       sessionManager: sessionManager as unknown as McpSessionManager,
-    }).pruneServer({ name: 'active-session-server', targets: ['cursor'], scope: 'global' });
+    }).pruneServer({ name: 'active-session-server', targets: ['cursor'], scope: 'global', ...CLIENT_LOCAL });
 
     expect(result.ok).toBe(false);
     expect(await readFile(configFile, 'utf8')).toBe(original);
@@ -997,6 +1011,7 @@ describe('PrunerService - Server Pruning Pipeline', () => {
         name: `old-${index}`,
         targets: ['cursor' as const],
         scope: 'global' as const,
+        ...CLIENT_LOCAL,
       })),
     ];
 
@@ -1053,6 +1068,7 @@ describe('PrunerService - Codex home resolution', () => {
         name: 'codex-skill',
         targets: ['codex'],
         scope: 'global',
+        ...CLIENT_LOCAL,
       });
 
       expect(result.ok).toBe(true);
@@ -1075,6 +1091,7 @@ describe('PrunerService - Codex home resolution', () => {
         name: 'codex-skill',
         targets: ['codex'],
         scope: 'global',
+        ...CLIENT_LOCAL,
       });
 
       expect(result.ok).toBe(true);
@@ -1096,6 +1113,7 @@ describe('PrunerService - Codex home resolution', () => {
           name: 'codex-skill',
           targets: ['codex'],
           scope: 'global',
+          ...CLIENT_LOCAL,
         });
 
         expect(result.ok).toBe(true);
@@ -1123,6 +1141,7 @@ describe('PrunerService - Codex home resolution', () => {
         name: 'codex-child',
         targets: ['codex'],
         scope: 'global',
+        ...CLIENT_LOCAL,
       });
 
       expect(result.ok).toBe(true);
@@ -1145,6 +1164,7 @@ describe('PrunerService - Codex home resolution', () => {
         name: 'codex-skill',
         targets: ['codex'],
         scope: 'global',
+        ...CLIENT_LOCAL,
       });
 
       expect(result.ok).toBe(true);
@@ -1174,6 +1194,7 @@ describe('PrunerService - Codex home resolution', () => {
         name: 'codex-child',
         targets: ['codex'],
         scope: 'global',
+        ...CLIENT_LOCAL,
       });
 
       expect(result.ok).toBe(true);
@@ -1186,3 +1207,275 @@ describe('PrunerService - Codex home resolution', () => {
   });
 });
 
+describe('PrunerService - client-local legacy target guard (#75)', () => {
+  function auditRecorder(fail = false): {
+    readonly records: InstallerLegacyAuditInput[];
+    readonly sink: InstallerLegacyAuditSink;
+  } {
+    const records: InstallerLegacyAuditInput[] = [];
+    return {
+      records,
+      sink: {
+        recordLegacyExtensionMutation: async (input): Promise<void> => {
+          if (fail) throw new Error('audit unavailable');
+          records.push(input);
+        },
+      },
+    };
+  }
+
+  it('blocks legacy client targets by default and records the blocked decision', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-guard-default-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const cursorSkill = path.join(home, '.cursor', 'skills', 'guarded-skill');
+    await mkdir(cursorSkill, { recursive: true });
+    await writeFile(path.join(cursorSkill, 'SKILL.md'), '# Guarded\n', 'utf8');
+    const audit = auditRecorder();
+
+    const result = await new PrunerService({
+      homeDir: home,
+      dataDir,
+      legacyExtensionAudit: audit.sink,
+    }).pruneSkill({
+      name: 'guarded-skill',
+      targets: ['cursor'],
+      scope: 'global',
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('PERMISSION_DENIED');
+    expect(audit.records).toEqual([
+      expect.objectContaining({
+        extensionKind: 'skill',
+        client: 'cursor',
+        operation: 'remove',
+        requestedPath: cursorSkill,
+        canonicalOperation: 'extensions.skill.remove',
+        outcome: 'blocked',
+        userConfirmed: false,
+        resultCode: 'PERMISSION_DENIED',
+      }),
+    ]);
+    await expect(readFile(path.join(cursorSkill, 'SKILL.md'), 'utf8')).resolves.toBe('# Guarded\n');
+  });
+
+  it('requires human confirmation for the client-local skill escape hatch', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-guard-confirm-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const cursorSkill = path.join(home, '.cursor', 'skills', 'guarded-skill');
+    await mkdir(cursorSkill, { recursive: true });
+    await writeFile(path.join(cursorSkill, 'SKILL.md'), '# Guarded\n', 'utf8');
+    const audit = auditRecorder();
+
+    const result = await new PrunerService({
+      homeDir: home,
+      dataDir,
+      legacyExtensionAudit: audit.sink,
+    }).pruneSkill({
+      name: 'guarded-skill',
+      targets: ['cursor'],
+      scope: 'global',
+      extensionScope: 'client-local',
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('PERMISSION_REQUIRED');
+    expect(audit.records).toEqual([
+      expect.objectContaining({
+        client: 'cursor',
+        outcome: 'confirmation_required',
+        extensionScope: 'client-local',
+        userConfirmed: false,
+        resultCode: 'PERMISSION_REQUIRED',
+      }),
+    ]);
+    await expect(readFile(path.join(cursorSkill, 'SKILL.md'), 'utf8')).resolves.toBe('# Guarded\n');
+  });
+
+  it('blocks and audits every expanded legacy target for "all"', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-guard-all-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const cursorSkill = path.join(home, '.cursor', 'skills', 'guarded-skill');
+    await mkdir(cursorSkill, { recursive: true });
+    await writeFile(path.join(cursorSkill, 'SKILL.md'), '# Guarded\n', 'utf8');
+    const audit = auditRecorder();
+
+    const result = await new PrunerService({
+      homeDir: home,
+      dataDir,
+      legacyExtensionAudit: audit.sink,
+    }).pruneSkill({
+      name: 'guarded-skill',
+      targets: ['all'],
+      scope: 'global',
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('PERMISSION_DENIED');
+    expect(audit.records.map((record) => record.client).sort()).toEqual([
+      'antigravity',
+      'claude',
+      'cline',
+      'codex',
+      'cursor',
+      'opencode',
+    ]);
+    expect(audit.records.every((record) => record.outcome === 'blocked')).toBe(true);
+    await expect(readFile(path.join(cursorSkill, 'SKILL.md'), 'utf8')).resolves.toBe('# Guarded\n');
+  });
+
+  it('allows confirmed client-local removals and records provenance for skills and servers', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-guard-allowed-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const cursorSkill = path.join(home, '.cursor', 'skills', 'guarded-skill');
+    await mkdir(cursorSkill, { recursive: true });
+    await writeFile(path.join(cursorSkill, 'SKILL.md'), '# Guarded\n', 'utf8');
+    const cursorConfig = path.join(home, '.cursor', 'mcp.json');
+    await mkdir(path.dirname(cursorConfig), { recursive: true });
+    await writeFile(
+      cursorConfig,
+      JSON.stringify({ mcpServers: { 'guarded-child': { command: 'node' }, keep: { command: 'node' } } }, null, 2),
+      'utf8',
+    );
+    const audit = auditRecorder();
+    const pruner = new PrunerService({
+      homeDir: home,
+      dataDir,
+      legacyExtensionAudit: audit.sink,
+      legacyExtensionActor: { clientId: 'test-actor', clientName: 'Test Actor' },
+    });
+
+    const skill = await pruner.pruneSkill({
+      name: 'guarded-skill',
+      targets: ['cursor'],
+      scope: 'global',
+      ...CLIENT_LOCAL,
+    });
+    expect(skill.ok).toBe(true);
+    if (skill.ok) expect(skill.value.removedPaths).toEqual([cursorSkill]);
+
+    const server = await pruner.pruneServer({
+      name: 'guarded-child',
+      targets: ['cursor'],
+      scope: 'global',
+      ...CLIENT_LOCAL,
+    });
+    expect(server.ok).toBe(true);
+    if (server.ok) expect(server.value.updatedConfigFiles).toEqual([cursorConfig]);
+
+    expect(audit.records).toHaveLength(2);
+    expect(audit.records[0]).toEqual(expect.objectContaining({
+      actorId: 'test-actor',
+      actorName: 'Test Actor',
+      extensionKind: 'skill',
+      client: 'cursor',
+      operation: 'remove',
+      canonicalOperation: 'extensions.skill.remove',
+      outcome: 'client_local_allowed',
+      extensionScope: 'client-local',
+      userConfirmed: true,
+      resultCode: 'OK',
+    }));
+    expect(audit.records[1]).toEqual(expect.objectContaining({
+      extensionKind: 'mcp',
+      client: 'cursor',
+      operation: 'remove',
+      canonicalOperation: 'extensions.mcp.remove',
+      outcome: 'client_local_allowed',
+      resultCode: 'OK',
+    }));
+  });
+
+  it('keeps canonical unified-mpc prunes unguarded', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-guard-canonical-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const canonicalSkill = path.join(dataDir, 'extensions', 'skills', 'guarded-skill');
+    await mkdir(canonicalSkill, { recursive: true });
+    await writeFile(path.join(canonicalSkill, 'SKILL.md'), '# Guarded\n', 'utf8');
+    await seedCanonicalRegistry(dataDir, [canonicalEntry('skill', 'guarded-skill', 'a')]);
+    const audit = auditRecorder();
+
+    const result = await new PrunerService({
+      homeDir: home,
+      dataDir,
+      legacyExtensionAudit: audit.sink,
+    }).pruneSkill({
+      name: 'guarded-skill',
+      targets: ['unified-mpc'],
+      scope: 'global',
+    });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.removedPaths).toEqual([canonicalSkill]);
+    expect(audit.records).toEqual([]);
+  });
+
+  it('refuses a confirmed client-local skill prune when provenance cannot be recorded', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-guard-skill-audit-down-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const cursorSkill = path.join(home, '.cursor', 'skills', 'guarded-skill');
+    await mkdir(cursorSkill, { recursive: true });
+    await writeFile(path.join(cursorSkill, 'SKILL.md'), '# Guarded\n', 'utf8');
+    const audit = auditRecorder(true);
+
+    const result = await new PrunerService({
+      homeDir: home,
+      dataDir,
+      legacyExtensionAudit: audit.sink,
+    }).pruneSkill({
+      name: 'guarded-skill',
+      targets: ['cursor'],
+      scope: 'global',
+      ...CLIENT_LOCAL,
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('INTERNAL_ERROR');
+      expect(result.error.message).toContain('provenance could not be recorded');
+    }
+    await expect(readFile(path.join(cursorSkill, 'SKILL.md'), 'utf8')).resolves.toBe('# Guarded\n');
+  });
+
+  it('refuses a confirmed client-local server prune when provenance cannot be recorded', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-guard-server-audit-down-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const cursorConfig = path.join(home, '.cursor', 'mcp.json');
+    await mkdir(path.dirname(cursorConfig), { recursive: true });
+    const original = JSON.stringify({ mcpServers: { 'guarded-child': { command: 'node' } } });
+    await writeFile(cursorConfig, original, 'utf8');
+    const audit = auditRecorder(true);
+
+    const result = await new PrunerService({
+      homeDir: home,
+      dataDir,
+      legacyExtensionAudit: audit.sink,
+    }).pruneServer({
+      name: 'guarded-child',
+      targets: ['cursor'],
+      scope: 'global',
+      ...CLIENT_LOCAL,
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('INTERNAL_ERROR');
+      expect(result.error.message).toContain('provenance could not be recorded');
+    }
+    await expect(readFile(cursorConfig, 'utf8')).resolves.toBe(original);
+  });
+});

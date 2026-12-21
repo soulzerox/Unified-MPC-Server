@@ -923,6 +923,52 @@ describe('CLI default dependency lifecycle', () => {
     }
   });
 
+  it('uses the resolved canonical data path for fallback install and prune services', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-canonical-data-dir-'));
+    const canonical = path.join(root, 'canonical');
+    const home = path.join(root, 'home');
+    const source = path.join(root, 'source-skill');
+    const defaultStore = path.join(home, '.local', 'share', 'unified-mpc');
+    await mkdir(source, { recursive: true });
+    await writeFile(path.join(source, 'SKILL.md'), '---\nname: path-skill\ndescription: path skill\n---\n# Path\n', 'utf8');
+
+    const previousDataPath = process.env.UNIFIED_MPC_DATA_PATH;
+    const previousHome = process.env.HOME;
+    const previousXdgDataHome = process.env.XDG_DATA_HOME;
+    process.env.UNIFIED_MPC_DATA_PATH = canonical;
+    process.env.HOME = home;
+    process.env.XDG_DATA_HOME = path.join(root, 'xdg');
+
+    try {
+      const dependencies = createDefaultCliDependencies();
+      const installed = await dependencies.installSkill?.({
+        name: 'path-skill',
+        source,
+        targets: ['unified-mpc'],
+        scope: 'global',
+      });
+      expect(installed).toMatchObject({ ok: true });
+      expect(existsSync(path.join(canonical, 'extensions', 'skills', 'path-skill'))).toBe(true);
+      expect(existsSync(path.join(defaultStore, 'extensions', 'skills', 'path-skill'))).toBe(false);
+
+      const pruned = await dependencies.pruneSkill?.({
+        name: 'path-skill',
+        targets: ['unified-mpc'],
+        scope: 'global',
+      });
+      expect(pruned).toMatchObject({ ok: true });
+      expect(existsSync(path.join(canonical, 'extensions', 'skills', 'path-skill'))).toBe(false);
+    } finally {
+      if (previousDataPath === undefined) delete process.env.UNIFIED_MPC_DATA_PATH;
+      else process.env.UNIFIED_MPC_DATA_PATH = previousDataPath;
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousXdgDataHome;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('fails visibly before creating a fresh canonical DB when a historical HOME DB contains gateway settings', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-storage-drift-'));
     const canonical = path.join(root, 'canonical');

@@ -114,15 +114,9 @@ export class PrunerService {
 
     let canonicalDirectory: string | undefined;
     if (input.canonicalDirectory !== undefined) {
-      const canonicalRoot = path.resolve(this.dataDir, 'extensions', 'skills');
-      const resolved = path.resolve(input.canonicalDirectory);
-      if (resolved === canonicalRoot || !resolved.startsWith(canonicalRoot + path.sep)) {
-        return err(appError(
-          'PERMISSION_DENIED',
-          `Canonical Skill directory is outside the managed Skill store: "${input.canonicalDirectory}"`,
-        ));
-      }
-      canonicalDirectory = resolved;
+      const safe = await this.resolveSafeCanonicalSkillDirectory(input.canonicalDirectory);
+      if (!safe.ok) return err(safe.error);
+      canonicalDirectory = safe.value;
     }
 
     const targets = this.expandTargets(input.targets ?? ['all']);
@@ -208,6 +202,57 @@ export class PrunerService {
       moved = false;
     }
     return ok(removed.value.operationValue);
+  }
+
+  private async resolveSafeCanonicalSkillDirectory(input: string): Promise<Result<string>> {
+    const canonicalRoot = path.resolve(this.dataDir, 'extensions', 'skills');
+    const resolved = path.resolve(input);
+    if (resolved === canonicalRoot || !resolved.startsWith(canonicalRoot + path.sep)) {
+      return err(appError(
+        'PERMISSION_DENIED',
+        `Canonical Skill directory is outside the managed Skill store: "${input}"`,
+      ));
+    }
+
+    try {
+      const rootStat = await lstat(canonicalRoot);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+        return err(appError(
+          'PERMISSION_DENIED',
+          `Canonical Skill store is not a real directory: "${canonicalRoot}"`,
+        ));
+      }
+    } catch (error: unknown) {
+      if (isMissingPath(error)) return ok(resolved);
+      return err(appError(
+        'INTERNAL_ERROR',
+        `Failed to inspect canonical Skill store: ${error instanceof Error ? error.message : String(error)}`,
+        true,
+      ));
+    }
+
+    const relative = path.relative(canonicalRoot, resolved);
+    let current = canonicalRoot;
+    for (const segment of relative.split(path.sep)) {
+      current = path.join(current, segment);
+      try {
+        const metadata = await lstat(current);
+        if (metadata.isSymbolicLink()) {
+          return err(appError(
+            'PERMISSION_DENIED',
+            `Canonical Skill directory traverses a symbolic link: "${input}"`,
+          ));
+        }
+      } catch (error: unknown) {
+        if (isMissingPath(error)) return ok(resolved);
+        return err(appError(
+          'INTERNAL_ERROR',
+          `Failed to inspect canonical Skill directory: ${error instanceof Error ? error.message : String(error)}`,
+          true,
+        ));
+      }
+    }
+    return ok(resolved);
   }
 
   private expandTargets(targets: readonly InstallTarget[]): readonly InstallTarget[] {

@@ -159,7 +159,8 @@ export class McpConfigLoader {
       for (const [name, entry] of Object.entries(servers)) {
         const config = normalizeLaunchConfig(entry, this.options.workspaceRoot, this.options.env ?? process.env);
         if (config === undefined) continue;
-        target.push(this.toServer(name, source, config, filePath));
+        const configPath = source === 'unified-mpc-registry' ? undefined : filePath;
+        target.push(this.toServer(name, source, config, configPath));
       }
     } catch {
       // Missing or invalid config files are ignored.

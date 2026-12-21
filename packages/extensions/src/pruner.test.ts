@@ -525,6 +525,47 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     expect(canonicalAfterRepeated.value.generation).toBe(canonicalAfter.value.generation);
   });
 
+  it('reports leftover Codex MCP configs after canonical server removal', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-legacy-codex-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const workspace = path.join(root, 'workspace');
+    const dataDir = path.join(root, 'data');
+    const registryFile = path.join(dataDir, 'extensions', 'mcp', 'registry.json');
+    const globalCodexConfig = path.join(home, '.codex', 'mcp.json');
+    const workspaceCodexConfig = path.join(workspace, '.codex', 'mcp.json');
+    await mkdir(path.dirname(registryFile), { recursive: true });
+    await mkdir(path.dirname(globalCodexConfig), { recursive: true });
+    await mkdir(path.dirname(workspaceCodexConfig), { recursive: true });
+    await writeFile(registryFile, JSON.stringify({
+      mcpServers: { 'codex-child': { command: 'node' } },
+    }), 'utf8');
+    await writeFile(globalCodexConfig, JSON.stringify({
+      mcpServers: { 'codex-child': { command: 'node' } },
+    }), 'utf8');
+    await writeFile(workspaceCodexConfig, JSON.stringify({
+      mcp: { 'codex-child': { command: 'node' } },
+    }), 'utf8');
+    await seedCanonicalRegistry(dataDir, [canonicalEntry('mcp_server', 'codex-child', 'f')]);
+
+    const result = await new PrunerService({ homeDir: home, dataDir }).pruneServer({
+      name: 'codex-child',
+      targets: ['unified-mpc'],
+      workspaceRoot: workspace,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.updatedConfigFiles).toEqual([registryFile]);
+    expect(result.value.removedPaths).toEqual([]);
+    expect(result.value.legacyDuplicates).toEqual([
+      { source: 'codex', scope: 'global', path: globalCodexConfig },
+      { source: 'workspace-codex', scope: 'workspace', path: workspaceCodexConfig },
+    ]);
+    expect(JSON.parse(await readFile(globalCodexConfig, 'utf8')).mcpServers['codex-child']).toBeDefined();
+    expect(JSON.parse(await readFile(workspaceCodexConfig, 'utf8')).mcp['codex-child']).toBeDefined();
+  });
+
   it('fails closed and preserves canonical MCP config when installed-state is malformed', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-parent-server-malformed-registry-'));
     temporaryRoots.push(root);

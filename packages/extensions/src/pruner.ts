@@ -544,6 +544,20 @@ export class PrunerService {
         path: server.configPath,
       });
     }
+    // Codex configs are managed write targets that McpConfigLoader deliberately does not ingest.
+    const codexScopes: readonly InstallScope[] = workspaceRoot !== undefined && workspaceRoot.length > 0
+      ? ['global', 'workspace']
+      : ['global'];
+    for (const scope of codexScopes) {
+      const configPath = this.serverTargetConfigFile('codex', scope, workspaceRoot);
+      if (configPath === undefined) continue;
+      const source = scope === 'workspace' ? 'workspace-codex' : 'codex';
+      const key = `${source}\0${configPath}`;
+      if (seen.has(key)) continue;
+      if (!(await configFileDeclaresServer(configPath, serverName))) continue;
+      seen.add(key);
+      duplicates.push({ source, scope, path: configPath });
+    }
     return duplicates;
   }
 
@@ -645,6 +659,23 @@ export class PrunerService {
 
 function isMissingPath(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && (error as { code?: unknown }).code === 'ENOENT';
+}
+
+async function configFileDeclaresServer(configFile: string, serverName: string): Promise<boolean> {
+  try {
+    const parsed: unknown = JSON.parse(stripJsonComments(await readFile(configFile, 'utf8')));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
+    const doc = parsed as Record<string, unknown>;
+    return ['mcpServers', 'mcp'].some((key) => {
+      const servers = doc[key];
+      return typeof servers === 'object'
+        && servers !== null
+        && !Array.isArray(servers)
+        && serverName in (servers as Record<string, unknown>);
+    });
+  } catch {
+    return false;
+  }
 }
 
 async function purgeServerFromConfigFile(configFile: string, serverName: string): Promise<boolean> {

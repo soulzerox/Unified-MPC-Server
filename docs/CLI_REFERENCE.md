@@ -54,7 +54,7 @@ when discovery itself fails.
 ## 2. Dynamic Ingestion Commands
 
 ### `unified-mpc install skill`
-Installs an Agent Skill package from a directory or git repository into target IDE skill directories without spawning background daemons.
+Installs an Agent Skill package from a directory or git repository into target IDE skill directories without spawning background daemons. The default target is the canonical `unified-mpc` store; legacy client targets require the explicit `client-local` escape hatch.
 ```bash
 # Syntax
 unified-mpc install skill <name> <source-path> [--targets <target1,target2,...>] [--scope global|workspace] [--workspace <path>] [--extension-scope unified|client-local] [--user-confirmed]
@@ -75,7 +75,7 @@ skill-name-conflict`) so the canonical catalog cannot advertise one logical
 Skill under two IDs (issue #294).
 
 ### `unified-mpc install server`
-Installs and registers an executable MCP Server into target IDE configurations.
+Installs and registers an executable MCP Server into target IDE configurations. The default target is the canonical `unified-mpc` registry; legacy client targets require the explicit `client-local` escape hatch.
 ```bash
 # Syntax (stdio transport)
 unified-mpc install server <name> --transport stdio --command <cmd> [--args <arg1,arg2,...>] [--env <KEY=VAL,...>] [--targets <targets>] [--extension-scope unified|client-local] [--user-confirmed]
@@ -94,7 +94,7 @@ Legacy client targets (`cursor`, `claude`, `codex`, `cline`, `opencode`, `antigr
 ## 3. Zero-Artifact Pruning Commands
 
 ### `unified-mpc prune skill`
-Removes an installed skill across target IDE directories and clears residual directories.
+Removes an installed skill across target IDE directories and clears residual directories. The default target is the canonical `unified-mpc` store; pass legacy targets explicitly to prune client copies.
 ```bash
 # Syntax
 unified-mpc prune skill <name> [--targets <targets>] [--scope global|workspace] [--workspace <path>]
@@ -104,7 +104,7 @@ unified-mpc prune skill local-helper --workspace /home/user/project
 ```
 
 ### `unified-mpc prune server`
-Purges the server entry from all target IDE config files and removes its skill links and runtime data. The CLI does not own the server process, so it does not signal or kill it; an embedded host that injects a session manager also drops that server's live MCP session.
+Purges the server entry from all target IDE config files and removes its skill links and runtime data. The default target is the canonical `unified-mpc` registry; pass legacy targets explicitly to purge client configs. The CLI does not own the server process, so it does not signal or kill it; an embedded host that injects a session manager also drops that server's live MCP session.
 ```bash
 # Syntax
 unified-mpc prune server <name> [--targets <targets>] [--scope global|workspace] [--workspace <path>]

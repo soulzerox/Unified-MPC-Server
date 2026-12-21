@@ -177,7 +177,7 @@ describe('CLI argument parser', () => {
         kind: 'install-skill',
         name: 'my-skill',
         source: '/path/to/skill',
-        targets: ['all'],
+        targets: ['unified-mpc'],
         scope: 'global',
       },
     });
@@ -190,7 +190,7 @@ describe('CLI argument parser', () => {
         transport: 'stdio',
         command: 'uvx',
         args: ['mcp-server-sqlite'],
-        targets: ['all'],
+        targets: ['unified-mpc'],
         scope: 'global',
       },
     });
@@ -202,7 +202,7 @@ describe('CLI argument parser', () => {
       value: {
         kind: 'prune-skill',
         name: 'my-skill',
-        targets: ['all'],
+        targets: ['unified-mpc'],
       },
     });
 

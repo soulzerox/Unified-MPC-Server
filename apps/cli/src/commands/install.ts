@@ -56,7 +56,7 @@ export function parseInstallSkillArgs(args: readonly string[]): Result<InstallSk
     return err(appError('INVALID_INPUT', `Skill source must not start with '-': "${source}"`));
   }
 
-  let targets: InstallTarget[] = ['all'];
+  let targets: InstallTarget[] = ['unified-mpc'];
   let scope: InstallScope = 'global';
   let workspaceRoot: string | undefined;
   let extensionScope: InstallExtensionScope | undefined;
@@ -124,7 +124,7 @@ export function parseInstallServerArgs(args: readonly string[]): Result<InstallS
   let env: Record<string, string> | undefined;
   let url: string | undefined;
   let cwd: string | undefined;
-  let targets: InstallTarget[] = ['all'];
+  let targets: InstallTarget[] = ['unified-mpc'];
   let scope: InstallScope = 'global';
   let workspaceRoot: string | undefined;
   let extensionScope: InstallExtensionScope | undefined;

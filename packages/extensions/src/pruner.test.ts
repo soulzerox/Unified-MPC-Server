@@ -250,11 +250,49 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
     if (!result.ok) return;
     expect(result.value.removedPaths).toEqual([canonicalSkill]);
     expect(result.value.legacyDuplicates).toEqual([
-      { target: 'cursor', scope: 'global', path: globalCursor },
-      { target: 'claude', scope: 'workspace', path: workspaceClaude },
+      { client: 'cursor', scope: 'global', path: globalCursor },
+      { client: 'claude', scope: 'workspace', path: workspaceClaude },
     ]);
     await expect(stat(globalCursor)).resolves.toBeDefined();
     await expect(stat(workspaceClaude)).resolves.toBeDefined();
+  });
+
+  it('reports legacy Skill copies from every catalog root, not only installer write targets', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-legacy-skill-roots-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const workspace = path.join(root, 'workspace');
+    const dataDir = path.join(root, 'data');
+    const canonicalSkill = path.join(dataDir, 'extensions', 'skills', 'dup-skill');
+    const copies = [
+      [path.join(home, '.gemini', 'skills', 'dup-skill'), 'antigravity', 'global'],
+      [path.join(home, '.config', 'opencode', 'skills', 'dup-skill'), 'opencode', 'global'],
+      [path.join(home, '.omp', 'skills', 'dup-skill'), 'omp', 'global'],
+      [path.join(home, '.agents', 'skills', 'dup-skill'), 'agents', 'global'],
+      [path.join(workspace, '.opencode', 'skill', 'dup-skill'), 'opencode', 'workspace'],
+      [path.join(workspace, '.cursor', 'skills-cursor', 'dup-skill'), 'cursor', 'workspace'],
+      [path.join(workspace, '.github', 'skills', 'dup-skill'), 'github', 'workspace'],
+    ] as const;
+    for (const dir of [canonicalSkill, ...copies.map(([dir]) => dir)]) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'SKILL.md'), '# Dup Skill\n', 'utf8');
+    }
+    await seedCanonicalRegistry(dataDir, [canonicalEntry('skill', 'dup-skill', 'f')]);
+
+    const result = await createPruner({ homeDir: home, dataDir, workspaceRoot: workspace }).pruneSkill({
+      name: 'dup-skill',
+      targets: ['unified-mpc'],
+      scope: 'global',
+      workspaceRoot: workspace,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.removedPaths).toEqual([canonicalSkill]);
+    expect(result.value.legacyDuplicates).toEqual(copies.map(([dir, client, scope]) => ({ client, scope, path: dir })));
+    for (const [dir] of copies) {
+      await expect(stat(dir)).resolves.toBeDefined();
+    }
   });
 
   it('ignores a blank workspaceRoot when reporting legacy Skill duplicates', async () => {
@@ -291,7 +329,7 @@ describe('PrunerService - Skill Pruning Pipeline', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.legacyDuplicates).toEqual([
-      { target: 'claude', scope: 'global', path: globalClaude },
+      { client: 'claude', scope: 'global', path: globalClaude },
     ]);
   });
 

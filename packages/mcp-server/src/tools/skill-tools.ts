@@ -74,7 +74,7 @@ export function skillTools(context: McpToolContext): McpToolDefinition[] {
     }),
     defineTool({
       name: 'skills_remove',
-      description: 'Remove one installed Skill from the canonical Unified MCP skill store and its canonical registry entry. This is a destructive, approval-guarded lifecycle operation: it never deletes legacy cursor/cline/claude/codex/opencode/antigravity copies, upstream source repositories, or user-owned files; leftover legacy copies are reported in legacyDuplicates.',
+      description: 'Remove one installed Skill from the canonical Unified MCP skill store and its canonical registry entry. This is a destructive, approval-guarded lifecycle operation: it never deletes legacy cursor/cline/claude/codex/opencode/antigravity/agents/omp/github copies, upstream source repositories, or user-owned files; leftover legacy copies are reported in legacyDuplicates.',
       permission: 'DANGEROUS',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       inputSchema: skillRemoveSchema,

@@ -3,7 +3,9 @@ import { lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, unlink, wr
 import os from 'node:os';
 import path from 'node:path';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { classifyLegacyExtensionPath } from '@unified-mpc/shared';
 import { CanonicalExtensionRegistry } from './canonical-extension-registry.js';
+import { SkillCatalog } from './skill-catalog.js';
 import type {
   InstallExtensionScope,
   InstallScope,
@@ -30,7 +32,8 @@ export interface PruneSkillInput {
 }
 
 export interface LegacySkillDuplicate {
-  readonly target: InstallTarget;
+  /** Legacy client that owns the copy (`cursor`, `claude`, `agents`, `omp`, `github`, `opencode`, `antigravity`, `cline`, `codex`). */
+  readonly client: string;
   readonly scope: InstallScope;
   readonly path: string;
 }
@@ -306,18 +309,39 @@ export class PrunerService {
     });
   }
 
+  /**
+   * Legacy client copies are discovered through `SkillCatalog` and classified by
+   * the shared legacy path policy, so every root the catalog reads (`.agents`,
+   * `.omp`, `.github`, `.cursor/skills-cursor`, nested Codex plugin caches, …) is
+   * reported instead of only the installer write targets (#75).
+   */
   private async findLegacySkillDuplicates(
     skillName: string,
     workspaceRoot: string | undefined,
   ): Promise<readonly LegacySkillDuplicate[]> {
+    const workspace = workspaceRoot?.trim();
+    const normalizedWorkspace = workspace !== undefined && workspace.length > 0 ? path.resolve(workspace) : undefined;
+    const listed = await new SkillCatalog({
+      homeDir: this.home,
+      settings: this.settings,
+      ...(normalizedWorkspace === undefined ? {} : { workspaceRoot: normalizedWorkspace }),
+    }).list();
+    if (!listed.ok) return [];
+
     const duplicates: LegacySkillDuplicate[] = [];
-    for (const scope of ['global', 'workspace'] as const) {
-      for (const target of ALL_TARGETS) {
-        const targetDir = this.skillTargetDirectory(target, scope, skillName, workspaceRoot);
-        if (targetDir === undefined) continue;
-        const exists = await lstat(targetDir).then(() => true, () => false);
-        if (exists) duplicates.push({ target, scope, path: targetDir });
-      }
+    const seen = new Set<string>();
+    for (const skill of listed.value.skills) {
+      const directory = path.dirname(skill.skillPath);
+      if (path.basename(directory) !== skillName) continue;
+      const legacy = classifyLegacyExtensionPath(skill.skillPath);
+      if (legacy === undefined || legacy.kind !== 'skill') continue;
+      if (seen.has(directory)) continue;
+      seen.add(directory);
+      duplicates.push({
+        client: legacy.client,
+        scope: normalizedWorkspace !== undefined && isInsideRoot(normalizedWorkspace, directory) ? 'workspace' : 'global',
+        path: directory,
+      });
     }
     return duplicates;
   }
@@ -796,6 +820,12 @@ export class PrunerService {
 
 function isMissingPath(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && (error as { code?: unknown }).code === 'ENOENT';
+}
+
+function isInsideRoot(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  if (relative === '') return true;
+  return !path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..';
 }
 
 async function configFileDeclaresServer(configFile: string, serverName: string): Promise<boolean> {

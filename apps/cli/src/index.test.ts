@@ -1381,7 +1381,7 @@ describe('CLI execution dispatcher', () => {
       pruneSkill: async (input) => ok({
         name: input.name,
         removedPaths: ['/home/user/.gemini/antigravity/skills/my-skill'],
-        legacyDuplicates: [],
+        legacyDuplicates: [{ client: 'cursor', scope: 'global', path: '/home/user/.cursor/skills/my-skill' }],
       }),
       write: (text) => output.push(text),
     };
@@ -1389,6 +1389,7 @@ describe('CLI execution dispatcher', () => {
     const code = await runCli(['prune', 'skill', 'my-skill'], deps);
     expect(code).toBe(0);
     expect(output[0]).toContain('Pruned skill "my-skill"');
+    expect(output[1]).toContain('/home/user/.cursor/skills/my-skill');
   });
 
   it('executes prune server command', async () => {

@@ -106,6 +106,8 @@ unified-mpc prune skill local-helper --workspace /home/user/project
 unified-mpc prune skill local-helper --targets claude --extension-scope client-local --user-confirmed
 ```
 
+Successful results include read-only `legacyDuplicates` listing legacy client Skill directories that still contain the pruned Skill name; the command never deletes those directories for a canonical `unified-mpc` prune.
+
 ### `unified-mpc prune server`
 Purges the server entry from all target IDE config files and removes its skill links and runtime data. The default target is the canonical `unified-mpc` registry; legacy client targets require the explicit `client-local` escape hatch. The CLI does not own the server process, so it does not signal or kill it; an embedded host that injects a session manager also drops that server's live MCP session.
 ```bash

@@ -29,6 +29,16 @@ export interface McpConfigLoaderOptions {
   readonly includeCodex?: boolean;
 }
 
+/** Resolve Codex global home, honoring ambient `CODEX_HOME` only when the caller did not pin `homeDir`. */
+export function resolveCodexHome(
+  home: string,
+  explicitHome: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const configured = explicitHome === undefined ? env.CODEX_HOME?.trim() : undefined;
+  return configured === undefined || configured.length === 0 ? path.join(home, '.codex') : path.resolve(configured);
+}
+
 export class McpConfigLoader {
   public constructor(private readonly options: McpConfigLoaderOptions) {}
 
@@ -37,10 +47,7 @@ export class McpConfigLoader {
     const platform = this.options.platform ?? process.platform;
     const pathApi = path.posix;
     const environment = this.options.env ?? process.env;
-    const configuredCodexHome = this.options.homeDir === undefined ? environment.CODEX_HOME?.trim() : undefined;
-    const codexHome = configuredCodexHome !== undefined && configuredCodexHome.length > 0
-      ? path.resolve(configuredCodexHome)
-      : path.join(home, '.codex');
+    const codexHome = resolveCodexHome(home, this.options.homeDir, environment);
     const configuredAppData = this.options.appDataDir?.trim();
     const appData = configuredAppData !== undefined && configuredAppData.length > 0 && pathApi.isAbsolute(configuredAppData)
       ? configuredAppData

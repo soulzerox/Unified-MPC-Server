@@ -237,6 +237,51 @@ describe('McpConfigLoader', () => {
     }));
   });
 
+  it('honors ambient CODEX_HOME for Codex global MCP config when homeDir is not pinned', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-codex-home-'));
+    temporaryRoots.push(root);
+    const codexHome = path.join(root, 'codex-home');
+    const codexGlobal = path.join(codexHome, 'mcp.json');
+    await mkdir(codexHome, { recursive: true });
+    await writeFile(codexGlobal, JSON.stringify({
+      mcpServers: { 'codex-env-child': { command: 'node' } },
+    }), 'utf8');
+
+    const servers = await new McpConfigLoader({
+      appDataDir: path.join(root, 'appdata'),
+      settings: DEFAULT_EXTENSIONS_SETTINGS,
+      env: { CODEX_HOME: codexHome },
+      includeCodex: true,
+    }).discover();
+
+    expect(servers.find((server) => server.name === 'codex-env-child')).toEqual(expect.objectContaining({
+      source: 'codex',
+      configPath: codexGlobal,
+    }));
+  });
+
+  it('ignores ambient CODEX_HOME when homeDir is pinned', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-codex-pinned-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const decoyCodexHome = path.join(root, 'decoy-codex-home');
+    await mkdir(path.join(home, '.codex'), { recursive: true });
+    await mkdir(decoyCodexHome, { recursive: true });
+    await writeFile(path.join(decoyCodexHome, 'mcp.json'), JSON.stringify({
+      mcpServers: { 'decoy-codex-child': { command: 'node' } },
+    }), 'utf8');
+
+    const servers = await new McpConfigLoader({
+      homeDir: home,
+      appDataDir: path.join(root, 'appdata'),
+      settings: DEFAULT_EXTENSIONS_SETTINGS,
+      env: { CODEX_HOME: decoyCodexHome },
+      includeCodex: true,
+    }).discover();
+
+    expect(servers.some((server) => server.name === 'decoy-codex-child')).toBe(false);
+  });
+
   it('lets explicit unified-mpc settings override the same server discovered from Cursor', async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-override-'));
     temporaryRoots.push(home);

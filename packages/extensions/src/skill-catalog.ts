@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
 import { isSkillRootEnabled } from './allowlist.js';
+import { resolveCodexHome } from './mcp-config-loader.js';
 import type { ExtensionTrustTier, ExtensionsSettings, SkillContent, SkillSummary } from './types.js';
 
 export interface SkillCatalogOptions {
@@ -138,10 +139,7 @@ export class SkillCatalog {
     }
 
     const home = this.options.homeDir ?? os.homedir();
-    const configuredCodexHome = this.options.homeDir === undefined ? process.env.CODEX_HOME?.trim() : undefined;
-    const codexHome = configuredCodexHome === undefined || configuredCodexHome.length === 0
-      ? path.join(home, '.codex')
-      : path.resolve(configuredCodexHome);
+    const codexHome = resolveCodexHome(home, this.options.homeDir);
     const defaults: { readonly source: string; readonly path: string }[] = [
       // Antigravity (global)
       { source: 'antigravity-config-skills', path: path.join(home, '.gemini', 'config', 'skills') },

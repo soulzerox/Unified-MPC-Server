@@ -588,6 +588,27 @@ describe('PrunerService - Server Pruning Pipeline', () => {
     expect(result.value.legacyDuplicates).toEqual([]);
   });
 
+  it('does not rewrite a config file when pruning an inherited Object.prototype name', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-purge-own-property-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const cursorConfig = path.join(home, '.cursor', 'mcp.json');
+    await mkdir(path.dirname(cursorConfig), { recursive: true });
+    const original = JSON.stringify({ mcpServers: { keep: { command: 'node' } } });
+    await writeFile(cursorConfig, original, 'utf8');
+
+    const result = await new PrunerService({ homeDir: home }).pruneServer({
+      name: 'toString',
+      targets: ['cursor'],
+      scope: 'global',
+    });
+
+    expect(result.ok, result.ok ? '' : `${result.error.code}: ${result.error.message}`).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.updatedConfigFiles).toEqual([]);
+    expect(await readFile(cursorConfig, 'utf8')).toBe(original);
+  });
+
   it('fails closed and preserves canonical MCP config when installed-state is malformed', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-parent-server-malformed-registry-'));
     temporaryRoots.push(root);

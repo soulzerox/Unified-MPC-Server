@@ -20,11 +20,10 @@ function contextBrokerResult<T>(operation: () => T): Result<T> {
   try {
     return ok(operation());
   } catch (error: unknown) {
-    return err({
-      code: 'INVALID_INPUT',
-      message: error instanceof Error ? error.message : String(error),
-      recoverable: false,
-    });
+    if (error instanceof TypeError || error instanceof RangeError) {
+      return err({ code: 'INVALID_INPUT', message: error.message, recoverable: false });
+    }
+    return err({ code: 'INTERNAL_ERROR', message: 'Context broker operation failed', recoverable: true });
   }
 }
 

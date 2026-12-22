@@ -163,4 +163,21 @@ describe('context broker lease lifecycle tools', () => {
       await expect(runTool(registry, name, input)).resolves.toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
     }
   });
+
+  it('returns a sanitized INTERNAL_ERROR for persistence failures', async () => {
+    const services = {
+      ...createRuntimeSuccessServices([]),
+      contextBroker: {
+        acquireLease: () => { throw new Error('SQLITE_CORRUPT: /private/path'); },
+      },
+    } as unknown as McpApplicationServices;
+    const result = await runTool(registryFor(services), 'context_broker_acquire_lease', {
+      workspaceId,
+      lease: { leaseId: 'lease-1', ownerId: 'owner-1', acquiredAtMs: 0, capsuleIds: ['cap-1'], evidenceRefIds: [] },
+    });
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'INTERNAL_ERROR', message: 'Context broker operation failed', recoverable: true },
+    });
+  });
 });

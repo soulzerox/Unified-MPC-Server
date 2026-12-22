@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { CAPABILITY_GOAL_CORRELATION_METADATA_KEY } from '@unified-mpc/capabilities';
 import { appError, err, ok } from '@unified-mpc/domain';
 import { permissionProfiles, type PermissionProfile } from '@unified-mpc/permissions';
-import { ToolRegistry, type ApprovalExecutionPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
+import { SCHEDULED_CONTINUATION_FENCED_TOOLS, ToolRegistry, type ApprovalExecutionPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 
 const actor = { clientId: 'client-1', clientName: 'test', sessionId: 'session-a' };
 type GoalRequestCancellation = NonNullable<McpApplicationServices['goalRequestCancellation']>;
@@ -39,6 +39,32 @@ const memoryMutationCases = [
 ] as const;
 
 describe('scheduled continuation mutation fence', () => {
+  it('fences every persisted context broker lease mutation behind goalLease validation', async (): Promise<void> => {
+    const names = [
+      'context_broker_acquire_lease',
+      'context_broker_renew_lease',
+      'context_broker_release_lease',
+      'context_broker_release_leases_by_owner',
+    ];
+    for (const name of names) expect(SCHEDULED_CONTINUATION_FENCED_TOOLS.has(name), name).toBe(true);
+
+    const inspectWorkspaceFence = vi.fn().mockResolvedValue(activeFence());
+    const acquireLease = vi.fn().mockResolvedValue(ok({}));
+    const services = {
+      goalMutationFence: { inspectWorkspaceFence },
+      contextBroker: { acquireLease },
+    } as unknown as McpApplicationServices;
+    const response = await new ToolRegistry(services, actor).invoke('context_broker_acquire_lease', {
+      workspaceId: 'workspace-1',
+      lease: { leaseId: 'lease-1', ownerId: 'owner-1', acquiredAtMs: 0, capsuleIds: ['cap-1'], evidenceRefIds: [] },
+    });
+
+    expect(response.isError).toBe(true);
+    expect(response.structuredContent).toMatchObject({ error: { code: 'CONFLICT' } });
+    expect(inspectWorkspaceFence).toHaveBeenCalledWith(actor, 'workspace-1');
+    expect(acquireLease).not.toHaveBeenCalled();
+  });
+
   it('blocks file mutation without the current goalLease proof before the file handler executes', async (): Promise<void> => {
     const inspectWorkspaceFence = vi.fn().mockResolvedValue(activeFence());
     const writeFile = vi.fn().mockResolvedValue(ok({ path: 'src/file.ts', bytesWritten: 1 }));

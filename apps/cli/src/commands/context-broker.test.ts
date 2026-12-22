@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { ContextCapsule, ContextLease } from '@unified-mpc/domain';
 import {
+  contextBrokerPutCapsuleJson,
   contextBrokerSnapshotJson,
   EMPTY_CONTEXT_BROKER_SNAPSHOT,
+  formatContextBrokerPutCapsule,
   formatContextBrokerSnapshot,
+  parseContextBrokerArgs,
+  parseContextBrokerPrimaryCapsule,
+  parseContextBrokerPutCapsuleArgs,
   parseContextBrokerSnapshotArgs,
   type ContextBrokerSnapshotView,
 } from './context-broker.js';
@@ -99,5 +104,70 @@ describe('contextBrokerSnapshotJson', () => {
       capsules: [capsule],
       leases: [lease],
     });
+  });
+});
+
+describe('parseContextBrokerPutCapsuleArgs', () => {
+  it('requires workspace and file while accepting --json', () => {
+    expect(parseContextBrokerPutCapsuleArgs(['put-capsule', '--workspace', WORKSPACE_ID, '--file', 'capsule.json'])).toEqual({
+      ok: true,
+      value: { kind: 'context-broker-put-capsule', json: false, workspaceId: WORKSPACE_ID, filePath: 'capsule.json' },
+    });
+    expect(parseContextBrokerArgs(['put-capsule', '--json', '--file', 'capsule.json', '--workspace', WORKSPACE_ID])).toEqual({
+      ok: true,
+      value: { kind: 'context-broker-put-capsule', json: true, workspaceId: WORKSPACE_ID, filePath: 'capsule.json' },
+    });
+  });
+
+  it('rejects missing, duplicate, malformed and unknown arguments', () => {
+    expect(parseContextBrokerPutCapsuleArgs(['put-capsule', '--workspace', WORKSPACE_ID])).toMatchObject({ ok: false });
+    expect(parseContextBrokerPutCapsuleArgs(['put-capsule', '--file', 'capsule.json'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerPutCapsuleArgs(['put-capsule', '--workspace', WORKSPACE_ID, '--file'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerPutCapsuleArgs(['put-capsule', '--workspace', WORKSPACE_ID, '--file', '--json'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerPutCapsuleArgs(['put-capsule', '--workspace', 'Unified MCP Server', '--file', 'capsule.json'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerPutCapsuleArgs([
+      'put-capsule', '--workspace', WORKSPACE_ID, '--file', 'a.json', '--file', 'b.json',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerPutCapsuleArgs([
+      'put-capsule', '--workspace', WORKSPACE_ID, '--workspace', WORKSPACE_ID, '--file', 'a.json',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerPutCapsuleArgs(['put-capsule', '--workspace', WORKSPACE_ID, '--file', 'a.json', '--json', '--json'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerPutCapsuleArgs(['put-capsule', '--workspace', WORKSPACE_ID, '--file', 'a.json', '--apply'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerArgs(['list', '--workspace', WORKSPACE_ID])).toMatchObject({ ok: false });
+  });
+});
+
+describe('parseContextBrokerPrimaryCapsule', () => {
+  it('accepts one strict primary capsule for the named workspace', () => {
+    expect(parseContextBrokerPrimaryCapsule(JSON.stringify(capsule), WORKSPACE_ID)).toEqual({ ok: true, value: capsule });
+  });
+
+  it('refuses delegated capsules, foreign workspaces and malformed records', () => {
+    expect(parseContextBrokerPrimaryCapsule(JSON.stringify({ ...capsule, audience: 'delegated' }), WORKSPACE_ID)).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: expect.stringContaining('primary root') },
+    });
+    expect(parseContextBrokerPrimaryCapsule(JSON.stringify({ ...capsule, parentCapsuleId: 'cap_parent', delegationDepth: 1 }), WORKSPACE_ID)).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: expect.stringContaining('primary root') },
+    });
+    expect(parseContextBrokerPrimaryCapsule(
+      JSON.stringify({ ...capsule, workspaceId: 'd5d3fbb7-8e6a-4e7a-9c66-5f6f8f6c0000' }),
+      WORKSPACE_ID,
+    )).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: expect.stringContaining('another workspace') },
+    });
+    expect(parseContextBrokerPrimaryCapsule('{', WORKSPACE_ID)).toMatchObject({ ok: false });
+    expect(parseContextBrokerPrimaryCapsule(JSON.stringify({ ...capsule, extra: true }), WORKSPACE_ID)).toMatchObject({ ok: false });
+  });
+});
+
+describe('context broker put-capsule output', () => {
+  it('renders the operator line and canonical JSON capsule', () => {
+    expect(formatContextBrokerPutCapsule(capsule)).toBe(
+      `stored capsule cap_root workspace ${WORKSPACE_ID} tokens 8000`,
+    );
+    expect(JSON.parse(contextBrokerPutCapsuleJson(capsule))).toEqual(capsule);
   });
 });

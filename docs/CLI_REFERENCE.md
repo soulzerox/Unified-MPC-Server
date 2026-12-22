@@ -1695,6 +1695,45 @@ leases 1
 - Exit `0` for any readable snapshot (an empty broker is a real answer), `1`
   when the store cannot be read, `2` for a usage error.
 
+### `unified-mpc context-broker put-capsule --workspace <id> --file <path> [--json]`
+
+Stores one immutable root primary Agent Context Broker capsule from a strict
+JSON record. `--workspace` must match the record's `workspaceId`, and a
+conflicting re-put of an existing capsule id refuses instead of overwriting it.
+
+```json
+{
+  "capsuleId": "cap_root",
+  "schemaVersion": 1,
+  "audience": "primary",
+  "projectId": "project_1",
+  "workspaceId": "9628fc78-f52f-428e-b358-bbfb66037150",
+  "executionGeneration": 1,
+  "delegationDepth": 0,
+  "objective": "Trace the failing close gate",
+  "constraints": ["no force push"],
+  "authorityActions": ["read"],
+  "evidenceRefs": [],
+  "tokenBudget": 8000
+}
+```
+
+```bash
+$ unified-mpc context-broker put-capsule --workspace 9628fc78-f52f-428e-b358-bbfb66037150 --file capsule.json
+stored capsule cap_root workspace 9628fc78-f52f-428e-b358-bbfb66037150 tokens 8000
+```
+
+- Only root primary capsules are accepted here: delegated capsules carry
+  lineage and narrowed authority that must be derived through
+  `context_broker_delegate`, so direct ingestion refuses them.
+- The file must parse through the strict capsule serializer: unknown keys,
+  malformed refs, foreign-workspace evidence or invalid budgets refuse instead
+  of being coerced.
+- `--json` prints the canonical stored capsule record instead of the operator
+  line.
+- Exit `0` when the capsule is stored, `1` for file, validation or store
+  failures, `2` for a usage error.
+
 ---
 
 ## 14. Exit Code Contract

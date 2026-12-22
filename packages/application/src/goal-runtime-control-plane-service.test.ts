@@ -1634,6 +1634,9 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
         leases: { maxLeases: 10 },
       });
       expect(service.load('ws-1')).toBeNull();
+      expect(() => service.putCapsule('ws-2', parent)).toThrow(/another workspace/);
+      expect(() => service.acquireLease('ws-2', lease)).toThrow(/another workspace/);
+      expect(service.load('ws-2')).toBeNull();
       expect(service.putCapsule('ws-1', parent).capsuleId).toBe('cap-parent');
       expect(service.delegate('ws-1', 'cap-parent', {
         capsuleId: 'cap-child',

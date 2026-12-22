@@ -1396,6 +1396,9 @@ export class ContextBrokerService {
   }
 
   public putCapsule(workspaceId: string, capsule: ContextCapsule): ContextCapsule {
+    if (capsule.workspaceId !== workspaceId) {
+      throw new TypeError(`capsule ${capsule.capsuleId} belongs to another workspace`);
+    }
     return this.mutate(workspaceId, (broker) => broker.capsules.put(capsule));
   }
 
@@ -1419,6 +1422,9 @@ export class ContextBrokerService {
   }
 
   public acquireLease(workspaceId: string, lease: ContextLease): ContextLease {
+    if (lease.workspaceId !== workspaceId) {
+      throw new TypeError(`lease ${lease.leaseId} belongs to another workspace`);
+    }
     return this.mutate(workspaceId, (broker) => broker.leases.acquire(lease));
   }
 

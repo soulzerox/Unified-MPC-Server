@@ -2,6 +2,17 @@ import { createHash } from 'node:crypto';
 import {
   GOAL_RUNTIME_CONTRACT_VERSION,
   projectGoalRuntimeEvent,
+  type ContextBroker,
+  type ContextBrokerReclaimResult,
+  type ContextBrokerSnapshotOptions,
+  type ContextCandidate,
+  type ContextCapsule,
+  type ContextLease,
+  type ContextReclaimCandidates,
+  type ContextSelectionReceipt,
+  type DelegatedContextCompletion,
+  type DelegatedResult,
+  type DeriveChildCapsuleInput,
   type GoalRecord,
   type GoalRepository,
   type GoalRuntimeApprovalTransitionFence,
@@ -1349,4 +1360,106 @@ function workspaceRuntimeEventId(
     .update([goalId, 'workspace_observed', state, String(snapshotSequence)].join('\0'))
     .digest('hex');
   return `goal-runtime-workspace-${digest}`;
+}
+
+/**
+ * Port the application layer needs from durable broker snapshot storage.
+ * `SqliteContextBrokerSnapshotRepository` satisfies it directly.
+ */
+export interface ContextBrokerPersistence {
+  load(workspaceId: string, options?: ContextBrokerSnapshotOptions): ContextBroker | null;
+  mutate<T>(
+    workspaceId: string,
+    mutation: (broker: ContextBroker) => T,
+    options?: ContextBrokerSnapshotOptions,
+  ): T;
+}
+
+/**
+ * Application-facing durable Context Broker (#143): every lifecycle mutation
+ * runs through the persistence transaction against the workspace's latest
+ * snapshot, using the configured store limits, so broker callers never hold
+ * an unpersisted broker object.
+ */
+export class ContextBrokerService {
+  public constructor(
+    private readonly persistence: ContextBrokerPersistence,
+    private readonly options: ContextBrokerSnapshotOptions = {},
+  ) {}
+
+  public load(workspaceId: string): ContextBroker | null {
+    return this.persistence.load(workspaceId, this.options);
+  }
+
+  private persistMutation<T>(workspaceId: string, mutation: (broker: ContextBroker) => T): T {
+    return this.persistence.mutate(workspaceId, mutation, this.options);
+  }
+
+  public putCapsule(workspaceId: string, capsule: ContextCapsule): ContextCapsule {
+    if (capsule.workspaceId !== workspaceId) {
+      throw new TypeError(`capsule ${capsule.capsuleId} belongs to another workspace`);
+    }
+    return this.persistMutation(workspaceId, (broker) => broker.capsules.put(capsule));
+  }
+
+  public delegate(workspaceId: string, parentCapsuleId: string, input: DeriveChildCapsuleInput): ContextCapsule {
+    return this.persistMutation(workspaceId, (broker) => broker.delegate(parentCapsuleId, input));
+  }
+
+  public completeDelegation(
+    workspaceId: string,
+    parentCapsuleId: string,
+    childCapsuleId: string,
+    result: DelegatedResult,
+    ownerId: string,
+  ): DelegatedContextCompletion {
+    return this.persistMutation(workspaceId, (broker) => broker.completeDelegation(
+      parentCapsuleId,
+      childCapsuleId,
+      result,
+      ownerId,
+    ));
+  }
+
+  public acquireLease(workspaceId: string, lease: ContextLease): ContextLease {
+    if (lease.workspaceId !== workspaceId) {
+      throw new TypeError(`lease ${lease.leaseId} belongs to another workspace`);
+    }
+    return this.persistMutation(workspaceId, (broker) => broker.leases.acquire(lease));
+  }
+
+  public renewLease(
+    workspaceId: string,
+    leaseId: string,
+    ownerId: string,
+    expiresAtMs: number,
+    nowMs: number,
+  ): ContextLease {
+    return this.persistMutation(workspaceId, (broker) => broker.leases.renew(leaseId, ownerId, expiresAtMs, nowMs));
+  }
+
+  public releaseLease(workspaceId: string, leaseId: string, ownerId: string): boolean {
+    return this.persistMutation(workspaceId, (broker) => broker.leases.release(leaseId, ownerId));
+  }
+
+  public releaseLeasesByOwner(workspaceId: string, ownerId: string): number {
+    return this.persistMutation(workspaceId, (broker) => broker.leases.releaseByOwner(ownerId));
+  }
+
+  public reclaim(workspaceId: string, candidates: ContextReclaimCandidates, nowMs: number): ContextBrokerReclaimResult {
+    if (candidates.workspaceId !== undefined && candidates.workspaceId !== workspaceId) {
+      throw new TypeError('reclaim candidates belong to another workspace');
+    }
+    return this.persistMutation(workspaceId, (broker) => broker.reclaim({ ...candidates, workspaceId }, nowMs));
+  }
+
+  public selectEvidence(
+    workspaceId: string,
+    capsuleId: string,
+    candidates: readonly ContextCandidate[],
+  ): ContextSelectionReceipt {
+    const broker = this.load(workspaceId);
+    if (broker === null) throw new RangeError(`context broker for workspace ${workspaceId} is not persisted`);
+    return broker.selectEvidence(capsuleId, candidates);
+  }
 }

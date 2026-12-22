@@ -3,13 +3,20 @@ import {
   type WorkspaceAdmissionReceipt,
   GOAL_RUNTIME_CONTRACT_VERSION,
   type AppendGoalRuntimeEventRequest,
+  type ContextCapsule,
+  type ContextLease,
   type GoalRecord,
   type GoalRuntimeEventRecord,
   type GoalRuntimeEventRepository,
   type GoalRuntimeSnapshotRecord,
   type GoalRuntimeSnapshotRepository,
 } from '@unified-mpc/domain';
-import { GoalRuntimeControlPlaneError, GoalRuntimeControlPlaneService } from './goal-runtime-control-plane-service.js';
+import { SqliteDatabase, SqliteContextBrokerSnapshotRepository, SqliteWorkspaceRepository } from '@unified-mpc/storage';
+import {
+  ContextBrokerService,
+  GoalRuntimeControlPlaneError,
+  GoalRuntimeControlPlaneService,
+} from './goal-runtime-control-plane-service.js';
 import type { GoalWorkspaceAdmissionObservation, GoalWorkspaceIntegrationObservation, GoalWorkspaceTruthObservation } from './goal-workspace-truth-reader.js';
 
 const workspaceId = 'workspace-1';
@@ -1579,5 +1586,106 @@ describe('GoalRuntimeControlPlaneService', () => {
       executionGeneration: 1,
     });
     expect(snapshot.projection.activeExecutionId).toBeUndefined();
+  });
+});
+
+describe('ContextBrokerService (#143 durable application wiring)', () => {
+  const parent: ContextCapsule = {
+    capsuleId: 'cap-parent',
+    schemaVersion: 1,
+    audience: 'primary',
+    projectId: 'proj-1',
+    workspaceId: 'ws-1',
+    executionGeneration: 1,
+    delegationDepth: 0,
+    objective: 'ship the context broker',
+    constraints: ['no force push'],
+    authorityActions: ['read', 'edit'],
+    evidenceRefs: [{
+      refId: 'e1',
+      kind: 'structural',
+      workspaceId: 'ws-1',
+      sourceFingerprint: 'sha256:e1',
+    }],
+    tokenBudget: 1_000,
+  };
+  const lease: ContextLease = {
+    leaseId: 'lease-1',
+    ownerId: 'child-owner',
+    workspaceId: 'ws-1',
+    acquiredAtMs: 1_000,
+    expiresAtMs: 5_000,
+    capsuleIds: ['cap-child'],
+    evidenceRefIds: ['e1'],
+  };
+
+  it('persists broker lifecycle mutations through the workspace snapshot', async () => {
+    const database = new SqliteDatabase(':memory:');
+    try {
+      await new SqliteWorkspaceRepository(database).insert({
+        id: 'ws-1',
+        displayName: 'Context broker',
+        rootPath: '/tmp/unified-context-broker',
+        realRootPath: '/tmp/unified-context-broker',
+        createdAt: '2026-12-22T00:00:00.000Z',
+      });
+      const service = new ContextBrokerService(new SqliteContextBrokerSnapshotRepository(database), {
+        capsules: { maxCapsules: 10 },
+        leases: { maxLeases: 10 },
+      });
+      expect(service.load('ws-1')).toBeNull();
+      expect(() => service.putCapsule('ws-2', parent)).toThrow(/another workspace/);
+      expect(() => service.acquireLease('ws-2', lease)).toThrow(/another workspace/);
+      expect(service.load('ws-2')).toBeNull();
+      expect(service.putCapsule('ws-1', parent).capsuleId).toBe('cap-parent');
+      expect(service.delegate('ws-1', 'cap-parent', {
+        capsuleId: 'cap-child',
+        delegationId: 'del-1',
+        objective: 'review the change',
+        authorityActions: ['read'],
+        evidenceRefIds: ['e1'],
+        tokenBudget: 400,
+      }).parentCapsuleId).toBe('cap-parent');
+      expect(service.acquireLease('ws-1', lease).leaseId).toBe('lease-1');
+      expect(service.renewLease('ws-1', 'lease-1', 'child-owner', 9_000, 4_000).expiresAtMs).toBe(9_000);
+      expect(() => service.reclaim('ws-1', {
+        capsuleIds: ['cap-child'],
+        evidenceRefIds: [],
+        workspaceId: 'ws-2',
+      }, 10_000)).toThrow(/another workspace/);
+      expect(service.reclaim('ws-1', { capsuleIds: ['cap-child'], evidenceRefIds: [] }, 4_000).removedCapsuleIds)
+        .toEqual([]);
+      expect(service.load('ws-1')?.capsules.get('cap-child')).toBeDefined();
+
+      const selection = service.selectEvidence('ws-1', 'cap-parent', [{
+        ref: parent.evidenceRefs[0]!,
+        tokenCost: 10,
+        score: 1,
+      }]);
+      expect(selection.selected.map((candidate) => candidate.ref.refId)).toEqual(['e1']);
+
+      const completion = service.completeDelegation('ws-1', 'cap-parent', 'cap-child', {
+        delegationId: 'del-1',
+        status: 'completed',
+        summary: 'review done',
+        evidenceRefs: [{
+          refId: 'e-result',
+          kind: 'diff',
+          workspaceId: 'ws-1',
+          sourceFingerprint: 'sha256:e-result',
+        }],
+        blockers: [],
+      }, 'child-owner');
+      expect(completion.mergedEvidenceRefs.map((ref) => ref.refId)).toEqual(['e1', 'e-result']);
+      expect(completion.releasedLeaseCount).toBe(1);
+      expect(service.reclaim('ws-1', { capsuleIds: ['cap-child'], evidenceRefIds: [] }, 10_000).removedCapsuleIds)
+        .toEqual(['cap-child']);
+
+      const restored = service.load('ws-1');
+      expect(restored?.capsules.list().map((capsule) => capsule.capsuleId)).toEqual(['cap-parent']);
+      expect(restored?.leases.list()).toEqual([]);
+    } finally {
+      database.close();
+    }
   });
 });

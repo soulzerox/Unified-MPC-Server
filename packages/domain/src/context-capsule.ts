@@ -162,8 +162,13 @@ export function freshEvidenceRefs(
 
 /**
  * Merges a child's bounded structured result into the parent's evidence set
- * (deduped by refId, parent order preserved). Rejects results addressed to a
- * different delegation or citing evidence the child never held.
+ * (deduped by refId, parent order preserved, new refs appended in result
+ * order). Rejects results addressed to a different delegation, a child capsule
+ * whose evidence is not an exact subset of the parent, or result refs that
+ * mutate a ref the child already held. A ref not in the child capsule is
+ * admitted only as verified child-produced evidence: it must belong to the
+ * parent workspace, must not be restricted, and must not conflict with an
+ * existing parent ref of the same id.
  */
 export function mergeDelegatedResult(
   parent: ContextCapsule,
@@ -186,22 +191,34 @@ export function mergeDelegatedResult(
     }
   }
   const childById = new Map(child.evidenceRefs.map((ref) => [ref.refId, ref]));
+  const merged = [...parent.evidenceRefs];
+  const seen = new Map(merged.map((ref) => [ref.refId, ref]));
   for (const ref of result.evidenceRefs) {
     const childRef = childById.get(ref.refId);
-    if (childRef === undefined) {
-      throw new TypeError(`result evidence ${ref.refId} was not in the child capsule`);
+    if (childRef !== undefined) {
+      if (!sameEvidenceRef(childRef, ref)) {
+        throw new TypeError(`result evidence ${ref.refId} does not match the child capsule`);
+      }
+    } else {
+      requireId('result evidence refId', ref.refId);
+      requireId('result evidence workspaceId', ref.workspaceId);
+      requireId('result evidence sourceFingerprint', ref.sourceFingerprint);
+      if (ref.workspaceId !== parent.workspaceId) {
+        throw new TypeError(`result evidence ${ref.refId} belongs to another workspace`);
+      }
+      if (ref.restricted === true) {
+        throw new TypeError(`restricted evidence ${ref.refId} must not be merged from a delegated result`);
+      }
     }
-    if (!sameEvidenceRef(childRef, ref)) {
-      throw new TypeError(`result evidence ${ref.refId} does not match the child capsule`);
+    const existing = seen.get(ref.refId);
+    if (existing !== undefined) {
+      if (!sameEvidenceRef(existing, ref)) {
+        throw new TypeError(`result evidence ${ref.refId} conflicts with existing parent evidence`);
+      }
+      continue;
     }
-  }
-  const merged = [...parent.evidenceRefs];
-  const seen = new Set(merged.map((ref) => ref.refId));
-  for (const ref of result.evidenceRefs) {
-    if (!seen.has(ref.refId)) {
-      merged.push(ref);
-      seen.add(ref.refId);
-    }
+    merged.push(ref);
+    seen.set(ref.refId, ref);
   }
   return merged;
 }

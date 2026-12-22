@@ -110,11 +110,33 @@ describe('ContextCapsule (#143 phase 1)', () => {
     expect(merged.map((r) => r.refId)).toEqual(['e1', 'e2', 'e-secret']);
     expect(() => mergeDelegatedResult(parent, child, {
       delegationId: 'del-1', status: 'completed', summary: 'x',
-      evidenceRefs: [ref('foreign')], blockers: [],
-    })).toThrow();
+      evidenceRefs: [ref('foreign', { workspaceId: 'ws-2' })], blockers: [],
+    })).toThrow(/another workspace/);
     expect(() => mergeDelegatedResult(parent, child, {
       delegationId: 'del-other', status: 'completed', summary: 'x', evidenceRefs: [], blockers: [],
     })).toThrow();
+  });
+
+  it('admits verified child-produced evidence while rejecting conflicts and restricted refs', () => {
+    const child = deriveChildCapsule(parent, { ...childInput, evidenceRefIds: ['e1'] });
+    const merged = mergeDelegatedResult(parent, child, {
+      delegationId: 'del-1', status: 'completed', summary: 'x',
+      evidenceRefs: [ref('e-test', { kind: 'test', sourceFingerprint: 'sha256:test-result' }), ref('e1')],
+      blockers: [],
+    });
+    expect(merged.map((r) => r.refId)).toEqual(['e1', 'e2', 'e-secret', 'e-test']);
+    expect(() => mergeDelegatedResult(parent, child, {
+      delegationId: 'del-1', status: 'completed', summary: 'x',
+      evidenceRefs: [ref('e-new', { workspaceId: 'ws-2' })], blockers: [],
+    })).toThrow(/another workspace/);
+    expect(() => mergeDelegatedResult(parent, child, {
+      delegationId: 'del-1', status: 'completed', summary: 'x',
+      evidenceRefs: [ref('e-new', { restricted: true })], blockers: [],
+    })).toThrow(/restricted/);
+    expect(() => mergeDelegatedResult(parent, child, {
+      delegationId: 'del-1', status: 'completed', summary: 'x',
+      evidenceRefs: [ref('e2', { sourceFingerprint: 'sha256:tampered' })], blockers: [],
+    })).toThrow(/conflicts with existing parent evidence/);
   });
 
   it('refuses merge-back from a child or result carrying mutated evidence refs', () => {
@@ -122,6 +144,10 @@ describe('ContextCapsule (#143 phase 1)', () => {
     const forgedChild: ContextCapsule = { ...child, evidenceRefs: [ref('foreign')] };
     expect(() => mergeDelegatedResult(parent, forgedChild, {
       delegationId: 'del-1', status: 'completed', summary: 'x', evidenceRefs: [ref('foreign')], blockers: [],
+    })).toThrow(/does not match the parent/);
+    const mutatedChild: ContextCapsule = { ...child, evidenceRefs: [ref('e1', { kind: 'doc' })] };
+    expect(() => mergeDelegatedResult(parent, mutatedChild, {
+      delegationId: 'del-1', status: 'completed', summary: 'x', evidenceRefs: [], blockers: [],
     })).toThrow(/does not match the parent/);
     expect(() => mergeDelegatedResult(parent, child, {
       delegationId: 'del-1', status: 'completed', summary: 'x',

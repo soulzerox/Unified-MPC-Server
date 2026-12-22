@@ -535,6 +535,11 @@ export interface ContextBrokerOptions {
   readonly leases?: ContextLeaseRegistryOptions;
 }
 
+export interface ContextBrokerStores {
+  readonly capsules: ContextCapsuleStore;
+  readonly leases: ContextLeaseRegistry;
+}
+
 export interface ContextBrokerReclaimResult extends ContextCapsuleReclaimResult {
   readonly removedLeaseCount: number;
 }
@@ -552,9 +557,15 @@ export class ContextBroker {
   public readonly capsules: ContextCapsuleStore;
   public readonly leases: ContextLeaseRegistry;
 
-  public constructor(options: ContextBrokerOptions = {}) {
-    this.capsules = new ContextCapsuleStore(options.capsules);
-    this.leases = new ContextLeaseRegistry(options.leases);
+  public constructor(stores: ContextBrokerStores);
+  public constructor(options?: ContextBrokerOptions);
+  public constructor(input: ContextBrokerStores | ContextBrokerOptions = {}) {
+    this.capsules = input.capsules instanceof ContextCapsuleStore
+      ? input.capsules
+      : new ContextCapsuleStore(input.capsules);
+    this.leases = input.leases instanceof ContextLeaseRegistry
+      ? input.leases
+      : new ContextLeaseRegistry(input.leases);
   }
 
   public delegate(parentCapsuleId: string, input: DeriveChildCapsuleInput): ContextCapsule {

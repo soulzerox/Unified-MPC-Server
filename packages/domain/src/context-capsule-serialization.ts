@@ -7,6 +7,7 @@ import {
   type EvidenceRefKind,
 } from './context-capsule.js';
 import {
+  ContextBroker,
   ContextCapsuleStore,
   ContextLeaseRegistry,
   DEFAULT_MAX_CONTEXT_CAPSULES,
@@ -196,6 +197,18 @@ export function parseContextBrokerSnapshot(
     capsules: rebuildCapsuleStore(capsuleRecords, options.capsules ?? {}),
     leases: rebuildLeaseRegistry(leaseRecords, options.leases ?? {}),
   };
+}
+
+/**
+ * Rebuilds a live ContextBroker from one snapshot record. Durable write/read
+ * of the snapshot text (SQLite row or file) remains host wiring; this links a
+ * restart payload straight back to the coordinator contract.
+ */
+export function restoreContextBroker(
+  text: string,
+  options: ContextBrokerSnapshotOptions = {},
+): ContextBroker {
+  return new ContextBroker(parseContextBrokerSnapshot(text, options));
 }
 
 function parseJson(text: string): unknown {

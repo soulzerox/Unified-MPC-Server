@@ -9,6 +9,7 @@ import {
   contextBrokerReleaseLeasesByOwnerSchema,
   contextBrokerReleaseLeaseSchema,
   contextBrokerRenewLeaseSchema,
+  contextBrokerSelectEvidenceSchema,
   contextBrokerSnapshotSchema,
   readManyFilesSchema,
   searchAllSchema,
@@ -101,6 +102,33 @@ export function contextTools(context: McpToolContext, engine: ContextEngine): Mc
           if (broker === null) return { schemaVersion: 1, capsules: [], leases: [] };
           return JSON.parse(serializeContextBrokerWorkspaceSnapshot(broker, input.workspaceId)) as unknown;
         });
+      },
+    }),
+    defineTool({
+      name: 'context_broker_select_evidence',
+      description: 'Select bounded evidence candidates for one stored context capsule within its token budget, returning the selected, omitted and token receipt without mutating it.',
+      permission: 'READ',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: contextBrokerSelectEvidenceSchema,
+      handler: async (input) => {
+        const contextBroker = context.services.contextBroker;
+        if (contextBroker === undefined) return missingService();
+        return contextBrokerResult(() => contextBroker.selectEvidence(
+          input.workspaceId,
+          input.capsuleId,
+          input.candidates.map((candidate) => ({
+            ref: {
+              refId: candidate.ref.refId,
+              kind: candidate.ref.kind,
+              workspaceId: candidate.ref.workspaceId,
+              sourceFingerprint: candidate.ref.sourceFingerprint,
+              ...(candidate.ref.restricted === undefined ? {} : { restricted: candidate.ref.restricted }),
+            },
+            tokenCost: candidate.tokenCost,
+            score: candidate.score,
+            ...(candidate.pinned === undefined ? {} : { pinned: candidate.pinned }),
+          })),
+        ));
       },
     }),
     defineTool({

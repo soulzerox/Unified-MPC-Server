@@ -18,6 +18,8 @@ import {
   type ContextCapsule,
   type ContextLease,
   type ContextReclaimCandidates,
+  type DelegatedContextCompletion,
+  type DeriveChildCapsuleInput,
   type GoalRuntimeProjection,
   type Result,
 } from '@unified-mpc/domain';
@@ -221,6 +223,9 @@ import {
   type IndexGcStatusCommand,
 } from './commands/index-gc-status.js';
 import {
+  contextBrokerCompleteDelegationJson,
+  contextBrokerDelegateJson,
+  contextBrokerDelegationExitCode,
   contextBrokerLeaseExitCode,
   contextBrokerLeaseJson,
   contextBrokerPutCapsuleExitCode,
@@ -233,6 +238,8 @@ import {
   contextBrokerSnapshotJson,
   EMPTY_CONTEXT_BROKER_SNAPSHOT,
   formatContextBrokerAcquireLease,
+  formatContextBrokerCompleteDelegation,
+  formatContextBrokerDelegate,
   formatContextBrokerPutCapsule,
   formatContextBrokerReclaim,
   formatContextBrokerReleaseLease,
@@ -240,6 +247,7 @@ import {
   formatContextBrokerRenewLease,
   formatContextBrokerSnapshot,
   parseContextBrokerArgs,
+  parseContextBrokerDelegatedResult,
   parseContextBrokerPrimaryCapsule,
   type ContextBrokerCommand,
   type ContextBrokerSnapshotView,
@@ -496,6 +504,18 @@ export interface CliDependencies {
   ): Promise<ContextLease>;
   contextBrokerReleaseLease?(workspaceId: string, leaseId: string, ownerId: string): Promise<boolean>;
   contextBrokerReleaseLeasesByOwner?(workspaceId: string, ownerId: string): Promise<number>;
+  contextBrokerDelegate?(
+    workspaceId: string,
+    parentCapsuleId: string,
+    input: DeriveChildCapsuleInput,
+  ): Promise<ContextCapsule>;
+  contextBrokerCompleteDelegation?(
+    workspaceId: string,
+    parentCapsuleId: string,
+    childCapsuleId: string,
+    ownerId: string,
+    filePath: string,
+  ): Promise<DelegatedContextCompletion>;
   publishCredential?(
     command: PublishCredentialCommand,
     write: (text: string) => void,
@@ -682,6 +702,10 @@ Commands:
                                          Release one owned lease; unknown ids are a no-op
   context-broker release-leases-by-owner --workspace <id> --owner <id> [--json]
                                          Release every stored lease owned by one execution
+  context-broker delegate --workspace <id> --parent <id> --capsule <id> --delegation <id> --objective <text> --token-budget <n> [--authority <action>]... [--evidence-ref <id>]... [--json]
+                                         Derive and store a narrowed child capsule from a stored parent
+  context-broker complete-delegation --workspace <id> --parent <id> --child <id> --owner <id> --file <path> [--json]
+                                         Merge a delegated result into the parent and release owner leases
   tools list                             List available downstream MCP tools
   tools call <tool> <args-json>          Call a downstream MCP tool headlessly
   gate check --phase close --workspace <id> [--goal <id>] [--worktree <path>]...
@@ -1038,6 +1062,59 @@ Commands:
           ? contextBrokerReleaseLeasesByOwnerJson(removed)
           : formatContextBrokerReleaseLeasesByOwner(parsed.value.ownerId, removed));
         return contextBrokerLeaseExitCode();
+      } catch (error) {
+        writeError(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+    case 'context-broker-delegate': {
+      if (dependencies.contextBrokerDelegate === undefined) {
+        writeError('Context broker service is not available');
+        return 1;
+      }
+      try {
+        const capsule = await dependencies.contextBrokerDelegate(
+          parsed.value.workspaceId,
+          parsed.value.parentCapsuleId,
+          {
+            capsuleId: parsed.value.capsuleId,
+            delegationId: parsed.value.delegationId,
+            objective: parsed.value.objective,
+            authorityActions: parsed.value.authorityActions,
+            evidenceRefIds: parsed.value.evidenceRefIds,
+            tokenBudget: parsed.value.tokenBudget,
+          },
+        );
+        write(parsed.value.json
+          ? contextBrokerDelegateJson(capsule)
+          : formatContextBrokerDelegate(capsule));
+        return contextBrokerDelegationExitCode();
+      } catch (error) {
+        writeError(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+    case 'context-broker-complete-delegation': {
+      if (dependencies.contextBrokerCompleteDelegation === undefined) {
+        writeError('Context broker service is not available');
+        return 1;
+      }
+      try {
+        const completion = await dependencies.contextBrokerCompleteDelegation(
+          parsed.value.workspaceId,
+          parsed.value.parentCapsuleId,
+          parsed.value.childCapsuleId,
+          parsed.value.ownerId,
+          parsed.value.filePath,
+        );
+        write(parsed.value.json
+          ? contextBrokerCompleteDelegationJson(completion)
+          : formatContextBrokerCompleteDelegation(
+            completion,
+            parsed.value.parentCapsuleId,
+            parsed.value.childCapsuleId,
+          ));
+        return contextBrokerDelegationExitCode();
       } catch (error) {
         writeError(error instanceof Error ? error.message : String(error));
         return 1;
@@ -2672,6 +2749,28 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       return new ContextBrokerService(
         new SqliteContextBrokerSnapshotRepository(getWorkspaceState().database),
       ).releaseLeasesByOwner(workspaceId, ownerId);
+    },
+    contextBrokerDelegate: async (
+      workspaceId: string,
+      parentCapsuleId: string,
+      input: DeriveChildCapsuleInput,
+    ): Promise<ContextCapsule> => {
+      return new ContextBrokerService(
+        new SqliteContextBrokerSnapshotRepository(getWorkspaceState().database),
+      ).delegate(workspaceId, parentCapsuleId, input);
+    },
+    contextBrokerCompleteDelegation: async (
+      workspaceId: string,
+      parentCapsuleId: string,
+      childCapsuleId: string,
+      ownerId: string,
+      filePath: string,
+    ): Promise<DelegatedContextCompletion> => {
+      const parsed = parseContextBrokerDelegatedResult(fs.readFileSync(filePath, 'utf8'));
+      if (!parsed.ok) throw new Error(parsed.error.message);
+      return new ContextBrokerService(
+        new SqliteContextBrokerSnapshotRepository(getWorkspaceState().database),
+      ).completeDelegation(workspaceId, parentCapsuleId, childCapsuleId, parsed.value, ownerId);
     },
     publishCredential: async (
       command: PublishCredentialCommand,

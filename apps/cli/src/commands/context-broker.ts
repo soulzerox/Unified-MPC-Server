@@ -4,9 +4,14 @@ import {
   ok,
   parseContextCapsule,
   serializeContextCapsule,
+  type ContextAuthorityAction,
   type ContextBrokerReclaimResult,
   type ContextCapsule,
   type ContextLease,
+  type DelegatedContextCompletion,
+  type DelegatedResult,
+  type EvidenceRef,
+  type EvidenceRefKind,
   type Result,
 } from '@unified-mpc/domain';
 import { parseCanonicalWorkspaceId } from '@unified-mpc/thai-rag';
@@ -82,6 +87,32 @@ export interface ContextBrokerReleaseLeasesByOwnerCommand {
   readonly ownerId: string;
 }
 
+export interface ContextBrokerDelegateCommand {
+  readonly kind: 'context-broker-delegate';
+  /** Print the stored canonical child capsule instead of the operator line. */
+  readonly json: boolean;
+  readonly workspaceId: string;
+  readonly parentCapsuleId: string;
+  readonly capsuleId: string;
+  readonly delegationId: string;
+  readonly objective: string;
+  readonly authorityActions: readonly ContextAuthorityAction[];
+  readonly evidenceRefIds: readonly string[];
+  readonly tokenBudget: number;
+}
+
+export interface ContextBrokerCompleteDelegationCommand {
+  readonly kind: 'context-broker-complete-delegation';
+  /** Print the merged evidence completion JSON instead of the operator lines. */
+  readonly json: boolean;
+  readonly workspaceId: string;
+  readonly parentCapsuleId: string;
+  readonly childCapsuleId: string;
+  readonly ownerId: string;
+  /** Path to one strict delegated result JSON record. */
+  readonly filePath: string;
+}
+
 export type ContextBrokerCommand =
   | ContextBrokerSnapshotCommand
   | ContextBrokerPutCapsuleCommand
@@ -89,7 +120,9 @@ export type ContextBrokerCommand =
   | ContextBrokerAcquireLeaseCommand
   | ContextBrokerRenewLeaseCommand
   | ContextBrokerReleaseLeaseCommand
-  | ContextBrokerReleaseLeasesByOwnerCommand;
+  | ContextBrokerReleaseLeasesByOwnerCommand
+  | ContextBrokerDelegateCommand
+  | ContextBrokerCompleteDelegationCommand;
 
 /**
  * What one workspace's persisted broker holds. `null` persistence means the
@@ -103,7 +136,7 @@ export interface ContextBrokerSnapshotView {
 
 export const EMPTY_CONTEXT_BROKER_SNAPSHOT: ContextBrokerSnapshotView = { capsules: [], leases: [] };
 
-const CONTEXT_BROKER_USAGE = 'Usage: unified-mpc context-broker snapshot|put-capsule|reclaim|acquire-lease|renew-lease|release-lease|release-leases-by-owner --workspace <id> [--json]';
+const CONTEXT_BROKER_USAGE = 'Usage: unified-mpc context-broker snapshot|put-capsule|reclaim|acquire-lease|renew-lease|release-lease|release-leases-by-owner|delegate|complete-delegation --workspace <id> [--json]';
 const CONTEXT_BROKER_SNAPSHOT_USAGE = 'Usage: unified-mpc context-broker snapshot --workspace <id> [--json]';
 const CONTEXT_BROKER_PUT_CAPSULE_USAGE = 'Usage: unified-mpc context-broker put-capsule --workspace <id> --file <path> [--json]';
 const CONTEXT_BROKER_RECLAIM_USAGE = 'Usage: unified-mpc context-broker reclaim --workspace <id> [--capsule <id>]... [--evidence-ref <id>]... [--json]';
@@ -111,8 +144,20 @@ const CONTEXT_BROKER_ACQUIRE_LEASE_USAGE = 'Usage: unified-mpc context-broker ac
 const CONTEXT_BROKER_RENEW_LEASE_USAGE = 'Usage: unified-mpc context-broker renew-lease --workspace <id> --lease <id> --owner <id> --expires-at-ms <ms> [--json]';
 const CONTEXT_BROKER_RELEASE_LEASE_USAGE = 'Usage: unified-mpc context-broker release-lease --workspace <id> --lease <id> --owner <id> [--json]';
 const CONTEXT_BROKER_RELEASE_LEASES_BY_OWNER_USAGE = 'Usage: unified-mpc context-broker release-leases-by-owner --workspace <id> --owner <id> [--json]';
+const CONTEXT_BROKER_DELEGATE_USAGE = 'Usage: unified-mpc context-broker delegate --workspace <id> --parent <id> --capsule <id> --delegation <id> --objective <text> --token-budget <n> [--authority <action>]... [--evidence-ref <id>]... [--json]';
+const CONTEXT_BROKER_COMPLETE_DELEGATION_USAGE = 'Usage: unified-mpc context-broker complete-delegation --workspace <id> --parent <id> --child <id> --owner <id> --file <path> [--json]';
 const MAX_CONTEXT_BROKER_RECLAIM_IDS = 256;
 const MAX_CONTEXT_BROKER_LEASE_PIN_IDS = 256;
+const MAX_CONTEXT_BROKER_LIST_ITEMS = 256;
+const MAX_CONTEXT_BROKER_TEXT_LENGTH = 4096;
+const CONTEXT_BROKER_AUTHORITY_ACTIONS: readonly ContextAuthorityAction[] = [
+  'read', 'edit', 'execute', 'network', 'install', 'uninstall',
+  'publish', 'merge', 'delete', 'use_secret',
+];
+const CONTEXT_BROKER_EVIDENCE_REF_KINDS: readonly EvidenceRefKind[] = [
+  'structural', 'semantic', 'diff', 'test', 'build', 'doc', 'decision', 'checkpoint',
+];
+const CONTEXT_BROKER_DELEGATED_STATUSES: readonly DelegatedResult['status'][] = ['completed', 'blocked', 'failed'];
 
 export function parseContextBrokerArgs(args: readonly string[]): Result<ContextBrokerCommand> {
   if (args[0] === 'snapshot') return parseContextBrokerSnapshotArgs(args);
@@ -122,6 +167,8 @@ export function parseContextBrokerArgs(args: readonly string[]): Result<ContextB
   if (args[0] === 'renew-lease') return parseContextBrokerRenewLeaseArgs(args);
   if (args[0] === 'release-lease') return parseContextBrokerReleaseLeaseArgs(args);
   if (args[0] === 'release-leases-by-owner') return parseContextBrokerReleaseLeasesByOwnerArgs(args);
+  if (args[0] === 'delegate') return parseContextBrokerDelegateArgs(args);
+  if (args[0] === 'complete-delegation') return parseContextBrokerCompleteDelegationArgs(args);
   return err(appError('INVALID_INPUT', CONTEXT_BROKER_USAGE));
 }
 
@@ -287,6 +334,29 @@ function parseContextBrokerTimestampOption(value: string | undefined, usage: str
   const ms = Number(value);
   if (!Number.isSafeInteger(ms)) return err(appError('INVALID_INPUT', usage));
   return ok(ms);
+}
+
+function parseContextBrokerTextOption(value: string | undefined, usage: string): Result<string> {
+  if (value === undefined || value.startsWith('--')) return err(appError('INVALID_INPUT', usage));
+  const text = value.trim();
+  if (text.length === 0 || text.length > MAX_CONTEXT_BROKER_TEXT_LENGTH) {
+    return err(appError('INVALID_INPUT', usage));
+  }
+  return ok(text);
+}
+
+function parseContextBrokerPositiveIntegerOption(value: string | undefined, usage: string): Result<number> {
+  if (value === undefined || !/^[1-9]\d*$/.test(value)) return err(appError('INVALID_INPUT', usage));
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed)) return err(appError('INVALID_INPUT', usage));
+  return ok(parsed);
+}
+
+function parseContextBrokerAuthorityOption(value: string | undefined, usage: string): Result<ContextAuthorityAction> {
+  if (value === undefined || !CONTEXT_BROKER_AUTHORITY_ACTIONS.includes(value as ContextAuthorityAction)) {
+    return err(appError('INVALID_INPUT', usage));
+  }
+  return ok(value as ContextAuthorityAction);
 }
 
 export function parseContextBrokerAcquireLeaseArgs(args: readonly string[]): Result<ContextBrokerAcquireLeaseCommand> {
@@ -530,6 +600,307 @@ export function parseContextBrokerReleaseLeasesByOwnerArgs(
   return ok({ kind: 'context-broker-release-leases-by-owner', json, workspaceId, ownerId });
 }
 
+export function parseContextBrokerDelegateArgs(args: readonly string[]): Result<ContextBrokerDelegateCommand> {
+  if (args[0] !== 'delegate') {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_DELEGATE_USAGE));
+  }
+
+  let json = false;
+  let workspaceId: string | undefined;
+  let parentCapsuleId: string | undefined;
+  let capsuleId: string | undefined;
+  let delegationId: string | undefined;
+  let objective: string | undefined;
+  let tokenBudget: number | undefined;
+  const authorityActions: ContextAuthorityAction[] = [];
+  const evidenceRefIds: string[] = [];
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (argument === '--json') {
+      if (json) return err(appError('INVALID_INPUT', CONTEXT_BROKER_DELEGATE_USAGE));
+      json = true;
+      continue;
+    }
+    if (argument === '--workspace') {
+      if (workspaceId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_DELEGATE_USAGE));
+      const parsed = parseContextBrokerWorkspaceOption(args[index + 1], CONTEXT_BROKER_DELEGATE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      workspaceId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--parent') {
+      if (parentCapsuleId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_DELEGATE_USAGE));
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_DELEGATE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      parentCapsuleId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--capsule') {
+      if (capsuleId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_DELEGATE_USAGE));
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_DELEGATE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      capsuleId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--delegation') {
+      if (delegationId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_DELEGATE_USAGE));
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_DELEGATE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      delegationId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--objective') {
+      if (objective !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_DELEGATE_USAGE));
+      const parsed = parseContextBrokerTextOption(args[index + 1], CONTEXT_BROKER_DELEGATE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      objective = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--token-budget') {
+      if (tokenBudget !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_DELEGATE_USAGE));
+      const parsed = parseContextBrokerPositiveIntegerOption(args[index + 1], CONTEXT_BROKER_DELEGATE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      tokenBudget = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--authority') {
+      if (authorityActions.length >= MAX_CONTEXT_BROKER_LIST_ITEMS) {
+        return err(appError('INVALID_INPUT', CONTEXT_BROKER_DELEGATE_USAGE));
+      }
+      const parsed = parseContextBrokerAuthorityOption(args[index + 1], CONTEXT_BROKER_DELEGATE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      authorityActions.push(parsed.value);
+      index += 1;
+      continue;
+    }
+    if (argument === '--evidence-ref') {
+      if (evidenceRefIds.length >= MAX_CONTEXT_BROKER_LIST_ITEMS) {
+        return err(appError('INVALID_INPUT', CONTEXT_BROKER_DELEGATE_USAGE));
+      }
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_DELEGATE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      evidenceRefIds.push(parsed.value);
+      index += 1;
+      continue;
+    }
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_DELEGATE_USAGE));
+  }
+  if (
+    workspaceId === undefined
+    || parentCapsuleId === undefined
+    || capsuleId === undefined
+    || delegationId === undefined
+    || objective === undefined
+    || tokenBudget === undefined
+  ) {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_DELEGATE_USAGE));
+  }
+  return ok({
+    kind: 'context-broker-delegate',
+    json,
+    workspaceId,
+    parentCapsuleId,
+    capsuleId,
+    delegationId,
+    objective,
+    authorityActions,
+    evidenceRefIds,
+    tokenBudget,
+  });
+}
+
+export function parseContextBrokerCompleteDelegationArgs(
+  args: readonly string[],
+): Result<ContextBrokerCompleteDelegationCommand> {
+  if (args[0] !== 'complete-delegation') {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_COMPLETE_DELEGATION_USAGE));
+  }
+
+  let json = false;
+  let workspaceId: string | undefined;
+  let parentCapsuleId: string | undefined;
+  let childCapsuleId: string | undefined;
+  let ownerId: string | undefined;
+  let filePath: string | undefined;
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (argument === '--json') {
+      if (json) return err(appError('INVALID_INPUT', CONTEXT_BROKER_COMPLETE_DELEGATION_USAGE));
+      json = true;
+      continue;
+    }
+    if (argument === '--workspace') {
+      if (workspaceId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_COMPLETE_DELEGATION_USAGE));
+      const parsed = parseContextBrokerWorkspaceOption(args[index + 1], CONTEXT_BROKER_COMPLETE_DELEGATION_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      workspaceId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--parent') {
+      if (parentCapsuleId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_COMPLETE_DELEGATION_USAGE));
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_COMPLETE_DELEGATION_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      parentCapsuleId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--child') {
+      if (childCapsuleId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_COMPLETE_DELEGATION_USAGE));
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_COMPLETE_DELEGATION_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      childCapsuleId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--owner') {
+      if (ownerId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_COMPLETE_DELEGATION_USAGE));
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_COMPLETE_DELEGATION_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      ownerId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--file') {
+      if (filePath !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_COMPLETE_DELEGATION_USAGE));
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith('--') || value.length === 0) {
+        return err(appError('INVALID_INPUT', CONTEXT_BROKER_COMPLETE_DELEGATION_USAGE));
+      }
+      filePath = value;
+      index += 1;
+      continue;
+    }
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_COMPLETE_DELEGATION_USAGE));
+  }
+  if (
+    workspaceId === undefined
+    || parentCapsuleId === undefined
+    || childCapsuleId === undefined
+    || ownerId === undefined
+    || filePath === undefined
+  ) {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_COMPLETE_DELEGATION_USAGE));
+  }
+  return ok({
+    kind: 'context-broker-complete-delegation',
+    json,
+    workspaceId,
+    parentCapsuleId,
+    childCapsuleId,
+    ownerId,
+    filePath,
+  });
+}
+
+/**
+ * Parse one strict delegated result JSON record as accepted by
+ * `context_broker_complete_delegation`. Unknown keys, wrong types and
+ * out-of-range lists refuse instead of being coerced.
+ */
+export function parseContextBrokerDelegatedResult(text: string): Result<DelegatedResult> {
+  const invalid = (message: string): Result<DelegatedResult> => err(appError('INVALID_INPUT', message));
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text) as unknown;
+  } catch (error) {
+    return invalid(error instanceof Error ? error.message : String(error));
+  }
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return invalid('delegated result must be a JSON object');
+  }
+  const record = raw as Record<string, unknown>;
+  const allowedKeys = new Set(['delegationId', 'status', 'summary', 'evidenceRefs', 'changedRevision', 'blockers']);
+  for (const key of Object.keys(record)) {
+    if (!allowedKeys.has(key)) return invalid(`unknown delegated result field: ${key}`);
+  }
+  const delegationId = parseStrictTrimmedString(record.delegationId, 512);
+  if (delegationId === undefined) return invalid('delegationId must be trimmed 1-512 characters');
+  if (typeof record.status !== 'string' || !CONTEXT_BROKER_DELEGATED_STATUSES.includes(record.status as DelegatedResult['status'])) {
+    return invalid('status must be completed, blocked or failed');
+  }
+  if (typeof record.summary !== 'string') return invalid('summary must be trimmed 1-4096 characters');
+  const summary = record.summary.trim();
+  if (summary.length === 0 || summary.length > MAX_CONTEXT_BROKER_TEXT_LENGTH) {
+    return invalid('summary must be trimmed 1-4096 characters');
+  }
+  const evidenceRefs: EvidenceRef[] = [];
+  if (record.evidenceRefs !== undefined) {
+    if (!Array.isArray(record.evidenceRefs) || record.evidenceRefs.length > MAX_CONTEXT_BROKER_LIST_ITEMS) {
+      return invalid('evidenceRefs must be an array of at most 256 refs');
+    }
+    for (const entry of record.evidenceRefs) {
+      const parsed = parseDelegatedEvidenceRef(entry);
+      if (parsed === undefined) return invalid('invalid delegated evidence ref');
+      evidenceRefs.push(parsed);
+    }
+  }
+  let changedRevision: string | undefined;
+  if (record.changedRevision !== undefined) {
+    changedRevision = parseStrictTrimmedString(record.changedRevision, 512);
+    if (changedRevision === undefined) return invalid('changedRevision must be trimmed 1-512 characters');
+  }
+  const blockers: string[] = [];
+  if (record.blockers !== undefined) {
+    if (!Array.isArray(record.blockers) || record.blockers.length > MAX_CONTEXT_BROKER_LIST_ITEMS) {
+      return invalid('blockers must be an array of at most 256 strings');
+    }
+    for (const blocker of record.blockers) {
+      if (typeof blocker !== 'string' || blocker.length > MAX_CONTEXT_BROKER_TEXT_LENGTH) {
+        return invalid('blockers must be strings of at most 4096 characters');
+      }
+      blockers.push(blocker);
+    }
+  }
+  return ok({
+    delegationId,
+    status: record.status as DelegatedResult['status'],
+    summary,
+    evidenceRefs,
+    ...(changedRevision === undefined ? {} : { changedRevision }),
+    blockers,
+  });
+}
+
+function parseStrictTrimmedString(value: unknown, maxLength: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > maxLength) return undefined;
+  return trimmed;
+}
+
+function parseDelegatedEvidenceRef(value: unknown): EvidenceRef | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const allowedKeys = new Set(['refId', 'kind', 'workspaceId', 'sourceFingerprint', 'restricted']);
+  for (const key of Object.keys(record)) {
+    if (!allowedKeys.has(key)) return undefined;
+  }
+  const refId = parseStrictTrimmedString(record.refId, 512);
+  if (refId === undefined) return undefined;
+  if (typeof record.kind !== 'string' || !CONTEXT_BROKER_EVIDENCE_REF_KINDS.includes(record.kind as EvidenceRefKind)) {
+    return undefined;
+  }
+  const workspaceId = parseStrictTrimmedString(record.workspaceId, 128);
+  if (workspaceId === undefined) return undefined;
+  const sourceFingerprint = parseStrictTrimmedString(record.sourceFingerprint, 512);
+  if (sourceFingerprint === undefined) return undefined;
+  if (record.restricted !== undefined && typeof record.restricted !== 'boolean') return undefined;
+  return {
+    refId,
+    kind: record.kind as EvidenceRefKind,
+    workspaceId,
+    sourceFingerprint,
+    ...(record.restricted === undefined ? {} : { restricted: record.restricted }),
+  };
+}
+
 function iso(ms: number): string {
   return new Date(ms).toISOString();
 }
@@ -672,4 +1043,46 @@ export function formatContextBrokerReleaseLeasesByOwner(ownerId: string, removed
 /** Matches the MCP release-by-owner result shape `{ removed }`. */
 export function contextBrokerReleaseLeasesByOwnerJson(removed: number): string {
   return JSON.stringify({ removed }, null, 2);
+}
+
+export function formatContextBrokerDelegate(capsule: ContextCapsule): string {
+  return `delegated ${renderCapsule(capsule)}`;
+}
+
+/** The canonical stored child capsule record, pretty-printed for operator inspection. */
+export function contextBrokerDelegateJson(capsule: ContextCapsule): string {
+  return JSON.stringify(JSON.parse(serializeContextCapsule(capsule)) as unknown, null, 2);
+}
+
+/** A successful delegation means the derived child capsule is durably persisted. */
+export function contextBrokerDelegationExitCode(): number {
+  return 0;
+}
+
+/**
+ * Render one completed delegation: the parent/child pair, every merged parent
+ * evidence ref and how many execution-owner leases were released.
+ */
+export function formatContextBrokerCompleteDelegation(
+  completion: DelegatedContextCompletion,
+  parentCapsuleId: string,
+  childCapsuleId: string,
+): string {
+  const lines = [
+    `completed delegation parent ${parentCapsuleId} child ${childCapsuleId}`,
+    `merged evidence ${completion.mergedEvidenceRefs.length}`,
+    ...completion.mergedEvidenceRefs.map(
+      (ref) => `  evidence ${ref.refId} ${ref.kind} ${ref.workspaceId} ${ref.sourceFingerprint}`,
+    ),
+    `released leases ${completion.releasedLeaseCount}`,
+  ];
+  return lines.join('\n');
+}
+
+/** Matches the MCP completion result shape `{ mergedEvidenceRefs, releasedLeaseCount }`. */
+export function contextBrokerCompleteDelegationJson(completion: DelegatedContextCompletion): string {
+  return JSON.stringify({
+    mergedEvidenceRefs: completion.mergedEvidenceRefs,
+    releasedLeaseCount: completion.releasedLeaseCount,
+  }, null, 2);
 }

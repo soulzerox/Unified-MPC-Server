@@ -636,6 +636,14 @@ export class ContextBroker {
     }
     const capsule = this.capsules.get(capsuleId);
     if (capsule === undefined) throw new ContextBrokerValidationError(`capsule ${capsuleId} is not stored`);
+    const knownRefIds = new Set(capsule.evidenceRefs.map((ref) => ref.refId));
+    for (const [refId, fingerprint] of currentFingerprintByRefId) {
+      requireId('current fingerprint refId', refId);
+      requireId('current fingerprint sourceFingerprint', fingerprint);
+      if (!knownRefIds.has(refId)) {
+        throw new ContextBrokerValidationError(`current fingerprint ref ${refId} is not in capsule ${capsuleId}`);
+      }
+    }
     const generationStale = currentExecutionGeneration !== undefined
       && currentExecutionGeneration !== capsule.executionGeneration;
     const fresh = generationStale ? [] : freshEvidenceRefs(capsule, currentFingerprintByRefId);

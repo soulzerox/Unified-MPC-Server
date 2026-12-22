@@ -538,6 +538,13 @@ describe('context_broker_fresh_evidence tool', () => {
     });
     expect(missingCapsule).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
 
+    const foreignFingerprint = await runTool(registry, 'context_broker_fresh_evidence', {
+      workspaceId,
+      capsuleId: 'cap-fresh',
+      fingerprints: { e1: 'fp-1', foreign: 'fp-foreign' },
+    });
+    expect(foreignFingerprint).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
     const padded = await runTool(registry, 'context_broker_fresh_evidence', {
       workspaceId,
       capsuleId: 'cap-fresh',

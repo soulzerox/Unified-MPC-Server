@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   deriveChildCapsule,
   type ContextCapsule,
+  type DeriveChildCapsuleInput,
   type EvidenceRef,
 } from './context-capsule.js';
 import {
+  ContextBroker,
   ContextCapsuleStore,
   ContextLeaseRegistry,
   MAX_CONTEXT_CAPSULES,
@@ -479,5 +481,75 @@ describe('completeDelegatedContext (#143 delegated finish lifecycle)', () => {
       delegationId: 'del-cap-a', status: 'completed', summary: 'done', evidenceRefs: [], blockers: [],
     }, registry, ' ')).toThrow(/ownerId/);
     expect(registry.size).toBe(1);
+  });
+});
+
+const childInput = (capsuleId: string): DeriveChildCapsuleInput => ({
+  capsuleId,
+  delegationId: `del-${capsuleId}`,
+  objective: 'review the diff',
+  authorityActions: ['read'] as const,
+  evidenceRefIds: ['e1'],
+  tokenBudget: 6000,
+});
+
+describe('ContextBroker (#143 broker service wiring)', () => {
+  it('derives and stores a child capsule from a stored parent', () => {
+    const broker = new ContextBroker();
+    broker.capsules.put(parent);
+    const child = broker.delegate('cap-parent', childInput('cap-a'));
+    expect(child.parentCapsuleId).toBe('cap-parent');
+    expect(broker.capsules.get('cap-a')).toEqual(child);
+    expect(broker.capsules.lineage('cap-a').map((c) => c.capsuleId)).toEqual(['cap-parent', 'cap-a']);
+    expect(() => broker.delegate('cap-missing', childInput('cap-b'))).toThrow(/not stored/);
+    expect(broker.capsules.has('cap-b')).toBe(false);
+  });
+
+  it('completes a delegation from stored capsules and releases only that owner', () => {
+    const broker = new ContextBroker();
+    broker.capsules.put(parent);
+    broker.delegate('cap-parent', childInput('cap-a'));
+    broker.leases.acquire(lease('lease-own', { ownerId: 'del-cap-a', capsuleIds: ['cap-a'], evidenceRefIds: ['e1'] }));
+    broker.leases.acquire(lease('lease-other', { ownerId: 'other-exec', capsuleIds: ['cap-parent'], evidenceRefIds: ['e2'] }));
+    const result = {
+      delegationId: 'del-cap-a',
+      status: 'completed' as const,
+      summary: 'done',
+      evidenceRefs: [ref('e1'), ref('e-new', { kind: 'test' as const, sourceFingerprint: 'sha256:new' })],
+      blockers: [],
+    };
+    const completion = broker.completeDelegation('cap-parent', 'cap-a', result, 'del-cap-a');
+    expect(completion.mergedEvidenceRefs.map((r) => r.refId)).toEqual(['e1', 'e2', 'e-new']);
+    expect(completion.releasedLeaseCount).toBe(1);
+    expect(broker.leases.list().map((l) => l.leaseId)).toEqual(['lease-other']);
+    expect(() => broker.completeDelegation('cap-missing', 'cap-a', result, 'del-cap-a')).toThrow(/not stored/);
+    expect(() => broker.completeDelegation('cap-parent', 'cap-missing', result, 'del-cap-a')).toThrow(/not stored/);
+  });
+
+  it('reclaims unpinned capsules, keeps active pins and prunes expired leases', () => {
+    const broker = new ContextBroker();
+    broker.capsules.put(parent);
+    broker.delegate('cap-parent', childInput('cap-a'));
+    broker.delegate('cap-parent', childInput('cap-b'));
+    broker.leases.acquire(lease('lease-active', { capsuleIds: ['cap-a'], evidenceRefIds: ['e1'] }));
+    broker.leases.acquire(lease('lease-expired', {
+      acquiredAtMs: 500,
+      expiresAtMs: 900,
+      capsuleIds: ['cap-b'],
+      evidenceRefIds: ['e2'],
+    }));
+    const reclaimed = broker.reclaim({ capsuleIds: ['cap-a', 'cap-b', 'cap-parent'], evidenceRefIds: ['e1'] }, 1_000);
+    expect(reclaimed.removedLeaseCount).toBe(1);
+    expect(reclaimed.removedCapsuleIds).toEqual(['cap-b', 'cap-parent']);
+    expect(reclaimed.plan.blockedCapsules).toEqual([
+      { id: 'cap-a', kind: 'capsule', reason: 'pinned-by-lease', leaseIds: ['lease-active'] },
+    ]);
+    expect(broker.capsules.list().map((c) => c.capsuleId)).toEqual(['cap-a']);
+    expect(broker.leases.list().map((l) => l.leaseId)).toEqual(['lease-active']);
+
+    broker.leases.acquire(lease('lease-expired-2', { acquiredAtMs: 500, expiresAtMs: 900 }));
+    expect(() => broker.reclaim({ capsuleIds: ['cap-a', 'cap-a'], evidenceRefIds: [] }, 1_000)).toThrow(/duplicate/);
+    expect(broker.leases.list().map((l) => l.leaseId)).toEqual(['lease-active', 'lease-expired-2']);
+    expect(broker.capsules.has('cap-a')).toBe(true);
   });
 });

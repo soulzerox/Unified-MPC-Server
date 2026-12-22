@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import type { ContextCapsule, ContextLease } from '@unified-mpc/domain';
+import type { ContextBrokerReclaimResult, ContextCapsule, ContextLease } from '@unified-mpc/domain';
 import {
   contextBrokerPutCapsuleJson,
+  contextBrokerReclaimExitCode,
+  contextBrokerReclaimJson,
   contextBrokerSnapshotJson,
   EMPTY_CONTEXT_BROKER_SNAPSHOT,
   formatContextBrokerPutCapsule,
+  formatContextBrokerReclaim,
   formatContextBrokerSnapshot,
   parseContextBrokerArgs,
   parseContextBrokerPrimaryCapsule,
   parseContextBrokerPutCapsuleArgs,
+  parseContextBrokerReclaimArgs,
   parseContextBrokerSnapshotArgs,
   type ContextBrokerSnapshotView,
 } from './context-broker.js';
@@ -169,5 +173,100 @@ describe('context broker put-capsule output', () => {
       `stored capsule cap_root workspace ${WORKSPACE_ID} tokens 8000`,
     );
     expect(JSON.parse(contextBrokerPutCapsuleJson(capsule))).toEqual(capsule);
+  });
+});
+
+describe('parseContextBrokerReclaimArgs', () => {
+  it('accepts repeatable candidates and --json', () => {
+    expect(parseContextBrokerReclaimArgs([
+      'reclaim', '--workspace', WORKSPACE_ID, '--capsule', 'cap_a', '--evidence-ref', 'ev_1', '--capsule', 'cap_b',
+    ])).toEqual({
+      ok: true,
+      value: {
+        kind: 'context-broker-reclaim',
+        json: false,
+        workspaceId: WORKSPACE_ID,
+        capsuleIds: ['cap_a', 'cap_b'],
+        evidenceRefIds: ['ev_1'],
+      },
+    });
+    expect(parseContextBrokerArgs([
+      'reclaim', '--json', '--evidence-ref', ' ev_1 ', '--workspace', WORKSPACE_ID,
+    ])).toEqual({
+      ok: true,
+      value: {
+        kind: 'context-broker-reclaim',
+        json: true,
+        workspaceId: WORKSPACE_ID,
+        capsuleIds: [],
+        evidenceRefIds: ['ev_1'],
+      },
+    });
+  });
+
+  it('rejects missing, duplicate, malformed and unknown arguments', () => {
+    expect(parseContextBrokerReclaimArgs(['reclaim'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReclaimArgs(['reclaim', '--workspace', WORKSPACE_ID])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReclaimArgs(['reclaim', '--capsule', 'cap_a'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReclaimArgs(['reclaim', '--workspace', 'Unified MCP Server', '--capsule', 'cap_a'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReclaimArgs(['reclaim', '--workspace', WORKSPACE_ID, '--capsule'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReclaimArgs(['reclaim', '--workspace', WORKSPACE_ID, '--capsule', '--json'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReclaimArgs(['reclaim', '--workspace', WORKSPACE_ID, '--capsule', '   '])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReclaimArgs(['reclaim', '--workspace', WORKSPACE_ID, '--capsule', 'x'.repeat(513)])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReclaimArgs([
+      'reclaim', '--workspace', WORKSPACE_ID, '--capsule', 'cap_a', '--capsule', 'cap_b', '--json', '--json',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReclaimArgs([
+      'reclaim', '--workspace', WORKSPACE_ID, '--workspace', WORKSPACE_ID, '--capsule', 'cap_a',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReclaimArgs([
+      'reclaim', '--workspace', WORKSPACE_ID, '--capsule', 'cap_a', '--apply',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerArgs(['list', '--workspace', WORKSPACE_ID])).toMatchObject({ ok: false });
+  });
+
+  it('caps each candidate list at 256 ids', () => {
+    const ids = Array.from({ length: 256 }, (_, index) => `cap_${index}`);
+    const args = ['reclaim', '--workspace', WORKSPACE_ID, ...ids.flatMap((id) => ['--capsule', id])];
+    expect(parseContextBrokerReclaimArgs(args)).toMatchObject({ ok: true });
+    expect(parseContextBrokerReclaimArgs([...args, '--capsule', 'cap_256'])).toMatchObject({ ok: false });
+  });
+});
+
+describe('context broker reclaim output', () => {
+  const result: ContextBrokerReclaimResult = {
+    plan: {
+      reclaimableCapsuleIds: ['cap_keep'],
+      reclaimableEvidenceRefIds: ['ev_keep'],
+      blockedCapsules: [
+        { id: 'cap_pinned', kind: 'capsule', reason: 'pinned-by-lease', leaseIds: ['lease_1', 'lease_2'] },
+      ],
+      blockedEvidenceRefs: [
+        { id: 'ev_pinned', kind: 'evidence-ref', reason: 'pinned-by-lease', leaseIds: ['lease_1'] },
+      ],
+    },
+    removedCapsuleIds: ['cap_old'],
+    removedLeaseCount: 2,
+  };
+
+  it('renders removed, reclaimable and blocked entries deterministically', () => {
+    expect(formatContextBrokerReclaim(result, WORKSPACE_ID)).toBe([
+      `context broker reclaim ${WORKSPACE_ID}`,
+      'removed capsules 1',
+      '  removed capsule cap_old',
+      'removed leases 2',
+      'reclaimable capsules 1',
+      '  reclaimable capsule cap_keep',
+      'reclaimable evidence refs 1',
+      '  reclaimable evidence-ref ev_keep',
+      'blocked 2',
+      '  blocked capsule cap_pinned pinned-by-lease leases lease_1,lease_2',
+      '  blocked evidence-ref ev_pinned pinned-by-lease leases lease_1',
+    ].join('\n'));
+  });
+
+  it('serializes the full result shape and exits 0', () => {
+    expect(JSON.parse(contextBrokerReclaimJson(result))).toEqual(result);
+    expect(contextBrokerReclaimExitCode()).toBe(0);
   });
 });

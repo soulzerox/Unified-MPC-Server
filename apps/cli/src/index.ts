@@ -14,7 +14,9 @@ import {
   serializeApprovalOperatorCredential,
   evaluateApprovalOperatorSecret,
   type ApprovalOperatorCredential,
+  type ContextBrokerReclaimResult,
   type ContextCapsule,
+  type ContextReclaimCandidates,
   type GoalRuntimeProjection,
   type Result,
 } from '@unified-mpc/domain';
@@ -220,10 +222,13 @@ import {
 import {
   contextBrokerPutCapsuleExitCode,
   contextBrokerPutCapsuleJson,
+  contextBrokerReclaimExitCode,
+  contextBrokerReclaimJson,
   contextBrokerSnapshotExitCode,
   contextBrokerSnapshotJson,
   EMPTY_CONTEXT_BROKER_SNAPSHOT,
   formatContextBrokerPutCapsule,
+  formatContextBrokerReclaim,
   formatContextBrokerSnapshot,
   parseContextBrokerArgs,
   parseContextBrokerPrimaryCapsule,
@@ -472,6 +477,7 @@ export interface CliDependencies {
   indexGcStatus?(): Promise<GcStatusReport>;
   contextBrokerSnapshot?(workspaceId: string): Promise<ContextBrokerSnapshotView>;
   contextBrokerPutCapsule?(workspaceId: string, filePath: string): Promise<ContextCapsule>;
+  contextBrokerReclaim?(workspaceId: string, candidates: ContextReclaimCandidates): Promise<ContextBrokerReclaimResult>;
   publishCredential?(
     command: PublishCredentialCommand,
     write: (text: string) => void,
@@ -648,6 +654,8 @@ Commands:
                                          Show one workspace's persisted capsules and leases without mutating them
   context-broker put-capsule --workspace <id> --file <path> [--json]
                                          Store one root primary capsule from a JSON file
+  context-broker reclaim --workspace <id> [--capsule <id>]... [--evidence-ref <id>]... [--json]
+                                         Reclaim unpinned capsules and prune expired leases
   tools list                             List available downstream MCP tools
   tools call <tool> <args-json>          Call a downstream MCP tool headlessly
   gate check --phase close --workspace <id> [--goal <id>] [--worktree <path>]...
@@ -901,6 +909,25 @@ Commands:
           ? contextBrokerPutCapsuleJson(capsule)
           : formatContextBrokerPutCapsule(capsule));
         return contextBrokerPutCapsuleExitCode();
+      } catch (error) {
+        writeError(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+    case 'context-broker-reclaim': {
+      if (dependencies.contextBrokerReclaim === undefined) {
+        writeError('Context broker service is not available');
+        return 1;
+      }
+      try {
+        const result = await dependencies.contextBrokerReclaim(parsed.value.workspaceId, {
+          capsuleIds: parsed.value.capsuleIds,
+          evidenceRefIds: parsed.value.evidenceRefIds,
+        });
+        write(parsed.value.json
+          ? contextBrokerReclaimJson(result)
+          : formatContextBrokerReclaim(result, parsed.value.workspaceId));
+        return contextBrokerReclaimExitCode();
       } catch (error) {
         writeError(error instanceof Error ? error.message : String(error));
         return 1;
@@ -2499,6 +2526,16 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       return new ContextBrokerService(
         new SqliteContextBrokerSnapshotRepository(getWorkspaceState().database),
       ).putCapsule(workspaceId, parsed.value);
+    },
+    contextBrokerReclaim: async (
+      workspaceId: string,
+      candidates: ContextReclaimCandidates,
+    ): Promise<ContextBrokerReclaimResult> => {
+      // Reclaim uses the server clock so an expired lease cannot block a
+      // candidate based on a caller-supplied timestamp.
+      return new ContextBrokerService(
+        new SqliteContextBrokerSnapshotRepository(getWorkspaceState().database),
+      ).reclaim(workspaceId, candidates, Date.now());
     },
     publishCredential: async (
       command: PublishCredentialCommand,

@@ -5,6 +5,7 @@ import {
   createApprovalOperatorCredential,
   ok,
   serializeApprovalOperatorCredential,
+  type ContextBrokerReclaimResult,
   type ContextCapsule,
   type Result,
 } from '@unified-mpc/domain';
@@ -99,6 +100,7 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc publish-credential status(?:\s|$)/, kind: 'publish-credential-status', dispatch: 'publishCredential' },
   { pattern: /^unified-mpc context-broker snapshot(?:\s|$)/, kind: 'context-broker-snapshot', dispatch: 'contextBrokerSnapshot' },
   { pattern: /^unified-mpc context-broker put-capsule(?:\s|$)/, kind: 'context-broker-put-capsule', dispatch: 'contextBrokerPutCapsule' },
+  { pattern: /^unified-mpc context-broker reclaim(?:\s|$)/, kind: 'context-broker-reclaim', dispatch: 'contextBrokerReclaim' },
   { pattern: /^unified-mpc storage recover(?:\s|$)/, kind: 'storage-recover', dispatch: 'storageRecover' },
   { pattern: /^unified-mpc storage metrics(?:\s|$)/, kind: 'storage-metrics', dispatch: 'storageMetrics' },
   { pattern: /^unified-mpc index revision advance(?:\s|$)/, kind: 'index-revision-advance', dispatch: 'indexRevisionAdvance' },
@@ -600,6 +602,19 @@ function replayDependencies(calls: string[]): CliDependencies {
         authorityActions: ['read'],
         evidenceRefs: [],
         tokenBudget: 8000,
+      };
+    },
+    contextBrokerReclaim: async (): Promise<ContextBrokerReclaimResult> => {
+      calls.push('contextBrokerReclaim');
+      return {
+        plan: {
+          reclaimableCapsuleIds: ['cap_old'],
+          reclaimableEvidenceRefIds: [],
+          blockedCapsules: [],
+          blockedEvidenceRefs: [],
+        },
+        removedCapsuleIds: ['cap_old'],
+        removedLeaseCount: 0,
       };
     },
   };

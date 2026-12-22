@@ -6,6 +6,7 @@ import {
   contextBrokerCompleteDelegationSchema,
   contextBrokerDelegateSchema,
   contextBrokerFreshEvidenceSchema,
+  contextBrokerLineageSchema,
   contextBrokerPutCapsuleSchema,
   contextBrokerReclaimSchema,
   contextBrokerReleaseLeasesByOwnerSchema,
@@ -148,6 +149,18 @@ export function contextTools(context: McpToolContext, engine: ContextEngine): Mc
           new Map(Object.entries(input.fingerprints)),
           input.currentExecutionGeneration,
         ));
+      },
+    }),
+    defineTool({
+      name: 'context_broker_lineage',
+      description: 'Return the stored root-first context capsule ancestry for one capsule in one workspace, stopping before an unregistered ancestor without mutating stored state.',
+      permission: 'READ',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: contextBrokerLineageSchema,
+      handler: async (input) => {
+        const contextBroker = context.services.contextBroker;
+        if (contextBroker === undefined) return missingService();
+        return contextBrokerResult(() => contextBroker.lineage(input.workspaceId, input.capsuleId));
       },
     }),
     defineTool({

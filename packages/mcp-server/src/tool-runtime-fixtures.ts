@@ -14,7 +14,8 @@ export type ToolRuntimePreparation =
   | 'context_broker_capsule'
   | 'context_broker_delegation'
   | 'context_broker_select_evidence'
-  | 'context_broker_fresh_evidence';
+  | 'context_broker_fresh_evidence'
+  | 'context_broker_lineage';
 
 export interface ToolRuntimeFixture {
   readonly input: Readonly<Record<string, unknown>>;
@@ -229,6 +230,10 @@ export const CORE_TOOL_RUNTIME_FIXTURES = {
     capsuleId: 'cap-fresh',
     fingerprints: { e1: 'fp-1' },
   }, 'contextBroker.load', 'context_broker_fresh_evidence'),
+  context_broker_lineage: service({
+    workspaceId,
+    capsuleId: 'cap-lineage',
+  }, 'contextBroker.load', 'context_broker_lineage'),
   context_broker_put_capsule: service({
     workspaceId,
     capsule: {

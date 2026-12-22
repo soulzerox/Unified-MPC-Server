@@ -580,3 +580,84 @@ describe('context_broker_fresh_evidence tool', () => {
     expect(result).toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
   });
 });
+
+describe('context_broker_lineage tool', () => {
+  const lineageRoot = {
+    capsuleId: 'cap-lineage-root',
+    schemaVersion: 1,
+    audience: 'primary',
+    projectId: 'proj-1',
+    executionGeneration: 1,
+    delegationDepth: 0,
+    objective: 'lineage root capsule',
+    constraints: [],
+    authorityActions: ['read'],
+    evidenceRefs: [
+      { refId: 'e1', kind: 'doc', workspaceId, sourceFingerprint: 'fp-1' },
+    ],
+    tokenBudget: 1000,
+  };
+
+  it('returns root-first ancestry for nested delegated capsules and refuses missing capsules', async () => {
+    const services = createRuntimeSuccessServices([]);
+    const registry = registryFor(services);
+    await runTool(registry, 'context_broker_put_capsule', { workspaceId, capsule: lineageRoot });
+    await runTool(registry, 'context_broker_delegate', {
+      workspaceId,
+      parentCapsuleId: 'cap-lineage-root',
+      child: {
+        capsuleId: 'cap-lineage-child',
+        delegationId: 'del-lineage-1',
+        objective: 'lineage child capsule',
+        authorityActions: ['read'],
+        evidenceRefIds: ['e1'],
+        tokenBudget: 500,
+      },
+    });
+    await runTool(registry, 'context_broker_delegate', {
+      workspaceId,
+      parentCapsuleId: 'cap-lineage-child',
+      child: {
+        capsuleId: 'cap-lineage-grandchild',
+        delegationId: 'del-lineage-2',
+        objective: 'lineage grandchild capsule',
+        authorityActions: ['read'],
+        evidenceRefIds: ['e1'],
+        tokenBudget: 250,
+      },
+    });
+
+    const lineage = await runTool(registry, 'context_broker_lineage', {
+      workspaceId,
+      capsuleId: 'cap-lineage-grandchild',
+    });
+    expect(lineage).toMatchObject({
+      ok: true,
+      value: [
+        { capsuleId: 'cap-lineage-root', delegationDepth: 0 },
+        { capsuleId: 'cap-lineage-child', parentCapsuleId: 'cap-lineage-root', delegationDepth: 1 },
+        { capsuleId: 'cap-lineage-grandchild', parentCapsuleId: 'cap-lineage-child', delegationDepth: 2 },
+      ],
+    });
+
+    const missingCapsule = await runTool(registry, 'context_broker_lineage', {
+      workspaceId,
+      capsuleId: 'cap-lineage-missing',
+    });
+    expect(missingCapsule).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+    const tool = registry.listAll().find((candidate) => candidate.name === 'context_broker_lineage');
+    expect(tool).toBeDefined();
+    if (tool === undefined) return;
+    expect(tool.parse({ workspaceId, capsuleId: '   ' })).toMatchObject({ ok: false });
+  });
+
+  it('fails closed when the context broker service is unavailable', async () => {
+    const { contextBroker: _omitted, ...services } = createRuntimeSuccessServices([]);
+    const result = await runTool(registryFor(services), 'context_broker_lineage', {
+      workspaceId,
+      capsuleId: 'cap-lineage-root',
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
+  });
+});

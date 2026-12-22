@@ -170,16 +170,29 @@ export function mergeDelegatedResult(
   child: ContextCapsule,
   result: DelegatedResult,
 ): readonly EvidenceRef[] {
+  validateContextCapsule(parent);
+  validateContextCapsule(child);
   if (child.parentCapsuleId !== parent.capsuleId) {
     throw new TypeError('child capsule does not derive from this parent capsule');
   }
   if (result.delegationId !== child.delegationId) {
     throw new TypeError('delegated result delegationId does not match the child capsule');
   }
-  const childRefIds = new Set(child.evidenceRefs.map((ref) => ref.refId));
+  const parentById = new Map(parent.evidenceRefs.map((ref) => [ref.refId, ref]));
+  for (const ref of child.evidenceRefs) {
+    const parentRef = parentById.get(ref.refId);
+    if (parentRef === undefined || !sameEvidenceRef(parentRef, ref)) {
+      throw new TypeError(`child evidence ${ref.refId} does not match the parent capsule`);
+    }
+  }
+  const childById = new Map(child.evidenceRefs.map((ref) => [ref.refId, ref]));
   for (const ref of result.evidenceRefs) {
-    if (!childRefIds.has(ref.refId)) {
+    const childRef = childById.get(ref.refId);
+    if (childRef === undefined) {
       throw new TypeError(`result evidence ${ref.refId} was not in the child capsule`);
+    }
+    if (!sameEvidenceRef(childRef, ref)) {
+      throw new TypeError(`result evidence ${ref.refId} does not match the child capsule`);
     }
   }
   const merged = [...parent.evidenceRefs];
@@ -195,4 +208,12 @@ export function mergeDelegatedResult(
 
 function requireId(name: string, value: string): void {
   if (value.trim().length === 0) throw new TypeError(`${name} must be non-empty`);
+}
+
+function sameEvidenceRef(a: EvidenceRef, b: EvidenceRef): boolean {
+  return a.refId === b.refId
+    && a.kind === b.kind
+    && a.workspaceId === b.workspaceId
+    && a.sourceFingerprint === b.sourceFingerprint
+    && a.restricted === b.restricted;
 }

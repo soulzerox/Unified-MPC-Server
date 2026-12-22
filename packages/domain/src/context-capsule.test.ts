@@ -116,4 +116,20 @@ describe('ContextCapsule (#143 phase 1)', () => {
       delegationId: 'del-other', status: 'completed', summary: 'x', evidenceRefs: [], blockers: [],
     })).toThrow();
   });
+
+  it('refuses merge-back from a child or result carrying mutated evidence refs', () => {
+    const child = deriveChildCapsule(parent, { ...childInput, evidenceRefIds: ['e1', 'e2'] });
+    const forgedChild: ContextCapsule = { ...child, evidenceRefs: [ref('foreign')] };
+    expect(() => mergeDelegatedResult(parent, forgedChild, {
+      delegationId: 'del-1', status: 'completed', summary: 'x', evidenceRefs: [ref('foreign')], blockers: [],
+    })).toThrow(/does not match the parent/);
+    expect(() => mergeDelegatedResult(parent, child, {
+      delegationId: 'del-1', status: 'completed', summary: 'x',
+      evidenceRefs: [ref('e2', { sourceFingerprint: 'sha256:tampered' })], blockers: [],
+    })).toThrow(/does not match the child/);
+    expect(() => mergeDelegatedResult(parent, child, {
+      delegationId: 'del-1', status: 'completed', summary: 'x',
+      evidenceRefs: [ref('e2', { kind: 'doc' })], blockers: [],
+    })).toThrow(/does not match the child/);
+  });
 });

@@ -1734,6 +1734,50 @@ stored capsule cap_root workspace 9628fc78-f52f-428e-b358-bbfb66037150 tokens 80
 - Exit `0` when the capsule is stored, `1` for file, validation or store
   failures, `2` for a usage error.
 
+### `unified-mpc context-broker select-evidence --workspace <id> --capsule <id> --file <path> [--json]`
+
+Selects bounded evidence candidates for one stored Agent Context Broker capsule
+within its token budget, returning the selected refs, omitted refs with their
+reasons, and the token receipt without mutating the capsule. Candidates must
+name evidence refs present in the capsule; foreign or mutated refs refuse.
+
+```json
+[
+  {
+    "ref": {
+      "refId": "ev_1",
+      "kind": "structural",
+      "workspaceId": "9628fc78-f52f-428e-b358-bbfb66037150",
+      "sourceFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "tokenCost": 100,
+    "score": 10
+  }
+]
+```
+
+```bash
+$ unified-mpc context-broker select-evidence --workspace 9628fc78-f52f-428e-b358-bbfb66037150 --capsule cap_root --file candidates.json
+context broker select evidence capsule cap_root
+selected 1 tokens 100 budget 2000 over-budget no
+  selected ev_1 structural 100 tokens score 10
+omitted 0
+```
+
+- `--file` must parse as one strict JSON array of at most 256 candidate
+  objects with only `ref`, `tokenCost`, `score` and optional boolean `pinned`;
+  `ref` is a strict evidence ref with `refId`, `kind`, `workspaceId`,
+  `sourceFingerprint` and optional boolean `restricted`. `tokenCost` is a
+  positive safe integer and `score` is a finite number `>= 0`.
+- Restricted candidates are omitted with reason `restricted`; duplicate refs
+  are omitted with reason `duplicate`; candidates that do not fit the capsule
+  budget are omitted with reason `over-budget`. Pinned candidates are selected
+  even when that pushes total tokens over budget.
+- `--json` prints the full `{ selected, omitted, totalTokens, budget, overBudget }`
+  receipt instead of the operator lines.
+- Exit `0` when the receipt is produced, `1` for file, validation, missing
+  capsule or foreign-candidate failures, `2` for a usage error.
+
 ### `unified-mpc context-broker reclaim --workspace <id> [--capsule <id>]... [--evidence-ref <id>]... [--json]`
 
 Pin-aware reclaim of one workspace's Agent Context Broker: applies the reclaim

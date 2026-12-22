@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type {
   ContextBrokerReclaimResult,
   ContextCapsule,
+  ContextFreshEvidenceResult,
   ContextLease,
   ContextSelectionReceipt,
   DelegatedContextCompletion,
@@ -10,6 +11,8 @@ import {
   contextBrokerCompleteDelegationJson,
   contextBrokerDelegateJson,
   contextBrokerDelegationExitCode,
+  contextBrokerFreshEvidenceExitCode,
+  contextBrokerFreshEvidenceJson,
   contextBrokerLeaseExitCode,
   contextBrokerLeaseJson,
   contextBrokerPutCapsuleJson,
@@ -24,6 +27,7 @@ import {
   formatContextBrokerAcquireLease,
   formatContextBrokerCompleteDelegation,
   formatContextBrokerDelegate,
+  formatContextBrokerFreshEvidence,
   formatContextBrokerPutCapsule,
   formatContextBrokerSelectEvidence,
   formatContextBrokerReclaim,
@@ -36,6 +40,8 @@ import {
   parseContextBrokerCompleteDelegationArgs,
   parseContextBrokerDelegateArgs,
   parseContextBrokerDelegatedResult,
+  parseContextBrokerFreshEvidenceArgs,
+  parseContextBrokerFreshEvidenceFingerprints,
   parseContextBrokerPrimaryCapsule,
   parseContextBrokerPutCapsuleArgs,
   parseContextBrokerSelectEvidenceArgs,
@@ -1116,5 +1122,136 @@ describe('context broker select evidence output', () => {
     ].join('\n'));
     expect(JSON.parse(contextBrokerSelectEvidenceJson(receipt))).toEqual(receipt);
     expect(contextBrokerSelectEvidenceExitCode()).toBe(0);
+  });
+});
+
+describe('parseContextBrokerFreshEvidenceArgs', () => {
+  it('requires workspace, capsule and file while accepting --generation and --json', () => {
+    expect(parseContextBrokerFreshEvidenceArgs([
+      'fresh-evidence',
+      '--workspace', WORKSPACE_ID,
+      '--capsule', ' cap_root ',
+      '--file', 'fingerprints.json',
+    ])).toEqual({
+      ok: true,
+      value: {
+        kind: 'context-broker-fresh-evidence',
+        json: false,
+        workspaceId: WORKSPACE_ID,
+        capsuleId: 'cap_root',
+        filePath: 'fingerprints.json',
+      },
+    });
+    expect(parseContextBrokerArgs([
+      'fresh-evidence', '--json',
+      '--workspace', WORKSPACE_ID,
+      '--capsule', 'cap_root',
+      '--file', 'fingerprints.json',
+      '--generation', '0',
+    ])).toEqual({
+      ok: true,
+      value: {
+        kind: 'context-broker-fresh-evidence',
+        json: true,
+        workspaceId: WORKSPACE_ID,
+        capsuleId: 'cap_root',
+        filePath: 'fingerprints.json',
+        currentExecutionGeneration: 0,
+      },
+    });
+  });
+
+  it('rejects missing, duplicate, malformed and unknown arguments', () => {
+    const base = [
+      'fresh-evidence',
+      '--workspace', WORKSPACE_ID,
+      '--capsule', 'cap_root',
+      '--file', 'fingerprints.json',
+    ];
+    const withValue = (flag: string, value: string): string[] => {
+      const index = base.indexOf(flag);
+      return [...base.slice(0, index + 1), value, ...base.slice(index + 2)];
+    };
+    const without = (flag: string): string[] => {
+      const index = base.indexOf(flag);
+      return [...base.slice(0, index), ...base.slice(index + 2)];
+    };
+    expect(parseContextBrokerFreshEvidenceArgs(['fresh-evidence'])).toMatchObject({ ok: false });
+    for (const flag of ['--workspace', '--capsule', '--file']) {
+      expect(parseContextBrokerFreshEvidenceArgs(without(flag))).toMatchObject({ ok: false });
+      expect(parseContextBrokerFreshEvidenceArgs([...without(flag), flag])).toMatchObject({ ok: false });
+      const index = base.indexOf(flag);
+      expect(parseContextBrokerFreshEvidenceArgs([...base, flag, base[index + 1]!])).toMatchObject({ ok: false });
+    }
+    expect(parseContextBrokerFreshEvidenceArgs(withValue('--workspace', 'Unified MCP Server'))).toMatchObject({ ok: false });
+    for (const value of ['', '   ', '--json', 'x'.repeat(513)]) {
+      expect(parseContextBrokerFreshEvidenceArgs(withValue('--capsule', value))).toMatchObject({ ok: false });
+    }
+    for (const value of ['', '--json']) {
+      expect(parseContextBrokerFreshEvidenceArgs(withValue('--file', value))).toMatchObject({ ok: false });
+    }
+    for (const value of ['-1', '1.5', 'abc', '', '--json']) {
+      expect(parseContextBrokerFreshEvidenceArgs([...base, '--generation', value])).toMatchObject({ ok: false });
+    }
+    expect(parseContextBrokerFreshEvidenceArgs([...base, '--json', '--json'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerFreshEvidenceArgs([...base, '--generation', '1', '--generation', '1'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerFreshEvidenceArgs([...base, '--apply'])).toMatchObject({ ok: false });
+  });
+});
+
+describe('parseContextBrokerFreshEvidenceFingerprints', () => {
+  it('accepts a strict refId to fingerprint object and trims keys/values', () => {
+    expect(parseContextBrokerFreshEvidenceFingerprints(JSON.stringify({}))).toEqual({
+      ok: true,
+      value: new Map(),
+    });
+    expect(parseContextBrokerFreshEvidenceFingerprints(JSON.stringify({
+      ' ev_1 ': ' fp_1 ',
+      ev_2: 'fp_2',
+    }))).toEqual({
+      ok: true,
+      value: new Map([['ev_1', 'fp_1'], ['ev_2', 'fp_2']]),
+    });
+  });
+
+  it('rejects malformed JSON, non-object roots, bad keys/values and oversized maps', () => {
+    for (const text of ['not json', '[]', 'null', '"text"', '1']) {
+      expect(parseContextBrokerFreshEvidenceFingerprints(text)).toMatchObject({ ok: false });
+    }
+    expect(parseContextBrokerFreshEvidenceFingerprints(JSON.stringify({ '   ': 'fp' }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerFreshEvidenceFingerprints(JSON.stringify({ [ 'x'.repeat(513) ]: 'fp' }))).toMatchObject({ ok: false });
+    for (const value of ['', '   ', 1, null, {}, [], 'x'.repeat(513)]) {
+      expect(parseContextBrokerFreshEvidenceFingerprints(JSON.stringify({ ev_1: value }))).toMatchObject({ ok: false });
+    }
+    expect(parseContextBrokerFreshEvidenceFingerprints(JSON.stringify({
+      ev_1: 'fp_1',
+      ' ev_1 ': 'fp_2',
+    }))).toMatchObject({ ok: false });
+    const tooMany = Object.fromEntries(Array.from({ length: 257 }, (_, index) => [`ev_${index}`, 'fp']));
+    expect(parseContextBrokerFreshEvidenceFingerprints(JSON.stringify(tooMany))).toMatchObject({ ok: false });
+  });
+});
+
+describe('formatContextBrokerFreshEvidence', () => {
+  const result: ContextFreshEvidenceResult = {
+    capsuleId: 'cap_root',
+    freshEvidenceRefs: [{
+      refId: 'ev_1',
+      kind: 'structural',
+      workspaceId: WORKSPACE_ID,
+      sourceFingerprint: 'fp_1',
+    }],
+    staleEvidenceRefIds: ['ev_2'],
+  };
+
+  it('renders fresh and stale lines, JSON and exit code', () => {
+    expect(formatContextBrokerFreshEvidence(result)).toBe([
+      'context broker fresh evidence capsule cap_root',
+      'fresh 1 stale 1',
+      '  fresh ev_1 structural fp_1',
+      '  stale ev_2',
+    ].join('\n'));
+    expect(JSON.parse(contextBrokerFreshEvidenceJson(result))).toEqual(result);
+    expect(contextBrokerFreshEvidenceExitCode()).toBe(0);
   });
 });

@@ -1664,6 +1664,14 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
       }]);
       expect(selection.selected.map((candidate) => candidate.ref.refId)).toEqual(['e1']);
 
+      const fresh = service.freshEvidence('ws-1', 'cap-parent', new Map([['e1', 'sha256:e1']]));
+      expect(fresh.freshEvidenceRefs.map((ref) => ref.refId)).toEqual(['e1']);
+      expect(fresh.staleEvidenceRefIds).toEqual([]);
+      const staleGeneration = service.freshEvidence('ws-1', 'cap-parent', new Map([['e1', 'sha256:e1']]), 2);
+      expect(staleGeneration.freshEvidenceRefs).toEqual([]);
+      expect(staleGeneration.staleEvidenceRefIds).toEqual(['e1']);
+      expect(() => service.freshEvidence('ws-2', 'cap-parent', new Map())).toThrow(/not persisted/);
+
       const completion = service.completeDelegation('ws-1', 'cap-parent', 'cap-child', {
         delegationId: 'del-1',
         status: 'completed',

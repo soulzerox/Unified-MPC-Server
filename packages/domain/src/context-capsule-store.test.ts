@@ -572,4 +572,26 @@ describe('ContextBroker (#143 broker service wiring)', () => {
       { ref: ref('e1', { sourceFingerprint: 'sha256:mutated' }), tokenCost: 10, score: 1 },
     ])).toThrow(/does not match capsule evidence/);
   });
+
+  it('reports fresh and stale evidence refs for a stored capsule', () => {
+    const broker = new ContextBroker();
+    broker.capsules.put(parent);
+    const current = new Map([
+      ['e1', 'sha256:e1'],
+      ['e2', 'sha256:changed'],
+    ]);
+    expect(broker.freshEvidence('cap-parent', current)).toEqual({
+      capsuleId: 'cap-parent',
+      freshEvidenceRefs: [ref('e1')],
+      staleEvidenceRefIds: ['e2'],
+    });
+    expect(broker.freshEvidence('cap-parent', current, 3).freshEvidenceRefs.map((r) => r.refId)).toEqual(['e1']);
+    expect(broker.freshEvidence('cap-parent', current, 4)).toEqual({
+      capsuleId: 'cap-parent',
+      freshEvidenceRefs: [],
+      staleEvidenceRefIds: ['e1', 'e2'],
+    });
+    expect(() => broker.freshEvidence('cap-missing', current)).toThrow(/not stored/);
+    expect(() => broker.freshEvidence('cap-parent', current, -1)).toThrow(/non-negative integer/);
+  });
 });

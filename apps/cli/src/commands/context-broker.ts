@@ -8,6 +8,7 @@ import {
   type ContextBrokerReclaimResult,
   type ContextCapsule,
   type ContextCandidate,
+  type ContextFreshEvidenceResult,
   type ContextLease,
   type ContextSelectionReceipt,
   type DelegatedContextCompletion,
@@ -44,6 +45,18 @@ export interface ContextBrokerSelectEvidenceCommand {
   readonly capsuleId: string;
   /** Path to one strict candidate JSON array. */
   readonly filePath: string;
+}
+
+export interface ContextBrokerFreshEvidenceCommand {
+  readonly kind: 'context-broker-fresh-evidence';
+  /** Print the full freshness result instead of the operator lines. */
+  readonly json: boolean;
+  readonly workspaceId: string;
+  readonly capsuleId: string;
+  /** Path to one strict JSON object mapping refId to current sourceFingerprint. */
+  readonly filePath: string;
+  /** Current execution generation; when present, a mismatch invalidates every ref. */
+  readonly currentExecutionGeneration?: number;
 }
 
 export interface ContextBrokerReclaimCommand {
@@ -129,6 +142,7 @@ export type ContextBrokerCommand =
   | ContextBrokerSnapshotCommand
   | ContextBrokerPutCapsuleCommand
   | ContextBrokerSelectEvidenceCommand
+  | ContextBrokerFreshEvidenceCommand
   | ContextBrokerReclaimCommand
   | ContextBrokerAcquireLeaseCommand
   | ContextBrokerRenewLeaseCommand
@@ -149,10 +163,11 @@ export interface ContextBrokerSnapshotView {
 
 export const EMPTY_CONTEXT_BROKER_SNAPSHOT: ContextBrokerSnapshotView = { capsules: [], leases: [] };
 
-const CONTEXT_BROKER_USAGE = 'Usage: unified-mpc context-broker snapshot|put-capsule|select-evidence|reclaim|acquire-lease|renew-lease|release-lease|release-leases-by-owner|delegate|complete-delegation --workspace <id> [--json]';
+const CONTEXT_BROKER_USAGE = 'Usage: unified-mpc context-broker snapshot|put-capsule|select-evidence|fresh-evidence|reclaim|acquire-lease|renew-lease|release-lease|release-leases-by-owner|delegate|complete-delegation --workspace <id> [--json]';
 const CONTEXT_BROKER_SNAPSHOT_USAGE = 'Usage: unified-mpc context-broker snapshot --workspace <id> [--json]';
 const CONTEXT_BROKER_PUT_CAPSULE_USAGE = 'Usage: unified-mpc context-broker put-capsule --workspace <id> --file <path> [--json]';
 const CONTEXT_BROKER_SELECT_EVIDENCE_USAGE = 'Usage: unified-mpc context-broker select-evidence --workspace <id> --capsule <id> --file <path> [--json]';
+const CONTEXT_BROKER_FRESH_EVIDENCE_USAGE = 'Usage: unified-mpc context-broker fresh-evidence --workspace <id> --capsule <id> --file <path> [--generation <n>] [--json]';
 const CONTEXT_BROKER_RECLAIM_USAGE = 'Usage: unified-mpc context-broker reclaim --workspace <id> [--capsule <id>]... [--evidence-ref <id>]... [--json]';
 const CONTEXT_BROKER_ACQUIRE_LEASE_USAGE = 'Usage: unified-mpc context-broker acquire-lease --workspace <id> --lease <id> --owner <id> --acquired-at-ms <ms> [--expires-at-ms <ms>] [--capsule <id>]... [--evidence-ref <id>]... [--json]';
 const CONTEXT_BROKER_RENEW_LEASE_USAGE = 'Usage: unified-mpc context-broker renew-lease --workspace <id> --lease <id> --owner <id> --expires-at-ms <ms> [--json]';
@@ -177,6 +192,7 @@ export function parseContextBrokerArgs(args: readonly string[]): Result<ContextB
   if (args[0] === 'snapshot') return parseContextBrokerSnapshotArgs(args);
   if (args[0] === 'put-capsule') return parseContextBrokerPutCapsuleArgs(args);
   if (args[0] === 'select-evidence') return parseContextBrokerSelectEvidenceArgs(args);
+  if (args[0] === 'fresh-evidence') return parseContextBrokerFreshEvidenceArgs(args);
   if (args[0] === 'reclaim') return parseContextBrokerReclaimArgs(args);
   if (args[0] === 'acquire-lease') return parseContextBrokerAcquireLeaseArgs(args);
   if (args[0] === 'renew-lease') return parseContextBrokerRenewLeaseArgs(args);
@@ -389,6 +405,108 @@ export function parseContextBrokerSelectEvidenceCandidates(
   return ok(candidates);
 }
 
+export function parseContextBrokerFreshEvidenceArgs(
+  args: readonly string[],
+): Result<ContextBrokerFreshEvidenceCommand> {
+  if (args[0] !== 'fresh-evidence') {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_FRESH_EVIDENCE_USAGE));
+  }
+
+  let json = false;
+  let workspaceId: string | undefined;
+  let capsuleId: string | undefined;
+  let filePath: string | undefined;
+  let currentExecutionGeneration: number | undefined;
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (argument === '--json') {
+      if (json) return err(appError('INVALID_INPUT', CONTEXT_BROKER_FRESH_EVIDENCE_USAGE));
+      json = true;
+      continue;
+    }
+    if (argument === '--workspace') {
+      if (workspaceId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_FRESH_EVIDENCE_USAGE));
+      const parsed = parseContextBrokerWorkspaceOption(args[index + 1], CONTEXT_BROKER_FRESH_EVIDENCE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      workspaceId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--capsule') {
+      if (capsuleId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_FRESH_EVIDENCE_USAGE));
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_FRESH_EVIDENCE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      capsuleId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--file') {
+      if (filePath !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_FRESH_EVIDENCE_USAGE));
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith('--') || value.length === 0) {
+        return err(appError('INVALID_INPUT', CONTEXT_BROKER_FRESH_EVIDENCE_USAGE));
+      }
+      filePath = value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--generation') {
+      if (currentExecutionGeneration !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_FRESH_EVIDENCE_USAGE));
+      const parsed = parseContextBrokerNonNegativeIntegerOption(args[index + 1], CONTEXT_BROKER_FRESH_EVIDENCE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      currentExecutionGeneration = parsed.value;
+      index += 1;
+      continue;
+    }
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_FRESH_EVIDENCE_USAGE));
+  }
+  if (workspaceId === undefined || capsuleId === undefined || filePath === undefined) {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_FRESH_EVIDENCE_USAGE));
+  }
+  return ok({
+    kind: 'context-broker-fresh-evidence',
+    json,
+    workspaceId,
+    capsuleId,
+    filePath,
+    ...(currentExecutionGeneration === undefined ? {} : { currentExecutionGeneration }),
+  });
+}
+
+/**
+ * Parse one strict JSON object mapping evidence refId to its current source
+ * fingerprint for `context-broker fresh-evidence`. Unknown shapes, empty keys
+ * or non-string values refuse instead of being coerced.
+ */
+export function parseContextBrokerFreshEvidenceFingerprints(
+  text: string,
+): Result<ReadonlyMap<string, string>> {
+  const invalid = (message: string): Result<ReadonlyMap<string, string>> => err(appError('INVALID_INPUT', message));
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text) as unknown;
+  } catch (error) {
+    return invalid(error instanceof Error ? error.message : String(error));
+  }
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return invalid('fingerprint file must be a JSON object');
+  }
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length > MAX_CONTEXT_BROKER_LIST_ITEMS) {
+    return invalid('fingerprint file must contain at most 256 entries');
+  }
+  const fingerprints = new Map<string, string>();
+  for (const [key, value] of entries) {
+    const refId = parseStrictTrimmedString(key, 512);
+    const sourceFingerprint = parseStrictTrimmedString(value, 512);
+    if (refId === undefined) return invalid('fingerprint refId must be non-empty');
+    if (sourceFingerprint === undefined) return invalid(`fingerprint for ${refId} must be a non-empty string`);
+    if (fingerprints.has(refId)) return invalid(`duplicate fingerprint refId: ${refId}`);
+    fingerprints.set(refId, sourceFingerprint);
+  }
+  return ok(fingerprints);
+}
+
 export function parseContextBrokerReclaimArgs(args: readonly string[]): Result<ContextBrokerReclaimCommand> {
   if (args[0] !== 'reclaim') {
     return err(appError('INVALID_INPUT', CONTEXT_BROKER_RECLAIM_USAGE));
@@ -466,6 +584,13 @@ function parseContextBrokerTextOption(value: string | undefined, usage: string):
 
 function parseContextBrokerPositiveIntegerOption(value: string | undefined, usage: string): Result<number> {
   if (value === undefined || !/^[1-9]\d*$/.test(value)) return err(appError('INVALID_INPUT', usage));
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed)) return err(appError('INVALID_INPUT', usage));
+  return ok(parsed);
+}
+
+function parseContextBrokerNonNegativeIntegerOption(value: string | undefined, usage: string): Result<number> {
+  if (value === undefined || !/^(0|[1-9]\d*)$/.test(value)) return err(appError('INVALID_INPUT', usage));
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed)) return err(appError('INVALID_INPUT', usage));
   return ok(parsed);
@@ -1123,6 +1248,32 @@ export function contextBrokerSelectEvidenceJson(receipt: ContextSelectionReceipt
 
 /** A successful selection means the receipt was produced, even when nothing fit the budget. */
 export function contextBrokerSelectEvidenceExitCode(): number {
+  return 0;
+}
+
+/**
+ * Render one freshness verdict: which stored refs still match the current
+ * source fingerprints or execution generation and which were invalidated.
+ */
+export function formatContextBrokerFreshEvidence(result: ContextFreshEvidenceResult): string {
+  const lines = [
+    `context broker fresh evidence capsule ${result.capsuleId}`,
+    `fresh ${result.freshEvidenceRefs.length} stale ${result.staleEvidenceRefIds.length}`,
+    ...result.freshEvidenceRefs.map(
+      (ref) => `  fresh ${ref.refId} ${ref.kind} ${ref.sourceFingerprint}`,
+    ),
+    ...result.staleEvidenceRefIds.map((refId) => `  stale ${refId}`),
+  ];
+  return lines.join('\n');
+}
+
+/** The full freshness result, pretty-printed for operator inspection. */
+export function contextBrokerFreshEvidenceJson(result: ContextFreshEvidenceResult): string {
+  return JSON.stringify(result, null, 2);
+}
+
+/** A successful freshness check means the verdict was produced, even when all refs are stale. */
+export function contextBrokerFreshEvidenceExitCode(): number {
   return 0;
 }
 

@@ -1,6 +1,7 @@
 import {
   ContextBrokerValidationError,
   deriveChildCapsule,
+  freshEvidenceRefs,
   mergeDelegatedResult,
   validateContextCapsule,
   type ContextCapsule,
@@ -513,6 +514,12 @@ export interface DelegatedContextCompletion {
   readonly releasedLeaseCount: number;
 }
 
+export interface ContextFreshEvidenceResult {
+  readonly capsuleId: string;
+  readonly freshEvidenceRefs: readonly EvidenceRef[];
+  readonly staleEvidenceRefIds: readonly string[];
+}
+
 /**
  * Delegated-execution finish step (#143 on-demand lifecycle): validates and
  * merges the bounded result into the parent's evidence set, then releases all
@@ -606,5 +613,39 @@ export class ContextBroker {
     const capsule = this.capsules.get(capsuleId);
     if (capsule === undefined) throw new ContextBrokerValidationError(`capsule ${capsuleId} is not stored`);
     return selectContextCapsuleEvidence(capsule, candidates);
+  }
+
+  /**
+   * Freshness check for one stored capsule: a ref survives only when its
+   * current source fingerprint matches the stored ref and, when a current
+   * execution generation is supplied, the capsule is still on that generation.
+   * Stale refs are reported by id so callers can rebuild or narrow a child
+   * capsule without losing the unaffected refs.
+   */
+  public freshEvidence(
+    capsuleId: string,
+    currentFingerprintByRefId: ReadonlyMap<string, string>,
+    currentExecutionGeneration?: number,
+  ): ContextFreshEvidenceResult {
+    requireId('capsuleId', capsuleId);
+    if (
+      currentExecutionGeneration !== undefined
+      && (!Number.isInteger(currentExecutionGeneration) || currentExecutionGeneration < 0)
+    ) {
+      throw new ContextBrokerValidationError('currentExecutionGeneration must be a non-negative integer');
+    }
+    const capsule = this.capsules.get(capsuleId);
+    if (capsule === undefined) throw new ContextBrokerValidationError(`capsule ${capsuleId} is not stored`);
+    const generationStale = currentExecutionGeneration !== undefined
+      && currentExecutionGeneration !== capsule.executionGeneration;
+    const fresh = generationStale ? [] : freshEvidenceRefs(capsule, currentFingerprintByRefId);
+    const freshIds = new Set(fresh.map((ref) => ref.refId));
+    return {
+      capsuleId,
+      freshEvidenceRefs: fresh,
+      staleEvidenceRefIds: capsule.evidenceRefs
+        .filter((ref) => !freshIds.has(ref.refId))
+        .map((ref) => ref.refId),
+    };
   }
 }

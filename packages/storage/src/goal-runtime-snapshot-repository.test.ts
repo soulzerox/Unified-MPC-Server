@@ -566,4 +566,54 @@ describe('SqliteContextBrokerSnapshotRepository', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('mutates durable broker state atomically and rolls back failed callbacks', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'unified-mpc-broker-mutate-'));
+    const filename = path.join(root, 'state.sqlite');
+    try {
+      const database = new SqliteDatabase(filename);
+      const workspaces = new SqliteWorkspaceRepository(database);
+      for (const workspaceId of ['ws-1', 'ws-2']) {
+        await workspaces.insert({
+          id: workspaceId,
+          displayName: workspaceId,
+          rootPath: path.join(root, workspaceId),
+          realRootPath: path.join(root, workspaceId),
+          createdAt: now,
+        });
+      }
+      const repository = new SqliteContextBrokerSnapshotRepository(database);
+      repository.mutate('ws-1', (broker) => broker.capsules.put(brokerCapsule('ws-1', 'cap-1')));
+      const child = repository.mutate('ws-1', (broker) => broker.delegate('cap-1', {
+        capsuleId: 'cap-2',
+        delegationId: 'del-1',
+        objective: 'review child work',
+        authorityActions: ['read'],
+        evidenceRefIds: ['evidence-cap-1'],
+        tokenBudget: 400,
+      }));
+      expect(child.parentCapsuleId).toBe('cap-1');
+      repository.mutate('ws-1', (broker) => broker.leases.acquire(brokerLease('lease-1', 'ws-1', 'cap-1')));
+      expect(() => repository.mutate('ws-1', (broker) => {
+        broker.capsules.put(brokerCapsule('ws-1', 'cap-rolled-back'));
+        broker.leases.acquire(brokerLease('lease-rolled-back', 'ws-1', 'cap-rolled-back'));
+        throw new Error('boom');
+      })).toThrow('boom');
+      expect(repository.mutate('ws-2', (broker) => broker.capsules.put(brokerCapsule('ws-2', 'cap-b'))).capsuleId).toBe('cap-b');
+      database.close();
+
+      const reopened = new SqliteDatabase(filename);
+      try {
+        const restored = new SqliteContextBrokerSnapshotRepository(reopened);
+        const broker = restored.load('ws-1');
+        expect(broker?.capsules.list().map((capsule) => capsule.capsuleId)).toEqual(['cap-1', 'cap-2']);
+        expect(broker?.leases.list().map((lease) => lease.leaseId)).toEqual(['lease-1']);
+        expect(restored.load('ws-2')?.capsules.list().map((capsule) => capsule.capsuleId)).toEqual(['cap-b']);
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

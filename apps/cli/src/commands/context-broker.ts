@@ -4,6 +4,7 @@ import {
   ok,
   parseContextCapsule,
   serializeContextCapsule,
+  type ContextBrokerReclaimResult,
   type ContextCapsule,
   type ContextLease,
   type Result,
@@ -28,7 +29,22 @@ export interface ContextBrokerPutCapsuleCommand {
   readonly filePath: string;
 }
 
-export type ContextBrokerCommand = ContextBrokerSnapshotCommand | ContextBrokerPutCapsuleCommand;
+export interface ContextBrokerReclaimCommand {
+  readonly kind: 'context-broker-reclaim';
+  /** Print the full reclaim result instead of the operator lines. */
+  readonly json: boolean;
+  /** Canonical workspace UUID whose broker is reclaimed. */
+  readonly workspaceId: string;
+  /** Candidate capsule ids to reclaim when not lease-pinned. */
+  readonly capsuleIds: readonly string[];
+  /** Candidate evidence ref ids to report when not lease-pinned. */
+  readonly evidenceRefIds: readonly string[];
+}
+
+export type ContextBrokerCommand =
+  | ContextBrokerSnapshotCommand
+  | ContextBrokerPutCapsuleCommand
+  | ContextBrokerReclaimCommand;
 
 /**
  * What one workspace's persisted broker holds. `null` persistence means the
@@ -42,13 +58,16 @@ export interface ContextBrokerSnapshotView {
 
 export const EMPTY_CONTEXT_BROKER_SNAPSHOT: ContextBrokerSnapshotView = { capsules: [], leases: [] };
 
-const CONTEXT_BROKER_USAGE = 'Usage: unified-mpc context-broker snapshot|put-capsule --workspace <id> [--json]';
+const CONTEXT_BROKER_USAGE = 'Usage: unified-mpc context-broker snapshot|put-capsule|reclaim --workspace <id> [--json]';
 const CONTEXT_BROKER_SNAPSHOT_USAGE = 'Usage: unified-mpc context-broker snapshot --workspace <id> [--json]';
 const CONTEXT_BROKER_PUT_CAPSULE_USAGE = 'Usage: unified-mpc context-broker put-capsule --workspace <id> --file <path> [--json]';
+const CONTEXT_BROKER_RECLAIM_USAGE = 'Usage: unified-mpc context-broker reclaim --workspace <id> [--capsule <id>]... [--evidence-ref <id>]... [--json]';
+const MAX_CONTEXT_BROKER_RECLAIM_IDS = 256;
 
 export function parseContextBrokerArgs(args: readonly string[]): Result<ContextBrokerCommand> {
   if (args[0] === 'snapshot') return parseContextBrokerSnapshotArgs(args);
   if (args[0] === 'put-capsule') return parseContextBrokerPutCapsuleArgs(args);
+  if (args[0] === 'reclaim') return parseContextBrokerReclaimArgs(args);
   return err(appError('INVALID_INPUT', CONTEXT_BROKER_USAGE));
 }
 
@@ -150,6 +169,53 @@ export function parseContextBrokerPrimaryCapsule(text: string, workspaceId: stri
   }
 }
 
+export function parseContextBrokerReclaimArgs(args: readonly string[]): Result<ContextBrokerReclaimCommand> {
+  if (args[0] !== 'reclaim') {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_RECLAIM_USAGE));
+  }
+
+  let json = false;
+  let workspaceId: string | undefined;
+  const capsuleIds: string[] = [];
+  const evidenceRefIds: string[] = [];
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (argument === '--json') {
+      if (json) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RECLAIM_USAGE));
+      json = true;
+      continue;
+    }
+    if (argument === '--workspace') {
+      if (workspaceId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RECLAIM_USAGE));
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith('--')) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RECLAIM_USAGE));
+      const parsed = parseCanonicalWorkspaceId(value);
+      if (!parsed.ok) return err(parsed.error);
+      workspaceId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--capsule' || argument === '--evidence-ref') {
+      const source = argument === '--capsule' ? capsuleIds : evidenceRefIds;
+      if (source.length >= MAX_CONTEXT_BROKER_RECLAIM_IDS) {
+        return err(appError('INVALID_INPUT', CONTEXT_BROKER_RECLAIM_USAGE));
+      }
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith('--')) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RECLAIM_USAGE));
+      const id = value.trim();
+      if (id.length === 0 || id.length > 512) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RECLAIM_USAGE));
+      source.push(id);
+      index += 1;
+      continue;
+    }
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_RECLAIM_USAGE));
+  }
+  if (workspaceId === undefined || (capsuleIds.length === 0 && evidenceRefIds.length === 0)) {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_RECLAIM_USAGE));
+  }
+  return ok({ kind: 'context-broker-reclaim', json, workspaceId, capsuleIds, evidenceRefIds });
+}
+
 function iso(ms: number): string {
   return new Date(ms).toISOString();
 }
@@ -223,5 +289,37 @@ export function contextBrokerPutCapsuleJson(capsule: ContextCapsule): string {
 
 /** A successful put means the capsule is durably persisted. */
 export function contextBrokerPutCapsuleExitCode(): number {
+  return 0;
+}
+
+/**
+ * Render one pin-aware reclaim outcome (#143): what the plan allows, what the
+ * store actually removed, and which candidates a live lease blocked.
+ */
+export function formatContextBrokerReclaim(result: ContextBrokerReclaimResult, workspaceId: string): string {
+  const { plan } = result;
+  const blocked = [...plan.blockedCapsules, ...plan.blockedEvidenceRefs];
+  const lines = [
+    `context broker reclaim ${workspaceId}`,
+    `removed capsules ${result.removedCapsuleIds.length}`,
+    ...result.removedCapsuleIds.map((capsuleId) => `  removed capsule ${capsuleId}`),
+    `removed leases ${result.removedLeaseCount}`,
+    `reclaimable capsules ${plan.reclaimableCapsuleIds.length}`,
+    ...plan.reclaimableCapsuleIds.map((capsuleId) => `  reclaimable capsule ${capsuleId}`),
+    `reclaimable evidence refs ${plan.reclaimableEvidenceRefIds.length}`,
+    ...plan.reclaimableEvidenceRefIds.map((refId) => `  reclaimable evidence-ref ${refId}`),
+    `blocked ${blocked.length}`,
+    ...blocked.map((entry) => `  blocked ${entry.kind} ${entry.id} ${entry.reason} leases ${entry.leaseIds.join(',')}`),
+  ];
+  return lines.join('\n');
+}
+
+/** The full reclaim result, pretty-printed for operator inspection. */
+export function contextBrokerReclaimJson(result: ContextBrokerReclaimResult): string {
+  return JSON.stringify(result, null, 2);
+}
+
+/** A successful reclaim means the store mutation completed, even when nothing was removed. */
+export function contextBrokerReclaimExitCode(): number {
   return 0;
 }

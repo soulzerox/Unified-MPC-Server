@@ -1734,6 +1734,42 @@ stored capsule cap_root workspace 9628fc78-f52f-428e-b358-bbfb66037150 tokens 80
 - Exit `0` when the capsule is stored, `1` for file, validation or store
   failures, `2` for a usage error.
 
+### `unified-mpc context-broker reclaim --workspace <id> [--capsule <id>]... [--evidence-ref <id>]... [--json]`
+
+Pin-aware reclaim of one workspace's Agent Context Broker: applies the reclaim
+plan at the server clock, removes only reclaimable candidate capsules that are
+actually stored, and prunes expired leases from the registry. Candidate
+capsules and evidence refs pinned by an active lease are reported blocked and
+are left untouched.
+
+```bash
+$ unified-mpc context-broker reclaim --workspace 9628fc78-f52f-428e-b358-bbfb66037150 --capsule cap_old
+context broker reclaim 9628fc78-f52f-428e-b358-bbfb66037150
+removed capsules 1
+  removed capsule cap_old
+removed leases 0
+reclaimable capsules 1
+  reclaimable capsule cap_old
+reclaimable evidence refs 0
+blocked 0
+```
+
+- `--capsule` and `--evidence-ref` are repeatable and each accepts up to 256
+  ids (1–512 characters after trimming). At least one candidate is required;
+  both `--workspace` and the candidate ids are required before any mutation
+  runs.
+- The workspace must be the canonical UUID; a name or path is a usage error.
+- Only candidates passed explicitly are considered. An unknown or non-stored
+  capsule id stays in the reclaimable plan but is absent from
+  `removed capsules`.
+- Blocked lines name the candidate kind, id, `pinned-by-lease` reason and the
+  comma-separated lease ids holding the pin. Reclaim uses the server clock, not
+  a caller timestamp, to decide which leases are active and which have expired.
+- `--json` prints the full result (`plan`, `removedCapsuleIds`,
+  `removedLeaseCount`) instead of the operator lines.
+- Exit `0` when the reclaim completes (including when nothing was removable),
+  `1` for validation or store failures, `2` for a usage error.
+
 ---
 
 ## 14. Exit Code Contract

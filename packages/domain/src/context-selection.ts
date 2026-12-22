@@ -1,4 +1,9 @@
-import type { EvidenceRef } from './context-capsule.js';
+import {
+  sameEvidenceRef,
+  validateContextCapsule,
+  type ContextCapsule,
+  type EvidenceRef,
+} from './context-capsule.js';
 
 /**
  * Deterministic context candidate selection (#132, phase 1): the
@@ -92,6 +97,30 @@ export function selectContextCandidates(
   }
 
   return { selected, omitted, totalTokens, budget, overBudget: totalTokens > budget };
+}
+
+/**
+ * Capsule-scoped selection (#143 / #132 wiring): validates the capsule and
+ * requires every candidate to name an evidence ref exactly present in it, then
+ * selects within the capsule's token budget. Foreign or mutated candidates
+ * refuse instead of silently entering another capsule's packet.
+ */
+export function selectContextCapsuleEvidence(
+  capsule: ContextCapsule,
+  candidates: readonly ContextCandidate[],
+): ContextSelectionReceipt {
+  validateContextCapsule(capsule);
+  const refsById = new Map(capsule.evidenceRefs.map((ref) => [ref.refId, ref]));
+  for (const candidate of candidates) {
+    const capsuleRef = refsById.get(candidate.ref.refId);
+    if (capsuleRef === undefined) {
+      throw new TypeError(`candidate ${candidate.ref.refId} is not in capsule ${capsule.capsuleId}`);
+    }
+    if (!sameEvidenceRef(capsuleRef, candidate.ref)) {
+      throw new TypeError(`candidate ${candidate.ref.refId} does not match capsule evidence`);
+    }
+  }
+  return selectContextCandidates(candidates, capsule.tokenBudget);
 }
 
 function density(candidate: ContextCandidate): number {

@@ -5,6 +5,7 @@ import {
   createApprovalOperatorCredential,
   ok,
   serializeApprovalOperatorCredential,
+  type ContextCapsule,
   type Result,
 } from '@unified-mpc/domain';
 import type { DoctorReport } from '@unified-mpc/application';
@@ -97,6 +98,7 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc publish-credential revoke(?:\s|$)/, kind: 'publish-credential-revoke', dispatch: 'publishCredential' },
   { pattern: /^unified-mpc publish-credential status(?:\s|$)/, kind: 'publish-credential-status', dispatch: 'publishCredential' },
   { pattern: /^unified-mpc context-broker snapshot(?:\s|$)/, kind: 'context-broker-snapshot', dispatch: 'contextBrokerSnapshot' },
+  { pattern: /^unified-mpc context-broker put-capsule(?:\s|$)/, kind: 'context-broker-put-capsule', dispatch: 'contextBrokerPutCapsule' },
   { pattern: /^unified-mpc storage recover(?:\s|$)/, kind: 'storage-recover', dispatch: 'storageRecover' },
   { pattern: /^unified-mpc storage metrics(?:\s|$)/, kind: 'storage-metrics', dispatch: 'storageMetrics' },
   { pattern: /^unified-mpc index revision advance(?:\s|$)/, kind: 'index-revision-advance', dispatch: 'indexRevisionAdvance' },
@@ -582,6 +584,23 @@ function replayDependencies(calls: string[]): CliDependencies {
     contextBrokerSnapshot: async (): Promise<ContextBrokerSnapshotView> => {
       calls.push('contextBrokerSnapshot');
       return { capsules: [], leases: [] };
+    },
+    contextBrokerPutCapsule: async (): Promise<ContextCapsule> => {
+      calls.push('contextBrokerPutCapsule');
+      return {
+        capsuleId: 'cap_root',
+        schemaVersion: 1,
+        audience: 'primary',
+        projectId: 'project_1',
+        workspaceId: '9628fc78-f52f-428e-b358-bbfb66037150',
+        executionGeneration: 1,
+        delegationDepth: 0,
+        objective: 'Trace the failing close gate',
+        constraints: ['no force push'],
+        authorityActions: ['read'],
+        evidenceRefs: [],
+        tokenBudget: 8000,
+      };
     },
   };
 }

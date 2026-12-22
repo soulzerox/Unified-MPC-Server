@@ -14,6 +14,7 @@ import {
   serializeApprovalOperatorCredential,
   evaluateApprovalOperatorSecret,
   type ApprovalOperatorCredential,
+  type ContextCapsule,
   type GoalRuntimeProjection,
   type Result,
 } from '@unified-mpc/domain';
@@ -217,12 +218,16 @@ import {
   type IndexGcStatusCommand,
 } from './commands/index-gc-status.js';
 import {
+  contextBrokerPutCapsuleExitCode,
+  contextBrokerPutCapsuleJson,
   contextBrokerSnapshotExitCode,
   contextBrokerSnapshotJson,
   EMPTY_CONTEXT_BROKER_SNAPSHOT,
+  formatContextBrokerPutCapsule,
   formatContextBrokerSnapshot,
-  parseContextBrokerSnapshotArgs,
-  type ContextBrokerSnapshotCommand,
+  parseContextBrokerArgs,
+  parseContextBrokerPrimaryCapsule,
+  type ContextBrokerCommand,
   type ContextBrokerSnapshotView,
 } from './commands/context-broker.js';
 import {
@@ -335,7 +340,7 @@ export type CliCommand =
   | IndexMaintenanceCommand
   | IndexGcExpireCommand
   | IndexGcStatusCommand
-  | ContextBrokerSnapshotCommand
+  | ContextBrokerCommand
   | IndexStatusCommand
   | IndexJobListCommand
   | IndexSpaceCommand
@@ -466,6 +471,7 @@ export interface CliDependencies {
   }): Promise<GcExpireReport>;
   indexGcStatus?(): Promise<GcStatusReport>;
   contextBrokerSnapshot?(workspaceId: string): Promise<ContextBrokerSnapshotView>;
+  contextBrokerPutCapsule?(workspaceId: string, filePath: string): Promise<ContextCapsule>;
   publishCredential?(
     command: PublishCredentialCommand,
     write: (text: string) => void,
@@ -568,7 +574,7 @@ export function parseCliArgs(args: readonly string[]): Result<CliCommand> {
     return err(appError('INVALID_INPUT', 'Usage: unified-mpc index status|space|revision|gc|maintenance|repair ...'));
   }
   if (args[0] === 'publish-credential') return parsePublishCredentialArgs(args.slice(1));
-  if (args[0] === 'context-broker') return parseContextBrokerSnapshotArgs(args.slice(1));
+  if (args[0] === 'context-broker') return parseContextBrokerArgs(args.slice(1));
   if (args[0] === 'skill') return parseSkillAuditArgs(args.slice(1));
   if (args[0] === 'web') return parseWebArgs(args.slice(1));
   if (args[0] === 'gate') return parseGateArgs(args.slice(1));
@@ -640,6 +646,8 @@ Commands:
                                          Serve the local approval broker transport until interrupted
   context-broker snapshot --workspace <id> [--json]
                                          Show one workspace's persisted capsules and leases without mutating them
+  context-broker put-capsule --workspace <id> --file <path> [--json]
+                                         Store one root primary capsule from a JSON file
   tools list                             List available downstream MCP tools
   tools call <tool> <args-json>          Call a downstream MCP tool headlessly
   gate check --phase close --workspace <id> [--goal <id>] [--worktree <path>]...
@@ -874,6 +882,25 @@ Commands:
           ? contextBrokerSnapshotJson(view)
           : formatContextBrokerSnapshot(view, parsed.value.workspaceId));
         return contextBrokerSnapshotExitCode();
+      } catch (error) {
+        writeError(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+    case 'context-broker-put-capsule': {
+      if (dependencies.contextBrokerPutCapsule === undefined) {
+        writeError('Context broker service is not available');
+        return 1;
+      }
+      try {
+        const capsule = await dependencies.contextBrokerPutCapsule(
+          parsed.value.workspaceId,
+          parsed.value.filePath,
+        );
+        write(parsed.value.json
+          ? contextBrokerPutCapsuleJson(capsule)
+          : formatContextBrokerPutCapsule(capsule));
+        return contextBrokerPutCapsuleExitCode();
       } catch (error) {
         writeError(error instanceof Error ? error.message : String(error));
         return 1;
@@ -2465,6 +2492,13 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       ).load(workspaceId);
       if (broker === null) return EMPTY_CONTEXT_BROKER_SNAPSHOT;
       return { capsules: broker.capsules.list(), leases: broker.leases.list() };
+    },
+    contextBrokerPutCapsule: async (workspaceId: string, filePath: string): Promise<ContextCapsule> => {
+      const parsed = parseContextBrokerPrimaryCapsule(fs.readFileSync(filePath, 'utf8'), workspaceId);
+      if (!parsed.ok) throw new Error(parsed.error.message);
+      return new ContextBrokerService(
+        new SqliteContextBrokerSnapshotRepository(getWorkspaceState().database),
+      ).putCapsule(workspaceId, parsed.value);
     },
     publishCredential: async (
       command: PublishCredentialCommand,

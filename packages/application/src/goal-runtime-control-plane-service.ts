@@ -8,6 +8,7 @@ import {
   type ContextBrokerSnapshotOptions,
   type ContextCandidate,
   type ContextCapsule,
+  type ContextFreshEvidenceResult,
   type ContextLease,
   type ContextReclaimCandidates,
   type ContextSelectionReceipt,
@@ -1462,5 +1463,16 @@ export class ContextBrokerService {
     const broker = this.load(workspaceId);
     if (broker === null) throw new ContextBrokerValidationError(`context broker for workspace ${workspaceId} is not persisted`);
     return broker.selectEvidence(capsuleId, candidates);
+  }
+
+  public freshEvidence(
+    workspaceId: string,
+    capsuleId: string,
+    currentFingerprintByRefId: ReadonlyMap<string, string>,
+    currentExecutionGeneration?: number,
+  ): ContextFreshEvidenceResult {
+    const broker = this.load(workspaceId);
+    if (broker === null) throw new ContextBrokerValidationError(`context broker for workspace ${workspaceId} is not persisted`);
+    return broker.freshEvidence(capsuleId, currentFingerprintByRefId, currentExecutionGeneration);
   }
 }

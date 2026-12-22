@@ -1778,6 +1778,39 @@ omitted 0
 - Exit `0` when the receipt is produced, `1` for file, validation, missing
   capsule or foreign-candidate failures, `2` for a usage error.
 
+### `unified-mpc context-broker fresh-evidence --workspace <id> --capsule <id> --file <path> [--generation <n>] [--json]`
+
+Reports which evidence refs of one stored Agent Context Broker capsule are
+still fresh against the current source fingerprints (and optional execution
+generation), without mutating the capsule. Refs whose fingerprint differs or
+that are missing from the file are reported stale by id; a generation mismatch
+marks every stored ref stale.
+
+```json
+{
+  "ev_1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ev_2": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}
+```
+
+```bash
+$ unified-mpc context-broker fresh-evidence --workspace 9628fc78-f52f-428e-b358-bbfb66037150 --capsule cap_root --file fingerprints.json --generation 1
+context broker fresh evidence capsule cap_root
+fresh 1 stale 1
+  fresh ev_1 structural aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  stale ev_2
+```
+
+- `--file` must parse as one strict JSON object of at most 256 entries mapping
+  evidence `refId` to a non-empty `sourceFingerprint` string.
+- `--generation` is an optional non-negative integer. When supplied and not
+  equal to the stored capsule's `executionGeneration`, every stored ref is
+  reported stale.
+- `--json` prints the full `{ capsuleId, freshEvidenceRefs, staleEvidenceRefIds }`
+  result instead of the operator lines.
+- Exit `0` when the verdict is produced, `1` for file, validation, missing
+  capsule or foreign-fingerprint failures, `2` for a usage error.
+
 ### `unified-mpc context-broker reclaim --workspace <id> [--capsule <id>]... [--evidence-ref <id>]... [--json]`
 
 Pin-aware reclaim of one workspace's Agent Context Broker: applies the reclaim

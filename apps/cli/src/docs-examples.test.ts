@@ -7,6 +7,7 @@ import {
   serializeApprovalOperatorCredential,
   type ContextBrokerReclaimResult,
   type ContextCapsule,
+  type ContextFreshEvidenceResult,
   type ContextLease,
   type ContextSelectionReceipt,
   type DelegatedContextCompletion,
@@ -104,6 +105,7 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc context-broker snapshot(?:\s|$)/, kind: 'context-broker-snapshot', dispatch: 'contextBrokerSnapshot' },
   { pattern: /^unified-mpc context-broker put-capsule(?:\s|$)/, kind: 'context-broker-put-capsule', dispatch: 'contextBrokerPutCapsule' },
   { pattern: /^unified-mpc context-broker select-evidence(?:\s|$)/, kind: 'context-broker-select-evidence', dispatch: 'contextBrokerSelectEvidence' },
+  { pattern: /^unified-mpc context-broker fresh-evidence(?:\s|$)/, kind: 'context-broker-fresh-evidence', dispatch: 'contextBrokerFreshEvidence' },
   { pattern: /^unified-mpc context-broker reclaim(?:\s|$)/, kind: 'context-broker-reclaim', dispatch: 'contextBrokerReclaim' },
   { pattern: /^unified-mpc context-broker acquire-lease(?:\s|$)/, kind: 'context-broker-acquire-lease', dispatch: 'contextBrokerAcquireLease' },
   { pattern: /^unified-mpc context-broker renew-lease(?:\s|$)/, kind: 'context-broker-renew-lease', dispatch: 'contextBrokerRenewLease' },
@@ -631,6 +633,19 @@ function replayDependencies(calls: string[]): CliDependencies {
         totalTokens: 100,
         budget: 2000,
         overBudget: false,
+      };
+    },
+    contextBrokerFreshEvidence: async (): Promise<ContextFreshEvidenceResult> => {
+      calls.push('contextBrokerFreshEvidence');
+      return {
+        capsuleId: 'cap_root',
+        freshEvidenceRefs: [{
+          refId: 'ev_1',
+          kind: 'structural',
+          workspaceId: '9628fc78-f52f-428e-b358-bbfb66037150',
+          sourceFingerprint: 'a'.repeat(64),
+        }],
+        staleEvidenceRefIds: ['ev_2'],
       };
     },
     contextBrokerReclaim: async (): Promise<ContextBrokerReclaimResult> => {

@@ -74,6 +74,121 @@ describe('context_broker_snapshot tool', () => {
   });
 });
 
+describe('context broker capsule lifecycle tools', () => {
+  const capsuleInput = {
+    capsuleId: 'cap-1',
+    schemaVersion: 1,
+    audience: 'primary',
+    projectId: 'proj-1',
+    executionGeneration: 1,
+    delegationDepth: 0,
+    objective: 'smoke objective',
+    constraints: [],
+    authorityActions: ['read'],
+    evidenceRefs: [],
+    tokenBudget: 1000,
+  };
+  const childInput = {
+    capsuleId: 'cap-2',
+    delegationId: 'del-1',
+    objective: 'child objective',
+    authorityActions: ['read'],
+    evidenceRefIds: [],
+    tokenBudget: 500,
+  };
+
+  it('puts a capsule, delegates a narrowed child, and merges the bounded result while releasing owner leases', async () => {
+    const services = createRuntimeSuccessServices([]);
+    const registry = registryFor(services);
+    const now = Date.now();
+
+    const put = await runTool(registry, 'context_broker_put_capsule', { workspaceId, capsule: capsuleInput });
+    expect(put).toMatchObject({ ok: true, value: { capsuleId: 'cap-1', workspaceId } });
+
+    const child = await runTool(registry, 'context_broker_delegate', { workspaceId, parentCapsuleId: 'cap-1', child: childInput });
+    expect(child).toMatchObject({ ok: true, value: { capsuleId: 'cap-2', parentCapsuleId: 'cap-1', audience: 'delegated' } });
+
+    await runTool(registry, 'context_broker_acquire_lease', {
+      workspaceId,
+      lease: {
+        leaseId: 'lease-1', ownerId: 'owner-1', acquiredAtMs: now, expiresAtMs: now + 60_000,
+        capsuleIds: ['cap-1'], evidenceRefIds: [],
+      },
+    });
+    const completed = await runTool(registry, 'context_broker_complete_delegation', {
+      workspaceId,
+      parentCapsuleId: 'cap-1',
+      childCapsuleId: 'cap-2',
+      ownerId: 'owner-1',
+      result: {
+        delegationId: 'del-1',
+        status: 'completed',
+        summary: 'done',
+        evidenceRefs: [{ refId: 'ev-1', kind: 'test', workspaceId, sourceFingerprint: 'sha256:1' }],
+        blockers: [],
+      },
+    });
+    expect(completed).toMatchObject({
+      ok: true,
+      value: {
+        mergedEvidenceRefs: [{ refId: 'ev-1' }],
+        releasedLeaseCount: 1,
+      },
+    });
+    const stored = await snapshot(registry);
+    expect(stored).toMatchObject({ ok: true, value: { capsules: [{ capsuleId: 'cap-1' }, { capsuleId: 'cap-2' }], leases: [] } });
+  });
+
+  it('refuses delegated capsules on put and bounded list overflow at schema validation', () => {
+    const registry = registryFor(createRuntimeSuccessServices([]));
+    const tool = registry.listAll().find((candidate) => candidate.name === 'context_broker_put_capsule');
+    expect(tool).toBeDefined();
+    if (tool === undefined) return;
+    expect(tool.parse({ workspaceId, capsule: { ...capsuleInput, audience: 'delegated' } })).toMatchObject({ ok: false });
+    expect(tool.parse({ workspaceId, capsule: { ...capsuleInput, delegationDepth: 1 } })).toMatchObject({ ok: false });
+    expect(tool.parse({
+      workspaceId,
+      capsule: { ...capsuleInput, constraints: Array.from({ length: 257 }, (_, index) => `c-${index}`) },
+    })).toMatchObject({ ok: false });
+  });
+
+  it('returns INVALID_INPUT for conflicting capsule content and broadening delegation', async () => {
+    const services = createRuntimeSuccessServices([]);
+    const registry = registryFor(services);
+    await runTool(registry, 'context_broker_put_capsule', { workspaceId, capsule: capsuleInput });
+    const conflict = await runTool(registry, 'context_broker_put_capsule', {
+      workspaceId,
+      capsule: { ...capsuleInput, objective: 'different objective' },
+    });
+    expect(conflict).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+    const broadening = await runTool(registry, 'context_broker_delegate', {
+      workspaceId,
+      parentCapsuleId: 'cap-1',
+      child: { ...childInput, authorityActions: ['edit'] },
+    });
+    expect(broadening).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('fails closed when the context broker service is unavailable', async () => {
+    const { contextBroker: _omitted, ...services } = createRuntimeSuccessServices([]);
+    const registry = registryFor(services);
+    for (const [name, input] of [
+      ['context_broker_put_capsule', { workspaceId, capsule: capsuleInput }],
+      ['context_broker_delegate', { workspaceId, parentCapsuleId: 'cap-1', child: childInput }],
+      ['context_broker_complete_delegation', {
+        workspaceId,
+        parentCapsuleId: 'cap-1',
+        childCapsuleId: 'cap-2',
+        ownerId: 'owner-1',
+        result: { delegationId: 'del-1', status: 'completed', summary: 'done', evidenceRefs: [], blockers: [] },
+      }],
+    ] as const) {
+      await expect(runTool(registry, name, input)).resolves.toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
+    }
+  });
+});
+
 describe('context broker lease lifecycle tools', () => {
   it('acquires, renews, releases one lease and releases all leases for one owner', async () => {
     const services = createRuntimeSuccessServices([]);

@@ -337,6 +337,68 @@ export const contextBrokerReleaseLeasesByOwnerSchema = z.object({
   workspaceId: workspaceIdSchema,
   ownerId: contextBrokerIdSchema,
 }).strict();
+const MAX_CONTEXT_BROKER_LIST_ITEMS = 256;
+const MAX_CONTEXT_BROKER_TEXT_LENGTH = 4_096;
+const contextBrokerAuthorityActionSchema = z.enum([
+  'read', 'edit', 'execute', 'network', 'install', 'uninstall',
+  'publish', 'merge', 'delete', 'use_secret',
+]);
+const contextBrokerEvidenceRefSchema = z.object({
+  refId: contextBrokerIdSchema,
+  kind: z.enum(['structural', 'semantic', 'diff', 'test', 'build', 'doc', 'decision', 'checkpoint']),
+  workspaceId: workspaceIdSchema,
+  sourceFingerprint: contextBrokerIdSchema,
+  restricted: z.boolean().optional(),
+}).strict();
+/**
+ * Root primary capsules only: delegated capsules are always derived by
+ * `context_broker_delegate` so narrowing, restricted-evidence refusal and
+ * the depth cap cannot be bypassed by a direct put.
+ */
+const contextBrokerCapsuleSchema = z.object({
+  capsuleId: contextBrokerIdSchema,
+  schemaVersion: z.literal(1),
+  audience: z.literal('primary'),
+  projectId: contextBrokerIdSchema,
+  goalId: contextBrokerIdSchema.optional(),
+  executionGeneration: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  delegationDepth: z.literal(0).default(0),
+  objective: z.string().trim().min(1).max(MAX_CONTEXT_BROKER_TEXT_LENGTH),
+  constraints: z.array(z.string().max(MAX_CONTEXT_BROKER_TEXT_LENGTH)).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
+  authorityActions: z.array(contextBrokerAuthorityActionSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
+  evidenceRefs: z.array(contextBrokerEvidenceRefSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
+  tokenBudget: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+}).strict();
+export const contextBrokerPutCapsuleSchema = z.object({
+  workspaceId: workspaceIdSchema,
+  capsule: contextBrokerCapsuleSchema,
+}).strict();
+export const contextBrokerDelegateSchema = z.object({
+  workspaceId: workspaceIdSchema,
+  parentCapsuleId: contextBrokerIdSchema,
+  child: z.object({
+    capsuleId: contextBrokerIdSchema,
+    delegationId: contextBrokerIdSchema,
+    objective: z.string().trim().min(1).max(MAX_CONTEXT_BROKER_TEXT_LENGTH),
+    authorityActions: z.array(contextBrokerAuthorityActionSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
+    evidenceRefIds: z.array(contextBrokerIdSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
+    tokenBudget: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  }).strict(),
+}).strict();
+export const contextBrokerCompleteDelegationSchema = z.object({
+  workspaceId: workspaceIdSchema,
+  parentCapsuleId: contextBrokerIdSchema,
+  childCapsuleId: contextBrokerIdSchema,
+  ownerId: contextBrokerIdSchema,
+  result: z.object({
+    delegationId: contextBrokerIdSchema,
+    status: z.enum(['completed', 'blocked', 'failed']),
+    summary: z.string().trim().min(1).max(MAX_CONTEXT_BROKER_TEXT_LENGTH),
+    evidenceRefs: z.array(contextBrokerEvidenceRefSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
+    changedRevision: contextBrokerIdSchema.optional(),
+    blockers: z.array(z.string().max(MAX_CONTEXT_BROKER_TEXT_LENGTH)).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
+  }).strict(),
+}).strict();
 export const searchAllSchema = z.object({
   query: z.string().trim().min(1).max(32_768),
   workspaceId: optionalWorkspaceIdSchema,

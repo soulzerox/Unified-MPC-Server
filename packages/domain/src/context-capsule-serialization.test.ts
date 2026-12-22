@@ -4,12 +4,18 @@ import {
   type ContextCapsule,
   type EvidenceRef,
 } from './context-capsule.js';
-import { ContextCapsuleStore, ContextLeaseRegistry, type ContextLease } from './context-capsule-store.js';
+import {
+  ContextBroker,
+  ContextCapsuleStore,
+  ContextLeaseRegistry,
+  type ContextLease,
+} from './context-capsule-store.js';
 import {
   parseContextBrokerSnapshot,
   parseContextCapsule,
   parseContextCapsuleStore,
   parseContextLeaseRegistry,
+  restoreContextBroker,
   serializeContextBrokerSnapshot,
   serializeContextCapsule,
   serializeContextCapsuleStore,
@@ -317,5 +323,40 @@ describe('context broker snapshot serialization (#143 atomic restart rebuild)', 
     const bigger = serializeContextBrokerSnapshot({ capsules, leases });
     expect(() => parseContextBrokerSnapshot(bigger, { capsules: { maxCapsules: 1 } })).toThrow(/exceeds/);
     expect(() => parseContextBrokerSnapshot(bigger, { leases: { maxLeases: 1 } })).toThrow(/exceeds/);
+  });
+
+  it('restores a live broker that can continue delegation and selection', () => {
+    const broker = new ContextBroker();
+    broker.capsules.put(parent);
+    broker.delegate('cap-parent', {
+      capsuleId: 'cap-child',
+      delegationId: 'del-cap-child',
+      objective: 'review the diff',
+      authorityActions: ['read'],
+      evidenceRefIds: ['e1'],
+      tokenBudget: 6000,
+    });
+    broker.leases.acquire(lease('lease-active', { capsuleIds: ['cap-child'], evidenceRefIds: ['e1'] }));
+    broker.leases.acquire(lease('lease-expired', {
+      acquiredAtMs: 500,
+      expiresAtMs: 900,
+      capsuleIds: ['cap-parent'],
+      evidenceRefIds: ['e2'],
+    }));
+    const text = serializeContextBrokerSnapshot(broker);
+    const restored = restoreContextBroker(text);
+    expect(restored).toBeInstanceOf(ContextBroker);
+    expect(restored).not.toBe(broker);
+    expect(serializeContextBrokerSnapshot(restored)).toBe(text);
+    expect(restored.capsules.lineage('cap-child')?.map((c) => c.capsuleId)).toEqual(['cap-parent', 'cap-child']);
+    expect(restored.selectEvidence('cap-child', [{ ref: ref('e1'), tokenCost: 100, score: 1 }]).selected)
+      .toHaveLength(1);
+    expect(restored.reclaim({ capsuleIds: ['cap-parent'], evidenceRefIds: [] }, 1_000))
+      .toMatchObject({ removedCapsuleIds: ['cap-parent'], removedLeaseCount: 1 });
+    expect(() => restoreContextBroker('{nope')).toThrow();
+    expect(() => restoreContextBroker(text, { capsules: { maxCapsules: 1 } })).toThrow(/exceeds/);
+    const injected = new ContextBroker({ capsules: broker.capsules, leases: broker.leases });
+    expect(injected.capsules).toBe(broker.capsules);
+    expect(injected.leases).toBe(broker.leases);
   });
 });

@@ -9,6 +9,7 @@ import {
   ContextLeaseRegistry,
   MAX_CONTEXT_CAPSULES,
   MAX_CONTEXT_LEASES,
+  completeDelegatedContext,
   isContextLeaseActive,
   planContextReclaim,
   reclaimContextCapsules,
@@ -441,5 +442,42 @@ describe('reclaimContextCapsules (#143 pin-aware capsule reclaim)', () => {
     expect(() => reclaimContextCapsules(store, { capsuleIds: ['cap-a'], evidenceRefIds: [] }, registry, -1))
       .toThrow(/nowMs/);
     expect(store.size).toBe(1);
+  });
+});
+
+describe('completeDelegatedContext (#143 delegated finish lifecycle)', () => {
+  it('merges the result then releases only the execution owner leases', () => {
+    const child = childOf('cap-a');
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-own', { ownerId: 'del-cap-a', capsuleIds: ['cap-a'], evidenceRefIds: ['e1'] }));
+    registry.acquire(lease('lease-other', { ownerId: 'other-exec', capsuleIds: ['cap-b'], evidenceRefIds: ['e2'] }));
+    const completion = completeDelegatedContext(parent, child, {
+      delegationId: 'del-cap-a',
+      status: 'completed',
+      summary: 'done',
+      evidenceRefs: [ref('e1'), ref('e-new', { kind: 'test', sourceFingerprint: 'sha256:new' })],
+      blockers: [],
+    }, registry, 'del-cap-a');
+    expect(completion.mergedEvidenceRefs.map((r) => r.refId)).toEqual(['e1', 'e2', 'e-new']);
+    expect(completion.releasedLeaseCount).toBe(1);
+    expect(registry.list().map((l) => l.leaseId)).toEqual(['lease-other']);
+  });
+
+  it('keeps leases pinned when the result merge is rejected', () => {
+    const child = childOf('cap-a');
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-own', { ownerId: 'del-cap-a', capsuleIds: ['cap-a'], evidenceRefIds: ['e1'] }));
+    expect(() => completeDelegatedContext(parent, child, {
+      delegationId: 'del-other',
+      status: 'completed',
+      summary: 'done',
+      evidenceRefs: [],
+      blockers: [],
+    }, registry, 'del-cap-a')).toThrow(/delegationId/);
+    expect(registry.size).toBe(1);
+    expect(() => completeDelegatedContext(parent, child, {
+      delegationId: 'del-cap-a', status: 'completed', summary: 'done', evidenceRefs: [], blockers: [],
+    }, registry, ' ')).toThrow(/ownerId/);
+    expect(registry.size).toBe(1);
   });
 });

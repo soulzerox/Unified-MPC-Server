@@ -372,6 +372,15 @@ const DETACHED_PARENT_LOSS_TOOLS = new Set(['merge_verification_run']);
 const DEFAULT_MCP_TOOL_RESPONSE_BUDGET_MS: number | null = null;
 const DEFAULT_MAX_TOOL_RESULT_BYTES = 512 * 1024;
 const DEFAULT_MAX_MCP_CALL_RESULT_BYTES = 256 * 1024;
+/**
+ * `tool_schema_list` with `detail=full` is the one listing whose whole purpose
+ * is returning every tool's complete JSON schema, and `schema` duplicates
+ * `inputSchema` by contract. At ~286 tools that catalog passed the 512 KiB
+ * general ceiling, so the opt-in full listing gets its own bounded ceiling
+ * rather than shrinking the general one or paginating a response callers and
+ * tests already read whole.
+ */
+const MAX_TOOL_SCHEMA_LIST_RESULT_BYTES = 2 * 1024 * 1024;
 const MAX_APPROVAL_SUMMARY_LENGTH = 8_192;
 const MAX_REMEMBERED_SHELL_TASKS = 512;
 const MAX_REMEMBERED_ACTIVITY_HANDLES = 512;
@@ -3835,7 +3844,11 @@ export class ToolRegistry {
           }, responseBudgetMs);
         }
         try {
-          const maxBytes = tool.name === 'mcp_call' ? this.maxMcpCallResultBytes : this.maxToolResultBytes;
+          const maxBytes = tool.name === 'mcp_call'
+            ? this.maxMcpCallResultBytes
+            : tool.name === 'tool_schema_list'
+              ? Math.max(this.maxToolResultBytes, MAX_TOOL_SCHEMA_LIST_RESULT_BYTES)
+              : this.maxToolResultBytes;
           const resultBudget: ResultBudget = {
             maxItems: Number.MAX_SAFE_INTEGER,
             maxTextBytes: maxBytes,

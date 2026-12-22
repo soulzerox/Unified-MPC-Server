@@ -304,6 +304,7 @@ export const workspaceFullScanSchema = z.object({
 }).strict();
 export const workspaceFullScanContinueSchema = workspaceContextContinueSchema;
 export const workspaceSnapshotSchema = workspaceInfoSchema;
+export const contextBrokerSnapshotSchema = workspaceInfoSchema;
 export const searchAllSchema = z.object({
   query: z.string().trim().min(1).max(32_768),
   workspaceId: optionalWorkspaceIdSchema,

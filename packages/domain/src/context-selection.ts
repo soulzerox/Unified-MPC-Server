@@ -42,6 +42,43 @@ export interface ContextSelectionReceipt {
   readonly overBudget: boolean;
 }
 
+export interface ModelContextBudgetProfile {
+  /** Model capability context window in tokens. */
+  readonly modelContextWindowTokens: number;
+  /** Tokens unavailable to context (output, tool schemas, protocol overhead). */
+  readonly reservedTokens: number;
+  /** Fraction of the remaining window one capsule may use; defaults to 1. */
+  readonly maxShare?: number;
+}
+
+/**
+ * Derives one agent's independent context token budget from its model
+ * capability profile. Callers pass each model's window and reserved overhead;
+ * no model window is hard-coded globally, and nested capsules still narrow this
+ * budget through `deriveChildCapsule`.
+ */
+export function modelAwareTokenBudget(profile: ModelContextBudgetProfile): number {
+  if (!Number.isSafeInteger(profile.modelContextWindowTokens) || profile.modelContextWindowTokens <= 0) {
+    throw new ContextBrokerValidationError('modelContextWindowTokens must be a positive safe integer');
+  }
+  if (!Number.isSafeInteger(profile.reservedTokens) || profile.reservedTokens < 0) {
+    throw new ContextBrokerValidationError('reservedTokens must be a non-negative safe integer');
+  }
+  const maxShare = profile.maxShare ?? 1;
+  if (!Number.isFinite(maxShare) || maxShare <= 0 || maxShare > 1) {
+    throw new ContextBrokerValidationError('maxShare must be finite and in (0, 1]');
+  }
+  const available = profile.modelContextWindowTokens - profile.reservedTokens;
+  if (available <= 0) {
+    throw new ContextBrokerValidationError('reservedTokens leaves no context window for the capsule');
+  }
+  const budget = Math.floor(available * maxShare);
+  if (budget < 1) {
+    throw new ContextBrokerValidationError('model context budget must be at least 1 token');
+  }
+  return budget;
+}
+
 export function selectContextCandidates(
   candidates: readonly ContextCandidate[],
   budget: number,

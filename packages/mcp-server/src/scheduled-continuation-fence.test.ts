@@ -39,8 +39,11 @@ const memoryMutationCases = [
 ] as const;
 
 describe('scheduled continuation mutation fence', () => {
-  it('fences every persisted context broker lease mutation behind goalLease validation', async (): Promise<void> => {
+  it('fences every persisted context broker capsule and lease mutation behind goalLease validation', async (): Promise<void> => {
     const names = [
+      'context_broker_put_capsule',
+      'context_broker_delegate',
+      'context_broker_complete_delegation',
       'context_broker_acquire_lease',
       'context_broker_renew_lease',
       'context_broker_release_lease',

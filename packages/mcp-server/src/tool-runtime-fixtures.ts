@@ -10,7 +10,9 @@ export type ToolRuntimePreparation =
   | 'hook_register'
   | 'session_checkpoint'
   | 'git_worktree_spawn'
-  | 'context_broker_lease';
+  | 'context_broker_lease'
+  | 'context_broker_capsule'
+  | 'context_broker_delegation';
 
 export interface ToolRuntimeFixture {
   readonly input: Readonly<Record<string, unknown>>;
@@ -211,6 +213,47 @@ export const CORE_TOOL_RUNTIME_FIXTURES = {
   ),
   workspace_snapshot: service({ workspaceId }, 'projectSnapshot.snapshot'),
   context_broker_snapshot: service({ workspaceId }, 'contextBroker.load'),
+  context_broker_put_capsule: service({
+    workspaceId,
+    capsule: {
+      capsuleId: 'cap-1',
+      schemaVersion: 1,
+      audience: 'primary',
+      projectId: 'proj-1',
+      executionGeneration: 1,
+      delegationDepth: 0,
+      objective: 'smoke objective',
+      constraints: [],
+      authorityActions: ['read'],
+      evidenceRefs: [],
+      tokenBudget: 1000,
+    },
+  }, 'contextBroker.mutate'),
+  context_broker_delegate: service({
+    workspaceId,
+    parentCapsuleId: 'cap-1',
+    child: {
+      capsuleId: 'cap-2',
+      delegationId: 'del-1',
+      objective: 'child objective',
+      authorityActions: ['read'],
+      evidenceRefIds: [],
+      tokenBudget: 500,
+    },
+  }, 'contextBroker.mutate', 'context_broker_capsule'),
+  context_broker_complete_delegation: service({
+    workspaceId,
+    parentCapsuleId: 'cap-1',
+    childCapsuleId: 'cap-2',
+    ownerId: 'owner-1',
+    result: {
+      delegationId: 'del-1',
+      status: 'completed',
+      summary: 'done',
+      evidenceRefs: [],
+      blockers: [],
+    },
+  }, 'contextBroker.mutate', 'context_broker_delegation'),
   context_broker_acquire_lease: service({
     workspaceId,
     lease: {

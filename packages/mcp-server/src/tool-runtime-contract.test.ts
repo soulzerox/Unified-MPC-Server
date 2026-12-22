@@ -87,6 +87,59 @@ async function preparedInput(
     case 'session_checkpoint':
       await executeDefinition(registry, 'session_checkpoint', { summary: 'prepared checkpoint' });
       return fixture.input;
+    case 'context_broker_capsule': {
+      const result = await executeDefinition(registry, 'context_broker_put_capsule', {
+        workspaceId: 'workspace-1',
+        capsule: {
+          capsuleId: 'cap-1',
+          schemaVersion: 1,
+          audience: 'primary',
+          projectId: 'proj-1',
+          executionGeneration: 1,
+          delegationDepth: 0,
+          objective: 'smoke objective',
+          constraints: [],
+          authorityActions: ['read'],
+          evidenceRefs: [],
+          tokenBudget: 1000,
+        },
+      });
+      if (!result.ok) throw new Error(result.error.message);
+      return fixture.input;
+    }
+    case 'context_broker_delegation': {
+      const parent = await executeDefinition(registry, 'context_broker_put_capsule', {
+        workspaceId: 'workspace-1',
+        capsule: {
+          capsuleId: 'cap-1',
+          schemaVersion: 1,
+          audience: 'primary',
+          projectId: 'proj-1',
+          executionGeneration: 1,
+          delegationDepth: 0,
+          objective: 'smoke objective',
+          constraints: [],
+          authorityActions: ['read'],
+          evidenceRefs: [],
+          tokenBudget: 1000,
+        },
+      });
+      if (!parent.ok) throw new Error(parent.error.message);
+      const child = await executeDefinition(registry, 'context_broker_delegate', {
+        workspaceId: 'workspace-1',
+        parentCapsuleId: 'cap-1',
+        child: {
+          capsuleId: 'cap-2',
+          delegationId: 'del-1',
+          objective: 'child objective',
+          authorityActions: ['read'],
+          evidenceRefIds: [],
+          tokenBudget: 500,
+        },
+      });
+      if (!child.ok) throw new Error(child.error.message);
+      return fixture.input;
+    }
     case 'context_broker_lease': {
       const result = await executeDefinition(registry, 'context_broker_acquire_lease', {
         workspaceId: 'workspace-1',

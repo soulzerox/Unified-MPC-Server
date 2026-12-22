@@ -3,6 +3,9 @@ import { ContextBrokerValidationError, err, ok, serializeContextBrokerWorkspaceS
 import { ContextEngine } from '../context-engine.js';
 import {
   contextBrokerAcquireLeaseSchema,
+  contextBrokerCompleteDelegationSchema,
+  contextBrokerDelegateSchema,
+  contextBrokerPutCapsuleSchema,
   contextBrokerReleaseLeasesByOwnerSchema,
   contextBrokerReleaseLeaseSchema,
   contextBrokerRenewLeaseSchema,
@@ -98,6 +101,85 @@ export function contextTools(context: McpToolContext, engine: ContextEngine): Mc
           if (broker === null) return { schemaVersion: 1, capsules: [], leases: [] };
           return JSON.parse(serializeContextBrokerWorkspaceSnapshot(broker, input.workspaceId)) as unknown;
         });
+      },
+    }),
+    defineTool({
+      name: 'context_broker_put_capsule',
+      description: 'Persist one immutable bounded context capsule for one workspace; conflicting re-put refuses.',
+      permission: 'WRITE',
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      inputSchema: contextBrokerPutCapsuleSchema,
+      handler: async (input) => {
+        const contextBroker = context.services.contextBroker;
+        if (contextBroker === undefined) return missingService();
+        const { capsule } = input;
+        return contextBrokerResult(() => contextBroker.putCapsule(input.workspaceId, {
+          capsuleId: capsule.capsuleId,
+          schemaVersion: 1,
+          audience: capsule.audience,
+          projectId: capsule.projectId,
+          workspaceId: input.workspaceId,
+          ...(capsule.goalId === undefined ? {} : { goalId: capsule.goalId }),
+          executionGeneration: capsule.executionGeneration,
+          ...(capsule.delegationId === undefined ? {} : { delegationId: capsule.delegationId }),
+          ...(capsule.parentCapsuleId === undefined ? {} : { parentCapsuleId: capsule.parentCapsuleId }),
+          delegationDepth: capsule.delegationDepth,
+          objective: capsule.objective,
+          constraints: capsule.constraints,
+          authorityActions: capsule.authorityActions,
+          evidenceRefs: capsule.evidenceRefs.map((ref) => ({
+            refId: ref.refId,
+            kind: ref.kind,
+            workspaceId: ref.workspaceId,
+            sourceFingerprint: ref.sourceFingerprint,
+            ...(ref.restricted === undefined ? {} : { restricted: ref.restricted }),
+          })),
+          tokenBudget: capsule.tokenBudget,
+        }));
+      },
+    }),
+    defineTool({
+      name: 'context_broker_delegate',
+      description: 'Derive and persist a narrowed child context capsule from a stored parent capsule, refusing any broadening.',
+      permission: 'WRITE',
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      inputSchema: contextBrokerDelegateSchema,
+      handler: async (input) => {
+        const contextBroker = context.services.contextBroker;
+        if (contextBroker === undefined) return missingService();
+        return contextBrokerResult(() => contextBroker.delegate(input.workspaceId, input.parentCapsuleId, input.child));
+      },
+    }),
+    defineTool({
+      name: 'context_broker_complete_delegation',
+      description: 'Merge one bounded delegated result into its stored parent capsule and release the execution owner leases.',
+      permission: 'WRITE',
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      inputSchema: contextBrokerCompleteDelegationSchema,
+      handler: async (input) => {
+        const contextBroker = context.services.contextBroker;
+        if (contextBroker === undefined) return missingService();
+        const { result } = input;
+        return contextBrokerResult(() => contextBroker.completeDelegation(
+          input.workspaceId,
+          input.parentCapsuleId,
+          input.childCapsuleId,
+          {
+            delegationId: result.delegationId,
+            status: result.status,
+            summary: result.summary,
+            evidenceRefs: result.evidenceRefs.map((ref) => ({
+              refId: ref.refId,
+              kind: ref.kind,
+              workspaceId: ref.workspaceId,
+              sourceFingerprint: ref.sourceFingerprint,
+              ...(ref.restricted === undefined ? {} : { restricted: ref.restricted }),
+            })),
+            ...(result.changedRevision === undefined ? {} : { changedRevision: result.changedRevision }),
+            blockers: result.blockers,
+          },
+          input.ownerId,
+        ));
       },
     }),
     defineTool({

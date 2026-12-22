@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { EvidenceRef } from './context-capsule.js';
+import type { ContextCapsule, EvidenceRef } from './context-capsule.js';
 import {
   selectContextCandidates,
+  selectContextCapsuleEvidence,
   type ContextCandidate,
 } from './context-selection.js';
 
@@ -72,5 +73,59 @@ describe('Context selection (#132 phase 1)', () => {
   it('returns an empty receipt for no candidates and allows an exact-fit budget', () => {
     expect(selectContextCandidates([], 10)).toMatchObject({ selected: [], omitted: [], totalTokens: 0, overBudget: false });
     expect(selectContextCandidates([cand('a', 10, 1)], 10).selected).toHaveLength(1);
+  });
+});
+
+const capsule = (over: Partial<ContextCapsule> = {}): ContextCapsule => ({
+  capsuleId: 'cap-1',
+  schemaVersion: 1,
+  audience: 'primary',
+  projectId: 'proj-1',
+  workspaceId: 'ws-1',
+  executionGeneration: 1,
+  delegationDepth: 0,
+  objective: 'select context',
+  constraints: [],
+  authorityActions: ['read'],
+  evidenceRefs: [
+    { refId: 'e1', kind: 'structural', workspaceId: 'ws-1', sourceFingerprint: 'sha256:e1' },
+    { refId: 'e2', kind: 'structural', workspaceId: 'ws-1', sourceFingerprint: 'sha256:e2' },
+  ],
+  tokenBudget: 20,
+  ...over,
+});
+
+describe('selectContextCapsuleEvidence (#143 / #132 wiring)', () => {
+  it('selects only capsule evidence within the capsule budget', () => {
+    const receipt = selectContextCapsuleEvidence(capsule(), [cand('e1', 10, 5), cand('e2', 10, 1)]);
+    expect(receipt.selected.map((s) => s.ref.refId)).toEqual(['e1', 'e2']);
+    expect(receipt.budget).toBe(20);
+    expect(receipt.totalTokens).toBe(20);
+    expect(receipt.overBudget).toBe(false);
+  });
+
+  it('refuses candidates outside the capsule or carrying mutated evidence', () => {
+    expect(() => selectContextCapsuleEvidence(capsule(), [cand('foreign', 5, 1)]))
+      .toThrow(/not in capsule/);
+    expect(() => selectContextCapsuleEvidence(capsule(), [cand('e1', 5, 1, {
+      ref: { refId: 'e1', kind: 'doc', workspaceId: 'ws-1', sourceFingerprint: 'sha256:e1' },
+    })])).toThrow(/does not match capsule evidence/);
+    expect(() => selectContextCapsuleEvidence(capsule(), [cand('e1', 5, 1, {
+      ref: { refId: 'e1', kind: 'structural', workspaceId: 'ws-1', sourceFingerprint: 'sha256:tampered' },
+    })])).toThrow(/does not match capsule evidence/);
+  });
+
+  it('honours pinned candidates and reports over-budget honestly', () => {
+    const receipt = selectContextCapsuleEvidence(capsule({ tokenBudget: 10 }), [
+      cand('e1', 20, 1, { pinned: true }), cand('e2', 5, 10),
+    ]);
+    expect(receipt.selected.map((s) => s.ref.refId)).toEqual(['e1']);
+    expect(receipt.overBudget).toBe(true);
+    expect(receipt.omitted).toEqual([expect.objectContaining({ refId: 'e2', reason: 'over-budget' })]);
+  });
+
+  it('validates the capsule before selecting', () => {
+    expect(() => selectContextCapsuleEvidence(capsule({ tokenBudget: 0 }), [cand('e1', 5, 1)]))
+      .toThrow(/tokenBudget/);
   });
 });

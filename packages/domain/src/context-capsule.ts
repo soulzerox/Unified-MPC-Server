@@ -227,7 +227,7 @@ function requireId(name: string, value: string): void {
   if (value.trim().length === 0) throw new TypeError(`${name} must be non-empty`);
 }
 
-function sameEvidenceRef(a: EvidenceRef, b: EvidenceRef): boolean {
+export function sameEvidenceRef(a: EvidenceRef, b: EvidenceRef): boolean {
   return a.refId === b.refId
     && a.kind === b.kind
     && a.workspaceId === b.workspaceId

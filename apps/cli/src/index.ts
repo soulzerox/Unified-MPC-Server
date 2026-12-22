@@ -230,6 +230,8 @@ import {
   contextBrokerDelegationExitCode,
   contextBrokerFreshEvidenceExitCode,
   contextBrokerFreshEvidenceJson,
+  contextBrokerLineageExitCode,
+  contextBrokerLineageJson,
   contextBrokerLeaseExitCode,
   contextBrokerLeaseJson,
   contextBrokerPutCapsuleExitCode,
@@ -247,6 +249,7 @@ import {
   formatContextBrokerCompleteDelegation,
   formatContextBrokerDelegate,
   formatContextBrokerFreshEvidence,
+  formatContextBrokerLineage,
   formatContextBrokerPutCapsule,
   formatContextBrokerSelectEvidence,
   formatContextBrokerReclaim,
@@ -515,6 +518,7 @@ export interface CliDependencies {
     filePath: string,
     currentExecutionGeneration?: number,
   ): Promise<ContextFreshEvidenceResult>;
+  contextBrokerLineage?(workspaceId: string, capsuleId: string): Promise<readonly ContextCapsule[]>;
   contextBrokerReclaim?(workspaceId: string, candidates: ContextReclaimCandidates): Promise<ContextBrokerReclaimResult>;
   contextBrokerAcquireLease?(workspaceId: string, lease: ContextLease): Promise<ContextLease>;
   contextBrokerRenewLease?(
@@ -717,6 +721,8 @@ Commands:
                                          Select bounded evidence for one stored capsule without mutating it
   context-broker fresh-evidence --workspace <id> --capsule <id> --file <path> [--generation <n>] [--json]
                                          Report fresh and stale evidence refs for one stored capsule
+  context-broker lineage --workspace <id> --capsule <id> [--json]
+                                         Show stored root-first capsule ancestry without mutating state
   context-broker reclaim --workspace <id> [--capsule <id>]... [--evidence-ref <id>]... [--json]
                                          Reclaim unpinned capsules and prune expired leases
   context-broker acquire-lease --workspace <id> --lease <id> --owner <id> --acquired-at-ms <ms> [--expires-at-ms <ms>] [--capsule <id>]... [--evidence-ref <id>]... [--json]
@@ -1025,6 +1031,25 @@ Commands:
           ? contextBrokerFreshEvidenceJson(result)
           : formatContextBrokerFreshEvidence(result));
         return contextBrokerFreshEvidenceExitCode();
+      } catch (error) {
+        writeError(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+    case 'context-broker-lineage': {
+      if (dependencies.contextBrokerLineage === undefined) {
+        writeError('Context broker service is not available');
+        return 1;
+      }
+      try {
+        const lineage = await dependencies.contextBrokerLineage(
+          parsed.value.workspaceId,
+          parsed.value.capsuleId,
+        );
+        write(parsed.value.json
+          ? contextBrokerLineageJson(lineage)
+          : formatContextBrokerLineage(lineage, parsed.value.capsuleId));
+        return contextBrokerLineageExitCode();
       } catch (error) {
         writeError(error instanceof Error ? error.message : String(error));
         return 1;
@@ -2802,6 +2827,14 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       return new ContextBrokerService(
         new SqliteContextBrokerSnapshotRepository(getWorkspaceState().database),
       ).freshEvidence(workspaceId, capsuleId, parsed.value, currentExecutionGeneration);
+    },
+    contextBrokerLineage: async (
+      workspaceId: string,
+      capsuleId: string,
+    ): Promise<readonly ContextCapsule[]> => {
+      return new ContextBrokerService(
+        new SqliteContextBrokerSnapshotRepository(getWorkspaceState().database),
+      ).lineage(workspaceId, capsuleId);
     },
     contextBrokerReclaim: async (
       workspaceId: string,

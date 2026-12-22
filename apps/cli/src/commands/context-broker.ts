@@ -59,6 +59,14 @@ export interface ContextBrokerFreshEvidenceCommand {
   readonly currentExecutionGeneration?: number;
 }
 
+export interface ContextBrokerLineageCommand {
+  readonly kind: 'context-broker-lineage';
+  /** Print the canonical root-first capsule array instead of the operator lines. */
+  readonly json: boolean;
+  readonly workspaceId: string;
+  readonly capsuleId: string;
+}
+
 export interface ContextBrokerReclaimCommand {
   readonly kind: 'context-broker-reclaim';
   /** Print the full reclaim result instead of the operator lines. */
@@ -143,6 +151,7 @@ export type ContextBrokerCommand =
   | ContextBrokerPutCapsuleCommand
   | ContextBrokerSelectEvidenceCommand
   | ContextBrokerFreshEvidenceCommand
+  | ContextBrokerLineageCommand
   | ContextBrokerReclaimCommand
   | ContextBrokerAcquireLeaseCommand
   | ContextBrokerRenewLeaseCommand
@@ -163,11 +172,12 @@ export interface ContextBrokerSnapshotView {
 
 export const EMPTY_CONTEXT_BROKER_SNAPSHOT: ContextBrokerSnapshotView = { capsules: [], leases: [] };
 
-const CONTEXT_BROKER_USAGE = 'Usage: unified-mpc context-broker snapshot|put-capsule|select-evidence|fresh-evidence|reclaim|acquire-lease|renew-lease|release-lease|release-leases-by-owner|delegate|complete-delegation --workspace <id> [--json]';
+const CONTEXT_BROKER_USAGE = 'Usage: unified-mpc context-broker snapshot|put-capsule|select-evidence|fresh-evidence|lineage|reclaim|acquire-lease|renew-lease|release-lease|release-leases-by-owner|delegate|complete-delegation --workspace <id> [--json]';
 const CONTEXT_BROKER_SNAPSHOT_USAGE = 'Usage: unified-mpc context-broker snapshot --workspace <id> [--json]';
 const CONTEXT_BROKER_PUT_CAPSULE_USAGE = 'Usage: unified-mpc context-broker put-capsule --workspace <id> --file <path> [--json]';
 const CONTEXT_BROKER_SELECT_EVIDENCE_USAGE = 'Usage: unified-mpc context-broker select-evidence --workspace <id> --capsule <id> --file <path> [--json]';
 const CONTEXT_BROKER_FRESH_EVIDENCE_USAGE = 'Usage: unified-mpc context-broker fresh-evidence --workspace <id> --capsule <id> --file <path> [--generation <n>] [--json]';
+const CONTEXT_BROKER_LINEAGE_USAGE = 'Usage: unified-mpc context-broker lineage --workspace <id> --capsule <id> [--json]';
 const CONTEXT_BROKER_RECLAIM_USAGE = 'Usage: unified-mpc context-broker reclaim --workspace <id> [--capsule <id>]... [--evidence-ref <id>]... [--json]';
 const CONTEXT_BROKER_ACQUIRE_LEASE_USAGE = 'Usage: unified-mpc context-broker acquire-lease --workspace <id> --lease <id> --owner <id> --acquired-at-ms <ms> [--expires-at-ms <ms>] [--capsule <id>]... [--evidence-ref <id>]... [--json]';
 const CONTEXT_BROKER_RENEW_LEASE_USAGE = 'Usage: unified-mpc context-broker renew-lease --workspace <id> --lease <id> --owner <id> --expires-at-ms <ms> [--json]';
@@ -193,6 +203,7 @@ export function parseContextBrokerArgs(args: readonly string[]): Result<ContextB
   if (args[0] === 'put-capsule') return parseContextBrokerPutCapsuleArgs(args);
   if (args[0] === 'select-evidence') return parseContextBrokerSelectEvidenceArgs(args);
   if (args[0] === 'fresh-evidence') return parseContextBrokerFreshEvidenceArgs(args);
+  if (args[0] === 'lineage') return parseContextBrokerLineageArgs(args);
   if (args[0] === 'reclaim') return parseContextBrokerReclaimArgs(args);
   if (args[0] === 'acquire-lease') return parseContextBrokerAcquireLeaseArgs(args);
   if (args[0] === 'renew-lease') return parseContextBrokerRenewLeaseArgs(args);
@@ -505,6 +516,47 @@ export function parseContextBrokerFreshEvidenceFingerprints(
     fingerprints.set(refId, sourceFingerprint);
   }
   return ok(fingerprints);
+}
+
+export function parseContextBrokerLineageArgs(
+  args: readonly string[],
+): Result<ContextBrokerLineageCommand> {
+  if (args[0] !== 'lineage') {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_LINEAGE_USAGE));
+  }
+
+  let json = false;
+  let workspaceId: string | undefined;
+  let capsuleId: string | undefined;
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (argument === '--json') {
+      if (json) return err(appError('INVALID_INPUT', CONTEXT_BROKER_LINEAGE_USAGE));
+      json = true;
+      continue;
+    }
+    if (argument === '--workspace') {
+      if (workspaceId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_LINEAGE_USAGE));
+      const parsed = parseContextBrokerWorkspaceOption(args[index + 1], CONTEXT_BROKER_LINEAGE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      workspaceId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--capsule') {
+      if (capsuleId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_LINEAGE_USAGE));
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_LINEAGE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      capsuleId = parsed.value;
+      index += 1;
+      continue;
+    }
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_LINEAGE_USAGE));
+  }
+  if (workspaceId === undefined || capsuleId === undefined) {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_LINEAGE_USAGE));
+  }
+  return ok({ kind: 'context-broker-lineage', json, workspaceId, capsuleId });
 }
 
 export function parseContextBrokerReclaimArgs(args: readonly string[]): Result<ContextBrokerReclaimCommand> {
@@ -1275,6 +1327,36 @@ export function contextBrokerFreshEvidenceJson(result: ContextFreshEvidenceResul
 
 /** A successful freshness check means the verdict was produced, even when all refs are stale. */
 export function contextBrokerFreshEvidenceExitCode(): number {
+  return 0;
+}
+
+/**
+ * Render one stored capsule lineage in root-first order. Each line uses the
+ * same capsule summary as the snapshot so parent references stay visible.
+ */
+export function formatContextBrokerLineage(
+  lineage: readonly ContextCapsule[],
+  capsuleId: string,
+): string {
+  const lines = [
+    `context broker lineage capsule ${capsuleId}`,
+    `ancestry ${lineage.length}`,
+    ...lineage.map((capsule) => `  ${renderCapsule(capsule)}`),
+  ];
+  return lines.join('\n');
+}
+
+/** The canonical stored capsules, root-first and pretty-printed for operator inspection. */
+export function contextBrokerLineageJson(lineage: readonly ContextCapsule[]): string {
+  return JSON.stringify(
+    lineage.map((capsule) => JSON.parse(serializeContextCapsule(capsule)) as unknown),
+    null,
+    2,
+  );
+}
+
+/** A successful lineage read means the stored ancestry was produced. */
+export function contextBrokerLineageExitCode(): number {
   return 0;
 }
 

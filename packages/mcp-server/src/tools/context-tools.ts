@@ -92,7 +92,7 @@ export function contextTools(context: McpToolContext, engine: ContextEngine): Mc
     }),
     defineTool({
       name: 'context_broker_snapshot',
-      description: 'Return the persisted context broker snapshot (bounded capsules and active leases) for one workspace without mutating it.',
+      description: 'Return the persisted context broker snapshot (bounded capsules and stored leases, including expired entries until pruned) for one workspace without mutating it.',
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: contextBrokerSnapshotSchema,

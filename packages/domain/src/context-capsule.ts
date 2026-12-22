@@ -54,6 +54,19 @@ export interface ContextCapsule {
 
 export const MAX_DELEGATION_DEPTH = 4;
 
+/**
+ * Input-validation failure raised by the context broker domain (#143).
+ * A distinct type so callers (including the MCP boundary) can report invalid
+ * caller input as INVALID_INPUT while unexpected internal or persistence
+ * faults stay sanitized INTERNAL_ERROR.
+ */
+export class ContextBrokerValidationError extends Error {
+  public constructor(message: string) {
+    super(message);
+    this.name = 'ContextBrokerValidationError';
+  }
+}
+
 export interface DeriveChildCapsuleInput {
   readonly capsuleId: string;
   readonly delegationId: string;
@@ -74,32 +87,32 @@ export interface DelegatedResult {
 
 export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule {
   requireId('capsuleId', capsule.capsuleId);
-  if (capsule.schemaVersion !== 1) throw new TypeError('capsule schemaVersion must be 1');
+  if (capsule.schemaVersion !== 1) throw new ContextBrokerValidationError('capsule schemaVersion must be 1');
   requireId('projectId', capsule.projectId);
   requireId('workspaceId', capsule.workspaceId);
   if (capsule.goalId !== undefined) requireId('goalId', capsule.goalId);
   if (!Number.isInteger(capsule.executionGeneration) || capsule.executionGeneration < 0) {
-    throw new RangeError('executionGeneration must be a non-negative integer');
+    throw new ContextBrokerValidationError('executionGeneration must be a non-negative integer');
   }
   if (!Number.isInteger(capsule.delegationDepth) || capsule.delegationDepth < 0) {
-    throw new RangeError('delegationDepth must be a non-negative integer');
+    throw new ContextBrokerValidationError('delegationDepth must be a non-negative integer');
   }
-  if (!capsule.objective.trim()) throw new TypeError('objective must be non-empty');
+  if (!capsule.objective.trim()) throw new ContextBrokerValidationError('objective must be non-empty');
   if (!Number.isInteger(capsule.tokenBudget) || capsule.tokenBudget <= 0) {
-    throw new RangeError('tokenBudget must be a positive integer');
+    throw new ContextBrokerValidationError('tokenBudget must be a positive integer');
   }
   const seen = new Set<string>();
   for (const ref of capsule.evidenceRefs) {
     requireId('evidence refId', ref.refId);
     requireId('evidence workspaceId', ref.workspaceId);
     requireId('evidence sourceFingerprint', ref.sourceFingerprint);
-    if (seen.has(ref.refId)) throw new TypeError(`duplicate evidence ref: ${ref.refId}`);
+    if (seen.has(ref.refId)) throw new ContextBrokerValidationError(`duplicate evidence ref: ${ref.refId}`);
     seen.add(ref.refId);
     if (ref.workspaceId !== capsule.workspaceId) {
-      throw new TypeError(`evidence ${ref.refId} belongs to another workspace`);
+      throw new ContextBrokerValidationError(`evidence ${ref.refId} belongs to another workspace`);
     }
     if (capsule.audience === 'delegated' && ref.restricted === true) {
-      throw new TypeError(`restricted evidence ${ref.refId} must not enter a delegated capsule by default`);
+      throw new ContextBrokerValidationError(`restricted evidence ${ref.refId} must not enter a delegated capsule by default`);
     }
   }
   return capsule;
@@ -116,21 +129,21 @@ export function deriveChildCapsule(parent: ContextCapsule, input: DeriveChildCap
   validateContextCapsule(parent);
   requireId('delegationId', input.delegationId);
   if (parent.delegationDepth + 1 > MAX_DELEGATION_DEPTH) {
-    throw new RangeError(`delegation depth exceeds ${MAX_DELEGATION_DEPTH}`);
+    throw new ContextBrokerValidationError(`delegation depth exceeds ${MAX_DELEGATION_DEPTH}`);
   }
   for (const action of input.authorityActions) {
     if (!parent.authorityActions.includes(action)) {
-      throw new TypeError(`child authority broadens parent: ${action} not granted to parent`);
+      throw new ContextBrokerValidationError(`child authority broadens parent: ${action} not granted to parent`);
     }
   }
   if (!Number.isInteger(input.tokenBudget) || input.tokenBudget <= 0 || input.tokenBudget > parent.tokenBudget) {
-    throw new RangeError('child tokenBudget must be positive and <= parent tokenBudget');
+    throw new ContextBrokerValidationError('child tokenBudget must be positive and <= parent tokenBudget');
   }
   const byId = new Map(parent.evidenceRefs.map((ref) => [ref.refId, ref]));
   const evidenceRefs = input.evidenceRefIds.map((refId) => {
     const ref = byId.get(refId);
-    if (ref === undefined) throw new TypeError(`evidence ${refId} is not in the parent capsule`);
-    if (ref.restricted === true) throw new TypeError(`restricted evidence ${refId} requires explicit policy`);
+    if (ref === undefined) throw new ContextBrokerValidationError(`evidence ${refId} is not in the parent capsule`);
+    if (ref.restricted === true) throw new ContextBrokerValidationError(`restricted evidence ${refId} requires explicit policy`);
     return ref;
   });
   return validateContextCapsule({
@@ -178,16 +191,16 @@ export function mergeDelegatedResult(
   validateContextCapsule(parent);
   validateContextCapsule(child);
   if (child.parentCapsuleId !== parent.capsuleId) {
-    throw new TypeError('child capsule does not derive from this parent capsule');
+    throw new ContextBrokerValidationError('child capsule does not derive from this parent capsule');
   }
   if (result.delegationId !== child.delegationId) {
-    throw new TypeError('delegated result delegationId does not match the child capsule');
+    throw new ContextBrokerValidationError('delegated result delegationId does not match the child capsule');
   }
   const parentById = new Map(parent.evidenceRefs.map((ref) => [ref.refId, ref]));
   for (const ref of child.evidenceRefs) {
     const parentRef = parentById.get(ref.refId);
     if (parentRef === undefined || !sameEvidenceRef(parentRef, ref)) {
-      throw new TypeError(`child evidence ${ref.refId} does not match the parent capsule`);
+      throw new ContextBrokerValidationError(`child evidence ${ref.refId} does not match the parent capsule`);
     }
   }
   const childById = new Map(child.evidenceRefs.map((ref) => [ref.refId, ref]));
@@ -197,23 +210,23 @@ export function mergeDelegatedResult(
     const childRef = childById.get(ref.refId);
     if (childRef !== undefined) {
       if (!sameEvidenceRef(childRef, ref)) {
-        throw new TypeError(`result evidence ${ref.refId} does not match the child capsule`);
+        throw new ContextBrokerValidationError(`result evidence ${ref.refId} does not match the child capsule`);
       }
     } else {
       requireId('result evidence refId', ref.refId);
       requireId('result evidence workspaceId', ref.workspaceId);
       requireId('result evidence sourceFingerprint', ref.sourceFingerprint);
       if (ref.workspaceId !== parent.workspaceId) {
-        throw new TypeError(`result evidence ${ref.refId} belongs to another workspace`);
+        throw new ContextBrokerValidationError(`result evidence ${ref.refId} belongs to another workspace`);
       }
       if (ref.restricted === true) {
-        throw new TypeError(`restricted evidence ${ref.refId} must not be merged from a delegated result`);
+        throw new ContextBrokerValidationError(`restricted evidence ${ref.refId} must not be merged from a delegated result`);
       }
     }
     const existing = seen.get(ref.refId);
     if (existing !== undefined) {
       if (!sameEvidenceRef(existing, ref)) {
-        throw new TypeError(`result evidence ${ref.refId} conflicts with existing parent evidence`);
+        throw new ContextBrokerValidationError(`result evidence ${ref.refId} conflicts with existing parent evidence`);
       }
       continue;
     }
@@ -224,7 +237,7 @@ export function mergeDelegatedResult(
 }
 
 function requireId(name: string, value: string): void {
-  if (value.trim().length === 0) throw new TypeError(`${name} must be non-empty`);
+  if (value.trim().length === 0) throw new ContextBrokerValidationError(`${name} must be non-empty`);
 }
 
 export function sameEvidenceRef(a: EvidenceRef, b: EvidenceRef): boolean {

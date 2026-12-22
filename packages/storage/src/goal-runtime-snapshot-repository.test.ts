@@ -16,6 +16,7 @@ import { SqliteDatabase } from './database.js';
 import { SqliteGoalRepository } from './goal-repository.js';
 import { SqliteGoalRuntimeEventRepository } from './goal-runtime-event-repository.js';
 import {
+  ContextBrokerSnapshotStoreError,
   SqliteContextBrokerSnapshotRepository,
   SqliteGoalRuntimeSnapshotRepository,
 } from './goal-runtime-snapshot-repository.js';
@@ -550,11 +551,22 @@ describe('SqliteContextBrokerSnapshotRepository', () => {
         reopened.connection.prepare(
           'UPDATE context_broker_snapshots SET snapshot_json = (SELECT snapshot_json FROM context_broker_snapshots WHERE workspace_id = ?) WHERE workspace_id = ?',
         ).run('ws-2', 'ws-1');
+        expect(() => restoredRepository.load('ws-1')).toThrow(ContextBrokerSnapshotStoreError);
         expect(() => restoredRepository.load('ws-1')).toThrow(/another workspace/);
         reopened.connection.prepare(
           'UPDATE context_broker_snapshots SET snapshot_json = ? WHERE workspace_id = ?',
         ).run('not json', 'ws-2');
+        expect(() => restoredRepository.load('ws-2')).toThrow(ContextBrokerSnapshotStoreError);
         expect(() => restoredRepository.load('ws-2')).toThrow(/not valid JSON/);
+        expect(() => restoredRepository.mutate('ws-2', (broker) => broker)).toThrow(ContextBrokerSnapshotStoreError);
+        let corruptError: unknown;
+        try {
+          restoredRepository.load('ws-2');
+        } catch (error) {
+          corruptError = error;
+        }
+        expect(corruptError).not.toBeInstanceOf(TypeError);
+        expect(corruptError).not.toBeInstanceOf(RangeError);
         expect(() => restoredRepository.load(' ')).toThrow(/workspaceId/);
         expect(() => restoredRepository.delete('')).toThrow(/workspaceId/);
         expect(restoredRepository.delete('ws-1')).toBe(true);
@@ -603,6 +615,9 @@ describe('SqliteContextBrokerSnapshotRepository', () => {
         broker.capsules.put(brokerCapsule('ws-2', 'cap-b-1'));
         broker.capsules.put(brokerCapsule('ws-2', 'cap-b-2'));
       }, { capsules: { maxCapsules: 1 } })).toThrow(/capacity/);
+      expect(() => repository.mutate('ws-1', () => {
+        throw new TypeError('caller validation stays typed');
+      })).toThrow(TypeError);
       expect(repository.load('ws-2')).toBeNull();
       expect(repository.mutate('ws-2', (broker) => broker.capsules.put(brokerCapsule('ws-2', 'cap-b')), {
         capsules: { maxCapsules: 1 },

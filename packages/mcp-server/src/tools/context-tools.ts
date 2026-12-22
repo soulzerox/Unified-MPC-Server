@@ -1,5 +1,5 @@
 import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
-import { err, ok, serializeContextBrokerWorkspaceSnapshot, type Result, type ResultBudget } from '@unified-mpc/domain';
+import { ContextBrokerValidationError, err, ok, serializeContextBrokerWorkspaceSnapshot, type Result, type ResultBudget } from '@unified-mpc/domain';
 import { ContextEngine } from '../context-engine.js';
 import {
   contextBrokerAcquireLeaseSchema,
@@ -20,7 +20,7 @@ function contextBrokerResult<T>(operation: () => T): Result<T> {
   try {
     return ok(operation());
   } catch (error: unknown) {
-    if (error instanceof TypeError || error instanceof RangeError) {
+    if (error instanceof ContextBrokerValidationError) {
       return err({ code: 'INVALID_INPUT', message: error.message, recoverable: false });
     }
     return err({ code: 'INTERNAL_ERROR', message: 'Context broker operation failed', recoverable: true });
@@ -93,9 +93,11 @@ export function contextTools(context: McpToolContext, engine: ContextEngine): Mc
       handler: async (input) => {
         const contextBroker = context.services.contextBroker;
         if (contextBroker === undefined) return missingService();
-        const broker = contextBroker.load(input.workspaceId);
-        if (broker === null) return ok({ schemaVersion: 1, capsules: [], leases: [] });
-        return ok(JSON.parse(serializeContextBrokerWorkspaceSnapshot(broker, input.workspaceId)) as unknown);
+        return contextBrokerResult(() => {
+          const broker = contextBroker.load(input.workspaceId);
+          if (broker === null) return { schemaVersion: 1, capsules: [], leases: [] };
+          return JSON.parse(serializeContextBrokerWorkspaceSnapshot(broker, input.workspaceId)) as unknown;
+        });
       },
     }),
     defineTool({

@@ -180,4 +180,24 @@ describe('context broker lease lifecycle tools', () => {
       error: { code: 'INTERNAL_ERROR', message: 'Context broker operation failed', recoverable: true },
     });
   });
+
+  it('sanitizes corrupt persisted snapshot failures instead of returning raw INVALID_INPUT', async () => {
+    const services = {
+      ...createRuntimeSuccessServices([]),
+      contextBroker: {
+        load: () => { throw new TypeError('serialized context text is not valid JSON'); },
+        acquireLease: () => { throw new RangeError('context broker snapshot capsule cap-x belongs to another workspace'); },
+      },
+    } as unknown as McpApplicationServices;
+    const registry = registryFor(services);
+    const sanitized = {
+      ok: false,
+      error: { code: 'INTERNAL_ERROR', message: 'Context broker operation failed', recoverable: true },
+    };
+    await expect(snapshot(registry)).resolves.toEqual(sanitized);
+    await expect(runTool(registry, 'context_broker_acquire_lease', {
+      workspaceId,
+      lease: { leaseId: 'lease-1', ownerId: 'owner-1', acquiredAtMs: 0, capsuleIds: ['cap-1'], evidenceRefIds: [] },
+    })).resolves.toEqual(sanitized);
+  });
 });

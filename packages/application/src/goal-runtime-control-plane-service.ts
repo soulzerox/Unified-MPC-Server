@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  ContextBrokerValidationError,
   GOAL_RUNTIME_CONTRACT_VERSION,
   projectGoalRuntimeEvent,
   type ContextBroker,
@@ -1397,7 +1398,7 @@ export class ContextBrokerService {
 
   public putCapsule(workspaceId: string, capsule: ContextCapsule): ContextCapsule {
     if (capsule.workspaceId !== workspaceId) {
-      throw new TypeError(`capsule ${capsule.capsuleId} belongs to another workspace`);
+      throw new ContextBrokerValidationError(`capsule ${capsule.capsuleId} belongs to another workspace`);
     }
     return this.persistMutation(workspaceId, (broker) => broker.capsules.put(capsule));
   }
@@ -1423,7 +1424,7 @@ export class ContextBrokerService {
 
   public acquireLease(workspaceId: string, lease: ContextLease): ContextLease {
     if (lease.workspaceId !== workspaceId) {
-      throw new TypeError(`lease ${lease.leaseId} belongs to another workspace`);
+      throw new ContextBrokerValidationError(`lease ${lease.leaseId} belongs to another workspace`);
     }
     return this.persistMutation(workspaceId, (broker) => broker.leases.acquire(lease));
   }
@@ -1448,7 +1449,7 @@ export class ContextBrokerService {
 
   public reclaim(workspaceId: string, candidates: ContextReclaimCandidates, nowMs: number): ContextBrokerReclaimResult {
     if (candidates.workspaceId !== undefined && candidates.workspaceId !== workspaceId) {
-      throw new TypeError('reclaim candidates belong to another workspace');
+      throw new ContextBrokerValidationError('reclaim candidates belong to another workspace');
     }
     return this.persistMutation(workspaceId, (broker) => broker.reclaim({ ...candidates, workspaceId }, nowMs));
   }
@@ -1459,7 +1460,7 @@ export class ContextBrokerService {
     candidates: readonly ContextCandidate[],
   ): ContextSelectionReceipt {
     const broker = this.load(workspaceId);
-    if (broker === null) throw new RangeError(`context broker for workspace ${workspaceId} is not persisted`);
+    if (broker === null) throw new ContextBrokerValidationError(`context broker for workspace ${workspaceId} is not persisted`);
     return broker.selectEvidence(capsuleId, candidates);
   }
 }

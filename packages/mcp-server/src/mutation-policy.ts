@@ -133,6 +133,7 @@ export function inspectMutationOperation(
     case 'context_broker_renew_lease':
     case 'context_broker_release_lease':
     case 'context_broker_release_leases_by_owner':
+    case 'context_broker_reclaim':
       return boundedWrite(`${toolName} changes only persisted context broker capsule or lease metadata for one workspace without editing project files`);
     case 'workspace_activate':
     case 'workspace_deactivate':

@@ -6,6 +6,7 @@ import {
   contextBrokerCompleteDelegationSchema,
   contextBrokerDelegateSchema,
   contextBrokerPutCapsuleSchema,
+  contextBrokerReclaimSchema,
   contextBrokerReleaseLeasesByOwnerSchema,
   contextBrokerReleaseLeaseSchema,
   contextBrokerRenewLeaseSchema,
@@ -265,6 +266,22 @@ export function contextTools(context: McpToolContext, engine: ContextEngine): Mc
         const contextBroker = context.services.contextBroker;
         if (contextBroker === undefined) return missingService();
         return contextBrokerResult(() => ({ removed: contextBroker.releaseLeasesByOwner(input.workspaceId, input.ownerId) }));
+      },
+    }),
+    defineTool({
+      name: 'context_broker_reclaim',
+      description: 'Reclaim unpinned context broker capsules by candidate id and prune expired leases using the current clock; lease-pinned candidates are reported blocked, not removed.',
+      permission: 'WRITE',
+      annotations: { readOnlyHint: false, destructiveHint: true },
+      inputSchema: contextBrokerReclaimSchema,
+      handler: async (input) => {
+        const contextBroker = context.services.contextBroker;
+        if (contextBroker === undefined) return missingService();
+        return contextBrokerResult(() => contextBroker.reclaim(
+          input.workspaceId,
+          { capsuleIds: input.capsuleIds, evidenceRefIds: input.evidenceRefIds },
+          Date.now(),
+        ));
       },
     }),
     defineTool({

@@ -338,6 +338,14 @@ export const contextBrokerReleaseLeasesByOwnerSchema = z.object({
   ownerId: contextBrokerIdSchema,
 }).strict();
 const MAX_CONTEXT_BROKER_LIST_ITEMS = 256;
+export const contextBrokerReclaimSchema = z.object({
+  workspaceId: workspaceIdSchema,
+  capsuleIds: z.array(contextBrokerIdSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
+  evidenceRefIds: z.array(contextBrokerIdSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
+}).strict().refine(
+  (input) => input.capsuleIds.length > 0 || input.evidenceRefIds.length > 0,
+  'reclaim must name at least one capsule or evidence ref',
+);
 const MAX_CONTEXT_BROKER_TEXT_LENGTH = 4_096;
 const contextBrokerAuthorityActionSchema = z.enum([
   'read', 'edit', 'execute', 'network', 'install', 'uninstall',

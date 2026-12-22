@@ -1,6 +1,8 @@
 import {
+  mergeDelegatedResult,
   validateContextCapsule,
   type ContextCapsule,
+  type DelegatedResult,
   type EvidenceRef,
 } from './context-capsule.js';
 
@@ -496,4 +498,27 @@ export function reclaimContextCapsules(
     if (store.remove(capsuleId)) removedCapsuleIds.push(capsuleId);
   }
   return { plan, removedCapsuleIds };
+}
+
+export interface DelegatedContextCompletion {
+  readonly mergedEvidenceRefs: readonly EvidenceRef[];
+  readonly releasedLeaseCount: number;
+}
+
+/**
+ * Delegated-execution finish step (#143 on-demand lifecycle): validates and
+ * merges the bounded result into the parent's evidence set, then releases all
+ * context leases owned by the execution. A rejected result throws before any
+ * lease is released, so a failed merge cannot drop the execution's pins.
+ */
+export function completeDelegatedContext(
+  parent: ContextCapsule,
+  child: ContextCapsule,
+  result: DelegatedResult,
+  registry: ContextLeaseRegistry,
+  ownerId: string,
+): DelegatedContextCompletion {
+  const mergedEvidenceRefs = mergeDelegatedResult(parent, child, result);
+  const releasedLeaseCount = registry.releaseByOwner(ownerId);
+  return { mergedEvidenceRefs, releasedLeaseCount };
 }

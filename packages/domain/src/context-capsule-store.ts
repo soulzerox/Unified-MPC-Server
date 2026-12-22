@@ -1,8 +1,10 @@
 import {
+  deriveChildCapsule,
   mergeDelegatedResult,
   validateContextCapsule,
   type ContextCapsule,
   type DelegatedResult,
+  type DeriveChildCapsuleInput,
   type EvidenceRef,
 } from './context-capsule.js';
 
@@ -521,4 +523,60 @@ export function completeDelegatedContext(
   const mergedEvidenceRefs = mergeDelegatedResult(parent, child, result);
   const releasedLeaseCount = registry.releaseByOwner(ownerId);
   return { mergedEvidenceRefs, releasedLeaseCount };
+}
+
+export interface ContextBrokerOptions {
+  readonly capsules?: ContextCapsuleStoreOptions;
+  readonly leases?: ContextLeaseRegistryOptions;
+}
+
+export interface ContextBrokerReclaimResult extends ContextCapsuleReclaimResult {
+  readonly removedLeaseCount: number;
+}
+
+/**
+ * Broker service wiring (#143): a lightweight coordinator over one capsule
+ * store and one lease registry. Delegation and completion resolve capsules
+ * from the store, so a derived child always has a stored parent and a finish
+ * step only merges back stored capsules. Reclaim is the retention/GC worker
+ * step: pin-aware reclaim removes only unpinned candidate capsules and then
+ * drops expired leases from the registry. Persistence/restart still goes
+ * through the serialization snapshot contract.
+ */
+export class ContextBroker {
+  public readonly capsules: ContextCapsuleStore;
+  public readonly leases: ContextLeaseRegistry;
+
+  public constructor(options: ContextBrokerOptions = {}) {
+    this.capsules = new ContextCapsuleStore(options.capsules);
+    this.leases = new ContextLeaseRegistry(options.leases);
+  }
+
+  public delegate(parentCapsuleId: string, input: DeriveChildCapsuleInput): ContextCapsule {
+    requireId('parentCapsuleId', parentCapsuleId);
+    const parent = this.capsules.get(parentCapsuleId);
+    if (parent === undefined) throw new RangeError(`parent capsule ${parentCapsuleId} is not stored`);
+    return this.capsules.put(deriveChildCapsule(parent, input));
+  }
+
+  public completeDelegation(
+    parentCapsuleId: string,
+    childCapsuleId: string,
+    result: DelegatedResult,
+    ownerId: string,
+  ): DelegatedContextCompletion {
+    requireId('parentCapsuleId', parentCapsuleId);
+    requireId('childCapsuleId', childCapsuleId);
+    const parent = this.capsules.get(parentCapsuleId);
+    if (parent === undefined) throw new RangeError(`parent capsule ${parentCapsuleId} is not stored`);
+    const child = this.capsules.get(childCapsuleId);
+    if (child === undefined) throw new RangeError(`child capsule ${childCapsuleId} is not stored`);
+    return completeDelegatedContext(parent, child, result, this.leases, ownerId);
+  }
+
+  public reclaim(candidates: ContextReclaimCandidates, nowMs: number): ContextBrokerReclaimResult {
+    const result = reclaimContextCapsules(this.capsules, candidates, this.leases, nowMs);
+    const removedLeaseCount = this.leases.pruneExpired(nowMs);
+    return { ...result, removedLeaseCount };
+  }
 }

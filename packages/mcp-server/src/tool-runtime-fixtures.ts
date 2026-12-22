@@ -12,7 +12,8 @@ export type ToolRuntimePreparation =
   | 'git_worktree_spawn'
   | 'context_broker_lease'
   | 'context_broker_capsule'
-  | 'context_broker_delegation';
+  | 'context_broker_delegation'
+  | 'context_broker_select_evidence';
 
 export interface ToolRuntimeFixture {
   readonly input: Readonly<Record<string, unknown>>;
@@ -213,6 +214,15 @@ export const CORE_TOOL_RUNTIME_FIXTURES = {
   ),
   workspace_snapshot: service({ workspaceId }, 'projectSnapshot.snapshot'),
   context_broker_snapshot: service({ workspaceId }, 'contextBroker.load'),
+  context_broker_select_evidence: service({
+    workspaceId,
+    capsuleId: 'cap-select',
+    candidates: [{
+      ref: { refId: 'e1', kind: 'doc', workspaceId, sourceFingerprint: 'fp-1' },
+      tokenCost: 100,
+      score: 1,
+    }],
+  }, 'contextBroker.load', 'context_broker_select_evidence'),
   context_broker_put_capsule: service({
     workspaceId,
     capsule: {

@@ -399,6 +399,16 @@ export const contextBrokerCompleteDelegationSchema = z.object({
     blockers: z.array(z.string().max(MAX_CONTEXT_BROKER_TEXT_LENGTH)).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
   }).strict(),
 }).strict();
+export const contextBrokerSelectEvidenceSchema = z.object({
+  workspaceId: workspaceIdSchema,
+  capsuleId: contextBrokerIdSchema,
+  candidates: z.array(z.object({
+    ref: contextBrokerEvidenceRefSchema,
+    tokenCost: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    score: z.number().finite().min(0),
+    pinned: z.boolean().optional(),
+  }).strict()).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
+}).strict();
 export const searchAllSchema = z.object({
   query: z.string().trim().min(1).max(32_768),
   workspaceId: optionalWorkspaceIdSchema,

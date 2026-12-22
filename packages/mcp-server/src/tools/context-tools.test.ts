@@ -316,3 +316,81 @@ describe('context broker lease lifecycle tools', () => {
     })).resolves.toEqual(sanitized);
   });
 });
+
+describe('context_broker_select_evidence tool', () => {
+  const evidenceCapsule = {
+    capsuleId: 'cap-select',
+    schemaVersion: 1,
+    audience: 'primary',
+    projectId: 'proj-1',
+    executionGeneration: 1,
+    delegationDepth: 0,
+    objective: 'select evidence capsule',
+    constraints: [],
+    authorityActions: ['read'],
+    evidenceRefs: [
+      { refId: 'e1', kind: 'doc', workspaceId, sourceFingerprint: 'fp-1' },
+      { refId: 'e2', kind: 'semantic', workspaceId, sourceFingerprint: 'fp-2' },
+      { refId: 'e3', kind: 'diff', workspaceId, sourceFingerprint: 'fp-3', restricted: true },
+    ],
+    tokenBudget: 150,
+  };
+
+  it('returns the bounded selection receipt for a stored capsule and refuses foreign candidates', async () => {
+    const services = createRuntimeSuccessServices([]);
+    const registry = registryFor(services);
+    await runTool(registry, 'context_broker_put_capsule', { workspaceId, capsule: evidenceCapsule });
+
+    const selected = await runTool(registry, 'context_broker_select_evidence', {
+      workspaceId,
+      capsuleId: 'cap-select',
+      candidates: [
+        { ref: { refId: 'e1', kind: 'doc', workspaceId, sourceFingerprint: 'fp-1' }, tokenCost: 100, score: 10 },
+        { ref: { refId: 'e1', kind: 'doc', workspaceId, sourceFingerprint: 'fp-1' }, tokenCost: 10, score: 1 },
+        { ref: { refId: 'e2', kind: 'semantic', workspaceId, sourceFingerprint: 'fp-2' }, tokenCost: 60, score: 5 },
+        { ref: { refId: 'e3', kind: 'diff', workspaceId, sourceFingerprint: 'fp-3', restricted: true }, tokenCost: 5, score: 99 },
+      ],
+    });
+    expect(selected).toMatchObject({
+      ok: true,
+      value: {
+        selected: [{ ref: { refId: 'e1' }, tokenCost: 100, score: 10 }],
+        totalTokens: 100,
+        budget: 150,
+        overBudget: false,
+      },
+    });
+    if (selected.ok) {
+      const receipt = selected.value as { omitted: Array<{ refId: string; reason: string }> };
+      expect(receipt.omitted).toEqual(expect.arrayContaining([
+        { refId: 'e1', reason: 'duplicate' },
+        { refId: 'e2', reason: 'over-budget' },
+        { refId: 'e3', reason: 'restricted' },
+      ]));
+    }
+
+    const foreign = await runTool(registry, 'context_broker_select_evidence', {
+      workspaceId,
+      capsuleId: 'cap-select',
+      candidates: [{ ref: { refId: 'e-foreign', kind: 'doc', workspaceId, sourceFingerprint: 'fp-x' }, tokenCost: 1, score: 1 }],
+    });
+    expect(foreign).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+    const missingCapsule = await runTool(registry, 'context_broker_select_evidence', {
+      workspaceId,
+      capsuleId: 'cap-missing',
+      candidates: [],
+    });
+    expect(missingCapsule).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('fails closed when the context broker service is unavailable', async () => {
+    const { contextBroker: _omitted, ...services } = createRuntimeSuccessServices([]);
+    const result = await runTool(registryFor(services), 'context_broker_select_evidence', {
+      workspaceId,
+      capsuleId: 'cap-select',
+      candidates: [],
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
+  });
+});

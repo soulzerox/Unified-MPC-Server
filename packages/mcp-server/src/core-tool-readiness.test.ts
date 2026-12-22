@@ -19,6 +19,7 @@ const STATEFUL_CORE_SUCCESS_TOOLS = new Set([
   'context_broker_delegate',
   'context_broker_complete_delegation',
   'context_broker_renew_lease',
+  'context_broker_select_evidence',
 ]);
 
 function coreRegistry(): ToolRegistry {
@@ -51,13 +52,13 @@ function coreToolNames(registry: ToolRegistry): string[] {
 }
 
 describe('core tool readiness', () => {
-  it('tracks one representative contract for every core tool in the complete 292-tool inventory', () => {
+  it('tracks one representative contract for every core tool in the complete 293-tool inventory', () => {
     const registry = coreRegistry();
-    expect(registry.listAll()).toHaveLength(292);
+    expect(registry.listAll()).toHaveLength(293);
     const advertisedUpgradeCount = UPGRADE_TOOL_CATALOG.filter((entry) => entry.deliveryState !== 'feature_disabled' && entry.deliveryState !== 'planned').length;
     expect(registry.list()).toHaveLength(coreToolNames(registry).length + advertisedUpgradeCount);
     expect(UPGRADE_TOOL_CATALOG).toHaveLength(138);
-    expect(coreToolNames(registry)).toHaveLength(154);
+    expect(coreToolNames(registry)).toHaveLength(155);
     expect(Object.keys(CORE_TOOL_SMOKE_INPUTS).sort()).toEqual(coreToolNames(registry));
   });
 
@@ -134,9 +135,26 @@ describe('core tool readiness', () => {
     await executeParsed(registry, 'context_broker_complete_delegation', CORE_TOOL_SMOKE_INPUTS.context_broker_complete_delegation!);
     await executeParsed(registry, 'context_broker_acquire_lease', CORE_TOOL_SMOKE_INPUTS.context_broker_acquire_lease!);
     await executeParsed(registry, 'context_broker_renew_lease', CORE_TOOL_SMOKE_INPUTS.context_broker_renew_lease!);
+    await executeParsed(registry, 'context_broker_put_capsule', {
+      workspaceId,
+      capsule: {
+        capsuleId: 'cap-select',
+        schemaVersion: 1,
+        audience: 'primary',
+        projectId: 'proj-1',
+        executionGeneration: 1,
+        delegationDepth: 0,
+        objective: 'select evidence capsule',
+        constraints: [],
+        authorityActions: ['read'],
+        evidenceRefs: [{ refId: 'e1', kind: 'doc', workspaceId, sourceFingerprint: 'fp-1' }],
+        tokenBudget: 1000,
+      },
+    });
+    await executeParsed(registry, 'context_broker_select_evidence', CORE_TOOL_SMOKE_INPUTS.context_broker_select_evidence!);
   });
 
-  it('keeps the exhaustive success matrix aligned with all 142 core tools', () => {
+  it('keeps the exhaustive success matrix aligned with all 155 core tools', () => {
     const registry = coreRegistry();
     const generic = Object.keys(CORE_TOOL_SMOKE_INPUTS).filter((name) => !STATEFUL_CORE_SUCCESS_TOOLS.has(name));
     expect([...generic, ...STATEFUL_CORE_SUCCESS_TOOLS].sort()).toEqual(coreToolNames(registry));

@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import type { ContextBrokerReclaimResult, ContextCapsule, ContextLease } from '@unified-mpc/domain';
+import type {
+  ContextBrokerReclaimResult,
+  ContextCapsule,
+  ContextLease,
+  DelegatedContextCompletion,
+} from '@unified-mpc/domain';
 import {
+  contextBrokerCompleteDelegationJson,
+  contextBrokerDelegateJson,
+  contextBrokerDelegationExitCode,
   contextBrokerLeaseExitCode,
   contextBrokerLeaseJson,
   contextBrokerPutCapsuleJson,
@@ -11,6 +19,8 @@ import {
   contextBrokerSnapshotJson,
   EMPTY_CONTEXT_BROKER_SNAPSHOT,
   formatContextBrokerAcquireLease,
+  formatContextBrokerCompleteDelegation,
+  formatContextBrokerDelegate,
   formatContextBrokerPutCapsule,
   formatContextBrokerReclaim,
   formatContextBrokerReleaseLease,
@@ -19,6 +29,9 @@ import {
   formatContextBrokerSnapshot,
   parseContextBrokerAcquireLeaseArgs,
   parseContextBrokerArgs,
+  parseContextBrokerCompleteDelegationArgs,
+  parseContextBrokerDelegateArgs,
+  parseContextBrokerDelegatedResult,
   parseContextBrokerPrimaryCapsule,
   parseContextBrokerPutCapsuleArgs,
   parseContextBrokerReclaimArgs,
@@ -539,5 +552,381 @@ describe('context broker lease output', () => {
       'released 2 leases owned by unified-mpc:123',
     );
     expect(JSON.parse(contextBrokerReleaseLeasesByOwnerJson(2))).toEqual({ removed: 2 });
+  });
+});
+
+const childCapsule: ContextCapsule = {
+  capsuleId: 'cap_child',
+  schemaVersion: 1,
+  audience: 'delegated',
+  projectId: 'project_1',
+  workspaceId: WORKSPACE_ID,
+  executionGeneration: 1,
+  delegationId: 'del_1',
+  parentCapsuleId: 'cap_root',
+  delegationDepth: 1,
+  objective: 'Review the failing close gate',
+  constraints: ['no force push'],
+  authorityActions: ['read'],
+  evidenceRefs: [capsule.evidenceRefs[0]!],
+  tokenBudget: 2000,
+};
+
+const completion: DelegatedContextCompletion = {
+  mergedEvidenceRefs: [
+    ...capsule.evidenceRefs,
+    {
+      refId: 'ev_check',
+      kind: 'test',
+      workspaceId: WORKSPACE_ID,
+      sourceFingerprint: 'fingerprint_close_gate_v1',
+    },
+  ],
+  releasedLeaseCount: 1,
+};
+
+describe('parseContextBrokerDelegateArgs', () => {
+  it('accepts repeatable authority actions and evidence refs while accepting --json', () => {
+    expect(parseContextBrokerDelegateArgs([
+      'delegate',
+      '--workspace', WORKSPACE_ID,
+      '--parent', ' cap_root ',
+      '--capsule', ' cap_child ',
+      '--delegation', ' del_1 ',
+      '--objective', '  Review the failing close gate  ',
+      '--token-budget', '2000',
+      '--authority', 'read',
+      '--authority', 'edit',
+      '--evidence-ref', ' ev_1 ',
+    ])).toEqual({
+      ok: true,
+      value: {
+        kind: 'context-broker-delegate',
+        json: false,
+        workspaceId: WORKSPACE_ID,
+        parentCapsuleId: 'cap_root',
+        capsuleId: 'cap_child',
+        delegationId: 'del_1',
+        objective: 'Review the failing close gate',
+        authorityActions: ['read', 'edit'],
+        evidenceRefIds: ['ev_1'],
+        tokenBudget: 2000,
+      },
+    });
+    expect(parseContextBrokerArgs([
+      'delegate', '--json',
+      '--workspace', WORKSPACE_ID,
+      '--parent', 'cap_root',
+      '--capsule', 'cap_child',
+      '--delegation', 'del_1',
+      '--objective', 'Review the failing close gate',
+      '--token-budget', '1',
+    ])).toEqual({
+      ok: true,
+      value: {
+        kind: 'context-broker-delegate',
+        json: true,
+        workspaceId: WORKSPACE_ID,
+        parentCapsuleId: 'cap_root',
+        capsuleId: 'cap_child',
+        delegationId: 'del_1',
+        objective: 'Review the failing close gate',
+        authorityActions: [],
+        evidenceRefIds: [],
+        tokenBudget: 1,
+      },
+    });
+  });
+
+  it('rejects missing, duplicate, malformed and unknown arguments', () => {
+    const base = [
+      'delegate',
+      '--workspace', WORKSPACE_ID,
+      '--parent', 'cap_root',
+      '--capsule', 'cap_child',
+      '--delegation', 'del_1',
+      '--objective', 'Review the failing close gate',
+      '--token-budget', '2000',
+    ];
+    const withValue = (flag: string, value: string): string[] => {
+      const index = base.indexOf(flag);
+      return [...base.slice(0, index + 1), value, ...base.slice(index + 2)];
+    };
+    const without = (flag: string): string[] => {
+      const index = base.indexOf(flag);
+      return [...base.slice(0, index), ...base.slice(index + 2)];
+    };
+    expect(parseContextBrokerDelegateArgs(['delegate'])).toMatchObject({ ok: false });
+    for (const flag of ['--workspace', '--parent', '--capsule', '--delegation', '--objective', '--token-budget']) {
+      expect(parseContextBrokerDelegateArgs(without(flag))).toMatchObject({ ok: false });
+      expect(parseContextBrokerDelegateArgs([...without(flag), flag])).toMatchObject({ ok: false });
+      const index = base.indexOf(flag);
+      expect(parseContextBrokerDelegateArgs([...base, flag, base[index + 1]!])).toMatchObject({ ok: false });
+    }
+    expect(parseContextBrokerDelegateArgs(withValue('--workspace', 'Unified MCP Server'))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegateArgs([...base, '--json', '--json'])).toMatchObject({ ok: false });
+    for (const flag of ['--parent', '--capsule', '--delegation']) {
+      for (const value of ['--json', '   ', 'x'.repeat(513)]) {
+        expect(parseContextBrokerDelegateArgs(withValue(flag, value))).toMatchObject({ ok: false });
+      }
+    }
+    for (const objective of ['', '   ', '--json', 'x'.repeat(4097)]) {
+      expect(parseContextBrokerDelegateArgs(withValue('--objective', objective))).toMatchObject({ ok: false });
+    }
+    for (const budget of ['0', '-1', '1.5', '01', '9007199254740992', '--json', '']) {
+      expect(parseContextBrokerDelegateArgs(withValue('--token-budget', budget))).toMatchObject({ ok: false });
+    }
+    expect(parseContextBrokerDelegateArgs([...base, '--authority', 'root'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegateArgs([...base, '--authority'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegateArgs([...base, '--authority', '--json'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegateArgs([...base, '--evidence-ref'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegateArgs([...base, '--evidence-ref', '--json'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegateArgs([...base, '--evidence-ref', '  '])).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegateArgs([...base, '--apply'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerArgs(['list', '--workspace', WORKSPACE_ID])).toMatchObject({ ok: false });
+  });
+
+  it('caps each repeatable list at 256 entries', () => {
+    const base = [
+      'delegate',
+      '--workspace', WORKSPACE_ID,
+      '--parent', 'cap_root',
+      '--capsule', 'cap_child',
+      '--delegation', 'del_1',
+      '--objective', 'Review the failing close gate',
+      '--token-budget', '2000',
+    ];
+    const authorities = Array.from({ length: 256 }, () => ['--authority', 'read']).flat();
+    expect(parseContextBrokerDelegateArgs([...base, ...authorities])).toMatchObject({ ok: true });
+    expect(parseContextBrokerDelegateArgs([...base, ...authorities, '--authority', 'edit'])).toMatchObject({ ok: false });
+    const refs = Array.from({ length: 256 }, (_, index) => ['--evidence-ref', `ev_${index}`]).flat();
+    expect(parseContextBrokerDelegateArgs([...base, ...refs])).toMatchObject({ ok: true });
+    expect(parseContextBrokerDelegateArgs([...base, ...refs, '--evidence-ref', 'ev_256'])).toMatchObject({ ok: false });
+  });
+});
+
+describe('parseContextBrokerCompleteDelegationArgs', () => {
+  it('requires workspace, parent, child, owner and file while accepting --json', () => {
+    expect(parseContextBrokerCompleteDelegationArgs([
+      'complete-delegation',
+      '--workspace', WORKSPACE_ID,
+      '--parent', ' cap_root ',
+      '--child', ' cap_child ',
+      '--owner', ' unified-mpc:123 ',
+      '--file', 'delegation-result.json',
+    ])).toEqual({
+      ok: true,
+      value: {
+        kind: 'context-broker-complete-delegation',
+        json: false,
+        workspaceId: WORKSPACE_ID,
+        parentCapsuleId: 'cap_root',
+        childCapsuleId: 'cap_child',
+        ownerId: 'unified-mpc:123',
+        filePath: 'delegation-result.json',
+      },
+    });
+    expect(parseContextBrokerArgs([
+      'complete-delegation', '--json',
+      '--workspace', WORKSPACE_ID,
+      '--parent', 'cap_root',
+      '--child', 'cap_child',
+      '--owner', 'unified-mpc:123',
+      '--file', 'delegation-result.json',
+    ])).toMatchObject({
+      ok: true,
+      value: { kind: 'context-broker-complete-delegation', json: true },
+    });
+  });
+
+  it('rejects missing, duplicate, malformed and unknown arguments', () => {
+    const base = [
+      'complete-delegation',
+      '--workspace', WORKSPACE_ID,
+      '--parent', 'cap_root',
+      '--child', 'cap_child',
+      '--owner', 'unified-mpc:123',
+      '--file', 'delegation-result.json',
+    ];
+    const withValue = (flag: string, value: string): string[] => {
+      const index = base.indexOf(flag);
+      return [...base.slice(0, index + 1), value, ...base.slice(index + 2)];
+    };
+    const without = (flag: string): string[] => {
+      const index = base.indexOf(flag);
+      return [...base.slice(0, index), ...base.slice(index + 2)];
+    };
+    expect(parseContextBrokerCompleteDelegationArgs(['complete-delegation'])).toMatchObject({ ok: false });
+    for (const flag of ['--workspace', '--parent', '--child', '--owner', '--file']) {
+      expect(parseContextBrokerCompleteDelegationArgs(without(flag))).toMatchObject({ ok: false });
+      expect(parseContextBrokerCompleteDelegationArgs([...without(flag), flag])).toMatchObject({ ok: false });
+      const index = base.indexOf(flag);
+      expect(parseContextBrokerCompleteDelegationArgs([...base, flag, base[index + 1]!])).toMatchObject({ ok: false });
+    }
+    expect(parseContextBrokerCompleteDelegationArgs(withValue('--workspace', 'Unified MCP Server'))).toMatchObject({ ok: false });
+    expect(parseContextBrokerCompleteDelegationArgs(withValue('--parent', '  '))).toMatchObject({ ok: false });
+    expect(parseContextBrokerCompleteDelegationArgs(withValue('--parent', 'x'.repeat(513)))).toMatchObject({ ok: false });
+    expect(parseContextBrokerCompleteDelegationArgs(withValue('--child', '  '))).toMatchObject({ ok: false });
+    expect(parseContextBrokerCompleteDelegationArgs(withValue('--child', 'x'.repeat(513)))).toMatchObject({ ok: false });
+    expect(parseContextBrokerCompleteDelegationArgs(withValue('--owner', '  '))).toMatchObject({ ok: false });
+    expect(parseContextBrokerCompleteDelegationArgs(withValue('--owner', 'x'.repeat(513)))).toMatchObject({ ok: false });
+    expect(parseContextBrokerCompleteDelegationArgs(withValue('--file', ''))).toMatchObject({ ok: false });
+    expect(parseContextBrokerCompleteDelegationArgs(withValue('--file', '--json'))).toMatchObject({ ok: false });
+    expect(parseContextBrokerCompleteDelegationArgs([...base, '--json', '--json'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerCompleteDelegationArgs([...base, '--apply'])).toMatchObject({ ok: false });
+  });
+});
+
+describe('parseContextBrokerDelegatedResult', () => {
+  it('accepts strict results with defaults and trims ids, summary and changedRevision', () => {
+    const minimal = parseContextBrokerDelegatedResult(JSON.stringify({
+      delegationId: ' del_1 ',
+      status: 'completed',
+      summary: '  Close gate reviewed  ',
+    }));
+    expect(minimal).toEqual({
+      ok: true,
+      value: {
+        delegationId: 'del_1',
+        status: 'completed',
+        summary: 'Close gate reviewed',
+        evidenceRefs: [],
+        blockers: [],
+      },
+    });
+    if (minimal.ok) expect('changedRevision' in minimal.value).toBe(false);
+
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({
+      delegationId: 'del_1',
+      status: 'blocked',
+      summary: 'Close gate blocked',
+      evidenceRefs: [{
+        refId: ' ev_check ',
+        kind: 'test',
+        workspaceId: ` ${WORKSPACE_ID} `,
+        sourceFingerprint: ' fingerprint_close_gate_v1 ',
+        restricted: false,
+      }, {
+        refId: 'ev_other',
+        kind: 'doc',
+        workspaceId: WORKSPACE_ID,
+        sourceFingerprint: 'fp',
+      }],
+      changedRevision: ' rev_1 ',
+      blockers: ['no force push', ''],
+    }))).toEqual({
+      ok: true,
+      value: {
+        delegationId: 'del_1',
+        status: 'blocked',
+        summary: 'Close gate blocked',
+        evidenceRefs: [
+          {
+            refId: 'ev_check',
+            kind: 'test',
+            workspaceId: WORKSPACE_ID,
+            sourceFingerprint: 'fingerprint_close_gate_v1',
+            restricted: false,
+          },
+          {
+            refId: 'ev_other',
+            kind: 'doc',
+            workspaceId: WORKSPACE_ID,
+            sourceFingerprint: 'fp',
+          },
+        ],
+        changedRevision: 'rev_1',
+        blockers: ['no force push', ''],
+      },
+    });
+    for (const status of ['completed', 'blocked', 'failed']) {
+      expect(parseContextBrokerDelegatedResult(JSON.stringify({
+        delegationId: 'del_1', status, summary: 'ok',
+      }))).toMatchObject({ ok: true, value: { status } });
+    }
+  });
+
+  it('rejects malformed, non-object, unknown-key and wrong-type records', () => {
+    const base = { delegationId: 'del_1', status: 'completed', summary: 'ok' };
+    for (const text of ['{', '[]', 'null', '"text"', '1']) {
+      expect(parseContextBrokerDelegatedResult(text)).toMatchObject({ ok: false });
+    }
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, extra: true }))).toMatchObject({ ok: false });
+    for (const key of ['delegationId', 'status', 'summary']) {
+      const record: Record<string, unknown> = { ...base };
+      delete record[key];
+      expect(parseContextBrokerDelegatedResult(JSON.stringify(record))).toMatchObject({ ok: false });
+    }
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, delegationId: '  ' }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, delegationId: 'x'.repeat(513) }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, delegationId: 1 }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, status: 'done' }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, status: 1 }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, summary: '  ' }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, summary: 'x'.repeat(4097) }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, summary: 1 }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, changedRevision: '  ' }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, changedRevision: 'x'.repeat(513) }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, changedRevision: 1 }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, blockers: 'x' }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, blockers: [1] }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, blockers: ['x'.repeat(4097)] }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({
+      ...base, blockers: Array.from({ length: 257 }, () => 'x'),
+    }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, evidenceRefs: 'x' }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({
+      ...base,
+      evidenceRefs: Array.from({ length: 257 }, (_, index) => ({
+        refId: `ev_${index}`, kind: 'test', workspaceId: WORKSPACE_ID, sourceFingerprint: 'fp',
+      })),
+    }))).toMatchObject({ ok: false });
+  });
+
+  it('rejects malformed delegated evidence refs', () => {
+    const base = { delegationId: 'del_1', status: 'completed', summary: 'ok' };
+    const ref = { refId: 'ev_1', kind: 'test', workspaceId: WORKSPACE_ID, sourceFingerprint: 'fp' };
+    for (const evidenceRefs of [
+      [null],
+      [[]],
+      ['x'],
+      [{ ...ref, extra: true }],
+      [{ ...ref, refId: '  ' }],
+      [{ ...ref, refId: 'x'.repeat(513) }],
+      [{ ...ref, kind: 'unknown' }],
+      [{ ...ref, workspaceId: '  ' }],
+      [{ ...ref, workspaceId: 'x'.repeat(129) }],
+      [{ ...ref, sourceFingerprint: '  ' }],
+      [{ ...ref, sourceFingerprint: 'x'.repeat(513) }],
+      [{ ...ref, restricted: 'yes' }],
+      [{ kind: 'test', workspaceId: WORKSPACE_ID, sourceFingerprint: 'fp' }],
+      [{ refId: 'ev_1', kind: 'test', workspaceId: WORKSPACE_ID }],
+    ]) {
+      expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, evidenceRefs }))).toMatchObject({ ok: false });
+    }
+  });
+});
+
+describe('context broker delegation output', () => {
+  it('renders the delegated capsule line, canonical JSON and exit code', () => {
+    expect(formatContextBrokerDelegate(childCapsule)).toBe(
+      'delegated capsule cap_child delegated objective "Review the failing close gate" evidence 1 tokens 2000 parent cap_root constraints 1',
+    );
+    expect(JSON.parse(contextBrokerDelegateJson(childCapsule))).toEqual(childCapsule);
+    expect(contextBrokerDelegationExitCode()).toBe(0);
+  });
+
+  it('renders merged evidence, released leases and JSON', () => {
+    expect(formatContextBrokerCompleteDelegation(completion, 'cap_root', 'cap_child')).toBe([
+      'completed delegation parent cap_root child cap_child',
+      'merged evidence 2',
+      `  evidence ev_1 structural ${WORKSPACE_ID} ${'a'.repeat(64)}`,
+      `  evidence ev_check test ${WORKSPACE_ID} fingerprint_close_gate_v1`,
+      'released leases 1',
+    ].join('\n'));
+    expect(JSON.parse(contextBrokerCompleteDelegationJson(completion))).toEqual({
+      mergedEvidenceRefs: completion.mergedEvidenceRefs,
+      releasedLeaseCount: 1,
+    });
   });
 });

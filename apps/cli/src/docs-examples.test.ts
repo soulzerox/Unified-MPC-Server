@@ -8,6 +8,7 @@ import {
   type ContextBrokerReclaimResult,
   type ContextCapsule,
   type ContextLease,
+  type DelegatedContextCompletion,
   type Result,
 } from '@unified-mpc/domain';
 import type { DoctorReport } from '@unified-mpc/application';
@@ -106,6 +107,8 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc context-broker renew-lease(?:\s|$)/, kind: 'context-broker-renew-lease', dispatch: 'contextBrokerRenewLease' },
   { pattern: /^unified-mpc context-broker release-lease(?:\s|$)/, kind: 'context-broker-release-lease', dispatch: 'contextBrokerReleaseLease' },
   { pattern: /^unified-mpc context-broker release-leases-by-owner(?:\s|$)/, kind: 'context-broker-release-leases-by-owner', dispatch: 'contextBrokerReleaseLeasesByOwner' },
+  { pattern: /^unified-mpc context-broker delegate(?:\s|$)/, kind: 'context-broker-delegate', dispatch: 'contextBrokerDelegate' },
+  { pattern: /^unified-mpc context-broker complete-delegation(?:\s|$)/, kind: 'context-broker-complete-delegation', dispatch: 'contextBrokerCompleteDelegation' },
   { pattern: /^unified-mpc storage recover(?:\s|$)/, kind: 'storage-recover', dispatch: 'storageRecover' },
   { pattern: /^unified-mpc storage metrics(?:\s|$)/, kind: 'storage-metrics', dispatch: 'storageMetrics' },
   { pattern: /^unified-mpc index revision advance(?:\s|$)/, kind: 'index-revision-advance', dispatch: 'indexRevisionAdvance' },
@@ -653,6 +656,42 @@ function replayDependencies(calls: string[]): CliDependencies {
     contextBrokerReleaseLeasesByOwner: async (): Promise<number> => {
       calls.push('contextBrokerReleaseLeasesByOwner');
       return 2;
+    },
+    contextBrokerDelegate: async (): Promise<ContextCapsule> => {
+      calls.push('contextBrokerDelegate');
+      return {
+        capsuleId: 'cap_child',
+        schemaVersion: 1,
+        audience: 'delegated',
+        projectId: 'project_1',
+        workspaceId: '9628fc78-f52f-428e-b358-bbfb66037150',
+        executionGeneration: 1,
+        delegationId: 'del_1',
+        parentCapsuleId: 'cap_root',
+        delegationDepth: 1,
+        objective: 'Review the failing close gate',
+        constraints: ['no force push'],
+        authorityActions: ['read'],
+        evidenceRefs: [{
+          refId: 'ev_1',
+          kind: 'structural',
+          workspaceId: '9628fc78-f52f-428e-b358-bbfb66037150',
+          sourceFingerprint: 'a'.repeat(64),
+        }],
+        tokenBudget: 2000,
+      };
+    },
+    contextBrokerCompleteDelegation: async (): Promise<DelegatedContextCompletion> => {
+      calls.push('contextBrokerCompleteDelegation');
+      return {
+        mergedEvidenceRefs: [{
+          refId: 'ev_check',
+          kind: 'test',
+          workspaceId: '9628fc78-f52f-428e-b358-bbfb66037150',
+          sourceFingerprint: 'fingerprint_close_gate_v1',
+        }],
+        releasedLeaseCount: 1,
+      };
     },
   };
 }

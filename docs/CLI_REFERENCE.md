@@ -1837,6 +1837,76 @@ released 2 leases owned by unified-mpc:123
 - Exit `0` when the release completes (including `0` removed), `1` for
   validation or store failures, `2` for a usage error.
 
+### `unified-mpc context-broker delegate --workspace <id> --parent <id> --capsule <id> --delegation <id> --objective <text> --token-budget <n> [--authority <action>]... [--evidence-ref <id>]... [--json]`
+
+Derives and persists a narrowed delegated child Agent Context Broker capsule
+from one stored parent capsule. Domain validation remains authoritative:
+authority actions, evidence refs and token budget must stay within the parent,
+restricted evidence never enters a child capsule, duplicate ids and depth past
+`MAX_DELEGATION_DEPTH` refuse, and re-putting a conflicting capsule id refuses.
+
+```bash
+$ unified-mpc context-broker delegate --workspace 9628fc78-f52f-428e-b358-bbfb66037150 --parent cap_root --capsule cap_child --delegation del_1 --objective "Review the failing close gate" --authority read --evidence-ref ev_1 --token-budget 2000
+delegated capsule cap_child delegated objective "Review the failing close gate" evidence 1 tokens 2000 parent cap_root constraints 1
+```
+
+- `--parent`, `--capsule`, `--delegation`, `--authority` and repeatable
+  `--evidence-ref` values are trimmed; ids are 1–512 characters and each list
+  is capped at 256 entries. `--authority` accepts only
+  `read|edit|execute|network|install|uninstall|publish|merge|delete|use_secret`.
+- `--objective` is trimmed to 1–4096 characters; `--token-budget` is a
+  canonical positive safe integer.
+- `--json` prints the canonical stored child capsule record instead of the
+  operator line.
+- Exit `0` when the child capsule is stored, `1` for narrowing, validation or
+  store failures, `2` for a usage error.
+
+### `unified-mpc context-broker complete-delegation --workspace <id> --parent <id> --child <id> --owner <id> --file <path> [--json]`
+
+Validates one strict delegated result JSON record against its stored parent and
+child capsules, merges the child-produced evidence refs into the parent's
+evidence set, and releases every lease owned by the execution. A rejected
+result throws before any lease is released.
+
+```json
+{
+  "delegationId": "del_1",
+  "status": "completed",
+  "summary": "Close gate reviewed",
+  "evidenceRefs": [
+    {
+      "refId": "ev_check",
+      "kind": "test",
+      "workspaceId": "9628fc78-f52f-428e-b358-bbfb66037150",
+      "sourceFingerprint": "fingerprint_close_gate_v1"
+    }
+  ],
+  "blockers": []
+}
+```
+
+```bash
+$ unified-mpc context-broker complete-delegation --workspace 9628fc78-f52f-428e-b358-bbfb66037150 --parent cap_root --child cap_child --owner unified-mpc:123 --file delegation-result.json
+completed delegation parent cap_root child cap_child
+merged evidence 1
+  evidence ev_check test 9628fc78-f52f-428e-b358-bbfb66037150 fingerprint_close_gate_v1
+released leases 1
+```
+
+- `--file` must parse as one strict JSON object with only `delegationId`,
+  `status`, `summary`, optional `evidenceRefs`, optional `changedRevision` and
+  optional `blockers`. Unknown keys refuse.
+- `status` is `completed|blocked|failed`; `summary` is trimmed to 1–4096
+  characters; `blockers` is at most 256 strings of at most 4096 characters;
+  `evidenceRefs` is at most 256 strict objects with `refId`, `kind`,
+  `workspaceId`, `sourceFingerprint` and optional boolean `restricted`; `kind`
+  is one of `structural|semantic|diff|test|build|doc|decision|checkpoint`;
+  `changedRevision` is trimmed to 1–512 characters.
+- `--json` prints `{ mergedEvidenceRefs, releasedLeaseCount }` instead of the
+  operator lines.
+- Exit `0` when the result merges and leases are released, `1` for file,
+  validation, mismatch or store failures, `2` for a usage error.
+
 ---
 
 ## 14. Exit Code Contract

@@ -16,6 +16,7 @@ import {
   type ApprovalOperatorCredential,
   type ContextBrokerReclaimResult,
   type ContextCapsule,
+  type ContextLease,
   type ContextReclaimCandidates,
   type GoalRuntimeProjection,
   type Result,
@@ -220,15 +221,23 @@ import {
   type IndexGcStatusCommand,
 } from './commands/index-gc-status.js';
 import {
+  contextBrokerLeaseExitCode,
+  contextBrokerLeaseJson,
   contextBrokerPutCapsuleExitCode,
   contextBrokerPutCapsuleJson,
   contextBrokerReclaimExitCode,
   contextBrokerReclaimJson,
+  contextBrokerReleaseLeaseJson,
+  contextBrokerReleaseLeasesByOwnerJson,
   contextBrokerSnapshotExitCode,
   contextBrokerSnapshotJson,
   EMPTY_CONTEXT_BROKER_SNAPSHOT,
+  formatContextBrokerAcquireLease,
   formatContextBrokerPutCapsule,
   formatContextBrokerReclaim,
+  formatContextBrokerReleaseLease,
+  formatContextBrokerReleaseLeasesByOwner,
+  formatContextBrokerRenewLease,
   formatContextBrokerSnapshot,
   parseContextBrokerArgs,
   parseContextBrokerPrimaryCapsule,
@@ -478,6 +487,15 @@ export interface CliDependencies {
   contextBrokerSnapshot?(workspaceId: string): Promise<ContextBrokerSnapshotView>;
   contextBrokerPutCapsule?(workspaceId: string, filePath: string): Promise<ContextCapsule>;
   contextBrokerReclaim?(workspaceId: string, candidates: ContextReclaimCandidates): Promise<ContextBrokerReclaimResult>;
+  contextBrokerAcquireLease?(workspaceId: string, lease: ContextLease): Promise<ContextLease>;
+  contextBrokerRenewLease?(
+    workspaceId: string,
+    leaseId: string,
+    ownerId: string,
+    expiresAtMs: number,
+  ): Promise<ContextLease>;
+  contextBrokerReleaseLease?(workspaceId: string, leaseId: string, ownerId: string): Promise<boolean>;
+  contextBrokerReleaseLeasesByOwner?(workspaceId: string, ownerId: string): Promise<number>;
   publishCredential?(
     command: PublishCredentialCommand,
     write: (text: string) => void,
@@ -656,6 +674,14 @@ Commands:
                                          Store one root primary capsule from a JSON file
   context-broker reclaim --workspace <id> [--capsule <id>]... [--evidence-ref <id>]... [--json]
                                          Reclaim unpinned capsules and prune expired leases
+  context-broker acquire-lease --workspace <id> --lease <id> --owner <id> --acquired-at-ms <ms> [--expires-at-ms <ms>] [--capsule <id>]... [--evidence-ref <id>]... [--json]
+                                         Acquire one idempotent lease pinning capsules or evidence refs
+  context-broker renew-lease --workspace <id> --lease <id> --owner <id> --expires-at-ms <ms> [--json]
+                                         Extend an active owned lease to a later expiry
+  context-broker release-lease --workspace <id> --lease <id> --owner <id> [--json]
+                                         Release one owned lease; unknown ids are a no-op
+  context-broker release-leases-by-owner --workspace <id> --owner <id> [--json]
+                                         Release every stored lease owned by one execution
   tools list                             List available downstream MCP tools
   tools call <tool> <args-json>          Call a downstream MCP tool headlessly
   gate check --phase close --workspace <id> [--goal <id>] [--worktree <path>]...
@@ -928,6 +954,90 @@ Commands:
           ? contextBrokerReclaimJson(result)
           : formatContextBrokerReclaim(result, parsed.value.workspaceId));
         return contextBrokerReclaimExitCode();
+      } catch (error) {
+        writeError(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+    case 'context-broker-acquire-lease': {
+      if (dependencies.contextBrokerAcquireLease === undefined) {
+        writeError('Context broker service is not available');
+        return 1;
+      }
+      try {
+        const lease = await dependencies.contextBrokerAcquireLease(parsed.value.workspaceId, {
+          leaseId: parsed.value.leaseId,
+          ownerId: parsed.value.ownerId,
+          workspaceId: parsed.value.workspaceId,
+          acquiredAtMs: parsed.value.acquiredAtMs,
+          ...(parsed.value.expiresAtMs === undefined ? {} : { expiresAtMs: parsed.value.expiresAtMs }),
+          capsuleIds: parsed.value.capsuleIds,
+          evidenceRefIds: parsed.value.evidenceRefIds,
+        });
+        write(parsed.value.json
+          ? contextBrokerLeaseJson(lease)
+          : formatContextBrokerAcquireLease(lease));
+        return contextBrokerLeaseExitCode();
+      } catch (error) {
+        writeError(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+    case 'context-broker-renew-lease': {
+      if (dependencies.contextBrokerRenewLease === undefined) {
+        writeError('Context broker service is not available');
+        return 1;
+      }
+      try {
+        const lease = await dependencies.contextBrokerRenewLease(
+          parsed.value.workspaceId,
+          parsed.value.leaseId,
+          parsed.value.ownerId,
+          parsed.value.expiresAtMs,
+        );
+        write(parsed.value.json
+          ? contextBrokerLeaseJson(lease)
+          : formatContextBrokerRenewLease(lease));
+        return contextBrokerLeaseExitCode();
+      } catch (error) {
+        writeError(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+    case 'context-broker-release-lease': {
+      if (dependencies.contextBrokerReleaseLease === undefined) {
+        writeError('Context broker service is not available');
+        return 1;
+      }
+      try {
+        const released = await dependencies.contextBrokerReleaseLease(
+          parsed.value.workspaceId,
+          parsed.value.leaseId,
+          parsed.value.ownerId,
+        );
+        write(parsed.value.json
+          ? contextBrokerReleaseLeaseJson(released)
+          : formatContextBrokerReleaseLease(parsed.value.leaseId, released));
+        return contextBrokerLeaseExitCode();
+      } catch (error) {
+        writeError(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+    case 'context-broker-release-leases-by-owner': {
+      if (dependencies.contextBrokerReleaseLeasesByOwner === undefined) {
+        writeError('Context broker service is not available');
+        return 1;
+      }
+      try {
+        const removed = await dependencies.contextBrokerReleaseLeasesByOwner(
+          parsed.value.workspaceId,
+          parsed.value.ownerId,
+        );
+        write(parsed.value.json
+          ? contextBrokerReleaseLeasesByOwnerJson(removed)
+          : formatContextBrokerReleaseLeasesByOwner(parsed.value.ownerId, removed));
+        return contextBrokerLeaseExitCode();
       } catch (error) {
         writeError(error instanceof Error ? error.message : String(error));
         return 1;
@@ -2536,6 +2646,32 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       return new ContextBrokerService(
         new SqliteContextBrokerSnapshotRepository(getWorkspaceState().database),
       ).reclaim(workspaceId, candidates, Date.now());
+    },
+    contextBrokerAcquireLease: async (workspaceId: string, lease: ContextLease): Promise<ContextLease> => {
+      return new ContextBrokerService(
+        new SqliteContextBrokerSnapshotRepository(getWorkspaceState().database),
+      ).acquireLease(workspaceId, lease);
+    },
+    contextBrokerRenewLease: async (
+      workspaceId: string,
+      leaseId: string,
+      ownerId: string,
+      expiresAtMs: number,
+    ): Promise<ContextLease> => {
+      // Renewal checks liveness against the server clock, never a caller time.
+      return new ContextBrokerService(
+        new SqliteContextBrokerSnapshotRepository(getWorkspaceState().database),
+      ).renewLease(workspaceId, leaseId, ownerId, expiresAtMs, Date.now());
+    },
+    contextBrokerReleaseLease: async (workspaceId: string, leaseId: string, ownerId: string): Promise<boolean> => {
+      return new ContextBrokerService(
+        new SqliteContextBrokerSnapshotRepository(getWorkspaceState().database),
+      ).releaseLease(workspaceId, leaseId, ownerId);
+    },
+    contextBrokerReleaseLeasesByOwner: async (workspaceId: string, ownerId: string): Promise<number> => {
+      return new ContextBrokerService(
+        new SqliteContextBrokerSnapshotRepository(getWorkspaceState().database),
+      ).releaseLeasesByOwner(workspaceId, ownerId);
     },
     publishCredential: async (
       command: PublishCredentialCommand,

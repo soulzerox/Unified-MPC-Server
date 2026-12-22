@@ -1,18 +1,30 @@
 import { describe, expect, it } from 'vitest';
 import type { ContextBrokerReclaimResult, ContextCapsule, ContextLease } from '@unified-mpc/domain';
 import {
+  contextBrokerLeaseExitCode,
+  contextBrokerLeaseJson,
   contextBrokerPutCapsuleJson,
   contextBrokerReclaimExitCode,
   contextBrokerReclaimJson,
+  contextBrokerReleaseLeaseJson,
+  contextBrokerReleaseLeasesByOwnerJson,
   contextBrokerSnapshotJson,
   EMPTY_CONTEXT_BROKER_SNAPSHOT,
+  formatContextBrokerAcquireLease,
   formatContextBrokerPutCapsule,
   formatContextBrokerReclaim,
+  formatContextBrokerReleaseLease,
+  formatContextBrokerReleaseLeasesByOwner,
+  formatContextBrokerRenewLease,
   formatContextBrokerSnapshot,
+  parseContextBrokerAcquireLeaseArgs,
   parseContextBrokerArgs,
   parseContextBrokerPrimaryCapsule,
   parseContextBrokerPutCapsuleArgs,
   parseContextBrokerReclaimArgs,
+  parseContextBrokerReleaseLeaseArgs,
+  parseContextBrokerReleaseLeasesByOwnerArgs,
+  parseContextBrokerRenewLeaseArgs,
   parseContextBrokerSnapshotArgs,
   type ContextBrokerSnapshotView,
 } from './context-broker.js';
@@ -268,5 +280,264 @@ describe('context broker reclaim output', () => {
   it('serializes the full result shape and exits 0', () => {
     expect(JSON.parse(contextBrokerReclaimJson(result))).toEqual(result);
     expect(contextBrokerReclaimExitCode()).toBe(0);
+  });
+});
+
+describe('parseContextBrokerAcquireLeaseArgs', () => {
+  it('accepts pins, expiry and --json', () => {
+    expect(parseContextBrokerAcquireLeaseArgs([
+      'acquire-lease',
+      '--workspace', WORKSPACE_ID,
+      '--lease', ' lease_1 ',
+      '--owner', 'unified-mpc:123',
+      '--acquired-at-ms', '1797897600000',
+      '--expires-at-ms', '1797901200000',
+      '--capsule', 'cap_root',
+      '--evidence-ref', 'ev_1',
+      '--capsule', 'cap_other',
+    ])).toEqual({
+      ok: true,
+      value: {
+        kind: 'context-broker-acquire-lease',
+        json: false,
+        workspaceId: WORKSPACE_ID,
+        leaseId: 'lease_1',
+        ownerId: 'unified-mpc:123',
+        acquiredAtMs: 1797897600000,
+        expiresAtMs: 1797901200000,
+        capsuleIds: ['cap_root', 'cap_other'],
+        evidenceRefIds: ['ev_1'],
+      },
+    });
+    expect(parseContextBrokerArgs([
+      'acquire-lease', '--json',
+      '--workspace', WORKSPACE_ID,
+      '--lease', 'lease_1',
+      '--owner', 'unified-mpc:123',
+      '--acquired-at-ms', '0',
+      '--capsule', 'cap_root',
+    ])).toEqual({
+      ok: true,
+      value: {
+        kind: 'context-broker-acquire-lease',
+        json: true,
+        workspaceId: WORKSPACE_ID,
+        leaseId: 'lease_1',
+        ownerId: 'unified-mpc:123',
+        acquiredAtMs: 0,
+        capsuleIds: ['cap_root'],
+        evidenceRefIds: [],
+      },
+    });
+  });
+
+  it('rejects missing, duplicate, malformed and unknown arguments', () => {
+    const base = [
+      'acquire-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123',
+      '--acquired-at-ms', '1797897600000', '--capsule', 'cap_root',
+    ];
+    expect(parseContextBrokerAcquireLeaseArgs(['acquire-lease'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs(base.filter((value) => value !== WORKSPACE_ID))).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      'acquire-lease', '--workspace', WORKSPACE_ID, '--owner', 'unified-mpc:123', '--acquired-at-ms', '0', '--capsule', 'cap_root',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      'acquire-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--acquired-at-ms', '0', '--capsule', 'cap_root',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      'acquire-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123', '--capsule', 'cap_root',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      'acquire-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123', '--acquired-at-ms', '0',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      ...base, '--workspace', WORKSPACE_ID,
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      ...base, '--lease', 'lease_2',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      ...base, '--owner', 'unified-mpc:456',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      ...base, '--acquired-at-ms', '1',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      ...base, '--expires-at-ms', '1797901200000', '--expires-at-ms', '1797904800000',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      ...base, '--json', '--json',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      ...base, '--acquired-at-ms', '-1',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      ...base, '--capsule',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      ...base, '--capsule', '--json',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      ...base, '--capsule', '   ',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      'acquire-lease', '--workspace', 'not-a-workspace', '--lease', 'lease_1', '--owner', 'unified-mpc:123', '--acquired-at-ms', '0', '--capsule', 'cap_root',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      ...base, '--policy', 'broad',
+    ])).toMatchObject({ ok: false });
+  });
+
+  it('caps each pin list at 256 ids', () => {
+    const ids = Array.from({ length: 256 }, (_, index) => `cap_${index}`);
+    const args = [
+      'acquire-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123',
+      '--acquired-at-ms', '0',
+      ...ids.flatMap((id) => ['--capsule', id]),
+    ];
+    expect(parseContextBrokerAcquireLeaseArgs(args)).toMatchObject({ ok: true });
+    expect(parseContextBrokerAcquireLeaseArgs([...args, '--capsule', 'cap_256'])).toMatchObject({ ok: false });
+  });
+});
+
+describe('parseContextBrokerRenewLeaseArgs', () => {
+  it('requires workspace, lease, owner and expiry while accepting --json', () => {
+    expect(parseContextBrokerRenewLeaseArgs([
+      'renew-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123', '--expires-at-ms', '1797904800000',
+    ])).toEqual({
+      ok: true,
+      value: {
+        kind: 'context-broker-renew-lease',
+        json: false,
+        workspaceId: WORKSPACE_ID,
+        leaseId: 'lease_1',
+        ownerId: 'unified-mpc:123',
+        expiresAtMs: 1797904800000,
+      },
+    });
+    expect(parseContextBrokerArgs([
+      'renew-lease', '--json', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123', '--expires-at-ms', '1797904800000',
+    ])).toMatchObject({ ok: true, value: { kind: 'context-broker-renew-lease', json: true } });
+  });
+
+  it('rejects missing, duplicate, malformed and unknown arguments', () => {
+    const base = [
+      'renew-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123', '--expires-at-ms', '1797904800000',
+    ];
+    expect(parseContextBrokerRenewLeaseArgs(['renew-lease'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerRenewLeaseArgs([
+      'renew-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerRenewLeaseArgs([...base, '--lease', 'lease_2'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerRenewLeaseArgs([...base, '--owner', 'other'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerRenewLeaseArgs([...base, '--workspace', WORKSPACE_ID])).toMatchObject({ ok: false });
+    expect(parseContextBrokerRenewLeaseArgs([...base, '--expires-at-ms', '1'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerRenewLeaseArgs([...base, '--json', '--json'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerRenewLeaseArgs([...base, '--expires-at-ms', '1.5'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerRenewLeaseArgs([...base, '--unknown'])).toMatchObject({ ok: false });
+  });
+});
+
+describe('parseContextBrokerReleaseLeaseArgs', () => {
+  it('requires workspace, lease and owner while accepting --json', () => {
+    expect(parseContextBrokerReleaseLeaseArgs([
+      'release-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123',
+    ])).toEqual({
+      ok: true,
+      value: {
+        kind: 'context-broker-release-lease',
+        json: false,
+        workspaceId: WORKSPACE_ID,
+        leaseId: 'lease_1',
+        ownerId: 'unified-mpc:123',
+      },
+    });
+    expect(parseContextBrokerArgs([
+      'release-lease', '--json', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123',
+    ])).toMatchObject({ ok: true, value: { kind: 'context-broker-release-lease', json: true } });
+  });
+
+  it('rejects missing, duplicate, malformed and unknown arguments', () => {
+    expect(parseContextBrokerReleaseLeaseArgs(['release-lease'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReleaseLeaseArgs([
+      'release-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReleaseLeaseArgs([
+      'release-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123', '--owner', 'unified-mpc:456',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReleaseLeaseArgs([
+      'release-lease', '--workspace', 'bad', '--lease', 'lease_1', '--owner', 'unified-mpc:123',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReleaseLeaseArgs([
+      'release-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123', '--json', '--json',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReleaseLeaseArgs([
+      'release-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123', '--apply',
+    ])).toMatchObject({ ok: false });
+  });
+});
+
+describe('parseContextBrokerReleaseLeasesByOwnerArgs', () => {
+  it('requires workspace and owner while accepting --json', () => {
+    expect(parseContextBrokerReleaseLeasesByOwnerArgs([
+      'release-leases-by-owner', '--workspace', WORKSPACE_ID, '--owner', 'unified-mpc:123',
+    ])).toEqual({
+      ok: true,
+      value: {
+        kind: 'context-broker-release-leases-by-owner',
+        json: false,
+        workspaceId: WORKSPACE_ID,
+        ownerId: 'unified-mpc:123',
+      },
+    });
+    expect(parseContextBrokerArgs([
+      'release-leases-by-owner', '--json', '--workspace', WORKSPACE_ID, '--owner', 'unified-mpc:123',
+    ])).toMatchObject({ ok: true, value: { kind: 'context-broker-release-leases-by-owner', json: true } });
+  });
+
+  it('rejects missing, duplicate, malformed and unknown arguments', () => {
+    expect(parseContextBrokerReleaseLeasesByOwnerArgs(['release-leases-by-owner'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReleaseLeasesByOwnerArgs([
+      'release-leases-by-owner', '--workspace', WORKSPACE_ID,
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReleaseLeasesByOwnerArgs([
+      'release-leases-by-owner', '--owner', 'unified-mpc:123',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReleaseLeasesByOwnerArgs([
+      'release-leases-by-owner', '--workspace', WORKSPACE_ID, '--owner', 'unified-mpc:123', '--owner', 'unified-mpc:456',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReleaseLeasesByOwnerArgs([
+      'release-leases-by-owner', '--workspace', WORKSPACE_ID, '--owner', 'unified-mpc:123', '--json', '--json',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReleaseLeasesByOwnerArgs([
+      'release-leases-by-owner', '--workspace', WORKSPACE_ID, '--owner', 'unified-mpc:123', '--force',
+    ])).toMatchObject({ ok: false });
+  });
+});
+
+describe('context broker lease output', () => {
+  it('renders acquired and renewed leases plus canonical JSON', () => {
+    expect(formatContextBrokerAcquireLease(lease)).toBe(
+      `acquired lease lease_1 owner unified-mpc:123 acquired 2026-12-22T00:00:00.000Z expires 2026-12-22T01:00:00.000Z pins capsules=1 evidence=2`,
+    );
+    expect(formatContextBrokerRenewLease({ ...lease, expiresAtMs: Date.parse('2026-12-22T02:00:00.000Z') })).toBe(
+      `renewed lease lease_1 owner unified-mpc:123 acquired 2026-12-22T00:00:00.000Z expires 2026-12-22T02:00:00.000Z pins capsules=1 evidence=2`,
+    );
+    expect(JSON.parse(contextBrokerLeaseJson(lease))).toEqual(lease);
+    expect(contextBrokerLeaseExitCode()).toBe(0);
+  });
+
+  it('renders release results for found and unknown lease ids', () => {
+    expect(formatContextBrokerReleaseLease('lease_1', true)).toBe('released lease lease_1');
+    expect(formatContextBrokerReleaseLease('lease_1', false)).toBe('lease lease_1 not stored');
+    expect(JSON.parse(contextBrokerReleaseLeaseJson(true))).toEqual({ released: true });
+    expect(JSON.parse(contextBrokerReleaseLeaseJson(false))).toEqual({ released: false });
+  });
+
+  it('renders release-by-owner count and JSON', () => {
+    expect(formatContextBrokerReleaseLeasesByOwner('unified-mpc:123', 2)).toBe(
+      'released 2 leases owned by unified-mpc:123',
+    );
+    expect(JSON.parse(contextBrokerReleaseLeasesByOwnerJson(2))).toEqual({ removed: 2 });
   });
 });

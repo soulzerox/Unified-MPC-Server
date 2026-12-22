@@ -1,7 +1,8 @@
-import { defineTool, type McpToolContext, type McpToolDefinition } from './tool-types.js';
-import type { ResultBudget } from '@unified-mpc/domain';
+import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { ok, serializeContextBrokerWorkspaceSnapshot, type ResultBudget } from '@unified-mpc/domain';
 import { ContextEngine } from '../context-engine.js';
 import {
+  contextBrokerSnapshotSchema,
   readManyFilesSchema,
   searchAllSchema,
   workspaceContextContinueSchema,
@@ -12,7 +13,6 @@ import {
 } from './schemas.js';
 
 export function contextTools(context: McpToolContext, engine: ContextEngine): McpToolDefinition[] {
-  void context;
   return [
     defineTool({
       name: 'workspace_context',
@@ -68,6 +68,20 @@ export function contextTools(context: McpToolContext, engine: ContextEngine): Mc
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: workspaceSnapshotSchema,
       handler: async (input) => engine.snapshot(input.workspaceId),
+    }),
+    defineTool({
+      name: 'context_broker_snapshot',
+      description: 'Return the persisted context broker snapshot (bounded capsules and active leases) for one workspace without mutating it.',
+      permission: 'READ',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: contextBrokerSnapshotSchema,
+      handler: async (input) => {
+        const contextBroker = context.services.contextBroker;
+        if (contextBroker === undefined) return missingService();
+        const broker = contextBroker.load(input.workspaceId);
+        if (broker === null) return ok({ schemaVersion: 1, capsules: [], leases: [] });
+        return ok(JSON.parse(serializeContextBrokerWorkspaceSnapshot(broker, input.workspaceId)) as unknown);
+      },
     }),
     defineTool({
       name: 'search_all',

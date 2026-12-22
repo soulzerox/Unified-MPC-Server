@@ -1,5 +1,5 @@
-import { ok, type Result } from '@unified-mpc/domain';
-import type { GoalWorktreeClassificationReport, WorkspaceResumeRequest, WorkspaceResumeSnapshot } from '@unified-mpc/application';
+import { ContextBroker, ok, type Result } from '@unified-mpc/domain';
+import { ContextBrokerService, type GoalWorktreeClassificationReport, type WorkspaceResumeRequest, type WorkspaceResumeSnapshot } from '@unified-mpc/application';
 import { hashHarnessText } from './harness-runtime.js';
 import type { McpApplicationServices } from './tools/tool-types.js';
 
@@ -179,6 +179,22 @@ export function createRuntimeSuccessServices(calls: string[]): McpApplicationSer
       },
     },
     projectSnapshot: serviceProxy('projectSnapshot', calls, () => ({ workspaceId: 'workspace-1', files: 1 })),
+    contextBroker: ((): ContextBrokerService => {
+      const snapshots = new Map<string, ContextBroker>();
+      return new ContextBrokerService({
+        load(workspaceId: string): ContextBroker | null {
+          calls.push('contextBroker.load');
+          return snapshots.get(workspaceId) ?? null;
+        },
+        mutate<T>(workspaceId: string, mutation: (broker: ContextBroker) => T): T {
+          calls.push('contextBroker.mutate');
+          const broker = snapshots.get(workspaceId) ?? new ContextBroker();
+          const result = mutation(broker);
+          snapshots.set(workspaceId, broker);
+          return result;
+        },
+      });
+    })(),
     project: serviceProxy('project', calls, () => ({ kind: 'node', packageManager: 'pnpm' })),
     file: serviceProxy('file', calls, (method, args) => {
       if (method === 'readFile') {

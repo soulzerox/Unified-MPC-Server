@@ -209,6 +209,7 @@ export const CORE_TOOL_RUNTIME_FIXTURES = {
     'workspace_full_scan',
   ),
   workspace_snapshot: service({ workspaceId }, 'projectSnapshot.snapshot'),
+  context_broker_snapshot: service({ workspaceId }, 'contextBroker.load'),
   search_all: service({ workspaceId, query: 'smoke' }, 'search.searchText'),
   read_many_files: service({ workspaceId, files: [{ path: 'README.md' }] }, 'file.readFile'),
   read_file_page: service({ workspaceId, path: 'README.md' }, 'file.readFile'),

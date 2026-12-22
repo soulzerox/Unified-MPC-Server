@@ -38,6 +38,16 @@ async function snapshot(registry: ToolRegistry): Promise<Result<unknown>> {
   return tool.execute(parsed.value, new AbortController().signal);
 }
 
+async function runTool(registry: ToolRegistry, name: string, input: Readonly<Record<string, unknown>>): Promise<Result<unknown>> {
+  const tool = registry.listAll().find((candidate) => candidate.name === name);
+  expect(tool).toBeDefined();
+  if (tool === undefined) throw new Error(`missing ${name}`);
+  const parsed = tool.parse(input);
+  expect(parsed).toMatchObject({ ok: true });
+  if (!parsed.ok) throw new Error(parsed.error.message);
+  return tool.execute(parsed.value, new AbortController().signal);
+}
+
 describe('context_broker_snapshot tool', () => {
   it('returns an empty persisted envelope for an unknown workspace and stored capsules for a workspace', async () => {
     const services = createRuntimeSuccessServices([]);
@@ -61,5 +71,133 @@ describe('context_broker_snapshot tool', () => {
     const { contextBroker: _omitted, ...services } = createRuntimeSuccessServices([]);
     const result = await snapshot(registryFor(services));
     expect(result).toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
+  });
+});
+
+describe('context broker lease lifecycle tools', () => {
+  it('acquires, renews, releases one lease and releases all leases for one owner', async () => {
+    const services = createRuntimeSuccessServices([]);
+    const registry = registryFor(services);
+    const now = Date.now();
+    const lease = {
+      leaseId: 'lease-1',
+      ownerId: 'owner-1',
+      acquiredAtMs: now,
+      expiresAtMs: now + 60_000,
+      capsuleIds: ['cap-1'],
+      evidenceRefIds: [],
+    };
+
+    const acquired = await runTool(registry, 'context_broker_acquire_lease', { workspaceId, lease });
+    expect(acquired).toMatchObject({ ok: true, value: { leaseId: 'lease-1', workspaceId } });
+
+    const renewed = await runTool(registry, 'context_broker_renew_lease', {
+      workspaceId,
+      leaseId: 'lease-1',
+      ownerId: 'owner-1',
+      expiresAtMs: now + 120_000,
+    });
+    expect(renewed).toMatchObject({ ok: true, value: { leaseId: 'lease-1', expiresAtMs: now + 120_000 } });
+
+    const stored = await snapshot(registry);
+    expect(stored).toMatchObject({ ok: true, value: { leases: [{ leaseId: 'lease-1' }] } });
+
+    const released = await runTool(registry, 'context_broker_release_lease', { workspaceId, leaseId: 'lease-1', ownerId: 'owner-1' });
+    expect(released).toEqual({ ok: true, value: { released: true } });
+    const releasedAgain = await runTool(registry, 'context_broker_release_lease', { workspaceId, leaseId: 'lease-1', ownerId: 'owner-1' });
+    expect(releasedAgain).toEqual({ ok: true, value: { released: false } });
+
+    await runTool(registry, 'context_broker_acquire_lease', {
+      workspaceId,
+      lease: { ...lease, leaseId: 'lease-2', ownerId: 'owner-1', acquiredAtMs: now + 1_000, expiresAtMs: now + 61_000 },
+    });
+    await runTool(registry, 'context_broker_acquire_lease', {
+      workspaceId,
+      lease: { ...lease, leaseId: 'lease-3', ownerId: 'owner-2', acquiredAtMs: now + 1_000, expiresAtMs: now + 61_000 },
+    });
+    const releasedByOwner = await runTool(registry, 'context_broker_release_leases_by_owner', { workspaceId, ownerId: 'owner-1' });
+    expect(releasedByOwner).toEqual({ ok: true, value: { removed: 1 } });
+    const remaining = await snapshot(registry);
+    expect(remaining).toMatchObject({ ok: true, value: { leases: [{ leaseId: 'lease-3' }] } });
+  });
+
+  it('returns INVALID_INPUT for conflicting pins, mismatched owners and shortening renewals', async () => {
+    const services = createRuntimeSuccessServices([]);
+    const registry = registryFor(services);
+    const now = Date.now();
+    const lease = {
+      leaseId: 'lease-1',
+      ownerId: 'owner-1',
+      acquiredAtMs: now,
+      expiresAtMs: now + 60_000,
+      capsuleIds: ['cap-1'],
+      evidenceRefIds: [],
+    };
+    await runTool(registry, 'context_broker_acquire_lease', { workspaceId, lease });
+
+    const conflict = await runTool(registry, 'context_broker_acquire_lease', {
+      workspaceId,
+      lease: { ...lease, capsuleIds: ['cap-2'] },
+    });
+    expect(conflict).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    const mismatch = await runTool(registry, 'context_broker_release_lease', { workspaceId, leaseId: 'lease-1', ownerId: 'owner-2' });
+    expect(mismatch).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    const shortening = await runTool(registry, 'context_broker_renew_lease', {
+      workspaceId,
+      leaseId: 'lease-1',
+      ownerId: 'owner-1',
+      expiresAtMs: now + 30_000,
+    });
+    expect(shortening).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('fails closed when the context broker service is unavailable', async () => {
+    const { contextBroker: _omitted, ...services } = createRuntimeSuccessServices([]);
+    const registry = registryFor(services);
+    for (const [name, input] of [
+      ['context_broker_acquire_lease', { workspaceId, lease: { leaseId: 'lease-1', ownerId: 'owner-1', acquiredAtMs: 0, capsuleIds: ['cap-1'], evidenceRefIds: [] } }],
+      ['context_broker_renew_lease', { workspaceId, leaseId: 'lease-1', ownerId: 'owner-1', expiresAtMs: 1 }],
+      ['context_broker_release_lease', { workspaceId, leaseId: 'lease-1', ownerId: 'owner-1' }],
+      ['context_broker_release_leases_by_owner', { workspaceId, ownerId: 'owner-1' }],
+    ] as const) {
+      await expect(runTool(registry, name, input)).resolves.toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
+    }
+  });
+
+  it('returns a sanitized INTERNAL_ERROR for persistence failures', async () => {
+    const services = {
+      ...createRuntimeSuccessServices([]),
+      contextBroker: {
+        acquireLease: () => { throw new Error('SQLITE_CORRUPT: /private/path'); },
+      },
+    } as unknown as McpApplicationServices;
+    const result = await runTool(registryFor(services), 'context_broker_acquire_lease', {
+      workspaceId,
+      lease: { leaseId: 'lease-1', ownerId: 'owner-1', acquiredAtMs: 0, capsuleIds: ['cap-1'], evidenceRefIds: [] },
+    });
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'INTERNAL_ERROR', message: 'Context broker operation failed', recoverable: true },
+    });
+  });
+
+  it('sanitizes corrupt persisted snapshot failures instead of returning raw INVALID_INPUT', async () => {
+    const services = {
+      ...createRuntimeSuccessServices([]),
+      contextBroker: {
+        load: () => { throw new TypeError('serialized context text is not valid JSON'); },
+        acquireLease: () => { throw new RangeError('context broker snapshot capsule cap-x belongs to another workspace'); },
+      },
+    } as unknown as McpApplicationServices;
+    const registry = registryFor(services);
+    const sanitized = {
+      ok: false,
+      error: { code: 'INTERNAL_ERROR', message: 'Context broker operation failed', recoverable: true },
+    };
+    await expect(snapshot(registry)).resolves.toEqual(sanitized);
+    await expect(runTool(registry, 'context_broker_acquire_lease', {
+      workspaceId,
+      lease: { leaseId: 'lease-1', ownerId: 'owner-1', acquiredAtMs: 0, capsuleIds: ['cap-1'], evidenceRefIds: [] },
+    })).resolves.toEqual(sanitized);
   });
 });

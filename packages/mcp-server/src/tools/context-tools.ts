@@ -1,7 +1,11 @@
 import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
-import { ok, serializeContextBrokerWorkspaceSnapshot, type ResultBudget } from '@unified-mpc/domain';
+import { ContextBrokerValidationError, err, ok, serializeContextBrokerWorkspaceSnapshot, type Result, type ResultBudget } from '@unified-mpc/domain';
 import { ContextEngine } from '../context-engine.js';
 import {
+  contextBrokerAcquireLeaseSchema,
+  contextBrokerReleaseLeasesByOwnerSchema,
+  contextBrokerReleaseLeaseSchema,
+  contextBrokerRenewLeaseSchema,
   contextBrokerSnapshotSchema,
   readManyFilesSchema,
   searchAllSchema,
@@ -11,6 +15,17 @@ import {
   workspaceFullScanSchema,
   workspaceSnapshotSchema,
 } from './schemas.js';
+
+function contextBrokerResult<T>(operation: () => T): Result<T> {
+  try {
+    return ok(operation());
+  } catch (error: unknown) {
+    if (error instanceof ContextBrokerValidationError) {
+      return err({ code: 'INVALID_INPUT', message: error.message, recoverable: false });
+    }
+    return err({ code: 'INTERNAL_ERROR', message: 'Context broker operation failed', recoverable: true });
+  }
+}
 
 export function contextTools(context: McpToolContext, engine: ContextEngine): McpToolDefinition[] {
   return [
@@ -78,9 +93,70 @@ export function contextTools(context: McpToolContext, engine: ContextEngine): Mc
       handler: async (input) => {
         const contextBroker = context.services.contextBroker;
         if (contextBroker === undefined) return missingService();
-        const broker = contextBroker.load(input.workspaceId);
-        if (broker === null) return ok({ schemaVersion: 1, capsules: [], leases: [] });
-        return ok(JSON.parse(serializeContextBrokerWorkspaceSnapshot(broker, input.workspaceId)) as unknown);
+        return contextBrokerResult(() => {
+          const broker = contextBroker.load(input.workspaceId);
+          if (broker === null) return { schemaVersion: 1, capsules: [], leases: [] };
+          return JSON.parse(serializeContextBrokerWorkspaceSnapshot(broker, input.workspaceId)) as unknown;
+        });
+      },
+    }),
+    defineTool({
+      name: 'context_broker_acquire_lease',
+      description: 'Acquire one idempotent context broker lease pinning capsules or evidence refs for an execution in one workspace.',
+      permission: 'WRITE',
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      inputSchema: contextBrokerAcquireLeaseSchema,
+      handler: async (input) => {
+        const contextBroker = context.services.contextBroker;
+        if (contextBroker === undefined) return missingService();
+        const { expiresAtMs, ...lease } = input.lease;
+        return contextBrokerResult(() => contextBroker.acquireLease(input.workspaceId, {
+          ...lease,
+          ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
+          workspaceId: input.workspaceId,
+        }));
+      },
+    }),
+    defineTool({
+      name: 'context_broker_renew_lease',
+      description: 'Renew an active owned context broker lease to a later expiry using the current clock.',
+      permission: 'WRITE',
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      inputSchema: contextBrokerRenewLeaseSchema,
+      handler: async (input) => {
+        const contextBroker = context.services.contextBroker;
+        if (contextBroker === undefined) return missingService();
+        return contextBrokerResult(() => contextBroker.renewLease(
+          input.workspaceId,
+          input.leaseId,
+          input.ownerId,
+          input.expiresAtMs,
+          Date.now(),
+        ));
+      },
+    }),
+    defineTool({
+      name: 'context_broker_release_lease',
+      description: 'Release one owned context broker lease; unknown lease ids are a no-op and mismatched owners refuse.',
+      permission: 'WRITE',
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      inputSchema: contextBrokerReleaseLeaseSchema,
+      handler: async (input) => {
+        const contextBroker = context.services.contextBroker;
+        if (contextBroker === undefined) return missingService();
+        return contextBrokerResult(() => ({ released: contextBroker.releaseLease(input.workspaceId, input.leaseId, input.ownerId) }));
+      },
+    }),
+    defineTool({
+      name: 'context_broker_release_leases_by_owner',
+      description: 'Release every stored context broker lease owned by one execution in one workspace and report the removed count.',
+      permission: 'WRITE',
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      inputSchema: contextBrokerReleaseLeasesByOwnerSchema,
+      handler: async (input) => {
+        const contextBroker = context.services.contextBroker;
+        if (contextBroker === undefined) return missingService();
+        return contextBrokerResult(() => ({ removed: contextBroker.releaseLeasesByOwner(input.workspaceId, input.ownerId) }));
       },
     }),
     defineTool({

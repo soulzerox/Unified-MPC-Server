@@ -126,6 +126,11 @@ export function inspectMutationOperation(
       return read('batch dispatcher applies mutation policy independently to every child call');
     case 'workspace_register':
       return boundedWrite('workspace_register adds a validated project registration without changing project files');
+    case 'context_broker_acquire_lease':
+    case 'context_broker_renew_lease':
+    case 'context_broker_release_lease':
+    case 'context_broker_release_leases_by_owner':
+      return boundedWrite(`${toolName} changes only persisted context broker lease metadata for one workspace without editing project files`);
     case 'workspace_activate':
     case 'workspace_deactivate':
     case 'workspace_set_primary':

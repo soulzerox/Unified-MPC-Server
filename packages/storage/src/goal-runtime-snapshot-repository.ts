@@ -60,6 +60,22 @@ export class GoalRuntimeSnapshotStoreError extends Error {
   }
 }
 
+/**
+ * Durable Context Broker snapshot persistence failure (#143): corrupt stored
+ * rows or failed snapshot writes. Kept separate from domain validation errors
+ * so the MCP boundary reports storage faults as sanitized INTERNAL_ERROR
+ * instead of caller-side INVALID_INPUT.
+ */
+export class ContextBrokerSnapshotStoreError extends Error {
+  public constructor(
+    public readonly reason: 'corrupt' | 'write_failed',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ContextBrokerSnapshotStoreError';
+  }
+}
+
 export class SqliteGoalRuntimeSnapshotRepository implements GoalRuntimeSnapshotRepository {
   public constructor(private readonly database: SqliteDatabase) {}
 
@@ -654,9 +670,14 @@ export class SqliteContextBrokerSnapshotRepository {
     ).get(workspaceId) as { snapshot_json?: unknown } | undefined;
     if (row === undefined) return null;
     if (typeof row.snapshot_json !== 'string') {
-      throw new Error('context broker snapshot row is malformed');
+      throw new ContextBrokerSnapshotStoreError('corrupt', 'context broker snapshot row is malformed');
     }
-    return restoreContextBrokerWorkspaceSnapshot(row.snapshot_json, workspaceId, options);
+    try {
+      return restoreContextBrokerWorkspaceSnapshot(row.snapshot_json, workspaceId, options);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new ContextBrokerSnapshotStoreError('corrupt', `context broker snapshot is corrupt: ${detail}`);
+    }
   }
 
   /**
@@ -676,7 +697,12 @@ export class SqliteContextBrokerSnapshotRepository {
     try {
       const broker = this.load(workspaceId, options) ?? new ContextBroker(options);
       const result = mutation(broker);
-      this.save(workspaceId, broker);
+      try {
+        this.save(workspaceId, broker);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new ContextBrokerSnapshotStoreError('write_failed', `context broker snapshot persist failed: ${detail}`);
+      }
       connection.exec('COMMIT;');
       return result;
     } catch (error) {

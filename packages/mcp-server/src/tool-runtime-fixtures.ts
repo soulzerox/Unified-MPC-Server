@@ -9,7 +9,8 @@ export type ToolRuntimePreparation =
   | 'cache_seed'
   | 'hook_register'
   | 'session_checkpoint'
-  | 'git_worktree_spawn';
+  | 'git_worktree_spawn'
+  | 'context_broker_lease';
 
 export interface ToolRuntimeFixture {
   readonly input: Readonly<Record<string, unknown>>;
@@ -210,6 +211,25 @@ export const CORE_TOOL_RUNTIME_FIXTURES = {
   ),
   workspace_snapshot: service({ workspaceId }, 'projectSnapshot.snapshot'),
   context_broker_snapshot: service({ workspaceId }, 'contextBroker.load'),
+  context_broker_acquire_lease: service({
+    workspaceId,
+    lease: {
+      leaseId: 'lease-1',
+      ownerId: 'owner-1',
+      acquiredAtMs: 0,
+      expiresAtMs: 4_102_444_800_000,
+      capsuleIds: ['cap-1'],
+      evidenceRefIds: [],
+    },
+  }, 'contextBroker.mutate'),
+  context_broker_renew_lease: service({
+    workspaceId,
+    leaseId: 'lease-1',
+    ownerId: 'owner-1',
+    expiresAtMs: 4_102_444_800_001,
+  }, 'contextBroker.mutate', 'context_broker_lease'),
+  context_broker_release_lease: service({ workspaceId, leaseId: 'lease-1', ownerId: 'owner-1' }, 'contextBroker.mutate', 'context_broker_lease'),
+  context_broker_release_leases_by_owner: service({ workspaceId, ownerId: 'owner-1' }, 'contextBroker.mutate', 'context_broker_lease'),
   search_all: service({ workspaceId, query: 'smoke' }, 'search.searchText'),
   read_many_files: service({ workspaceId, files: [{ path: 'README.md' }] }, 'file.readFile'),
   read_file_page: service({ workspaceId, path: 'README.md' }, 'file.readFile'),

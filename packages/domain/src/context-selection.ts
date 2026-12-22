@@ -1,4 +1,5 @@
 import {
+  ContextBrokerValidationError,
   sameEvidenceRef,
   validateContextCapsule,
   type ContextCapsule,
@@ -46,15 +47,15 @@ export function selectContextCandidates(
   budget: number,
 ): ContextSelectionReceipt {
   if (!Number.isInteger(budget) || budget <= 0) {
-    throw new RangeError('budget must be a positive integer');
+    throw new ContextBrokerValidationError('budget must be a positive integer');
   }
   for (const candidate of candidates) {
-    if (candidate.ref.refId.trim().length === 0) throw new TypeError('candidate refId must be non-empty');
+    if (candidate.ref.refId.trim().length === 0) throw new ContextBrokerValidationError('candidate refId must be non-empty');
     if (!Number.isInteger(candidate.tokenCost) || candidate.tokenCost <= 0) {
-      throw new RangeError(`candidate ${candidate.ref.refId} tokenCost must be a positive integer`);
+      throw new ContextBrokerValidationError(`candidate ${candidate.ref.refId} tokenCost must be a positive integer`);
     }
     if (!Number.isFinite(candidate.score) || candidate.score < 0) {
-      throw new RangeError(`candidate ${candidate.ref.refId} score must be finite and >= 0`);
+      throw new ContextBrokerValidationError(`candidate ${candidate.ref.refId} score must be finite and >= 0`);
     }
   }
 
@@ -114,10 +115,10 @@ export function selectContextCapsuleEvidence(
   for (const candidate of candidates) {
     const capsuleRef = refsById.get(candidate.ref.refId);
     if (capsuleRef === undefined) {
-      throw new TypeError(`candidate ${candidate.ref.refId} is not in capsule ${capsule.capsuleId}`);
+      throw new ContextBrokerValidationError(`candidate ${candidate.ref.refId} is not in capsule ${capsule.capsuleId}`);
     }
     if (!sameEvidenceRef(capsuleRef, candidate.ref)) {
-      throw new TypeError(`candidate ${candidate.ref.refId} does not match capsule evidence`);
+      throw new ContextBrokerValidationError(`candidate ${candidate.ref.refId} does not match capsule evidence`);
     }
   }
   return selectContextCandidates(candidates, capsule.tokenBudget);

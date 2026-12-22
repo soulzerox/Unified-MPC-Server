@@ -1,4 +1,5 @@
 import {
+  ContextBrokerValidationError,
   deriveChildCapsule,
   mergeDelegatedResult,
   validateContextCapsule,
@@ -48,7 +49,7 @@ export class ContextCapsuleStore {
   public constructor(options: ContextCapsuleStoreOptions = {}) {
     const maxCapsules = options.maxCapsules ?? DEFAULT_MAX_CONTEXT_CAPSULES;
     if (!Number.isSafeInteger(maxCapsules) || maxCapsules < 1 || maxCapsules > MAX_CONTEXT_CAPSULES) {
-      throw new RangeError(`maxCapsules must be a safe integer in [1, ${MAX_CONTEXT_CAPSULES}]`);
+      throw new ContextBrokerValidationError(`maxCapsules must be a safe integer in [1, ${MAX_CONTEXT_CAPSULES}]`);
     }
     this.maxCapsules = maxCapsules;
   }
@@ -58,12 +59,12 @@ export class ContextCapsuleStore {
     const existing = this.byId.get(copy.capsuleId);
     if (existing !== undefined) {
       if (canonical(existing) !== canonical(copy)) {
-        throw new TypeError(`capsule ${copy.capsuleId} already exists with different content`);
+        throw new ContextBrokerValidationError(`capsule ${copy.capsuleId} already exists with different content`);
       }
       return copyCapsule(existing);
     }
     if (this.byId.size >= this.maxCapsules) {
-      throw new RangeError(`capsule store capacity ${this.maxCapsules} exceeded`);
+      throw new ContextBrokerValidationError(`capsule store capacity ${this.maxCapsules} exceeded`);
     }
     this.byId.set(copy.capsuleId, copy);
     return copyCapsule(copy);
@@ -110,7 +111,7 @@ export class ContextCapsuleStore {
     let current: ContextCapsule | undefined = start;
     while (current !== undefined) {
       if (seen.has(current.capsuleId)) {
-        throw new TypeError(`capsule lineage cycle detected at ${current.capsuleId}`);
+        throw new ContextBrokerValidationError(`capsule lineage cycle detected at ${current.capsuleId}`);
       }
       seen.add(current.capsuleId);
       chain.push(current);
@@ -197,13 +198,13 @@ export function validateContextLease(lease: ContextLease): ContextLease {
   if (lease.expiresAtMs !== undefined) {
     requireTimestamp('expiresAtMs', lease.expiresAtMs);
     if (lease.expiresAtMs <= lease.acquiredAtMs) {
-      throw new RangeError('expiresAtMs must be after acquiredAtMs');
+      throw new ContextBrokerValidationError('expiresAtMs must be after acquiredAtMs');
     }
   }
   requireUniqueIds('capsuleIds', lease.capsuleIds);
   requireUniqueIds('evidenceRefIds', lease.evidenceRefIds);
   if (lease.capsuleIds.length === 0 && lease.evidenceRefIds.length === 0) {
-    throw new TypeError('a lease must pin at least one capsule or evidence ref');
+    throw new ContextBrokerValidationError('a lease must pin at least one capsule or evidence ref');
   }
   return lease;
 }
@@ -225,7 +226,7 @@ export class ContextLeaseRegistry {
   public constructor(options: ContextLeaseRegistryOptions = {}) {
     const maxLeases = options.maxLeases ?? DEFAULT_MAX_CONTEXT_LEASES;
     if (!Number.isSafeInteger(maxLeases) || maxLeases < 1 || maxLeases > MAX_CONTEXT_LEASES) {
-      throw new RangeError(`maxLeases must be a safe integer in [1, ${MAX_CONTEXT_LEASES}]`);
+      throw new ContextBrokerValidationError(`maxLeases must be a safe integer in [1, ${MAX_CONTEXT_LEASES}]`);
     }
     this.maxLeases = maxLeases;
   }
@@ -235,12 +236,12 @@ export class ContextLeaseRegistry {
     const existing = this.byId.get(copy.leaseId);
     if (existing !== undefined) {
       if (canonicalLease(existing) !== canonicalLease(copy)) {
-        throw new TypeError(`lease ${copy.leaseId} already exists with different content`);
+        throw new ContextBrokerValidationError(`lease ${copy.leaseId} already exists with different content`);
       }
       return copyLease(existing);
     }
     if (this.byId.size >= this.maxLeases) {
-      throw new RangeError(`lease registry capacity ${this.maxLeases} exceeded`);
+      throw new ContextBrokerValidationError(`lease registry capacity ${this.maxLeases} exceeded`);
     }
     this.byId.set(copy.leaseId, copy);
     return copyLease(copy);
@@ -256,7 +257,7 @@ export class ContextLeaseRegistry {
     const existing = this.byId.get(leaseId);
     if (existing === undefined) return false;
     if (existing.ownerId !== ownerId) {
-      throw new TypeError(`lease ${leaseId} is not owned by ${ownerId}`);
+      throw new ContextBrokerValidationError(`lease ${leaseId} is not owned by ${ownerId}`);
     }
     return this.byId.delete(leaseId);
   }
@@ -288,18 +289,18 @@ export class ContextLeaseRegistry {
     requireTimestamp('expiresAtMs', expiresAtMs);
     requireTimestamp('nowMs', nowMs);
     const existing = this.byId.get(leaseId);
-    if (existing === undefined) throw new RangeError(`lease ${leaseId} does not exist`);
+    if (existing === undefined) throw new ContextBrokerValidationError(`lease ${leaseId} does not exist`);
     if (existing.ownerId !== ownerId) {
-      throw new TypeError(`lease ${leaseId} is not owned by ${ownerId}`);
+      throw new ContextBrokerValidationError(`lease ${leaseId} is not owned by ${ownerId}`);
     }
     if (existing.expiresAtMs === undefined) {
-      throw new RangeError(`lease ${leaseId} has no expiry to renew`);
+      throw new ContextBrokerValidationError(`lease ${leaseId} has no expiry to renew`);
     }
     if (!isContextLeaseActive(existing, nowMs)) {
-      throw new RangeError(`lease ${leaseId} is not active at ${nowMs}`);
+      throw new ContextBrokerValidationError(`lease ${leaseId} is not active at ${nowMs}`);
     }
     if (expiresAtMs <= existing.expiresAtMs) {
-      throw new RangeError(`renewed expiresAtMs must be after current expiry ${existing.expiresAtMs}`);
+      throw new ContextBrokerValidationError(`renewed expiresAtMs must be after current expiry ${existing.expiresAtMs}`);
     }
     const renewed = copyLease({ ...existing, expiresAtMs });
     validateContextLease(renewed);
@@ -383,22 +384,22 @@ function canonicalLease(lease: ContextLease): string {
 }
 
 function requireId(name: string, value: string): void {
-  if (value.trim().length === 0) throw new TypeError(`${name} must be non-empty`);
+  if (value.trim().length === 0) throw new ContextBrokerValidationError(`${name} must be non-empty`);
 }
 
 function requireTimestamp(name: string, value: number): void {
   if (!Number.isSafeInteger(value) || value < 0) {
-    throw new RangeError(`${name} must be a non-negative safe integer`);
+    throw new ContextBrokerValidationError(`${name} must be a non-negative safe integer`);
   }
 }
 
 function requireUniqueIds(name: string, ids: readonly string[]): void {
-  if (!Array.isArray(ids)) throw new TypeError(`${name} must be an array`);
+  if (!Array.isArray(ids)) throw new ContextBrokerValidationError(`${name} must be an array`);
   const seen = new Set<string>();
   for (const id of ids) {
-    if (typeof id !== 'string') throw new TypeError(`${name} entries must be strings`);
+    if (typeof id !== 'string') throw new ContextBrokerValidationError(`${name} entries must be strings`);
     requireId(`${name} entry`, id);
-    if (seen.has(id)) throw new TypeError(`duplicate ${name} entry: ${id}`);
+    if (seen.has(id)) throw new ContextBrokerValidationError(`duplicate ${name} entry: ${id}`);
     seen.add(id);
   }
 }
@@ -571,7 +572,7 @@ export class ContextBroker {
   public delegate(parentCapsuleId: string, input: DeriveChildCapsuleInput): ContextCapsule {
     requireId('parentCapsuleId', parentCapsuleId);
     const parent = this.capsules.get(parentCapsuleId);
-    if (parent === undefined) throw new RangeError(`parent capsule ${parentCapsuleId} is not stored`);
+    if (parent === undefined) throw new ContextBrokerValidationError(`parent capsule ${parentCapsuleId} is not stored`);
     return this.capsules.put(deriveChildCapsule(parent, input));
   }
 
@@ -584,9 +585,9 @@ export class ContextBroker {
     requireId('parentCapsuleId', parentCapsuleId);
     requireId('childCapsuleId', childCapsuleId);
     const parent = this.capsules.get(parentCapsuleId);
-    if (parent === undefined) throw new RangeError(`parent capsule ${parentCapsuleId} is not stored`);
+    if (parent === undefined) throw new ContextBrokerValidationError(`parent capsule ${parentCapsuleId} is not stored`);
     const child = this.capsules.get(childCapsuleId);
-    if (child === undefined) throw new RangeError(`child capsule ${childCapsuleId} is not stored`);
+    if (child === undefined) throw new ContextBrokerValidationError(`child capsule ${childCapsuleId} is not stored`);
     return completeDelegatedContext(parent, child, result, this.leases, ownerId);
   }
 
@@ -603,7 +604,7 @@ export class ContextBroker {
   public selectEvidence(capsuleId: string, candidates: readonly ContextCandidate[]): ContextSelectionReceipt {
     requireId('capsuleId', capsuleId);
     const capsule = this.capsules.get(capsuleId);
-    if (capsule === undefined) throw new RangeError(`capsule ${capsuleId} is not stored`);
+    if (capsule === undefined) throw new ContextBrokerValidationError(`capsule ${capsuleId} is not stored`);
     return selectContextCapsuleEvidence(capsule, candidates);
   }
 }

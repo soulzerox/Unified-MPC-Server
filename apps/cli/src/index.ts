@@ -18,6 +18,7 @@ import {
   type ContextCapsule,
   type ContextLease,
   type ContextReclaimCandidates,
+  type ContextSelectionReceipt,
   type DelegatedContextCompletion,
   type DeriveChildCapsuleInput,
   type GoalRuntimeProjection,
@@ -230,6 +231,8 @@ import {
   contextBrokerLeaseJson,
   contextBrokerPutCapsuleExitCode,
   contextBrokerPutCapsuleJson,
+  contextBrokerSelectEvidenceExitCode,
+  contextBrokerSelectEvidenceJson,
   contextBrokerReclaimExitCode,
   contextBrokerReclaimJson,
   contextBrokerReleaseLeaseJson,
@@ -241,6 +244,7 @@ import {
   formatContextBrokerCompleteDelegation,
   formatContextBrokerDelegate,
   formatContextBrokerPutCapsule,
+  formatContextBrokerSelectEvidence,
   formatContextBrokerReclaim,
   formatContextBrokerReleaseLease,
   formatContextBrokerReleaseLeasesByOwner,
@@ -249,6 +253,7 @@ import {
   parseContextBrokerArgs,
   parseContextBrokerDelegatedResult,
   parseContextBrokerPrimaryCapsule,
+  parseContextBrokerSelectEvidenceCandidates,
   type ContextBrokerCommand,
   type ContextBrokerSnapshotView,
 } from './commands/context-broker.js';
@@ -494,6 +499,11 @@ export interface CliDependencies {
   indexGcStatus?(): Promise<GcStatusReport>;
   contextBrokerSnapshot?(workspaceId: string): Promise<ContextBrokerSnapshotView>;
   contextBrokerPutCapsule?(workspaceId: string, filePath: string): Promise<ContextCapsule>;
+  contextBrokerSelectEvidence?(
+    workspaceId: string,
+    capsuleId: string,
+    filePath: string,
+  ): Promise<ContextSelectionReceipt>;
   contextBrokerReclaim?(workspaceId: string, candidates: ContextReclaimCandidates): Promise<ContextBrokerReclaimResult>;
   contextBrokerAcquireLease?(workspaceId: string, lease: ContextLease): Promise<ContextLease>;
   contextBrokerRenewLease?(
@@ -692,6 +702,8 @@ Commands:
                                          Show one workspace's persisted capsules and leases without mutating them
   context-broker put-capsule --workspace <id> --file <path> [--json]
                                          Store one root primary capsule from a JSON file
+  context-broker select-evidence --workspace <id> --capsule <id> --file <path> [--json]
+                                         Select bounded evidence for one stored capsule without mutating it
   context-broker reclaim --workspace <id> [--capsule <id>]... [--evidence-ref <id>]... [--json]
                                          Reclaim unpinned capsules and prune expired leases
   context-broker acquire-lease --workspace <id> --lease <id> --owner <id> --acquired-at-ms <ms> [--expires-at-ms <ms>] [--capsule <id>]... [--evidence-ref <id>]... [--json]
@@ -959,6 +971,26 @@ Commands:
           ? contextBrokerPutCapsuleJson(capsule)
           : formatContextBrokerPutCapsule(capsule));
         return contextBrokerPutCapsuleExitCode();
+      } catch (error) {
+        writeError(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+    case 'context-broker-select-evidence': {
+      if (dependencies.contextBrokerSelectEvidence === undefined) {
+        writeError('Context broker service is not available');
+        return 1;
+      }
+      try {
+        const receipt = await dependencies.contextBrokerSelectEvidence(
+          parsed.value.workspaceId,
+          parsed.value.capsuleId,
+          parsed.value.filePath,
+        );
+        write(parsed.value.json
+          ? contextBrokerSelectEvidenceJson(receipt)
+          : formatContextBrokerSelectEvidence(receipt, parsed.value.capsuleId));
+        return contextBrokerSelectEvidenceExitCode();
       } catch (error) {
         writeError(error instanceof Error ? error.message : String(error));
         return 1;
@@ -2713,6 +2745,17 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       return new ContextBrokerService(
         new SqliteContextBrokerSnapshotRepository(getWorkspaceState().database),
       ).putCapsule(workspaceId, parsed.value);
+    },
+    contextBrokerSelectEvidence: async (
+      workspaceId: string,
+      capsuleId: string,
+      filePath: string,
+    ): Promise<ContextSelectionReceipt> => {
+      const parsed = parseContextBrokerSelectEvidenceCandidates(fs.readFileSync(filePath, 'utf8'));
+      if (!parsed.ok) throw new Error(parsed.error.message);
+      return new ContextBrokerService(
+        new SqliteContextBrokerSnapshotRepository(getWorkspaceState().database),
+      ).selectEvidence(workspaceId, capsuleId, parsed.value);
     },
     contextBrokerReclaim: async (
       workspaceId: string,

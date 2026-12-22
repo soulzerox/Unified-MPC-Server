@@ -3,6 +3,7 @@ import type {
   ContextBrokerReclaimResult,
   ContextCapsule,
   ContextLease,
+  ContextSelectionReceipt,
   DelegatedContextCompletion,
 } from '@unified-mpc/domain';
 import {
@@ -12,6 +13,8 @@ import {
   contextBrokerLeaseExitCode,
   contextBrokerLeaseJson,
   contextBrokerPutCapsuleJson,
+  contextBrokerSelectEvidenceExitCode,
+  contextBrokerSelectEvidenceJson,
   contextBrokerReclaimExitCode,
   contextBrokerReclaimJson,
   contextBrokerReleaseLeaseJson,
@@ -22,6 +25,7 @@ import {
   formatContextBrokerCompleteDelegation,
   formatContextBrokerDelegate,
   formatContextBrokerPutCapsule,
+  formatContextBrokerSelectEvidence,
   formatContextBrokerReclaim,
   formatContextBrokerReleaseLease,
   formatContextBrokerReleaseLeasesByOwner,
@@ -34,6 +38,8 @@ import {
   parseContextBrokerDelegatedResult,
   parseContextBrokerPrimaryCapsule,
   parseContextBrokerPutCapsuleArgs,
+  parseContextBrokerSelectEvidenceArgs,
+  parseContextBrokerSelectEvidenceCandidates,
   parseContextBrokerReclaimArgs,
   parseContextBrokerReleaseLeaseArgs,
   parseContextBrokerReleaseLeasesByOwnerArgs,
@@ -928,5 +934,187 @@ describe('context broker delegation output', () => {
       mergedEvidenceRefs: completion.mergedEvidenceRefs,
       releasedLeaseCount: 1,
     });
+  });
+});
+
+describe('parseContextBrokerSelectEvidenceArgs', () => {
+  it('requires workspace, capsule and file while accepting --json', () => {
+    expect(parseContextBrokerSelectEvidenceArgs([
+      'select-evidence',
+      '--workspace', WORKSPACE_ID,
+      '--capsule', ' cap_root ',
+      '--file', 'candidates.json',
+    ])).toEqual({
+      ok: true,
+      value: {
+        kind: 'context-broker-select-evidence',
+        json: false,
+        workspaceId: WORKSPACE_ID,
+        capsuleId: 'cap_root',
+        filePath: 'candidates.json',
+      },
+    });
+    expect(parseContextBrokerArgs([
+      'select-evidence', '--json',
+      '--workspace', WORKSPACE_ID,
+      '--capsule', 'cap_root',
+      '--file', 'candidates.json',
+    ])).toEqual({
+      ok: true,
+      value: {
+        kind: 'context-broker-select-evidence',
+        json: true,
+        workspaceId: WORKSPACE_ID,
+        capsuleId: 'cap_root',
+        filePath: 'candidates.json',
+      },
+    });
+  });
+
+  it('rejects missing, duplicate, malformed and unknown arguments', () => {
+    const base = [
+      'select-evidence',
+      '--workspace', WORKSPACE_ID,
+      '--capsule', 'cap_root',
+      '--file', 'candidates.json',
+    ];
+    const withValue = (flag: string, value: string): string[] => {
+      const index = base.indexOf(flag);
+      return [...base.slice(0, index + 1), value, ...base.slice(index + 2)];
+    };
+    const without = (flag: string): string[] => {
+      const index = base.indexOf(flag);
+      return [...base.slice(0, index), ...base.slice(index + 2)];
+    };
+    expect(parseContextBrokerSelectEvidenceArgs(['select-evidence'])).toMatchObject({ ok: false });
+    for (const flag of ['--workspace', '--capsule', '--file']) {
+      expect(parseContextBrokerSelectEvidenceArgs(without(flag))).toMatchObject({ ok: false });
+      expect(parseContextBrokerSelectEvidenceArgs([...without(flag), flag])).toMatchObject({ ok: false });
+      const index = base.indexOf(flag);
+      expect(parseContextBrokerSelectEvidenceArgs([...base, flag, base[index + 1]!])).toMatchObject({ ok: false });
+    }
+    expect(parseContextBrokerSelectEvidenceArgs(withValue('--workspace', 'Unified MCP Server'))).toMatchObject({ ok: false });
+    for (const value of ['', '   ', '--json', 'x'.repeat(513)]) {
+      expect(parseContextBrokerSelectEvidenceArgs(withValue('--capsule', value))).toMatchObject({ ok: false });
+    }
+    for (const value of ['', '--json']) {
+      expect(parseContextBrokerSelectEvidenceArgs(withValue('--file', value))).toMatchObject({ ok: false });
+    }
+    expect(parseContextBrokerSelectEvidenceArgs([...base, '--json', '--json'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerSelectEvidenceArgs([...base, '--apply'])).toMatchObject({ ok: false });
+  });
+});
+
+describe('parseContextBrokerSelectEvidenceCandidates', () => {
+  const ref = {
+    refId: ' ev_1 ',
+    kind: 'structural',
+    workspaceId: ` ${WORKSPACE_ID} `,
+    sourceFingerprint: ` ${'a'.repeat(64)} `,
+  };
+
+  it('accepts a strict candidate array with defaults and trims ref fields', () => {
+    expect(parseContextBrokerSelectEvidenceCandidates(JSON.stringify([]))).toEqual({ ok: true, value: [] });
+    expect(parseContextBrokerSelectEvidenceCandidates(JSON.stringify([
+      { ref, tokenCost: 100, score: 10 },
+      {
+        ref: { ...ref, refId: 'ev_2', restricted: true },
+        tokenCost: 5,
+        score: 0,
+        pinned: true,
+      },
+    ]))).toEqual({
+      ok: true,
+      value: [
+        {
+          ref: {
+            refId: 'ev_1',
+            kind: 'structural',
+            workspaceId: WORKSPACE_ID,
+            sourceFingerprint: 'a'.repeat(64),
+          },
+          tokenCost: 100,
+          score: 10,
+        },
+        {
+          ref: {
+            refId: 'ev_2',
+            kind: 'structural',
+            workspaceId: WORKSPACE_ID,
+            sourceFingerprint: 'a'.repeat(64),
+            restricted: true,
+          },
+          tokenCost: 5,
+          score: 0,
+          pinned: true,
+        },
+      ],
+    });
+  });
+
+  it('rejects malformed, non-array, unknown-key and out-of-range candidates', () => {
+    const candidate = { ref, tokenCost: 100, score: 10 };
+    for (const text of ['{', '{}', 'null', '"text"', '1']) {
+      expect(parseContextBrokerSelectEvidenceCandidates(text)).toMatchObject({ ok: false });
+    }
+    expect(parseContextBrokerSelectEvidenceCandidates(JSON.stringify([
+      ...Array.from({ length: 256 }, () => candidate),
+      candidate,
+    ]))).toMatchObject({ ok: false });
+    for (const entry of [null, [], 'x', { ...candidate, extra: true }]) {
+      expect(parseContextBrokerSelectEvidenceCandidates(JSON.stringify([entry]))).toMatchObject({ ok: false });
+    }
+    for (const tokenCost of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '100', null]) {
+      expect(parseContextBrokerSelectEvidenceCandidates(JSON.stringify([{ ...candidate, tokenCost }]))).toMatchObject({ ok: false });
+    }
+    for (const score of [-1, '10', null]) {
+      expect(parseContextBrokerSelectEvidenceCandidates(JSON.stringify([{ ...candidate, score }]))).toMatchObject({ ok: false });
+    }
+    for (const pinned of ['yes', 1, null]) {
+      expect(parseContextBrokerSelectEvidenceCandidates(JSON.stringify([{ ...candidate, pinned }]))).toMatchObject({ ok: false });
+    }
+    for (const badRef of [
+      null,
+      { ...ref, extra: true },
+      { ...ref, refId: '  ' },
+      { ...ref, kind: 'unknown' },
+      { ...ref, workspaceId: '  ' },
+      { ...ref, sourceFingerprint: '  ' },
+      { ...ref, restricted: 'yes' },
+      { kind: 'structural', workspaceId: WORKSPACE_ID, sourceFingerprint: 'fp' },
+    ]) {
+      expect(parseContextBrokerSelectEvidenceCandidates(JSON.stringify([{ ...candidate, ref: badRef }]))).toMatchObject({ ok: false });
+    }
+  });
+});
+
+describe('context broker select evidence output', () => {
+  const receipt: ContextSelectionReceipt = {
+    selected: [
+      { ref: capsule.evidenceRefs[0]!, tokenCost: 100, score: 10 },
+      {
+        ref: { refId: 'ev_2', kind: 'doc', workspaceId: WORKSPACE_ID, sourceFingerprint: 'fp_2' },
+        tokenCost: 20,
+        score: 1,
+        pinned: true,
+      },
+    ],
+    omitted: [{ refId: 'ev_3', reason: 'over-budget' }],
+    totalTokens: 120,
+    budget: 8000,
+    overBudget: false,
+  };
+
+  it('renders selected, omitted and budget lines, JSON and exit code', () => {
+    expect(formatContextBrokerSelectEvidence(receipt, 'cap_root')).toBe([
+      'context broker select evidence capsule cap_root',
+      'selected 2 tokens 120 budget 8000 over-budget no',
+      `  selected ev_1 structural 100 tokens score 10`,
+      '  selected ev_2 doc 20 tokens score 1 pinned',
+      'omitted 1',
+      '  omitted ev_3 over-budget',
+    ].join('\n'));
+    expect(JSON.parse(contextBrokerSelectEvidenceJson(receipt))).toEqual(receipt);
+    expect(contextBrokerSelectEvidenceExitCode()).toBe(0);
   });
 });

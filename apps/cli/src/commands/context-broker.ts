@@ -7,7 +7,9 @@ import {
   type ContextAuthorityAction,
   type ContextBrokerReclaimResult,
   type ContextCapsule,
+  type ContextCandidate,
   type ContextLease,
+  type ContextSelectionReceipt,
   type DelegatedContextCompletion,
   type DelegatedResult,
   type EvidenceRef,
@@ -31,6 +33,16 @@ export interface ContextBrokerPutCapsuleCommand {
   /** Canonical workspace UUID the capsule is stored under. */
   readonly workspaceId: string;
   /** Path to one strict root primary capsule JSON record. */
+  readonly filePath: string;
+}
+
+export interface ContextBrokerSelectEvidenceCommand {
+  readonly kind: 'context-broker-select-evidence';
+  /** Print the full selection receipt instead of the operator lines. */
+  readonly json: boolean;
+  readonly workspaceId: string;
+  readonly capsuleId: string;
+  /** Path to one strict candidate JSON array. */
   readonly filePath: string;
 }
 
@@ -116,6 +128,7 @@ export interface ContextBrokerCompleteDelegationCommand {
 export type ContextBrokerCommand =
   | ContextBrokerSnapshotCommand
   | ContextBrokerPutCapsuleCommand
+  | ContextBrokerSelectEvidenceCommand
   | ContextBrokerReclaimCommand
   | ContextBrokerAcquireLeaseCommand
   | ContextBrokerRenewLeaseCommand
@@ -136,9 +149,10 @@ export interface ContextBrokerSnapshotView {
 
 export const EMPTY_CONTEXT_BROKER_SNAPSHOT: ContextBrokerSnapshotView = { capsules: [], leases: [] };
 
-const CONTEXT_BROKER_USAGE = 'Usage: unified-mpc context-broker snapshot|put-capsule|reclaim|acquire-lease|renew-lease|release-lease|release-leases-by-owner|delegate|complete-delegation --workspace <id> [--json]';
+const CONTEXT_BROKER_USAGE = 'Usage: unified-mpc context-broker snapshot|put-capsule|select-evidence|reclaim|acquire-lease|renew-lease|release-lease|release-leases-by-owner|delegate|complete-delegation --workspace <id> [--json]';
 const CONTEXT_BROKER_SNAPSHOT_USAGE = 'Usage: unified-mpc context-broker snapshot --workspace <id> [--json]';
 const CONTEXT_BROKER_PUT_CAPSULE_USAGE = 'Usage: unified-mpc context-broker put-capsule --workspace <id> --file <path> [--json]';
+const CONTEXT_BROKER_SELECT_EVIDENCE_USAGE = 'Usage: unified-mpc context-broker select-evidence --workspace <id> --capsule <id> --file <path> [--json]';
 const CONTEXT_BROKER_RECLAIM_USAGE = 'Usage: unified-mpc context-broker reclaim --workspace <id> [--capsule <id>]... [--evidence-ref <id>]... [--json]';
 const CONTEXT_BROKER_ACQUIRE_LEASE_USAGE = 'Usage: unified-mpc context-broker acquire-lease --workspace <id> --lease <id> --owner <id> --acquired-at-ms <ms> [--expires-at-ms <ms>] [--capsule <id>]... [--evidence-ref <id>]... [--json]';
 const CONTEXT_BROKER_RENEW_LEASE_USAGE = 'Usage: unified-mpc context-broker renew-lease --workspace <id> --lease <id> --owner <id> --expires-at-ms <ms> [--json]';
@@ -162,6 +176,7 @@ const CONTEXT_BROKER_DELEGATED_STATUSES: readonly DelegatedResult['status'][] = 
 export function parseContextBrokerArgs(args: readonly string[]): Result<ContextBrokerCommand> {
   if (args[0] === 'snapshot') return parseContextBrokerSnapshotArgs(args);
   if (args[0] === 'put-capsule') return parseContextBrokerPutCapsuleArgs(args);
+  if (args[0] === 'select-evidence') return parseContextBrokerSelectEvidenceArgs(args);
   if (args[0] === 'reclaim') return parseContextBrokerReclaimArgs(args);
   if (args[0] === 'acquire-lease') return parseContextBrokerAcquireLeaseArgs(args);
   if (args[0] === 'renew-lease') return parseContextBrokerRenewLeaseArgs(args);
@@ -268,6 +283,110 @@ export function parseContextBrokerPrimaryCapsule(text: string, workspaceId: stri
   } catch (error) {
     return err(appError('INVALID_INPUT', error instanceof Error ? error.message : String(error)));
   }
+}
+
+export function parseContextBrokerSelectEvidenceArgs(
+  args: readonly string[],
+): Result<ContextBrokerSelectEvidenceCommand> {
+  if (args[0] !== 'select-evidence') {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_SELECT_EVIDENCE_USAGE));
+  }
+
+  let json = false;
+  let workspaceId: string | undefined;
+  let capsuleId: string | undefined;
+  let filePath: string | undefined;
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (argument === '--json') {
+      if (json) return err(appError('INVALID_INPUT', CONTEXT_BROKER_SELECT_EVIDENCE_USAGE));
+      json = true;
+      continue;
+    }
+    if (argument === '--workspace') {
+      if (workspaceId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_SELECT_EVIDENCE_USAGE));
+      const parsed = parseContextBrokerWorkspaceOption(args[index + 1], CONTEXT_BROKER_SELECT_EVIDENCE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      workspaceId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--capsule') {
+      if (capsuleId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_SELECT_EVIDENCE_USAGE));
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_SELECT_EVIDENCE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      capsuleId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--file') {
+      if (filePath !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_SELECT_EVIDENCE_USAGE));
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith('--') || value.length === 0) {
+        return err(appError('INVALID_INPUT', CONTEXT_BROKER_SELECT_EVIDENCE_USAGE));
+      }
+      filePath = value;
+      index += 1;
+      continue;
+    }
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_SELECT_EVIDENCE_USAGE));
+  }
+  if (workspaceId === undefined || capsuleId === undefined || filePath === undefined) {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_SELECT_EVIDENCE_USAGE));
+  }
+  return ok({ kind: 'context-broker-select-evidence', json, workspaceId, capsuleId, filePath });
+}
+
+/**
+ * Parse one strict candidate JSON array as accepted by
+ * `context_broker_select_evidence`. Unknown keys, wrong types and out-of-range
+ * lists refuse instead of being coerced.
+ */
+export function parseContextBrokerSelectEvidenceCandidates(
+  text: string,
+): Result<readonly ContextCandidate[]> {
+  const invalid = (message: string): Result<readonly ContextCandidate[]> => err(appError('INVALID_INPUT', message));
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text) as unknown;
+  } catch (error) {
+    return invalid(error instanceof Error ? error.message : String(error));
+  }
+  if (!Array.isArray(raw)) return invalid('candidate list must be a JSON array');
+  if (raw.length > MAX_CONTEXT_BROKER_LIST_ITEMS) {
+    return invalid('candidate list must contain at most 256 candidates');
+  }
+  const candidates: ContextCandidate[] = [];
+  for (const entry of raw) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      return invalid('candidate must be a JSON object');
+    }
+    const record = entry as Record<string, unknown>;
+    const allowedKeys = new Set(['ref', 'tokenCost', 'score', 'pinned']);
+    for (const key of Object.keys(record)) {
+      if (!allowedKeys.has(key)) return invalid(`unknown candidate field: ${key}`);
+    }
+    const ref = parseStrictEvidenceRef(record.ref);
+    if (ref === undefined) return invalid('invalid candidate evidence ref');
+    const tokenCost = record.tokenCost;
+    if (typeof tokenCost !== 'number' || !Number.isInteger(tokenCost) || tokenCost < 1 || tokenCost > Number.MAX_SAFE_INTEGER) {
+      return invalid('tokenCost must be a positive safe integer');
+    }
+    const score = record.score;
+    if (typeof score !== 'number' || !Number.isFinite(score) || score < 0) {
+      return invalid('score must be a finite number >= 0');
+    }
+    if (record.pinned !== undefined && typeof record.pinned !== 'boolean') {
+      return invalid('pinned must be a boolean');
+    }
+    candidates.push({
+      ref,
+      tokenCost,
+      score,
+      ...(record.pinned === undefined ? {} : { pinned: record.pinned }),
+    });
+  }
+  return ok(candidates);
 }
 
 export function parseContextBrokerReclaimArgs(args: readonly string[]): Result<ContextBrokerReclaimCommand> {
@@ -836,7 +955,7 @@ export function parseContextBrokerDelegatedResult(text: string): Result<Delegate
       return invalid('evidenceRefs must be an array of at most 256 refs');
     }
     for (const entry of record.evidenceRefs) {
-      const parsed = parseDelegatedEvidenceRef(entry);
+      const parsed = parseStrictEvidenceRef(entry);
       if (parsed === undefined) return invalid('invalid delegated evidence ref');
       evidenceRefs.push(parsed);
     }
@@ -875,7 +994,7 @@ function parseStrictTrimmedString(value: unknown, maxLength: number): string | u
   return trimmed;
 }
 
-function parseDelegatedEvidenceRef(value: unknown): EvidenceRef | undefined {
+function parseStrictEvidenceRef(value: unknown): EvidenceRef | undefined {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   const allowedKeys = new Set(['refId', 'kind', 'workspaceId', 'sourceFingerprint', 'restricted']);
@@ -974,6 +1093,36 @@ export function contextBrokerPutCapsuleJson(capsule: ContextCapsule): string {
 
 /** A successful put means the capsule is durably persisted. */
 export function contextBrokerPutCapsuleExitCode(): number {
+  return 0;
+}
+
+/**
+ * Render one evidence-selection receipt: the selected refs in ranking order,
+ * omitted refs with their reason, and the capsule token budget verdict.
+ */
+export function formatContextBrokerSelectEvidence(
+  receipt: ContextSelectionReceipt,
+  capsuleId: string,
+): string {
+  const lines = [
+    `context broker select evidence capsule ${capsuleId}`,
+    `selected ${receipt.selected.length} tokens ${receipt.totalTokens} budget ${receipt.budget} over-budget ${receipt.overBudget ? 'yes' : 'no'}`,
+    ...receipt.selected.map(
+      (candidate) => `  selected ${candidate.ref.refId} ${candidate.ref.kind} ${candidate.tokenCost} tokens score ${candidate.score}${candidate.pinned === true ? ' pinned' : ''}`,
+    ),
+    `omitted ${receipt.omitted.length}`,
+    ...receipt.omitted.map((entry) => `  omitted ${entry.refId} ${entry.reason}`),
+  ];
+  return lines.join('\n');
+}
+
+/** The full selection receipt, pretty-printed for operator inspection. */
+export function contextBrokerSelectEvidenceJson(receipt: ContextSelectionReceipt): string {
+  return JSON.stringify(receipt, null, 2);
+}
+
+/** A successful selection means the receipt was produced, even when nothing fit the budget. */
+export function contextBrokerSelectEvidenceExitCode(): number {
   return 0;
 }
 

@@ -8,6 +8,7 @@ import {
   type ContextBrokerReclaimResult,
   type ContextCapsule,
   type ContextLease,
+  type ContextSelectionReceipt,
   type DelegatedContextCompletion,
   type Result,
 } from '@unified-mpc/domain';
@@ -102,6 +103,7 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc publish-credential status(?:\s|$)/, kind: 'publish-credential-status', dispatch: 'publishCredential' },
   { pattern: /^unified-mpc context-broker snapshot(?:\s|$)/, kind: 'context-broker-snapshot', dispatch: 'contextBrokerSnapshot' },
   { pattern: /^unified-mpc context-broker put-capsule(?:\s|$)/, kind: 'context-broker-put-capsule', dispatch: 'contextBrokerPutCapsule' },
+  { pattern: /^unified-mpc context-broker select-evidence(?:\s|$)/, kind: 'context-broker-select-evidence', dispatch: 'contextBrokerSelectEvidence' },
   { pattern: /^unified-mpc context-broker reclaim(?:\s|$)/, kind: 'context-broker-reclaim', dispatch: 'contextBrokerReclaim' },
   { pattern: /^unified-mpc context-broker acquire-lease(?:\s|$)/, kind: 'context-broker-acquire-lease', dispatch: 'contextBrokerAcquireLease' },
   { pattern: /^unified-mpc context-broker renew-lease(?:\s|$)/, kind: 'context-broker-renew-lease', dispatch: 'contextBrokerRenewLease' },
@@ -610,6 +612,25 @@ function replayDependencies(calls: string[]): CliDependencies {
         authorityActions: ['read'],
         evidenceRefs: [],
         tokenBudget: 8000,
+      };
+    },
+    contextBrokerSelectEvidence: async (): Promise<ContextSelectionReceipt> => {
+      calls.push('contextBrokerSelectEvidence');
+      return {
+        selected: [{
+          ref: {
+            refId: 'ev_1',
+            kind: 'structural',
+            workspaceId: '9628fc78-f52f-428e-b358-bbfb66037150',
+            sourceFingerprint: 'a'.repeat(64),
+          },
+          tokenCost: 100,
+          score: 10,
+        }],
+        omitted: [],
+        totalTokens: 100,
+        budget: 2000,
+        overBudget: false,
       };
     },
     contextBrokerReclaim: async (): Promise<ContextBrokerReclaimResult> => {

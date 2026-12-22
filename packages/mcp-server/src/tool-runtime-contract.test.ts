@@ -87,6 +87,21 @@ async function preparedInput(
     case 'session_checkpoint':
       await executeDefinition(registry, 'session_checkpoint', { summary: 'prepared checkpoint' });
       return fixture.input;
+    case 'context_broker_lease': {
+      const result = await executeDefinition(registry, 'context_broker_acquire_lease', {
+        workspaceId: 'workspace-1',
+        lease: {
+          leaseId: 'lease-1',
+          ownerId: 'owner-1',
+          acquiredAtMs: 0,
+          expiresAtMs: 4_102_444_800_000,
+          capsuleIds: ['cap-1'],
+          evidenceRefIds: [],
+        },
+      });
+      if (!result.ok) throw new Error(result.error.message);
+      return fixture.input;
+    }
     case 'git_worktree_spawn': {
       const result = await executeDefinition(registry, 'git_worktree_spawn', {
         workspaceId: 'workspace-1', worktreePath: '.worktrees/runtime-contract', ref: 'HEAD',

@@ -16,6 +16,7 @@ const STATEFUL_CORE_SUCCESS_TOOLS = new Set([
   'workspace_full_scan_continue',
   'read_file_page_continue',
   'ui_target_action',
+  'context_broker_renew_lease',
 ]);
 
 function coreRegistry(): ToolRegistry {
@@ -48,13 +49,13 @@ function coreToolNames(registry: ToolRegistry): string[] {
 }
 
 describe('core tool readiness', () => {
-  it('tracks one representative contract for every core tool in the complete 285-tool inventory', () => {
+  it('tracks one representative contract for every core tool in the complete 289-tool inventory', () => {
     const registry = coreRegistry();
-    expect(registry.listAll()).toHaveLength(285);
+    expect(registry.listAll()).toHaveLength(289);
     const advertisedUpgradeCount = UPGRADE_TOOL_CATALOG.filter((entry) => entry.deliveryState !== 'feature_disabled' && entry.deliveryState !== 'planned').length;
     expect(registry.list()).toHaveLength(coreToolNames(registry).length + advertisedUpgradeCount);
     expect(UPGRADE_TOOL_CATALOG).toHaveLength(138);
-    expect(coreToolNames(registry)).toHaveLength(147);
+    expect(coreToolNames(registry)).toHaveLength(151);
     expect(Object.keys(CORE_TOOL_SMOKE_INPUTS).sort()).toEqual(coreToolNames(registry));
   });
 
@@ -125,6 +126,9 @@ describe('core tool readiness', () => {
     });
     expect(calls.length).toBeGreaterThan(actionBefore);
     expect(calls).toContain('capabilities.accessibility');
+
+    await executeParsed(registry, 'context_broker_acquire_lease', CORE_TOOL_SMOKE_INPUTS.context_broker_acquire_lease!);
+    await executeParsed(registry, 'context_broker_renew_lease', CORE_TOOL_SMOKE_INPUTS.context_broker_renew_lease!);
   });
 
   it('keeps the exhaustive success matrix aligned with all 142 core tools', () => {

@@ -305,6 +305,38 @@ export const workspaceFullScanSchema = z.object({
 export const workspaceFullScanContinueSchema = workspaceContextContinueSchema;
 export const workspaceSnapshotSchema = workspaceInfoSchema;
 export const contextBrokerSnapshotSchema = workspaceInfoSchema;
+const contextBrokerIdSchema = z.string().trim().min(1).max(512);
+const contextBrokerTimestampSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const contextBrokerLeaseSchema = z.object({
+  leaseId: contextBrokerIdSchema,
+  ownerId: contextBrokerIdSchema,
+  acquiredAtMs: contextBrokerTimestampSchema,
+  expiresAtMs: contextBrokerTimestampSchema.optional(),
+  capsuleIds: z.array(contextBrokerIdSchema).default([]),
+  evidenceRefIds: z.array(contextBrokerIdSchema).default([]),
+}).strict().refine(
+  (lease) => lease.capsuleIds.length > 0 || lease.evidenceRefIds.length > 0,
+  'lease must pin at least one capsule or evidence ref',
+);
+export const contextBrokerAcquireLeaseSchema = z.object({
+  workspaceId: workspaceIdSchema,
+  lease: contextBrokerLeaseSchema,
+}).strict();
+export const contextBrokerRenewLeaseSchema = z.object({
+  workspaceId: workspaceIdSchema,
+  leaseId: contextBrokerIdSchema,
+  ownerId: contextBrokerIdSchema,
+  expiresAtMs: contextBrokerTimestampSchema,
+}).strict();
+export const contextBrokerReleaseLeaseSchema = z.object({
+  workspaceId: workspaceIdSchema,
+  leaseId: contextBrokerIdSchema,
+  ownerId: contextBrokerIdSchema,
+}).strict();
+export const contextBrokerReleaseLeasesByOwnerSchema = z.object({
+  workspaceId: workspaceIdSchema,
+  ownerId: contextBrokerIdSchema,
+}).strict();
 export const searchAllSchema = z.object({
   query: z.string().trim().min(1).max(32_768),
   workspaceId: optionalWorkspaceIdSchema,

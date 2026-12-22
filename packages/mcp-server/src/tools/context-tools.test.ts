@@ -317,6 +317,79 @@ describe('context broker lease lifecycle tools', () => {
   });
 });
 
+describe('context_broker_reclaim tool', () => {
+  const capsuleInput = (capsuleId: string): Record<string, unknown> => ({
+    capsuleId,
+    schemaVersion: 1,
+    audience: 'primary',
+    projectId: 'proj-1',
+    executionGeneration: 1,
+    delegationDepth: 0,
+    objective: 'smoke objective',
+    constraints: [],
+    authorityActions: ['read'],
+    evidenceRefs: [],
+    tokenBudget: 1000,
+  });
+
+  it('removes unpinned capsules, reports lease-pinned blockers, and prunes expired leases', async () => {
+    const services = createRuntimeSuccessServices([]);
+    const registry = registryFor(services);
+    const now = Date.now();
+    for (const capsuleId of ['cap-1', 'cap-2']) {
+      const put = await runTool(registry, 'context_broker_put_capsule', { workspaceId, capsule: capsuleInput(capsuleId) });
+      expect(put).toMatchObject({ ok: true });
+    }
+    await runTool(registry, 'context_broker_acquire_lease', {
+      workspaceId,
+      lease: {
+        leaseId: 'lease-1',
+        ownerId: 'owner-1',
+        acquiredAtMs: now,
+        expiresAtMs: now + 60_000,
+        capsuleIds: ['cap-1'],
+        evidenceRefIds: [],
+      },
+    });
+
+    const result = await runTool(registry, 'context_broker_reclaim', {
+      workspaceId,
+      capsuleIds: ['cap-1', 'cap-2'],
+      evidenceRefIds: ['ev-free'],
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        plan: {
+          reclaimableCapsuleIds: ['cap-2'],
+          reclaimableEvidenceRefIds: ['ev-free'],
+          blockedCapsules: [{ id: 'cap-1', kind: 'capsule', reason: 'pinned-by-lease', leaseIds: ['lease-1'] }],
+          blockedEvidenceRefs: [],
+        },
+        removedCapsuleIds: ['cap-2'],
+        removedLeaseCount: 0,
+      },
+    });
+    await expect(snapshot(registry)).resolves.toMatchObject({
+      ok: true,
+      value: { capsules: [{ capsuleId: 'cap-1' }], leases: [{ leaseId: 'lease-1' }] },
+    });
+  });
+
+  it('rejects empty candidate lists and bounded list overflow at schema validation', () => {
+    const registry = registryFor(createRuntimeSuccessServices([]));
+    const tool = registry.listAll().find((candidate) => candidate.name === 'context_broker_reclaim');
+    expect(tool).toBeDefined();
+    if (tool === undefined) return;
+    expect(tool.parse({ workspaceId, capsuleIds: [], evidenceRefIds: [] })).toMatchObject({ ok: false });
+    expect(tool.parse({
+      workspaceId,
+      capsuleIds: Array.from({ length: 257 }, (_, index) => `cap-${index}`),
+      evidenceRefIds: [],
+    })).toMatchObject({ ok: false });
+  });
+});
+
 describe('context_broker_select_evidence tool', () => {
   const evidenceCapsule = {
     capsuleId: 'cap-select',

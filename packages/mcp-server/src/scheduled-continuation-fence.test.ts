@@ -48,6 +48,7 @@ describe('scheduled continuation mutation fence', () => {
       'context_broker_renew_lease',
       'context_broker_release_lease',
       'context_broker_release_leases_by_owner',
+      'context_broker_reclaim',
     ];
     for (const name of names) expect(SCHEDULED_CONTINUATION_FENCED_TOOLS.has(name), name).toBe(true);
 

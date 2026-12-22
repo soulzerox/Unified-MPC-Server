@@ -1,4 +1,5 @@
 import {
+  ContextBroker,
   restoreContextBrokerWorkspaceSnapshot,
   serializeContextBrokerWorkspaceSnapshot,
   GOAL_RUNTIME_CONTRACT_VERSION,
@@ -8,7 +9,6 @@ import {
   isGoalLifecycleState,
   isGoalRuntimeState,
   isGoalWorkspaceState,
-  type ContextBroker,
   type ContextBrokerSnapshot,
   type ContextBrokerSnapshotOptions,
   type GoalRuntimeBlocker,
@@ -657,6 +657,32 @@ export class SqliteContextBrokerSnapshotRepository {
       throw new Error('context broker snapshot row is malformed');
     }
     return restoreContextBrokerWorkspaceSnapshot(row.snapshot_json, workspaceId, options);
+  }
+
+  /**
+   * Runs one mutation against the workspace's durable broker state in a single
+   * write transaction: loads the latest snapshot (or a fresh empty broker),
+   * persists the resulting state, and rolls back on any callback or save error.
+   */
+  public mutate<T>(
+    workspaceId: string,
+    mutation: (broker: ContextBroker) => T,
+    options: ContextBrokerSnapshotOptions = {},
+  ): T {
+    requireContextBrokerWorkspaceId(workspaceId);
+    if (typeof mutation !== 'function') throw new TypeError('mutation must be a function');
+    const connection: DatabaseSync = this.database.connection;
+    connection.exec('BEGIN IMMEDIATE;');
+    try {
+      const broker = this.load(workspaceId, options) ?? new ContextBroker(options);
+      const result = mutation(broker);
+      this.save(workspaceId, broker);
+      connection.exec('COMMIT;');
+      return result;
+    } catch (error) {
+      connection.exec('ROLLBACK;');
+      throw error;
+    }
   }
 
   public delete(workspaceId: string): boolean {

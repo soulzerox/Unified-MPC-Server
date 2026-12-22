@@ -1391,7 +1391,7 @@ export class ContextBrokerService {
     return this.persistence.load(workspaceId, this.options);
   }
 
-  public mutate<T>(workspaceId: string, mutation: (broker: ContextBroker) => T): T {
+  private persistMutation<T>(workspaceId: string, mutation: (broker: ContextBroker) => T): T {
     return this.persistence.mutate(workspaceId, mutation, this.options);
   }
 
@@ -1399,11 +1399,11 @@ export class ContextBrokerService {
     if (capsule.workspaceId !== workspaceId) {
       throw new TypeError(`capsule ${capsule.capsuleId} belongs to another workspace`);
     }
-    return this.mutate(workspaceId, (broker) => broker.capsules.put(capsule));
+    return this.persistMutation(workspaceId, (broker) => broker.capsules.put(capsule));
   }
 
   public delegate(workspaceId: string, parentCapsuleId: string, input: DeriveChildCapsuleInput): ContextCapsule {
-    return this.mutate(workspaceId, (broker) => broker.delegate(parentCapsuleId, input));
+    return this.persistMutation(workspaceId, (broker) => broker.delegate(parentCapsuleId, input));
   }
 
   public completeDelegation(
@@ -1413,7 +1413,7 @@ export class ContextBrokerService {
     result: DelegatedResult,
     ownerId: string,
   ): DelegatedContextCompletion {
-    return this.mutate(workspaceId, (broker) => broker.completeDelegation(
+    return this.persistMutation(workspaceId, (broker) => broker.completeDelegation(
       parentCapsuleId,
       childCapsuleId,
       result,
@@ -1425,7 +1425,7 @@ export class ContextBrokerService {
     if (lease.workspaceId !== workspaceId) {
       throw new TypeError(`lease ${lease.leaseId} belongs to another workspace`);
     }
-    return this.mutate(workspaceId, (broker) => broker.leases.acquire(lease));
+    return this.persistMutation(workspaceId, (broker) => broker.leases.acquire(lease));
   }
 
   public renewLease(
@@ -1435,19 +1435,22 @@ export class ContextBrokerService {
     expiresAtMs: number,
     nowMs: number,
   ): ContextLease {
-    return this.mutate(workspaceId, (broker) => broker.leases.renew(leaseId, ownerId, expiresAtMs, nowMs));
+    return this.persistMutation(workspaceId, (broker) => broker.leases.renew(leaseId, ownerId, expiresAtMs, nowMs));
   }
 
   public releaseLease(workspaceId: string, leaseId: string, ownerId: string): boolean {
-    return this.mutate(workspaceId, (broker) => broker.leases.release(leaseId, ownerId));
+    return this.persistMutation(workspaceId, (broker) => broker.leases.release(leaseId, ownerId));
   }
 
   public releaseLeasesByOwner(workspaceId: string, ownerId: string): number {
-    return this.mutate(workspaceId, (broker) => broker.leases.releaseByOwner(ownerId));
+    return this.persistMutation(workspaceId, (broker) => broker.leases.releaseByOwner(ownerId));
   }
 
   public reclaim(workspaceId: string, candidates: ContextReclaimCandidates, nowMs: number): ContextBrokerReclaimResult {
-    return this.mutate(workspaceId, (broker) => broker.reclaim(candidates, nowMs));
+    if (candidates.workspaceId !== undefined && candidates.workspaceId !== workspaceId) {
+      throw new TypeError('reclaim candidates belong to another workspace');
+    }
+    return this.persistMutation(workspaceId, (broker) => broker.reclaim({ ...candidates, workspaceId }, nowMs));
   }
 
   public selectEvidence(

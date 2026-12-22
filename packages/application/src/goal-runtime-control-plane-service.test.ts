@@ -1648,6 +1648,14 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
       }).parentCapsuleId).toBe('cap-parent');
       expect(service.acquireLease('ws-1', lease).leaseId).toBe('lease-1');
       expect(service.renewLease('ws-1', 'lease-1', 'child-owner', 9_000, 4_000).expiresAtMs).toBe(9_000);
+      expect(() => service.reclaim('ws-1', {
+        capsuleIds: ['cap-child'],
+        evidenceRefIds: [],
+        workspaceId: 'ws-2',
+      }, 10_000)).toThrow(/another workspace/);
+      expect(service.reclaim('ws-1', { capsuleIds: ['cap-child'], evidenceRefIds: [] }, 4_000).removedCapsuleIds)
+        .toEqual([]);
+      expect(service.load('ws-1')?.capsules.get('cap-child')).toBeDefined();
 
       const selection = service.selectEvidence('ws-1', 'cap-parent', [{
         ref: parent.evidenceRefs[0]!,

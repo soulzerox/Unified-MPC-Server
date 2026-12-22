@@ -401,4 +401,37 @@ describe('workspace-scoped broker snapshot persistence (#143)', () => {
     expect(() => serializeContextBrokerWorkspaceSnapshot(snapshot, ' ')).toThrow();
     expect(() => parseContextBrokerWorkspaceSnapshot(scoped, '')).toThrow();
   });
+
+  it('serializes configured stores above the default 1,000-item capacity', () => {
+    const count = 1_001;
+    const capsules = new ContextCapsuleStore({ maxCapsules: count });
+    const leases = new ContextLeaseRegistry({ maxLeases: count });
+    for (let index = 0; index < count; index += 1) {
+      const capsuleId = `cap-${String(index).padStart(4, '0')}`;
+      capsules.put({
+        ...parent,
+        capsuleId,
+        evidenceRefs: [ref(`e-${index}`)],
+      });
+      leases.acquire({
+        leaseId: `lease-${String(index).padStart(4, '0')}`,
+        ownerId: 'owner-large',
+        workspaceId: 'ws-1',
+        acquiredAtMs: 1_000,
+        capsuleIds: [capsuleId],
+        evidenceRefIds: [],
+      });
+    }
+
+    const scoped = serializeContextBrokerWorkspaceSnapshot({ capsules, leases }, 'ws-1');
+    const document = JSON.parse(scoped) as { capsules: unknown[]; leases: unknown[] };
+    expect(document.capsules).toHaveLength(count);
+    expect(document.leases).toHaveLength(count);
+    const parsed = parseContextBrokerWorkspaceSnapshot(scoped, 'ws-1', {
+      capsules: { maxCapsules: count },
+      leases: { maxLeases: count },
+    });
+    expect(parsed.capsules.list()).toHaveLength(count);
+    expect(parsed.leases.list()).toHaveLength(count);
+  });
 });

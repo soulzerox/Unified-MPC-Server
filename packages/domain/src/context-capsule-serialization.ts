@@ -220,14 +220,18 @@ export function serializeContextBrokerWorkspaceSnapshot(
   workspaceId: string,
 ): string {
   requireIdString('workspaceId', workspaceId);
-  const capsules = new ContextCapsuleStore();
-  for (const capsule of snapshot.capsules.list()) {
-    if (capsule.workspaceId === workspaceId) capsules.put(capsule);
-  }
-  const leases = new ContextLeaseRegistry();
-  for (const lease of snapshot.leases.list()) {
-    if (lease.workspaceId === workspaceId) leases.acquire(lease);
-  }
+  const workspaceCapsules = snapshot.capsules.list()
+    .filter((capsule) => capsule.workspaceId === workspaceId);
+  const capsules = new ContextCapsuleStore({
+    maxCapsules: Math.max(DEFAULT_MAX_CONTEXT_CAPSULES, workspaceCapsules.length),
+  });
+  for (const capsule of workspaceCapsules) capsules.put(capsule);
+  const workspaceLeases = snapshot.leases.list()
+    .filter((lease) => lease.workspaceId === workspaceId);
+  const leases = new ContextLeaseRegistry({
+    maxLeases: Math.max(DEFAULT_MAX_CONTEXT_LEASES, workspaceLeases.length),
+  });
+  for (const lease of workspaceLeases) leases.acquire(lease);
   return serializeContextBrokerSnapshot({ capsules, leases });
 }
 

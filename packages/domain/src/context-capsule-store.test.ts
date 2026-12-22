@@ -593,5 +593,10 @@ describe('ContextBroker (#143 broker service wiring)', () => {
     });
     expect(() => broker.freshEvidence('cap-missing', current)).toThrow(/not stored/);
     expect(() => broker.freshEvidence('cap-parent', current, -1)).toThrow(/non-negative integer/);
+    expect(() => broker.freshEvidence('cap-parent', new Map([
+      ['e1', 'sha256:e1'],
+      ['foreign', 'sha256:foreign'],
+    ]))).toThrow(/not in capsule/);
+    expect(() => broker.freshEvidence('cap-parent', new Map([['e1', '   ']]))).toThrow(/non-empty/);
   });
 });

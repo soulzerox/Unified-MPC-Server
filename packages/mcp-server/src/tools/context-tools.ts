@@ -135,7 +135,7 @@ export function contextTools(context: McpToolContext, engine: ContextEngine): Mc
     }),
     defineTool({
       name: 'context_broker_fresh_evidence',
-      description: 'Report which stored context capsule evidence refs still match current source fingerprints and an optional execution generation, without mutating stored state.',
+      description: 'Report which stored context capsule evidence refs still match current source fingerprints and an optional execution generation, rejecting refs not in the capsule, without mutating stored state.',
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: contextBrokerFreshEvidenceSchema,

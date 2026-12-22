@@ -538,10 +538,23 @@ describe('context_broker_fresh_evidence tool', () => {
     });
     expect(missingCapsule).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
 
+    const padded = await runTool(registry, 'context_broker_fresh_evidence', {
+      workspaceId,
+      capsuleId: 'cap-fresh',
+      fingerprints: { ' e1 ': 'fp-1', e2: 'fp-2', e3: 'fp-3' },
+      currentExecutionGeneration: 3,
+    });
+    expect(padded).toMatchObject({
+      ok: true,
+      value: { staleEvidenceRefIds: [] },
+    });
+
     const tool = registry.listAll().find((candidate) => candidate.name === 'context_broker_fresh_evidence');
     expect(tool).toBeDefined();
     if (tool === undefined) return;
     expect(tool.parse({ workspaceId, capsuleId: 'cap-fresh', fingerprints: { e1: 1 } })).toMatchObject({ ok: false });
+    expect(tool.parse({ workspaceId, capsuleId: 'cap-fresh', fingerprints: { '   ': 'fp-1' } })).toMatchObject({ ok: false });
+    expect(tool.parse({ workspaceId, capsuleId: 'cap-fresh', fingerprints: { e1: '   ' } })).toMatchObject({ ok: false });
     expect(tool.parse({ workspaceId, capsuleId: 'cap-fresh', fingerprints: { e1: 'fp-1' }, currentExecutionGeneration: -1 })).toMatchObject({ ok: false });
     expect(tool.parse({
       workspaceId,

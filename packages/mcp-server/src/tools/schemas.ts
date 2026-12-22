@@ -421,7 +421,7 @@ export const contextBrokerFreshEvidenceSchema = z.object({
   workspaceId: workspaceIdSchema,
   capsuleId: contextBrokerIdSchema,
   fingerprints: z.record(
-    z.string().min(1).max(512),
+    contextBrokerIdSchema,
     contextBrokerIdSchema,
   ).refine((value) => Object.keys(value).length <= MAX_CONTEXT_BROKER_LIST_ITEMS, 'fingerprints can contain at most 256 entries'),
   currentExecutionGeneration: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),

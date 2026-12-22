@@ -23,6 +23,7 @@ import {
 } from './index.js';
 import type { ToolSummary } from './commands/tools.js';
 import type { DecidedApprovalRow, HistoryApprovalRow, PendingApprovalRow } from './commands/approvals.js';
+import type { ContextBrokerSnapshotView } from './commands/context-broker.js';
 import type {
   StructuralDeletionReport,
   StructuralImpactReport,
@@ -95,6 +96,7 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc publish-credential grant(?:\s|$)/, kind: 'publish-credential-grant', dispatch: 'publishCredential' },
   { pattern: /^unified-mpc publish-credential revoke(?:\s|$)/, kind: 'publish-credential-revoke', dispatch: 'publishCredential' },
   { pattern: /^unified-mpc publish-credential status(?:\s|$)/, kind: 'publish-credential-status', dispatch: 'publishCredential' },
+  { pattern: /^unified-mpc context-broker snapshot(?:\s|$)/, kind: 'context-broker-snapshot', dispatch: 'contextBrokerSnapshot' },
   { pattern: /^unified-mpc storage recover(?:\s|$)/, kind: 'storage-recover', dispatch: 'storageRecover' },
   { pattern: /^unified-mpc storage metrics(?:\s|$)/, kind: 'storage-metrics', dispatch: 'storageMetrics' },
   { pattern: /^unified-mpc index revision advance(?:\s|$)/, kind: 'index-revision-advance', dispatch: 'indexRevisionAdvance' },
@@ -576,6 +578,10 @@ function replayDependencies(calls: string[]): CliDependencies {
           ],
         },
       };
+    },
+    contextBrokerSnapshot: async (): Promise<ContextBrokerSnapshotView> => {
+      calls.push('contextBrokerSnapshot');
+      return { capsules: [], leases: [] };
     },
   };
 }

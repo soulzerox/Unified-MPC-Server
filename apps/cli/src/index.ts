@@ -31,7 +31,7 @@ import {
   type StructuralQueryRequest,
 } from '@unified-mpc/code-intelligence';
 import { formatCodexDiscoveryError, type CodexDiscoveryResult } from '@unified-mpc/codex';
-import { ApprovalRequestService, DoctorService, GoalRuntimeControlPlaneService, WorkspaceSelectionService, combineApprovalLifecycleEventSinks, createApprovalAuditEventSink, createApprovalRuntimeEventSink, createGoalWorktreeRemovalPreviewPort, goalCompletionWorktreeBlockers, type DoctorProbes, type DoctorReport, type WorkspaceSelectionSnapshot } from '@unified-mpc/application';
+import { ApprovalRequestService, ContextBrokerService, DoctorService, GoalRuntimeControlPlaneService, WorkspaceSelectionService, combineApprovalLifecycleEventSinks, createApprovalAuditEventSink, createApprovalRuntimeEventSink, createGoalWorktreeRemovalPreviewPort, goalCompletionWorktreeBlockers, type DoctorProbes, type DoctorReport, type WorkspaceSelectionSnapshot } from '@unified-mpc/application';
 import {
   advanceRevisionFromGit,
   ArtifactQuarantineStore,
@@ -80,7 +80,7 @@ import { createGoalWorkspaceCleanupPort, goalWorkspaceCleanupInputs } from './co
 import { ThaiRagIndexJobStore, type ThaiRagIndexJobListing } from '@unified-mpc/thai-rag';
 import { recordPublishCredentialSweep } from './runtime/publish-credential-sweep.js';
 import { USER_SETTING_KEYS, resolveDataPath as resolveDataPathFromShared } from '@unified-mpc/shared';
-import { assertStorageIdentitySafe, recoverHistoricalStorageIdentity, SecretToolSecretStore, SqliteApprovalRequestRepository, SqliteAuditRepository, SqliteDatabase, SqliteGoalRepository, SqliteGoalRuntimeEventRepository, SqliteGoalRuntimeSnapshotRepository, SqlitePublishCredentialRepository, SqliteSettingsRepository, SqliteStructuralRecordStore, SqliteWorkspaceJournalRepository, SqliteWorkspaceRepository, type SqlitePhysicalMetrics, type StorageRecoveryResult } from '@unified-mpc/storage';
+import { assertStorageIdentitySafe, recoverHistoricalStorageIdentity, SecretToolSecretStore, SqliteApprovalRequestRepository, SqliteAuditRepository, SqliteContextBrokerSnapshotRepository, SqliteDatabase, SqliteGoalRepository, SqliteGoalRuntimeEventRepository, SqliteGoalRuntimeSnapshotRepository, SqlitePublishCredentialRepository, SqliteSettingsRepository, SqliteStructuralRecordStore, SqliteWorkspaceJournalRepository, SqliteWorkspaceRepository, type SqlitePhysicalMetrics, type StorageRecoveryResult } from '@unified-mpc/storage';
 import { HarnessActivationLedger, ToolRegistry } from '@unified-mpc/mcp-server';
 import {
   createLocalExtensionsService,
@@ -217,6 +217,15 @@ import {
   type IndexGcStatusCommand,
 } from './commands/index-gc-status.js';
 import {
+  contextBrokerSnapshotExitCode,
+  contextBrokerSnapshotJson,
+  EMPTY_CONTEXT_BROKER_SNAPSHOT,
+  formatContextBrokerSnapshot,
+  parseContextBrokerSnapshotArgs,
+  type ContextBrokerSnapshotCommand,
+  type ContextBrokerSnapshotView,
+} from './commands/context-broker.js';
+import {
   formatLogicalSpace,
   indexSpaceExitCode,
   parseIndexSpaceArgs,
@@ -326,6 +335,7 @@ export type CliCommand =
   | IndexMaintenanceCommand
   | IndexGcExpireCommand
   | IndexGcStatusCommand
+  | ContextBrokerSnapshotCommand
   | IndexStatusCommand
   | IndexJobListCommand
   | IndexSpaceCommand
@@ -455,6 +465,7 @@ export interface CliDependencies {
     readonly dryRun: boolean;
   }): Promise<GcExpireReport>;
   indexGcStatus?(): Promise<GcStatusReport>;
+  contextBrokerSnapshot?(workspaceId: string): Promise<ContextBrokerSnapshotView>;
   publishCredential?(
     command: PublishCredentialCommand,
     write: (text: string) => void,
@@ -557,6 +568,7 @@ export function parseCliArgs(args: readonly string[]): Result<CliCommand> {
     return err(appError('INVALID_INPUT', 'Usage: unified-mpc index status|space|revision|gc|maintenance|repair ...'));
   }
   if (args[0] === 'publish-credential') return parsePublishCredentialArgs(args.slice(1));
+  if (args[0] === 'context-broker') return parseContextBrokerSnapshotArgs(args.slice(1));
   if (args[0] === 'skill') return parseSkillAuditArgs(args.slice(1));
   if (args[0] === 'web') return parseWebArgs(args.slice(1));
   if (args[0] === 'gate') return parseGateArgs(args.slice(1));
@@ -626,6 +638,8 @@ Commands:
   approvals enroll                       Enroll or rotate the operator secret that decide requires
   approvals broker --socket <path> [--allow-caller-group]
                                          Serve the local approval broker transport until interrupted
+  context-broker snapshot --workspace <id> [--json]
+                                         Show one workspace's persisted capsules and leases without mutating them
   tools list                             List available downstream MCP tools
   tools call <tool> <args-json>          Call a downstream MCP tool headlessly
   gate check --phase close --workspace <id> [--goal <id>] [--worktree <path>]...
@@ -844,6 +858,22 @@ Commands:
         const report = await dependencies.indexGcStatus();
         write(parsed.value.json ? JSON.stringify(report, null, 2) : formatIndexGcStatus(report));
         return indexGcStatusExitCode(report);
+      } catch (error) {
+        writeError(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+    case 'context-broker-snapshot': {
+      if (dependencies.contextBrokerSnapshot === undefined) {
+        writeError('Context broker service is not available');
+        return 1;
+      }
+      try {
+        const view = await dependencies.contextBrokerSnapshot(parsed.value.workspaceId);
+        write(parsed.value.json
+          ? contextBrokerSnapshotJson(view)
+          : formatContextBrokerSnapshot(view, parsed.value.workspaceId));
+        return contextBrokerSnapshotExitCode();
       } catch (error) {
         writeError(error instanceof Error ? error.message : String(error));
         return 1;
@@ -2426,6 +2456,15 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
         { quarantine: new ArtifactQuarantineStore(root), lease: new GcLeaseStore(root) },
         { now: new Date() },
       );
+    },
+    contextBrokerSnapshot: async (workspaceId: string): Promise<ContextBrokerSnapshotView> => {
+      // Read-only: `load` opens the persisted snapshot without a mutation
+      // transaction, so a status read never rewrites durable broker state.
+      const broker = new ContextBrokerService(
+        new SqliteContextBrokerSnapshotRepository(getWorkspaceState().database),
+      ).load(workspaceId);
+      if (broker === null) return EMPTY_CONTEXT_BROKER_SNAPSHOT;
+      return { capsules: broker.capsules.list(), leases: broker.leases.list() };
     },
     publishCredential: async (
       command: PublishCredentialCommand,

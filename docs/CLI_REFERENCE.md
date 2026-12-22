@@ -1664,6 +1664,37 @@ installed-service desktop-session wiring remains a #1308 follow-up.
 unified-mpc approvals broker --socket <absolute-socket-path> [--allow-caller-group]
 ```
 
+### `unified-mpc context-broker snapshot --workspace <id> [--json]`
+
+Read-only view of one workspace's persisted Agent Context Broker state: its
+stored capsules and stored leases. It never mutates the broker, takes no
+lease, and prunes nothing.
+
+```bash
+$ unified-mpc context-broker snapshot --workspace 9628fc78-f52f-428e-b358-bbfb66037150
+context broker 9628fc78-f52f-428e-b358-bbfb66037150
+capsules 1
+  capsule cap_root primary objective "Trace the failing close gate" evidence 1 tokens 8000 constraints 1
+leases 1
+  lease lease_1 owner unified-mpc:123 acquired 2026-12-22T00:00:00.000Z expires 2026-12-22T01:00:00.000Z pins capsules=1 evidence=2
+```
+
+- `--workspace` accepts only the canonical workspace UUID issued by
+  registration. A name or path is a usage error rather than a lookup that
+  could silently read another workspace's state.
+- Capsule lines print the audience, the one-line objective, the evidence ref
+  count and the token budget, plus `goal`, `parent` and `constraints` when the
+  capsule records them. Lease lines print the owner, the acquisition time, the
+  deadline (or `no-expiry`) and how many capsules and evidence refs the lease
+  pins.
+- Stored leases are printed as stored, including a lease whose deadline has
+  passed: expiry pruning is a separate mutation, so calling every stored row
+  active would claim a liveness nobody checked.
+- `--json` prints the persisted envelope (`schemaVersion: 1`, `capsules`,
+  `leases`) instead of the operator lines.
+- Exit `0` for any readable snapshot (an empty broker is a real answer), `1`
+  when the store cannot be read, `2` for a usage error.
+
 ---
 
 ## 14. Exit Code Contract

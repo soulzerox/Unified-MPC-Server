@@ -597,10 +597,11 @@ function parseContextBrokerNonNegativeIntegerOption(value: string | undefined, u
 }
 
 function parseContextBrokerAuthorityOption(value: string | undefined, usage: string): Result<ContextAuthorityAction> {
-  if (value === undefined || !CONTEXT_BROKER_AUTHORITY_ACTIONS.includes(value as ContextAuthorityAction)) {
+  const trimmed = value?.trim();
+  if (trimmed === undefined || !CONTEXT_BROKER_AUTHORITY_ACTIONS.includes(trimmed as ContextAuthorityAction)) {
     return err(appError('INVALID_INPUT', usage));
   }
-  return ok(value as ContextAuthorityAction);
+  return ok(trimmed as ContextAuthorityAction);
 }
 
 export function parseContextBrokerAcquireLeaseArgs(args: readonly string[]): Result<ContextBrokerAcquireLeaseCommand> {

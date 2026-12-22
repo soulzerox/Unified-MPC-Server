@@ -688,6 +688,11 @@ describe('parseContextBrokerDelegateArgs', () => {
     for (const budget of ['0', '-1', '1.5', '01', '9007199254740992', '--json', '']) {
       expect(parseContextBrokerDelegateArgs(withValue('--token-budget', budget))).toMatchObject({ ok: false });
     }
+    expect(parseContextBrokerDelegateArgs([...base, '--authority', ' read '])).toMatchObject({
+      ok: true,
+      value: { authorityActions: ['read'] },
+    });
+    expect(parseContextBrokerDelegateArgs([...base, '--authority', '   '])).toMatchObject({ ok: false });
     expect(parseContextBrokerDelegateArgs([...base, '--authority', 'root'])).toMatchObject({ ok: false });
     expect(parseContextBrokerDelegateArgs([...base, '--authority'])).toMatchObject({ ok: false });
     expect(parseContextBrokerDelegateArgs([...base, '--authority', '--json'])).toMatchObject({ ok: false });

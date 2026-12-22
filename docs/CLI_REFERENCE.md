@@ -1941,9 +1941,11 @@ delegated capsule cap_child delegated objective "Review the failing close gate" 
 ### `unified-mpc context-broker complete-delegation --workspace <id> --parent <id> --child <id> --owner <id> --file <path> [--json]`
 
 Validates one strict delegated result JSON record against its stored parent and
-child capsules, merges the child-produced evidence refs into the parent's
-evidence set, and releases every lease owned by the execution. A rejected
-result throws before any lease is released.
+child capsules, computes the merged evidence refs from the parent and the
+child-produced refs, and releases every lease owned by the execution. The
+stored parent and child capsules remain immutable; the command reports the
+computed merged evidence refs without persisting a replacement capsule. A
+rejected result throws before any lease is released.
 
 ```json
 {

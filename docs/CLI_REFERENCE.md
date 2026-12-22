@@ -1770,6 +1770,73 @@ blocked 0
 - Exit `0` when the reclaim completes (including when nothing was removable),
   `1` for validation or store failures, `2` for a usage error.
 
+### `unified-mpc context-broker acquire-lease --workspace <id> --lease <id> --owner <id> --acquired-at-ms <ms> [--expires-at-ms <ms>] [--capsule <id>]... [--evidence-ref <id>]... [--json]`
+
+Acquires one idempotent context broker lease pinning capsules and/or evidence
+refs for an execution in one workspace. Re-acquiring the identical lease is a
+no-op; reusing the lease id with different content refuses.
+
+```bash
+$ unified-mpc context-broker acquire-lease --workspace 9628fc78-f52f-428e-b358-bbfb66037150 --lease lease_1 --owner unified-mpc:123 --acquired-at-ms 1797897600000 --expires-at-ms 1797901200000 --capsule cap_root
+acquired lease lease_1 owner unified-mpc:123 acquired 2026-12-22T00:00:00.000Z expires 2026-12-22T01:00:00.000Z pins capsules=1 evidence=0
+```
+
+- `--lease`, `--owner` and repeatable `--capsule`/`--evidence-ref` ids are
+  trimmed to 1–512 characters; each pin list is capped at 256 ids and at least
+  one pin is required.
+- `--acquired-at-ms` is a non-negative canonical integer millisecond
+  timestamp; `--expires-at-ms` is optional and, when present, must be later
+  than the acquisition time. Omitting expiry creates an open-ended lease.
+- `--json` prints the stored lease record instead of the operator line.
+- Exit `0` when acquired (or idempotently re-acquired), `1` for validation,
+  workspace mismatch or store failures, `2` for a usage error.
+
+### `unified-mpc context-broker renew-lease --workspace <id> --lease <id> --owner <id> --expires-at-ms <ms> [--json]`
+
+Extends one active, owned, finite lease to a later expiry using the server
+clock to judge liveness. It never shortens an expiry, adds one to an
+open-ended lease, revives an expired lease or touches another owner's lease.
+
+```bash
+$ unified-mpc context-broker renew-lease --workspace 9628fc78-f52f-428e-b358-bbfb66037150 --lease lease_1 --owner unified-mpc:123 --expires-at-ms 1797904800000
+renewed lease lease_1 owner unified-mpc:123 acquired 2026-12-22T00:00:00.000Z expires 2026-12-22T02:00:00.000Z pins capsules=1 evidence=0
+```
+
+- `--json` prints the renewed lease record instead of the operator line.
+- Exit `0` when renewed, `1` for unknown/inactive/foreign leases or invalid
+  expiry, `2` for a usage error.
+
+### `unified-mpc context-broker release-lease --workspace <id> --lease <id> --owner <id> [--json]`
+
+Releases one owned lease. An unknown lease id is a no-op reported as not
+stored; a lease owned by another execution refuses instead of releasing it.
+
+```bash
+$ unified-mpc context-broker release-lease --workspace 9628fc78-f52f-428e-b358-bbfb66037150 --lease lease_1 --owner unified-mpc:123
+released lease lease_1
+```
+
+- `--json` prints the `{ released }` result object instead of the operator
+  line.
+- Exit `0` for a released or unknown lease id, `1` for an owner mismatch or
+  store failure, `2` for a usage error.
+
+### `unified-mpc context-broker release-leases-by-owner --workspace <id> --owner <id> [--json]`
+
+Releases every stored lease owned by one execution in one workspace,
+including already-expired rows, without enumerating lease ids. Other owners
+are untouched.
+
+```bash
+$ unified-mpc context-broker release-leases-by-owner --workspace 9628fc78-f52f-428e-b358-bbfb66037150 --owner unified-mpc:123
+released 2 leases owned by unified-mpc:123
+```
+
+- `--json` prints the `{ removed }` result object instead of the operator
+  line.
+- Exit `0` when the release completes (including `0` removed), `1` for
+  validation or store failures, `2` for a usage error.
+
 ---
 
 ## 14. Exit Code Contract

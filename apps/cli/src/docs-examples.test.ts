@@ -7,6 +7,7 @@ import {
   serializeApprovalOperatorCredential,
   type ContextBrokerReclaimResult,
   type ContextCapsule,
+  type ContextLease,
   type Result,
 } from '@unified-mpc/domain';
 import type { DoctorReport } from '@unified-mpc/application';
@@ -101,6 +102,10 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc context-broker snapshot(?:\s|$)/, kind: 'context-broker-snapshot', dispatch: 'contextBrokerSnapshot' },
   { pattern: /^unified-mpc context-broker put-capsule(?:\s|$)/, kind: 'context-broker-put-capsule', dispatch: 'contextBrokerPutCapsule' },
   { pattern: /^unified-mpc context-broker reclaim(?:\s|$)/, kind: 'context-broker-reclaim', dispatch: 'contextBrokerReclaim' },
+  { pattern: /^unified-mpc context-broker acquire-lease(?:\s|$)/, kind: 'context-broker-acquire-lease', dispatch: 'contextBrokerAcquireLease' },
+  { pattern: /^unified-mpc context-broker renew-lease(?:\s|$)/, kind: 'context-broker-renew-lease', dispatch: 'contextBrokerRenewLease' },
+  { pattern: /^unified-mpc context-broker release-lease(?:\s|$)/, kind: 'context-broker-release-lease', dispatch: 'contextBrokerReleaseLease' },
+  { pattern: /^unified-mpc context-broker release-leases-by-owner(?:\s|$)/, kind: 'context-broker-release-leases-by-owner', dispatch: 'contextBrokerReleaseLeasesByOwner' },
   { pattern: /^unified-mpc storage recover(?:\s|$)/, kind: 'storage-recover', dispatch: 'storageRecover' },
   { pattern: /^unified-mpc storage metrics(?:\s|$)/, kind: 'storage-metrics', dispatch: 'storageMetrics' },
   { pattern: /^unified-mpc index revision advance(?:\s|$)/, kind: 'index-revision-advance', dispatch: 'indexRevisionAdvance' },
@@ -616,6 +621,38 @@ function replayDependencies(calls: string[]): CliDependencies {
         removedCapsuleIds: ['cap_old'],
         removedLeaseCount: 0,
       };
+    },
+    contextBrokerAcquireLease: async (): Promise<ContextLease> => {
+      calls.push('contextBrokerAcquireLease');
+      return {
+        leaseId: 'lease_1',
+        ownerId: 'unified-mpc:123',
+        workspaceId: '9628fc78-f52f-428e-b358-bbfb66037150',
+        acquiredAtMs: 1797897600000,
+        expiresAtMs: 1797901200000,
+        capsuleIds: ['cap_root'],
+        evidenceRefIds: [],
+      };
+    },
+    contextBrokerRenewLease: async (): Promise<ContextLease> => {
+      calls.push('contextBrokerRenewLease');
+      return {
+        leaseId: 'lease_1',
+        ownerId: 'unified-mpc:123',
+        workspaceId: '9628fc78-f52f-428e-b358-bbfb66037150',
+        acquiredAtMs: 1797897600000,
+        expiresAtMs: 1797904800000,
+        capsuleIds: ['cap_root'],
+        evidenceRefIds: [],
+      };
+    },
+    contextBrokerReleaseLease: async (): Promise<boolean> => {
+      calls.push('contextBrokerReleaseLease');
+      return true;
+    },
+    contextBrokerReleaseLeasesByOwner: async (): Promise<number> => {
+      calls.push('contextBrokerReleaseLeasesByOwner');
+      return 2;
     },
   };
 }

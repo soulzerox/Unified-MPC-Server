@@ -41,10 +41,55 @@ export interface ContextBrokerReclaimCommand {
   readonly evidenceRefIds: readonly string[];
 }
 
+export interface ContextBrokerAcquireLeaseCommand {
+  readonly kind: 'context-broker-acquire-lease';
+  /** Print the stored lease as JSON instead of the operator line. */
+  readonly json: boolean;
+  /** Canonical workspace UUID whose broker stores the lease. */
+  readonly workspaceId: string;
+  readonly leaseId: string;
+  readonly ownerId: string;
+  readonly acquiredAtMs: number;
+  readonly expiresAtMs?: number;
+  readonly capsuleIds: readonly string[];
+  readonly evidenceRefIds: readonly string[];
+}
+
+export interface ContextBrokerRenewLeaseCommand {
+  readonly kind: 'context-broker-renew-lease';
+  /** Print the renewed lease as JSON instead of the operator line. */
+  readonly json: boolean;
+  readonly workspaceId: string;
+  readonly leaseId: string;
+  readonly ownerId: string;
+  readonly expiresAtMs: number;
+}
+
+export interface ContextBrokerReleaseLeaseCommand {
+  readonly kind: 'context-broker-release-lease';
+  /** Print `{ released }` JSON instead of the operator line. */
+  readonly json: boolean;
+  readonly workspaceId: string;
+  readonly leaseId: string;
+  readonly ownerId: string;
+}
+
+export interface ContextBrokerReleaseLeasesByOwnerCommand {
+  readonly kind: 'context-broker-release-leases-by-owner';
+  /** Print `{ removed }` JSON instead of the operator line. */
+  readonly json: boolean;
+  readonly workspaceId: string;
+  readonly ownerId: string;
+}
+
 export type ContextBrokerCommand =
   | ContextBrokerSnapshotCommand
   | ContextBrokerPutCapsuleCommand
-  | ContextBrokerReclaimCommand;
+  | ContextBrokerReclaimCommand
+  | ContextBrokerAcquireLeaseCommand
+  | ContextBrokerRenewLeaseCommand
+  | ContextBrokerReleaseLeaseCommand
+  | ContextBrokerReleaseLeasesByOwnerCommand;
 
 /**
  * What one workspace's persisted broker holds. `null` persistence means the
@@ -58,16 +103,25 @@ export interface ContextBrokerSnapshotView {
 
 export const EMPTY_CONTEXT_BROKER_SNAPSHOT: ContextBrokerSnapshotView = { capsules: [], leases: [] };
 
-const CONTEXT_BROKER_USAGE = 'Usage: unified-mpc context-broker snapshot|put-capsule|reclaim --workspace <id> [--json]';
+const CONTEXT_BROKER_USAGE = 'Usage: unified-mpc context-broker snapshot|put-capsule|reclaim|acquire-lease|renew-lease|release-lease|release-leases-by-owner --workspace <id> [--json]';
 const CONTEXT_BROKER_SNAPSHOT_USAGE = 'Usage: unified-mpc context-broker snapshot --workspace <id> [--json]';
 const CONTEXT_BROKER_PUT_CAPSULE_USAGE = 'Usage: unified-mpc context-broker put-capsule --workspace <id> --file <path> [--json]';
 const CONTEXT_BROKER_RECLAIM_USAGE = 'Usage: unified-mpc context-broker reclaim --workspace <id> [--capsule <id>]... [--evidence-ref <id>]... [--json]';
+const CONTEXT_BROKER_ACQUIRE_LEASE_USAGE = 'Usage: unified-mpc context-broker acquire-lease --workspace <id> --lease <id> --owner <id> --acquired-at-ms <ms> [--expires-at-ms <ms>] [--capsule <id>]... [--evidence-ref <id>]... [--json]';
+const CONTEXT_BROKER_RENEW_LEASE_USAGE = 'Usage: unified-mpc context-broker renew-lease --workspace <id> --lease <id> --owner <id> --expires-at-ms <ms> [--json]';
+const CONTEXT_BROKER_RELEASE_LEASE_USAGE = 'Usage: unified-mpc context-broker release-lease --workspace <id> --lease <id> --owner <id> [--json]';
+const CONTEXT_BROKER_RELEASE_LEASES_BY_OWNER_USAGE = 'Usage: unified-mpc context-broker release-leases-by-owner --workspace <id> --owner <id> [--json]';
 const MAX_CONTEXT_BROKER_RECLAIM_IDS = 256;
+const MAX_CONTEXT_BROKER_LEASE_PIN_IDS = 256;
 
 export function parseContextBrokerArgs(args: readonly string[]): Result<ContextBrokerCommand> {
   if (args[0] === 'snapshot') return parseContextBrokerSnapshotArgs(args);
   if (args[0] === 'put-capsule') return parseContextBrokerPutCapsuleArgs(args);
   if (args[0] === 'reclaim') return parseContextBrokerReclaimArgs(args);
+  if (args[0] === 'acquire-lease') return parseContextBrokerAcquireLeaseArgs(args);
+  if (args[0] === 'renew-lease') return parseContextBrokerRenewLeaseArgs(args);
+  if (args[0] === 'release-lease') return parseContextBrokerReleaseLeaseArgs(args);
+  if (args[0] === 'release-leases-by-owner') return parseContextBrokerReleaseLeasesByOwnerArgs(args);
   return err(appError('INVALID_INPUT', CONTEXT_BROKER_USAGE));
 }
 
@@ -216,6 +270,266 @@ export function parseContextBrokerReclaimArgs(args: readonly string[]): Result<C
   return ok({ kind: 'context-broker-reclaim', json, workspaceId, capsuleIds, evidenceRefIds });
 }
 
+function parseContextBrokerWorkspaceOption(value: string | undefined, usage: string): Result<string> {
+  if (value === undefined || value.startsWith('--')) return err(appError('INVALID_INPUT', usage));
+  return parseCanonicalWorkspaceId(value);
+}
+
+function parseContextBrokerIdOption(value: string | undefined, usage: string): Result<string> {
+  if (value === undefined || value.startsWith('--')) return err(appError('INVALID_INPUT', usage));
+  const id = value.trim();
+  if (id.length === 0 || id.length > 512) return err(appError('INVALID_INPUT', usage));
+  return ok(id);
+}
+
+function parseContextBrokerTimestampOption(value: string | undefined, usage: string): Result<number> {
+  if (value === undefined || !/^(0|[1-9]\d*)$/.test(value)) return err(appError('INVALID_INPUT', usage));
+  const ms = Number(value);
+  if (!Number.isSafeInteger(ms)) return err(appError('INVALID_INPUT', usage));
+  return ok(ms);
+}
+
+export function parseContextBrokerAcquireLeaseArgs(args: readonly string[]): Result<ContextBrokerAcquireLeaseCommand> {
+  if (args[0] !== 'acquire-lease') {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_ACQUIRE_LEASE_USAGE));
+  }
+
+  let json = false;
+  let workspaceId: string | undefined;
+  let leaseId: string | undefined;
+  let ownerId: string | undefined;
+  let acquiredAtMs: number | undefined;
+  let expiresAtMs: number | undefined;
+  const capsuleIds: string[] = [];
+  const evidenceRefIds: string[] = [];
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (argument === '--json') {
+      if (json) return err(appError('INVALID_INPUT', CONTEXT_BROKER_ACQUIRE_LEASE_USAGE));
+      json = true;
+      continue;
+    }
+    if (argument === '--workspace') {
+      if (workspaceId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_ACQUIRE_LEASE_USAGE));
+      const parsed = parseContextBrokerWorkspaceOption(args[index + 1], CONTEXT_BROKER_ACQUIRE_LEASE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      workspaceId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--lease') {
+      if (leaseId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_ACQUIRE_LEASE_USAGE));
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_ACQUIRE_LEASE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      leaseId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--owner') {
+      if (ownerId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_ACQUIRE_LEASE_USAGE));
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_ACQUIRE_LEASE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      ownerId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--acquired-at-ms') {
+      if (acquiredAtMs !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_ACQUIRE_LEASE_USAGE));
+      const parsed = parseContextBrokerTimestampOption(args[index + 1], CONTEXT_BROKER_ACQUIRE_LEASE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      acquiredAtMs = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--expires-at-ms') {
+      if (expiresAtMs !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_ACQUIRE_LEASE_USAGE));
+      const parsed = parseContextBrokerTimestampOption(args[index + 1], CONTEXT_BROKER_ACQUIRE_LEASE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      expiresAtMs = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--capsule' || argument === '--evidence-ref') {
+      const source = argument === '--capsule' ? capsuleIds : evidenceRefIds;
+      if (source.length >= MAX_CONTEXT_BROKER_LEASE_PIN_IDS) {
+        return err(appError('INVALID_INPUT', CONTEXT_BROKER_ACQUIRE_LEASE_USAGE));
+      }
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_ACQUIRE_LEASE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      source.push(parsed.value);
+      index += 1;
+      continue;
+    }
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_ACQUIRE_LEASE_USAGE));
+  }
+  if (
+    workspaceId === undefined
+    || leaseId === undefined
+    || ownerId === undefined
+    || acquiredAtMs === undefined
+    || (capsuleIds.length === 0 && evidenceRefIds.length === 0)
+  ) {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_ACQUIRE_LEASE_USAGE));
+  }
+  return ok({
+    kind: 'context-broker-acquire-lease',
+    json,
+    workspaceId,
+    leaseId,
+    ownerId,
+    acquiredAtMs,
+    ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
+    capsuleIds,
+    evidenceRefIds,
+  });
+}
+
+export function parseContextBrokerRenewLeaseArgs(args: readonly string[]): Result<ContextBrokerRenewLeaseCommand> {
+  if (args[0] !== 'renew-lease') {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_RENEW_LEASE_USAGE));
+  }
+
+  let json = false;
+  let workspaceId: string | undefined;
+  let leaseId: string | undefined;
+  let ownerId: string | undefined;
+  let expiresAtMs: number | undefined;
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (argument === '--json') {
+      if (json) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RENEW_LEASE_USAGE));
+      json = true;
+      continue;
+    }
+    if (argument === '--workspace') {
+      if (workspaceId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RENEW_LEASE_USAGE));
+      const parsed = parseContextBrokerWorkspaceOption(args[index + 1], CONTEXT_BROKER_RENEW_LEASE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      workspaceId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--lease') {
+      if (leaseId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RENEW_LEASE_USAGE));
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_RENEW_LEASE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      leaseId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--owner') {
+      if (ownerId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RENEW_LEASE_USAGE));
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_RENEW_LEASE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      ownerId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--expires-at-ms') {
+      if (expiresAtMs !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RENEW_LEASE_USAGE));
+      const parsed = parseContextBrokerTimestampOption(args[index + 1], CONTEXT_BROKER_RENEW_LEASE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      expiresAtMs = parsed.value;
+      index += 1;
+      continue;
+    }
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_RENEW_LEASE_USAGE));
+  }
+  if (workspaceId === undefined || leaseId === undefined || ownerId === undefined || expiresAtMs === undefined) {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_RENEW_LEASE_USAGE));
+  }
+  return ok({ kind: 'context-broker-renew-lease', json, workspaceId, leaseId, ownerId, expiresAtMs });
+}
+
+export function parseContextBrokerReleaseLeaseArgs(args: readonly string[]): Result<ContextBrokerReleaseLeaseCommand> {
+  if (args[0] !== 'release-lease') {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_RELEASE_LEASE_USAGE));
+  }
+
+  let json = false;
+  let workspaceId: string | undefined;
+  let leaseId: string | undefined;
+  let ownerId: string | undefined;
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (argument === '--json') {
+      if (json) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RELEASE_LEASE_USAGE));
+      json = true;
+      continue;
+    }
+    if (argument === '--workspace') {
+      if (workspaceId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RELEASE_LEASE_USAGE));
+      const parsed = parseContextBrokerWorkspaceOption(args[index + 1], CONTEXT_BROKER_RELEASE_LEASE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      workspaceId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--lease') {
+      if (leaseId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RELEASE_LEASE_USAGE));
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_RELEASE_LEASE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      leaseId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--owner') {
+      if (ownerId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RELEASE_LEASE_USAGE));
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_RELEASE_LEASE_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      ownerId = parsed.value;
+      index += 1;
+      continue;
+    }
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_RELEASE_LEASE_USAGE));
+  }
+  if (workspaceId === undefined || leaseId === undefined || ownerId === undefined) {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_RELEASE_LEASE_USAGE));
+  }
+  return ok({ kind: 'context-broker-release-lease', json, workspaceId, leaseId, ownerId });
+}
+
+export function parseContextBrokerReleaseLeasesByOwnerArgs(
+  args: readonly string[],
+): Result<ContextBrokerReleaseLeasesByOwnerCommand> {
+  if (args[0] !== 'release-leases-by-owner') {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_RELEASE_LEASES_BY_OWNER_USAGE));
+  }
+
+  let json = false;
+  let workspaceId: string | undefined;
+  let ownerId: string | undefined;
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (argument === '--json') {
+      if (json) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RELEASE_LEASES_BY_OWNER_USAGE));
+      json = true;
+      continue;
+    }
+    if (argument === '--workspace') {
+      if (workspaceId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RELEASE_LEASES_BY_OWNER_USAGE));
+      const parsed = parseContextBrokerWorkspaceOption(args[index + 1], CONTEXT_BROKER_RELEASE_LEASES_BY_OWNER_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      workspaceId = parsed.value;
+      index += 1;
+      continue;
+    }
+    if (argument === '--owner') {
+      if (ownerId !== undefined) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RELEASE_LEASES_BY_OWNER_USAGE));
+      const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_RELEASE_LEASES_BY_OWNER_USAGE);
+      if (!parsed.ok) return err(parsed.error);
+      ownerId = parsed.value;
+      index += 1;
+      continue;
+    }
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_RELEASE_LEASES_BY_OWNER_USAGE));
+  }
+  if (workspaceId === undefined || ownerId === undefined) {
+    return err(appError('INVALID_INPUT', CONTEXT_BROKER_RELEASE_LEASES_BY_OWNER_USAGE));
+  }
+  return ok({ kind: 'context-broker-release-leases-by-owner', json, workspaceId, ownerId });
+}
+
 function iso(ms: number): string {
   return new Date(ms).toISOString();
 }
@@ -322,4 +636,40 @@ export function contextBrokerReclaimJson(result: ContextBrokerReclaimResult): st
 /** A successful reclaim means the store mutation completed, even when nothing was removed. */
 export function contextBrokerReclaimExitCode(): number {
   return 0;
+}
+
+export function formatContextBrokerAcquireLease(lease: ContextLease): string {
+  return `acquired ${renderLease(lease)}`;
+}
+
+export function formatContextBrokerRenewLease(lease: ContextLease): string {
+  return `renewed ${renderLease(lease)}`;
+}
+
+/** The stored lease record, pretty-printed for operator inspection. */
+export function contextBrokerLeaseJson(lease: ContextLease): string {
+  return JSON.stringify(lease, null, 2);
+}
+
+/** A successful lease mutation means the store accepted the operation. */
+export function contextBrokerLeaseExitCode(): number {
+  return 0;
+}
+
+export function formatContextBrokerReleaseLease(leaseId: string, released: boolean): string {
+  return released ? `released lease ${leaseId}` : `lease ${leaseId} not stored`;
+}
+
+/** Matches the MCP release result shape `{ released }`. */
+export function contextBrokerReleaseLeaseJson(released: boolean): string {
+  return JSON.stringify({ released }, null, 2);
+}
+
+export function formatContextBrokerReleaseLeasesByOwner(ownerId: string, removed: number): string {
+  return `released ${removed} leases owned by ${ownerId}`;
+}
+
+/** Matches the MCP release-by-owner result shape `{ removed }`. */
+export function contextBrokerReleaseLeasesByOwnerJson(removed: number): string {
+  return JSON.stringify({ removed }, null, 2);
 }

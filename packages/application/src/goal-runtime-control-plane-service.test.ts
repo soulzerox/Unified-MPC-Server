@@ -1638,6 +1638,25 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
       expect(() => service.acquireLease('ws-2', lease)).toThrow(/another workspace/);
       expect(service.load('ws-2')).toBeNull();
       expect(service.putCapsule('ws-1', parent).capsuleId).toBe('cap-parent');
+      expect(() => service.putCapsule('ws-1', {
+        ...parent,
+        capsuleId: 'cap-forged-delegated',
+        audience: 'delegated',
+        delegationId: 'del-forged',
+        parentCapsuleId: 'cap-parent',
+        delegationDepth: 1,
+      })).toThrow(/root primary capsules only/);
+      expect(() => service.putCapsule('ws-1', {
+        ...parent,
+        capsuleId: 'cap-forged-depth',
+        delegationDepth: 1,
+      })).toThrow(/root primary capsules only/);
+      expect(() => service.putCapsule('ws-1', {
+        ...parent,
+        capsuleId: 'cap-forged-parent',
+        parentCapsuleId: 'cap-parent',
+      })).toThrow(/root primary capsules only/);
+      expect(service.load('ws-1')?.capsules.list().map((capsule) => capsule.capsuleId)).toEqual(['cap-parent']);
       expect(service.delegate('ws-1', 'cap-parent', {
         capsuleId: 'cap-child',
         delegationId: 'del-1',

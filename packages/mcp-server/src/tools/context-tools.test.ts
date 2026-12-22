@@ -467,3 +467,96 @@ describe('context_broker_select_evidence tool', () => {
     expect(result).toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
   });
 });
+
+describe('context_broker_fresh_evidence tool', () => {
+  const freshCapsule = {
+    capsuleId: 'cap-fresh',
+    schemaVersion: 1,
+    audience: 'primary',
+    projectId: 'proj-1',
+    executionGeneration: 3,
+    delegationDepth: 0,
+    objective: 'freshness capsule',
+    constraints: [],
+    authorityActions: ['read'],
+    evidenceRefs: [
+      { refId: 'e1', kind: 'doc', workspaceId, sourceFingerprint: 'fp-1' },
+      { refId: 'e2', kind: 'semantic', workspaceId, sourceFingerprint: 'fp-2' },
+      { refId: 'e3', kind: 'diff', workspaceId, sourceFingerprint: 'fp-3', restricted: true },
+    ],
+    tokenBudget: 1000,
+  };
+
+  it('reports fresh refs and stale ids from fingerprints and generation without mutating stored state', async () => {
+    const services = createRuntimeSuccessServices([]);
+    const registry = registryFor(services);
+    await runTool(registry, 'context_broker_put_capsule', { workspaceId, capsule: freshCapsule });
+
+    const result = await runTool(registry, 'context_broker_fresh_evidence', {
+      workspaceId,
+      capsuleId: 'cap-fresh',
+      fingerprints: { e1: 'fp-1', e2: 'fp-changed', e3: 'fp-3' },
+      currentExecutionGeneration: 3,
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        capsuleId: 'cap-fresh',
+        freshEvidenceRefs: [
+          { refId: 'e1', kind: 'doc', sourceFingerprint: 'fp-1' },
+          { refId: 'e3', kind: 'diff', sourceFingerprint: 'fp-3', restricted: true },
+        ],
+        staleEvidenceRefIds: ['e2'],
+      },
+    });
+
+    const staleGeneration = await runTool(registry, 'context_broker_fresh_evidence', {
+      workspaceId,
+      capsuleId: 'cap-fresh',
+      fingerprints: { e1: 'fp-1', e2: 'fp-2', e3: 'fp-3' },
+      currentExecutionGeneration: 4,
+    });
+    expect(staleGeneration).toMatchObject({
+      ok: true,
+      value: { freshEvidenceRefs: [], staleEvidenceRefIds: ['e1', 'e2', 'e3'] },
+    });
+
+    await expect(snapshot(registry)).resolves.toMatchObject({
+      ok: true,
+      value: { capsules: [{ capsuleId: 'cap-fresh', evidenceRefs: expect.any(Array) }] },
+    });
+  });
+
+  it('refuses a missing capsule, malformed fingerprint maps and negative generation', async () => {
+    const registry = registryFor(createRuntimeSuccessServices([]));
+    await runTool(registry, 'context_broker_put_capsule', { workspaceId, capsule: freshCapsule });
+
+    const missingCapsule = await runTool(registry, 'context_broker_fresh_evidence', {
+      workspaceId,
+      capsuleId: 'cap-missing',
+      fingerprints: {},
+    });
+    expect(missingCapsule).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+    const tool = registry.listAll().find((candidate) => candidate.name === 'context_broker_fresh_evidence');
+    expect(tool).toBeDefined();
+    if (tool === undefined) return;
+    expect(tool.parse({ workspaceId, capsuleId: 'cap-fresh', fingerprints: { e1: 1 } })).toMatchObject({ ok: false });
+    expect(tool.parse({ workspaceId, capsuleId: 'cap-fresh', fingerprints: { e1: 'fp-1' }, currentExecutionGeneration: -1 })).toMatchObject({ ok: false });
+    expect(tool.parse({
+      workspaceId,
+      capsuleId: 'cap-fresh',
+      fingerprints: Object.fromEntries(Array.from({ length: 257 }, (_, index) => [`e${index}`, 'fp'])),
+    })).toMatchObject({ ok: false });
+  });
+
+  it('fails closed when the context broker service is unavailable', async () => {
+    const { contextBroker: _omitted, ...services } = createRuntimeSuccessServices([]);
+    const result = await runTool(registryFor(services), 'context_broker_fresh_evidence', {
+      workspaceId,
+      capsuleId: 'cap-fresh',
+      fingerprints: {},
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
+  });
+});

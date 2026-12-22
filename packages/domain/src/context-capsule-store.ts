@@ -471,3 +471,29 @@ export function planContextReclaim(
     blockedEvidenceRefs: evidenceRefs.blocked,
   };
 }
+
+export interface ContextCapsuleReclaimResult {
+  readonly plan: ContextReclaimPlan;
+  readonly removedCapsuleIds: readonly string[];
+}
+
+/**
+ * Applies the pin-aware reclaim decision to the capsule store: computes the
+ * plan from the current lease registry at `nowMs` and removes only the
+ * reclaimable capsules that exist in the store. Pinned capsules, unknown ids
+ * and evidence refs (owned by the shared evidence store) are left untouched.
+ * Synchronous so no lease can be acquired between planning and removal.
+ */
+export function reclaimContextCapsules(
+  store: ContextCapsuleStore,
+  candidates: ContextReclaimCandidates,
+  registry: ContextLeaseRegistry,
+  nowMs: number,
+): ContextCapsuleReclaimResult {
+  const plan = planContextReclaim(candidates, registry, nowMs);
+  const removedCapsuleIds: string[] = [];
+  for (const capsuleId of plan.reclaimableCapsuleIds) {
+    if (store.remove(capsuleId)) removedCapsuleIds.push(capsuleId);
+  }
+  return { plan, removedCapsuleIds };
+}

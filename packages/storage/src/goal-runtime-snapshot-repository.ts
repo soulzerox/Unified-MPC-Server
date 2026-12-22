@@ -674,7 +674,7 @@ export class SqliteContextBrokerSnapshotRepository {
     const connection: DatabaseSync = this.database.connection;
     connection.exec('BEGIN IMMEDIATE;');
     try {
-      const broker = this.load(workspaceId, options) ?? new ContextBroker();
+      const broker = this.load(workspaceId, options) ?? new ContextBroker(options);
       const result = mutation(broker);
       this.save(workspaceId, broker);
       connection.exec('COMMIT;');

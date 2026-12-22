@@ -599,7 +599,14 @@ describe('SqliteContextBrokerSnapshotRepository', () => {
         broker.leases.acquire(brokerLease('lease-rolled-back', 'ws-1', 'cap-rolled-back'));
         throw new Error('boom');
       })).toThrow('boom');
-      expect(repository.mutate('ws-2', (broker) => broker.capsules.put(brokerCapsule('ws-2', 'cap-b'))).capsuleId).toBe('cap-b');
+      expect(() => repository.mutate('ws-2', (broker) => {
+        broker.capsules.put(brokerCapsule('ws-2', 'cap-b-1'));
+        broker.capsules.put(brokerCapsule('ws-2', 'cap-b-2'));
+      }, { capsules: { maxCapsules: 1 } })).toThrow(/capacity/);
+      expect(repository.load('ws-2')).toBeNull();
+      expect(repository.mutate('ws-2', (broker) => broker.capsules.put(brokerCapsule('ws-2', 'cap-b')), {
+        capsules: { maxCapsules: 1 },
+      }).capsuleId).toBe('cap-b');
       database.close();
 
       const reopened = new SqliteDatabase(filename);

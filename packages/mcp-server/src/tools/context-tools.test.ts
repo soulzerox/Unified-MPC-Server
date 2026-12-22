@@ -139,6 +139,19 @@ describe('context broker capsule lifecycle tools', () => {
     expect(stored).toMatchObject({ ok: true, value: { capsules: [{ capsuleId: 'cap-1' }, { capsuleId: 'cap-2' }], leases: [] } });
   });
 
+  it('refuses delegated capsules on put and bounded list overflow at schema validation', () => {
+    const registry = registryFor(createRuntimeSuccessServices([]));
+    const tool = registry.listAll().find((candidate) => candidate.name === 'context_broker_put_capsule');
+    expect(tool).toBeDefined();
+    if (tool === undefined) return;
+    expect(tool.parse({ workspaceId, capsule: { ...capsuleInput, audience: 'delegated' } })).toMatchObject({ ok: false });
+    expect(tool.parse({ workspaceId, capsule: { ...capsuleInput, delegationDepth: 1 } })).toMatchObject({ ok: false });
+    expect(tool.parse({
+      workspaceId,
+      capsule: { ...capsuleInput, constraints: Array.from({ length: 257 }, (_, index) => `c-${index}`) },
+    })).toMatchObject({ ok: false });
+  });
+
   it('returns INVALID_INPUT for conflicting capsule content and broadening delegation', async () => {
     const services = createRuntimeSuccessServices([]);
     const registry = registryFor(services);

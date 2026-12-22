@@ -106,6 +106,7 @@ const EXPECTATIONS: readonly ExampleExpectation[] = [
   { pattern: /^unified-mpc context-broker put-capsule(?:\s|$)/, kind: 'context-broker-put-capsule', dispatch: 'contextBrokerPutCapsule' },
   { pattern: /^unified-mpc context-broker select-evidence(?:\s|$)/, kind: 'context-broker-select-evidence', dispatch: 'contextBrokerSelectEvidence' },
   { pattern: /^unified-mpc context-broker fresh-evidence(?:\s|$)/, kind: 'context-broker-fresh-evidence', dispatch: 'contextBrokerFreshEvidence' },
+  { pattern: /^unified-mpc context-broker lineage(?:\s|$)/, kind: 'context-broker-lineage', dispatch: 'contextBrokerLineage' },
   { pattern: /^unified-mpc context-broker reclaim(?:\s|$)/, kind: 'context-broker-reclaim', dispatch: 'contextBrokerReclaim' },
   { pattern: /^unified-mpc context-broker acquire-lease(?:\s|$)/, kind: 'context-broker-acquire-lease', dispatch: 'contextBrokerAcquireLease' },
   { pattern: /^unified-mpc context-broker renew-lease(?:\s|$)/, kind: 'context-broker-renew-lease', dispatch: 'contextBrokerRenewLease' },
@@ -647,6 +648,41 @@ function replayDependencies(calls: string[]): CliDependencies {
         }],
         staleEvidenceRefIds: ['ev_2'],
       };
+    },
+    contextBrokerLineage: async (): Promise<readonly ContextCapsule[]> => {
+      calls.push('contextBrokerLineage');
+      return [
+        {
+          capsuleId: 'cap_root',
+          schemaVersion: 1,
+          audience: 'primary',
+          projectId: 'project_1',
+          workspaceId: '9628fc78-f52f-428e-b358-bbfb66037150',
+          executionGeneration: 1,
+          delegationDepth: 0,
+          objective: 'Trace the failing close gate',
+          constraints: ['no force push'],
+          authorityActions: ['read'],
+          evidenceRefs: [],
+          tokenBudget: 8000,
+        },
+        {
+          capsuleId: 'cap_child',
+          schemaVersion: 1,
+          audience: 'delegated',
+          projectId: 'project_1',
+          workspaceId: '9628fc78-f52f-428e-b358-bbfb66037150',
+          executionGeneration: 1,
+          delegationId: 'del_1',
+          parentCapsuleId: 'cap_root',
+          delegationDepth: 1,
+          objective: 'Review the failing close gate',
+          constraints: ['no force push'],
+          authorityActions: ['read'],
+          evidenceRefs: [],
+          tokenBudget: 2000,
+        },
+      ];
     },
     contextBrokerReclaim: async (): Promise<ContextBrokerReclaimResult> => {
       calls.push('contextBrokerReclaim');

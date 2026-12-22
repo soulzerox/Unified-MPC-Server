@@ -13,6 +13,8 @@ import {
   contextBrokerDelegationExitCode,
   contextBrokerFreshEvidenceExitCode,
   contextBrokerFreshEvidenceJson,
+  contextBrokerLineageExitCode,
+  contextBrokerLineageJson,
   contextBrokerLeaseExitCode,
   contextBrokerLeaseJson,
   contextBrokerPutCapsuleJson,
@@ -28,6 +30,7 @@ import {
   formatContextBrokerCompleteDelegation,
   formatContextBrokerDelegate,
   formatContextBrokerFreshEvidence,
+  formatContextBrokerLineage,
   formatContextBrokerPutCapsule,
   formatContextBrokerSelectEvidence,
   formatContextBrokerReclaim,
@@ -42,6 +45,7 @@ import {
   parseContextBrokerDelegatedResult,
   parseContextBrokerFreshEvidenceArgs,
   parseContextBrokerFreshEvidenceFingerprints,
+  parseContextBrokerLineageArgs,
   parseContextBrokerPrimaryCapsule,
   parseContextBrokerPutCapsuleArgs,
   parseContextBrokerSelectEvidenceArgs,
@@ -1258,5 +1262,93 @@ describe('formatContextBrokerFreshEvidence', () => {
     ].join('\n'));
     expect(JSON.parse(contextBrokerFreshEvidenceJson(result))).toEqual(result);
     expect(contextBrokerFreshEvidenceExitCode()).toBe(0);
+  });
+});
+
+describe('parseContextBrokerLineageArgs', () => {
+  it('requires workspace and capsule while accepting --json', () => {
+    expect(parseContextBrokerLineageArgs([
+      'lineage',
+      '--workspace', WORKSPACE_ID,
+      '--capsule', ' cap_child ',
+    ])).toEqual({
+      ok: true,
+      value: {
+        kind: 'context-broker-lineage',
+        json: false,
+        workspaceId: WORKSPACE_ID,
+        capsuleId: 'cap_child',
+      },
+    });
+    expect(parseContextBrokerArgs([
+      'lineage', '--json',
+      '--workspace', WORKSPACE_ID,
+      '--capsule', 'cap_child',
+    ])).toEqual({
+      ok: true,
+      value: {
+        kind: 'context-broker-lineage',
+        json: true,
+        workspaceId: WORKSPACE_ID,
+        capsuleId: 'cap_child',
+      },
+    });
+  });
+
+  it('rejects missing, duplicate, malformed and unknown arguments', () => {
+    const base = [
+      'lineage',
+      '--workspace', WORKSPACE_ID,
+      '--capsule', 'cap_child',
+    ];
+    const withValue = (flag: string, value: string): string[] => {
+      const index = base.indexOf(flag);
+      return [...base.slice(0, index + 1), value, ...base.slice(index + 2)];
+    };
+    const without = (flag: string): string[] => {
+      const index = base.indexOf(flag);
+      return [...base.slice(0, index), ...base.slice(index + 2)];
+    };
+    expect(parseContextBrokerLineageArgs(['lineage'])).toMatchObject({ ok: false });
+    for (const flag of ['--workspace', '--capsule']) {
+      expect(parseContextBrokerLineageArgs(without(flag))).toMatchObject({ ok: false });
+      expect(parseContextBrokerLineageArgs([...without(flag), flag])).toMatchObject({ ok: false });
+      const index = base.indexOf(flag);
+      expect(parseContextBrokerLineageArgs([...base, flag, base[index + 1]!])).toMatchObject({ ok: false });
+    }
+    expect(parseContextBrokerLineageArgs(withValue('--workspace', 'Unified MCP Server'))).toMatchObject({ ok: false });
+    for (const value of ['', '   ', '--json', 'x'.repeat(513)]) {
+      expect(parseContextBrokerLineageArgs(withValue('--capsule', value))).toMatchObject({ ok: false });
+    }
+    expect(parseContextBrokerLineageArgs([...base, '--json', '--json'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerLineageArgs([...base, '--file', 'fingerprints.json'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerLineageArgs([...base, '--apply'])).toMatchObject({ ok: false });
+    expect(parseContextBrokerArgs(['list', '--workspace', WORKSPACE_ID])).toMatchObject({ ok: false });
+  });
+});
+
+describe('formatContextBrokerLineage', () => {
+  const child: ContextCapsule = {
+    ...capsule,
+    capsuleId: 'cap_child',
+    audience: 'delegated',
+    delegationId: 'del_1',
+    parentCapsuleId: 'cap_root',
+    delegationDepth: 1,
+    objective: 'Review the failing close gate',
+    constraints: [],
+    tokenBudget: 2000,
+  };
+
+  it('renders root-first ancestry lines, JSON and exit code', () => {
+    const lineage = [capsule, child];
+    expect(formatContextBrokerLineage(lineage, 'cap_child')).toBe([
+      'context broker lineage capsule cap_child',
+      'ancestry 2',
+      '  capsule cap_root primary objective "Trace the failing close gate" evidence 1 tokens 8000 constraints 1',
+      '  capsule cap_child delegated objective "Review the failing close gate" evidence 1 tokens 2000 parent cap_root',
+    ].join('\n'));
+    expect(JSON.parse(contextBrokerLineageJson(lineage))).toEqual(lineage);
+    expect(contextBrokerLineageExitCode()).toBe(0);
   });
 });

@@ -1811,6 +1811,28 @@ fresh 1 stale 1
 - Exit `0` when the verdict is produced, `1` for file, validation, missing
   capsule or foreign-fingerprint failures, `2` for a usage error.
 
+### `unified-mpc context-broker lineage --workspace <id> --capsule <id> [--json]`
+
+Shows the stored root-first ancestry of one Agent Context Broker capsule without
+mutating the broker. The chain follows stored `parentCapsuleId` references from
+the root capsule down to the requested capsule and stops before an unregistered
+ancestor.
+
+```bash
+$ unified-mpc context-broker lineage --workspace 9628fc78-f52f-428e-b358-bbfb66037150 --capsule cap_child
+context broker lineage capsule cap_child
+ancestry 2
+  capsule cap_root primary objective "Trace the failing close gate" evidence 1 tokens 8000 constraints 1
+  capsule cap_child delegated objective "Review the failing close gate" evidence 1 tokens 2000 parent cap_root
+```
+
+- `--workspace` must be the canonical UUID and `--capsule` is the trimmed
+  capsule id (1–512 characters).
+- `--json` prints the full root-first array of canonical stored capsule records
+  instead of the operator lines.
+- Exit `0` when the ancestry is produced, `1` for validation, missing capsule
+  or store failures, `2` for a usage error.
+
 ### `unified-mpc context-broker reclaim --workspace <id> [--capsule <id>]... [--evidence-ref <id>]... [--json]`
 
 Pin-aware reclaim of one workspace's Agent Context Broker: applies the reclaim

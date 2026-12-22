@@ -180,6 +180,31 @@ async function preparedInput(
       if (!result.ok) throw new Error(result.error.message);
       return fixture.input;
     }
+    case 'context_broker_fresh_evidence': {
+      const result = await executeDefinition(registry, 'context_broker_put_capsule', {
+        workspaceId: 'workspace-1',
+        capsule: {
+          capsuleId: 'cap-fresh',
+          schemaVersion: 1,
+          audience: 'primary',
+          projectId: 'proj-1',
+          executionGeneration: 1,
+          delegationDepth: 0,
+          objective: 'fresh evidence capsule',
+          constraints: [],
+          authorityActions: ['read'],
+          evidenceRefs: [{
+            refId: 'e1',
+            kind: 'doc',
+            workspaceId: 'workspace-1',
+            sourceFingerprint: 'fp-1',
+          }],
+          tokenBudget: 1000,
+        },
+      });
+      if (!result.ok) throw new Error(result.error.message);
+      return fixture.input;
+    }
     case 'git_worktree_spawn': {
       const result = await executeDefinition(registry, 'git_worktree_spawn', {
         workspaceId: 'workspace-1', worktreePath: '.worktrees/runtime-contract', ref: 'HEAD',

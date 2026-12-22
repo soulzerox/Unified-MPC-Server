@@ -497,7 +497,7 @@ export interface McpApplicationServices {
   readonly managedResourceBindings?: ManagedResourceBindingPort;
   readonly goals?: Pick<GoalContinuationService, 'runGoal' | 'getGoal' | 'getGoalExecution' | 'checkpointGoal' | 'finishGoal' | 'cancelGoal' | 'cancelGoalExecution' | 'reconcileGoals' | 'listGoals'>;
   /** Durable #143 context broker; absent only in runtimes built without SQLite storage. */
-  readonly contextBroker?: Pick<ContextBrokerService, 'load' | 'putCapsule' | 'delegate' | 'completeDelegation' | 'acquireLease' | 'renewLease' | 'releaseLease' | 'releaseLeasesByOwner' | 'reclaim' | 'selectEvidence'>;
+  readonly contextBroker?: Pick<ContextBrokerService, 'load' | 'putCapsule' | 'delegate' | 'completeDelegation' | 'acquireLease' | 'renewLease' | 'releaseLease' | 'releaseLeasesByOwner' | 'reclaim' | 'selectEvidence' | 'freshEvidence'>;
   /** Runtime-shared cancellation registry for in-flight fenced MCP requests. */
   readonly goalRequestCancellation?: GoalRequestCancellationPort;
   readonly scheduledContinuations?: Pick<ScheduledContinuationService, 'prepareScheduledContinuation' | 'recordScheduledContinuationReceipt' | 'cancelScheduledContinuation' | 'claimScheduledContinuation' | 'getScheduledContinuation' | 'expediteScheduledContinuation'>;

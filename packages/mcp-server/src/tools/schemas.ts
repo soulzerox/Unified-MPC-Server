@@ -417,6 +417,15 @@ export const contextBrokerSelectEvidenceSchema = z.object({
     pinned: z.boolean().optional(),
   }).strict()).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
 }).strict();
+export const contextBrokerFreshEvidenceSchema = z.object({
+  workspaceId: workspaceIdSchema,
+  capsuleId: contextBrokerIdSchema,
+  fingerprints: z.record(
+    contextBrokerIdSchema,
+    contextBrokerIdSchema,
+  ).refine((value) => Object.keys(value).length <= MAX_CONTEXT_BROKER_LIST_ITEMS, 'fingerprints can contain at most 256 entries'),
+  currentExecutionGeneration: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+}).strict();
 export const searchAllSchema = z.object({
   query: z.string().trim().min(1).max(32_768),
   workspaceId: optionalWorkspaceIdSchema,

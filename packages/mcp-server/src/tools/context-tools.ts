@@ -5,6 +5,7 @@ import {
   contextBrokerAcquireLeaseSchema,
   contextBrokerCompleteDelegationSchema,
   contextBrokerDelegateSchema,
+  contextBrokerFreshEvidenceSchema,
   contextBrokerPutCapsuleSchema,
   contextBrokerReclaimSchema,
   contextBrokerReleaseLeasesByOwnerSchema,
@@ -129,6 +130,23 @@ export function contextTools(context: McpToolContext, engine: ContextEngine): Mc
             score: candidate.score,
             ...(candidate.pinned === undefined ? {} : { pinned: candidate.pinned }),
           })),
+        ));
+      },
+    }),
+    defineTool({
+      name: 'context_broker_fresh_evidence',
+      description: 'Report which stored context capsule evidence refs still match current source fingerprints and an optional execution generation, without mutating stored state.',
+      permission: 'READ',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: contextBrokerFreshEvidenceSchema,
+      handler: async (input) => {
+        const contextBroker = context.services.contextBroker;
+        if (contextBroker === undefined) return missingService();
+        return contextBrokerResult(() => contextBroker.freshEvidence(
+          input.workspaceId,
+          input.capsuleId,
+          new Map(Object.entries(input.fingerprints)),
+          input.currentExecutionGeneration,
         ));
       },
     }),

@@ -1672,6 +1672,13 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
       expect(staleGeneration.staleEvidenceRefIds).toEqual(['e1']);
       expect(() => service.freshEvidence('ws-2', 'cap-parent', new Map())).toThrow(/not persisted/);
 
+      const lineage = service.lineage('ws-1', 'cap-child');
+      expect(lineage.map((capsule) => capsule.capsuleId)).toEqual(['cap-parent', 'cap-child']);
+      expect(lineage.map((capsule) => capsule.delegationDepth)).toEqual([0, 1]);
+      expect(() => service.lineage('ws-1', 'cap-missing')).toThrow(/not stored/);
+      expect(() => service.lineage('ws-1', '   ')).toThrow(/non-empty/);
+      expect(() => service.lineage('ws-2', 'cap-parent')).toThrow(/not persisted/);
+
       const completion = service.completeDelegation('ws-1', 'cap-parent', 'cap-child', {
         delegationId: 'del-1',
         status: 'completed',

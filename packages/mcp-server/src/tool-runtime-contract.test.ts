@@ -205,6 +205,26 @@ async function preparedInput(
       if (!result.ok) throw new Error(result.error.message);
       return fixture.input;
     }
+    case 'context_broker_lineage': {
+      const result = await executeDefinition(registry, 'context_broker_put_capsule', {
+        workspaceId: 'workspace-1',
+        capsule: {
+          capsuleId: 'cap-lineage',
+          schemaVersion: 1,
+          audience: 'primary',
+          projectId: 'proj-1',
+          executionGeneration: 1,
+          delegationDepth: 0,
+          objective: 'lineage capsule',
+          constraints: [],
+          authorityActions: ['read'],
+          evidenceRefs: [],
+          tokenBudget: 1000,
+        },
+      });
+      if (!result.ok) throw new Error(result.error.message);
+      return fixture.input;
+    }
     case 'git_worktree_spawn': {
       const result = await executeDefinition(registry, 'git_worktree_spawn', {
         workspaceId: 'workspace-1', worktreePath: '.worktrees/runtime-contract', ref: 'HEAD',

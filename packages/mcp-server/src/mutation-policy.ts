@@ -122,6 +122,7 @@ export function inspectMutationOperation(
     case 'canonical_revision_list':
     case 'code_query':
     case 'context_broker_fresh_evidence':
+    case 'context_broker_lineage':
       return read('structured read-only operation');
     case 'tool_batch':
       return read('batch dispatcher applies mutation policy independently to every child call');

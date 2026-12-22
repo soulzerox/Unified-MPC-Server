@@ -1475,4 +1475,13 @@ export class ContextBrokerService {
     if (broker === null) throw new ContextBrokerValidationError(`context broker for workspace ${workspaceId} is not persisted`);
     return broker.freshEvidence(capsuleId, currentFingerprintByRefId, currentExecutionGeneration);
   }
+
+  public lineage(workspaceId: string, capsuleId: string): readonly ContextCapsule[] {
+    const broker = this.load(workspaceId);
+    if (broker === null) throw new ContextBrokerValidationError(`context broker for workspace ${workspaceId} is not persisted`);
+    if (capsuleId.trim().length === 0) throw new ContextBrokerValidationError('capsuleId must be non-empty');
+    const lineage = broker.capsules.lineage(capsuleId);
+    if (lineage === undefined) throw new ContextBrokerValidationError(`capsule ${capsuleId} is not stored`);
+    return lineage;
+  }
 }

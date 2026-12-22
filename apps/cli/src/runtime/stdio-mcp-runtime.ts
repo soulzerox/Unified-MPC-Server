@@ -10,6 +10,7 @@ import {
   createApprovalRuntimeEventSink,
   CheckpointService,
   CodexService,
+  ContextBrokerService,
   FileService,
   GitService,
   AutomaticMergeReconciliationService,
@@ -94,6 +95,7 @@ import {
   SqliteApprovalRequestRepository,
   SqliteAuditRepository,
   SqliteCheckpointRepository,
+  SqliteContextBrokerSnapshotRepository,
   SqliteDatabase,
   SqliteGoalRepository,
   SqliteGoalRelocationApprovalRepository,
@@ -1081,6 +1083,7 @@ export function createStdioMcpRuntime(
   shellHeavyAdmission);
   const requestCancellation = new GoalRequestCancellationService();
   const goalRuntimeSnapshots = new SqliteGoalRuntimeSnapshotRepository(database);
+  const contextBroker = new ContextBrokerService(new SqliteContextBrokerSnapshotRepository(database));
   const goalRuntimeEvents = new SqliteGoalRuntimeEventRepository(database);
   const goalWorkspaceTruth = new GoalWorkspaceTruthReader(workspaceRepository, gitService);
   const goalRuntimeControlPlane = new GoalRuntimeControlPlaneService(
@@ -1864,6 +1867,7 @@ export function createStdioMcpRuntime(
     }),
     capabilities: capabilityRuntime.service,
     extensions,
+    contextBroker,
     heavyJobQueue,
     heavyJobFairness: shellHeavyAdmission,
     canonicalIndexStatus: async (options) => {

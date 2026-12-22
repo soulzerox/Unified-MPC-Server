@@ -102,6 +102,44 @@ describe('stdio MCP runtime', () => {
     }
   });
 
+  it('wires the durable context broker across runtime restarts', async () => {
+    const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-context-broker-data-'));
+    const rootPath = await mkdtemp(path.join(os.tmpdir(), 'unified-context-broker-root-'));
+    temporaryRoots.push(dataPath, rootPath);
+    const project = { id: 'context-broker-project', displayName: 'Context broker', rootPath, realRootPath: rootPath, createdAt: '2026-10-01T00:00:00.000Z' };
+    const db = new SqliteDatabase(path.join(dataPath, 'unified-mpc.sqlite'));
+    await new SqliteWorkspaceRepository(db).insert(project);
+    db.close();
+    const first = createStdioMcpRuntime(dataPath, project);
+    try {
+      first.services.contextBroker?.putCapsule(project.id, {
+        capsuleId: 'cap-1',
+        schemaVersion: 1,
+        audience: 'primary',
+        projectId: project.id,
+        workspaceId: project.id,
+        executionGeneration: 1,
+        delegationDepth: 0,
+        objective: 'persist across runtime restart',
+        constraints: [],
+        authorityActions: ['read'],
+        evidenceRefs: [],
+        tokenBudget: 1_000,
+      });
+    } finally {
+      await first.close();
+    }
+    const second = createStdioMcpRuntime(dataPath, project);
+    try {
+      expect(second.services.contextBroker?.load(project.id)?.capsules.get('cap-1')).toMatchObject({
+        capsuleId: 'cap-1',
+        objective: 'persist across runtime restart',
+      });
+    } finally {
+      await second.close();
+    }
+  });
+
   it('refuses structural indexing through a symlink that escapes the registered workspace', async () => {
     const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-index-data-'));
     const rootPath = await mkdtemp(path.join(os.tmpdir(), 'unified-index-root-'));

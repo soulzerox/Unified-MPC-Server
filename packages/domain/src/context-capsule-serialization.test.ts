@@ -16,7 +16,10 @@ import {
   parseContextCapsuleStore,
   parseContextLeaseRegistry,
   restoreContextBroker,
+  restoreContextBrokerWorkspaceSnapshot,
   serializeContextBrokerSnapshot,
+  serializeContextBrokerWorkspaceSnapshot,
+  parseContextBrokerWorkspaceSnapshot,
   serializeContextCapsule,
   serializeContextCapsuleStore,
   serializeContextLeaseRegistry,
@@ -358,5 +361,44 @@ describe('context broker snapshot serialization (#143 atomic restart rebuild)', 
     const injected = new ContextBroker({ capsules: broker.capsules, leases: broker.leases });
     expect(injected.capsules).toBe(broker.capsules);
     expect(injected.leases).toBe(broker.leases);
+  });
+});
+
+describe('workspace-scoped broker snapshot persistence (#143)', () => {
+  const otherCapsule: ContextCapsule = {
+    ...parent,
+    capsuleId: 'cap-other',
+    projectId: 'proj-2',
+    workspaceId: 'ws-2',
+    evidenceRefs: [ref('e-other', { workspaceId: 'ws-2' })],
+  };
+
+  it('serializes only one workspace and refuses foreign rows on parse', () => {
+    const capsules = new ContextCapsuleStore();
+    capsules.put(parent);
+    capsules.put(child);
+    capsules.put(otherCapsule);
+    const leases = new ContextLeaseRegistry();
+    leases.acquire(lease('lease-ws1'));
+    leases.acquire(lease('lease-ws2', { workspaceId: 'ws-2', capsuleIds: ['cap-other'], evidenceRefIds: [] }));
+    const snapshot = { capsules, leases };
+
+    const scoped = serializeContextBrokerWorkspaceSnapshot(snapshot, 'ws-1');
+    const doc = JSON.parse(scoped) as {
+      capsules: { capsuleId: string }[];
+      leases: { leaseId: string }[];
+    };
+    expect(doc.capsules.map((capsule) => capsule.capsuleId)).toEqual(['cap-child', 'cap-parent']);
+    expect(doc.leases.map((entry) => entry.leaseId)).toEqual(['lease-ws1']);
+
+    const parsed = parseContextBrokerWorkspaceSnapshot(scoped, 'ws-1');
+    expect(parsed.capsules.list().map((capsule) => capsule.capsuleId)).toEqual(['cap-child', 'cap-parent']);
+    expect(parsed.leases.list().map((entry) => entry.leaseId)).toEqual(['lease-ws1']);
+    const restored = restoreContextBrokerWorkspaceSnapshot(scoped, 'ws-1');
+    expect(restored.capsules.get('cap-parent')).toEqual(parent);
+    expect(restored.leases.list().map((entry) => entry.leaseId)).toEqual(['lease-ws1']);
+    expect(() => parseContextBrokerWorkspaceSnapshot(scoped, 'ws-2')).toThrow(/another workspace/);
+    expect(() => serializeContextBrokerWorkspaceSnapshot(snapshot, ' ')).toThrow();
+    expect(() => parseContextBrokerWorkspaceSnapshot(scoped, '')).toThrow();
   });
 });

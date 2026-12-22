@@ -1,4 +1,6 @@
 import {
+  restoreContextBrokerWorkspaceSnapshot,
+  serializeContextBrokerWorkspaceSnapshot,
   GOAL_RUNTIME_CONTRACT_VERSION,
   isGoalBlockerKind,
   isGoalDesiredRuntimeState,
@@ -6,6 +8,9 @@ import {
   isGoalLifecycleState,
   isGoalRuntimeState,
   isGoalWorkspaceState,
+  type ContextBroker,
+  type ContextBrokerSnapshot,
+  type ContextBrokerSnapshotOptions,
   type GoalRuntimeBlocker,
   type GoalRuntimeProgress,
   type GoalRuntimeProgressStep,
@@ -602,4 +607,63 @@ function boundedLimit(value: number): number {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function requireContextBrokerWorkspaceId(workspaceId: string): void {
+  if (typeof workspaceId !== 'string' || workspaceId.trim().length === 0) {
+    throw new TypeError('workspaceId must be a non-empty string');
+  }
+}
+
+export interface SqliteContextBrokerSnapshotRepositoryOptions {
+  readonly now?: () => Date;
+}
+
+/**
+ * Durable broker snapshot persistence (#143): one workspace-scoped snapshot
+ * row, serialized and parsed through the shared strict snapshot contract.
+ * Save atomically replaces that workspace's snapshot; load returns a live
+ * ContextBroker or null, refusing malformed or foreign-workspace rows.
+ */
+export class SqliteContextBrokerSnapshotRepository {
+  public constructor(
+    private readonly database: SqliteDatabase,
+    private readonly options: SqliteContextBrokerSnapshotRepositoryOptions = {},
+  ) {}
+
+  public save(workspaceId: string, snapshot: ContextBrokerSnapshot): void {
+    requireContextBrokerWorkspaceId(workspaceId);
+    const text = serializeContextBrokerWorkspaceSnapshot(snapshot, workspaceId);
+    const updatedAt = (this.options.now?.() ?? new Date()).toISOString();
+    this.database.connection.prepare(`
+      INSERT INTO context_broker_snapshots (workspace_id, snapshot_json, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(workspace_id) DO UPDATE SET
+        snapshot_json = excluded.snapshot_json,
+        updated_at = excluded.updated_at
+    `).run(workspaceId, text, updatedAt);
+  }
+
+  public load(
+    workspaceId: string,
+    options: ContextBrokerSnapshotOptions = {},
+  ): ContextBroker | null {
+    requireContextBrokerWorkspaceId(workspaceId);
+    const row = this.database.connection.prepare(
+      'SELECT snapshot_json FROM context_broker_snapshots WHERE workspace_id = ?',
+    ).get(workspaceId) as { snapshot_json?: unknown } | undefined;
+    if (row === undefined) return null;
+    if (typeof row.snapshot_json !== 'string') {
+      throw new Error('context broker snapshot row is malformed');
+    }
+    return restoreContextBrokerWorkspaceSnapshot(row.snapshot_json, workspaceId, options);
+  }
+
+  public delete(workspaceId: string): boolean {
+    requireContextBrokerWorkspaceId(workspaceId);
+    const result = this.database.connection.prepare(
+      'DELETE FROM context_broker_snapshots WHERE workspace_id = ?',
+    ).run(workspaceId);
+    return Number(result.changes) > 0;
+  }
 }

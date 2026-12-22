@@ -131,7 +131,15 @@ export interface Migration {
  * than duplicating a migration literal. Adding a newer migration without
  * advancing this value intentionally keeps those tests red.
  */
-export const CURRENT_SCHEMA_MIGRATION_ID = '061_approval_request_target_state' as const;
+export const CURRENT_SCHEMA_MIGRATION_ID = '062_context_broker_snapshots' as const;
+
+export const CONTEXT_BROKER_SNAPSHOT_MIGRATION_SQL = `
+CREATE TABLE IF NOT EXISTS context_broker_snapshots (
+  workspace_id TEXT PRIMARY KEY NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  snapshot_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+`;
 
 export const INITIAL_MIGRATION_SQL = `
 CREATE TABLE IF NOT EXISTS workspaces (
@@ -237,6 +245,7 @@ export class SqliteDatabase {
     this.applyMigration({ id: '059_approval_requests', sql: APPROVAL_REQUEST_MIGRATION_SQL });
     this.applyMigration({ id: '060_approval_request_analysis', sql: APPROVAL_REQUEST_ANALYSIS_MIGRATION_SQL });
     this.applyMigration({ id: '061_approval_request_target_state', sql: APPROVAL_REQUEST_TARGET_STATE_MIGRATION_SQL });
+    this.applyMigration({ id: '062_context_broker_snapshots', sql: CONTEXT_BROKER_SNAPSHOT_MIGRATION_SQL });
   }
 
   private ensureDirectory(): void {

@@ -1,14 +1,24 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  ContextCapsuleStore,
+  ContextLeaseRegistry,
   GOAL_RUNTIME_CONTRACT_VERSION,
   projectGoalRuntimeEvent,
+  type ContextCapsule,
+  type ContextLease,
   type ExecutionScopedRuntimeEvent,
   type GoalRuntimeProjection,
 } from '@unified-mpc/domain';
 import { SqliteDatabase } from './database.js';
 import { SqliteGoalRepository } from './goal-repository.js';
 import { SqliteGoalRuntimeEventRepository } from './goal-runtime-event-repository.js';
-import { SqliteGoalRuntimeSnapshotRepository } from './goal-runtime-snapshot-repository.js';
+import {
+  SqliteContextBrokerSnapshotRepository,
+  SqliteGoalRuntimeSnapshotRepository,
+} from './goal-runtime-snapshot-repository.js';
 import { SqliteWorkspaceRepository } from './workspace-repository.js';
 
 const now = '2026-09-21T14:00:00.000Z';
@@ -449,6 +459,111 @@ describe('SqliteGoalRuntimeSnapshotRepository', () => {
         .some((entry) => entry.event.type === 'worker_lost')).toBe(false);
     } finally {
       runtime.database.close();
+    }
+  });
+});
+function brokerCapsule(workspaceId: string, capsuleId: string): ContextCapsule {
+  return {
+    capsuleId,
+    schemaVersion: 1,
+    audience: 'primary',
+    projectId: `project-${workspaceId}`,
+    workspaceId,
+    executionGeneration: 1,
+    delegationDepth: 0,
+    objective: 'persist broker snapshot',
+    constraints: [],
+    authorityActions: ['read'],
+    evidenceRefs: [{
+      refId: `evidence-${capsuleId}`,
+      kind: 'structural',
+      workspaceId,
+      sourceFingerprint: `sha256:${capsuleId}`,
+    }],
+    tokenBudget: 1_000,
+  };
+}
+
+function brokerLease(leaseId: string, workspaceId: string, capsuleId: string): ContextLease {
+  return {
+    leaseId,
+    ownerId: `owner-${leaseId}`,
+    workspaceId,
+    acquiredAtMs: 1_000,
+    capsuleIds: [capsuleId],
+    evidenceRefIds: [],
+  };
+}
+
+describe('SqliteContextBrokerSnapshotRepository', () => {
+  it('persists workspace-scoped snapshots across reopen, replaces them atomically and refuses foreign rows', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'unified-mpc-broker-snapshot-'));
+    const filename = path.join(root, 'state.sqlite');
+    try {
+      const database = new SqliteDatabase(filename);
+      const workspaces = new SqliteWorkspaceRepository(database);
+      for (const workspaceId of ['ws-1', 'ws-2']) {
+        await workspaces.insert({
+          id: workspaceId,
+          displayName: workspaceId,
+          rootPath: path.join(root, workspaceId),
+          realRootPath: path.join(root, workspaceId),
+          createdAt: now,
+        });
+      }
+      const repository = new SqliteContextBrokerSnapshotRepository(database, {
+        now: (): Date => new Date('2026-12-22T04:00:00.000Z'),
+      });
+      const capsules = new ContextCapsuleStore();
+      capsules.put(brokerCapsule('ws-1', 'cap-a'));
+      capsules.put(brokerCapsule('ws-2', 'cap-b'));
+      const leases = new ContextLeaseRegistry();
+      leases.acquire(brokerLease('lease-1', 'ws-1', 'cap-a'));
+      leases.acquire(brokerLease('lease-2', 'ws-2', 'cap-b'));
+      repository.save('ws-1', { capsules, leases });
+      repository.save('ws-2', { capsules, leases });
+
+      const replacementCapsules = new ContextCapsuleStore();
+      replacementCapsules.put(brokerCapsule('ws-1', 'cap-new'));
+      const replacementLeases = new ContextLeaseRegistry();
+      replacementLeases.acquire(brokerLease('lease-new', 'ws-1', 'cap-new'));
+      repository.save('ws-1', { capsules: replacementCapsules, leases: replacementLeases });
+
+      expect(database.connection.prepare(
+        'SELECT workspace_id, updated_at FROM context_broker_snapshots ORDER BY workspace_id',
+      ).all()).toEqual([
+        { workspace_id: 'ws-1', updated_at: '2026-12-22T04:00:00.000Z' },
+        { workspace_id: 'ws-2', updated_at: '2026-12-22T04:00:00.000Z' },
+      ]);
+      database.close();
+
+      const reopened = new SqliteDatabase(filename);
+      try {
+        const restoredRepository = new SqliteContextBrokerSnapshotRepository(reopened);
+        const restored = restoredRepository.load('ws-1');
+        expect(restored).not.toBeNull();
+        expect(restored?.capsules.list().map((capsule) => capsule.capsuleId)).toEqual(['cap-new']);
+        expect(restored?.leases.list().map((entry) => entry.leaseId)).toEqual(['lease-new']);
+        expect(restoredRepository.load('ws-2')?.capsules.list().map((capsule) => capsule.capsuleId)).toEqual(['cap-b']);
+        expect(restoredRepository.load('missing')).toBeNull();
+
+        reopened.connection.prepare(
+          'UPDATE context_broker_snapshots SET snapshot_json = (SELECT snapshot_json FROM context_broker_snapshots WHERE workspace_id = ?) WHERE workspace_id = ?',
+        ).run('ws-2', 'ws-1');
+        expect(() => restoredRepository.load('ws-1')).toThrow(/another workspace/);
+        reopened.connection.prepare(
+          'UPDATE context_broker_snapshots SET snapshot_json = ? WHERE workspace_id = ?',
+        ).run('not json', 'ws-2');
+        expect(() => restoredRepository.load('ws-2')).toThrow(/not valid JSON/);
+        expect(() => restoredRepository.load(' ')).toThrow(/workspaceId/);
+        expect(() => restoredRepository.delete('')).toThrow(/workspaceId/);
+        expect(restoredRepository.delete('ws-1')).toBe(true);
+        expect(restoredRepository.delete('ws-1')).toBe(false);
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

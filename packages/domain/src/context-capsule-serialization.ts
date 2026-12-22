@@ -40,9 +40,9 @@ import {
  *   the shared validator rejects (cross-workspace refs, restricted
  *   evidence in a delegated capsule, duplicate ref ids).
  *
- * ponytail: durable write/read of these records (shared evidence
- * store, file persistence) is the broker wiring phase — add it behind
- * this record contract, never fake durability with this text.
+ * ponytail: durable runtime wiring of these records (shared evidence
+ * store, host save/load hooks) is the broker wiring phase — add it
+ * behind this record contract, never fake durability with this text.
  */
 
 const AUDIENCES: ReadonlySet<string> = new Set(['primary', 'delegated']);
@@ -200,15 +200,67 @@ export function parseContextBrokerSnapshot(
 }
 
 /**
- * Rebuilds a live ContextBroker from one snapshot record. Durable write/read
- * of the snapshot text (SQLite row or file) remains host wiring; this links a
- * restart payload straight back to the coordinator contract.
+ * Rebuilds a live ContextBroker from one snapshot record. Durable persistence
+ * behind this text is added in storage; runtime wiring to its callers remains
+ * a later phase.
  */
 export function restoreContextBroker(
   text: string,
   options: ContextBrokerSnapshotOptions = {},
 ): ContextBroker {
   return new ContextBroker(parseContextBrokerSnapshot(text, options));
+}
+
+/**
+ * Serializes only the capsules and leases owned by one workspace, so durable
+ * per-workspace persistence cannot leak another workspace's broker state.
+ */
+export function serializeContextBrokerWorkspaceSnapshot(
+  snapshot: ContextBrokerSnapshot,
+  workspaceId: string,
+): string {
+  requireIdString('workspaceId', workspaceId);
+  const capsules = new ContextCapsuleStore();
+  for (const capsule of snapshot.capsules.list()) {
+    if (capsule.workspaceId === workspaceId) capsules.put(capsule);
+  }
+  const leases = new ContextLeaseRegistry();
+  for (const lease of snapshot.leases.list()) {
+    if (lease.workspaceId === workspaceId) leases.acquire(lease);
+  }
+  return serializeContextBrokerSnapshot({ capsules, leases });
+}
+
+/**
+ * Parses one persisted workspace snapshot and refuses foreign capsules or
+ * leases, so a tampered or mis-keyed row cannot restore cross-workspace state.
+ */
+export function parseContextBrokerWorkspaceSnapshot(
+  text: string,
+  workspaceId: string,
+  options: ContextBrokerSnapshotOptions = {},
+): ContextBrokerSnapshot {
+  requireIdString('workspaceId', workspaceId);
+  const snapshot = parseContextBrokerSnapshot(text, options);
+  for (const capsule of snapshot.capsules.list()) {
+    if (capsule.workspaceId !== workspaceId) {
+      throw new TypeError(`context broker snapshot capsule ${capsule.capsuleId} belongs to another workspace`);
+    }
+  }
+  for (const lease of snapshot.leases.list()) {
+    if (lease.workspaceId !== workspaceId) {
+      throw new TypeError(`context broker snapshot lease ${lease.leaseId} belongs to another workspace`);
+    }
+  }
+  return snapshot;
+}
+
+export function restoreContextBrokerWorkspaceSnapshot(
+  text: string,
+  workspaceId: string,
+  options: ContextBrokerSnapshotOptions = {},
+): ContextBroker {
+  return new ContextBroker(parseContextBrokerWorkspaceSnapshot(text, workspaceId, options));
 }
 
 function parseJson(text: string): unknown {

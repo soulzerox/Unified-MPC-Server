@@ -7,6 +7,11 @@ import {
   type DeriveChildCapsuleInput,
   type EvidenceRef,
 } from './context-capsule.js';
+import {
+  selectContextCapsuleEvidence,
+  type ContextCandidate,
+  type ContextSelectionReceipt,
+} from './context-selection.js';
 
 /**
  * Context capsule store (#143 phase 2): the broker lifecycle contract for
@@ -578,5 +583,16 @@ export class ContextBroker {
     const result = reclaimContextCapsules(this.capsules, candidates, this.leases, nowMs);
     const removedLeaseCount = this.leases.pruneExpired(nowMs);
     return { ...result, removedLeaseCount };
+  }
+
+  /**
+   * Selects evidence for a stored capsule only, so callers cannot pass a
+   * forged capsule object past the store's immutable registration.
+   */
+  public selectEvidence(capsuleId: string, candidates: readonly ContextCandidate[]): ContextSelectionReceipt {
+    requireId('capsuleId', capsuleId);
+    const capsule = this.capsules.get(capsuleId);
+    if (capsule === undefined) throw new RangeError(`capsule ${capsuleId} is not stored`);
+    return selectContextCapsuleEvidence(capsule, candidates);
   }
 }

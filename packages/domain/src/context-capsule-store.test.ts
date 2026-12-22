@@ -552,4 +552,24 @@ describe('ContextBroker (#143 broker service wiring)', () => {
     expect(broker.leases.list().map((l) => l.leaseId)).toEqual(['lease-active', 'lease-expired-2']);
     expect(broker.capsules.has('cap-a')).toBe(true);
   });
+
+  it('selects evidence for a stored capsule within its budget', () => {
+    const broker = new ContextBroker();
+    broker.capsules.put(parent);
+    const receipt = broker.selectEvidence('cap-parent', [
+      { ref: ref('e1'), tokenCost: 20_000, score: 2 },
+      { ref: ref('e2'), tokenCost: 20_000, score: 1 },
+    ]);
+    expect(receipt.budget).toBe(32_000);
+    expect(receipt.selected.map((c) => c.ref.refId)).toEqual(['e1']);
+    expect(receipt.omitted).toEqual([{ refId: 'e2', reason: 'over-budget' }]);
+    expect(receipt.overBudget).toBe(false);
+    expect(() => broker.selectEvidence('cap-missing', [])).toThrow(/not stored/);
+    expect(() => broker.selectEvidence('cap-parent', [
+      { ref: ref('foreign'), tokenCost: 10, score: 1 },
+    ])).toThrow(/not in capsule/);
+    expect(() => broker.selectEvidence('cap-parent', [
+      { ref: ref('e1', { sourceFingerprint: 'sha256:mutated' }), tokenCost: 10, score: 1 },
+    ])).toThrow(/does not match capsule evidence/);
+  });
 });

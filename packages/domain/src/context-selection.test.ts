@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ContextCapsule, EvidenceRef } from './context-capsule.js';
 import {
+  modelAwareTokenBudget,
   selectContextCandidates,
   selectContextCapsuleEvidence,
   type ContextCandidate,
@@ -93,6 +94,30 @@ const capsule = (over: Partial<ContextCapsule> = {}): ContextCapsule => ({
   ],
   tokenBudget: 20,
   ...over,
+});
+
+describe('modelAwareTokenBudget (#143 independent agent budgets)', () => {
+  it('derives each agent budget from its model window and reserved overhead', () => {
+    expect(modelAwareTokenBudget({ modelContextWindowTokens: 64_000, reservedTokens: 16_000 })).toBe(48_000);
+    expect(modelAwareTokenBudget({ modelContextWindowTokens: 32_000, reservedTokens: 8_000, maxShare: 0.25 })).toBe(6_000);
+    expect(modelAwareTokenBudget({ modelContextWindowTokens: 64_000, reservedTokens: 16_000, maxShare: 0.25 })).toBe(12_000);
+  });
+
+  it('never returns a non-positive or fractional budget', () => {
+    expect(modelAwareTokenBudget({ modelContextWindowTokens: 10, reservedTokens: 5, maxShare: 0.25 })).toBe(1);
+    expect(() => modelAwareTokenBudget({ modelContextWindowTokens: 10, reservedTokens: 5, maxShare: 0.01 }))
+      .toThrow(/at least 1 token/);
+  });
+
+  it('rejects malformed model profiles and exhausted windows', () => {
+    expect(() => modelAwareTokenBudget({ modelContextWindowTokens: 0, reservedTokens: 0 })).toThrow();
+    expect(() => modelAwareTokenBudget({ modelContextWindowTokens: 1.5, reservedTokens: 0 })).toThrow();
+    expect(() => modelAwareTokenBudget({ modelContextWindowTokens: 100, reservedTokens: 100 })).toThrow(/no context window/);
+    expect(() => modelAwareTokenBudget({ modelContextWindowTokens: 100, reservedTokens: -1 })).toThrow();
+    expect(() => modelAwareTokenBudget({ modelContextWindowTokens: 100, reservedTokens: 0, maxShare: 0 })).toThrow();
+    expect(() => modelAwareTokenBudget({ modelContextWindowTokens: 100, reservedTokens: 0, maxShare: 1.1 })).toThrow();
+    expect(() => modelAwareTokenBudget({ modelContextWindowTokens: 100, reservedTokens: 0, maxShare: Number.NaN })).toThrow();
+  });
 });
 
 describe('selectContextCapsuleEvidence (#143 / #132 wiring)', () => {

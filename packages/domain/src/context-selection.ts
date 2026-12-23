@@ -97,12 +97,13 @@ export function selectContextCandidates(
   // Dedupe by underlying evidence: keep the best-ranked representative.
   const bestByRefId = new Map<string, ContextCandidate>();
   for (const candidate of candidates) {
-    const current = bestByRefId.get(candidate.ref.refId);
+    const normalizedRefId = candidate.ref.refId.trim();
+    const current = bestByRefId.get(normalizedRefId);
     if (current === undefined) {
-      bestByRefId.set(candidate.ref.refId, candidate);
+      bestByRefId.set(normalizedRefId, candidate);
     } else if (isBetterRepresentative(candidate, current)) {
       omitted.push({ refId: current.ref.refId, reason: 'duplicate' });
-      bestByRefId.set(candidate.ref.refId, candidate);
+      bestByRefId.set(normalizedRefId, candidate);
     } else {
       omitted.push({ refId: candidate.ref.refId, reason: 'duplicate' });
     }
@@ -148,9 +149,9 @@ export function selectContextCapsuleEvidence(
 ): ContextSelectionReceipt {
   validateContextCapsule(capsule);
   validateContextCandidates(candidates);
-  const refsById = new Map(capsule.evidenceRefs.map((ref) => [ref.refId, ref]));
+  const refsById = new Map(capsule.evidenceRefs.map((ref) => [ref.refId.trim(), ref]));
   for (const candidate of candidates) {
-    const capsuleRef = refsById.get(candidate.ref.refId);
+    const capsuleRef = refsById.get(candidate.ref.refId.trim());
     if (capsuleRef === undefined) {
       throw new ContextBrokerValidationError(`candidate ${candidate.ref.refId} is not in capsule ${capsule.capsuleId}`);
     }

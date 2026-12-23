@@ -298,9 +298,10 @@ export function deriveChildCapsule(parent: ContextCapsule, input: DeriveChildCap
   if (input.tokenBudget > parent.tokenBudget) {
     throw new ContextBrokerValidationError('child tokenBudget must be positive and <= parent tokenBudget');
   }
-  const byId = new Map(parent.evidenceRefs.map((ref) => [ref.refId, ref]));
+  const byId = new Map(parent.evidenceRefs.map((ref) => [ref.refId.trim(), ref]));
   const evidenceRefs = input.evidenceRefIds.map((refId) => {
-    const ref = byId.get(refId);
+    const normalized = refId.trim();
+    const ref = byId.get(normalized);
     if (ref === undefined) throw new ContextBrokerValidationError(`evidence ${refId} is not in the parent capsule`);
     if (ref.restricted === true) throw new ContextBrokerValidationError(`restricted evidence ${refId} requires explicit policy`);
     return ref;
@@ -331,7 +332,13 @@ export function freshEvidenceRefs(
 ): readonly EvidenceRef[] {
   validateContextCapsule(capsule);
   validateCurrentFingerprintMap(currentFingerprintByRefId);
-  return capsule.evidenceRefs.filter((ref) => currentFingerprintByRefId.get(ref.refId) === ref.sourceFingerprint);
+  const fingerprintsByNormalizedRefId = new Map<string, string>();
+  for (const [refId, fingerprint] of currentFingerprintByRefId) {
+    fingerprintsByNormalizedRefId.set(refId.trim(), fingerprint);
+  }
+  return capsule.evidenceRefs.filter(
+    (ref) => fingerprintsByNormalizedRefId.get(ref.refId.trim()) === ref.sourceFingerprint,
+  );
 }
 
 /**
@@ -352,8 +359,14 @@ export function validateCurrentFingerprintMap(
   ) {
     throw new ContextBrokerValidationError('currentFingerprintByRefId must be a map');
   }
+  const seen = new Set<string>();
   for (const [refId, fingerprint] of currentFingerprintByRefId) {
     requireId('current fingerprint refId', refId);
+    const normalized = refId.trim();
+    if (seen.has(normalized)) {
+      throw new ContextBrokerValidationError(`duplicate current fingerprint refId: ${normalized}`);
+    }
+    seen.add(normalized);
     requireId('current fingerprint sourceFingerprint', fingerprint);
   }
   if (
@@ -402,9 +415,9 @@ export function validateDelegatedLineage(parent: ContextCapsule, child: ContextC
   if (child.tokenBudget > parent.tokenBudget) {
     throw new ContextBrokerValidationError('child tokenBudget must be <= parent tokenBudget');
   }
-  const parentById = new Map(parent.evidenceRefs.map((ref) => [ref.refId, ref]));
+  const parentById = new Map(parent.evidenceRefs.map((ref) => [ref.refId.trim(), ref]));
   for (const ref of child.evidenceRefs) {
-    const parentRef = parentById.get(ref.refId);
+    const parentRef = parentById.get(ref.refId.trim());
     if (parentRef === undefined || !sameEvidenceRef(parentRef, ref)) {
       throw new ContextBrokerValidationError(`child evidence ${ref.refId} does not match the parent capsule`);
     }
@@ -431,11 +444,12 @@ export function mergeDelegatedResult(
   if (result.delegationId !== child.delegationId) {
     throw new ContextBrokerValidationError('delegated result delegationId does not match the child capsule');
   }
-  const childById = new Map(child.evidenceRefs.map((ref) => [ref.refId, ref]));
+  const childById = new Map(child.evidenceRefs.map((ref) => [ref.refId.trim(), ref]));
   const merged = [...parent.evidenceRefs];
-  const seen = new Map(merged.map((ref) => [ref.refId, ref]));
+  const seen = new Map(merged.map((ref) => [ref.refId.trim(), ref]));
   for (const ref of result.evidenceRefs) {
-    const childRef = childById.get(ref.refId);
+    const normalizedRefId = ref.refId.trim();
+    const childRef = childById.get(normalizedRefId);
     if (childRef !== undefined) {
       if (!sameEvidenceRef(childRef, ref)) {
         throw new ContextBrokerValidationError(`result evidence ${ref.refId} does not match the child capsule`);
@@ -451,7 +465,7 @@ export function mergeDelegatedResult(
         throw new ContextBrokerValidationError(`restricted evidence ${ref.refId} must not be merged from a delegated result`);
       }
     }
-    const existing = seen.get(ref.refId);
+    const existing = seen.get(normalizedRefId);
     if (existing !== undefined) {
       if (!sameEvidenceRef(existing, ref)) {
         throw new ContextBrokerValidationError(`result evidence ${ref.refId} conflicts with existing parent evidence`);
@@ -459,7 +473,7 @@ export function mergeDelegatedResult(
       continue;
     }
     merged.push(ref);
-    seen.set(ref.refId, ref);
+    seen.set(normalizedRefId, ref);
   }
   return merged;
 }
@@ -470,7 +484,7 @@ function requireId(name: string, value: string): void {
 }
 
 export function sameEvidenceRef(a: EvidenceRef, b: EvidenceRef): boolean {
-  return a.refId === b.refId
+  return a.refId.trim() === b.refId.trim()
     && a.kind === b.kind
     && a.workspaceId === b.workspaceId
     && a.sourceFingerprint === b.sourceFingerprint

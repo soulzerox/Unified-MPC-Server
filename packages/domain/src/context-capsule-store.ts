@@ -391,7 +391,7 @@ export class ContextLeaseRegistry {
     for (const lease of this.byId.values()) {
       if (!isContextLeaseActive(lease, nowMs)) continue;
       if (workspaceId !== undefined && lease.workspaceId !== workspaceId) continue;
-      for (const id of select(lease)) pinned.add(id);
+      for (const id of select(lease)) pinned.add(id.trim());
     }
     return [...pinned].sort(compareStrings);
   }
@@ -521,10 +521,11 @@ export function planContextReclaim(
     const holders = new Map<string, Set<string>>();
     for (const lease of active) {
       for (const id of select(lease)) {
-        let set = holders.get(id);
+        const normalized = id.trim();
+        let set = holders.get(normalized);
         if (set === undefined) {
           set = new Set<string>();
-          holders.set(id, set);
+          holders.set(normalized, set);
         }
         set.add(lease.leaseId);
       }
@@ -532,7 +533,7 @@ export function planContextReclaim(
     const reclaimable: string[] = [];
     const blocked: ContextReclaimBlocker[] = [];
     for (const id of [...ids].sort(compareStrings)) {
-      const leaseIds = [...(holders.get(id) ?? [])].sort(compareStrings);
+      const leaseIds = [...(holders.get(id.trim()) ?? [])].sort(compareStrings);
       if (leaseIds.length === 0) reclaimable.push(id);
       else blocked.push({ id, kind, reason: 'pinned-by-lease', leaseIds });
     }
@@ -700,21 +701,21 @@ export class ContextBroker {
     requireId('capsuleId', capsuleId);
     validateCurrentFingerprintMap(currentFingerprintByRefId, currentExecutionGeneration);
     const capsule = this.requireStoredCapsule(capsuleId);
-    const knownRefIds = new Set(capsule.evidenceRefs.map((ref) => ref.refId));
+    const knownRefIds = new Set(capsule.evidenceRefs.map((ref) => ref.refId.trim()));
     for (const refId of currentFingerprintByRefId.keys()) {
-      if (!knownRefIds.has(refId)) {
+      if (!knownRefIds.has(refId.trim())) {
         throw new ContextBrokerValidationError(`current fingerprint ref ${refId} is not in capsule ${capsuleId}`);
       }
     }
     const generationStale = currentExecutionGeneration !== undefined
       && currentExecutionGeneration !== capsule.executionGeneration;
     const fresh = generationStale ? [] : freshEvidenceRefs(capsule, currentFingerprintByRefId);
-    const freshIds = new Set(fresh.map((ref) => ref.refId));
+    const freshIds = new Set(fresh.map((ref) => ref.refId.trim()));
     return {
       capsuleId,
       freshEvidenceRefs: fresh,
       staleEvidenceRefIds: capsule.evidenceRefs
-        .filter((ref) => !freshIds.has(ref.refId))
+        .filter((ref) => !freshIds.has(ref.refId.trim()))
         .map((ref) => ref.refId),
     };
   }

@@ -110,6 +110,17 @@ describe('ContextCapsule (#143 phase 1)', () => {
       tokenBudget: 6000,
     });
     expect(child.evidenceRefs.map((r) => r.refId)).toEqual(['e1']);
+    const paddedParent: ContextCapsule = {
+      ...parent,
+      evidenceRefs: [ref(' e1 ', { sourceFingerprint: 'sha256:e1' }), ref('e2')],
+    };
+    const paddedChild = deriveChildCapsule(paddedParent, { ...childInput, evidenceRefIds: ['e1'] });
+    expect(paddedChild.evidenceRefs.map((r) => r.refId)).toEqual([' e1 ']);
+    expect(() => validateDelegatedLineage(paddedParent, paddedChild)).not.toThrow();
+    expect(() => validateDelegatedLineage(paddedParent, {
+      ...paddedChild,
+      evidenceRefs: [ref('e1')],
+    })).not.toThrow();
   });
 
   it('refuses to broaden authority, borrow foreign or restricted evidence, or inflate budget', () => {
@@ -183,6 +194,15 @@ describe('ContextCapsule (#143 phase 1)', () => {
   it('drops evidence whose fingerprint no longer matches the current source', () => {
     const current = new Map([['e1', 'sha256:e1'], ['e2', 'sha256:changed']]);
     expect(freshEvidenceRefs(parent, current).map((r) => r.refId)).toEqual(['e1']);
+    const paddedParent: ContextCapsule = { ...parent, evidenceRefs: [ref('e1'), ref('e2')] };
+    expect(freshEvidenceRefs(
+      paddedParent,
+      new Map([[' e1 ', 'sha256:e1'], ['e2', 'sha256:changed']]),
+    ).map((r) => r.refId)).toEqual(['e1']);
+    expect(() => freshEvidenceRefs(paddedParent, new Map([
+      ['e1', 'sha256:e1'],
+      [' e1 ', 'sha256:e1'],
+    ]))).toThrow(/duplicate current fingerprint refId/);
     expect(() => freshEvidenceRefs(null as never, current)).toThrow(/capsule must be an object/);
     expect(() => freshEvidenceRefs([] as never, current)).toThrow(/capsule must be an object/);
     expect(() => freshEvidenceRefs(parent, null as never)).toThrow(ContextBrokerValidationError);
@@ -231,6 +251,17 @@ describe('ContextCapsule (#143 phase 1)', () => {
       delegationId: 'del-1', status: 'completed', summary: 'x',
       evidenceRefs: [ref('e2', { sourceFingerprint: 'sha256:tampered' })], blockers: [],
     })).toThrow(/conflicts with existing parent evidence/);
+    const paddedParent: ContextCapsule = { ...parent, evidenceRefs: [ref('e1'), ref('e2')] };
+    const paddedChild = deriveChildCapsule(paddedParent, { ...childInput, evidenceRefIds: ['e1'] });
+    const paddedMerged = mergeDelegatedResult(paddedParent, paddedChild, {
+      delegationId: 'del-1', status: 'completed', summary: 'x',
+      evidenceRefs: [
+        ref(' e1 ', { sourceFingerprint: 'sha256:e1' }),
+        ref(' e-new '),
+      ],
+      blockers: [],
+    });
+    expect(paddedMerged.map((r) => r.refId)).toEqual(['e1', 'e2', ' e-new ']);
   });
 
   it('rejects malformed delegated results at merge-back', () => {

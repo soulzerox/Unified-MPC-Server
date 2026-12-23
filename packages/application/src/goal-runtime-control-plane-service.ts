@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import {
+  ContextBroker,
   ContextBrokerValidationError,
   ContextCapsuleStore,
   ContextLeaseRegistry,
   GOAL_RUNTIME_CONTRACT_VERSION,
   projectGoalRuntimeEvent,
-  type ContextBroker,
   type ContextBrokerReclaimResult,
   type ContextBrokerSnapshotOptions,
   type ContextCandidate,
@@ -30,6 +30,7 @@ import {
   type WorkspaceAdmissionReceipt,
   validateContextCapsule,
   validateContextLease,
+  validateDelegatedResult,
   appError,
   err,
   ok,
@@ -1408,7 +1409,11 @@ export class ContextBrokerService {
 
   public load(workspaceId: string): ContextBroker | null {
     requireBrokerText('workspaceId', workspaceId);
-    return this.persistence.load(workspaceId, this.options);
+    const broker = this.persistence.load(workspaceId, this.options);
+    if (broker !== null && !(broker instanceof ContextBroker)) {
+      throw new ContextBrokerValidationError('context broker persistence load must return a ContextBroker or null');
+    }
+    return broker;
   }
 
   private persistMutation<T>(workspaceId: string, mutation: (broker: ContextBroker) => T): T {
@@ -1441,6 +1446,7 @@ export class ContextBrokerService {
   }
 
   public delegate(workspaceId: string, parentCapsuleId: string, input: DeriveChildCapsuleInput): ContextCapsule {
+    requireBrokerText('parentCapsuleId', parentCapsuleId);
     return this.persistMutation(workspaceId, (broker) => broker.delegate(parentCapsuleId, input));
   }
 
@@ -1451,6 +1457,10 @@ export class ContextBrokerService {
     result: DelegatedResult,
     ownerId: string,
   ): DelegatedContextCompletion {
+    requireBrokerText('parentCapsuleId', parentCapsuleId);
+    requireBrokerText('childCapsuleId', childCapsuleId);
+    validateDelegatedResult(result);
+    requireBrokerText('ownerId', ownerId);
     return this.persistMutation(workspaceId, (broker) => broker.completeDelegation(
       parentCapsuleId,
       childCapsuleId,
@@ -1477,14 +1487,19 @@ export class ContextBrokerService {
     expiresAtMs: number,
     nowMs: number,
   ): ContextLease {
+    requireBrokerText('leaseId', leaseId);
+    requireBrokerText('ownerId', ownerId);
     return this.persistMutation(workspaceId, (broker) => broker.leases.renew(leaseId, ownerId, expiresAtMs, nowMs));
   }
 
   public releaseLease(workspaceId: string, leaseId: string, ownerId: string): boolean {
+    requireBrokerText('leaseId', leaseId);
+    requireBrokerText('ownerId', ownerId);
     return this.persistMutation(workspaceId, (broker) => broker.leases.release(leaseId, ownerId));
   }
 
   public releaseLeasesByOwner(workspaceId: string, ownerId: string): number {
+    requireBrokerText('ownerId', ownerId);
     return this.persistMutation(workspaceId, (broker) => broker.leases.releaseByOwner(ownerId));
   }
 
@@ -1503,6 +1518,7 @@ export class ContextBrokerService {
     capsuleId: string,
     candidates: readonly ContextCandidate[],
   ): ContextSelectionReceipt {
+    requireBrokerText('capsuleId', capsuleId);
     const broker = this.load(workspaceId);
     if (broker === null) throw new ContextBrokerValidationError(`context broker for workspace ${workspaceId} is not persisted`);
     return broker.selectEvidence(capsuleId, candidates);
@@ -1514,15 +1530,16 @@ export class ContextBrokerService {
     currentFingerprintByRefId: ReadonlyMap<string, string>,
     currentExecutionGeneration?: number,
   ): ContextFreshEvidenceResult {
+    requireBrokerText('capsuleId', capsuleId);
     const broker = this.load(workspaceId);
     if (broker === null) throw new ContextBrokerValidationError(`context broker for workspace ${workspaceId} is not persisted`);
     return broker.freshEvidence(capsuleId, currentFingerprintByRefId, currentExecutionGeneration);
   }
 
   public lineage(workspaceId: string, capsuleId: string): readonly ContextCapsule[] {
+    requireBrokerText('capsuleId', capsuleId);
     const broker = this.load(workspaceId);
     if (broker === null) throw new ContextBrokerValidationError(`context broker for workspace ${workspaceId} is not persisted`);
-    requireBrokerText('capsuleId', capsuleId);
     const lineage = broker.capsules.lineage(capsuleId);
     if (lineage === undefined) throw new ContextBrokerValidationError(`capsule ${capsuleId} is not stored`);
     return lineage;

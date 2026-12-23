@@ -3,6 +3,7 @@ import {
   type WorkspaceAdmissionReceipt,
   GOAL_RUNTIME_CONTRACT_VERSION,
   type AppendGoalRuntimeEventRequest,
+  type ContextBroker,
   type ContextCapsule,
   type ContextLease,
   type GoalRecord,
@@ -1736,5 +1737,52 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
     } finally {
       database.close();
     }
+  });
+
+  it('validates persistence load results and pre-validates broker operation arguments', () => {
+    let loadCalls = 0;
+    let mutateCalls = 0;
+    const persistence = {
+      load: (id: string): ContextBroker | null => {
+        loadCalls += 1;
+        return id === 'ws-bad' ? ({} as never) : null;
+      },
+      mutate: <T>(_id: string, _mutation: (broker: ContextBroker) => T): T => {
+        mutateCalls += 1;
+        return undefined as T;
+      },
+    };
+    const service = new ContextBrokerService(persistence);
+    expect(service.load('ws-1')).toBeNull();
+    expect(() => service.load('ws-bad')).toThrow(/must return a ContextBroker or null/);
+
+    expect(() => service.delegate('ws-1', ' ', {
+      capsuleId: 'cap-child',
+      delegationId: 'del-1',
+      objective: 'review',
+      authorityActions: ['read'],
+      evidenceRefIds: [],
+      tokenBudget: 1,
+    })).toThrow(/parentCapsuleId/);
+    expect(() => service.completeDelegation('ws-1', 'cap-parent', ' ', {
+      delegationId: 'del-1', status: 'completed', summary: 'done', evidenceRefs: [], blockers: [],
+    }, 'owner')).toThrow(/childCapsuleId/);
+    expect(() => service.completeDelegation('ws-1', 'cap-parent', 'cap-child', [] as never, 'owner'))
+      .toThrow(/delegated result/);
+    expect(() => service.completeDelegation('ws-1', 'cap-parent', 'cap-child', {
+      delegationId: 'del-1', status: 'completed', summary: 'done', evidenceRefs: [], blockers: [],
+    }, ' ')).toThrow(/ownerId/);
+    expect(() => service.renewLease('ws-1', ' ', 'owner', 2_000, 1_000)).toThrow(/leaseId/);
+    expect(() => service.renewLease('ws-1', 'lease-1', ' ', 2_000, 1_000)).toThrow(/ownerId/);
+    expect(() => service.releaseLease('ws-1', ' ', 'owner')).toThrow(/leaseId/);
+    expect(() => service.releaseLease('ws-1', 'lease-1', ' ')).toThrow(/ownerId/);
+    expect(() => service.releaseLeasesByOwner('ws-1', ' ')).toThrow(/ownerId/);
+    expect(mutateCalls).toBe(0);
+
+    const callsBefore = loadCalls;
+    expect(() => service.selectEvidence('ws-1', ' ', [])).toThrow(/capsuleId/);
+    expect(() => service.freshEvidence('ws-1', ' ', new Map())).toThrow(/capsuleId/);
+    expect(() => service.lineage('ws-1', ' ')).toThrow(/capsuleId/);
+    expect(loadCalls).toBe(callsBefore);
   });
 });

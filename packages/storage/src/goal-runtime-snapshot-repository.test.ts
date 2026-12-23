@@ -515,10 +515,13 @@ describe('SqliteContextBrokerSnapshotRepository', () => {
         .toThrow(/options must be an object/);
       expect(() => repository.mutate('ws-1', (broker) => broker, { leases: { maxLeases: 0 } })).toThrow(/maxLeases/);
       const tooLongWorkspace = 'w'.repeat(MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH + 1);
+      expect(() => repository.load(' ')).toThrow(ContextBrokerValidationError);
+      expect(() => repository.load(42 as never)).toThrow(ContextBrokerValidationError);
       expect(() => repository.save(tooLongWorkspace, {
         capsules: new ContextCapsuleStore(),
         leases: new ContextLeaseRegistry(),
       })).toThrow(/workspaceId must be at most 128 characters/);
+      expect(() => repository.load(tooLongWorkspace)).toThrow(ContextBrokerValidationError);
       expect(() => repository.load(tooLongWorkspace)).toThrow(/workspaceId must be at most 128 characters/);
       expect(() => repository.mutate(tooLongWorkspace, (broker) => broker))
         .toThrow(/workspaceId must be at most 128 characters/);

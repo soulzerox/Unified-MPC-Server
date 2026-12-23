@@ -633,10 +633,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function requireContextBrokerWorkspaceId(workspaceId: string): void {
   if (typeof workspaceId !== 'string' || workspaceId.trim().length === 0) {
-    throw new TypeError('workspaceId must be a non-empty string');
+    throw new ContextBrokerValidationError('workspaceId must be a non-empty string');
   }
   if (workspaceId.length > MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH) {
-    throw new TypeError(`workspaceId must be at most ${MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH} characters`);
+    throw new ContextBrokerValidationError(`workspaceId must be at most ${MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH} characters`);
   }
 }
 

@@ -471,9 +471,7 @@ const contextBrokerFingerprintsSchema = z.record(
     }
     seen.add(refId);
   }
-}).transform((value) => Object.fromEntries(
-  Object.entries(value).map(([key, fingerprint]) => [key.trim(), fingerprint]),
-));
+});
 export const contextBrokerFreshEvidenceSchema = z.object({
   workspaceId: workspaceIdSchema,
   capsuleId: contextBrokerIdSchema,

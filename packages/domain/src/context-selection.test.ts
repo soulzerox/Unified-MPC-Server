@@ -46,6 +46,23 @@ describe('Context selection (#132 phase 1)', () => {
     expect(receipt.omitted).toEqual([expect.objectContaining({ refId: 'e1', reason: 'duplicate' })]);
   });
 
+  it('treats ref ids that differ only by surrounding whitespace as the same evidence', () => {
+    const receipt = selectContextCandidates([
+      cand('e1', 10, 3),
+      cand('e1', 10, 7, {
+        ref: { refId: ' e1 ', kind: 'structural', workspaceId: 'ws-1', sourceFingerprint: 'sha256:e1' },
+      }),
+    ], 100);
+    expect(receipt.selected.map((s) => [s.ref.refId, s.score])).toEqual([[' e1 ', 7]]);
+    expect(receipt.omitted).toEqual([expect.objectContaining({ refId: 'e1', reason: 'duplicate' })]);
+    const capsuleReceipt = selectContextCapsuleEvidence(capsule(), [
+      cand('e1', 10, 5, {
+        ref: { refId: ' e1 ', kind: 'structural', workspaceId: 'ws-1', sourceFingerprint: 'sha256:e1' },
+      }),
+    ]);
+    expect(capsuleReceipt.selected.map((s) => s.ref.refId)).toEqual([' e1 ']);
+  });
+
   it('always selects pinned candidates and reports over-budget honestly', () => {
     const receipt = selectContextCandidates([
       cand('pin', 50, 1, { pinned: true }), cand('other', 10, 100),

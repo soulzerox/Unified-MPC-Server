@@ -379,6 +379,26 @@ describe('planContextReclaim (#132 §13 / #143 pin-aware retention)', () => {
     ]);
   });
 
+  it('normalizes lease pin ids after trimming for reclaim decisions and pinned-id unions', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-padded', { capsuleIds: [' cap-a '], evidenceRefIds: [' e1 '] }));
+    expect(registry.pinnedCapsuleIds(1_000)).toEqual(['cap-a']);
+    expect(registry.pinnedEvidenceRefIds(1_000)).toEqual(['e1']);
+    const plan = planContextReclaim(
+      { capsuleIds: ['cap-a', 'cap-b'], evidenceRefIds: ['e1', 'e2'] },
+      registry,
+      1_000,
+    );
+    expect(plan.reclaimableCapsuleIds).toEqual(['cap-b']);
+    expect(plan.blockedCapsules).toEqual([
+      { id: 'cap-a', kind: 'capsule', reason: 'pinned-by-lease', leaseIds: ['lease-padded'] },
+    ]);
+    expect(plan.reclaimableEvidenceRefIds).toEqual(['e2']);
+    expect(plan.blockedEvidenceRefs).toEqual([
+      { id: 'e1', kind: 'evidence-ref', reason: 'pinned-by-lease', leaseIds: ['lease-padded'] },
+    ]);
+  });
+
   it('ignores expired and released leases when deciding blockers', () => {
     const registry = new ContextLeaseRegistry();
     registry.acquire(lease('lease-expired', {
@@ -666,6 +686,18 @@ describe('ContextBroker (#143 broker service wiring)', () => {
       staleEvidenceRefIds: ['e2'],
     });
     expect(broker.freshEvidence('cap-parent', current, 3).freshEvidenceRefs.map((r) => r.refId)).toEqual(['e1']);
+    expect(broker.freshEvidence(
+      'cap-parent',
+      new Map([[' e1 ', 'sha256:e1'], ['e2', 'sha256:changed']]),
+    )).toEqual({
+      capsuleId: 'cap-parent',
+      freshEvidenceRefs: [ref('e1')],
+      staleEvidenceRefIds: ['e2'],
+    });
+    expect(() => broker.freshEvidence('cap-parent', new Map([
+      ['e1', 'sha256:e1'],
+      [' e1 ', 'sha256:e1'],
+    ]))).toThrow(/duplicate current fingerprint refId/);
     expect(broker.freshEvidence('cap-parent', current, 4)).toEqual({
       capsuleId: 'cap-parent',
       freshEvidenceRefs: [],

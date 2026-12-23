@@ -6,6 +6,8 @@ import {
   validateContextCapsule,
   validateCurrentFingerprintMap,
   validateDelegatedLineage,
+  validateDelegatedResult,
+  validateDeriveChildCapsuleInput,
   type ContextCapsule,
   type DelegatedResult,
   type DeriveChildCapsuleInput,
@@ -13,6 +15,7 @@ import {
 } from './context-capsule.js';
 import {
   selectContextCapsuleEvidence,
+  validateContextCandidates,
   type ContextCandidate,
   type ContextSelectionReceipt,
 } from './context-selection.js';
@@ -643,6 +646,7 @@ export class ContextBroker {
 
   public delegate(parentCapsuleId: string, input: DeriveChildCapsuleInput): ContextCapsule {
     requireId('parentCapsuleId', parentCapsuleId);
+    validateDeriveChildCapsuleInput(input);
     const parent = this.requireStoredCapsule(parentCapsuleId, 'parent');
     return this.capsules.put(deriveChildCapsule(parent, input));
   }
@@ -655,6 +659,8 @@ export class ContextBroker {
   ): DelegatedContextCompletion {
     requireId('parentCapsuleId', parentCapsuleId);
     requireId('childCapsuleId', childCapsuleId);
+    validateDelegatedResult(result);
+    requireId('ownerId', ownerId);
     const parent = this.requireStoredCapsule(parentCapsuleId, 'parent');
     const child = this.requireStoredCapsule(childCapsuleId, 'child');
     return completeDelegatedContext(parent, child, result, this.leases, ownerId);
@@ -672,6 +678,7 @@ export class ContextBroker {
    */
   public selectEvidence(capsuleId: string, candidates: readonly ContextCandidate[]): ContextSelectionReceipt {
     requireId('capsuleId', capsuleId);
+    validateContextCandidates(candidates);
     const capsule = this.requireStoredCapsule(capsuleId);
     return selectContextCapsuleEvidence(capsule, candidates);
   }

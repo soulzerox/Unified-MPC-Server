@@ -302,6 +302,7 @@ describe('ContextLeaseRegistry (#143 lease pinning)', () => {
     expect(isContextLeaseActive(lease('lease-expiring', { expiresAtMs: 2_000 }), 1_999)).toBe(true);
     expect(() => isContextLeaseActive(null as never, 1_000)).toThrow(ContextBrokerValidationError);
     expect(() => isContextLeaseActive({} as never, 1_000)).toThrow(ContextBrokerValidationError);
+    expect(() => isContextLeaseActive([] as never, 1_000)).toThrow(ContextBrokerValidationError);
     expect(() => isContextLeaseActive(lease('lease-expiring', { expiresAtMs: Number.NaN }), 1_000))
       .toThrow(/expiresAtMs/);
     expect(() => isContextLeaseActive(lease('lease-expiring'), -1)).toThrow(/nowMs/);
@@ -446,6 +447,10 @@ describe('planContextReclaim (#132 §13 / #143 pin-aware retention)', () => {
       .toThrow(ContextBrokerValidationError);
     expect(() => planContextReclaim({ capsuleIds: [], evidenceRefIds: [] }, {} as never, 1_000))
       .toThrow(ContextBrokerValidationError);
+    expect(() => planContextReclaim({ capsuleIds: [], evidenceRefIds: [] }, [] as never, 1_000))
+      .toThrow(ContextBrokerValidationError);
+    expect(() => planContextReclaim(null as never, registry, 1_000)).toThrow(/candidates must be an object/);
+    expect(() => planContextReclaim([] as never, registry, 1_000)).toThrow(/candidates must be an object/);
     expect(() => planContextReclaim({ capsuleIds: [], evidenceRefIds: [] }, registry, -1)).toThrow(/nowMs/);
   });
 });
@@ -498,6 +503,8 @@ describe('reclaimContextCapsules (#143 pin-aware capsule reclaim)', () => {
       .toThrow(ContextBrokerValidationError);
     expect(() => reclaimContextCapsules(store, { capsuleIds: ['cap-a'], evidenceRefIds: [] }, null as never, 1_000))
       .toThrow(ContextBrokerValidationError);
+    expect(() => reclaimContextCapsules(store, [] as never, registry, 1_000))
+      .toThrow(/candidates must be an object/);
     expect(store.size).toBe(1);
   });
 });
@@ -669,6 +676,7 @@ describe('ContextBroker (#143 broker service wiring)', () => {
     ]))).toThrow(/not in capsule/);
     expect(() => broker.freshEvidence('cap-parent', new Map([['e1', '   ']]))).toThrow(/non-empty/);
     expect(() => broker.freshEvidence('cap-parent', null as never)).toThrow(ContextBrokerValidationError);
+    expect(() => broker.freshEvidence('cap-parent', [] as never)).toThrow(ContextBrokerValidationError);
     expect(() => broker.freshEvidence('cap-parent', {} as never)).toThrow(/currentFingerprintByRefId must be a map/);
   });
 

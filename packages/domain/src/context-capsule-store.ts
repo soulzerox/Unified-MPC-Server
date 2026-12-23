@@ -210,7 +210,7 @@ export interface ContextLeaseRegistryOptions {
 }
 
 export function validateContextLease(lease: ContextLease): ContextLease {
-  if (lease === null || typeof lease !== 'object') {
+  if (lease === null || typeof lease !== 'object' || Array.isArray(lease)) {
     throw new ContextBrokerValidationError('lease must be an object');
   }
   requireId('leaseId', lease.leaseId);
@@ -420,6 +420,7 @@ function requireFingerprintMap(value: ReadonlyMap<string, string>): void {
   if (
     candidate === null
     || typeof candidate !== 'object'
+    || Array.isArray(candidate)
     || typeof (candidate as { get?: unknown }).get !== 'function'
     || typeof (candidate as Record<PropertyKey, unknown>)[Symbol.iterator] !== 'function'
   ) {
@@ -496,7 +497,7 @@ export function planContextReclaim(
   registry: ContextLeaseRegistry,
   nowMs: number,
 ): ContextReclaimPlan {
-  if (candidates === null || typeof candidates !== 'object') {
+  if (candidates === null || typeof candidates !== 'object' || Array.isArray(candidates)) {
     throw new ContextBrokerValidationError('reclaim candidates must be an object');
   }
   requireLeaseRegistry(registry);

@@ -99,7 +99,7 @@ export interface DelegatedResult {
 }
 
 export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule {
-  if (capsule === null || typeof capsule !== 'object') {
+  if (capsule === null || typeof capsule !== 'object' || Array.isArray(capsule)) {
     throw new ContextBrokerValidationError('capsule must be an object');
   }
   requireId('capsuleId', capsule.capsuleId);
@@ -185,7 +185,7 @@ export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule 
  * capsules. Keeps direct domain callers at parity with the MCP/CLI schemas.
  */
 export function validateDelegatedResult(result: DelegatedResult): DelegatedResult {
-  if (result === null || typeof result !== 'object') {
+  if (result === null || typeof result !== 'object' || Array.isArray(result)) {
     throw new ContextBrokerValidationError('delegated result must be an object');
   }
   requireId('delegationId', result.delegationId);
@@ -219,7 +219,7 @@ export function validateDelegatedResult(result: DelegatedResult): DelegatedResul
 }
 
 export function validateEvidenceRef(ref: EvidenceRef): void {
-  if (ref === null || typeof ref !== 'object') {
+  if (ref === null || typeof ref !== 'object' || Array.isArray(ref)) {
     throw new ContextBrokerValidationError('evidence ref must be an object');
   }
   requireId('evidence refId', ref.refId);
@@ -242,7 +242,7 @@ export function validateEvidenceRef(ref: EvidenceRef): void {
  */
 export function deriveChildCapsule(parent: ContextCapsule, input: DeriveChildCapsuleInput): ContextCapsule {
   validateContextCapsule(parent);
-  if (input === null || typeof input !== 'object') {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
     throw new ContextBrokerValidationError('delegation input must be an object');
   }
   requireId('capsuleId', input.capsuleId);
@@ -308,9 +308,11 @@ export function freshEvidenceRefs(
   capsule: ContextCapsule,
   currentFingerprintByRefId: ReadonlyMap<string, string>,
 ): readonly EvidenceRef[] {
+  validateContextCapsule(capsule);
   if (
     currentFingerprintByRefId === null
     || typeof currentFingerprintByRefId !== 'object'
+    || Array.isArray(currentFingerprintByRefId)
     || typeof currentFingerprintByRefId.get !== 'function'
   ) {
     throw new ContextBrokerValidationError('currentFingerprintByRefId must be a map');

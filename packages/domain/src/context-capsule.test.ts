@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ContextBrokerValidationError,
   deriveChildCapsule,
   freshEvidenceRefs,
   mergeDelegatedResult,
@@ -163,6 +164,8 @@ describe('ContextCapsule (#143 phase 1)', () => {
   it('drops evidence whose fingerprint no longer matches the current source', () => {
     const current = new Map([['e1', 'sha256:e1'], ['e2', 'sha256:changed']]);
     expect(freshEvidenceRefs(parent, current).map((r) => r.refId)).toEqual(['e1']);
+    expect(() => freshEvidenceRefs(parent, null as never)).toThrow(ContextBrokerValidationError);
+    expect(() => freshEvidenceRefs(parent, {} as never)).toThrow(/currentFingerprintByRefId must be a map/);
   });
 
   it('merges a bounded delegated result back by ref, without importing a transcript', () => {

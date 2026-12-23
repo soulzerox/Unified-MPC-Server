@@ -300,6 +300,11 @@ describe('ContextLeaseRegistry (#143 lease pinning)', () => {
     registry.acquire(lease('lease-expiring', { expiresAtMs: 2_000 }));
     expect(isContextLeaseActive(lease('lease-expiring', { expiresAtMs: 2_000 }), 2_000)).toBe(false);
     expect(isContextLeaseActive(lease('lease-expiring', { expiresAtMs: 2_000 }), 1_999)).toBe(true);
+    expect(() => isContextLeaseActive(null as never, 1_000)).toThrow(ContextBrokerValidationError);
+    expect(() => isContextLeaseActive({} as never, 1_000)).toThrow(ContextBrokerValidationError);
+    expect(() => isContextLeaseActive(lease('lease-expiring', { expiresAtMs: Number.NaN }), 1_000))
+      .toThrow(/expiresAtMs/);
+    expect(() => isContextLeaseActive(lease('lease-expiring'), -1)).toThrow(/nowMs/);
     expect(registry.activeLeases(1_999).map((l) => l.leaseId)).toEqual(['lease-expiring', 'lease-open']);
     expect(registry.activeLeases(2_000).map((l) => l.leaseId)).toEqual(['lease-open']);
     expect(registry.size).toBe(2);

@@ -1418,12 +1418,32 @@ export class ContextBrokerService {
     if (broker !== null && !(broker instanceof ContextBroker)) {
       throw new ContextBrokerValidationError('context broker persistence load must return a ContextBroker or null');
     }
+    if (broker !== null) this.requireWorkspaceBroker(workspaceId, broker);
     return broker;
+  }
+
+  private requireWorkspaceBroker(workspaceId: string, broker: ContextBroker): void {
+    for (const capsule of broker.capsules.list()) {
+      if (capsule.workspaceId !== workspaceId) {
+        throw new ContextBrokerValidationError(`capsule ${capsule.capsuleId} belongs to another workspace`);
+      }
+    }
+    for (const lease of broker.leases.list()) {
+      if (lease.workspaceId !== workspaceId) {
+        throw new ContextBrokerValidationError(`lease ${lease.leaseId} belongs to another workspace`);
+      }
+    }
   }
 
   private persistMutation<T>(workspaceId: string, mutation: (broker: ContextBroker) => T): T {
     requireBrokerText('workspaceId', workspaceId);
-    return this.persistence.mutate(workspaceId, mutation, this.options);
+    return this.persistence.mutate(workspaceId, (broker) => {
+      if (!(broker instanceof ContextBroker)) {
+        throw new ContextBrokerValidationError('context broker persistence mutate must provide a ContextBroker');
+      }
+      this.requireWorkspaceBroker(workspaceId, broker);
+      return mutation(broker);
+    }, this.options);
   }
 
   /**

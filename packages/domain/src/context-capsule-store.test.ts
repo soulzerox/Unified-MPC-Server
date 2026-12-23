@@ -112,6 +112,18 @@ describe('ContextCapsuleStore (#143 broker lifecycle)', () => {
     expect(store.childrenOf('cap-parent').map((c) => c.capsuleId)).toEqual(['cap-child-a', 'cap-child-b']);
     expect(store.childrenOf('cap-child-a')).toEqual([]);
     expect(store.childrenOf('missing')).toEqual([]);
+    expect(() => store.childrenOf(' ')).toThrow(/parentCapsuleId/);
+  });
+
+  it('refuses forged lineage when listing direct children', () => {
+    const store = new ContextCapsuleStore();
+    store.put(parent);
+    store.put({ ...childOf('cap-forged'), authorityActions: ['read', 'publish'] });
+    expect(() => store.childrenOf('cap-parent')).toThrow(/broadens parent/);
+
+    const orphanStore = new ContextCapsuleStore();
+    orphanStore.put(childOf('cap-orphan'));
+    expect(orphanStore.childrenOf('cap-parent').map((c) => c.capsuleId)).toEqual(['cap-orphan']);
   });
 
   it('walks lineage root-first through registered parents only', () => {

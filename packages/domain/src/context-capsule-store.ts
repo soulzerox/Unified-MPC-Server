@@ -92,12 +92,20 @@ export class ContextCapsuleStore {
       .map(copyCapsule);
   }
 
-  /** Direct delegated children of a capsule, sorted by capsuleId. */
+  /**
+   * Direct delegated children of a capsule, sorted by capsuleId. Each child is
+   * resolved through its validated root-first lineage so a forged stored
+   * parent/child pair refuses instead of leaking through a direct lookup.
+   */
   public childrenOf(parentCapsuleId: string): readonly ContextCapsule[] {
+    requireId('parentCapsuleId', parentCapsuleId);
     return [...this.byId.values()]
       .filter((capsule) => capsule.parentCapsuleId === parentCapsuleId)
       .sort((a, b) => compareStrings(a.capsuleId, b.capsuleId))
-      .map(copyCapsule);
+      .map((capsule) => {
+        const lineage = this.lineage(capsule.capsuleId);
+        return lineage === undefined ? copyCapsule(capsule) : lineage[lineage.length - 1]!;
+      });
   }
 
   /**

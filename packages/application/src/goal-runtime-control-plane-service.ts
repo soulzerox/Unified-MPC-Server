@@ -1407,7 +1407,7 @@ export class ContextBrokerService {
    * ancestry and depth rules.
    */
   public putCapsule(workspaceId: string, capsule: ContextCapsule): ContextCapsule {
-    if (capsule === null || typeof capsule !== 'object') {
+    if (!isRecord(capsule)) {
       throw new ContextBrokerValidationError('capsule must be an object');
     }
     if (capsule.workspaceId !== workspaceId) {
@@ -1445,7 +1445,7 @@ export class ContextBrokerService {
   }
 
   public acquireLease(workspaceId: string, lease: ContextLease): ContextLease {
-    if (lease === null || typeof lease !== 'object') {
+    if (!isRecord(lease)) {
       throw new ContextBrokerValidationError('lease must be an object');
     }
     if (lease.workspaceId !== workspaceId) {
@@ -1474,7 +1474,7 @@ export class ContextBrokerService {
   }
 
   public reclaim(workspaceId: string, candidates: ContextReclaimCandidates, nowMs: number): ContextBrokerReclaimResult {
-    if (candidates === null || typeof candidates !== 'object') {
+    if (!isRecord(candidates)) {
       throw new ContextBrokerValidationError('reclaim candidates must be an object');
     }
     if (candidates.workspaceId !== undefined && candidates.workspaceId !== workspaceId) {
@@ -1512,6 +1512,10 @@ export class ContextBrokerService {
     if (lineage === undefined) throw new ContextBrokerValidationError(`capsule ${capsuleId} is not stored`);
     return lineage;
   }
+}
+
+function isRecord(value: unknown): boolean {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function requireBrokerText(name: string, value: string): void {

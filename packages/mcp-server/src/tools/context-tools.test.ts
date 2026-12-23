@@ -702,6 +702,11 @@ describe('context_broker_fresh_evidence tool', () => {
     expect(tool.parse({ workspaceId, capsuleId: 'cap-fresh', fingerprints: { e1: 1 } })).toMatchObject({ ok: false });
     expect(tool.parse({ workspaceId, capsuleId: 'cap-fresh', fingerprints: { '   ': 'fp-1' } })).toMatchObject({ ok: false });
     expect(tool.parse({ workspaceId, capsuleId: 'cap-fresh', fingerprints: { e1: '   ' } })).toMatchObject({ ok: false });
+    expect(tool.parse({
+      workspaceId,
+      capsuleId: 'cap-fresh',
+      fingerprints: { ' e1 ': 'fp-1', e1: 'fp-2' },
+    })).toMatchObject({ ok: false });
     expect(tool.parse({ workspaceId, capsuleId: 'cap-fresh', fingerprints: { e1: 'fp-1' }, currentExecutionGeneration: -1 })).toMatchObject({ ok: false });
     expect(tool.parse({
       workspaceId,

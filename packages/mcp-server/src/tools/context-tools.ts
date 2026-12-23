@@ -146,7 +146,7 @@ export function contextTools(context: McpToolContext, engine: ContextEngine): Mc
         return contextBrokerResult(() => contextBroker.freshEvidence(
           input.workspaceId,
           input.capsuleId,
-          new Map(Object.entries(input.fingerprints)),
+          new Map(Object.entries(input.fingerprints).map(([refId, fingerprint]) => [refId.trim(), fingerprint])),
           input.currentExecutionGeneration,
         ));
       },

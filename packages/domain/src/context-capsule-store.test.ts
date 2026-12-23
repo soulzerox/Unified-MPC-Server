@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ContextBrokerValidationError,
   deriveChildCapsule,
   type ContextCapsule,
   type DeriveChildCapsuleInput,
@@ -93,6 +94,8 @@ describe('ContextCapsuleStore (#143 broker lifecycle)', () => {
     expect(() => new ContextCapsuleStore({ maxCapsules: 0 })).toThrow();
     expect(() => new ContextCapsuleStore({ maxCapsules: MAX_CONTEXT_CAPSULES + 1 })).toThrow();
     expect(() => new ContextCapsuleStore({ maxCapsules: 1.5 })).toThrow();
+    expect(() => new ContextCapsuleStore(null as never)).toThrow(ContextBrokerValidationError);
+    expect(() => new ContextCapsuleStore(3 as never)).toThrow(/capsule store options must be an object/);
   });
 
   it('removes capsules explicitly', () => {
@@ -222,6 +225,8 @@ describe('ContextLeaseRegistry (#143 lease pinning)', () => {
     expect(() => registry.acquire(lease('lease-2'))).toThrow(/capacity/);
     expect(() => new ContextLeaseRegistry({ maxLeases: 0 })).toThrow();
     expect(() => new ContextLeaseRegistry({ maxLeases: MAX_CONTEXT_LEASES + 1 })).toThrow();
+    expect(() => new ContextLeaseRegistry(null as never)).toThrow(ContextBrokerValidationError);
+    expect(() => new ContextLeaseRegistry([] as never)).toThrow(/lease registry options must be an object/);
   });
 
   it('releases leases only for the recorded owner and allows re-acquire afterwards', () => {
@@ -525,6 +530,13 @@ const childInput = (capsuleId: string): DeriveChildCapsuleInput => ({
 });
 
 describe('ContextBroker (#143 broker service wiring)', () => {
+  it('rejects non-object constructor options and store/lease option shapes', () => {
+    expect(() => new ContextBroker(null as never)).toThrow(ContextBrokerValidationError);
+    expect(() => new ContextBroker([] as never)).toThrow(/context broker options must be an object/);
+    expect(() => new ContextBroker({ capsules: 3 as never })).toThrow(/capsule store options must be an object/);
+    expect(() => new ContextBroker({ leases: null as never })).toThrow(/lease registry options must be an object/);
+  });
+
   it('derives and stores a child capsule from a stored parent', () => {
     const broker = new ContextBroker();
     broker.capsules.put(parent);
@@ -629,6 +641,8 @@ describe('ContextBroker (#143 broker service wiring)', () => {
       ['foreign', 'sha256:foreign'],
     ]))).toThrow(/not in capsule/);
     expect(() => broker.freshEvidence('cap-parent', new Map([['e1', '   ']]))).toThrow(/non-empty/);
+    expect(() => broker.freshEvidence('cap-parent', null as never)).toThrow(ContextBrokerValidationError);
+    expect(() => broker.freshEvidence('cap-parent', {} as never)).toThrow(/currentFingerprintByRefId must be a map/);
   });
 
   it('validates stored lineage on every broker capsule lookup', () => {

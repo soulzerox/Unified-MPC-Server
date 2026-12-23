@@ -263,6 +263,12 @@ describe('parseContextBrokerReclaimArgs', () => {
     expect(parseContextBrokerReclaimArgs([
       'reclaim', '--workspace', WORKSPACE_ID, '--capsule', 'cap_a', '--apply',
     ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReclaimArgs([
+      'reclaim', '--workspace', WORKSPACE_ID, '--capsule', 'cap_a', '--capsule', ' cap_a ',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerReclaimArgs([
+      'reclaim', '--workspace', WORKSPACE_ID, '--evidence-ref', 'ev_1', '--evidence-ref', 'ev_1',
+    ])).toMatchObject({ ok: false });
     expect(parseContextBrokerArgs(['list', '--workspace', WORKSPACE_ID])).toMatchObject({ ok: false });
   });
 
@@ -414,6 +420,13 @@ describe('parseContextBrokerAcquireLeaseArgs', () => {
     ])).toMatchObject({ ok: false });
     expect(parseContextBrokerAcquireLeaseArgs([
       ...base, '--policy', 'broad',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      ...base, '--capsule', ' cap_root ',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      'acquire-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123',
+      '--acquired-at-ms', '0', '--evidence-ref', 'ev_1', '--evidence-ref', ' ev_1 ',
     ])).toMatchObject({ ok: false });
   });
 

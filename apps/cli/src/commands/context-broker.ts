@@ -594,6 +594,10 @@ export function parseContextBrokerReclaimArgs(args: readonly string[]): Result<C
       if (value === undefined || value.startsWith('--')) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RECLAIM_USAGE));
       const id = value.trim();
       if (id.length === 0 || id.length > 512) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RECLAIM_USAGE));
+      if (source.includes(id)) {
+        const kind = argument === '--capsule' ? 'capsule id' : 'evidence ref';
+        return err(appError('INVALID_INPUT', `duplicate ${kind}: ${id}`));
+      }
       source.push(id);
       index += 1;
       continue;
@@ -723,6 +727,10 @@ export function parseContextBrokerAcquireLeaseArgs(args: readonly string[]): Res
       }
       const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_ACQUIRE_LEASE_USAGE);
       if (!parsed.ok) return err(parsed.error);
+      if (source.includes(parsed.value)) {
+        const kind = argument === '--capsule' ? 'capsule id' : 'evidence ref';
+        return err(appError('INVALID_INPUT', `duplicate ${kind}: ${parsed.value}`));
+      }
       source.push(parsed.value);
       index += 1;
       continue;

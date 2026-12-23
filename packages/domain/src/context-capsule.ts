@@ -218,7 +218,7 @@ export function validateDelegatedResult(result: DelegatedResult): DelegatedResul
   return result;
 }
 
-function validateEvidenceRef(ref: EvidenceRef): void {
+export function validateEvidenceRef(ref: EvidenceRef): void {
   if (ref === null || typeof ref !== 'object') {
     throw new ContextBrokerValidationError('evidence ref must be an object');
   }

@@ -70,7 +70,21 @@ describe('Context selection (#132 phase 1)', () => {
       .toThrow(/candidate ref must be an object/);
     expect(() => selectContextCandidates([cand('a', 5, 1, {
       ref: { refId: 1 as never, kind: 'structural', workspaceId: 'ws-1', sourceFingerprint: 'sha256:a' },
-    })], 10)).toThrow(/refId must be non-empty/);
+    })], 10)).toThrow(/evidence refId must be a string/);
+    expect(() => selectContextCandidates([cand('a', 5, 1, {
+      ref: { refId: 'a', kind: 'rumor' as never, workspaceId: 'ws-1', sourceFingerprint: 'sha256:a' },
+    })], 10)).toThrow(/unsupported evidence kind/);
+    expect(() => selectContextCandidates([cand('a', 5, 1, {
+      ref: { refId: 'a', kind: 'structural', workspaceId: ' ', sourceFingerprint: 'sha256:a' },
+    })], 10)).toThrow(/workspaceId/);
+    expect(() => selectContextCandidates([cand('a', 5, 1, {
+      ref: { refId: 'a', kind: 'structural', workspaceId: 'ws-1', sourceFingerprint: '' },
+    })], 10)).toThrow(/sourceFingerprint/);
+    expect(() => selectContextCandidates([cand('a', 5, 1, {
+      ref: {
+        refId: 'a', kind: 'structural', workspaceId: 'ws-1', sourceFingerprint: 'sha256:a', restricted: 'yes' as never,
+      },
+    })], 10)).toThrow(/restricted must be a boolean/);
     expect(() => selectContextCandidates([cand('a', 5, 1, { pinned: 'yes' as never })], 10))
       .toThrow(/pinned must be a boolean/);
     expect(() => selectContextCandidates([], 0)).toThrow();

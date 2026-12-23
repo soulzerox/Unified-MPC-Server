@@ -58,6 +58,9 @@ export interface ModelContextBudgetProfile {
  * budget through `deriveChildCapsule`.
  */
 export function modelAwareTokenBudget(profile: ModelContextBudgetProfile): number {
+  if (profile === null || typeof profile !== 'object') {
+    throw new ContextBrokerValidationError('budget profile must be an object');
+  }
   if (!Number.isSafeInteger(profile.modelContextWindowTokens) || profile.modelContextWindowTokens <= 0) {
     throw new ContextBrokerValidationError('modelContextWindowTokens must be a positive safe integer');
   }
@@ -86,15 +89,7 @@ export function selectContextCandidates(
   if (!Number.isInteger(budget) || budget <= 0) {
     throw new ContextBrokerValidationError('budget must be a positive integer');
   }
-  for (const candidate of candidates) {
-    if (candidate.ref.refId.trim().length === 0) throw new ContextBrokerValidationError('candidate refId must be non-empty');
-    if (!Number.isInteger(candidate.tokenCost) || candidate.tokenCost <= 0) {
-      throw new ContextBrokerValidationError(`candidate ${candidate.ref.refId} tokenCost must be a positive integer`);
-    }
-    if (!Number.isFinite(candidate.score) || candidate.score < 0) {
-      throw new ContextBrokerValidationError(`candidate ${candidate.ref.refId} score must be finite and >= 0`);
-    }
-  }
+  validateContextCandidates(candidates);
 
   const omitted: OmittedCandidate[] = [];
 
@@ -148,6 +143,7 @@ export function selectContextCapsuleEvidence(
   candidates: readonly ContextCandidate[],
 ): ContextSelectionReceipt {
   validateContextCapsule(capsule);
+  validateContextCandidates(candidates);
   const refsById = new Map(capsule.evidenceRefs.map((ref) => [ref.refId, ref]));
   for (const candidate of candidates) {
     const capsuleRef = refsById.get(candidate.ref.refId);
@@ -159,6 +155,32 @@ export function selectContextCapsuleEvidence(
     }
   }
   return selectContextCandidates(candidates, capsule.tokenBudget);
+}
+
+function validateContextCandidates(candidates: readonly ContextCandidate[]): void {
+  if (!Array.isArray(candidates)) {
+    throw new ContextBrokerValidationError('candidates must be an array');
+  }
+  for (const candidate of candidates) {
+    if (candidate === null || typeof candidate !== 'object') {
+      throw new ContextBrokerValidationError('candidate must be an object');
+    }
+    if (candidate.ref === null || typeof candidate.ref !== 'object') {
+      throw new ContextBrokerValidationError('candidate ref must be an object');
+    }
+    if (typeof candidate.ref.refId !== 'string' || candidate.ref.refId.trim().length === 0) {
+      throw new ContextBrokerValidationError('candidate refId must be non-empty');
+    }
+    if (!Number.isInteger(candidate.tokenCost) || candidate.tokenCost <= 0) {
+      throw new ContextBrokerValidationError(`candidate ${candidate.ref.refId} tokenCost must be a positive integer`);
+    }
+    if (!Number.isFinite(candidate.score) || candidate.score < 0) {
+      throw new ContextBrokerValidationError(`candidate ${candidate.ref.refId} score must be finite and >= 0`);
+    }
+    if (candidate.pinned !== undefined && typeof candidate.pinned !== 'boolean') {
+      throw new ContextBrokerValidationError(`candidate ${candidate.ref.refId} pinned must be a boolean`);
+    }
+  }
 }
 
 function density(candidate: ContextCandidate): number {

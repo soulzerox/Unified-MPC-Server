@@ -103,6 +103,10 @@ describe('ContextCapsuleStore (#143 broker lifecycle)', () => {
     store.put(parent);
     expect(store.remove('cap-parent')).toBe(true);
     expect(store.remove('cap-parent')).toBe(false);
+    expect(() => store.get(' ')).toThrow(ContextBrokerValidationError);
+    expect(() => store.has(42 as never)).toThrow(/capsuleId must be a string/);
+    expect(() => store.remove(null as never)).toThrow(ContextBrokerValidationError);
+    expect(() => store.lineage('')).toThrow(/capsuleId must be non-empty/);
     expect(store.size).toBe(0);
     store.put(parent);
     expect(store.size).toBe(1);
@@ -327,6 +331,8 @@ describe('ContextLeaseRegistry (#143 lease pinning)', () => {
     expect(registry.pinnedCapsuleIds(2_000)).toEqual(['cap-a', 'cap-b', 'cap-ws2']);
     expect(registry.pinnedEvidenceRefIds(2_000, 'ws-2')).toEqual(['e-ws2']);
     expect(() => registry.pinnedCapsuleIds(-1)).toThrow(/nowMs/);
+    expect(() => registry.pinnedCapsuleIds(1_000, ' ')).toThrow(ContextBrokerValidationError);
+    expect(() => registry.pinnedEvidenceRefIds(1_000, 42 as never)).toThrow(/workspaceId must be a string/);
   });
 
   it('validates leases through the exported helper', () => {

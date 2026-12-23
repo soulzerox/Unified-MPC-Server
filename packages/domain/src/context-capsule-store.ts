@@ -74,15 +74,18 @@ export class ContextCapsuleStore {
   }
 
   public get(capsuleId: string): ContextCapsule | undefined {
+    requireId('capsuleId', capsuleId);
     const stored = this.byId.get(capsuleId);
     return stored === undefined ? undefined : copyCapsule(stored);
   }
 
   public has(capsuleId: string): boolean {
+    requireId('capsuleId', capsuleId);
     return this.byId.has(capsuleId);
   }
 
   public remove(capsuleId: string): boolean {
+    requireId('capsuleId', capsuleId);
     return this.byId.delete(capsuleId);
   }
 
@@ -115,6 +118,7 @@ export class ContextCapsuleStore {
    * boundary); a parent cycle refuses instead of looping.
    */
   public lineage(capsuleId: string): readonly ContextCapsule[] | undefined {
+    requireId('capsuleId', capsuleId);
     const start = this.byId.get(capsuleId);
     if (start === undefined) return undefined;
     const chain: ContextCapsule[] = [];
@@ -377,6 +381,7 @@ export class ContextLeaseRegistry {
   ): readonly string[] {
     const pinned = new Set<string>();
     requireTimestamp('nowMs', nowMs);
+    if (workspaceId !== undefined) requireId('workspaceId', workspaceId);
     for (const lease of this.byId.values()) {
       if (!isContextLeaseActive(lease, nowMs)) continue;
       if (workspaceId !== undefined && lease.workspaceId !== workspaceId) continue;

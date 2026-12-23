@@ -1629,10 +1629,17 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
         realRootPath: '/tmp/unified-context-broker',
         createdAt: '2026-12-22T00:00:00.000Z',
       });
-      const service = new ContextBrokerService(new SqliteContextBrokerSnapshotRepository(database), {
+      const persistence = new SqliteContextBrokerSnapshotRepository(database);
+      const service = new ContextBrokerService(persistence, {
         capsules: { maxCapsules: 10 },
         leases: { maxLeases: 10 },
       });
+      expect(() => new ContextBrokerService(null as never)).toThrow(/persistence/);
+      expect(() => new ContextBrokerService({} as never)).toThrow(/persistence/);
+      expect(() => new ContextBrokerService(persistence, null as never)).toThrow(/options must be an object/);
+      expect(() => new ContextBrokerService(persistence, [] as never)).toThrow(/options must be an object/);
+      expect(() => new ContextBrokerService(persistence, { capsules: { maxCapsules: 0 } })).toThrow(/maxCapsules/);
+      expect(() => new ContextBrokerService(persistence, { leases: { maxLeases: 0 } })).toThrow(/maxLeases/);
       expect(service.load('ws-1')).toBeNull();
       expect(() => service.load(' ')).toThrow(/workspaceId/);
       expect(() => service.putCapsule('ws-1', null as never)).toThrow(/capsule must be an object/);

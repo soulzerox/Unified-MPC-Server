@@ -1854,9 +1854,9 @@ blocked 0
 ```
 
 - `--capsule` and `--evidence-ref` are repeatable and each accepts up to 256
-  ids (1–512 characters after trimming). At least one candidate is required;
-  both `--workspace` and the candidate ids are required before any mutation
-  runs.
+  ids (1–512 characters after trimming); ids within each list must be unique.
+  At least one candidate is required; both `--workspace` and the candidate ids
+  are required before any mutation runs.
 - The workspace must be the canonical UUID; a name or path is a usage error.
 - Only candidates passed explicitly are considered. An unknown or non-stored
   capsule id stays in the reclaimable plan but is absent from
@@ -1881,8 +1881,8 @@ acquired lease lease_1 owner unified-mpc:123 acquired 2026-12-22T00:00:00.000Z e
 ```
 
 - `--lease`, `--owner` and repeatable `--capsule`/`--evidence-ref` ids are
-  trimmed to 1–512 characters; each pin list is capped at 256 ids and at least
-  one pin is required.
+  trimmed to 1–512 characters; each pin list is capped at 256 ids, ids within
+  each list must be unique, and at least one pin is required.
 - `--acquired-at-ms` is a non-negative canonical integer millisecond
   timestamp; `--expires-at-ms` is optional and, when present, must be later
   than the acquisition time. Omitting expiry creates an open-ended lease.

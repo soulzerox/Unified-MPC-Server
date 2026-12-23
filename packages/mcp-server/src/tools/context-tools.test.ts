@@ -184,6 +184,26 @@ describe('context broker capsule lifecycle tools', () => {
     })).toMatchObject({ ok: true });
   });
 
+  it('rejects duplicate lease pin ids at schema validation', () => {
+    const registry = registryFor(createRuntimeSuccessServices([]));
+    const tool = registry.listAll().find((candidate) => candidate.name === 'context_broker_acquire_lease');
+    expect(tool).toBeDefined();
+    if (tool === undefined) return;
+    const lease = {
+      leaseId: 'lease-1',
+      ownerId: 'owner-1',
+      acquiredAtMs: 0,
+      capsuleIds: ['cap-1'],
+      evidenceRefIds: ['ev-1'],
+    };
+    expect(tool.parse({ workspaceId, lease: { ...lease, capsuleIds: ['cap-1', 'cap-1'] } })).toMatchObject({ ok: false });
+    expect(tool.parse({ workspaceId, lease: { ...lease, evidenceRefIds: ['ev-1', 'ev-1'] } })).toMatchObject({ ok: false });
+    expect(tool.parse({
+      workspaceId,
+      lease: { ...lease, capsuleIds: ['cap-1', 'cap-2'], evidenceRefIds: ['ev-1', 'ev-2'] },
+    })).toMatchObject({ ok: true });
+  });
+
   it('rejects duplicate delegated result evidence refs at schema validation', () => {
     const registry = registryFor(createRuntimeSuccessServices([]));
     const tool = registry.listAll().find((candidate) => candidate.name === 'context_broker_complete_delegation');
@@ -472,6 +492,20 @@ describe('context_broker_reclaim tool', () => {
       capsuleIds: Array.from({ length: 257 }, (_, index) => `cap-${index}`),
       evidenceRefIds: [],
     })).toMatchObject({ ok: false });
+  });
+
+  it('rejects duplicate reclaim candidate ids at schema validation', () => {
+    const registry = registryFor(createRuntimeSuccessServices([]));
+    const tool = registry.listAll().find((candidate) => candidate.name === 'context_broker_reclaim');
+    expect(tool).toBeDefined();
+    if (tool === undefined) return;
+    expect(tool.parse({ workspaceId, capsuleIds: ['cap-1', 'cap-1'], evidenceRefIds: [] })).toMatchObject({ ok: false });
+    expect(tool.parse({ workspaceId, capsuleIds: [], evidenceRefIds: ['ev-1', 'ev-1'] })).toMatchObject({ ok: false });
+    expect(tool.parse({
+      workspaceId,
+      capsuleIds: ['cap-1', 'cap-2'],
+      evidenceRefIds: ['ev-1', 'ev-2'],
+    })).toMatchObject({ ok: true });
   });
 });
 

@@ -312,8 +312,12 @@ const contextBrokerLeaseSchema = z.object({
   ownerId: contextBrokerIdSchema,
   acquiredAtMs: contextBrokerTimestampSchema,
   expiresAtMs: contextBrokerTimestampSchema.optional(),
-  capsuleIds: z.array(contextBrokerIdSchema).default([]),
-  evidenceRefIds: z.array(contextBrokerIdSchema).default([]),
+  capsuleIds: z.array(contextBrokerIdSchema)
+    .refine((ids) => new Set(ids).size === ids.length, 'duplicate capsule pin ids')
+    .default([]),
+  evidenceRefIds: z.array(contextBrokerIdSchema)
+    .refine((ids) => new Set(ids).size === ids.length, 'duplicate evidence pin ids')
+    .default([]),
 }).strict().refine(
   (lease) => lease.capsuleIds.length > 0 || lease.evidenceRefIds.length > 0,
   'lease must pin at least one capsule or evidence ref',
@@ -340,8 +344,14 @@ export const contextBrokerReleaseLeasesByOwnerSchema = z.object({
 const MAX_CONTEXT_BROKER_LIST_ITEMS = 256;
 export const contextBrokerReclaimSchema = z.object({
   workspaceId: workspaceIdSchema,
-  capsuleIds: z.array(contextBrokerIdSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
-  evidenceRefIds: z.array(contextBrokerIdSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
+  capsuleIds: z.array(contextBrokerIdSchema)
+    .max(MAX_CONTEXT_BROKER_LIST_ITEMS)
+    .refine((ids) => new Set(ids).size === ids.length, 'duplicate reclaim capsule ids')
+    .default([]),
+  evidenceRefIds: z.array(contextBrokerIdSchema)
+    .max(MAX_CONTEXT_BROKER_LIST_ITEMS)
+    .refine((ids) => new Set(ids).size === ids.length, 'duplicate reclaim evidence ids')
+    .default([]),
 }).strict().refine(
   (input) => input.capsuleIds.length > 0 || input.evidenceRefIds.length > 0,
   'reclaim must name at least one capsule or evidence ref',

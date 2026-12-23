@@ -4,6 +4,7 @@ import {
   freshEvidenceRefs,
   mergeDelegatedResult,
   validateContextCapsule,
+  validateDelegatedLineage,
   type ContextCapsule,
   type DelegatedResult,
   type DeriveChildCapsuleInput,
@@ -120,7 +121,11 @@ export class ContextCapsuleStore {
         ? undefined
         : this.byId.get(current.parentCapsuleId);
     }
-    return chain.reverse().map(copyCapsule);
+    const ordered = chain.reverse();
+    for (let index = 1; index < ordered.length; index += 1) {
+      validateDelegatedLineage(ordered[index - 1]!, ordered[index]!);
+    }
+    return ordered.map(copyCapsule);
   }
 
   public get size(): number {

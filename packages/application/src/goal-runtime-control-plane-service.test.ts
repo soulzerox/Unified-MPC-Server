@@ -1764,6 +1764,15 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
       evidenceRefIds: [],
       tokenBudget: 1,
     })).toThrow(/parentCapsuleId/);
+    expect(() => service.delegate('ws-1', 'cap-parent', [] as never)).toThrow(/delegation input/);
+    expect(() => service.delegate('ws-1', 'cap-parent', {
+      capsuleId: 'cap-child',
+      delegationId: 'del-1',
+      objective: 'review',
+      authorityActions: ['read'],
+      evidenceRefIds: [],
+      tokenBudget: 0,
+    })).toThrow(/tokenBudget/);
     expect(() => service.completeDelegation('ws-1', 'cap-parent', ' ', {
       delegationId: 'del-1', status: 'completed', summary: 'done', evidenceRefs: [], blockers: [],
     }, 'owner')).toThrow(/childCapsuleId/);
@@ -1774,9 +1783,15 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
     }, ' ')).toThrow(/ownerId/);
     expect(() => service.renewLease('ws-1', ' ', 'owner', 2_000, 1_000)).toThrow(/leaseId/);
     expect(() => service.renewLease('ws-1', 'lease-1', ' ', 2_000, 1_000)).toThrow(/ownerId/);
+    expect(() => service.renewLease('ws-1', 'lease-1', 'owner', -1, 1_000)).toThrow(/expiresAtMs/);
+    expect(() => service.renewLease('ws-1', 'lease-1', 'owner', 2_000, -1)).toThrow(/nowMs/);
     expect(() => service.releaseLease('ws-1', ' ', 'owner')).toThrow(/leaseId/);
     expect(() => service.releaseLease('ws-1', 'lease-1', ' ')).toThrow(/ownerId/);
     expect(() => service.releaseLeasesByOwner('ws-1', ' ')).toThrow(/ownerId/);
+    expect(() => service.reclaim('ws-1', { capsuleIds: [''], evidenceRefIds: [] }, 1_000))
+      .toThrow(/capsuleIds/);
+    expect(() => service.reclaim('ws-1', { capsuleIds: [], evidenceRefIds: [] }, -1))
+      .toThrow(/nowMs/);
     expect(mutateCalls).toBe(0);
 
     const callsBefore = loadCalls;

@@ -30,7 +30,10 @@ import {
   type WorkspaceAdmissionReceipt,
   validateContextCapsule,
   validateContextLease,
+  validateContextReclaimCandidates,
+  validateContextTimestamp,
   validateDelegatedResult,
+  validateDeriveChildCapsuleInput,
   appError,
   err,
   ok,
@@ -1447,6 +1450,7 @@ export class ContextBrokerService {
 
   public delegate(workspaceId: string, parentCapsuleId: string, input: DeriveChildCapsuleInput): ContextCapsule {
     requireBrokerText('parentCapsuleId', parentCapsuleId);
+    validateDeriveChildCapsuleInput(input);
     return this.persistMutation(workspaceId, (broker) => broker.delegate(parentCapsuleId, input));
   }
 
@@ -1489,6 +1493,8 @@ export class ContextBrokerService {
   ): ContextLease {
     requireBrokerText('leaseId', leaseId);
     requireBrokerText('ownerId', ownerId);
+    validateContextTimestamp('expiresAtMs', expiresAtMs);
+    validateContextTimestamp('nowMs', nowMs);
     return this.persistMutation(workspaceId, (broker) => broker.leases.renew(leaseId, ownerId, expiresAtMs, nowMs));
   }
 
@@ -1504,12 +1510,11 @@ export class ContextBrokerService {
   }
 
   public reclaim(workspaceId: string, candidates: ContextReclaimCandidates, nowMs: number): ContextBrokerReclaimResult {
-    if (!isRecord(candidates)) {
-      throw new ContextBrokerValidationError('reclaim candidates must be an object');
-    }
+    validateContextReclaimCandidates(candidates);
     if (candidates.workspaceId !== undefined && candidates.workspaceId !== workspaceId) {
       throw new ContextBrokerValidationError('reclaim candidates belong to another workspace');
     }
+    validateContextTimestamp('nowMs', nowMs);
     return this.persistMutation(workspaceId, (broker) => broker.reclaim({ ...candidates, workspaceId }, nowMs));
   }
 

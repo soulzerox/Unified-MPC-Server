@@ -216,9 +216,9 @@ export function validateContextLease(lease: ContextLease): ContextLease {
   requireId('leaseId', lease.leaseId);
   requireId('ownerId', lease.ownerId);
   requireId('workspaceId', lease.workspaceId);
-  requireTimestamp('acquiredAtMs', lease.acquiredAtMs);
+  validateContextTimestamp('acquiredAtMs', lease.acquiredAtMs);
   if (lease.expiresAtMs !== undefined) {
-    requireTimestamp('expiresAtMs', lease.expiresAtMs);
+    validateContextTimestamp('expiresAtMs', lease.expiresAtMs);
     if (lease.expiresAtMs <= lease.acquiredAtMs) {
       throw new ContextBrokerValidationError('expiresAtMs must be after acquiredAtMs');
     }
@@ -234,7 +234,7 @@ export function validateContextLease(lease: ContextLease): ContextLease {
 /** Expired means `expiresAtMs <= nowMs`; a lease without expiry stays active until released. */
 export function isContextLeaseActive(lease: ContextLease, nowMs: number): boolean {
   validateContextLease(lease);
-  requireTimestamp('nowMs', nowMs);
+  validateContextTimestamp('nowMs', nowMs);
   return lease.expiresAtMs === undefined || lease.expiresAtMs > nowMs;
 }
 
@@ -311,8 +311,8 @@ export class ContextLeaseRegistry {
   public renew(leaseId: string, ownerId: string, expiresAtMs: number, nowMs: number): ContextLease {
     requireId('leaseId', leaseId);
     requireId('ownerId', ownerId);
-    requireTimestamp('expiresAtMs', expiresAtMs);
-    requireTimestamp('nowMs', nowMs);
+    validateContextTimestamp('expiresAtMs', expiresAtMs);
+    validateContextTimestamp('nowMs', nowMs);
     const existing = this.byId.get(leaseId);
     if (existing === undefined) throw new ContextBrokerValidationError(`lease ${leaseId} does not exist`);
     if (existing.ownerId !== ownerId) {
@@ -335,7 +335,7 @@ export class ContextLeaseRegistry {
 
   /** Drops every lease expired at `nowMs`; returns how many were removed. */
   public pruneExpired(nowMs: number): number {
-    requireTimestamp('nowMs', nowMs);
+    validateContextTimestamp('nowMs', nowMs);
     let removed = 0;
     for (const [leaseId, lease] of this.byId) {
       if (!isContextLeaseActive(lease, nowMs)) {
@@ -348,7 +348,7 @@ export class ContextLeaseRegistry {
 
   /** Leases still active at `nowMs`, sorted by leaseId for determinism. */
   public activeLeases(nowMs: number): readonly ContextLease[] {
-    requireTimestamp('nowMs', nowMs);
+    validateContextTimestamp('nowMs', nowMs);
     return [...this.byId.values()]
       .filter((lease) => isContextLeaseActive(lease, nowMs))
       .sort((a, b) => compareStrings(a.leaseId, b.leaseId))
@@ -382,7 +382,7 @@ export class ContextLeaseRegistry {
     select: (lease: ContextLease) => readonly string[],
   ): readonly string[] {
     const pinned = new Set<string>();
-    requireTimestamp('nowMs', nowMs);
+    validateContextTimestamp('nowMs', nowMs);
     if (workspaceId !== undefined) requireId('workspaceId', workspaceId);
     for (const lease of this.byId.values()) {
       if (!isContextLeaseActive(lease, nowMs)) continue;
@@ -433,7 +433,7 @@ function requireId(name: string, value: string): void {
   if (value.trim().length === 0) throw new ContextBrokerValidationError(`${name} must be non-empty`);
 }
 
-function requireTimestamp(name: string, value: number): void {
+export function validateContextTimestamp(name: string, value: number): void {
   if (!Number.isSafeInteger(value) || value < 0) {
     throw new ContextBrokerValidationError(`${name} must be a non-negative safe integer`);
   }
@@ -487,6 +487,23 @@ export interface ContextReclaimCandidates {
 }
 
 /**
+ * Validates the caller-supplied reclaim candidate shape (unique non-empty id
+ * lists and optional workspace scope). Shared so service boundaries can reject
+ * malformed candidates before opening a persistence transaction.
+ */
+export function validateContextReclaimCandidates(
+  candidates: ContextReclaimCandidates,
+): ContextReclaimCandidates {
+  if (candidates === null || typeof candidates !== 'object' || Array.isArray(candidates)) {
+    throw new ContextBrokerValidationError('reclaim candidates must be an object');
+  }
+  requireUniqueIds('capsuleIds', candidates.capsuleIds);
+  requireUniqueIds('evidenceRefIds', candidates.evidenceRefIds);
+  if (candidates.workspaceId !== undefined) requireId('workspaceId', candidates.workspaceId);
+  return candidates;
+}
+
+/**
  * Pin-aware retention/GC decision (#132 §13, #143): splits candidate ids into
  * reclaimable and blocked-by-lease. A candidate is blocked only by an active
  * lease at `nowMs`; blocked entries name the sorted lease ids holding the pin.
@@ -497,14 +514,9 @@ export function planContextReclaim(
   registry: ContextLeaseRegistry,
   nowMs: number,
 ): ContextReclaimPlan {
-  if (candidates === null || typeof candidates !== 'object' || Array.isArray(candidates)) {
-    throw new ContextBrokerValidationError('reclaim candidates must be an object');
-  }
+  validateContextReclaimCandidates(candidates);
   requireLeaseRegistry(registry);
-  requireTimestamp('nowMs', nowMs);
-  requireUniqueIds('capsuleIds', candidates.capsuleIds);
-  requireUniqueIds('evidenceRefIds', candidates.evidenceRefIds);
-  if (candidates.workspaceId !== undefined) requireId('workspaceId', candidates.workspaceId);
+  validateContextTimestamp('nowMs', nowMs);
   const active = registry.activeLeases(nowMs)
     .filter((lease) => candidates.workspaceId === undefined || lease.workspaceId === candidates.workspaceId);
   const plan = (

@@ -406,7 +406,13 @@ export const contextBrokerCompleteDelegationSchema = z.object({
     delegationId: contextBrokerIdSchema,
     status: z.enum(['completed', 'blocked', 'failed']),
     summary: z.string().trim().min(1).max(MAX_CONTEXT_BROKER_TEXT_LENGTH),
-    evidenceRefs: z.array(contextBrokerEvidenceRefSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
+    evidenceRefs: z.array(contextBrokerEvidenceRefSchema)
+      .max(MAX_CONTEXT_BROKER_LIST_ITEMS)
+      .refine(
+        (refs) => new Set(refs.map((ref) => ref.refId)).size === refs.length,
+        'duplicate delegated result evidence ref',
+      )
+      .default([]),
     changedRevision: contextBrokerIdSchema.optional(),
     blockers: z.array(
       z.string()

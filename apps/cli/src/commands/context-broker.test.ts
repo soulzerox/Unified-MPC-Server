@@ -834,7 +834,7 @@ describe('parseContextBrokerDelegatedResult', () => {
         sourceFingerprint: 'fp',
       }],
       changedRevision: ' rev_1 ',
-      blockers: ['no force push', ''],
+      blockers: ['no force push', 'retry after fix'],
     }))).toEqual({
       ok: true,
       value: {
@@ -857,7 +857,7 @@ describe('parseContextBrokerDelegatedResult', () => {
           },
         ],
         changedRevision: 'rev_1',
-        blockers: ['no force push', ''],
+        blockers: ['no force push', 'retry after fix'],
       },
     });
     for (const status of ['completed', 'blocked', 'failed']) {
@@ -891,6 +891,8 @@ describe('parseContextBrokerDelegatedResult', () => {
     expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, changedRevision: 1 }))).toMatchObject({ ok: false });
     expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, blockers: 'x' }))).toMatchObject({ ok: false });
     expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, blockers: [1] }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, blockers: [''] }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, blockers: ['   '] }))).toMatchObject({ ok: false });
     expect(parseContextBrokerDelegatedResult(JSON.stringify({ ...base, blockers: ['x'.repeat(4097)] }))).toMatchObject({ ok: false });
     expect(parseContextBrokerDelegatedResult(JSON.stringify({
       ...base, blockers: Array.from({ length: 257 }, () => 'x'),

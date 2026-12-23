@@ -2,6 +2,7 @@ import {
   ContextBrokerValidationError,
   sameEvidenceRef,
   validateContextCapsule,
+  validateEvidenceRef,
   type ContextCapsule,
   type EvidenceRef,
 } from './context-capsule.js';
@@ -171,9 +172,7 @@ function validateContextCandidates(candidates: readonly ContextCandidate[]): voi
     if (candidate.ref === null || typeof candidate.ref !== 'object') {
       throw new ContextBrokerValidationError('candidate ref must be an object');
     }
-    if (typeof candidate.ref.refId !== 'string' || candidate.ref.refId.trim().length === 0) {
-      throw new ContextBrokerValidationError('candidate refId must be non-empty');
-    }
+    validateEvidenceRef(candidate.ref);
     if (!Number.isSafeInteger(candidate.tokenCost) || candidate.tokenCost <= 0) {
       throw new ContextBrokerValidationError(`candidate ${candidate.ref.refId} tokenCost must be a positive safe integer`);
     }

@@ -85,6 +85,7 @@ describe('ContextCapsuleStore (#143 broker lifecycle)', () => {
 
   it('validates on put and enforces the capacity ceiling', () => {
     const store = new ContextCapsuleStore({ maxCapsules: 1 });
+    expect(() => store.put(null as never)).toThrow(/capsule must be an object/);
     expect(() => store.put({ ...parent, tokenBudget: 0 })).toThrow();
     expect(store.size).toBe(0);
     store.put(parent);
@@ -204,6 +205,8 @@ describe('ContextLeaseRegistry (#143 lease pinning)', () => {
 
   it('validates lease shape and enforces the capacity ceiling', () => {
     const registry = new ContextLeaseRegistry({ maxLeases: 1 });
+    expect(() => registry.acquire(null as never)).toThrow(/lease must be an object/);
+    expect(() => registry.acquire(lease('lease-1', { leaseId: 1 as never }))).toThrow(/leaseId must be a string/);
     expect(() => registry.acquire(lease('lease-1', { leaseId: ' ' }))).toThrow(/leaseId/);
     expect(() => registry.acquire(lease('lease-1', { ownerId: '' }))).toThrow(/ownerId/);
     expect(() => registry.acquire(lease('lease-1', { workspaceId: '' }))).toThrow(/workspaceId/);
@@ -322,6 +325,8 @@ describe('ContextLeaseRegistry (#143 lease pinning)', () => {
   });
 
   it('validates leases through the exported helper', () => {
+    expect(() => validateContextLease(null as never)).toThrow(/lease must be an object/);
+    expect(() => validateContextLease(lease('lease-1', { ownerId: 1 as never }))).toThrow(/ownerId must be a string/);
     expect(() => validateContextLease(lease('lease-1'))).not.toThrow();
     expect(() => validateContextLease(lease('lease-1', { expiresAtMs: 999 }))).toThrow(/after acquiredAtMs/);
     expect(() => validateContextLease(lease('lease-1', { capsuleIds: [], evidenceRefIds: ['e1'] }))).not.toThrow();
@@ -411,6 +416,9 @@ describe('planContextReclaim (#132 §13 / #143 pin-aware retention)', () => {
 
   it('refuses malformed candidates and timestamps', () => {
     const registry = new ContextLeaseRegistry();
+    expect(() => planContextReclaim(null as never, registry, 1_000)).toThrow(/candidates must be an object/);
+    expect(() => planContextReclaim({ capsuleIds: [1 as never], evidenceRefIds: [] }, registry, 1_000))
+      .toThrow(/capsuleIds entries must be strings/);
     expect(() => planContextReclaim({ capsuleIds: [' '], evidenceRefIds: [] }, registry, 1_000)).toThrow(/capsuleIds/);
     expect(() => planContextReclaim({ capsuleIds: ['cap-a', 'cap-a'], evidenceRefIds: [] }, registry, 1_000))
       .toThrow(/duplicate/);

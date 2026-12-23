@@ -52,6 +52,8 @@ describe('ContextCapsule (#143 phase 1)', () => {
 
   it('rejects malformed capsules', () => {
     const validChild = deriveChildCapsule(parent, childInput);
+    expect(() => validateContextCapsule(null as never)).toThrow(/capsule must be an object/);
+    expect(() => validateContextCapsule({ ...parent, objective: 1 as never })).toThrow(/objective/);
     expect(() => validateContextCapsule({ ...parent, workspaceId: ' ' })).toThrow();
     expect(() => validateContextCapsule({ ...parent, executionGeneration: -1 })).toThrow();
     expect(() => validateContextCapsule({ ...parent, tokenBudget: 0 })).toThrow();

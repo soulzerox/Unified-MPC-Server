@@ -205,6 +205,9 @@ export interface ContextLeaseRegistryOptions {
 }
 
 export function validateContextLease(lease: ContextLease): ContextLease {
+  if (lease === null || typeof lease !== 'object') {
+    throw new ContextBrokerValidationError('lease must be an object');
+  }
   requireId('leaseId', lease.leaseId);
   requireId('ownerId', lease.ownerId);
   requireId('workspaceId', lease.workspaceId);
@@ -398,6 +401,7 @@ function canonicalLease(lease: ContextLease): string {
 }
 
 function requireId(name: string, value: string): void {
+  if (typeof value !== 'string') throw new ContextBrokerValidationError(`${name} must be a string`);
   if (value.trim().length === 0) throw new ContextBrokerValidationError(`${name} must be non-empty`);
 }
 
@@ -453,6 +457,9 @@ export function planContextReclaim(
   registry: ContextLeaseRegistry,
   nowMs: number,
 ): ContextReclaimPlan {
+  if (candidates === null || typeof candidates !== 'object') {
+    throw new ContextBrokerValidationError('reclaim candidates must be an object');
+  }
   requireTimestamp('nowMs', nowMs);
   requireUniqueIds('capsuleIds', candidates.capsuleIds);
   requireUniqueIds('evidenceRefIds', candidates.evidenceRefIds);

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   ContextBrokerValidationError,
+  MAX_CONTEXT_BROKER_ID_LENGTH,
   MAX_CONTEXT_BROKER_LIST_ITEMS,
+  MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH,
   deriveChildCapsule,
   type ContextCapsule,
   type DeriveChildCapsuleInput,
@@ -108,6 +110,11 @@ describe('ContextCapsuleStore (#143 broker lifecycle)', () => {
     expect(() => store.has(42 as never)).toThrow(/capsuleId must be a string/);
     expect(() => store.remove(null as never)).toThrow(ContextBrokerValidationError);
     expect(() => store.lineage('')).toThrow(/capsuleId must be non-empty/);
+    const tooLongId = 'c'.repeat(MAX_CONTEXT_BROKER_ID_LENGTH + 1);
+    expect(() => store.get(tooLongId)).toThrow(/capsuleId must be at most 512 characters/);
+    expect(() => store.has(tooLongId)).toThrow(/capsuleId must be at most 512 characters/);
+    expect(() => store.remove(tooLongId)).toThrow(/capsuleId must be at most 512 characters/);
+    expect(store.get('c'.repeat(MAX_CONTEXT_BROKER_ID_LENGTH))).toBeUndefined();
     expect(store.size).toBe(0);
     store.put(parent);
     expect(store.size).toBe(1);
@@ -345,6 +352,8 @@ describe('ContextLeaseRegistry (#143 lease pinning)', () => {
     expect(() => registry.pinnedCapsuleIds(-1)).toThrow(/nowMs/);
     expect(() => registry.pinnedCapsuleIds(1_000, ' ')).toThrow(ContextBrokerValidationError);
     expect(() => registry.pinnedEvidenceRefIds(1_000, 42 as never)).toThrow(/workspaceId must be a string/);
+    expect(() => registry.pinnedCapsuleIds(1_000, 'w'.repeat(MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH + 1)))
+      .toThrow(/workspaceId must be at most 128 characters/);
   });
 
   it('validates leases through the exported helper', () => {
@@ -353,6 +362,20 @@ describe('ContextLeaseRegistry (#143 lease pinning)', () => {
     expect(() => validateContextLease(lease('lease-1'))).not.toThrow();
     expect(() => validateContextLease(lease('lease-1', { expiresAtMs: 999 }))).toThrow(/after acquiredAtMs/);
     expect(() => validateContextLease(lease('lease-1', { capsuleIds: [], evidenceRefIds: ['e1'] }))).not.toThrow();
+    const tooLongId = 'x'.repeat(MAX_CONTEXT_BROKER_ID_LENGTH + 1);
+    expect(() => validateContextLease(lease(tooLongId))).toThrow(/leaseId must be at most 512 characters/);
+    expect(() => validateContextLease(lease('lease-1', { ownerId: tooLongId })))
+      .toThrow(/ownerId must be at most 512 characters/);
+    expect(() => validateContextLease(lease('lease-1', { capsuleIds: [tooLongId] })))
+      .toThrow(/capsuleIds entry must be at most 512 characters/);
+    const tooLongWorkspace = 'w'.repeat(MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH + 1);
+    expect(() => validateContextLease(lease('lease-1', { workspaceId: tooLongWorkspace })))
+      .toThrow(/workspaceId must be at most 128 characters/);
+    expect(() => validateContextLease(lease('lease-1', {
+      workspaceId: 'w'.repeat(MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH),
+    }))).not.toThrow();
+    expect(() => new ContextLeaseRegistry().acquire(lease('lease-1', { ownerId: tooLongId })))
+      .toThrow(/ownerId must be at most 512 characters/);
   });
 });
 
@@ -534,6 +557,26 @@ describe('reclaimContextCapsules (#143 pin-aware capsule reclaim)', () => {
       .toThrow(ContextBrokerValidationError);
     expect(() => reclaimContextCapsules(store, [] as never, registry, 1_000))
       .toThrow(/candidates must be an object/);
+    const tooLongId = 'c'.repeat(MAX_CONTEXT_BROKER_ID_LENGTH + 1);
+    expect(() => reclaimContextCapsules(store, { capsuleIds: [tooLongId], evidenceRefIds: [] }, registry, 1_000))
+      .toThrow(/capsuleIds entry must be at most 512 characters/);
+    const tooLongWorkspace = 'w'.repeat(MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH + 1);
+    expect(() => reclaimContextCapsules(
+      store,
+      { capsuleIds: ['cap-a'], evidenceRefIds: [], workspaceId: tooLongWorkspace },
+      registry,
+      1_000,
+    )).toThrow(/workspaceId must be at most 128 characters/);
+    expect(reclaimContextCapsules(
+      store,
+      {
+        capsuleIds: ['c'.repeat(MAX_CONTEXT_BROKER_ID_LENGTH)],
+        evidenceRefIds: [],
+        workspaceId: 'w'.repeat(MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH),
+      },
+      registry,
+      1_000,
+    ).plan.reclaimableCapsuleIds).toEqual(['c'.repeat(MAX_CONTEXT_BROKER_ID_LENGTH)]);
     expect(store.size).toBe(1);
   });
 });

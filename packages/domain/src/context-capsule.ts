@@ -22,6 +22,15 @@ export type ContextAuthorityAction =
 export type EvidenceRefKind =
   | 'structural' | 'semantic' | 'diff' | 'test' | 'build' | 'doc' | 'decision' | 'checkpoint';
 
+export const CONTEXT_AUTHORITY_ACTIONS: ReadonlySet<string> = new Set([
+  'read', 'edit', 'execute', 'network', 'install', 'uninstall',
+  'publish', 'merge', 'delete', 'use_secret',
+]);
+
+export const EVIDENCE_REF_KINDS: ReadonlySet<string> = new Set([
+  'structural', 'semantic', 'diff', 'test', 'build', 'doc', 'decision', 'checkpoint',
+]);
+
 /** Reference only — deliberately no content/text field; source lives in the shared evidence store. */
 export interface EvidenceRef {
   readonly refId: string;
@@ -127,12 +136,30 @@ export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule 
     requireId('parentCapsuleId', capsule.parentCapsuleId);
   }
   if (!capsule.objective.trim()) throw new ContextBrokerValidationError('objective must be non-empty');
+  if (!Array.isArray(capsule.constraints)) throw new ContextBrokerValidationError('constraints must be an array');
+  for (const constraint of capsule.constraints) {
+    if (typeof constraint !== 'string' || constraint.trim().length === 0) {
+      throw new ContextBrokerValidationError('constraints entries must be non-empty strings');
+    }
+  }
+  if (!Array.isArray(capsule.authorityActions)) {
+    throw new ContextBrokerValidationError('authorityActions must be an array');
+  }
+  for (const action of capsule.authorityActions) {
+    if (!CONTEXT_AUTHORITY_ACTIONS.has(action)) {
+      throw new ContextBrokerValidationError(`unsupported authority action: ${String(action)}`);
+    }
+  }
   if (!Number.isInteger(capsule.tokenBudget) || capsule.tokenBudget <= 0) {
     throw new ContextBrokerValidationError('tokenBudget must be a positive integer');
   }
+  if (!Array.isArray(capsule.evidenceRefs)) throw new ContextBrokerValidationError('evidenceRefs must be an array');
   const seen = new Set<string>();
   for (const ref of capsule.evidenceRefs) {
     requireId('evidence refId', ref.refId);
+    if (!EVIDENCE_REF_KINDS.has(ref.kind)) {
+      throw new ContextBrokerValidationError(`unsupported evidence kind: ${String(ref.kind)}`);
+    }
     requireId('evidence workspaceId', ref.workspaceId);
     requireId('evidence sourceFingerprint', ref.sourceFingerprint);
     if (seen.has(ref.refId)) throw new ContextBrokerValidationError(`duplicate evidence ref: ${ref.refId}`);

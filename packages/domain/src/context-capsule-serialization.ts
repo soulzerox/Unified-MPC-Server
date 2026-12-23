@@ -1,4 +1,6 @@
 import {
+  CONTEXT_AUTHORITY_ACTIONS,
+  EVIDENCE_REF_KINDS,
   validateContextCapsule,
   validateDelegatedLineage,
   type ContextAudience,
@@ -47,13 +49,6 @@ import {
  */
 
 const AUDIENCES: ReadonlySet<string> = new Set(['primary', 'delegated']);
-const ACTIONS: ReadonlySet<string> = new Set([
-  'read', 'edit', 'execute', 'network', 'install', 'uninstall',
-  'publish', 'merge', 'delete', 'use_secret',
-]);
-const REF_KINDS: ReadonlySet<string> = new Set([
-  'structural', 'semantic', 'diff', 'test', 'build', 'doc', 'decision', 'checkpoint',
-]);
 const CAPSULE_KEYS: ReadonlySet<string> = new Set([
   'capsuleId', 'schemaVersion', 'audience', 'projectId', 'workspaceId', 'goalId',
   'executionGeneration', 'delegationId', 'parentCapsuleId', 'delegationDepth',
@@ -306,7 +301,7 @@ function parseCapsuleRecord(value: unknown): ContextCapsule {
   const constraints = record['constraints'].map((entry) => requireString('constraints entry', entry));
   if (!Array.isArray(record['authorityActions'])) throw new TypeError('authorityActions must be an array');
   const authorityActions = record['authorityActions'].map(
-    (entry) => requireStringEnum('authorityActions entry', entry, ACTIONS) as ContextAuthorityAction,
+    (entry) => requireStringEnum('authorityActions entry', entry, CONTEXT_AUTHORITY_ACTIONS) as ContextAuthorityAction,
   );
   if (!Array.isArray(record['evidenceRefs'])) throw new TypeError('evidenceRefs must be an array');
   const evidenceRefs = record['evidenceRefs'].map(parseRefRecord);
@@ -338,7 +333,7 @@ function parseRefRecord(value: unknown): EvidenceRef {
   requireExactKeys(record, REF_KEYS, 'evidence ref');
   return {
     refId: requireString('evidence refId', record['refId']),
-    kind: requireStringEnum('evidence kind', record['kind'], REF_KINDS) as EvidenceRefKind,
+    kind: requireStringEnum('evidence kind', record['kind'], EVIDENCE_REF_KINDS) as EvidenceRefKind,
     workspaceId: requireString('evidence workspaceId', record['workspaceId']),
     sourceFingerprint: requireString('evidence sourceFingerprint', record['sourceFingerprint']),
     ...(record['restricted'] !== undefined

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   type WorkspaceAdmissionReceipt,
   GOAL_RUNTIME_CONTRACT_VERSION,
+  MAX_CONTEXT_BROKER_ID_LENGTH,
+  MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH,
   type AppendGoalRuntimeEventRequest,
   ContextBroker,
   type ContextCapsule,
@@ -1766,6 +1768,50 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
     expect(() => service.selectEvidence(' ', ' ', null as never)).toThrow(/workspaceId/);
     expect(() => service.freshEvidence(' ', ' ', null as never)).toThrow(/workspaceId/);
     expect(() => service.lineage(' ', ' ')).toThrow(/workspaceId/);
+
+    const tooLongWorkspace = 'w'.repeat(MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH + 1);
+    const tooLongId = 'c'.repeat(MAX_CONTEXT_BROKER_ID_LENGTH + 1);
+    const callsBeforeBounds = loadCalls;
+    expect(() => service.load(tooLongWorkspace)).toThrow(/workspaceId must be at most 128 characters/);
+    expect(() => service.putCapsule(tooLongWorkspace, parent)).toThrow(/workspaceId must be at most 128 characters/);
+    expect(() => service.delegate(tooLongWorkspace, 'cap-parent', {
+      capsuleId: 'cap-child',
+      delegationId: 'del-1',
+      objective: 'review',
+      authorityActions: ['read'],
+      evidenceRefIds: [],
+      tokenBudget: 1,
+    })).toThrow(/workspaceId must be at most 128 characters/);
+    expect(() => service.delegate('ws-1', tooLongId, {
+      capsuleId: 'cap-child',
+      delegationId: 'del-1',
+      objective: 'review',
+      authorityActions: ['read'],
+      evidenceRefIds: [],
+      tokenBudget: 1,
+    })).toThrow(/parentCapsuleId must be at most 512 characters/);
+    expect(() => service.completeDelegation('ws-1', 'cap-parent', tooLongId, {
+      delegationId: 'del-1', status: 'completed', summary: 'done', evidenceRefs: [], blockers: [],
+    }, 'owner')).toThrow(/childCapsuleId must be at most 512 characters/);
+    expect(() => service.completeDelegation('ws-1', 'cap-parent', 'cap-child', {
+      delegationId: 'del-1', status: 'completed', summary: 'done', evidenceRefs: [], blockers: [],
+    }, tooLongId)).toThrow(/ownerId must be at most 512 characters/);
+    expect(() => service.acquireLease(tooLongWorkspace, lease)).toThrow(/workspaceId must be at most 128 characters/);
+    expect(() => service.renewLease('ws-1', tooLongId, 'owner', 2_000, 1_000))
+      .toThrow(/leaseId must be at most 512 characters/);
+    expect(() => service.renewLease('ws-1', 'lease-1', tooLongId, 2_000, 1_000))
+      .toThrow(/ownerId must be at most 512 characters/);
+    expect(() => service.releaseLease('ws-1', tooLongId, 'owner'))
+      .toThrow(/leaseId must be at most 512 characters/);
+    expect(() => service.releaseLeasesByOwner('ws-1', tooLongId))
+      .toThrow(/ownerId must be at most 512 characters/);
+    expect(() => service.reclaim(tooLongWorkspace, { capsuleIds: [], evidenceRefIds: [] }, 1_000))
+      .toThrow(/workspaceId must be at most 128 characters/);
+    expect(() => service.selectEvidence('ws-1', tooLongId, [])).toThrow(/capsuleId must be at most 512 characters/);
+    expect(() => service.freshEvidence('ws-1', tooLongId, new Map())).toThrow(/capsuleId must be at most 512 characters/);
+    expect(() => service.lineage('ws-1', tooLongId)).toThrow(/capsuleId must be at most 512 characters/);
+    expect(service.load('w'.repeat(MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH))).toBeNull();
+    expect(loadCalls - callsBeforeBounds).toBe(1);
 
     expect(() => service.delegate('ws-1', ' ', {
       capsuleId: 'cap-child',

@@ -1,5 +1,6 @@
 import {
   validateContextCapsule,
+  validateDelegatedLineage,
   type ContextAudience,
   type ContextAuthorityAction,
   type ContextCapsule,
@@ -73,6 +74,7 @@ export function parseContextCapsule(text: string): ContextCapsule {
 }
 
 export function serializeContextCapsuleStore(store: ContextCapsuleStore): string {
+  assertStoredLineage(store);
   const capsules = store.list().map((capsule) => parseCapsuleRecord(toRecord(capsule)));
   return JSON.stringify({ schemaVersion: 1, capsules });
 }
@@ -108,7 +110,22 @@ function rebuildCapsuleStore(
     seen.add(capsule.capsuleId);
     store.put(capsule);
   }
+  assertStoredLineage(store);
   return store;
+}
+
+/**
+ * A restored/serialized store may omit an ancestor (reclaim or an external
+ * root boundary), but whenever both a delegated capsule and its named parent
+ * are present the child must still be a valid narrowing derivation.
+ */
+function assertStoredLineage(store: ContextCapsuleStore): void {
+  for (const capsule of store.list()) {
+    if (capsule.audience !== 'delegated' || capsule.parentCapsuleId === undefined) continue;
+    const parent = store.get(capsule.parentCapsuleId);
+    if (parent === undefined) continue;
+    validateDelegatedLineage(parent, capsule);
+  }
 }
 
 function storeCapacity(options: ContextCapsuleStoreOptions): number {
@@ -173,6 +190,7 @@ export interface ContextBrokerSnapshotOptions {
  * would refuse.
  */
 export function serializeContextBrokerSnapshot(snapshot: ContextBrokerSnapshot): string {
+  assertStoredLineage(snapshot.capsules);
   const capsules = snapshot.capsules.list().map((capsule) => parseCapsuleRecord(toRecord(capsule)));
   const leases = snapshot.leases.list().map((lease) => parseLeaseRecord(toLeaseRecord(lease)));
   return JSON.stringify({ schemaVersion: 1, capsules, leases });

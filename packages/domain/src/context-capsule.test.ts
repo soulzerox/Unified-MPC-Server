@@ -4,6 +4,7 @@ import {
   freshEvidenceRefs,
   mergeDelegatedResult,
   validateContextCapsule,
+  validateDelegatedLineage,
   MAX_DELEGATION_DEPTH,
   type ContextCapsule,
   type EvidenceRef,
@@ -107,6 +108,27 @@ describe('ContextCapsule (#143 phase 1)', () => {
     }
     expect(current.delegationDepth).toBe(MAX_DELEGATION_DEPTH);
     expect(() => deriveChildCapsule(current, { ...childInput, capsuleId: 'cap-too-deep' })).toThrow();
+  });
+
+  it('rejects delegated capsules whose lineage broadens or misstates the parent', () => {
+    const child = deriveChildCapsule(parent, childInput);
+    expect(() => validateDelegatedLineage(parent, child)).not.toThrow();
+    expect(() => validateDelegatedLineage(parent, parent)).toThrow(/must be delegated/);
+    expect(() => validateDelegatedLineage(parent, { ...child, parentCapsuleId: 'cap-other' })).toThrow(/does not derive/);
+    expect(() => validateDelegatedLineage(parent, { ...child, delegationDepth: 2 })).toThrow(/delegationDepth/);
+    expect(() => validateDelegatedLineage(parent, {
+      ...child, workspaceId: 'ws-2', evidenceRefs: [],
+    })).toThrow(/project and workspace/);
+    expect(() => validateDelegatedLineage(parent, { ...child, goalId: undefined })).toThrow(/goal and executionGeneration/);
+    expect(() => validateDelegatedLineage(parent, { ...child, authorityActions: ['read', 'publish'] }))
+      .toThrow(/broadens parent/);
+    expect(() => validateDelegatedLineage(parent, { ...child, tokenBudget: parent.tokenBudget + 1 }))
+      .toThrow(/tokenBudget/);
+    expect(() => validateDelegatedLineage(parent, { ...child, evidenceRefs: [ref('foreign')] }))
+      .toThrow(/does not match the parent/);
+    expect(() => mergeDelegatedResult(parent, { ...child, authorityActions: ['read', 'publish'] }, {
+      delegationId: 'del-1', status: 'completed', summary: 'x', evidenceRefs: [], blockers: [],
+    })).toThrow(/broadens parent/);
   });
 
   it('drops evidence whose fingerprint no longer matches the current source', () => {

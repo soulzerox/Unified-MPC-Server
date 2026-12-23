@@ -223,6 +223,9 @@ describe('ContextLeaseRegistry (#143 lease pinning)', () => {
     expect(() => registry.acquire(lease('lease-1', { capsuleIds: ['cap-a', ' cap-a '] }))).toThrow(/duplicate/);
     expect(() => registry.acquire(lease('lease-1', { evidenceRefIds: ['e1', 'e1'] }))).toThrow(/duplicate/);
     expect(() => registry.acquire(lease('lease-1', { evidenceRefIds: ['e1', ' e1 '] }))).toThrow(/duplicate/);
+    const tooManyPins = Array.from({ length: 257 }, (_, index) => `pin-${index}`);
+    expect(() => registry.acquire(lease('lease-1', { capsuleIds: tooManyPins }))).toThrow(/at most 256/);
+    expect(() => registry.acquire(lease('lease-1', { evidenceRefIds: tooManyPins }))).toThrow(/at most 256/);
     expect(() => registry.acquire(lease('lease-1', { acquiredAtMs: -1 }))).toThrow(/acquiredAtMs/);
     expect(() => registry.acquire(lease('lease-1', { acquiredAtMs: 1.5 }))).toThrow(/acquiredAtMs/);
     expect(() => registry.acquire(lease('lease-1', { expiresAtMs: 1_000 }))).toThrow(/after acquiredAtMs/);
@@ -519,6 +522,9 @@ describe('reclaimContextCapsules (#143 pin-aware capsule reclaim)', () => {
     const registry = new ContextLeaseRegistry();
     expect(() => reclaimContextCapsules(store, { capsuleIds: ['cap-a', 'cap-a'], evidenceRefIds: [] }, registry, 1_000))
       .toThrow(/duplicate/);
+    const tooManyCandidates = Array.from({ length: 257 }, (_, index) => `cap-${index}`);
+    expect(() => reclaimContextCapsules(store, { capsuleIds: tooManyCandidates, evidenceRefIds: [] }, registry, 1_000))
+      .toThrow(/at most 256/);
     expect(() => reclaimContextCapsules(store, { capsuleIds: ['cap-a'], evidenceRefIds: [] }, registry, -1))
       .toThrow(/nowMs/);
     expect(() => reclaimContextCapsules(null as never, { capsuleIds: ['cap-a'], evidenceRefIds: [] }, registry, 1_000))

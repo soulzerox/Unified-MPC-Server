@@ -219,6 +219,9 @@ describe('context broker capsule lifecycle tools', () => {
     };
     expect(tool.parse({ workspaceId, lease: { ...lease, capsuleIds: ['cap-1', 'cap-1'] } })).toMatchObject({ ok: false });
     expect(tool.parse({ workspaceId, lease: { ...lease, evidenceRefIds: ['ev-1', 'ev-1'] } })).toMatchObject({ ok: false });
+    const tooManyPins = Array.from({ length: 257 }, (_, index) => `pin-${index}`);
+    expect(tool.parse({ workspaceId, lease: { ...lease, capsuleIds: tooManyPins } })).toMatchObject({ ok: false });
+    expect(tool.parse({ workspaceId, lease: { ...lease, evidenceRefIds: tooManyPins } })).toMatchObject({ ok: false });
     expect(tool.parse({
       workspaceId,
       lease: { ...lease, capsuleIds: ['cap-1', 'cap-2'], evidenceRefIds: ['ev-1', 'ev-2'] },

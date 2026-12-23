@@ -305,6 +305,7 @@ export const workspaceFullScanSchema = z.object({
 export const workspaceFullScanContinueSchema = workspaceContextContinueSchema;
 export const workspaceSnapshotSchema = workspaceInfoSchema;
 export const contextBrokerSnapshotSchema = workspaceInfoSchema;
+const MAX_CONTEXT_BROKER_LIST_ITEMS = 256;
 const contextBrokerIdSchema = z.string().trim().min(1).max(512);
 const contextBrokerTimestampSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const contextBrokerLeaseSchema = z.object({
@@ -313,9 +314,11 @@ const contextBrokerLeaseSchema = z.object({
   acquiredAtMs: contextBrokerTimestampSchema,
   expiresAtMs: contextBrokerTimestampSchema.optional(),
   capsuleIds: z.array(contextBrokerIdSchema)
+    .max(MAX_CONTEXT_BROKER_LIST_ITEMS)
     .refine((ids) => new Set(ids).size === ids.length, 'duplicate capsule pin ids')
     .default([]),
   evidenceRefIds: z.array(contextBrokerIdSchema)
+    .max(MAX_CONTEXT_BROKER_LIST_ITEMS)
     .refine((ids) => new Set(ids).size === ids.length, 'duplicate evidence pin ids')
     .default([]),
 }).strict().refine(
@@ -341,7 +344,6 @@ export const contextBrokerReleaseLeasesByOwnerSchema = z.object({
   workspaceId: workspaceIdSchema,
   ownerId: contextBrokerIdSchema,
 }).strict();
-const MAX_CONTEXT_BROKER_LIST_ITEMS = 256;
 export const contextBrokerReclaimSchema = z.object({
   workspaceId: workspaceIdSchema,
   capsuleIds: z.array(contextBrokerIdSchema)

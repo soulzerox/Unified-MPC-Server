@@ -233,6 +233,10 @@ export function validateContextLease(lease: ContextLease): ContextLease {
 
 /** Expired means `expiresAtMs <= nowMs`; a lease without expiry stays active until released. */
 export function isContextLeaseActive(lease: ContextLease, nowMs: number): boolean {
+  if (lease === null || typeof lease !== 'object') {
+    throw new ContextBrokerValidationError('lease must be an object');
+  }
+  requireTimestamp('nowMs', nowMs);
   return lease.expiresAtMs === undefined || lease.expiresAtMs > nowMs;
 }
 

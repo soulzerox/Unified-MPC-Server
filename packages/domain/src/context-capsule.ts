@@ -308,6 +308,13 @@ export function freshEvidenceRefs(
   capsule: ContextCapsule,
   currentFingerprintByRefId: ReadonlyMap<string, string>,
 ): readonly EvidenceRef[] {
+  if (
+    currentFingerprintByRefId === null
+    || typeof currentFingerprintByRefId !== 'object'
+    || typeof currentFingerprintByRefId.get !== 'function'
+  ) {
+    throw new ContextBrokerValidationError('currentFingerprintByRefId must be a map');
+  }
   return capsule.evidenceRefs.filter((ref) => currentFingerprintByRefId.get(ref.refId) === ref.sourceFingerprint);
 }
 

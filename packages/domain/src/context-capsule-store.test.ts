@@ -135,6 +135,13 @@ describe('ContextCapsuleStore (#143 broker lifecycle)', () => {
     expect(store.lineage('missing')).toBeUndefined();
   });
 
+  it('refuses lineage containing forged parent-child narrowing', () => {
+    const store = new ContextCapsuleStore();
+    store.put(parent);
+    store.put({ ...childOf('cap-forged'), authorityActions: ['read', 'publish'] });
+    expect(() => store.lineage('cap-forged')).toThrow(/broadens parent/);
+  });
+
   it('refuses cyclic lineage instead of looping', () => {
     const store = new ContextCapsuleStore();
     const a: ContextCapsule = {

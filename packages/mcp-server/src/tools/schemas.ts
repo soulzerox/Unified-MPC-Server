@@ -404,7 +404,11 @@ export const contextBrokerCompleteDelegationSchema = z.object({
     summary: z.string().trim().min(1).max(MAX_CONTEXT_BROKER_TEXT_LENGTH),
     evidenceRefs: z.array(contextBrokerEvidenceRefSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
     changedRevision: contextBrokerIdSchema.optional(),
-    blockers: z.array(z.string().max(MAX_CONTEXT_BROKER_TEXT_LENGTH)).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
+    blockers: z.array(
+      z.string()
+        .max(MAX_CONTEXT_BROKER_TEXT_LENGTH)
+        .refine((value) => value.trim().length > 0, { message: 'blockers must be non-empty strings' }),
+    ).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
   }).strict(),
 }).strict();
 export const contextBrokerSelectEvidenceSchema = z.object({

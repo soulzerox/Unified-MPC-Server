@@ -1998,7 +1998,7 @@ released leases 1
   `status`, `summary`, optional `evidenceRefs`, optional `changedRevision` and
   optional `blockers`. Unknown keys refuse.
 - `status` is `completed|blocked|failed`; `summary` is trimmed to 1–4096
-  characters; `blockers` is at most 256 strings of at most 4096 characters;
+  characters; `blockers` is at most 256 non-empty strings of at most 4096 characters;
   `evidenceRefs` is at most 256 strict objects with `refId`, `kind`,
   `workspaceId`, `sourceFingerprint` and optional boolean `restricted`; `kind`
   is one of `structural|semantic|diff|test|build|doc|decision|checkpoint`;

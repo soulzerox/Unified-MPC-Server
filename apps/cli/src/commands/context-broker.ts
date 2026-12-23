@@ -1149,8 +1149,12 @@ export function parseContextBrokerDelegatedResult(text: string): Result<Delegate
       return invalid('blockers must be an array of at most 256 strings');
     }
     for (const blocker of record.blockers) {
-      if (typeof blocker !== 'string' || blocker.length > MAX_CONTEXT_BROKER_TEXT_LENGTH) {
-        return invalid('blockers must be strings of at most 4096 characters');
+      if (
+        typeof blocker !== 'string'
+        || blocker.length > MAX_CONTEXT_BROKER_TEXT_LENGTH
+        || blocker.trim().length === 0
+      ) {
+        return invalid('blockers must be non-empty strings of at most 4096 characters');
       }
       blockers.push(blocker);
     }

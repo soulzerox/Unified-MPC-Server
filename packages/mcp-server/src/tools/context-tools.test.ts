@@ -152,6 +152,28 @@ describe('context broker capsule lifecycle tools', () => {
     })).toMatchObject({ ok: false });
   });
 
+  it('rejects blank delegated result blockers at schema validation', () => {
+    const registry = registryFor(createRuntimeSuccessServices([]));
+    const tool = registry.listAll().find((candidate) => candidate.name === 'context_broker_complete_delegation');
+    expect(tool).toBeDefined();
+    if (tool === undefined) return;
+    const input = {
+      workspaceId,
+      parentCapsuleId: 'cap-1',
+      childCapsuleId: 'cap-2',
+      ownerId: 'owner-1',
+      result: {
+        delegationId: 'del-1',
+        status: 'completed',
+        summary: 'done',
+        evidenceRefs: [],
+        blockers: ['   '],
+      },
+    };
+    expect(tool.parse(input)).toMatchObject({ ok: false });
+    expect(tool.parse({ ...input, result: { ...input.result, blockers: ['retry after fix'] } })).toMatchObject({ ok: true });
+  });
+
   it('returns INVALID_INPUT for conflicting capsule content and broadening delegation', async () => {
     const services = createRuntimeSuccessServices([]);
     const registry = registryFor(services);

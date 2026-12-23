@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import {
   ContextBrokerValidationError,
+  ContextCapsuleStore,
+  ContextLeaseRegistry,
   GOAL_RUNTIME_CONTRACT_VERSION,
   projectGoalRuntimeEvent,
   type ContextBroker,
@@ -1389,7 +1391,20 @@ export class ContextBrokerService {
   public constructor(
     private readonly persistence: ContextBrokerPersistence,
     private readonly options: ContextBrokerSnapshotOptions = {},
-  ) {}
+  ) {
+    if (
+      !isRecord(persistence)
+      || typeof persistence.load !== 'function'
+      || typeof persistence.mutate !== 'function'
+    ) {
+      throw new ContextBrokerValidationError('context broker persistence must provide load and mutate');
+    }
+    if (!isRecord(options)) {
+      throw new ContextBrokerValidationError('context broker snapshot options must be an object');
+    }
+    if (options.capsules !== undefined) new ContextCapsuleStore(options.capsules);
+    if (options.leases !== undefined) new ContextLeaseRegistry(options.leases);
+  }
 
   public load(workspaceId: string): ContextBroker | null {
     requireBrokerText('workspaceId', workspaceId);

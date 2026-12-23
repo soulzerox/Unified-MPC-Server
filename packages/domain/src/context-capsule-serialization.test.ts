@@ -157,6 +157,31 @@ describe('context capsule serialization (#143 restart rebuild)', () => {
     expect(() => parseContextCapsuleStore(serializeContextCapsuleStore(two), { maxCapsules: 1 })).toThrow();
   });
 
+  it('refuses tampered delegated lineage in stores and snapshots', () => {
+    const validStore = new ContextCapsuleStore();
+    validStore.put(parent);
+    validStore.put(child);
+    const tamperedStore = new ContextCapsuleStore();
+    tamperedStore.put(parent);
+    tamperedStore.put({ ...child, authorityActions: ['read', 'publish'] });
+    expect(() => serializeContextCapsuleStore(tamperedStore)).toThrow(/broadens parent/);
+    const doc = JSON.parse(serializeContextCapsuleStore(validStore)) as { capsules: Record<string, unknown>[] };
+    const childDoc = doc.capsules.find((entry) => entry['capsuleId'] === 'cap-child');
+    expect(childDoc).toBeDefined();
+    childDoc!['delegationDepth'] = 2;
+    expect(() => parseContextCapsuleStore(JSON.stringify(doc))).toThrow(/delegationDepth/);
+    const snapshot = JSON.parse(serializeContextBrokerSnapshot({
+      capsules: validStore, leases: new ContextLeaseRegistry(),
+    })) as { capsules: Record<string, unknown>[]; leases: unknown[] };
+    const snapshotChild = snapshot.capsules.find((entry) => entry['capsuleId'] === 'cap-child');
+    expect(snapshotChild).toBeDefined();
+    snapshotChild!['authorityActions'] = ['read', 'publish'];
+    expect(() => parseContextBrokerSnapshot(JSON.stringify(snapshot))).toThrow(/broadens parent/);
+    const orphanStore = new ContextCapsuleStore();
+    orphanStore.put(child);
+    expect(() => parseContextCapsuleStore(serializeContextCapsuleStore(orphanStore))).not.toThrow();
+  });
+
   it('serialize refuses invalid capsules instead of emitting drift', () => {
     expect(() => serializeContextCapsule({ ...parent, tokenBudget: 0 })).toThrow();
     expect(() => serializeContextCapsule({ ...parent, audience: 'root' as never })).toThrow();

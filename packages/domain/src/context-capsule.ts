@@ -203,6 +203,47 @@ export function freshEvidenceRefs(
 }
 
 /**
+ * Verifies a delegated capsule actually narrows the parent it names: exact
+ * parent link, next depth, inherited identity/generation, authority/evidence
+ * subsets, and a budget no larger than the parent's. Rejects forged lineage
+ * passed directly to merge-back or restored from a tampered snapshot.
+ */
+export function validateDelegatedLineage(parent: ContextCapsule, child: ContextCapsule): void {
+  validateContextCapsule(parent);
+  validateContextCapsule(child);
+  if (child.audience !== 'delegated') {
+    throw new ContextBrokerValidationError('child capsule must be delegated');
+  }
+  if (child.parentCapsuleId !== parent.capsuleId) {
+    throw new ContextBrokerValidationError('child capsule does not derive from this parent capsule');
+  }
+  if (child.delegationDepth !== parent.delegationDepth + 1) {
+    throw new ContextBrokerValidationError('child delegationDepth must be parent delegationDepth + 1');
+  }
+  if (child.projectId !== parent.projectId || child.workspaceId !== parent.workspaceId) {
+    throw new ContextBrokerValidationError('child capsule must inherit parent project and workspace');
+  }
+  if (child.goalId !== parent.goalId || child.executionGeneration !== parent.executionGeneration) {
+    throw new ContextBrokerValidationError('child capsule must inherit parent goal and executionGeneration');
+  }
+  for (const action of child.authorityActions) {
+    if (!parent.authorityActions.includes(action)) {
+      throw new ContextBrokerValidationError(`child authority broadens parent: ${action} not granted to parent`);
+    }
+  }
+  if (child.tokenBudget > parent.tokenBudget) {
+    throw new ContextBrokerValidationError('child tokenBudget must be <= parent tokenBudget');
+  }
+  const parentById = new Map(parent.evidenceRefs.map((ref) => [ref.refId, ref]));
+  for (const ref of child.evidenceRefs) {
+    const parentRef = parentById.get(ref.refId);
+    if (parentRef === undefined || !sameEvidenceRef(parentRef, ref)) {
+      throw new ContextBrokerValidationError(`child evidence ${ref.refId} does not match the parent capsule`);
+    }
+  }
+}
+
+/**
  * Merges a child's bounded structured result into the parent's evidence set
  * (deduped by refId, parent order preserved, new refs appended in result
  * order). Rejects results addressed to a different delegation, a child capsule
@@ -217,20 +258,9 @@ export function mergeDelegatedResult(
   child: ContextCapsule,
   result: DelegatedResult,
 ): readonly EvidenceRef[] {
-  validateContextCapsule(parent);
-  validateContextCapsule(child);
-  if (child.parentCapsuleId !== parent.capsuleId) {
-    throw new ContextBrokerValidationError('child capsule does not derive from this parent capsule');
-  }
+  validateDelegatedLineage(parent, child);
   if (result.delegationId !== child.delegationId) {
     throw new ContextBrokerValidationError('delegated result delegationId does not match the child capsule');
-  }
-  const parentById = new Map(parent.evidenceRefs.map((ref) => [ref.refId, ref]));
-  for (const ref of child.evidenceRefs) {
-    const parentRef = parentById.get(ref.refId);
-    if (parentRef === undefined || !sameEvidenceRef(parentRef, ref)) {
-      throw new ContextBrokerValidationError(`child evidence ${ref.refId} does not match the parent capsule`);
-    }
   }
   const childById = new Map(child.evidenceRefs.map((ref) => [ref.refId, ref]));
   const merged = [...parent.evidenceRefs];

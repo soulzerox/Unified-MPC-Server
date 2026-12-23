@@ -1636,10 +1636,13 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
       expect(service.load('ws-1')).toBeNull();
       expect(() => service.load(' ')).toThrow(/workspaceId/);
       expect(() => service.putCapsule('ws-1', null as never)).toThrow(/capsule must be an object/);
+      expect(() => service.putCapsule('ws-1', [] as never)).toThrow(/capsule must be an object/);
       expect(() => service.putCapsule('ws-2', parent)).toThrow(/another workspace/);
       expect(() => service.acquireLease('ws-1', null as never)).toThrow(/lease must be an object/);
+      expect(() => service.acquireLease('ws-1', [] as never)).toThrow(/lease must be an object/);
       expect(() => service.acquireLease('ws-2', lease)).toThrow(/another workspace/);
       expect(() => service.reclaim('ws-1', null as never, 1_000)).toThrow(/candidates must be an object/);
+      expect(() => service.reclaim('ws-1', [] as never, 1_000)).toThrow(/candidates must be an object/);
       expect(service.load('ws-2')).toBeNull();
       expect(service.putCapsule('ws-1', parent).capsuleId).toBe('cap-parent');
       expect(() => service.putCapsule('ws-1', {

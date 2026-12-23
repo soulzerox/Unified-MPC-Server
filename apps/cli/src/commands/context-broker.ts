@@ -982,6 +982,9 @@ export function parseContextBrokerDelegateArgs(args: readonly string[]): Result<
       }
       const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_DELEGATE_USAGE);
       if (!parsed.ok) return err(parsed.error);
+      if (evidenceRefIds.includes(parsed.value)) {
+        return err(appError('INVALID_INPUT', `duplicate evidence ref: ${parsed.value}`));
+      }
       evidenceRefIds.push(parsed.value);
       index += 1;
       continue;

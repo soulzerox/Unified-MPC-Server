@@ -703,6 +703,9 @@ describe('parseContextBrokerDelegateArgs', () => {
     expect(parseContextBrokerDelegateArgs([...base, '--evidence-ref'])).toMatchObject({ ok: false });
     expect(parseContextBrokerDelegateArgs([...base, '--evidence-ref', '--json'])).toMatchObject({ ok: false });
     expect(parseContextBrokerDelegateArgs([...base, '--evidence-ref', '  '])).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegateArgs([
+      ...base, '--evidence-ref', 'ev_1', '--evidence-ref', ' ev_1 ',
+    ])).toMatchObject({ ok: false });
     expect(parseContextBrokerDelegateArgs([...base, '--apply'])).toMatchObject({ ok: false });
     expect(parseContextBrokerArgs(['list', '--workspace', WORKSPACE_ID])).toMatchObject({ ok: false });
   });

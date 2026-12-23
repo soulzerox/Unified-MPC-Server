@@ -226,6 +226,12 @@ export function validateDelegatedLineage(parent: ContextCapsule, child: ContextC
   if (child.goalId !== parent.goalId || child.executionGeneration !== parent.executionGeneration) {
     throw new ContextBrokerValidationError('child capsule must inherit parent goal and executionGeneration');
   }
+  if (
+    child.constraints.length !== parent.constraints.length
+    || child.constraints.some((constraint, index) => constraint !== parent.constraints[index])
+  ) {
+    throw new ContextBrokerValidationError('child capsule must inherit parent constraints unchanged');
+  }
   for (const action of child.authorityActions) {
     if (!parent.authorityActions.includes(action)) {
       throw new ContextBrokerValidationError(`child authority broadens parent: ${action} not granted to parent`);

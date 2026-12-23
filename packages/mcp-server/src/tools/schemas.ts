@@ -393,7 +393,13 @@ export const contextBrokerDelegateSchema = z.object({
     delegationId: contextBrokerIdSchema,
     objective: z.string().trim().min(1).max(MAX_CONTEXT_BROKER_TEXT_LENGTH),
     authorityActions: z.array(contextBrokerAuthorityActionSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
-    evidenceRefIds: z.array(contextBrokerIdSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
+    evidenceRefIds: z.array(contextBrokerIdSchema)
+      .max(MAX_CONTEXT_BROKER_LIST_ITEMS)
+      .refine(
+        (refIds) => new Set(refIds).size === refIds.length,
+        'duplicate evidence ref',
+      )
+      .default([]),
     tokenBudget: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   }).strict(),
 }).strict();

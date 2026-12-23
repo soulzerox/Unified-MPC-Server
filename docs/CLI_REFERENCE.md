@@ -1951,7 +1951,8 @@ delegated capsule cap_child delegated objective "Review the failing close gate" 
 
 - `--parent`, `--capsule`, `--delegation`, `--authority` and repeatable
   `--evidence-ref` values are trimmed; ids are 1–512 characters and each list
-  is capped at 256 entries. `--authority` accepts only
+  is capped at 256 entries. `--evidence-ref` values must be unique.
+  `--authority` accepts only
   `read|edit|execute|network|install|uninstall|publish|merge|delete|use_secret`.
 - `--objective` is trimmed to 1–4096 characters; `--token-budget` is a
   canonical positive safe integer.

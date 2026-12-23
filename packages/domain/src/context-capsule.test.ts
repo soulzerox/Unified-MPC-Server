@@ -49,15 +49,31 @@ describe('ContextCapsule (#143 phase 1)', () => {
   });
 
   it('rejects malformed capsules', () => {
+    const validChild = deriveChildCapsule(parent, childInput);
     expect(() => validateContextCapsule({ ...parent, workspaceId: ' ' })).toThrow();
     expect(() => validateContextCapsule({ ...parent, executionGeneration: -1 })).toThrow();
     expect(() => validateContextCapsule({ ...parent, tokenBudget: 0 })).toThrow();
     expect(() => validateContextCapsule({ ...parent, evidenceRefs: [ref('e1'), ref('e1')] })).toThrow();
     expect(() => validateContextCapsule({ ...parent, evidenceRefs: [ref('e9', { workspaceId: 'ws-2' })] })).toThrow();
+    expect(() => validateContextCapsule({ ...parent, audience: 'root' as never })).toThrow(/audience/);
     // A delegated capsule must never carry restricted evidence by default.
     expect(() => validateContextCapsule({
-      ...parent, audience: 'delegated', evidenceRefs: [ref('e-secret', { kind: 'doc', restricted: true })],
-    })).toThrow();
+      ...validChild, evidenceRefs: [ref('e-secret', { kind: 'doc', restricted: true })],
+    })).toThrow(/restricted/);
+  });
+
+  it('enforces primary and delegated capsule structural invariants', () => {
+    const child = deriveChildCapsule(parent, childInput);
+    expect(() => validateContextCapsule({ ...parent, delegationDepth: 1 })).toThrow(/delegationDepth/);
+    expect(() => validateContextCapsule({ ...parent, delegationId: 'del-1' })).toThrow(/delegationId/);
+    expect(() => validateContextCapsule({ ...parent, parentCapsuleId: 'cap-parent' })).toThrow(/parentCapsuleId/);
+    expect(() => validateContextCapsule({ ...parent, audience: 'delegated' })).toThrow(/delegationDepth/);
+    expect(() => validateContextCapsule({ ...child, delegationDepth: 0 })).toThrow(/delegationDepth/);
+    expect(() => validateContextCapsule({ ...child, delegationDepth: MAX_DELEGATION_DEPTH + 1 })).toThrow(/depth exceeds/);
+    expect(() => validateContextCapsule({ ...child, delegationId: undefined })).toThrow(/delegationId/);
+    expect(() => validateContextCapsule({ ...child, delegationId: ' ' })).toThrow(/delegationId/);
+    expect(() => validateContextCapsule({ ...child, parentCapsuleId: undefined })).toThrow(/parentCapsuleId/);
+    expect(() => validateContextCapsule({ ...child, parentCapsuleId: ' ' })).toThrow(/parentCapsuleId/);
   });
 
   it('derives a child capsule that only narrows authority, evidence, and budget', () => {

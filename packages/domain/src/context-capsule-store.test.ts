@@ -137,8 +137,12 @@ describe('ContextCapsuleStore (#143 broker lifecycle)', () => {
 
   it('refuses cyclic lineage instead of looping', () => {
     const store = new ContextCapsuleStore();
-    const a: ContextCapsule = { ...parent, capsuleId: 'cap-a', parentCapsuleId: 'cap-b' };
-    const b: ContextCapsule = { ...parent, capsuleId: 'cap-b', parentCapsuleId: 'cap-a' };
+    const a: ContextCapsule = {
+      ...parent, capsuleId: 'cap-a', audience: 'delegated', delegationId: 'del-a', parentCapsuleId: 'cap-b', delegationDepth: 1,
+    };
+    const b: ContextCapsule = {
+      ...parent, capsuleId: 'cap-b', audience: 'delegated', delegationId: 'del-b', parentCapsuleId: 'cap-a', delegationDepth: 1,
+    };
     store.put(a);
     store.put(b);
     expect(() => store.lineage('cap-a')).toThrow(/cycle/);

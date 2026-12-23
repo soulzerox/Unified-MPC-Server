@@ -94,8 +94,37 @@ export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule 
   if (!Number.isInteger(capsule.executionGeneration) || capsule.executionGeneration < 0) {
     throw new ContextBrokerValidationError('executionGeneration must be a non-negative integer');
   }
+  if (capsule.audience !== 'primary' && capsule.audience !== 'delegated') {
+    throw new ContextBrokerValidationError(`unsupported capsule audience: ${String(capsule.audience)}`);
+  }
   if (!Number.isInteger(capsule.delegationDepth) || capsule.delegationDepth < 0) {
     throw new ContextBrokerValidationError('delegationDepth must be a non-negative integer');
+  }
+  if (capsule.delegationDepth > MAX_DELEGATION_DEPTH) {
+    throw new ContextBrokerValidationError(`delegation depth exceeds ${MAX_DELEGATION_DEPTH}`);
+  }
+  if (capsule.audience === 'primary') {
+    if (capsule.delegationDepth !== 0) {
+      throw new ContextBrokerValidationError('primary capsule delegationDepth must be 0');
+    }
+    if (capsule.delegationId !== undefined) {
+      throw new ContextBrokerValidationError('primary capsule must not carry delegationId');
+    }
+    if (capsule.parentCapsuleId !== undefined) {
+      throw new ContextBrokerValidationError('primary capsule must not carry parentCapsuleId');
+    }
+  } else {
+    if (capsule.delegationDepth < 1) {
+      throw new ContextBrokerValidationError('delegated capsule delegationDepth must be at least 1');
+    }
+    if (capsule.delegationId === undefined) {
+      throw new ContextBrokerValidationError('delegated capsule must carry delegationId');
+    }
+    requireId('delegationId', capsule.delegationId);
+    if (capsule.parentCapsuleId === undefined) {
+      throw new ContextBrokerValidationError('delegated capsule must carry parentCapsuleId');
+    }
+    requireId('parentCapsuleId', capsule.parentCapsuleId);
   }
   if (!capsule.objective.trim()) throw new ContextBrokerValidationError('objective must be non-empty');
   if (!Number.isInteger(capsule.tokenBudget) || capsule.tokenBudget <= 0) {

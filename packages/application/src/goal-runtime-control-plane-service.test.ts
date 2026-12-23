@@ -1804,7 +1804,21 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
 
     const callsBefore = loadCalls;
     expect(() => service.selectEvidence('ws-1', ' ', [])).toThrow(/capsuleId/);
+    expect(() => service.selectEvidence('ws-1', 'cap-parent', null as never)).toThrow(/candidates must be an array/);
+    expect(() => service.selectEvidence('ws-1', 'cap-parent', [{
+      ref: {
+        refId: 'e1', kind: 'mystery' as never, workspaceId: 'ws-1', sourceFingerprint: 'sha256:e1',
+      },
+      tokenCost: 1,
+      score: 1,
+    }])).toThrow(/evidence kind/);
     expect(() => service.freshEvidence('ws-1', ' ', new Map())).toThrow(/capsuleId/);
+    expect(() => service.freshEvidence('ws-1', 'cap-parent', new Map([[' ', 'sha256:e1']])))
+      .toThrow(/non-empty/);
+    expect(() => service.freshEvidence('ws-1', 'cap-parent', new Map([['e1', ' ']]))).toThrow(/non-empty/);
+    expect(() => service.freshEvidence('ws-1', 'cap-parent', null as never)).toThrow(/must be a map/);
+    expect(() => service.freshEvidence('ws-1', 'cap-parent', new Map(), -1))
+      .toThrow(/non-negative safe integer/);
     expect(() => service.lineage('ws-1', ' ')).toThrow(/capsuleId/);
     expect(loadCalls).toBe(callsBefore);
   });

@@ -4,6 +4,7 @@ import {
   modelAwareTokenBudget,
   selectContextCandidates,
   selectContextCapsuleEvidence,
+  validateContextCandidates,
   type ContextCandidate,
 } from './context-selection.js';
 
@@ -64,6 +65,7 @@ describe('Context selection (#132 phase 1)', () => {
   });
 
   it('rejects malformed budgets and candidates', () => {
+    expect(() => validateContextCandidates(null as never)).toThrow(/candidates must be an array/);
     expect(() => selectContextCandidates(null as never, 10)).toThrow(/candidates must be an array/);
     expect(() => selectContextCandidates([null as never], 10)).toThrow(/candidate must be an object/);
     expect(() => selectContextCandidates([cand('a', 5, 1, { ref: null as never })], 10))

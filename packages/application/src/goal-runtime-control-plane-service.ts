@@ -28,10 +28,12 @@ import {
   type WorkspaceAdmissionDecision,
   type WorkspaceAdmissionProjection,
   type WorkspaceAdmissionReceipt,
+  validateContextCandidates,
   validateContextCapsule,
   validateContextLease,
   validateContextReclaimCandidates,
   validateContextTimestamp,
+  validateCurrentFingerprintMap,
   validateDelegatedResult,
   validateDeriveChildCapsuleInput,
   appError,
@@ -1524,6 +1526,7 @@ export class ContextBrokerService {
     candidates: readonly ContextCandidate[],
   ): ContextSelectionReceipt {
     requireBrokerText('capsuleId', capsuleId);
+    validateContextCandidates(candidates);
     const broker = this.load(workspaceId);
     if (broker === null) throw new ContextBrokerValidationError(`context broker for workspace ${workspaceId} is not persisted`);
     return broker.selectEvidence(capsuleId, candidates);
@@ -1536,6 +1539,7 @@ export class ContextBrokerService {
     currentExecutionGeneration?: number,
   ): ContextFreshEvidenceResult {
     requireBrokerText('capsuleId', capsuleId);
+    validateCurrentFingerprintMap(currentFingerprintByRefId, currentExecutionGeneration);
     const broker = this.load(workspaceId);
     if (broker === null) throw new ContextBrokerValidationError(`context broker for workspace ${workspaceId} is not persisted`);
     return broker.freshEvidence(capsuleId, currentFingerprintByRefId, currentExecutionGeneration);

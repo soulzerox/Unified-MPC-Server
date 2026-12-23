@@ -66,6 +66,10 @@ export interface ContextCapsule {
 }
 
 export const MAX_DELEGATION_DEPTH = 4;
+export const MAX_CONTEXT_BROKER_ID_LENGTH = 512;
+export const MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH = 128;
+export const MAX_CONTEXT_BROKER_TEXT_LENGTH = 4_096;
+export const MAX_CONTEXT_BROKER_LIST_ITEMS = 256;
 
 /**
  * Input-validation failure raised by the context broker domain (#143).
@@ -105,7 +109,7 @@ export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule 
   requireId('capsuleId', capsule.capsuleId);
   if (capsule.schemaVersion !== 1) throw new ContextBrokerValidationError('capsule schemaVersion must be 1');
   requireId('projectId', capsule.projectId);
-  requireId('workspaceId', capsule.workspaceId);
+  requireId('workspaceId', capsule.workspaceId, MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH);
   if (capsule.goalId !== undefined) requireId('goalId', capsule.goalId);
   if (!Number.isSafeInteger(capsule.executionGeneration) || capsule.executionGeneration < 0) {
     throw new ContextBrokerValidationError('executionGeneration must be a non-negative safe integer');
@@ -142,19 +146,18 @@ export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule 
     }
     requireId('parentCapsuleId', capsule.parentCapsuleId);
   }
-  if (typeof capsule.objective !== 'string' || !capsule.objective.trim()) {
-    throw new ContextBrokerValidationError('objective must be non-empty');
-  }
-  if (!Array.isArray(capsule.constraints)) throw new ContextBrokerValidationError('constraints must be an array');
-  for (const constraint of capsule.constraints) {
+  requireBoundedText('objective', capsule.objective);
+  const constraints = requireList('constraints', capsule.constraints);
+  for (const constraint of constraints) {
     if (typeof constraint !== 'string' || constraint.trim().length === 0) {
       throw new ContextBrokerValidationError('constraints entries must be non-empty strings');
     }
+    if (constraint.length > MAX_CONTEXT_BROKER_TEXT_LENGTH) {
+      throw new ContextBrokerValidationError(`constraints entries must be at most ${MAX_CONTEXT_BROKER_TEXT_LENGTH} characters`);
+    }
   }
-  if (!Array.isArray(capsule.authorityActions)) {
-    throw new ContextBrokerValidationError('authorityActions must be an array');
-  }
-  for (const action of capsule.authorityActions) {
+  const authorityActions = requireList('authorityActions', capsule.authorityActions);
+  for (const action of authorityActions) {
     if (!CONTEXT_AUTHORITY_ACTIONS.has(action)) {
       throw new ContextBrokerValidationError(`unsupported authority action: ${String(action)}`);
     }
@@ -162,9 +165,9 @@ export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule 
   if (!Number.isSafeInteger(capsule.tokenBudget) || capsule.tokenBudget <= 0) {
     throw new ContextBrokerValidationError('tokenBudget must be a positive safe integer');
   }
-  if (!Array.isArray(capsule.evidenceRefs)) throw new ContextBrokerValidationError('evidenceRefs must be an array');
+  const evidenceRefs = requireList('evidenceRefs', capsule.evidenceRefs);
   const seen = new Set<string>();
-  for (const ref of capsule.evidenceRefs) {
+  for (const ref of evidenceRefs) {
     validateEvidenceRef(ref);
     const refId = ref.refId.trim();
     if (seen.has(refId)) throw new ContextBrokerValidationError(`duplicate evidence ref: ${refId}`);
@@ -193,23 +196,20 @@ export function validateDelegatedResult(result: DelegatedResult): DelegatedResul
   if (!CONTEXT_DELEGATED_RESULT_STATUSES.has(result.status)) {
     throw new ContextBrokerValidationError(`unsupported delegated result status: ${String(result.status)}`);
   }
-  if (typeof result.summary !== 'string' || result.summary.trim().length === 0) {
-    throw new ContextBrokerValidationError('delegated result summary must be non-empty');
-  }
+  requireBoundedText('delegated result summary', result.summary);
   if (result.changedRevision !== undefined) requireId('changedRevision', result.changedRevision);
-  if (!Array.isArray(result.blockers)) {
-    throw new ContextBrokerValidationError('delegated result blockers must be an array');
-  }
-  for (const blocker of result.blockers) {
+  const blockers = requireList('delegated result blockers', result.blockers);
+  for (const blocker of blockers) {
     if (typeof blocker !== 'string' || blocker.trim().length === 0) {
       throw new ContextBrokerValidationError('delegated result blockers must be non-empty strings');
     }
+    if (blocker.length > MAX_CONTEXT_BROKER_TEXT_LENGTH) {
+      throw new ContextBrokerValidationError(`delegated result blockers must be at most ${MAX_CONTEXT_BROKER_TEXT_LENGTH} characters`);
+    }
   }
-  if (!Array.isArray(result.evidenceRefs)) {
-    throw new ContextBrokerValidationError('delegated result evidenceRefs must be an array');
-  }
+  const evidenceRefs = requireList('delegated result evidenceRefs', result.evidenceRefs);
   const seen = new Set<string>();
-  for (const ref of result.evidenceRefs) {
+  for (const ref of evidenceRefs) {
     validateEvidenceRef(ref);
     const refId = ref.refId.trim();
     if (seen.has(refId)) {
@@ -228,7 +228,7 @@ export function validateEvidenceRef(ref: EvidenceRef): void {
   if (!EVIDENCE_REF_KINDS.has(ref.kind)) {
     throw new ContextBrokerValidationError(`unsupported evidence kind: ${String(ref.kind)}`);
   }
-  requireId('evidence workspaceId', ref.workspaceId);
+  requireId('evidence workspaceId', ref.workspaceId, MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH);
   requireId('evidence sourceFingerprint', ref.sourceFingerprint);
   if (ref.restricted !== undefined && typeof ref.restricted !== 'boolean') {
     throw new ContextBrokerValidationError('evidence restricted must be a boolean');
@@ -246,24 +246,21 @@ export function validateDeriveChildCapsuleInput(input: DeriveChildCapsuleInput):
   }
   requireId('capsuleId', input.capsuleId);
   requireId('delegationId', input.delegationId);
-  if (typeof input.objective !== 'string' || input.objective.trim().length === 0) {
-    throw new ContextBrokerValidationError('objective must be non-empty');
-  }
-  if (!Array.isArray(input.authorityActions)) {
-    throw new ContextBrokerValidationError('authorityActions must be an array');
-  }
-  for (const action of input.authorityActions) {
+  requireBoundedText('objective', input.objective);
+  const authorityActions = requireList('authorityActions', input.authorityActions);
+  for (const action of authorityActions) {
     if (typeof action !== 'string' || !CONTEXT_AUTHORITY_ACTIONS.has(action)) {
       throw new ContextBrokerValidationError(`unsupported authority action: ${String(action)}`);
     }
   }
-  if (!Array.isArray(input.evidenceRefIds)) {
-    throw new ContextBrokerValidationError('evidenceRefIds must be an array');
-  }
+  const evidenceRefIds = requireList('evidenceRefIds', input.evidenceRefIds);
   const seenEvidenceRefIds = new Set<string>();
-  for (const refId of input.evidenceRefIds) {
+  for (const refId of evidenceRefIds) {
     if (typeof refId !== 'string' || refId.trim().length === 0) {
       throw new ContextBrokerValidationError('evidenceRefIds entries must be non-empty strings');
+    }
+    if (refId.length > MAX_CONTEXT_BROKER_ID_LENGTH) {
+      throw new ContextBrokerValidationError(`evidenceRefIds entries must be at most ${MAX_CONTEXT_BROKER_ID_LENGTH} characters`);
     }
     const normalized = refId.trim();
     if (seenEvidenceRefIds.has(normalized)) {
@@ -360,7 +357,12 @@ export function validateCurrentFingerprintMap(
     throw new ContextBrokerValidationError('currentFingerprintByRefId must be a map');
   }
   const seen = new Set<string>();
+  let entryCount = 0;
   for (const [refId, fingerprint] of currentFingerprintByRefId) {
+    entryCount += 1;
+    if (entryCount > MAX_CONTEXT_BROKER_LIST_ITEMS) {
+      throw new ContextBrokerValidationError(`currentFingerprintByRefId must contain at most ${MAX_CONTEXT_BROKER_LIST_ITEMS} entries`);
+    }
     requireId('current fingerprint refId', refId);
     const normalized = refId.trim();
     if (seen.has(normalized)) {
@@ -472,15 +474,38 @@ export function mergeDelegatedResult(
       }
       continue;
     }
+    if (merged.length >= MAX_CONTEXT_BROKER_LIST_ITEMS) {
+      throw new ContextBrokerValidationError(`merged evidence refs must contain at most ${MAX_CONTEXT_BROKER_LIST_ITEMS} entries`);
+    }
     merged.push(ref);
     seen.set(normalizedRefId, ref);
   }
   return merged;
 }
 
-function requireId(name: string, value: string): void {
+function requireId(name: string, value: string, maxLength = MAX_CONTEXT_BROKER_ID_LENGTH): void {
   if (typeof value !== 'string') throw new ContextBrokerValidationError(`${name} must be a string`);
   if (value.trim().length === 0) throw new ContextBrokerValidationError(`${name} must be non-empty`);
+  if (value.length > maxLength) {
+    throw new ContextBrokerValidationError(`${name} must be at most ${maxLength} characters`);
+  }
+}
+
+function requireBoundedText(name: string, value: unknown): void {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new ContextBrokerValidationError(`${name} must be non-empty`);
+  }
+  if (value.length > MAX_CONTEXT_BROKER_TEXT_LENGTH) {
+    throw new ContextBrokerValidationError(`${name} must be at most ${MAX_CONTEXT_BROKER_TEXT_LENGTH} characters`);
+  }
+}
+
+function requireList<T>(name: string, value: readonly T[]): readonly T[] {
+  if (!Array.isArray(value)) throw new ContextBrokerValidationError(`${name} must be an array`);
+  if (value.length > MAX_CONTEXT_BROKER_LIST_ITEMS) {
+    throw new ContextBrokerValidationError(`${name} must contain at most ${MAX_CONTEXT_BROKER_LIST_ITEMS} entries`);
+  }
+  return value;
 }
 
 export function sameEvidenceRef(a: EvidenceRef, b: EvidenceRef): boolean {

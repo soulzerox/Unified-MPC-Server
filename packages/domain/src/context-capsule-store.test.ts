@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ContextBrokerValidationError,
+  MAX_CONTEXT_BROKER_LIST_ITEMS,
   deriveChildCapsule,
   type ContextCapsule,
   type DeriveChildCapsuleInput,
@@ -718,6 +719,12 @@ describe('ContextBroker (#143 broker service wiring)', () => {
       ['foreign', 'sha256:foreign'],
     ]))).toThrow(/not in capsule/);
     expect(() => broker.freshEvidence('cap-parent', new Map([['e1', '   ']]))).toThrow(/non-empty/);
+    expect(() => broker.freshEvidence('cap-parent', new Map(
+      Array.from(
+        { length: MAX_CONTEXT_BROKER_LIST_ITEMS + 1 },
+        (_, index) => [`e-${index}`, `sha256:${index}`],
+      ),
+    ))).toThrow(/at most 256/);
     expect(() => broker.freshEvidence('cap-parent', null as never)).toThrow(ContextBrokerValidationError);
     expect(() => broker.freshEvidence('cap-parent', [] as never)).toThrow(ContextBrokerValidationError);
     expect(() => broker.freshEvidence('cap-parent', {} as never)).toThrow(/currentFingerprintByRefId must be a map/);

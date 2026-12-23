@@ -1,5 +1,6 @@
 import {
   ContextBrokerValidationError,
+  MAX_CONTEXT_BROKER_LIST_ITEMS,
   sameEvidenceRef,
   validateContextCapsule,
   validateEvidenceRef,
@@ -165,6 +166,9 @@ export function selectContextCapsuleEvidence(
 export function validateContextCandidates(candidates: readonly ContextCandidate[]): void {
   if (!Array.isArray(candidates)) {
     throw new ContextBrokerValidationError('candidates must be an array');
+  }
+  if (candidates.length > MAX_CONTEXT_BROKER_LIST_ITEMS) {
+    throw new ContextBrokerValidationError(`candidates must contain at most ${MAX_CONTEXT_BROKER_LIST_ITEMS} entries`);
   }
   for (const candidate of candidates) {
     if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) {

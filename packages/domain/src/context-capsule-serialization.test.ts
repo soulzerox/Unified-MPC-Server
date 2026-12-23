@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ContextBrokerValidationError,
+  MAX_CONTEXT_BROKER_TEXT_LENGTH,
   deriveChildCapsule,
   type ContextCapsule,
   type EvidenceRef,
@@ -143,6 +144,9 @@ describe('context capsule serialization (#143 restart rebuild)', () => {
     const delegatedWithoutParent = JSON.parse(serializeContextCapsule(child)) as Record<string, unknown>;
     delete delegatedWithoutParent['parentCapsuleId'];
     expect(() => parseContextCapsule(JSON.stringify(delegatedWithoutParent))).toThrow(/parentCapsuleId/);
+    const oversizedObjective = JSON.parse(serializeContextCapsule(parent)) as Record<string, unknown>;
+    oversizedObjective['objective'] = 'x'.repeat(MAX_CONTEXT_BROKER_TEXT_LENGTH + 1);
+    expect(() => parseContextCapsule(JSON.stringify(oversizedObjective))).toThrow(/objective/);
   });
 
   it('refuses duplicate capsules and over-capacity rebuilds', () => {

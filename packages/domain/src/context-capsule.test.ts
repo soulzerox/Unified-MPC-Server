@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   ContextBrokerValidationError,
+  MAX_CONTEXT_BROKER_ID_LENGTH,
+  MAX_CONTEXT_BROKER_LIST_ITEMS,
+  MAX_CONTEXT_BROKER_TEXT_LENGTH,
+  MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH,
   deriveChildCapsule,
   freshEvidenceRefs,
   mergeDelegatedResult,
@@ -77,6 +81,33 @@ describe('ContextCapsule (#143 phase 1)', () => {
       .toThrow(/evidence kind/);
     expect(() => validateContextCapsule({ ...parent, constraints: [''] })).toThrow(/constraints/);
     expect(() => validateContextCapsule({ ...parent, constraints: [42 as never] })).toThrow(/constraints/);
+    expect(() => validateContextCapsule({
+      ...parent, objective: 'x'.repeat(MAX_CONTEXT_BROKER_TEXT_LENGTH + 1),
+    })).toThrow(/objective/);
+    expect(() => validateContextCapsule({
+      ...parent, capsuleId: 'c'.repeat(MAX_CONTEXT_BROKER_ID_LENGTH + 1),
+    })).toThrow(/capsuleId/);
+    expect(() => validateContextCapsule({
+      ...parent, workspaceId: 'w'.repeat(MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH + 1),
+    })).toThrow(/workspaceId/);
+    expect(() => validateContextCapsule({
+      ...parent, constraints: ['c'.repeat(MAX_CONTEXT_BROKER_TEXT_LENGTH + 1)],
+    })).toThrow(/constraints/);
+    expect(() => validateContextCapsule({
+      ...parent,
+      constraints: Array.from({ length: MAX_CONTEXT_BROKER_LIST_ITEMS + 1 }, () => 'c'),
+    })).toThrow(/at most 256/);
+    expect(() => validateContextCapsule({
+      ...parent,
+      authorityActions: Array.from({ length: MAX_CONTEXT_BROKER_LIST_ITEMS + 1 }, () => 'read' as const),
+    })).toThrow(/at most 256/);
+    expect(() => validateContextCapsule({
+      ...parent,
+      evidenceRefs: Array.from({ length: MAX_CONTEXT_BROKER_LIST_ITEMS + 1 }, (_, index) => ref(`e-${index}`)),
+    })).toThrow(/at most 256/);
+    expect(() => validateContextCapsule({
+      ...parent, evidenceRefs: [ref('e'.repeat(MAX_CONTEXT_BROKER_ID_LENGTH + 1))],
+    })).toThrow(/evidence refId/);
     // A delegated capsule must never carry restricted evidence by default.
     expect(() => validateContextCapsule({
       ...validChild, evidenceRefs: [ref('e-secret', { kind: 'doc', restricted: true })],
@@ -155,6 +186,20 @@ describe('ContextCapsule (#143 phase 1)', () => {
       .toThrow(/duplicate evidence ref/);
     expect(() => deriveChildCapsule(parent, { ...childInput, evidenceRefIds: ['e1', 'e1', 'e2'] }))
       .toThrow(/duplicate evidence ref/);
+    expect(() => validateDeriveChildCapsuleInput({
+      ...childInput, objective: 'x'.repeat(MAX_CONTEXT_BROKER_TEXT_LENGTH + 1),
+    })).toThrow(/objective/);
+    expect(() => validateDeriveChildCapsuleInput({
+      ...childInput,
+      authorityActions: Array.from({ length: MAX_CONTEXT_BROKER_LIST_ITEMS + 1 }, () => 'read' as const),
+    })).toThrow(/at most 256/);
+    expect(() => validateDeriveChildCapsuleInput({
+      ...childInput,
+      evidenceRefIds: Array.from({ length: MAX_CONTEXT_BROKER_LIST_ITEMS + 1 }, (_, index) => `e-${index}`),
+    })).toThrow(/at most 256/);
+    expect(() => validateDeriveChildCapsuleInput({
+      ...childInput, evidenceRefIds: ['e'.repeat(MAX_CONTEXT_BROKER_ID_LENGTH + 1)],
+    })).toThrow(/at most 512/);
   });
 
   it('caps nested delegation depth', () => {
@@ -306,6 +351,35 @@ describe('ContextCapsule (#143 phase 1)', () => {
     expect(() => mergeDelegatedResult(parent, child, {
       ...base, evidenceRefs: [ref('e-test', { restricted: 'yes' as never })],
     })).toThrow(/restricted must be a boolean/);
+    expect(() => validateDelegatedResult({
+      ...base, summary: 's'.repeat(MAX_CONTEXT_BROKER_TEXT_LENGTH + 1),
+    })).toThrow(/summary/);
+    expect(() => validateDelegatedResult({
+      ...base, blockers: ['b'.repeat(MAX_CONTEXT_BROKER_TEXT_LENGTH + 1)],
+    })).toThrow(/blockers/);
+    expect(() => validateDelegatedResult({
+      ...base,
+      blockers: Array.from({ length: MAX_CONTEXT_BROKER_LIST_ITEMS + 1 }, () => 'b'),
+    })).toThrow(/at most 256/);
+    expect(() => validateDelegatedResult({
+      ...base,
+      evidenceRefs: Array.from({ length: MAX_CONTEXT_BROKER_LIST_ITEMS + 1 }, (_, index) => ref(`e-${index}`)),
+    })).toThrow(/at most 256/);
+  });
+
+  it('caps merged evidence refs at the capsule list bound', () => {
+    const fullParent: ContextCapsule = {
+      ...parent,
+      evidenceRefs: Array.from({ length: MAX_CONTEXT_BROKER_LIST_ITEMS }, (_, index) => ref(`e-${index}`)),
+    };
+    const fullChild = deriveChildCapsule(fullParent, { ...childInput, evidenceRefIds: ['e-0'] });
+    expect(() => mergeDelegatedResult(fullParent, fullChild, {
+      delegationId: 'del-1',
+      status: 'completed',
+      summary: 'done',
+      evidenceRefs: [ref('e-new')],
+      blockers: [],
+    })).toThrow(/merged evidence refs must contain at most 256/);
   });
 
   it('refuses merge-back from a child or result carrying mutated evidence refs', () => {

@@ -64,6 +64,15 @@ describe('Context selection (#132 phase 1)', () => {
   });
 
   it('rejects malformed budgets and candidates', () => {
+    expect(() => selectContextCandidates(null as never, 10)).toThrow(/candidates must be an array/);
+    expect(() => selectContextCandidates([null as never], 10)).toThrow(/candidate must be an object/);
+    expect(() => selectContextCandidates([cand('a', 5, 1, { ref: null as never })], 10))
+      .toThrow(/candidate ref must be an object/);
+    expect(() => selectContextCandidates([cand('a', 5, 1, {
+      ref: { refId: 1 as never, kind: 'structural', workspaceId: 'ws-1', sourceFingerprint: 'sha256:a' },
+    })], 10)).toThrow(/refId must be non-empty/);
+    expect(() => selectContextCandidates([cand('a', 5, 1, { pinned: 'yes' as never })], 10))
+      .toThrow(/pinned must be a boolean/);
     expect(() => selectContextCandidates([], 0)).toThrow();
     expect(() => selectContextCandidates([cand('a', 0, 1)], 10)).toThrow();
     expect(() => selectContextCandidates([cand('a', 5, -1)], 10)).toThrow();
@@ -110,6 +119,7 @@ describe('modelAwareTokenBudget (#143 independent agent budgets)', () => {
   });
 
   it('rejects malformed model profiles and exhausted windows', () => {
+    expect(() => modelAwareTokenBudget(null as never)).toThrow(/budget profile must be an object/);
     expect(() => modelAwareTokenBudget({ modelContextWindowTokens: 0, reservedTokens: 0 })).toThrow();
     expect(() => modelAwareTokenBudget({ modelContextWindowTokens: 1.5, reservedTokens: 0 })).toThrow();
     expect(() => modelAwareTokenBudget({ modelContextWindowTokens: 100, reservedTokens: 100 })).toThrow(/no context window/);
@@ -152,5 +162,9 @@ describe('selectContextCapsuleEvidence (#143 / #132 wiring)', () => {
   it('validates the capsule before selecting', () => {
     expect(() => selectContextCapsuleEvidence(capsule({ tokenBudget: 0 }), [cand('e1', 5, 1)]))
       .toThrow(/tokenBudget/);
+    expect(() => selectContextCapsuleEvidence(capsule(), null as never))
+      .toThrow(/candidates must be an array/);
+    expect(() => selectContextCapsuleEvidence(capsule(), [null as never]))
+      .toThrow(/candidate must be an object/);
   });
 });

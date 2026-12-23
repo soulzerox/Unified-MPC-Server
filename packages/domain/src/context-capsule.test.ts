@@ -254,6 +254,10 @@ describe('ContextCapsule (#143 phase 1)', () => {
       .toThrow(/blockers/);
     expect(() => mergeDelegatedResult(parent, child, { ...base, blockers: [1 as never] }))
       .toThrow(/blockers/);
+    expect(() => mergeDelegatedResult(parent, child, { ...base, blockers: [''] }))
+      .toThrow(/non-empty strings/);
+    expect(() => mergeDelegatedResult(parent, child, { ...base, blockers: ['   '] }))
+      .toThrow(/non-empty strings/);
     expect(() => mergeDelegatedResult(parent, child, {
       ...base, evidenceRefs: [ref('e-test', { kind: 'mystery' as never })],
     })).toThrow(/evidence kind/);

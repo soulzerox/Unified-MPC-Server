@@ -200,8 +200,8 @@ export function validateDelegatedResult(result: DelegatedResult): DelegatedResul
     throw new ContextBrokerValidationError('delegated result blockers must be an array');
   }
   for (const blocker of result.blockers) {
-    if (typeof blocker !== 'string') {
-      throw new ContextBrokerValidationError('delegated result blockers must be strings');
+    if (typeof blocker !== 'string' || blocker.trim().length === 0) {
+      throw new ContextBrokerValidationError('delegated result blockers must be non-empty strings');
     }
   }
   if (!Array.isArray(result.evidenceRefs)) {

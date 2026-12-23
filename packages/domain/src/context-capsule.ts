@@ -31,6 +31,10 @@ export const EVIDENCE_REF_KINDS: ReadonlySet<string> = new Set([
   'structural', 'semantic', 'diff', 'test', 'build', 'doc', 'decision', 'checkpoint',
 ]);
 
+export const CONTEXT_DELEGATED_RESULT_STATUSES: ReadonlySet<string> = new Set([
+  'completed', 'blocked', 'failed',
+]);
+
 /** Reference only — deliberately no content/text field; source lives in the shared evidence store. */
 export interface EvidenceRef {
   readonly refId: string;
@@ -156,12 +160,7 @@ export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule 
   if (!Array.isArray(capsule.evidenceRefs)) throw new ContextBrokerValidationError('evidenceRefs must be an array');
   const seen = new Set<string>();
   for (const ref of capsule.evidenceRefs) {
-    requireId('evidence refId', ref.refId);
-    if (!EVIDENCE_REF_KINDS.has(ref.kind)) {
-      throw new ContextBrokerValidationError(`unsupported evidence kind: ${String(ref.kind)}`);
-    }
-    requireId('evidence workspaceId', ref.workspaceId);
-    requireId('evidence sourceFingerprint', ref.sourceFingerprint);
+    validateEvidenceRef(ref);
     if (seen.has(ref.refId)) throw new ContextBrokerValidationError(`duplicate evidence ref: ${ref.refId}`);
     seen.add(ref.refId);
     if (ref.workspaceId !== capsule.workspaceId) {
@@ -172,6 +171,58 @@ export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule 
     }
   }
   return capsule;
+}
+
+/**
+ * Validates one delegated execution result before merge-back: non-blank
+ * delegation/summary/changedRevision, known status vocabulary, string
+ * blockers, and evidence refs with the same shape/kind/duplicate rules as
+ * capsules. Keeps direct domain callers at parity with the MCP/CLI schemas.
+ */
+export function validateDelegatedResult(result: DelegatedResult): DelegatedResult {
+  requireId('delegationId', result.delegationId);
+  if (!CONTEXT_DELEGATED_RESULT_STATUSES.has(result.status)) {
+    throw new ContextBrokerValidationError(`unsupported delegated result status: ${String(result.status)}`);
+  }
+  if (typeof result.summary !== 'string' || result.summary.trim().length === 0) {
+    throw new ContextBrokerValidationError('delegated result summary must be non-empty');
+  }
+  if (result.changedRevision !== undefined) requireId('changedRevision', result.changedRevision);
+  if (!Array.isArray(result.blockers)) {
+    throw new ContextBrokerValidationError('delegated result blockers must be an array');
+  }
+  for (const blocker of result.blockers) {
+    if (typeof blocker !== 'string') {
+      throw new ContextBrokerValidationError('delegated result blockers must be strings');
+    }
+  }
+  if (!Array.isArray(result.evidenceRefs)) {
+    throw new ContextBrokerValidationError('delegated result evidenceRefs must be an array');
+  }
+  const seen = new Set<string>();
+  for (const ref of result.evidenceRefs) {
+    validateEvidenceRef(ref);
+    if (seen.has(ref.refId)) {
+      throw new ContextBrokerValidationError(`duplicate delegated result evidence ref: ${ref.refId}`);
+    }
+    seen.add(ref.refId);
+  }
+  return result;
+}
+
+function validateEvidenceRef(ref: EvidenceRef): void {
+  if (ref === null || typeof ref !== 'object') {
+    throw new ContextBrokerValidationError('evidence ref must be an object');
+  }
+  requireId('evidence refId', ref.refId);
+  if (!EVIDENCE_REF_KINDS.has(ref.kind)) {
+    throw new ContextBrokerValidationError(`unsupported evidence kind: ${String(ref.kind)}`);
+  }
+  requireId('evidence workspaceId', ref.workspaceId);
+  requireId('evidence sourceFingerprint', ref.sourceFingerprint);
+  if (ref.restricted !== undefined && typeof ref.restricted !== 'boolean') {
+    throw new ContextBrokerValidationError('evidence restricted must be a boolean');
+  }
 }
 
 /**
@@ -292,6 +343,7 @@ export function mergeDelegatedResult(
   result: DelegatedResult,
 ): readonly EvidenceRef[] {
   validateDelegatedLineage(parent, child);
+  validateDelegatedResult(result);
   if (result.delegationId !== child.delegationId) {
     throw new ContextBrokerValidationError('delegated result delegationId does not match the child capsule');
   }

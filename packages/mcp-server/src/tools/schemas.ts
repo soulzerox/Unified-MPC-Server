@@ -1,11 +1,20 @@
 import { z } from 'zod';
-import { MAX_SEARCH_RESULTS, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_MULTI_FILE_BYTES } from '@unified-mpc/domain';
+import {
+  MAX_CONTEXT_BROKER_ID_LENGTH,
+  MAX_CONTEXT_BROKER_LIST_ITEMS,
+  MAX_CONTEXT_BROKER_TEXT_LENGTH,
+  MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH,
+  MAX_SEARCH_RESULTS,
+  MAX_TREE_DEPTH,
+  MAX_TREE_ENTRIES,
+  MAX_MULTI_FILE_BYTES,
+} from '@unified-mpc/domain';
 import { SHELL_HEAVY_ADMISSION_CLASSES } from '@unified-mpc/capabilities';
 import { isRepoRelativePath } from '@unified-mpc/code-intelligence';
 import { DEFAULT_STRUCTURAL_QUERY_LIMIT } from '@unified-mpc/code-intelligence/structural-query-report';
 
 const MAX_PATH_LENGTH = 4096;
-const MAX_WORKSPACE_ID_LENGTH = 128;
+const MAX_WORKSPACE_ID_LENGTH = MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH;
 const MAX_INSTRUCTION_BYTES = 256 * 1024;
 
 export const workspaceIdSchema = z.string().trim().min(1).max(MAX_WORKSPACE_ID_LENGTH);
@@ -305,8 +314,7 @@ export const workspaceFullScanSchema = z.object({
 export const workspaceFullScanContinueSchema = workspaceContextContinueSchema;
 export const workspaceSnapshotSchema = workspaceInfoSchema;
 export const contextBrokerSnapshotSchema = workspaceInfoSchema;
-const MAX_CONTEXT_BROKER_LIST_ITEMS = 256;
-const contextBrokerIdSchema = z.string().trim().min(1).max(512);
+const contextBrokerIdSchema = z.string().trim().min(1).max(MAX_CONTEXT_BROKER_ID_LENGTH);
 const contextBrokerTimestampSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const contextBrokerLeaseSchema = z.object({
   leaseId: contextBrokerIdSchema,
@@ -358,7 +366,6 @@ export const contextBrokerReclaimSchema = z.object({
   (input) => input.capsuleIds.length > 0 || input.evidenceRefIds.length > 0,
   'reclaim must name at least one capsule or evidence ref',
 );
-const MAX_CONTEXT_BROKER_TEXT_LENGTH = 4_096;
 const contextBrokerAuthorityActionSchema = z.enum([
   'read', 'edit', 'execute', 'network', 'install', 'uninstall',
   'publish', 'merge', 'delete', 'use_secret',
@@ -458,12 +465,12 @@ const contextBrokerFingerprintsSchema = z.record(
 ).superRefine((value, ctx) => {
   const keys = Object.keys(value);
   if (keys.length > MAX_CONTEXT_BROKER_LIST_ITEMS) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'fingerprints can contain at most 256 entries' });
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: `fingerprints can contain at most ${MAX_CONTEXT_BROKER_LIST_ITEMS} entries` });
   }
   const seen = new Set<string>();
   for (const key of keys) {
     const refId = key.trim();
-    if (refId.length === 0 || refId.length > 512) {
+    if (refId.length === 0 || refId.length > MAX_CONTEXT_BROKER_ID_LENGTH) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: 'Invalid key in record' });
       continue;
     }

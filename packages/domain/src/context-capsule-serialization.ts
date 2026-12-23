@@ -417,8 +417,8 @@ function toLeaseRecord(lease: ContextLease): Record<string, unknown> {
 
 /** Canonical fixed-key-order record, mirroring the store's copy order. */
 function toRecord(capsule: ContextCapsule): Record<string, unknown> {
-  // The shared validator never checks list fields are arrays, and a
-  // runtime string would spread per-character; refuse before copying.
+  // validateContextCapsule rejects non-array list fields; keep the guard
+  // here so a future caller cannot spread a runtime string per-character.
   if (!Array.isArray(capsule.constraints)) throw new TypeError('constraints must be an array');
   if (!Array.isArray(capsule.authorityActions)) throw new TypeError('authorityActions must be an array');
   if (!Array.isArray(capsule.evidenceRefs)) throw new TypeError('evidenceRefs must be an array');

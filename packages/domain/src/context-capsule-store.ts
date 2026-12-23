@@ -1,5 +1,6 @@
 import {
   ContextBrokerValidationError,
+  MAX_CONTEXT_BROKER_LIST_ITEMS,
   deriveChildCapsule,
   freshEvidenceRefs,
   mergeDelegatedResult,
@@ -43,7 +44,6 @@ import {
 
 export const MAX_CONTEXT_CAPSULES = 10_000;
 export const DEFAULT_MAX_CONTEXT_CAPSULES = 1_000;
-const MAX_CONTEXT_BROKER_ID_LIST_ITEMS = 256;
 
 export interface ContextCapsuleStoreOptions {
   readonly maxCapsules?: number;
@@ -433,8 +433,8 @@ export function validateContextTimestamp(name: string, value: number): void {
 
 function requireUniqueIds(name: string, ids: readonly string[]): void {
   if (!Array.isArray(ids)) throw new ContextBrokerValidationError(`${name} must be an array`);
-  if (ids.length > MAX_CONTEXT_BROKER_ID_LIST_ITEMS) {
-    throw new ContextBrokerValidationError(`${name} must contain at most ${MAX_CONTEXT_BROKER_ID_LIST_ITEMS} entries`);
+  if (ids.length > MAX_CONTEXT_BROKER_LIST_ITEMS) {
+    throw new ContextBrokerValidationError(`${name} must contain at most ${MAX_CONTEXT_BROKER_LIST_ITEMS} entries`);
   }
   const seen = new Set<string>();
   for (const id of ids) {

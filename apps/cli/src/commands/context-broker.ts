@@ -2,6 +2,10 @@ import {
   appError,
   err,
   ok,
+  MAX_CONTEXT_BROKER_ID_LENGTH,
+  MAX_CONTEXT_BROKER_LIST_ITEMS,
+  MAX_CONTEXT_BROKER_TEXT_LENGTH,
+  MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH,
   parseContextCapsule,
   serializeContextCapsule,
   type ContextAuthorityAction,
@@ -185,10 +189,6 @@ const CONTEXT_BROKER_RELEASE_LEASE_USAGE = 'Usage: unified-mpc context-broker re
 const CONTEXT_BROKER_RELEASE_LEASES_BY_OWNER_USAGE = 'Usage: unified-mpc context-broker release-leases-by-owner --workspace <id> --owner <id> [--json]';
 const CONTEXT_BROKER_DELEGATE_USAGE = 'Usage: unified-mpc context-broker delegate --workspace <id> --parent <id> --capsule <id> --delegation <id> --objective <text> --token-budget <n> [--authority <action>]... [--evidence-ref <id>]... [--json]';
 const CONTEXT_BROKER_COMPLETE_DELEGATION_USAGE = 'Usage: unified-mpc context-broker complete-delegation --workspace <id> --parent <id> --child <id> --owner <id> --file <path> [--json]';
-const MAX_CONTEXT_BROKER_RECLAIM_IDS = 256;
-const MAX_CONTEXT_BROKER_LEASE_PIN_IDS = 256;
-const MAX_CONTEXT_BROKER_LIST_ITEMS = 256;
-const MAX_CONTEXT_BROKER_TEXT_LENGTH = 4096;
 const CONTEXT_BROKER_AUTHORITY_ACTIONS: readonly ContextAuthorityAction[] = [
   'read', 'edit', 'execute', 'network', 'install', 'uninstall',
   'publish', 'merge', 'delete', 'use_secret',
@@ -508,8 +508,8 @@ export function parseContextBrokerFreshEvidenceFingerprints(
   }
   const fingerprints = new Map<string, string>();
   for (const [key, value] of entries) {
-    const refId = parseStrictTrimmedString(key, 512);
-    const sourceFingerprint = parseStrictTrimmedString(value, 512);
+    const refId = parseStrictTrimmedString(key, MAX_CONTEXT_BROKER_ID_LENGTH);
+    const sourceFingerprint = parseStrictTrimmedString(value, MAX_CONTEXT_BROKER_ID_LENGTH);
     if (refId === undefined) return invalid('fingerprint refId must be non-empty');
     if (sourceFingerprint === undefined) return invalid(`fingerprint for ${refId} must be a non-empty string`);
     if (fingerprints.has(refId)) return invalid(`duplicate fingerprint refId: ${refId}`);
@@ -587,13 +587,13 @@ export function parseContextBrokerReclaimArgs(args: readonly string[]): Result<C
     }
     if (argument === '--capsule' || argument === '--evidence-ref') {
       const source = argument === '--capsule' ? capsuleIds : evidenceRefIds;
-      if (source.length >= MAX_CONTEXT_BROKER_RECLAIM_IDS) {
+      if (source.length >= MAX_CONTEXT_BROKER_LIST_ITEMS) {
         return err(appError('INVALID_INPUT', CONTEXT_BROKER_RECLAIM_USAGE));
       }
       const value = args[index + 1];
       if (value === undefined || value.startsWith('--')) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RECLAIM_USAGE));
       const id = value.trim();
-      if (id.length === 0 || id.length > 512) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RECLAIM_USAGE));
+      if (id.length === 0 || id.length > MAX_CONTEXT_BROKER_ID_LENGTH) return err(appError('INVALID_INPUT', CONTEXT_BROKER_RECLAIM_USAGE));
       if (source.includes(id)) {
         const kind = argument === '--capsule' ? 'capsule id' : 'evidence ref';
         return err(appError('INVALID_INPUT', `duplicate ${kind}: ${id}`));
@@ -618,7 +618,7 @@ function parseContextBrokerWorkspaceOption(value: string | undefined, usage: str
 function parseContextBrokerIdOption(value: string | undefined, usage: string): Result<string> {
   if (value === undefined || value.startsWith('--')) return err(appError('INVALID_INPUT', usage));
   const id = value.trim();
-  if (id.length === 0 || id.length > 512) return err(appError('INVALID_INPUT', usage));
+  if (id.length === 0 || id.length > MAX_CONTEXT_BROKER_ID_LENGTH) return err(appError('INVALID_INPUT', usage));
   return ok(id);
 }
 
@@ -722,7 +722,7 @@ export function parseContextBrokerAcquireLeaseArgs(args: readonly string[]): Res
     }
     if (argument === '--capsule' || argument === '--evidence-ref') {
       const source = argument === '--capsule' ? capsuleIds : evidenceRefIds;
-      if (source.length >= MAX_CONTEXT_BROKER_LEASE_PIN_IDS) {
+      if (source.length >= MAX_CONTEXT_BROKER_LIST_ITEMS) {
         return err(appError('INVALID_INPUT', CONTEXT_BROKER_ACQUIRE_LEASE_USAGE));
       }
       const parsed = parseContextBrokerIdOption(args[index + 1], CONTEXT_BROKER_ACQUIRE_LEASE_USAGE);
@@ -1128,7 +1128,7 @@ export function parseContextBrokerDelegatedResult(text: string): Result<Delegate
   for (const key of Object.keys(record)) {
     if (!allowedKeys.has(key)) return invalid(`unknown delegated result field: ${key}`);
   }
-  const delegationId = parseStrictTrimmedString(record.delegationId, 512);
+  const delegationId = parseStrictTrimmedString(record.delegationId, MAX_CONTEXT_BROKER_ID_LENGTH);
   if (delegationId === undefined) return invalid('delegationId must be trimmed 1-512 characters');
   if (typeof record.status !== 'string' || !CONTEXT_BROKER_DELEGATED_STATUSES.includes(record.status as DelegatedResult['status'])) {
     return invalid('status must be completed, blocked or failed');
@@ -1156,7 +1156,7 @@ export function parseContextBrokerDelegatedResult(text: string): Result<Delegate
   }
   let changedRevision: string | undefined;
   if (record.changedRevision !== undefined) {
-    changedRevision = parseStrictTrimmedString(record.changedRevision, 512);
+    changedRevision = parseStrictTrimmedString(record.changedRevision, MAX_CONTEXT_BROKER_ID_LENGTH);
     if (changedRevision === undefined) return invalid('changedRevision must be trimmed 1-512 characters');
   }
   const blockers: string[] = [];
@@ -1199,14 +1199,14 @@ function parseStrictEvidenceRef(value: unknown): EvidenceRef | undefined {
   for (const key of Object.keys(record)) {
     if (!allowedKeys.has(key)) return undefined;
   }
-  const refId = parseStrictTrimmedString(record.refId, 512);
+  const refId = parseStrictTrimmedString(record.refId, MAX_CONTEXT_BROKER_ID_LENGTH);
   if (refId === undefined) return undefined;
   if (typeof record.kind !== 'string' || !CONTEXT_BROKER_EVIDENCE_REF_KINDS.includes(record.kind as EvidenceRefKind)) {
     return undefined;
   }
-  const workspaceId = parseStrictTrimmedString(record.workspaceId, 128);
+  const workspaceId = parseStrictTrimmedString(record.workspaceId, MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH);
   if (workspaceId === undefined) return undefined;
-  const sourceFingerprint = parseStrictTrimmedString(record.sourceFingerprint, 512);
+  const sourceFingerprint = parseStrictTrimmedString(record.sourceFingerprint, MAX_CONTEXT_BROKER_ID_LENGTH);
   if (sourceFingerprint === undefined) return undefined;
   if (record.restricted !== undefined && typeof record.restricted !== 'boolean') return undefined;
   return {

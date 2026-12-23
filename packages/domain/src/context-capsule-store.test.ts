@@ -701,4 +701,54 @@ describe('ContextBroker (#143 broker service wiring)', () => {
       blockers: [],
     }, 'del-cap-forged')).toThrow(/broadens parent/);
   });
+
+  it('pre-validates broker delegate, completion and selection arguments before domain lookups', () => {
+    const broker = new ContextBroker();
+    broker.capsules.put(parent);
+    broker.leases.acquire(lease('lease-active', { capsuleIds: ['cap-parent'], evidenceRefIds: ['e1'] }));
+
+    expect(() => broker.delegate('cap-missing', null as never)).toThrow(/delegation input/);
+    expect(() => broker.delegate('cap-missing', [] as never)).toThrow(/delegation input/);
+    expect(() => broker.delegate('cap-missing', {
+      ...childInput('cap-a'),
+      evidenceRefIds: ['e1', 'e1'],
+    })).toThrow(/duplicate evidence ref/);
+    expect(() => broker.delegate('cap-missing', {
+      ...childInput('cap-a'),
+      tokenBudget: 0,
+    })).toThrow(/tokenBudget/);
+    expect(() => broker.delegate('cap-missing', childInput('cap-a'))).toThrow(/not stored/);
+    expect(() => broker.delegate(' ', childInput('cap-a'))).toThrow(/parentCapsuleId/);
+
+    const validResult = {
+      delegationId: 'del-cap-a',
+      status: 'completed' as const,
+      summary: 'done',
+      evidenceRefs: [],
+      blockers: [],
+    };
+    expect(() => broker.completeDelegation('cap-missing', 'cap-a', null as never, 'owner'))
+      .toThrow(/delegated result/);
+    expect(() => broker.completeDelegation('cap-missing', 'cap-a', {
+      ...validResult,
+      status: 'mystery' as never,
+    }, 'owner')).toThrow(/delegated result status/);
+    expect(() => broker.completeDelegation('cap-missing', 'cap-a', validResult, ' '))
+      .toThrow(/ownerId/);
+    expect(() => broker.completeDelegation('cap-missing', 'cap-a', validResult, 'owner'))
+      .toThrow(/not stored/);
+    expect(() => broker.completeDelegation('cap-parent', 'cap-missing', validResult, 'owner'))
+      .toThrow(/not stored/);
+
+    expect(() => broker.selectEvidence('cap-missing', null as never))
+      .toThrow(/candidates must be an array/);
+    expect(() => broker.selectEvidence('cap-missing', [{
+      ref: ref('e1'),
+      tokenCost: 0,
+      score: 1,
+    }])).toThrow(/tokenCost/);
+
+    expect(broker.capsules.list().map((capsule) => capsule.capsuleId)).toEqual(['cap-parent']);
+    expect(broker.leases.list().map((l) => l.leaseId)).toEqual(['lease-active']);
+  });
 });

@@ -7,6 +7,7 @@ import {
   validateContextCapsule,
   validateDelegatedLineage,
   validateDelegatedResult,
+  validateDeriveChildCapsuleInput,
   validateEvidenceRef,
   MAX_DELEGATION_DEPTH,
   type ContextCapsule,
@@ -133,6 +134,10 @@ describe('ContextCapsule (#143 phase 1)', () => {
     expect(() => deriveChildCapsule(parent, { ...childInput, evidenceRefIds: [' '] }))
       .toThrow(/evidenceRefIds entries/);
     expect(() => deriveChildCapsule(parent, { ...childInput, evidenceRefIds: ['e1', 'e1'] }))
+      .toThrow(/duplicate evidence ref/);
+    expect(() => validateDeriveChildCapsuleInput({ ...childInput, evidenceRefIds: ['e1', 'e1'] }))
+      .toThrow(/duplicate evidence ref/);
+    expect(() => deriveChildCapsule(parent, { ...childInput, evidenceRefIds: ['e1', 'e1', 'e2'] }))
       .toThrow(/duplicate evidence ref/);
   });
 

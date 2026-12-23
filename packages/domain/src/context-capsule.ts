@@ -258,10 +258,15 @@ export function validateDeriveChildCapsuleInput(input: DeriveChildCapsuleInput):
   if (!Array.isArray(input.evidenceRefIds)) {
     throw new ContextBrokerValidationError('evidenceRefIds must be an array');
   }
+  const seenEvidenceRefIds = new Set<string>();
   for (const refId of input.evidenceRefIds) {
     if (typeof refId !== 'string' || refId.trim().length === 0) {
       throw new ContextBrokerValidationError('evidenceRefIds entries must be non-empty strings');
     }
+    if (seenEvidenceRefIds.has(refId)) {
+      throw new ContextBrokerValidationError(`duplicate evidence ref: ${refId}`);
+    }
+    seenEvidenceRefIds.add(refId);
   }
   if (!Number.isSafeInteger(input.tokenBudget) || input.tokenBudget <= 0) {
     throw new ContextBrokerValidationError('child tokenBudget must be a positive safe integer');

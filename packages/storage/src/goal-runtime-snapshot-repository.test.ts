@@ -7,6 +7,7 @@ import {
   ContextCapsuleStore,
   ContextLeaseRegistry,
   GOAL_RUNTIME_CONTRACT_VERSION,
+  MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH,
   projectGoalRuntimeEvent,
   type ContextCapsule,
   type ContextLease,
@@ -513,6 +514,16 @@ describe('SqliteContextBrokerSnapshotRepository', () => {
       expect(() => repository.mutate('ws-1', (broker) => broker, null as never))
         .toThrow(/options must be an object/);
       expect(() => repository.mutate('ws-1', (broker) => broker, { leases: { maxLeases: 0 } })).toThrow(/maxLeases/);
+      const tooLongWorkspace = 'w'.repeat(MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH + 1);
+      expect(() => repository.save(tooLongWorkspace, {
+        capsules: new ContextCapsuleStore(),
+        leases: new ContextLeaseRegistry(),
+      })).toThrow(/workspaceId must be at most 128 characters/);
+      expect(() => repository.load(tooLongWorkspace)).toThrow(/workspaceId must be at most 128 characters/);
+      expect(() => repository.mutate(tooLongWorkspace, (broker) => broker))
+        .toThrow(/workspaceId must be at most 128 characters/);
+      expect(() => repository.delete(tooLongWorkspace)).toThrow(/workspaceId must be at most 128 characters/);
+      expect(repository.load('w'.repeat(MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH))).toBeNull();
     } finally {
       database.close();
     }

@@ -675,9 +675,9 @@ export class ContextBroker {
     requireFingerprintMap(currentFingerprintByRefId);
     if (
       currentExecutionGeneration !== undefined
-      && (!Number.isInteger(currentExecutionGeneration) || currentExecutionGeneration < 0)
+      && (!Number.isSafeInteger(currentExecutionGeneration) || currentExecutionGeneration < 0)
     ) {
-      throw new ContextBrokerValidationError('currentExecutionGeneration must be a non-negative integer');
+      throw new ContextBrokerValidationError('currentExecutionGeneration must be a non-negative safe integer');
     }
     const capsule = this.requireStoredCapsule(capsuleId);
     const knownRefIds = new Set(capsule.evidenceRefs.map((ref) => ref.refId));

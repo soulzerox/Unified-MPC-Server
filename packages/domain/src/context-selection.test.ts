@@ -74,7 +74,13 @@ describe('Context selection (#132 phase 1)', () => {
     expect(() => selectContextCandidates([cand('a', 5, 1, { pinned: 'yes' as never })], 10))
       .toThrow(/pinned must be a boolean/);
     expect(() => selectContextCandidates([], 0)).toThrow();
+    expect(() => selectContextCandidates([], Number.MAX_SAFE_INTEGER + 1)).toThrow(/budget/);
     expect(() => selectContextCandidates([cand('a', 0, 1)], 10)).toThrow();
+    expect(() => selectContextCandidates([cand('a', Number.MAX_SAFE_INTEGER + 1, 1)], 10)).toThrow(/tokenCost/);
+    expect(() => selectContextCandidates([
+      cand('a', Number.MAX_SAFE_INTEGER, 1, { pinned: true }),
+      cand('b', Number.MAX_SAFE_INTEGER, 1, { pinned: true }),
+    ], 10)).toThrow(/safe integer range/);
     expect(() => selectContextCandidates([cand('a', 5, -1)], 10)).toThrow();
     expect(() => selectContextCandidates([cand('a', 5, Number.NaN)], 10)).toThrow();
     expect(() => selectContextCandidates([cand(' ', 5, 1)], 10)).toThrow();

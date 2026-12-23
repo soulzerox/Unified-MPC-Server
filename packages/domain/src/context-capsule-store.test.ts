@@ -646,7 +646,9 @@ describe('ContextBroker (#143 broker service wiring)', () => {
       staleEvidenceRefIds: ['e1', 'e2'],
     });
     expect(() => broker.freshEvidence('cap-missing', current)).toThrow(/not stored/);
-    expect(() => broker.freshEvidence('cap-parent', current, -1)).toThrow(/non-negative integer/);
+    expect(() => broker.freshEvidence('cap-parent', current, -1)).toThrow(/non-negative safe integer/);
+    expect(() => broker.freshEvidence('cap-parent', current, Number.MAX_SAFE_INTEGER + 1))
+      .toThrow(/non-negative safe integer/);
     expect(() => broker.freshEvidence('cap-parent', new Map([
       ['e1', 'sha256:e1'],
       ['foreign', 'sha256:foreign'],

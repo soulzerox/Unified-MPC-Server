@@ -86,8 +86,8 @@ export function selectContextCandidates(
   candidates: readonly ContextCandidate[],
   budget: number,
 ): ContextSelectionReceipt {
-  if (!Number.isInteger(budget) || budget <= 0) {
-    throw new ContextBrokerValidationError('budget must be a positive integer');
+  if (!Number.isSafeInteger(budget) || budget <= 0) {
+    throw new ContextBrokerValidationError('budget must be a positive safe integer');
   }
   validateContextCandidates(candidates);
 
@@ -118,7 +118,10 @@ export function selectContextCandidates(
     (density(b) - density(a)) || (b.score - a.score) || a.ref.refId.localeCompare(b.ref.refId);
 
   const selected: ContextCandidate[] = deduped.filter((c) => c.pinned === true).sort(byRank);
-  let totalTokens = selected.reduce((sum, c) => sum + c.tokenCost, 0);
+  let totalTokens = 0;
+  for (const candidate of selected) {
+    totalTokens = addTokenCost(totalTokens, candidate.tokenCost);
+  }
 
   for (const candidate of deduped.filter((c) => c.pinned !== true).sort(byRank)) {
     if (totalTokens + candidate.tokenCost <= budget) {
@@ -171,8 +174,8 @@ function validateContextCandidates(candidates: readonly ContextCandidate[]): voi
     if (typeof candidate.ref.refId !== 'string' || candidate.ref.refId.trim().length === 0) {
       throw new ContextBrokerValidationError('candidate refId must be non-empty');
     }
-    if (!Number.isInteger(candidate.tokenCost) || candidate.tokenCost <= 0) {
-      throw new ContextBrokerValidationError(`candidate ${candidate.ref.refId} tokenCost must be a positive integer`);
+    if (!Number.isSafeInteger(candidate.tokenCost) || candidate.tokenCost <= 0) {
+      throw new ContextBrokerValidationError(`candidate ${candidate.ref.refId} tokenCost must be a positive safe integer`);
     }
     if (!Number.isFinite(candidate.score) || candidate.score < 0) {
       throw new ContextBrokerValidationError(`candidate ${candidate.ref.refId} score must be finite and >= 0`);
@@ -181,6 +184,14 @@ function validateContextCandidates(candidates: readonly ContextCandidate[]): voi
       throw new ContextBrokerValidationError(`candidate ${candidate.ref.refId} pinned must be a boolean`);
     }
   }
+}
+
+function addTokenCost(totalTokens: number, tokenCost: number): number {
+  const next = totalTokens + tokenCost;
+  if (!Number.isSafeInteger(next)) {
+    throw new ContextBrokerValidationError('selected token total exceeds the safe integer range');
+  }
+  return next;
 }
 
 function density(candidate: ContextCandidate): number {

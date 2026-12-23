@@ -5,6 +5,7 @@ import {
   mergeDelegatedResult,
   validateContextCapsule,
   validateDelegatedLineage,
+  validateDelegatedResult,
   MAX_DELEGATION_DEPTH,
   type ContextCapsule,
   type EvidenceRef,
@@ -183,6 +184,39 @@ describe('ContextCapsule (#143 phase 1)', () => {
       delegationId: 'del-1', status: 'completed', summary: 'x',
       evidenceRefs: [ref('e2', { sourceFingerprint: 'sha256:tampered' })], blockers: [],
     })).toThrow(/conflicts with existing parent evidence/);
+  });
+
+  it('rejects malformed delegated results at merge-back', () => {
+    const child = deriveChildCapsule(parent, { ...childInput, evidenceRefIds: ['e1'] });
+    const base = {
+      delegationId: 'del-1',
+      status: 'completed' as const,
+      summary: 'done',
+      evidenceRefs: [ref('e-test', { kind: 'test' })],
+      blockers: [],
+    };
+    expect(validateDelegatedResult(base)).toBe(base);
+    expect(() => mergeDelegatedResult(parent, child, { ...base, delegationId: ' ' }))
+      .toThrow(/delegationId/);
+    expect(() => mergeDelegatedResult(parent, child, { ...base, status: 'done' as never }))
+      .toThrow(/status/);
+    expect(() => mergeDelegatedResult(parent, child, { ...base, summary: '  ' }))
+      .toThrow(/summary/);
+    expect(() => mergeDelegatedResult(parent, child, { ...base, changedRevision: ' ' }))
+      .toThrow(/changedRevision/);
+    expect(() => mergeDelegatedResult(parent, child, { ...base, blockers: 'none' as never }))
+      .toThrow(/blockers/);
+    expect(() => mergeDelegatedResult(parent, child, { ...base, blockers: [1 as never] }))
+      .toThrow(/blockers/);
+    expect(() => mergeDelegatedResult(parent, child, {
+      ...base, evidenceRefs: [ref('e-test', { kind: 'mystery' as never })],
+    })).toThrow(/evidence kind/);
+    expect(() => mergeDelegatedResult(parent, child, {
+      ...base, evidenceRefs: [ref('e-test'), ref('e-test')],
+    })).toThrow(/duplicate delegated result evidence/);
+    expect(() => mergeDelegatedResult(parent, child, {
+      ...base, evidenceRefs: [ref('e-test', { restricted: 'yes' as never })],
+    })).toThrow(/restricted must be a boolean/);
   });
 
   it('refuses merge-back from a child or result carrying mutated evidence refs', () => {

@@ -3,7 +3,7 @@ import {
   type WorkspaceAdmissionReceipt,
   GOAL_RUNTIME_CONTRACT_VERSION,
   type AppendGoalRuntimeEventRequest,
-  type ContextBroker,
+  ContextBroker,
   type ContextCapsule,
   type ContextLease,
   type GoalRecord,
@@ -1821,5 +1821,39 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
       .toThrow(/non-negative safe integer/);
     expect(() => service.lineage('ws-1', ' ')).toThrow(/capsuleId/);
     expect(loadCalls).toBe(callsBefore);
+  });
+
+  it('rejects persistence brokers containing another workspace capsules or leases', () => {
+    const capsuleBroker = new ContextBroker();
+    capsuleBroker.capsules.put({
+      ...parent,
+      capsuleId: 'cap-foreign',
+      workspaceId: 'ws-2',
+      evidenceRefs: parent.evidenceRefs.map((ref) => ({ ...ref, workspaceId: 'ws-2' })),
+    });
+    const capsuleService = new ContextBrokerService({
+      load: (): ContextBroker => capsuleBroker,
+      mutate: <T>(_id: string, mutation: (broker: ContextBroker) => T): T => mutation(capsuleBroker),
+    });
+    expect(() => capsuleService.load('ws-1')).toThrow(/capsule cap-foreign belongs to another workspace/);
+    expect(() => capsuleService.lineage('ws-1', 'cap-parent')).toThrow(/another workspace/);
+    expect(() => capsuleService.putCapsule('ws-1', parent)).toThrow(/another workspace/);
+    expect(capsuleBroker.capsules.list().map((capsule) => capsule.capsuleId)).toEqual(['cap-foreign']);
+
+    const leaseBroker = new ContextBroker();
+    leaseBroker.leases.acquire({ ...lease, leaseId: 'lease-foreign', workspaceId: 'ws-2' });
+    const leaseService = new ContextBrokerService({
+      load: (): ContextBroker => leaseBroker,
+      mutate: <T>(_id: string, mutation: (broker: ContextBroker) => T): T => mutation(leaseBroker),
+    });
+    expect(() => leaseService.load('ws-1')).toThrow(/lease lease-foreign belongs to another workspace/);
+    expect(() => leaseService.acquireLease('ws-1', lease)).toThrow(/another workspace/);
+    expect(leaseBroker.leases.list().map((entry) => entry.leaseId)).toEqual(['lease-foreign']);
+
+    const invalidMutate = new ContextBrokerService({
+      load: (): null => null,
+      mutate: <T>(_id: string, mutation: (broker: ContextBroker) => T): T => mutation({} as never),
+    });
+    expect(() => invalidMutate.putCapsule('ws-1', parent)).toThrow(/mutate must provide a ContextBroker/);
   });
 });

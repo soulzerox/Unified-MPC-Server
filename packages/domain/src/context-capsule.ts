@@ -234,14 +234,11 @@ export function validateEvidenceRef(ref: EvidenceRef): void {
 }
 
 /**
- * Derives a delegated child capsule from its parent. Throws on any
- * broadening: authority actions outside the parent's, evidence refs not in
- * the parent (or restricted), a budget above the parent's, or depth beyond
- * `MAX_DELEGATION_DEPTH`. Project/workspace/goal/generation are inherited
- * unchanged — there is intentionally no input to redirect them.
+ * Validates the caller-supplied shape of a child derivation request before any
+ * store is loaded, while parent-relative narrowing checks stay in
+ * `deriveChildCapsule`.
  */
-export function deriveChildCapsule(parent: ContextCapsule, input: DeriveChildCapsuleInput): ContextCapsule {
-  validateContextCapsule(parent);
+export function validateDeriveChildCapsuleInput(input: DeriveChildCapsuleInput): DeriveChildCapsuleInput {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
     throw new ContextBrokerValidationError('delegation input must be an object');
   }
@@ -266,6 +263,22 @@ export function deriveChildCapsule(parent: ContextCapsule, input: DeriveChildCap
       throw new ContextBrokerValidationError('evidenceRefIds entries must be non-empty strings');
     }
   }
+  if (!Number.isSafeInteger(input.tokenBudget) || input.tokenBudget <= 0) {
+    throw new ContextBrokerValidationError('child tokenBudget must be a positive safe integer');
+  }
+  return input;
+}
+
+/**
+ * Derives a delegated child capsule from its parent. Throws on any
+ * broadening: authority actions outside the parent's, evidence refs not in
+ * the parent (or restricted), a budget above the parent's, or depth beyond
+ * `MAX_DELEGATION_DEPTH`. Project/workspace/goal/generation are inherited
+ * unchanged — there is intentionally no input to redirect them.
+ */
+export function deriveChildCapsule(parent: ContextCapsule, input: DeriveChildCapsuleInput): ContextCapsule {
+  validateContextCapsule(parent);
+  validateDeriveChildCapsuleInput(input);
   if (parent.delegationDepth + 1 > MAX_DELEGATION_DEPTH) {
     throw new ContextBrokerValidationError(`delegation depth exceeds ${MAX_DELEGATION_DEPTH}`);
   }
@@ -274,7 +287,7 @@ export function deriveChildCapsule(parent: ContextCapsule, input: DeriveChildCap
       throw new ContextBrokerValidationError(`child authority broadens parent: ${action} not granted to parent`);
     }
   }
-  if (!Number.isSafeInteger(input.tokenBudget) || input.tokenBudget <= 0 || input.tokenBudget > parent.tokenBudget) {
+  if (input.tokenBudget > parent.tokenBudget) {
     throw new ContextBrokerValidationError('child tokenBudget must be positive and <= parent tokenBudget');
   }
   const byId = new Map(parent.evidenceRefs.map((ref) => [ref.refId, ref]));

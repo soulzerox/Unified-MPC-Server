@@ -388,7 +388,10 @@ const contextBrokerCapsuleSchema = z.object({
       .refine((value) => value.trim().length > 0, { message: 'constraints entries must be non-empty strings' }),
   ).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
   authorityActions: z.array(contextBrokerAuthorityActionSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
-  evidenceRefs: z.array(contextBrokerEvidenceRefSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
+  evidenceRefs: z.array(contextBrokerEvidenceRefSchema)
+    .max(MAX_CONTEXT_BROKER_LIST_ITEMS)
+    .refine((refs) => new Set(refs.map((ref) => ref.refId)).size === refs.length, 'duplicate evidence ref')
+    .default([]),
   tokenBudget: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
 }).strict();
 export const contextBrokerPutCapsuleSchema = z.object({

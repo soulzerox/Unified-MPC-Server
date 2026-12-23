@@ -167,6 +167,27 @@ describe('context broker capsule lifecycle tools', () => {
     })).toMatchObject({ ok: true });
   });
 
+  it('rejects duplicate capsule evidence refs at schema validation', () => {
+    const registry = registryFor(createRuntimeSuccessServices([]));
+    const tool = registry.listAll().find((candidate) => candidate.name === 'context_broker_put_capsule');
+    expect(tool).toBeDefined();
+    if (tool === undefined) return;
+    const ref = {
+      refId: 'ev-1',
+      kind: 'test',
+      workspaceId,
+      sourceFingerprint: 'fp-1',
+    };
+    expect(tool.parse({
+      workspaceId,
+      capsule: { ...capsuleInput, evidenceRefs: [ref, ref] },
+    })).toMatchObject({ ok: false });
+    expect(tool.parse({
+      workspaceId,
+      capsule: { ...capsuleInput, evidenceRefs: [ref, { ...ref, refId: 'ev-2' }] },
+    })).toMatchObject({ ok: true });
+  });
+
   it('rejects duplicate delegate evidence refs at schema validation', () => {
     const registry = registryFor(createRuntimeSuccessServices([]));
     const tool = registry.listAll().find((candidate) => candidate.name === 'context_broker_delegate');

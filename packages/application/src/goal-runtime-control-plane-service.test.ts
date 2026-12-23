@@ -1773,6 +1773,14 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
       evidenceRefIds: [],
       tokenBudget: 0,
     })).toThrow(/tokenBudget/);
+    expect(() => service.delegate('ws-1', 'cap-parent', {
+      capsuleId: 'cap-child',
+      delegationId: 'del-1',
+      objective: 'review',
+      authorityActions: ['read'],
+      evidenceRefIds: ['e1', 'e1'],
+      tokenBudget: 1,
+    })).toThrow(/duplicate evidence ref/);
     expect(() => service.completeDelegation('ws-1', 'cap-parent', ' ', {
       delegationId: 'del-1', status: 'completed', summary: 'done', evidenceRefs: [], blockers: [],
     }, 'owner')).toThrow(/childCapsuleId/);

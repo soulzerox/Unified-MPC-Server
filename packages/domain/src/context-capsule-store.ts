@@ -4,6 +4,7 @@ import {
   freshEvidenceRefs,
   mergeDelegatedResult,
   validateContextCapsule,
+  validateCurrentFingerprintMap,
   validateDelegatedLineage,
   type ContextCapsule,
   type DelegatedResult,
@@ -415,19 +416,6 @@ function requireOptionsObject(name: string, value: unknown): void {
   }
 }
 
-function requireFingerprintMap(value: ReadonlyMap<string, string>): void {
-  const candidate = value as unknown;
-  if (
-    candidate === null
-    || typeof candidate !== 'object'
-    || Array.isArray(candidate)
-    || typeof (candidate as { get?: unknown }).get !== 'function'
-    || typeof (candidate as Record<PropertyKey, unknown>)[Symbol.iterator] !== 'function'
-  ) {
-    throw new ContextBrokerValidationError('currentFingerprintByRefId must be a map');
-  }
-}
-
 function requireId(name: string, value: string): void {
   if (typeof value !== 'string') throw new ContextBrokerValidationError(`${name} must be a string`);
   if (value.trim().length === 0) throw new ContextBrokerValidationError(`${name} must be non-empty`);
@@ -701,18 +689,10 @@ export class ContextBroker {
     currentExecutionGeneration?: number,
   ): ContextFreshEvidenceResult {
     requireId('capsuleId', capsuleId);
-    requireFingerprintMap(currentFingerprintByRefId);
-    if (
-      currentExecutionGeneration !== undefined
-      && (!Number.isSafeInteger(currentExecutionGeneration) || currentExecutionGeneration < 0)
-    ) {
-      throw new ContextBrokerValidationError('currentExecutionGeneration must be a non-negative safe integer');
-    }
+    validateCurrentFingerprintMap(currentFingerprintByRefId, currentExecutionGeneration);
     const capsule = this.requireStoredCapsule(capsuleId);
     const knownRefIds = new Set(capsule.evidenceRefs.map((ref) => ref.refId));
-    for (const [refId, fingerprint] of currentFingerprintByRefId) {
-      requireId('current fingerprint refId', refId);
-      requireId('current fingerprint sourceFingerprint', fingerprint);
+    for (const refId of currentFingerprintByRefId.keys()) {
       if (!knownRefIds.has(refId)) {
         throw new ContextBrokerValidationError(`current fingerprint ref ${refId} is not in capsule ${capsuleId}`);
       }

@@ -327,15 +327,38 @@ export function freshEvidenceRefs(
   currentFingerprintByRefId: ReadonlyMap<string, string>,
 ): readonly EvidenceRef[] {
   validateContextCapsule(capsule);
+  validateCurrentFingerprintMap(currentFingerprintByRefId);
+  return capsule.evidenceRefs.filter((ref) => currentFingerprintByRefId.get(ref.refId) === ref.sourceFingerprint);
+}
+
+/**
+ * Validates a current-fingerprint map and optional execution generation before
+ * a broker lookup, so malformed freshness inputs refuse without touching
+ * persistence.
+ */
+export function validateCurrentFingerprintMap(
+  currentFingerprintByRefId: ReadonlyMap<string, string>,
+  currentExecutionGeneration?: number,
+): void {
   if (
     currentFingerprintByRefId === null
     || typeof currentFingerprintByRefId !== 'object'
     || Array.isArray(currentFingerprintByRefId)
-    || typeof currentFingerprintByRefId.get !== 'function'
+    || typeof (currentFingerprintByRefId as { get?: unknown }).get !== 'function'
+    || typeof (currentFingerprintByRefId as unknown as Record<PropertyKey, unknown>)[Symbol.iterator] !== 'function'
   ) {
     throw new ContextBrokerValidationError('currentFingerprintByRefId must be a map');
   }
-  return capsule.evidenceRefs.filter((ref) => currentFingerprintByRefId.get(ref.refId) === ref.sourceFingerprint);
+  for (const [refId, fingerprint] of currentFingerprintByRefId) {
+    requireId('current fingerprint refId', refId);
+    requireId('current fingerprint sourceFingerprint', fingerprint);
+  }
+  if (
+    currentExecutionGeneration !== undefined
+    && (!Number.isSafeInteger(currentExecutionGeneration) || currentExecutionGeneration < 0)
+  ) {
+    throw new ContextBrokerValidationError('currentExecutionGeneration must be a non-negative safe integer');
+  }
 }
 
 /**

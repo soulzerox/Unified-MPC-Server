@@ -183,6 +183,8 @@ describe('ContextCapsule (#143 phase 1)', () => {
     expect(() => freshEvidenceRefs(parent, null as never)).toThrow(ContextBrokerValidationError);
     expect(() => freshEvidenceRefs(parent, {} as never)).toThrow(/currentFingerprintByRefId must be a map/);
     expect(() => freshEvidenceRefs(parent, [] as never)).toThrow(/currentFingerprintByRefId must be a map/);
+    expect(() => freshEvidenceRefs(parent, new Map([[' ', 'sha256:e1']]))).toThrow(/non-empty/);
+    expect(() => freshEvidenceRefs(parent, new Map([['e1', ' ']]))).toThrow(/non-empty/);
   });
 
   it('merges a bounded delegated result back by ref, without importing a transcript', () => {

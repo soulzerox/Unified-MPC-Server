@@ -161,7 +161,7 @@ export function selectContextCapsuleEvidence(
   return selectContextCandidates(candidates, capsule.tokenBudget);
 }
 
-function validateContextCandidates(candidates: readonly ContextCandidate[]): void {
+export function validateContextCandidates(candidates: readonly ContextCandidate[]): void {
   if (!Array.isArray(candidates)) {
     throw new ContextBrokerValidationError('candidates must be an array');
   }

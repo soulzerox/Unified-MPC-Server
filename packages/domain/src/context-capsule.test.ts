@@ -240,6 +240,8 @@ describe('ContextCapsule (#143 phase 1)', () => {
     expect(validateDelegatedResult(base)).toBe(base);
     expect(() => validateDelegatedResult(null as never)).toThrow(/delegated result/);
     expect(() => validateDelegatedResult([] as never)).toThrow(/delegated result/);
+    expect(() => mergeDelegatedResult(null as never, null as never, null as never))
+      .toThrow(/delegated result must be an object/);
     expect(() => mergeDelegatedResult(parent, child, { ...base, delegationId: ' ' }))
       .toThrow(/delegationId/);
     expect(() => mergeDelegatedResult(parent, child, { ...base, status: 'done' as never }))

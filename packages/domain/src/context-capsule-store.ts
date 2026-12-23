@@ -599,6 +599,7 @@ export function completeDelegatedContext(
   registry: ContextLeaseRegistry,
   ownerId: string,
 ): DelegatedContextCompletion {
+  validateDelegatedResult(result);
   requireLeaseRegistry(registry);
   const mergedEvidenceRefs = mergeDelegatedResult(parent, child, result);
   const releasedLeaseCount = registry.releaseByOwner(ownerId);

@@ -542,6 +542,8 @@ describe('completeDelegatedContext (#143 delegated finish lifecycle)', () => {
     expect(() => completeDelegatedContext(parent, child, {
       delegationId: 'del-cap-a', status: 'completed', summary: 'done', evidenceRefs: [], blockers: [],
     }, registry, ' ')).toThrow(/ownerId/);
+    expect(() => completeDelegatedContext(parent, child, null as never, null as never, 'del-cap-a'))
+      .toThrow(/delegated result must be an object/);
     expect(() => completeDelegatedContext(parent, child, {
       delegationId: 'del-cap-a', status: 'completed', summary: 'done', evidenceRefs: [], blockers: [],
     }, null as never, 'del-cap-a')).toThrow(ContextBrokerValidationError);

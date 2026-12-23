@@ -423,8 +423,8 @@ export function mergeDelegatedResult(
   child: ContextCapsule,
   result: DelegatedResult,
 ): readonly EvidenceRef[] {
-  validateDelegatedLineage(parent, child);
   validateDelegatedResult(result);
+  validateDelegatedLineage(parent, child);
   if (result.delegationId !== child.delegationId) {
     throw new ContextBrokerValidationError('delegated result delegationId does not match the child capsule');
   }

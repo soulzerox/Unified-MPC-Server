@@ -180,6 +180,9 @@ export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule 
  * capsules. Keeps direct domain callers at parity with the MCP/CLI schemas.
  */
 export function validateDelegatedResult(result: DelegatedResult): DelegatedResult {
+  if (result === null || typeof result !== 'object') {
+    throw new ContextBrokerValidationError('delegated result must be an object');
+  }
   requireId('delegationId', result.delegationId);
   if (!CONTEXT_DELEGATED_RESULT_STATUSES.has(result.status)) {
     throw new ContextBrokerValidationError(`unsupported delegated result status: ${String(result.status)}`);
@@ -234,7 +237,30 @@ function validateEvidenceRef(ref: EvidenceRef): void {
  */
 export function deriveChildCapsule(parent: ContextCapsule, input: DeriveChildCapsuleInput): ContextCapsule {
   validateContextCapsule(parent);
+  if (input === null || typeof input !== 'object') {
+    throw new ContextBrokerValidationError('delegation input must be an object');
+  }
+  requireId('capsuleId', input.capsuleId);
   requireId('delegationId', input.delegationId);
+  if (typeof input.objective !== 'string' || input.objective.trim().length === 0) {
+    throw new ContextBrokerValidationError('objective must be non-empty');
+  }
+  if (!Array.isArray(input.authorityActions)) {
+    throw new ContextBrokerValidationError('authorityActions must be an array');
+  }
+  for (const action of input.authorityActions) {
+    if (typeof action !== 'string' || !CONTEXT_AUTHORITY_ACTIONS.has(action)) {
+      throw new ContextBrokerValidationError(`unsupported authority action: ${String(action)}`);
+    }
+  }
+  if (!Array.isArray(input.evidenceRefIds)) {
+    throw new ContextBrokerValidationError('evidenceRefIds must be an array');
+  }
+  for (const refId of input.evidenceRefIds) {
+    if (typeof refId !== 'string' || refId.trim().length === 0) {
+      throw new ContextBrokerValidationError('evidenceRefIds entries must be non-empty strings');
+    }
+  }
   if (parent.delegationDepth + 1 > MAX_DELEGATION_DEPTH) {
     throw new ContextBrokerValidationError(`delegation depth exceeds ${MAX_DELEGATION_DEPTH}`);
   }
@@ -381,6 +407,7 @@ export function mergeDelegatedResult(
 }
 
 function requireId(name: string, value: string): void {
+  if (typeof value !== 'string') throw new ContextBrokerValidationError(`${name} must be a string`);
   if (value.trim().length === 0) throw new ContextBrokerValidationError(`${name} must be non-empty`);
 }
 

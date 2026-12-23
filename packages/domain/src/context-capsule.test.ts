@@ -106,6 +106,24 @@ describe('ContextCapsule (#143 phase 1)', () => {
     expect(() => deriveChildCapsule(parent, { ...childInput, tokenBudget: 32001 })).toThrow();
   });
 
+  it('rejects malformed delegation input at the domain boundary', () => {
+    expect(() => deriveChildCapsule(parent, null as never)).toThrow(/delegation input/);
+    expect(() => deriveChildCapsule(parent, { ...childInput, capsuleId: 1 as never })).toThrow(/capsuleId/);
+    expect(() => deriveChildCapsule(parent, { ...childInput, delegationId: 1 as never })).toThrow(/delegationId/);
+    expect(() => deriveChildCapsule(parent, { ...childInput, objective: 1 as never })).toThrow(/objective/);
+    expect(() => deriveChildCapsule(parent, { ...childInput, objective: '  ' })).toThrow(/objective/);
+    expect(() => deriveChildCapsule(parent, { ...childInput, authorityActions: 'read' as never }))
+      .toThrow(/authorityActions must be an array/);
+    expect(() => deriveChildCapsule(parent, { ...childInput, authorityActions: [1 as never] }))
+      .toThrow(/unsupported authority action/);
+    expect(() => deriveChildCapsule(parent, { ...childInput, evidenceRefIds: 'e1' as never }))
+      .toThrow(/evidenceRefIds must be an array/);
+    expect(() => deriveChildCapsule(parent, { ...childInput, evidenceRefIds: [' '] }))
+      .toThrow(/evidenceRefIds entries/);
+    expect(() => deriveChildCapsule(parent, { ...childInput, evidenceRefIds: ['e1', 'e1'] }))
+      .toThrow(/duplicate evidence ref/);
+  });
+
   it('caps nested delegation depth', () => {
     let current = parent;
     for (let depth = 1; depth <= MAX_DELEGATION_DEPTH; depth += 1) {
@@ -196,6 +214,7 @@ describe('ContextCapsule (#143 phase 1)', () => {
       blockers: [],
     };
     expect(validateDelegatedResult(base)).toBe(base);
+    expect(() => validateDelegatedResult(null as never)).toThrow(/delegated result/);
     expect(() => mergeDelegatedResult(parent, child, { ...base, delegationId: ' ' }))
       .toThrow(/delegationId/);
     expect(() => mergeDelegatedResult(parent, child, { ...base, status: 'done' as never }))

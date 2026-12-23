@@ -1,6 +1,8 @@
 import {
   ContextBrokerValidationError,
+  MAX_CONTEXT_BROKER_ID_LENGTH,
   MAX_CONTEXT_BROKER_LIST_ITEMS,
+  MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH,
   deriveChildCapsule,
   freshEvidenceRefs,
   mergeDelegatedResult,
@@ -220,7 +222,7 @@ export function validateContextLease(lease: ContextLease): ContextLease {
   }
   requireId('leaseId', lease.leaseId);
   requireId('ownerId', lease.ownerId);
-  requireId('workspaceId', lease.workspaceId);
+  requireId('workspaceId', lease.workspaceId, MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH);
   validateContextTimestamp('acquiredAtMs', lease.acquiredAtMs);
   if (lease.expiresAtMs !== undefined) {
     validateContextTimestamp('expiresAtMs', lease.expiresAtMs);
@@ -388,7 +390,9 @@ export class ContextLeaseRegistry {
   ): readonly string[] {
     const pinned = new Set<string>();
     validateContextTimestamp('nowMs', nowMs);
-    if (workspaceId !== undefined) requireId('workspaceId', workspaceId);
+    if (workspaceId !== undefined) {
+      requireId('workspaceId', workspaceId, MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH);
+    }
     for (const lease of this.byId.values()) {
       if (!isContextLeaseActive(lease, nowMs)) continue;
       if (workspaceId !== undefined && lease.workspaceId !== workspaceId) continue;
@@ -420,9 +424,12 @@ function requireOptionsObject(name: string, value: unknown): void {
   }
 }
 
-function requireId(name: string, value: string): void {
+function requireId(name: string, value: string, maxLength = MAX_CONTEXT_BROKER_ID_LENGTH): void {
   if (typeof value !== 'string') throw new ContextBrokerValidationError(`${name} must be a string`);
   if (value.trim().length === 0) throw new ContextBrokerValidationError(`${name} must be non-empty`);
+  if (value.length > maxLength) {
+    throw new ContextBrokerValidationError(`${name} must be at most ${maxLength} characters`);
+  }
 }
 
 export function validateContextTimestamp(name: string, value: number): void {
@@ -495,7 +502,9 @@ export function validateContextReclaimCandidates(
   }
   requireUniqueIds('capsuleIds', candidates.capsuleIds);
   requireUniqueIds('evidenceRefIds', candidates.evidenceRefIds);
-  if (candidates.workspaceId !== undefined) requireId('workspaceId', candidates.workspaceId);
+  if (candidates.workspaceId !== undefined) {
+    requireId('workspaceId', candidates.workspaceId, MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH);
+  }
   return candidates;
 }
 

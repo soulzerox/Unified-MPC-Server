@@ -7,6 +7,7 @@ import {
   validateContextCapsule,
   validateDelegatedLineage,
   validateDelegatedResult,
+  validateEvidenceRef,
   MAX_DELEGATION_DEPTH,
   type ContextCapsule,
   type EvidenceRef,
@@ -54,6 +55,9 @@ describe('ContextCapsule (#143 phase 1)', () => {
   it('rejects malformed capsules', () => {
     const validChild = deriveChildCapsule(parent, childInput);
     expect(() => validateContextCapsule(null as never)).toThrow(/capsule must be an object/);
+    expect(() => validateContextCapsule([] as never)).toThrow(/capsule must be an object/);
+    expect(() => validateEvidenceRef(null as never)).toThrow(/evidence ref must be an object/);
+    expect(() => validateEvidenceRef([] as never)).toThrow(/evidence ref must be an object/);
     expect(() => validateContextCapsule({ ...parent, objective: 1 as never })).toThrow(/objective/);
     expect(() => validateContextCapsule({ ...parent, workspaceId: ' ' })).toThrow();
     expect(() => validateContextCapsule({ ...parent, executionGeneration: -1 })).toThrow();
@@ -115,6 +119,7 @@ describe('ContextCapsule (#143 phase 1)', () => {
 
   it('rejects malformed delegation input at the domain boundary', () => {
     expect(() => deriveChildCapsule(parent, null as never)).toThrow(/delegation input/);
+    expect(() => deriveChildCapsule(parent, [] as never)).toThrow(/delegation input/);
     expect(() => deriveChildCapsule(parent, { ...childInput, capsuleId: 1 as never })).toThrow(/capsuleId/);
     expect(() => deriveChildCapsule(parent, { ...childInput, delegationId: 1 as never })).toThrow(/delegationId/);
     expect(() => deriveChildCapsule(parent, { ...childInput, objective: 1 as never })).toThrow(/objective/);
@@ -168,8 +173,11 @@ describe('ContextCapsule (#143 phase 1)', () => {
   it('drops evidence whose fingerprint no longer matches the current source', () => {
     const current = new Map([['e1', 'sha256:e1'], ['e2', 'sha256:changed']]);
     expect(freshEvidenceRefs(parent, current).map((r) => r.refId)).toEqual(['e1']);
+    expect(() => freshEvidenceRefs(null as never, current)).toThrow(/capsule must be an object/);
+    expect(() => freshEvidenceRefs([] as never, current)).toThrow(/capsule must be an object/);
     expect(() => freshEvidenceRefs(parent, null as never)).toThrow(ContextBrokerValidationError);
     expect(() => freshEvidenceRefs(parent, {} as never)).toThrow(/currentFingerprintByRefId must be a map/);
+    expect(() => freshEvidenceRefs(parent, [] as never)).toThrow(/currentFingerprintByRefId must be a map/);
   });
 
   it('merges a bounded delegated result back by ref, without importing a transcript', () => {
@@ -224,6 +232,7 @@ describe('ContextCapsule (#143 phase 1)', () => {
     };
     expect(validateDelegatedResult(base)).toBe(base);
     expect(() => validateDelegatedResult(null as never)).toThrow(/delegated result/);
+    expect(() => validateDelegatedResult([] as never)).toThrow(/delegated result/);
     expect(() => mergeDelegatedResult(parent, child, { ...base, delegationId: ' ' }))
       .toThrow(/delegationId/);
     expect(() => mergeDelegatedResult(parent, child, { ...base, status: 'done' as never }))

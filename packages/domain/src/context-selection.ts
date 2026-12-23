@@ -59,7 +59,7 @@ export interface ModelContextBudgetProfile {
  * budget through `deriveChildCapsule`.
  */
 export function modelAwareTokenBudget(profile: ModelContextBudgetProfile): number {
-  if (profile === null || typeof profile !== 'object') {
+  if (profile === null || typeof profile !== 'object' || Array.isArray(profile)) {
     throw new ContextBrokerValidationError('budget profile must be an object');
   }
   if (!Number.isSafeInteger(profile.modelContextWindowTokens) || profile.modelContextWindowTokens <= 0) {
@@ -166,10 +166,10 @@ function validateContextCandidates(candidates: readonly ContextCandidate[]): voi
     throw new ContextBrokerValidationError('candidates must be an array');
   }
   for (const candidate of candidates) {
-    if (candidate === null || typeof candidate !== 'object') {
+    if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) {
       throw new ContextBrokerValidationError('candidate must be an object');
     }
-    if (candidate.ref === null || typeof candidate.ref !== 'object') {
+    if (candidate.ref === null || typeof candidate.ref !== 'object' || Array.isArray(candidate.ref)) {
       throw new ContextBrokerValidationError('candidate ref must be an object');
     }
     validateEvidenceRef(candidate.ref);

@@ -140,6 +140,7 @@ describe('modelAwareTokenBudget (#143 independent agent budgets)', () => {
 
   it('rejects malformed model profiles and exhausted windows', () => {
     expect(() => modelAwareTokenBudget(null as never)).toThrow(/budget profile must be an object/);
+    expect(() => modelAwareTokenBudget([] as never)).toThrow(/budget profile must be an object/);
     expect(() => modelAwareTokenBudget({ modelContextWindowTokens: 0, reservedTokens: 0 })).toThrow();
     expect(() => modelAwareTokenBudget({ modelContextWindowTokens: 1.5, reservedTokens: 0 })).toThrow();
     expect(() => modelAwareTokenBudget({ modelContextWindowTokens: 100, reservedTokens: 100 })).toThrow(/no context window/);
@@ -186,5 +187,12 @@ describe('selectContextCapsuleEvidence (#143 / #132 wiring)', () => {
       .toThrow(/candidates must be an array/);
     expect(() => selectContextCapsuleEvidence(capsule(), [null as never]))
       .toThrow(/candidate must be an object/);
+    expect(() => selectContextCapsuleEvidence(capsule(), [[] as never]))
+      .toThrow(/candidate must be an object/);
+    expect(() => selectContextCapsuleEvidence(capsule(), [{
+      ref: [] as never,
+      tokenCost: 5,
+      score: 1,
+    }])).toThrow(/candidate ref must be an object/);
   });
 });

@@ -1452,6 +1452,7 @@ export class ContextBrokerService {
    * ancestry and depth rules.
    */
   public putCapsule(workspaceId: string, capsule: ContextCapsule): ContextCapsule {
+    requireBrokerText('workspaceId', workspaceId);
     if (!isRecord(capsule)) {
       throw new ContextBrokerValidationError('capsule must be an object');
     }
@@ -1471,6 +1472,7 @@ export class ContextBrokerService {
   }
 
   public delegate(workspaceId: string, parentCapsuleId: string, input: DeriveChildCapsuleInput): ContextCapsule {
+    requireBrokerText('workspaceId', workspaceId);
     requireBrokerText('parentCapsuleId', parentCapsuleId);
     validateDeriveChildCapsuleInput(input);
     return this.persistMutation(workspaceId, (broker) => broker.delegate(parentCapsuleId, input));
@@ -1483,6 +1485,7 @@ export class ContextBrokerService {
     result: DelegatedResult,
     ownerId: string,
   ): DelegatedContextCompletion {
+    requireBrokerText('workspaceId', workspaceId);
     requireBrokerText('parentCapsuleId', parentCapsuleId);
     requireBrokerText('childCapsuleId', childCapsuleId);
     validateDelegatedResult(result);
@@ -1496,6 +1499,7 @@ export class ContextBrokerService {
   }
 
   public acquireLease(workspaceId: string, lease: ContextLease): ContextLease {
+    requireBrokerText('workspaceId', workspaceId);
     if (!isRecord(lease)) {
       throw new ContextBrokerValidationError('lease must be an object');
     }
@@ -1513,6 +1517,7 @@ export class ContextBrokerService {
     expiresAtMs: number,
     nowMs: number,
   ): ContextLease {
+    requireBrokerText('workspaceId', workspaceId);
     requireBrokerText('leaseId', leaseId);
     requireBrokerText('ownerId', ownerId);
     validateContextTimestamp('expiresAtMs', expiresAtMs);
@@ -1521,17 +1526,20 @@ export class ContextBrokerService {
   }
 
   public releaseLease(workspaceId: string, leaseId: string, ownerId: string): boolean {
+    requireBrokerText('workspaceId', workspaceId);
     requireBrokerText('leaseId', leaseId);
     requireBrokerText('ownerId', ownerId);
     return this.persistMutation(workspaceId, (broker) => broker.leases.release(leaseId, ownerId));
   }
 
   public releaseLeasesByOwner(workspaceId: string, ownerId: string): number {
+    requireBrokerText('workspaceId', workspaceId);
     requireBrokerText('ownerId', ownerId);
     return this.persistMutation(workspaceId, (broker) => broker.leases.releaseByOwner(ownerId));
   }
 
   public reclaim(workspaceId: string, candidates: ContextReclaimCandidates, nowMs: number): ContextBrokerReclaimResult {
+    requireBrokerText('workspaceId', workspaceId);
     validateContextReclaimCandidates(candidates);
     if (candidates.workspaceId !== undefined && candidates.workspaceId !== workspaceId) {
       throw new ContextBrokerValidationError('reclaim candidates belong to another workspace');
@@ -1545,6 +1553,7 @@ export class ContextBrokerService {
     capsuleId: string,
     candidates: readonly ContextCandidate[],
   ): ContextSelectionReceipt {
+    requireBrokerText('workspaceId', workspaceId);
     requireBrokerText('capsuleId', capsuleId);
     validateContextCandidates(candidates);
     const broker = this.load(workspaceId);
@@ -1558,6 +1567,7 @@ export class ContextBrokerService {
     currentFingerprintByRefId: ReadonlyMap<string, string>,
     currentExecutionGeneration?: number,
   ): ContextFreshEvidenceResult {
+    requireBrokerText('workspaceId', workspaceId);
     requireBrokerText('capsuleId', capsuleId);
     validateCurrentFingerprintMap(currentFingerprintByRefId, currentExecutionGeneration);
     const broker = this.load(workspaceId);
@@ -1566,6 +1576,7 @@ export class ContextBrokerService {
   }
 
   public lineage(workspaceId: string, capsuleId: string): readonly ContextCapsule[] {
+    requireBrokerText('workspaceId', workspaceId);
     requireBrokerText('capsuleId', capsuleId);
     const broker = this.load(workspaceId);
     if (broker === null) throw new ContextBrokerValidationError(`context broker for workspace ${workspaceId} is not persisted`);

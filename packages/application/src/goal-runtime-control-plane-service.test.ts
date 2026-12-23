@@ -1755,6 +1755,17 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
     const service = new ContextBrokerService(persistence);
     expect(service.load('ws-1')).toBeNull();
     expect(() => service.load('ws-bad')).toThrow(/must return a ContextBroker or null/);
+    expect(() => service.putCapsule(' ', null as never)).toThrow(/workspaceId/);
+    expect(() => service.delegate(' ', ' ', [] as never)).toThrow(/workspaceId/);
+    expect(() => service.completeDelegation(' ', ' ', ' ', null as never, ' ')).toThrow(/workspaceId/);
+    expect(() => service.acquireLease(' ', null as never)).toThrow(/workspaceId/);
+    expect(() => service.renewLease(' ', ' ', ' ', -1, -1)).toThrow(/workspaceId/);
+    expect(() => service.releaseLease(' ', ' ', ' ')).toThrow(/workspaceId/);
+    expect(() => service.releaseLeasesByOwner(' ', ' ')).toThrow(/workspaceId/);
+    expect(() => service.reclaim(' ', null as never, -1)).toThrow(/workspaceId/);
+    expect(() => service.selectEvidence(' ', ' ', null as never)).toThrow(/workspaceId/);
+    expect(() => service.freshEvidence(' ', ' ', null as never)).toThrow(/workspaceId/);
+    expect(() => service.lineage(' ', ' ')).toThrow(/workspaceId/);
 
     expect(() => service.delegate('ws-1', ' ', {
       capsuleId: 'cap-child',

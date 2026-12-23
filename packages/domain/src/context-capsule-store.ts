@@ -436,8 +436,9 @@ function requireUniqueIds(name: string, ids: readonly string[]): void {
   for (const id of ids) {
     if (typeof id !== 'string') throw new ContextBrokerValidationError(`${name} entries must be strings`);
     requireId(`${name} entry`, id);
-    if (seen.has(id)) throw new ContextBrokerValidationError(`duplicate ${name} entry: ${id}`);
-    seen.add(id);
+    const normalized = id.trim();
+    if (seen.has(normalized)) throw new ContextBrokerValidationError(`duplicate ${name} entry: ${normalized}`);
+    seen.add(normalized);
   }
 }
 

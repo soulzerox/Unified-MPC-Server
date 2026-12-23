@@ -610,4 +610,26 @@ describe('ContextBroker (#143 broker service wiring)', () => {
     ]))).toThrow(/not in capsule/);
     expect(() => broker.freshEvidence('cap-parent', new Map([['e1', '   ']]))).toThrow(/non-empty/);
   });
+
+  it('validates stored lineage on every broker capsule lookup', () => {
+    const broker = new ContextBroker();
+    broker.capsules.put(parent);
+    broker.delegate('cap-parent', childInput('cap-a'));
+    expect(broker.selectEvidence('cap-a', [{ ref: ref('e1'), tokenCost: 10, score: 1 }]).selected)
+      .toHaveLength(1);
+    expect(broker.freshEvidence('cap-a', new Map([['e1', 'sha256:e1']])).freshEvidenceRefs)
+      .toEqual([ref('e1')]);
+
+    broker.capsules.put({ ...childOf('cap-forged'), authorityActions: ['read', 'publish'] });
+    expect(() => broker.delegate('cap-forged', childInput('cap-child'))).toThrow(/broadens parent/);
+    expect(() => broker.selectEvidence('cap-forged', [])).toThrow(/broadens parent/);
+    expect(() => broker.freshEvidence('cap-forged', new Map())).toThrow(/broadens parent/);
+    expect(() => broker.completeDelegation('cap-parent', 'cap-forged', {
+      delegationId: 'del-cap-forged',
+      status: 'completed',
+      summary: 'done',
+      evidenceRefs: [],
+      blockers: [],
+    }, 'del-cap-forged')).toThrow(/broadens parent/);
+  });
 });

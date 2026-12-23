@@ -583,8 +583,7 @@ export class ContextBroker {
 
   public delegate(parentCapsuleId: string, input: DeriveChildCapsuleInput): ContextCapsule {
     requireId('parentCapsuleId', parentCapsuleId);
-    const parent = this.capsules.get(parentCapsuleId);
-    if (parent === undefined) throw new ContextBrokerValidationError(`parent capsule ${parentCapsuleId} is not stored`);
+    const parent = this.requireStoredCapsule(parentCapsuleId, 'parent');
     return this.capsules.put(deriveChildCapsule(parent, input));
   }
 
@@ -596,10 +595,8 @@ export class ContextBroker {
   ): DelegatedContextCompletion {
     requireId('parentCapsuleId', parentCapsuleId);
     requireId('childCapsuleId', childCapsuleId);
-    const parent = this.capsules.get(parentCapsuleId);
-    if (parent === undefined) throw new ContextBrokerValidationError(`parent capsule ${parentCapsuleId} is not stored`);
-    const child = this.capsules.get(childCapsuleId);
-    if (child === undefined) throw new ContextBrokerValidationError(`child capsule ${childCapsuleId} is not stored`);
+    const parent = this.requireStoredCapsule(parentCapsuleId, 'parent');
+    const child = this.requireStoredCapsule(childCapsuleId, 'child');
     return completeDelegatedContext(parent, child, result, this.leases, ownerId);
   }
 
@@ -615,8 +612,7 @@ export class ContextBroker {
    */
   public selectEvidence(capsuleId: string, candidates: readonly ContextCandidate[]): ContextSelectionReceipt {
     requireId('capsuleId', capsuleId);
-    const capsule = this.capsules.get(capsuleId);
-    if (capsule === undefined) throw new ContextBrokerValidationError(`capsule ${capsuleId} is not stored`);
+    const capsule = this.requireStoredCapsule(capsuleId);
     return selectContextCapsuleEvidence(capsule, candidates);
   }
 
@@ -639,8 +635,7 @@ export class ContextBroker {
     ) {
       throw new ContextBrokerValidationError('currentExecutionGeneration must be a non-negative integer');
     }
-    const capsule = this.capsules.get(capsuleId);
-    if (capsule === undefined) throw new ContextBrokerValidationError(`capsule ${capsuleId} is not stored`);
+    const capsule = this.requireStoredCapsule(capsuleId);
     const knownRefIds = new Set(capsule.evidenceRefs.map((ref) => ref.refId));
     for (const [refId, fingerprint] of currentFingerprintByRefId) {
       requireId('current fingerprint refId', refId);
@@ -660,5 +655,19 @@ export class ContextBroker {
         .filter((ref) => !freshIds.has(ref.refId))
         .map((ref) => ref.refId),
     };
+  }
+
+  /**
+   * Resolves one stored capsule through a validated root-first lineage walk,
+   * so a forged stored parent/child pair is refused on every broker path, not
+   * only on explicit lineage reads.
+   */
+  private requireStoredCapsule(capsuleId: string, label?: string): ContextCapsule {
+    const lineage = this.capsules.lineage(capsuleId);
+    if (lineage === undefined) {
+      const name = label === undefined ? `capsule ${capsuleId}` : `${label} capsule ${capsuleId}`;
+      throw new ContextBrokerValidationError(`${name} is not stored`);
+    }
+    return lineage[lineage.length - 1]!;
   }
 }

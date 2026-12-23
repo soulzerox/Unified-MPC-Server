@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ContextCapsule, EvidenceRef } from './context-capsule.js';
+import { MAX_CONTEXT_BROKER_LIST_ITEMS, type ContextCapsule, type EvidenceRef } from './context-capsule.js';
 import {
   modelAwareTokenBudget,
   selectContextCandidates,
@@ -117,6 +117,15 @@ describe('Context selection (#132 phase 1)', () => {
     expect(() => selectContextCandidates([cand('a', 5, -1)], 10)).toThrow();
     expect(() => selectContextCandidates([cand('a', 5, Number.NaN)], 10)).toThrow();
     expect(() => selectContextCandidates([cand(' ', 5, 1)], 10)).toThrow();
+  });
+
+  it('caps candidate lists at the shared context broker list bound', () => {
+    const candidates = Array.from(
+      { length: MAX_CONTEXT_BROKER_LIST_ITEMS + 1 },
+      (_, index) => cand(`e-${index}`, 1, 1),
+    );
+    expect(() => validateContextCandidates(candidates)).toThrow(/at most 256/);
+    expect(() => selectContextCandidates(candidates, 1)).toThrow(/at most 256/);
   });
 
   it('returns an empty receipt for no candidates and allows an exact-fit budget', () => {

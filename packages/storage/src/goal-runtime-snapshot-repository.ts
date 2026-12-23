@@ -1,5 +1,8 @@
 import {
   ContextBroker,
+  ContextBrokerValidationError,
+  ContextCapsuleStore,
+  ContextLeaseRegistry,
   restoreContextBrokerWorkspaceSnapshot,
   serializeContextBrokerWorkspaceSnapshot,
   GOAL_RUNTIME_CONTRACT_VERSION,
@@ -11,6 +14,8 @@ import {
   isGoalWorkspaceState,
   type ContextBrokerSnapshot,
   type ContextBrokerSnapshotOptions,
+  type ContextCapsuleStoreOptions,
+  type ContextLeaseRegistryOptions,
   type GoalRuntimeBlocker,
   type GoalRuntimeProgress,
   type GoalRuntimeProgressStep,
@@ -631,6 +636,27 @@ function requireContextBrokerWorkspaceId(workspaceId: string): void {
   }
 }
 
+function requireContextBrokerSnapshotDatabase(database: unknown): void {
+  const connection = isRecord(database) ? database['connection'] : undefined;
+  if (!isRecord(connection) || typeof connection['prepare'] !== 'function') {
+    throw new ContextBrokerValidationError('context broker snapshot database must provide a connection');
+  }
+}
+
+function requireContextBrokerSnapshotOptions(
+  options: unknown,
+): asserts options is ContextBrokerSnapshotOptions {
+  if (!isRecord(options)) {
+    throw new ContextBrokerValidationError('context broker snapshot options must be an object');
+  }
+  if (options['capsules'] !== undefined) {
+    new ContextCapsuleStore(options['capsules'] as ContextCapsuleStoreOptions);
+  }
+  if (options['leases'] !== undefined) {
+    new ContextLeaseRegistry(options['leases'] as ContextLeaseRegistryOptions);
+  }
+}
+
 export interface SqliteContextBrokerSnapshotRepositoryOptions {
   readonly now?: () => Date;
 }
@@ -645,7 +671,15 @@ export class SqliteContextBrokerSnapshotRepository {
   public constructor(
     private readonly database: SqliteDatabase,
     private readonly options: SqliteContextBrokerSnapshotRepositoryOptions = {},
-  ) {}
+  ) {
+    requireContextBrokerSnapshotDatabase(database);
+    if (!isRecord(options)) {
+      throw new ContextBrokerValidationError('context broker snapshot repository options must be an object');
+    }
+    if (options.now !== undefined && typeof options.now !== 'function') {
+      throw new ContextBrokerValidationError('context broker snapshot repository now must be a function');
+    }
+  }
 
   public save(workspaceId: string, snapshot: ContextBrokerSnapshot): void {
     requireContextBrokerWorkspaceId(workspaceId);
@@ -665,6 +699,7 @@ export class SqliteContextBrokerSnapshotRepository {
     options: ContextBrokerSnapshotOptions = {},
   ): ContextBroker | null {
     requireContextBrokerWorkspaceId(workspaceId);
+    requireContextBrokerSnapshotOptions(options);
     const row = this.database.connection.prepare(
       'SELECT snapshot_json FROM context_broker_snapshots WHERE workspace_id = ?',
     ).get(workspaceId) as { snapshot_json?: unknown } | undefined;
@@ -691,6 +726,7 @@ export class SqliteContextBrokerSnapshotRepository {
     options: ContextBrokerSnapshotOptions = {},
   ): T {
     requireContextBrokerWorkspaceId(workspaceId);
+    requireContextBrokerSnapshotOptions(options);
     if (typeof mutation !== 'function') throw new TypeError('mutation must be a function');
     const connection: DatabaseSync = this.database.connection;
     connection.exec('BEGIN IMMEDIATE;');

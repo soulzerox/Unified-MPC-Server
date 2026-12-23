@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  ContextBrokerValidationError,
   ContextCapsuleStore,
   ContextLeaseRegistry,
   GOAL_RUNTIME_CONTRACT_VERSION,
@@ -497,6 +498,26 @@ function brokerLease(leaseId: string, workspaceId: string, capsuleId: string): C
 }
 
 describe('SqliteContextBrokerSnapshotRepository', () => {
+  it('validates construction arguments and per-call snapshot options', () => {
+    const database = new SqliteDatabase(':memory:');
+    try {
+      expect(() => new SqliteContextBrokerSnapshotRepository(null as never)).toThrow(ContextBrokerValidationError);
+      expect(() => new SqliteContextBrokerSnapshotRepository({} as never)).toThrow(/database/);
+      expect(() => new SqliteContextBrokerSnapshotRepository(database, null as never)).toThrow(/options must be an object/);
+      expect(() => new SqliteContextBrokerSnapshotRepository(database, { now: 'later' as never })).toThrow(/now/);
+
+      const repository = new SqliteContextBrokerSnapshotRepository(database);
+      expect(() => repository.load('ws-1', null as never)).toThrow(/options must be an object/);
+      expect(() => repository.load('ws-1', [] as never)).toThrow(/options must be an object/);
+      expect(() => repository.load('ws-1', { capsules: { maxCapsules: 0 } })).toThrow(/maxCapsules/);
+      expect(() => repository.mutate('ws-1', (broker) => broker, null as never))
+        .toThrow(/options must be an object/);
+      expect(() => repository.mutate('ws-1', (broker) => broker, { leases: { maxLeases: 0 } })).toThrow(/maxLeases/);
+    } finally {
+      database.close();
+    }
+  });
+
   it('persists workspace-scoped snapshots across reopen, replaces them atomically and refuses foreign rows', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'unified-mpc-broker-snapshot-'));
     const filename = path.join(root, 'state.sqlite');

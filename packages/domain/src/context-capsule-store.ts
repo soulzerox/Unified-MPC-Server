@@ -49,6 +49,7 @@ export class ContextCapsuleStore {
   private readonly byId = new Map<string, ContextCapsule>();
 
   public constructor(options: ContextCapsuleStoreOptions = {}) {
+    requireOptionsObject('capsule store options', options);
     const maxCapsules = options.maxCapsules ?? DEFAULT_MAX_CONTEXT_CAPSULES;
     if (!Number.isSafeInteger(maxCapsules) || maxCapsules < 1 || maxCapsules > MAX_CONTEXT_CAPSULES) {
       throw new ContextBrokerValidationError(`maxCapsules must be a safe integer in [1, ${MAX_CONTEXT_CAPSULES}]`);
@@ -241,6 +242,7 @@ export class ContextLeaseRegistry {
   private readonly byId = new Map<string, ContextLease>();
 
   public constructor(options: ContextLeaseRegistryOptions = {}) {
+    requireOptionsObject('lease registry options', options);
     const maxLeases = options.maxLeases ?? DEFAULT_MAX_CONTEXT_LEASES;
     if (!Number.isSafeInteger(maxLeases) || maxLeases < 1 || maxLeases > MAX_CONTEXT_LEASES) {
       throw new ContextBrokerValidationError(`maxLeases must be a safe integer in [1, ${MAX_CONTEXT_LEASES}]`);
@@ -398,6 +400,24 @@ function copyLease(lease: ContextLease): ContextLease {
 
 function canonicalLease(lease: ContextLease): string {
   return JSON.stringify(copyLease(lease));
+}
+
+function requireOptionsObject(name: string, value: unknown): void {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ContextBrokerValidationError(`${name} must be an object`);
+  }
+}
+
+function requireFingerprintMap(value: ReadonlyMap<string, string>): void {
+  const candidate = value as unknown;
+  if (
+    candidate === null
+    || typeof candidate !== 'object'
+    || typeof (candidate as { get?: unknown }).get !== 'function'
+    || typeof (candidate as Record<PropertyKey, unknown>)[Symbol.iterator] !== 'function'
+  ) {
+    throw new ContextBrokerValidationError('currentFingerprintByRefId must be a map');
+  }
 }
 
 function requireId(name: string, value: string): void {
@@ -588,6 +608,7 @@ export class ContextBroker {
   public constructor(stores: ContextBrokerStores);
   public constructor(options?: ContextBrokerOptions);
   public constructor(input: ContextBrokerStores | ContextBrokerOptions = {}) {
+    requireOptionsObject('context broker options', input);
     this.capsules = input.capsules instanceof ContextCapsuleStore
       ? input.capsules
       : new ContextCapsuleStore(input.capsules);
@@ -644,6 +665,7 @@ export class ContextBroker {
     currentExecutionGeneration?: number,
   ): ContextFreshEvidenceResult {
     requireId('capsuleId', capsuleId);
+    requireFingerprintMap(currentFingerprintByRefId);
     if (
       currentExecutionGeneration !== undefined
       && (!Number.isInteger(currentExecutionGeneration) || currentExecutionGeneration < 0)

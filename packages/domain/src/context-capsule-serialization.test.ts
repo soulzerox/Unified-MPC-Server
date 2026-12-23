@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ContextBrokerValidationError,
   MAX_CONTEXT_BROKER_TEXT_LENGTH,
+  MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH,
   deriveChildCapsule,
   type ContextCapsule,
   type EvidenceRef,
@@ -459,6 +460,25 @@ describe('workspace-scoped broker snapshot persistence (#143)', () => {
     expect(() => parseContextBrokerWorkspaceSnapshot(scoped, 'ws-2')).toThrow(/another workspace/);
     expect(() => serializeContextBrokerWorkspaceSnapshot(snapshot, ' ')).toThrow();
     expect(() => parseContextBrokerWorkspaceSnapshot(scoped, '')).toThrow();
+  });
+
+  it('enforces the shared workspace ID bound on workspace snapshots', () => {
+    const exact = 'w'.repeat(MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH);
+    const oversized = `${exact}w`;
+    const exactCapsule: ContextCapsule = {
+      ...parent,
+      capsuleId: 'cap-exact',
+      workspaceId: exact,
+      evidenceRefs: [ref('e-exact', { workspaceId: exact })],
+    };
+    const capsules = new ContextCapsuleStore();
+    capsules.put(exactCapsule);
+    const snapshot = { capsules, leases: new ContextLeaseRegistry() };
+    const scoped = serializeContextBrokerWorkspaceSnapshot(snapshot, exact);
+    expect(parseContextBrokerWorkspaceSnapshot(scoped, exact).capsules.get('cap-exact')).toEqual(exactCapsule);
+    expect(() => serializeContextBrokerWorkspaceSnapshot(snapshot, oversized)).toThrow(/workspaceId/);
+    expect(() => parseContextBrokerWorkspaceSnapshot(scoped, oversized)).toThrow(/workspaceId/);
+    expect(() => restoreContextBrokerWorkspaceSnapshot(scoped, oversized)).toThrow(/workspaceId/);
   });
 
   it('serializes configured stores above the default 1,000-item capacity', () => {

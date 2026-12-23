@@ -1397,9 +1397,22 @@ export class ContextBrokerService {
     return this.persistence.mutate(workspaceId, mutation, this.options);
   }
 
+  /**
+   * Stores one root primary capsule. Delegated capsules must be derived from a
+   * stored parent through `delegate`, so a direct put cannot bypass narrowing,
+   * ancestry and depth rules.
+   */
   public putCapsule(workspaceId: string, capsule: ContextCapsule): ContextCapsule {
     if (capsule.workspaceId !== workspaceId) {
       throw new ContextBrokerValidationError(`capsule ${capsule.capsuleId} belongs to another workspace`);
+    }
+    if (
+      capsule.audience !== 'primary'
+      || capsule.delegationDepth !== 0
+      || capsule.delegationId !== undefined
+      || capsule.parentCapsuleId !== undefined
+    ) {
+      throw new ContextBrokerValidationError('putCapsule accepts root primary capsules only');
     }
     return this.persistMutation(workspaceId, (broker) => broker.capsules.put(capsule));
   }

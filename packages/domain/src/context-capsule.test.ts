@@ -57,6 +57,12 @@ describe('ContextCapsule (#143 phase 1)', () => {
     expect(() => validateContextCapsule({ ...parent, evidenceRefs: [ref('e1'), ref('e1')] })).toThrow();
     expect(() => validateContextCapsule({ ...parent, evidenceRefs: [ref('e9', { workspaceId: 'ws-2' })] })).toThrow();
     expect(() => validateContextCapsule({ ...parent, audience: 'root' as never })).toThrow(/audience/);
+    expect(() => validateContextCapsule({ ...parent, authorityActions: ['read', 'root'] as never }))
+      .toThrow(/authority action/);
+    expect(() => validateContextCapsule({ ...parent, evidenceRefs: [ref('e1', { kind: 'mystery' as never })] }))
+      .toThrow(/evidence kind/);
+    expect(() => validateContextCapsule({ ...parent, constraints: [''] })).toThrow(/constraints/);
+    expect(() => validateContextCapsule({ ...parent, constraints: [42 as never] })).toThrow(/constraints/);
     // A delegated capsule must never carry restricted evidence by default.
     expect(() => validateContextCapsule({
       ...validChild, evidenceRefs: [ref('e-secret', { kind: 'doc', restricted: true })],

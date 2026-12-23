@@ -120,6 +120,8 @@ describe('ContextCapsule (#143 phase 1)', () => {
       ...child, workspaceId: 'ws-2', evidenceRefs: [],
     })).toThrow(/project and workspace/);
     expect(() => validateDelegatedLineage(parent, { ...child, goalId: undefined })).toThrow(/goal and executionGeneration/);
+    expect(() => validateDelegatedLineage(parent, { ...child, constraints: ['different'] }))
+      .toThrow(/constraints/);
     expect(() => validateDelegatedLineage(parent, { ...child, authorityActions: ['read', 'publish'] }))
       .toThrow(/broadens parent/);
     expect(() => validateDelegatedLineage(parent, { ...child, tokenBudget: parent.tokenBudget + 1 }))

@@ -2,6 +2,7 @@ import {
   CONTEXT_AUTHORITY_ACTIONS,
   ContextBrokerValidationError,
   EVIDENCE_REF_KINDS,
+  MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH,
   validateContextCapsule,
   validateDelegatedLineage,
   type ContextAudience,
@@ -238,7 +239,7 @@ export function serializeContextBrokerWorkspaceSnapshot(
   workspaceId: string,
 ): string {
   requireContextBrokerSnapshot(snapshot);
-  requireIdString('workspaceId', workspaceId);
+  requireWorkspaceId(workspaceId);
   const workspaceCapsules = snapshot.capsules.list()
     .filter((capsule) => capsule.workspaceId === workspaceId);
   const capsules = new ContextCapsuleStore({
@@ -263,7 +264,7 @@ export function parseContextBrokerWorkspaceSnapshot(
   workspaceId: string,
   options: ContextBrokerSnapshotOptions = {},
 ): ContextBrokerSnapshot {
-  requireIdString('workspaceId', workspaceId);
+  requireWorkspaceId(workspaceId);
   const snapshot = parseContextBrokerSnapshot(text, options);
   for (const capsule of snapshot.capsules.list()) {
     if (capsule.workspaceId !== workspaceId) {
@@ -457,6 +458,13 @@ function requireIdString(name: string, value: unknown): string {
   const text = requireString(name, value);
   if (text.trim().length === 0) throw new TypeError(`${name} must be non-empty`);
   return text;
+}
+
+function requireWorkspaceId(value: string): void {
+  const text = requireIdString('workspaceId', value);
+  if (text.length > MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH) {
+    throw new ContextBrokerValidationError(`workspaceId must be at most ${MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH} characters`);
+  }
 }
 
 function requireString(name: string, value: unknown): string {

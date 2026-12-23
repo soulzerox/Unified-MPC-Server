@@ -57,7 +57,11 @@ describe('ContextCapsule (#143 phase 1)', () => {
     expect(() => validateContextCapsule({ ...parent, objective: 1 as never })).toThrow(/objective/);
     expect(() => validateContextCapsule({ ...parent, workspaceId: ' ' })).toThrow();
     expect(() => validateContextCapsule({ ...parent, executionGeneration: -1 })).toThrow();
+    expect(() => validateContextCapsule({ ...parent, executionGeneration: Number.MAX_SAFE_INTEGER + 1 }))
+      .toThrow(/executionGeneration/);
     expect(() => validateContextCapsule({ ...parent, tokenBudget: 0 })).toThrow();
+    expect(() => validateContextCapsule({ ...parent, tokenBudget: Number.MAX_SAFE_INTEGER + 1 }))
+      .toThrow(/tokenBudget/);
     expect(() => validateContextCapsule({ ...parent, evidenceRefs: [ref('e1'), ref('e1')] })).toThrow();
     expect(() => validateContextCapsule({ ...parent, evidenceRefs: [ref('e9', { workspaceId: 'ws-2' })] })).toThrow();
     expect(() => validateContextCapsule({ ...parent, audience: 'root' as never })).toThrow(/audience/);

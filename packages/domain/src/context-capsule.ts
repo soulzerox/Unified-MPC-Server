@@ -107,14 +107,14 @@ export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule 
   requireId('projectId', capsule.projectId);
   requireId('workspaceId', capsule.workspaceId);
   if (capsule.goalId !== undefined) requireId('goalId', capsule.goalId);
-  if (!Number.isInteger(capsule.executionGeneration) || capsule.executionGeneration < 0) {
-    throw new ContextBrokerValidationError('executionGeneration must be a non-negative integer');
+  if (!Number.isSafeInteger(capsule.executionGeneration) || capsule.executionGeneration < 0) {
+    throw new ContextBrokerValidationError('executionGeneration must be a non-negative safe integer');
   }
   if (capsule.audience !== 'primary' && capsule.audience !== 'delegated') {
     throw new ContextBrokerValidationError(`unsupported capsule audience: ${String(capsule.audience)}`);
   }
-  if (!Number.isInteger(capsule.delegationDepth) || capsule.delegationDepth < 0) {
-    throw new ContextBrokerValidationError('delegationDepth must be a non-negative integer');
+  if (!Number.isSafeInteger(capsule.delegationDepth) || capsule.delegationDepth < 0) {
+    throw new ContextBrokerValidationError('delegationDepth must be a non-negative safe integer');
   }
   if (capsule.delegationDepth > MAX_DELEGATION_DEPTH) {
     throw new ContextBrokerValidationError(`delegation depth exceeds ${MAX_DELEGATION_DEPTH}`);
@@ -159,8 +159,8 @@ export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule 
       throw new ContextBrokerValidationError(`unsupported authority action: ${String(action)}`);
     }
   }
-  if (!Number.isInteger(capsule.tokenBudget) || capsule.tokenBudget <= 0) {
-    throw new ContextBrokerValidationError('tokenBudget must be a positive integer');
+  if (!Number.isSafeInteger(capsule.tokenBudget) || capsule.tokenBudget <= 0) {
+    throw new ContextBrokerValidationError('tokenBudget must be a positive safe integer');
   }
   if (!Array.isArray(capsule.evidenceRefs)) throw new ContextBrokerValidationError('evidenceRefs must be an array');
   const seen = new Set<string>();
@@ -274,7 +274,7 @@ export function deriveChildCapsule(parent: ContextCapsule, input: DeriveChildCap
       throw new ContextBrokerValidationError(`child authority broadens parent: ${action} not granted to parent`);
     }
   }
-  if (!Number.isInteger(input.tokenBudget) || input.tokenBudget <= 0 || input.tokenBudget > parent.tokenBudget) {
+  if (!Number.isSafeInteger(input.tokenBudget) || input.tokenBudget <= 0 || input.tokenBudget > parent.tokenBudget) {
     throw new ContextBrokerValidationError('child tokenBudget must be positive and <= parent tokenBudget');
   }
   const byId = new Map(parent.evidenceRefs.map((ref) => [ref.refId, ref]));

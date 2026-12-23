@@ -220,7 +220,9 @@ describe('ContextLeaseRegistry (#143 lease pinning)', () => {
     expect(() => registry.acquire(lease('lease-1', { capsuleIds: [], evidenceRefIds: [] })))
       .toThrow(/at least one/);
     expect(() => registry.acquire(lease('lease-1', { capsuleIds: ['cap-a', 'cap-a'] }))).toThrow(/duplicate/);
+    expect(() => registry.acquire(lease('lease-1', { capsuleIds: ['cap-a', ' cap-a '] }))).toThrow(/duplicate/);
     expect(() => registry.acquire(lease('lease-1', { evidenceRefIds: ['e1', 'e1'] }))).toThrow(/duplicate/);
+    expect(() => registry.acquire(lease('lease-1', { evidenceRefIds: ['e1', ' e1 '] }))).toThrow(/duplicate/);
     expect(() => registry.acquire(lease('lease-1', { acquiredAtMs: -1 }))).toThrow(/acquiredAtMs/);
     expect(() => registry.acquire(lease('lease-1', { acquiredAtMs: 1.5 }))).toThrow(/acquiredAtMs/);
     expect(() => registry.acquire(lease('lease-1', { expiresAtMs: 1_000 }))).toThrow(/after acquiredAtMs/);
@@ -626,6 +628,7 @@ describe('ContextBroker (#143 broker service wiring)', () => {
 
     broker.leases.acquire(lease('lease-expired-2', { acquiredAtMs: 500, expiresAtMs: 900 }));
     expect(() => broker.reclaim({ capsuleIds: ['cap-a', 'cap-a'], evidenceRefIds: [] }, 1_000)).toThrow(/duplicate/);
+    expect(() => broker.reclaim({ capsuleIds: ['cap-a', ' cap-a '], evidenceRefIds: [] }, 1_000)).toThrow(/duplicate/);
     expect(broker.leases.list().map((l) => l.leaseId)).toEqual(['lease-active', 'lease-expired-2']);
     expect(broker.capsules.has('cap-a')).toBe(true);
   });

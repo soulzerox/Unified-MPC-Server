@@ -166,8 +166,9 @@ export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule 
   const seen = new Set<string>();
   for (const ref of capsule.evidenceRefs) {
     validateEvidenceRef(ref);
-    if (seen.has(ref.refId)) throw new ContextBrokerValidationError(`duplicate evidence ref: ${ref.refId}`);
-    seen.add(ref.refId);
+    const refId = ref.refId.trim();
+    if (seen.has(refId)) throw new ContextBrokerValidationError(`duplicate evidence ref: ${refId}`);
+    seen.add(refId);
     if (ref.workspaceId !== capsule.workspaceId) {
       throw new ContextBrokerValidationError(`evidence ${ref.refId} belongs to another workspace`);
     }
@@ -210,10 +211,11 @@ export function validateDelegatedResult(result: DelegatedResult): DelegatedResul
   const seen = new Set<string>();
   for (const ref of result.evidenceRefs) {
     validateEvidenceRef(ref);
-    if (seen.has(ref.refId)) {
-      throw new ContextBrokerValidationError(`duplicate delegated result evidence ref: ${ref.refId}`);
+    const refId = ref.refId.trim();
+    if (seen.has(refId)) {
+      throw new ContextBrokerValidationError(`duplicate delegated result evidence ref: ${refId}`);
     }
-    seen.add(ref.refId);
+    seen.add(refId);
   }
   return result;
 }
@@ -263,10 +265,11 @@ export function validateDeriveChildCapsuleInput(input: DeriveChildCapsuleInput):
     if (typeof refId !== 'string' || refId.trim().length === 0) {
       throw new ContextBrokerValidationError('evidenceRefIds entries must be non-empty strings');
     }
-    if (seenEvidenceRefIds.has(refId)) {
-      throw new ContextBrokerValidationError(`duplicate evidence ref: ${refId}`);
+    const normalized = refId.trim();
+    if (seenEvidenceRefIds.has(normalized)) {
+      throw new ContextBrokerValidationError(`duplicate evidence ref: ${normalized}`);
     }
-    seenEvidenceRefIds.add(refId);
+    seenEvidenceRefIds.add(normalized);
   }
   if (!Number.isSafeInteger(input.tokenBudget) || input.tokenBudget <= 0) {
     throw new ContextBrokerValidationError('child tokenBudget must be a positive safe integer');

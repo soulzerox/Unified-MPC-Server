@@ -68,6 +68,7 @@ describe('ContextCapsule (#143 phase 1)', () => {
     expect(() => validateContextCapsule({ ...parent, tokenBudget: Number.MAX_SAFE_INTEGER + 1 }))
       .toThrow(/tokenBudget/);
     expect(() => validateContextCapsule({ ...parent, evidenceRefs: [ref('e1'), ref('e1')] })).toThrow();
+    expect(() => validateContextCapsule({ ...parent, evidenceRefs: [ref('e1'), ref(' e1 ')] })).toThrow(/duplicate evidence ref/);
     expect(() => validateContextCapsule({ ...parent, evidenceRefs: [ref('e9', { workspaceId: 'ws-2' })] })).toThrow();
     expect(() => validateContextCapsule({ ...parent, audience: 'root' as never })).toThrow(/audience/);
     expect(() => validateContextCapsule({ ...parent, authorityActions: ['read', 'root'] as never }))
@@ -135,7 +136,11 @@ describe('ContextCapsule (#143 phase 1)', () => {
       .toThrow(/evidenceRefIds entries/);
     expect(() => deriveChildCapsule(parent, { ...childInput, evidenceRefIds: ['e1', 'e1'] }))
       .toThrow(/duplicate evidence ref/);
+    expect(() => deriveChildCapsule(parent, { ...childInput, evidenceRefIds: ['e1', ' e1 '] }))
+      .toThrow(/duplicate evidence ref/);
     expect(() => validateDeriveChildCapsuleInput({ ...childInput, evidenceRefIds: ['e1', 'e1'] }))
+      .toThrow(/duplicate evidence ref/);
+    expect(() => validateDeriveChildCapsuleInput({ ...childInput, evidenceRefIds: ['e1', ' e1 '] }))
       .toThrow(/duplicate evidence ref/);
     expect(() => deriveChildCapsule(parent, { ...childInput, evidenceRefIds: ['e1', 'e1', 'e2'] }))
       .toThrow(/duplicate evidence ref/);
@@ -263,6 +268,9 @@ describe('ContextCapsule (#143 phase 1)', () => {
     })).toThrow(/evidence kind/);
     expect(() => mergeDelegatedResult(parent, child, {
       ...base, evidenceRefs: [ref('e-test'), ref('e-test')],
+    })).toThrow(/duplicate delegated result evidence/);
+    expect(() => mergeDelegatedResult(parent, child, {
+      ...base, evidenceRefs: [ref('e-test'), ref(' e-test ')],
     })).toThrow(/duplicate delegated result evidence/);
     expect(() => mergeDelegatedResult(parent, child, {
       ...base, evidenceRefs: [ref('e-test', { restricted: 'yes' as never })],

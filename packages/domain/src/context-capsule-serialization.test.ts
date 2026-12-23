@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ContextBrokerValidationError,
   deriveChildCapsule,
   type ContextCapsule,
   type EvidenceRef,
@@ -334,6 +335,29 @@ describe('context broker snapshot serialization (#143 atomic restart rebuild)', 
     expect(() => parseContextBrokerSnapshot(JSON.stringify({ schemaVersion: 1, capsules: {}, leases: [] }))).toThrow();
     expect(() => parseContextBrokerSnapshot(JSON.stringify({ schemaVersion: 1, capsules: [], leases: 'no' }))).toThrow();
     expect(() => parseContextBrokerSnapshot('{"schemaVersion":1,"capsules":[1],"leases":[]}')).toThrow();
+  });
+
+  it('validates serialization inputs and snapshot options with ContextBrokerValidationError', () => {
+    const snapshot = {
+      capsules: new ContextCapsuleStore(),
+      leases: new ContextLeaseRegistry(),
+    };
+    const text = serializeContextBrokerSnapshot(snapshot);
+    expect(() => parseContextBrokerSnapshot(text, null as never)).toThrow(ContextBrokerValidationError);
+    expect(() => parseContextBrokerSnapshot(text, [] as never)).toThrow(ContextBrokerValidationError);
+    expect(() => parseContextBrokerSnapshot(text, { capsules: null as never })).toThrow(ContextBrokerValidationError);
+    expect(() => parseContextBrokerSnapshot(text, { leases: [] as never })).toThrow(ContextBrokerValidationError);
+    expect(() => serializeContextCapsuleStore(null as never)).toThrow(ContextBrokerValidationError);
+    expect(() => serializeContextCapsuleStore({} as never)).toThrow(ContextBrokerValidationError);
+    expect(() => serializeContextLeaseRegistry(null as never)).toThrow(ContextBrokerValidationError);
+    expect(() => serializeContextLeaseRegistry({} as never)).toThrow(ContextBrokerValidationError);
+    expect(() => serializeContextBrokerSnapshot(null as never)).toThrow(ContextBrokerValidationError);
+    expect(() => serializeContextBrokerSnapshot({ capsules: {} as never, leases: snapshot.leases }))
+      .toThrow(ContextBrokerValidationError);
+    expect(() => serializeContextBrokerSnapshot({ capsules: snapshot.capsules, leases: {} as never }))
+      .toThrow(ContextBrokerValidationError);
+    expect(() => serializeContextBrokerWorkspaceSnapshot(null as never, 'ws-1'))
+      .toThrow(ContextBrokerValidationError);
   });
 
   it('refuses duplicates and over-capacity rebuilds in either section', () => {

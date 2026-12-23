@@ -1,5 +1,6 @@
 import {
   CONTEXT_AUTHORITY_ACTIONS,
+  ContextBrokerValidationError,
   EVIDENCE_REF_KINDS,
   validateContextCapsule,
   validateDelegatedLineage,
@@ -69,6 +70,7 @@ export function parseContextCapsule(text: string): ContextCapsule {
 }
 
 export function serializeContextCapsuleStore(store: ContextCapsuleStore): string {
+  requireCapsuleStore(store, 'store');
   assertStoredLineage(store);
   const capsules = store.list().map((capsule) => parseCapsuleRecord(toRecord(capsule)));
   return JSON.stringify({ schemaVersion: 1, capsules });
@@ -130,6 +132,7 @@ function storeCapacity(options: ContextCapsuleStoreOptions): number {
 }
 
 export function serializeContextLeaseRegistry(registry: ContextLeaseRegistry): string {
+  requireLeaseRegistry(registry, 'registry');
   const leases = registry.list().map((lease) => parseLeaseRecord(toLeaseRecord(lease)));
   return JSON.stringify({ schemaVersion: 1, leases });
 }
@@ -185,6 +188,7 @@ export interface ContextBrokerSnapshotOptions {
  * would refuse.
  */
 export function serializeContextBrokerSnapshot(snapshot: ContextBrokerSnapshot): string {
+  requireContextBrokerSnapshot(snapshot);
   assertStoredLineage(snapshot.capsules);
   const capsules = snapshot.capsules.list().map((capsule) => parseCapsuleRecord(toRecord(capsule)));
   const leases = snapshot.leases.list().map((lease) => parseLeaseRecord(toLeaseRecord(lease)));
@@ -195,6 +199,7 @@ export function parseContextBrokerSnapshot(
   text: string,
   options: ContextBrokerSnapshotOptions = {},
 ): ContextBrokerSnapshot {
+  requireContextBrokerSnapshotOptions(options);
   const envelope = parseJson(text);
   if (envelope === null || typeof envelope !== 'object' || Array.isArray(envelope)) {
     throw new TypeError('context broker snapshot envelope must be an object');
@@ -232,6 +237,7 @@ export function serializeContextBrokerWorkspaceSnapshot(
   snapshot: ContextBrokerSnapshot,
   workspaceId: string,
 ): string {
+  requireContextBrokerSnapshot(snapshot);
   requireIdString('workspaceId', workspaceId);
   const workspaceCapsules = snapshot.capsules.list()
     .filter((capsule) => capsule.workspaceId === workspaceId);
@@ -278,6 +284,42 @@ export function restoreContextBrokerWorkspaceSnapshot(
   options: ContextBrokerSnapshotOptions = {},
 ): ContextBroker {
   return new ContextBroker(parseContextBrokerWorkspaceSnapshot(text, workspaceId, options));
+}
+
+function requireCapsuleStore(value: unknown, name: string): asserts value is ContextCapsuleStore {
+  if (!(value instanceof ContextCapsuleStore)) {
+    throw new ContextBrokerValidationError(`${name} must be a ContextCapsuleStore`);
+  }
+}
+
+function requireLeaseRegistry(value: unknown, name: string): asserts value is ContextLeaseRegistry {
+  if (!(value instanceof ContextLeaseRegistry)) {
+    throw new ContextBrokerValidationError(`${name} must be a ContextLeaseRegistry`);
+  }
+}
+
+function requireContextBrokerSnapshot(value: unknown): asserts value is ContextBrokerSnapshot {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ContextBrokerValidationError('context broker snapshot must be an object');
+  }
+  const record = value as Record<string, unknown>;
+  requireCapsuleStore(record['capsules'], 'context broker snapshot capsules');
+  requireLeaseRegistry(record['leases'], 'context broker snapshot leases');
+}
+
+function requireContextBrokerSnapshotOptions(
+  options: unknown,
+): asserts options is ContextBrokerSnapshotOptions {
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+    throw new ContextBrokerValidationError('context broker snapshot options must be an object');
+  }
+  const record = options as Record<string, unknown>;
+  if (record['capsules'] !== undefined) {
+    new ContextCapsuleStore(record['capsules'] as ContextCapsuleStoreOptions);
+  }
+  if (record['leases'] !== undefined) {
+    new ContextLeaseRegistry(record['leases'] as ContextLeaseRegistryOptions);
+  }
 }
 
 function parseJson(text: string): unknown {

@@ -450,13 +450,34 @@ export const contextBrokerSelectEvidenceSchema = z.object({
     pinned: z.boolean().optional(),
   }).strict()).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
 }).strict();
+const contextBrokerFingerprintsSchema = z.record(
+  z.string(),
+  contextBrokerIdSchema,
+).superRefine((value, ctx) => {
+  const keys = Object.keys(value);
+  if (keys.length > MAX_CONTEXT_BROKER_LIST_ITEMS) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'fingerprints can contain at most 256 entries' });
+  }
+  const seen = new Set<string>();
+  for (const key of keys) {
+    const refId = key.trim();
+    if (refId.length === 0 || refId.length > 512) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: 'Invalid key in record' });
+      continue;
+    }
+    if (seen.has(refId)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: `duplicate fingerprint refId: ${refId}` });
+      continue;
+    }
+    seen.add(refId);
+  }
+}).transform((value) => Object.fromEntries(
+  Object.entries(value).map(([key, fingerprint]) => [key.trim(), fingerprint]),
+));
 export const contextBrokerFreshEvidenceSchema = z.object({
   workspaceId: workspaceIdSchema,
   capsuleId: contextBrokerIdSchema,
-  fingerprints: z.record(
-    contextBrokerIdSchema,
-    contextBrokerIdSchema,
-  ).refine((value) => Object.keys(value).length <= MAX_CONTEXT_BROKER_LIST_ITEMS, 'fingerprints can contain at most 256 entries'),
+  fingerprints: contextBrokerFingerprintsSchema,
   currentExecutionGeneration: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
 }).strict();
 export const contextBrokerLineageSchema = z.object({

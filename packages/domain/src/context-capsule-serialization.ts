@@ -461,8 +461,9 @@ function requireIdString(name: string, value: unknown): string {
 }
 
 function requireWorkspaceId(value: string): void {
-  const text = requireIdString('workspaceId', value);
-  if (text.length > MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH) {
+  if (typeof value !== 'string') throw new ContextBrokerValidationError('workspaceId must be a string');
+  if (value.trim().length === 0) throw new ContextBrokerValidationError('workspaceId must be non-empty');
+  if (value.length > MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH) {
     throw new ContextBrokerValidationError(`workspaceId must be at most ${MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH} characters`);
   }
 }

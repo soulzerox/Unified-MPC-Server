@@ -481,6 +481,14 @@ describe('workspace-scoped broker snapshot persistence (#143)', () => {
     expect(() => restoreContextBrokerWorkspaceSnapshot(scoped, oversized)).toThrow(/workspaceId/);
   });
 
+  it('reports blank or non-string workspace snapshot IDs as ContextBrokerValidationError', () => {
+    const snapshot = { capsules: new ContextCapsuleStore(), leases: new ContextLeaseRegistry() };
+    for (const invalid of [' ', 123 as never]) {
+      expect(() => serializeContextBrokerWorkspaceSnapshot(snapshot, invalid)).toThrow(ContextBrokerValidationError);
+      expect(() => parseContextBrokerWorkspaceSnapshot('{}', invalid)).toThrow(ContextBrokerValidationError);
+    }
+  });
+
   it('serializes configured stores above the default 1,000-item capacity', () => {
     const count = 1_001;
     const capsules = new ContextCapsuleStore({ maxCapsules: count });

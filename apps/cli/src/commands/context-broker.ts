@@ -1128,6 +1128,7 @@ export function parseContextBrokerDelegatedResult(text: string): Result<Delegate
     return invalid('summary must be trimmed 1-4096 characters');
   }
   const evidenceRefs: EvidenceRef[] = [];
+  const seenEvidenceRefIds = new Set<string>();
   if (record.evidenceRefs !== undefined) {
     if (!Array.isArray(record.evidenceRefs) || record.evidenceRefs.length > MAX_CONTEXT_BROKER_LIST_ITEMS) {
       return invalid('evidenceRefs must be an array of at most 256 refs');
@@ -1135,6 +1136,10 @@ export function parseContextBrokerDelegatedResult(text: string): Result<Delegate
     for (const entry of record.evidenceRefs) {
       const parsed = parseStrictEvidenceRef(entry);
       if (parsed === undefined) return invalid('invalid delegated evidence ref');
+      if (seenEvidenceRefIds.has(parsed.refId)) {
+        return invalid(`duplicate delegated result evidence ref: ${parsed.refId}`);
+      }
+      seenEvidenceRefIds.add(parsed.refId);
       evidenceRefs.push(parsed);
     }
   }

@@ -906,6 +906,19 @@ describe('parseContextBrokerDelegatedResult', () => {
     }))).toMatchObject({ ok: false });
   });
 
+  it('rejects duplicate delegated result evidence refs', () => {
+    const base = { delegationId: 'del_1', status: 'completed', summary: 'ok' };
+    const ref = { refId: 'ev_1', kind: 'test', workspaceId: WORKSPACE_ID, sourceFingerprint: 'fp' };
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({
+      ...base,
+      evidenceRefs: [ref, ref],
+    }))).toMatchObject({ ok: false });
+    expect(parseContextBrokerDelegatedResult(JSON.stringify({
+      ...base,
+      evidenceRefs: [ref, { ...ref, refId: 'ev_2' }],
+    }))).toMatchObject({ ok: true });
+  });
+
   it('rejects malformed delegated evidence refs', () => {
     const base = { delegationId: 'del_1', status: 'completed', summary: 'ok' };
     const ref = { refId: 'ev_1', kind: 'test', workspaceId: WORKSPACE_ID, sourceFingerprint: 'fp' };

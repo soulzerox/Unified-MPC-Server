@@ -381,7 +381,7 @@ export function parseContextBrokerSelectEvidenceCandidates(
   }
   if (!Array.isArray(raw)) return invalid('candidate list must be a JSON array');
   if (raw.length > MAX_CONTEXT_BROKER_LIST_ITEMS) {
-    return invalid('candidate list must contain at most 256 candidates');
+    return invalid(`candidate list must contain at most ${MAX_CONTEXT_BROKER_LIST_ITEMS} candidates`);
   }
   const candidates: ContextCandidate[] = [];
   for (const entry of raw) {
@@ -504,7 +504,7 @@ export function parseContextBrokerFreshEvidenceFingerprints(
   }
   const entries = Object.entries(raw as Record<string, unknown>);
   if (entries.length > MAX_CONTEXT_BROKER_LIST_ITEMS) {
-    return invalid('fingerprint file must contain at most 256 entries');
+    return invalid(`fingerprint file must contain at most ${MAX_CONTEXT_BROKER_LIST_ITEMS} entries`);
   }
   const fingerprints = new Map<string, string>();
   for (const [key, value] of entries) {
@@ -1129,20 +1129,20 @@ export function parseContextBrokerDelegatedResult(text: string): Result<Delegate
     if (!allowedKeys.has(key)) return invalid(`unknown delegated result field: ${key}`);
   }
   const delegationId = parseStrictTrimmedString(record.delegationId, MAX_CONTEXT_BROKER_ID_LENGTH);
-  if (delegationId === undefined) return invalid('delegationId must be trimmed 1-512 characters');
+  if (delegationId === undefined) return invalid(`delegationId must be trimmed 1-${MAX_CONTEXT_BROKER_ID_LENGTH} characters`);
   if (typeof record.status !== 'string' || !CONTEXT_BROKER_DELEGATED_STATUSES.includes(record.status as DelegatedResult['status'])) {
     return invalid('status must be completed, blocked or failed');
   }
-  if (typeof record.summary !== 'string') return invalid('summary must be trimmed 1-4096 characters');
+  if (typeof record.summary !== 'string') return invalid(`summary must be trimmed 1-${MAX_CONTEXT_BROKER_TEXT_LENGTH} characters`);
   const summary = record.summary.trim();
   if (summary.length === 0 || summary.length > MAX_CONTEXT_BROKER_TEXT_LENGTH) {
-    return invalid('summary must be trimmed 1-4096 characters');
+    return invalid(`summary must be trimmed 1-${MAX_CONTEXT_BROKER_TEXT_LENGTH} characters`);
   }
   const evidenceRefs: EvidenceRef[] = [];
   const seenEvidenceRefIds = new Set<string>();
   if (record.evidenceRefs !== undefined) {
     if (!Array.isArray(record.evidenceRefs) || record.evidenceRefs.length > MAX_CONTEXT_BROKER_LIST_ITEMS) {
-      return invalid('evidenceRefs must be an array of at most 256 refs');
+      return invalid(`evidenceRefs must be an array of at most ${MAX_CONTEXT_BROKER_LIST_ITEMS} refs`);
     }
     for (const entry of record.evidenceRefs) {
       const parsed = parseStrictEvidenceRef(entry);
@@ -1157,12 +1157,12 @@ export function parseContextBrokerDelegatedResult(text: string): Result<Delegate
   let changedRevision: string | undefined;
   if (record.changedRevision !== undefined) {
     changedRevision = parseStrictTrimmedString(record.changedRevision, MAX_CONTEXT_BROKER_ID_LENGTH);
-    if (changedRevision === undefined) return invalid('changedRevision must be trimmed 1-512 characters');
+    if (changedRevision === undefined) return invalid(`changedRevision must be trimmed 1-${MAX_CONTEXT_BROKER_ID_LENGTH} characters`);
   }
   const blockers: string[] = [];
   if (record.blockers !== undefined) {
     if (!Array.isArray(record.blockers) || record.blockers.length > MAX_CONTEXT_BROKER_LIST_ITEMS) {
-      return invalid('blockers must be an array of at most 256 strings');
+      return invalid(`blockers must be an array of at most ${MAX_CONTEXT_BROKER_LIST_ITEMS} strings`);
     }
     for (const blocker of record.blockers) {
       if (
@@ -1170,7 +1170,7 @@ export function parseContextBrokerDelegatedResult(text: string): Result<Delegate
         || blocker.length > MAX_CONTEXT_BROKER_TEXT_LENGTH
         || blocker.trim().length === 0
       ) {
-        return invalid('blockers must be non-empty strings of at most 4096 characters');
+        return invalid(`blockers must be non-empty strings of at most ${MAX_CONTEXT_BROKER_TEXT_LENGTH} characters`);
       }
       blockers.push(blocker);
     }

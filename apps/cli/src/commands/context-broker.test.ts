@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import type {
-  ContextBrokerReclaimResult,
-  ContextCapsule,
-  ContextFreshEvidenceResult,
-  ContextLease,
-  ContextSelectionReceipt,
-  DelegatedContextCompletion,
+import {
+  MAX_CONTEXT_BROKER_ID_LENGTH,
+  MAX_CONTEXT_BROKER_LIST_ITEMS,
+  MAX_CONTEXT_BROKER_TEXT_LENGTH,
+  type ContextBrokerReclaimResult,
+  type ContextCapsule,
+  type ContextFreshEvidenceResult,
+  type ContextLease,
+  type ContextSelectionReceipt,
+  type DelegatedContextCompletion,
 } from '@unified-mpc/domain';
 import {
   contextBrokerCompleteDelegationJson,
@@ -922,6 +925,25 @@ describe('parseContextBrokerDelegatedResult', () => {
     }))).toMatchObject({ ok: false });
   });
 
+  it('reports shared broker bounds in delegated result validation messages', () => {
+    const base = { delegationId: 'del_1', status: 'completed', summary: 'ok' };
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ ...base, delegationId: 'x'.repeat(MAX_CONTEXT_BROKER_ID_LENGTH + 1) }, `delegationId must be trimmed 1-${MAX_CONTEXT_BROKER_ID_LENGTH} characters`],
+      [{ ...base, summary: 1 }, `summary must be trimmed 1-${MAX_CONTEXT_BROKER_TEXT_LENGTH} characters`],
+      [{ ...base, summary: 'x'.repeat(MAX_CONTEXT_BROKER_TEXT_LENGTH + 1) }, `summary must be trimmed 1-${MAX_CONTEXT_BROKER_TEXT_LENGTH} characters`],
+      [{ ...base, evidenceRefs: Array.from({ length: MAX_CONTEXT_BROKER_LIST_ITEMS + 1 }, () => ({})) }, `evidenceRefs must be an array of at most ${MAX_CONTEXT_BROKER_LIST_ITEMS} refs`],
+      [{ ...base, changedRevision: 'x'.repeat(MAX_CONTEXT_BROKER_ID_LENGTH + 1) }, `changedRevision must be trimmed 1-${MAX_CONTEXT_BROKER_ID_LENGTH} characters`],
+      [{ ...base, blockers: Array.from({ length: MAX_CONTEXT_BROKER_LIST_ITEMS + 1 }, () => 'x') }, `blockers must be an array of at most ${MAX_CONTEXT_BROKER_LIST_ITEMS} strings`],
+      [{ ...base, blockers: ['x'.repeat(MAX_CONTEXT_BROKER_TEXT_LENGTH + 1)] }, `blockers must be non-empty strings of at most ${MAX_CONTEXT_BROKER_TEXT_LENGTH} characters`],
+    ];
+    for (const [record, message] of cases) {
+      expect(parseContextBrokerDelegatedResult(JSON.stringify(record))).toMatchObject({
+        ok: false,
+        error: { code: 'INVALID_INPUT', message },
+      });
+    }
+  });
+
   it('rejects duplicate delegated result evidence refs', () => {
     const base = { delegationId: 'del_1', status: 'completed', summary: 'ok' };
     const ref = { refId: 'ev_1', kind: 'test', workspaceId: WORKSPACE_ID, sourceFingerprint: 'fp' };
@@ -1104,9 +1126,15 @@ describe('parseContextBrokerSelectEvidenceCandidates', () => {
       expect(parseContextBrokerSelectEvidenceCandidates(text)).toMatchObject({ ok: false });
     }
     expect(parseContextBrokerSelectEvidenceCandidates(JSON.stringify([
-      ...Array.from({ length: 256 }, () => candidate),
+      ...Array.from({ length: MAX_CONTEXT_BROKER_LIST_ITEMS }, () => candidate),
       candidate,
-    ]))).toMatchObject({ ok: false });
+    ]))).toMatchObject({
+      ok: false,
+      error: {
+        code: 'INVALID_INPUT',
+        message: `candidate list must contain at most ${MAX_CONTEXT_BROKER_LIST_ITEMS} candidates`,
+      },
+    });
     for (const entry of [null, [], 'x', { ...candidate, extra: true }]) {
       expect(parseContextBrokerSelectEvidenceCandidates(JSON.stringify([entry]))).toMatchObject({ ok: false });
     }
@@ -1267,8 +1295,16 @@ describe('parseContextBrokerFreshEvidenceFingerprints', () => {
       ev_1: 'fp_1',
       ' ev_1 ': 'fp_2',
     }))).toMatchObject({ ok: false });
-    const tooMany = Object.fromEntries(Array.from({ length: 257 }, (_, index) => [`ev_${index}`, 'fp']));
-    expect(parseContextBrokerFreshEvidenceFingerprints(JSON.stringify(tooMany))).toMatchObject({ ok: false });
+    const tooMany = Object.fromEntries(
+      Array.from({ length: MAX_CONTEXT_BROKER_LIST_ITEMS + 1 }, (_, index) => [`ev_${index}`, 'fp']),
+    );
+    expect(parseContextBrokerFreshEvidenceFingerprints(JSON.stringify(tooMany))).toMatchObject({
+      ok: false,
+      error: {
+        code: 'INVALID_INPUT',
+        message: `fingerprint file must contain at most ${MAX_CONTEXT_BROKER_LIST_ITEMS} entries`,
+      },
+    });
   });
 });
 

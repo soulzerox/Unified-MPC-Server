@@ -372,7 +372,11 @@ const contextBrokerCapsuleSchema = z.object({
   executionGeneration: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   delegationDepth: z.literal(0).default(0),
   objective: z.string().trim().min(1).max(MAX_CONTEXT_BROKER_TEXT_LENGTH),
-  constraints: z.array(z.string().max(MAX_CONTEXT_BROKER_TEXT_LENGTH)).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
+  constraints: z.array(
+    z.string()
+      .max(MAX_CONTEXT_BROKER_TEXT_LENGTH)
+      .refine((value) => value.trim().length > 0, { message: 'constraints entries must be non-empty strings' }),
+  ).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
   authorityActions: z.array(contextBrokerAuthorityActionSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
   evidenceRefs: z.array(contextBrokerEvidenceRefSchema).max(MAX_CONTEXT_BROKER_LIST_ITEMS).default([]),
   tokenBudget: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),

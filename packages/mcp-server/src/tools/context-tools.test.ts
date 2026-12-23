@@ -152,6 +152,21 @@ describe('context broker capsule lifecycle tools', () => {
     })).toMatchObject({ ok: false });
   });
 
+  it('rejects blank capsule constraints at schema validation', () => {
+    const registry = registryFor(createRuntimeSuccessServices([]));
+    const tool = registry.listAll().find((candidate) => candidate.name === 'context_broker_put_capsule');
+    expect(tool).toBeDefined();
+    if (tool === undefined) return;
+    expect(tool.parse({
+      workspaceId,
+      capsule: { ...capsuleInput, constraints: ['   '] },
+    })).toMatchObject({ ok: false });
+    expect(tool.parse({
+      workspaceId,
+      capsule: { ...capsuleInput, constraints: ['no force push'] },
+    })).toMatchObject({ ok: true });
+  });
+
   it('rejects blank delegated result blockers at schema validation', () => {
     const registry = registryFor(createRuntimeSuccessServices([]));
     const tool = registry.listAll().find((candidate) => candidate.name === 'context_broker_complete_delegation');

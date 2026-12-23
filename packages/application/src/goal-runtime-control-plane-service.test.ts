@@ -1634,8 +1634,12 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
         leases: { maxLeases: 10 },
       });
       expect(service.load('ws-1')).toBeNull();
+      expect(() => service.load(' ')).toThrow(/workspaceId/);
+      expect(() => service.putCapsule('ws-1', null as never)).toThrow(/capsule must be an object/);
       expect(() => service.putCapsule('ws-2', parent)).toThrow(/another workspace/);
+      expect(() => service.acquireLease('ws-1', null as never)).toThrow(/lease must be an object/);
       expect(() => service.acquireLease('ws-2', lease)).toThrow(/another workspace/);
+      expect(() => service.reclaim('ws-1', null as never, 1_000)).toThrow(/candidates must be an object/);
       expect(service.load('ws-2')).toBeNull();
       expect(service.putCapsule('ws-1', parent).capsuleId).toBe('cap-parent');
       expect(() => service.putCapsule('ws-1', {
@@ -1696,6 +1700,7 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
       expect(lineage.map((capsule) => capsule.delegationDepth)).toEqual([0, 1]);
       expect(() => service.lineage('ws-1', 'cap-missing')).toThrow(/not stored/);
       expect(() => service.lineage('ws-1', '   ')).toThrow(/non-empty/);
+      expect(() => service.lineage('ws-1', 1 as never)).toThrow(/capsuleId/);
       expect(() => service.lineage('ws-2', 'cap-parent')).toThrow(/not persisted/);
 
       const completion = service.completeDelegation('ws-1', 'cap-parent', 'cap-child', {

@@ -26,6 +26,8 @@ import {
   type WorkspaceAdmissionDecision,
   type WorkspaceAdmissionProjection,
   type WorkspaceAdmissionReceipt,
+  validateContextCapsule,
+  validateContextLease,
   appError,
   err,
   ok,
@@ -1390,10 +1392,12 @@ export class ContextBrokerService {
   ) {}
 
   public load(workspaceId: string): ContextBroker | null {
+    requireBrokerText('workspaceId', workspaceId);
     return this.persistence.load(workspaceId, this.options);
   }
 
   private persistMutation<T>(workspaceId: string, mutation: (broker: ContextBroker) => T): T {
+    requireBrokerText('workspaceId', workspaceId);
     return this.persistence.mutate(workspaceId, mutation, this.options);
   }
 
@@ -1403,6 +1407,9 @@ export class ContextBrokerService {
    * ancestry and depth rules.
    */
   public putCapsule(workspaceId: string, capsule: ContextCapsule): ContextCapsule {
+    if (capsule === null || typeof capsule !== 'object') {
+      throw new ContextBrokerValidationError('capsule must be an object');
+    }
     if (capsule.workspaceId !== workspaceId) {
       throw new ContextBrokerValidationError(`capsule ${capsule.capsuleId} belongs to another workspace`);
     }
@@ -1414,6 +1421,7 @@ export class ContextBrokerService {
     ) {
       throw new ContextBrokerValidationError('putCapsule accepts root primary capsules only');
     }
+    validateContextCapsule(capsule);
     return this.persistMutation(workspaceId, (broker) => broker.capsules.put(capsule));
   }
 
@@ -1437,9 +1445,13 @@ export class ContextBrokerService {
   }
 
   public acquireLease(workspaceId: string, lease: ContextLease): ContextLease {
+    if (lease === null || typeof lease !== 'object') {
+      throw new ContextBrokerValidationError('lease must be an object');
+    }
     if (lease.workspaceId !== workspaceId) {
       throw new ContextBrokerValidationError(`lease ${lease.leaseId} belongs to another workspace`);
     }
+    validateContextLease(lease);
     return this.persistMutation(workspaceId, (broker) => broker.leases.acquire(lease));
   }
 
@@ -1462,6 +1474,9 @@ export class ContextBrokerService {
   }
 
   public reclaim(workspaceId: string, candidates: ContextReclaimCandidates, nowMs: number): ContextBrokerReclaimResult {
+    if (candidates === null || typeof candidates !== 'object') {
+      throw new ContextBrokerValidationError('reclaim candidates must be an object');
+    }
     if (candidates.workspaceId !== undefined && candidates.workspaceId !== workspaceId) {
       throw new ContextBrokerValidationError('reclaim candidates belong to another workspace');
     }
@@ -1492,9 +1507,15 @@ export class ContextBrokerService {
   public lineage(workspaceId: string, capsuleId: string): readonly ContextCapsule[] {
     const broker = this.load(workspaceId);
     if (broker === null) throw new ContextBrokerValidationError(`context broker for workspace ${workspaceId} is not persisted`);
-    if (capsuleId.trim().length === 0) throw new ContextBrokerValidationError('capsuleId must be non-empty');
+    requireBrokerText('capsuleId', capsuleId);
     const lineage = broker.capsules.lineage(capsuleId);
     if (lineage === undefined) throw new ContextBrokerValidationError(`capsule ${capsuleId} is not stored`);
     return lineage;
+  }
+}
+
+function requireBrokerText(name: string, value: string): void {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new ContextBrokerValidationError(`${name} must be a non-empty string`);
   }
 }

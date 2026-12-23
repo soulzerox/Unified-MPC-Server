@@ -442,6 +442,10 @@ describe('planContextReclaim (#132 §13 / #143 pin-aware retention)', () => {
       .toThrow(/evidenceRefIds/);
     expect(() => planContextReclaim({ capsuleIds: [], evidenceRefIds: [], workspaceId: ' ' }, registry, 1_000))
       .toThrow(/workspaceId/);
+    expect(() => planContextReclaim({ capsuleIds: [], evidenceRefIds: [] }, null as never, 1_000))
+      .toThrow(ContextBrokerValidationError);
+    expect(() => planContextReclaim({ capsuleIds: [], evidenceRefIds: [] }, {} as never, 1_000))
+      .toThrow(ContextBrokerValidationError);
     expect(() => planContextReclaim({ capsuleIds: [], evidenceRefIds: [] }, registry, -1)).toThrow(/nowMs/);
   });
 });
@@ -490,6 +494,10 @@ describe('reclaimContextCapsules (#143 pin-aware capsule reclaim)', () => {
       .toThrow(/duplicate/);
     expect(() => reclaimContextCapsules(store, { capsuleIds: ['cap-a'], evidenceRefIds: [] }, registry, -1))
       .toThrow(/nowMs/);
+    expect(() => reclaimContextCapsules(null as never, { capsuleIds: ['cap-a'], evidenceRefIds: [] }, registry, 1_000))
+      .toThrow(ContextBrokerValidationError);
+    expect(() => reclaimContextCapsules(store, { capsuleIds: ['cap-a'], evidenceRefIds: [] }, null as never, 1_000))
+      .toThrow(ContextBrokerValidationError);
     expect(store.size).toBe(1);
   });
 });
@@ -527,6 +535,12 @@ describe('completeDelegatedContext (#143 delegated finish lifecycle)', () => {
     expect(() => completeDelegatedContext(parent, child, {
       delegationId: 'del-cap-a', status: 'completed', summary: 'done', evidenceRefs: [], blockers: [],
     }, registry, ' ')).toThrow(/ownerId/);
+    expect(() => completeDelegatedContext(parent, child, {
+      delegationId: 'del-cap-a', status: 'completed', summary: 'done', evidenceRefs: [], blockers: [],
+    }, null as never, 'del-cap-a')).toThrow(ContextBrokerValidationError);
+    expect(() => completeDelegatedContext(parent, child, {
+      delegationId: 'del-cap-a', status: 'completed', summary: 'done', evidenceRefs: [], blockers: [],
+    }, {} as never, 'del-cap-a')).toThrow(ContextBrokerValidationError);
     expect(registry.size).toBe(1);
   });
 });

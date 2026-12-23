@@ -449,6 +449,18 @@ function requireUniqueIds(name: string, ids: readonly string[]): void {
   }
 }
 
+function requireCapsuleStore(value: unknown): asserts value is ContextCapsuleStore {
+  if (!(value instanceof ContextCapsuleStore)) {
+    throw new ContextBrokerValidationError('store must be a ContextCapsuleStore');
+  }
+}
+
+function requireLeaseRegistry(value: unknown): asserts value is ContextLeaseRegistry {
+  if (!(value instanceof ContextLeaseRegistry)) {
+    throw new ContextBrokerValidationError('registry must be a ContextLeaseRegistry');
+  }
+}
+
 export type ContextReclaimTargetKind = 'capsule' | 'evidence-ref';
 export type ContextReclaimBlockerReason = 'pinned-by-lease';
 
@@ -487,6 +499,7 @@ export function planContextReclaim(
   if (candidates === null || typeof candidates !== 'object') {
     throw new ContextBrokerValidationError('reclaim candidates must be an object');
   }
+  requireLeaseRegistry(registry);
   requireTimestamp('nowMs', nowMs);
   requireUniqueIds('capsuleIds', candidates.capsuleIds);
   requireUniqueIds('evidenceRefIds', candidates.evidenceRefIds);
@@ -548,6 +561,8 @@ export function reclaimContextCapsules(
   registry: ContextLeaseRegistry,
   nowMs: number,
 ): ContextCapsuleReclaimResult {
+  requireCapsuleStore(store);
+  requireLeaseRegistry(registry);
   const plan = planContextReclaim(candidates, registry, nowMs);
   const removedCapsuleIds: string[] = [];
   for (const capsuleId of plan.reclaimableCapsuleIds) {
@@ -580,6 +595,7 @@ export function completeDelegatedContext(
   registry: ContextLeaseRegistry,
   ownerId: string,
 ): DelegatedContextCompletion {
+  requireLeaseRegistry(registry);
   const mergedEvidenceRefs = mergeDelegatedResult(parent, child, result);
   const releasedLeaseCount = registry.releaseByOwner(ownerId);
   return { mergedEvidenceRefs, releasedLeaseCount };

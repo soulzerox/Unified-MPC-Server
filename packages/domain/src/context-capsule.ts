@@ -99,6 +99,9 @@ export interface DelegatedResult {
 }
 
 export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule {
+  if (capsule === null || typeof capsule !== 'object') {
+    throw new ContextBrokerValidationError('capsule must be an object');
+  }
   requireId('capsuleId', capsule.capsuleId);
   if (capsule.schemaVersion !== 1) throw new ContextBrokerValidationError('capsule schemaVersion must be 1');
   requireId('projectId', capsule.projectId);
@@ -139,7 +142,9 @@ export function validateContextCapsule(capsule: ContextCapsule): ContextCapsule 
     }
     requireId('parentCapsuleId', capsule.parentCapsuleId);
   }
-  if (!capsule.objective.trim()) throw new ContextBrokerValidationError('objective must be non-empty');
+  if (typeof capsule.objective !== 'string' || !capsule.objective.trim()) {
+    throw new ContextBrokerValidationError('objective must be non-empty');
+  }
   if (!Array.isArray(capsule.constraints)) throw new ContextBrokerValidationError('constraints must be an array');
   for (const constraint of capsule.constraints) {
     if (typeof constraint !== 'string' || constraint.trim().length === 0) {

@@ -190,11 +190,11 @@ describe('parseContextBrokerPrimaryCapsule', () => {
   it('refuses delegated capsules, foreign workspaces and malformed records', () => {
     expect(parseContextBrokerPrimaryCapsule(JSON.stringify({ ...capsule, audience: 'delegated' }), WORKSPACE_ID)).toMatchObject({
       ok: false,
-      error: { code: 'INVALID_INPUT', message: expect.stringContaining('primary root') },
+      error: { code: 'INVALID_INPUT', message: expect.stringContaining('delegationDepth') },
     });
     expect(parseContextBrokerPrimaryCapsule(JSON.stringify({ ...capsule, parentCapsuleId: 'cap_parent', delegationDepth: 1 }), WORKSPACE_ID)).toMatchObject({
       ok: false,
-      error: { code: 'INVALID_INPUT', message: expect.stringContaining('primary root') },
+      error: { code: 'INVALID_INPUT', message: expect.stringContaining('delegationDepth') },
     });
     expect(parseContextBrokerPrimaryCapsule(
       JSON.stringify({ ...capsule, workspaceId: 'd5d3fbb7-8e6a-4e7a-9c66-5f6f8f6c0000' }),

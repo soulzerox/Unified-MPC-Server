@@ -136,6 +136,12 @@ describe('context capsule serialization (#143 restart rebuild)', () => {
     const delegatedRestricted = JSON.parse(serializeContextCapsule(child)) as Record<string, unknown>;
     delegatedRestricted['evidenceRefs'] = [{ ...ref('e2', { restricted: true }) }];
     expect(() => parseContextCapsule(JSON.stringify(delegatedRestricted))).toThrow();
+    const primaryWithParent = JSON.parse(serializeContextCapsule(parent)) as Record<string, unknown>;
+    primaryWithParent['parentCapsuleId'] = 'cap-parent';
+    expect(() => parseContextCapsule(JSON.stringify(primaryWithParent))).toThrow(/parentCapsuleId/);
+    const delegatedWithoutParent = JSON.parse(serializeContextCapsule(child)) as Record<string, unknown>;
+    delete delegatedWithoutParent['parentCapsuleId'];
+    expect(() => parseContextCapsule(JSON.stringify(delegatedWithoutParent))).toThrow(/parentCapsuleId/);
   });
 
   it('refuses duplicate capsules and over-capacity rebuilds', () => {

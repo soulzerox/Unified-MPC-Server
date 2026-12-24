@@ -156,6 +156,11 @@ describe('context capsule serialization (#143 restart rebuild)', () => {
     const one = JSON.parse(serializeContextCapsuleStore(store)) as { capsules: unknown[] };
     const dup = JSON.stringify({ schemaVersion: 1, capsules: [...one.capsules, ...one.capsules] });
     expect(() => parseContextCapsuleStore(dup)).toThrow(/duplicate/);
+    const paddedCapsule = { ...(one.capsules[0] as Record<string, unknown>), capsuleId: ' cap-parent ' };
+    expect(() => parseContextCapsuleStore(JSON.stringify({
+      schemaVersion: 1,
+      capsules: [one.capsules[0], paddedCapsule],
+    }))).toThrow(/duplicate/);
     expect(() => parseContextCapsuleStore(serializeContextCapsuleStore(store), { maxCapsules: 0 })).toThrow();
     const two = new ContextCapsuleStore();
     two.put(parent);
@@ -287,6 +292,11 @@ describe('context lease registry serialization (#143 restart rebuild)', () => {
     const doc = JSON.parse(serializeContextLeaseRegistry(registry)) as { leases: unknown[] };
     expect(() => parseContextLeaseRegistry(JSON.stringify({ schemaVersion: 1, leases: [...doc.leases, ...doc.leases] })))
       .toThrow(/duplicate/);
+    const paddedLease = { ...(doc.leases[0] as Record<string, unknown>), leaseId: ' lease-a ' };
+    expect(() => parseContextLeaseRegistry(JSON.stringify({
+      schemaVersion: 1,
+      leases: [doc.leases[0], paddedLease],
+    }))).toThrow(/duplicate/);
     expect(() => parseContextLeaseRegistry(serializeContextLeaseRegistry(registry), { maxLeases: 0 })).toThrow();
     expect(() => parseContextLeaseRegistry(serializeContextLeaseRegistry(registry), { maxLeases: 1 })).not.toThrow();
     registry.acquire(lease('lease-b'));

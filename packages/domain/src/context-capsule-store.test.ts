@@ -120,6 +120,29 @@ describe('ContextCapsuleStore (#143 broker lifecycle)', () => {
     expect(store.size).toBe(1);
   });
 
+  it('normalizes capsule ids after trimming for store lookups and lineage', () => {
+    const store = new ContextCapsuleStore();
+    const paddedParent: ContextCapsule = { ...parent, capsuleId: ' cap-parent ' };
+    const paddedChild = deriveChildCapsule(paddedParent, {
+      capsuleId: 'cap-child',
+      delegationId: 'del-cap-child',
+      objective: 'review the diff',
+      authorityActions: ['read'],
+      evidenceRefIds: ['e1'],
+      tokenBudget: 6000,
+    });
+    store.put(paddedParent);
+    store.put(paddedChild);
+    expect(store.get('cap-parent')).toEqual(paddedParent);
+    expect(store.has(' cap-parent ')).toBe(true);
+    expect(store.childrenOf('cap-parent').map((capsule) => capsule.capsuleId)).toEqual(['cap-child']);
+    expect(store.lineage('cap-child').map((capsule) => capsule.capsuleId)).toEqual([' cap-parent ', 'cap-child']);
+    expect(() => store.put(parent)).toThrow(/already exists/);
+    expect(store.remove('cap-child')).toBe(true);
+    expect(store.remove('cap-parent')).toBe(true);
+    expect(store.size).toBe(0);
+  });
+
   it('finds direct children by parent id, sorted deterministically', () => {
     const store = new ContextCapsuleStore();
     store.put(parent);
@@ -244,6 +267,34 @@ describe('ContextLeaseRegistry (#143 lease pinning)', () => {
     expect(() => new ContextLeaseRegistry({ maxLeases: MAX_CONTEXT_LEASES + 1 })).toThrow();
     expect(() => new ContextLeaseRegistry(null as never)).toThrow(ContextBrokerValidationError);
     expect(() => new ContextLeaseRegistry([] as never)).toThrow(/lease registry options must be an object/);
+  });
+
+  it('normalizes lease and owner ids after trimming across registry operations', () => {
+    const registry = new ContextLeaseRegistry();
+    const padded = lease(' lease-1 ', {
+      ownerId: ' owner-1 ',
+      expiresAtMs: 5_000,
+      capsuleIds: [' cap-a '],
+      evidenceRefIds: [' e1 '],
+    });
+    expect(registry.acquire(padded)).toEqual(padded);
+    expect(registry.size).toBe(1);
+    expect(() => registry.acquire(lease('lease-1', {
+      ownerId: 'owner-1',
+      expiresAtMs: 5_000,
+      capsuleIds: [' cap-a '],
+      evidenceRefIds: [' e1 '],
+    }))).toThrow(/already exists/);
+    expect(registry.renew('lease-1', 'owner-1', 6_000, 1_500)).toEqual({
+      ...padded,
+      expiresAtMs: 6_000,
+    });
+    expect(registry.pinnedCapsuleIds(1_000, 'ws-1')).toEqual(['cap-a']);
+    expect(registry.release('lease-1', 'owner-1')).toBe(true);
+    expect(registry.size).toBe(0);
+    registry.acquire(lease(' lease-2 ', { ownerId: ' owner-2 ' }));
+    expect(registry.releaseByOwner('owner-2')).toBe(1);
+    expect(registry.size).toBe(0);
   });
 
   it('releases leases only for the recorded owner and allows re-acquire afterwards', () => {
@@ -424,6 +475,27 @@ describe('planContextReclaim (#132 §13 / #143 pin-aware retention)', () => {
     expect(plan.blockedEvidenceRefs).toEqual([
       { id: 'e1', kind: 'evidence-ref', reason: 'pinned-by-lease', leaseIds: ['lease-padded'] },
     ]);
+  });
+
+  it('keeps workspace matching exact for lease pins and reclaim blockers', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-padded-ws', {
+      workspaceId: ' ws-1 ',
+      capsuleIds: [' cap-a '],
+      evidenceRefIds: [' e1 '],
+    }));
+    expect(registry.pinnedCapsuleIds(1_000, 'ws-1')).toEqual([]);
+    expect(registry.pinnedEvidenceRefIds(1_000, 'ws-1')).toEqual([]);
+    expect(registry.pinnedCapsuleIds(1_000, ' ws-1 ')).toEqual(['cap-a']);
+    const plan = planContextReclaim(
+      { capsuleIds: ['cap-a'], evidenceRefIds: ['e1'], workspaceId: 'ws-1' },
+      registry,
+      1_000,
+    );
+    expect(plan.reclaimableCapsuleIds).toEqual(['cap-a']);
+    expect(plan.reclaimableEvidenceRefIds).toEqual(['e1']);
+    expect(plan.blockedCapsules).toEqual([]);
+    expect(plan.blockedEvidenceRefs).toEqual([]);
   });
 
   it('ignores expired and released leases when deciding blockers', () => {

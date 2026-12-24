@@ -104,8 +104,9 @@ function rebuildCapsuleStore(
   const seen = new Set<string>();
   for (const record of records) {
     const capsule = parseCapsuleRecord(record);
-    if (seen.has(capsule.capsuleId)) throw new TypeError(`duplicate capsule in serialization: ${capsule.capsuleId}`);
-    seen.add(capsule.capsuleId);
+    const capsuleId = capsule.capsuleId.trim();
+    if (seen.has(capsuleId)) throw new TypeError(`duplicate capsule in serialization: ${capsuleId}`);
+    seen.add(capsuleId);
     store.put(capsule);
   }
   assertStoredLineage(store);
@@ -165,8 +166,9 @@ function rebuildLeaseRegistry(
   const seen = new Set<string>();
   for (const record of records) {
     const lease = parseLeaseRecord(record);
-    if (seen.has(lease.leaseId)) throw new TypeError(`duplicate lease in serialization: ${lease.leaseId}`);
-    seen.add(lease.leaseId);
+    const leaseId = lease.leaseId.trim();
+    if (seen.has(leaseId)) throw new TypeError(`duplicate lease in serialization: ${leaseId}`);
+    seen.add(leaseId);
     registry.acquire(lease);
   }
   return registry;

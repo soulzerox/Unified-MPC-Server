@@ -278,6 +278,24 @@ describe('ContextCapsule (#143 phase 1)', () => {
     })).toThrow();
   });
 
+  it('normalizes trimmed delegation ids when matching delegated results', () => {
+    const paddedChild = deriveChildCapsule(parent, {
+      ...childInput,
+      delegationId: ' del-1 ',
+      evidenceRefIds: ['e1'],
+    });
+    expect(mergeDelegatedResult(parent, paddedChild, {
+      delegationId: 'del-1', status: 'completed', summary: 'x', evidenceRefs: [], blockers: [],
+    }).map((ref) => ref.refId)).toEqual(['e1', 'e2', 'e-secret']);
+    const child = deriveChildCapsule(parent, { ...childInput, evidenceRefIds: ['e1'] });
+    expect(mergeDelegatedResult(parent, child, {
+      delegationId: ' del-1 ', status: 'completed', summary: 'x', evidenceRefs: [], blockers: [],
+    }).map((ref) => ref.refId)).toEqual(['e1', 'e2', 'e-secret']);
+    expect(() => mergeDelegatedResult(parent, paddedChild, {
+      delegationId: 'del-other', status: 'completed', summary: 'x', evidenceRefs: [], blockers: [],
+    })).toThrow(/delegationId/);
+  });
+
   it('admits verified child-produced evidence while rejecting conflicts and restricted refs', () => {
     const child = deriveChildCapsule(parent, { ...childInput, evidenceRefIds: ['e1'] });
     const merged = mergeDelegatedResult(parent, child, {

@@ -167,6 +167,28 @@ describe('resource admission contract', () => {
     });
   });
 
+  it('carries a bounded trace id on leases and fails closed on invalid or mismatched correlation', () => {
+    const controller = new ResourceAdmissionController({ globalCost: 8, workspaceCost: 8, maxOperations: 4 });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const admitted = tryAdmitDependencyBootstrap(controller, {
+      operationId: 'traced-work',
+      workspaceId: 'workspace-a',
+      cost: 2,
+      traceId,
+    });
+    expect(admitted).toMatchObject({ admitted: true, lease: { operationId: 'traced-work', traceId } });
+    if (!admitted.admitted) return;
+
+    expect(tryAdmitDependencyBootstrap(controller, {
+      operationId: 'invalid-trace',
+      workspaceId: 'workspace-a',
+      cost: 1,
+      traceId: 'not-a-trace-id',
+    })).toMatchObject({ admitted: false, code: 'INVALID_INPUT', reason: 'invalid_request' });
+    expect(controller.release({ ...admitted.lease, traceId: 'a'.repeat(32) })).toBe(false);
+    expect(controller.release(admitted.lease)).toBe(true);
+  });
+
   it('releases capacity deterministically and rejects duplicate operation ids', () => {
     const controller = new ResourceAdmissionController({ globalCost: 4, workspaceCost: 4, maxOperations: 2 });
     const first = tryAdmitDependencyBootstrap(controller, { operationId: 'bootstrap-a', workspaceId: 'workspace-a', cost: 4 });

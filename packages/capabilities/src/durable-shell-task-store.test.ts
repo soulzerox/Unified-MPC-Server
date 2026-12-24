@@ -1517,6 +1517,35 @@ describe('durable shell task parking (#145)', () => {
     expect(reread).toMatchObject({ ok: true, value: { goal_id: 'goal-1', execution_generation: 4 } });
   });
 
+  it('persists a bounded trace id across a durable task restart', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-durable-trace-'));
+    temporaryRoots.push(root);
+    const tasksRoot = path.join(root, '.tasks');
+    const store = new DurableShellTaskStore(tasksRoot);
+    const owner = { clientId: 'client-a', sessionId: 'session-a', workspaceId: 'workspace-a' };
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const reserved = await store.reserve({
+      taskId: 'trace-task',
+      executable: process.execPath,
+      arguments: ['-e', ''],
+      cwd: root,
+      timeoutSeconds: 30,
+      maxOutputBytes: 1024,
+      includeStdout: true,
+      includeStderr: true,
+      owner,
+      traceId,
+      admissionClass: 'verification_heavy',
+      admissionCost: 8,
+    });
+    expect(reserved).toMatchObject({ ok: true, value: { trace_id: traceId } });
+
+    const reopened = new DurableShellTaskStore(tasksRoot);
+    await expect(reopened.snapshot('trace-task', undefined, owner))
+      .resolves.toMatchObject({ ok: true, value: { trace_id: traceId } });
+    await expect(reopened.listWaiting()).resolves.toMatchObject([{ task_id: 'trace-task', trace_id: traceId }]);
+  });
+
   it('cancels a waiting task without a process and refuses to start it later', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-durable-park-'));
     temporaryRoots.push(root);

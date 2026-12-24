@@ -20,7 +20,7 @@ import {
   type DurableShellTaskExternalReconciler,
   type DurableShellTaskExternalReconciliationDescriptor,
 } from './durable-shell-task-store.js';
-import { capabilityTaskOwnerMatches, legacyCapabilityTaskOwner, readCapabilityActiveWorkspaceRoot, readCapabilityTaskOwner, type CapabilityTaskOwner } from './task-ownership.js';
+import { capabilityTaskOwnerMatches, legacyCapabilityTaskOwner, readCapabilityActiveWorkspaceRoot, readCapabilityTaskOwner, readCapabilityTraceId, type CapabilityTaskOwner } from './task-ownership.js';
 
 type ShellOperation = 'run' | 'list' | 'status' | 'wait' | 'logs' | 'result' | 'cancel' | 'resume' | 'approve' | 'deny';
 type ShellExecution = 'foreground' | 'background' | 'auto';
@@ -44,6 +44,8 @@ export interface ShellHeavyAdmissionRequest {
   /** Requesting session, so per-session ceilings account the declared run. */
   readonly sessionId?: string;
   readonly resourceClass: ShellHeavyAdmissionClass;
+  /** Bounded OTel trace id carried from the invoking request (#136). */
+  readonly traceId?: string;
 }
 
 export interface ShellHeavyAdmissionLease {
@@ -147,6 +149,8 @@ interface ShellRequest {
   readonly owner: CapabilityTaskOwner;
   /** Declared heavy class (#145); absent means an ordinary, unqueued run. */
   readonly admissionClass?: ShellHeavyAdmissionClass;
+  /** Bounded OTel trace id carried from the invoking request (#136). */
+  readonly traceId?: string;
 }
 
 
@@ -713,6 +717,7 @@ export class ShellCapabilityBackend implements CapabilityBackend {
         operationId,
         ...(workspaceId === undefined ? {} : { workspaceId }),
         ...(request.owner.sessionId === undefined ? {} : { sessionId: request.owner.sessionId }),
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
         resourceClass: admissionClass,
       });
     } catch (error: unknown) {
@@ -766,6 +771,7 @@ export class ShellCapabilityBackend implements CapabilityBackend {
       includeStdout: request.includeStdout,
       includeStderr: request.includeStderr,
       owner: request.owner,
+      ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
       ...(externalReconciliation === undefined ? {} : { externalReconciliation }),
       admissionClass,
       admissionCost: enqueued.cost,
@@ -832,9 +838,11 @@ export class ShellCapabilityBackend implements CapabilityBackend {
       }
       this.heavyPending.add(taskId);
       const workspaceId = typeof task.workspace_id === 'string' ? task.workspace_id : undefined;
+      const traceId = typeof task.trace_id === 'string' ? task.trace_id : undefined;
       const reattachedRow = admission.reattach({
         operationId: shellOperationId(taskId),
         ...(workspaceId === undefined ? {} : { workspaceId }),
+        ...(traceId === undefined ? {} : { traceId }),
         resourceClass: admissionClass,
       });
       if (reattachedRow.status === 'missing') {
@@ -1274,8 +1282,9 @@ function parseShellRequest(value: unknown, defaultTimeoutSeconds: number, defaul
   }
   const owner = readCapabilityTaskOwner(value);
   const activeWorkspaceRoot = readCapabilityActiveWorkspaceRoot(value);
+  const traceId = readCapabilityTraceId(value);
   if (typeof includeStdout !== 'boolean' || typeof includeStderr !== 'boolean' || typeof dryRun !== 'boolean') return err(appError('INVALID_INPUT', 'Shell flags are invalid'));
-  return ok({ operation, ...(executable === undefined ? {} : { executable: executable.trim() }), arguments: rawArguments, privilege, ...(cwd === undefined ? {} : { cwd }), ...(activeWorkspaceRoot === undefined ? {} : { activeWorkspaceRoot }), execution, ...(taskId === undefined ? {} : { taskId }), timeoutSeconds, maxOutputBytes: requestedMaxBytes, ...(tailLines === undefined ? {} : { tailLines }), includeStdout, includeStderr, dryRun, userConfirmed, owner, ...(rawAdmissionClass === undefined ? {} : { admissionClass: rawAdmissionClass }) });
+  return ok({ operation, ...(executable === undefined ? {} : { executable: executable.trim() }), arguments: rawArguments, privilege, ...(cwd === undefined ? {} : { cwd }), ...(activeWorkspaceRoot === undefined ? {} : { activeWorkspaceRoot }), execution, ...(taskId === undefined ? {} : { taskId }), timeoutSeconds, maxOutputBytes: requestedMaxBytes, ...(tailLines === undefined ? {} : { tailLines }), includeStdout, includeStderr, dryRun, userConfirmed, owner, ...(rawAdmissionClass === undefined ? {} : { admissionClass: rawAdmissionClass }), ...(traceId === undefined ? {} : { traceId }) });
 }
 
 function shellOperationId(taskId: string): string {

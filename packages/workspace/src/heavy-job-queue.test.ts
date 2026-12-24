@@ -45,6 +45,30 @@ describe('heavy job waiter queue (#145 U3)', () => {
     expect(queue.position('heavy-c')).toBe(2);
   });
 
+  it('carries the queued trace id into the admitted resource lease', () => {
+    const controller = makeController();
+    const queue = new HeavyJobWaiterQueue(controller, { maxQueued: 8 });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const holding = tryAdmitGoalProcess(controller, {
+      operationId: 'heavy-a',
+      workspaceId: 'ws-a',
+      cost: 8,
+    });
+    expect(holding.admitted).toBe(true);
+    expect(queue.enqueue({
+      operationId: 'heavy-trace',
+      workspaceId: 'ws-b',
+      resourceClass: 'goal_process',
+      cost: 8,
+      traceId,
+    })).toMatchObject({ status: 'queued' });
+
+    if (holding.admitted) controller.release(holding.lease);
+    const drained = queue.drain();
+    expect(drained).toHaveLength(1);
+    expect(drained[0]?.lease).toMatchObject({ operationId: 'heavy-trace', traceId });
+  });
+
   it('coalesces duplicate exact-input work instead of queueing twice', () => {
     const controller = makeController();
     const queue = new HeavyJobWaiterQueue(controller, { maxQueued: 8 });

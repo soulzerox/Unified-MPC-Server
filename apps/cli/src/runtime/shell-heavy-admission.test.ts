@@ -3,6 +3,7 @@ import { DEFAULT_HEAVY_JOB_AGING_MS, ResourceAdmissionController } from '@unifie
 import type {
   HeavyJobClaimResult,
   HeavyJobLiveEntry,
+  HeavyJobQueueEntry,
   HeavyJobQueueStore,
   HeavyJobReattachResult,
   HeavyJobSupersedeStoreResult,
@@ -248,6 +249,40 @@ describe('per-workspace queue bound (#543)', () => {
     expect(port.enqueue({
       operationId: 'shell:b', workspaceId: 'workspace-b', resourceClass: 'verification_heavy',
     })).toMatchObject({ status: 'queued' });
+  });
+
+  it('forwards the bounded trace id to both durable queue claims', () => {
+    const admission = controller();
+    const claimed: HeavyJobQueueEntry[] = [];
+    const store: HeavyJobQueueStore = {
+      claim: (entry): HeavyJobClaimResult => {
+        claimed.push(entry);
+        return { status: 'queued', operationId: entry.operationId, position: 1, depth: 1 };
+      },
+      claimExisting: (entry): HeavyJobReattachResult => {
+        claimed.push(entry);
+        return { status: 'queued', operationId: entry.operationId, position: 1, depth: 1 };
+      },
+      promote: (): number | undefined => undefined,
+      cancel: (): boolean => true,
+      supersede: (): HeavyJobSupersedeStoreResult => ({ status: 'full', operationId: 'unused', depth: 0 }),
+      start: (): boolean => true,
+      settle: (): boolean => true,
+      recover: (): boolean => true,
+      depth: (): number => 1,
+      listLive: (): readonly HeavyJobLiveEntry[] => [],
+    };
+    const port = createShellHeavyAdmissionPort(() => admission, () => store);
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+    expect(port.enqueue({
+      operationId: 'shell:trace', workspaceId: 'workspace-a', resourceClass: 'verification_heavy', traceId,
+    })).toMatchObject({ status: 'queued' });
+    expect(port.reattach({
+      operationId: 'shell:trace', workspaceId: 'workspace-a', resourceClass: 'verification_heavy', traceId,
+    })).toMatchObject({ status: 'queued' });
+    expect(claimed).toHaveLength(2);
+    expect(claimed.map((entry) => entry.traceId)).toEqual([traceId, traceId]);
   });
 
   it('forwards both bounds to the durable claim', () => {

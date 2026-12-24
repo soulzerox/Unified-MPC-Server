@@ -1,3 +1,4 @@
+import { isTraceId } from '@unified-mpc/domain';
 import { randomUUID } from 'node:crypto';
 import type {
   HeavyJobClaimResult,
@@ -59,6 +60,7 @@ interface HeavyJobRow {
   readonly attempt: number;
   readonly owner_id: string | null;
   readonly requested_at: string;
+  readonly trace_id: string | null;
   readonly started_at: string | null;
   readonly heartbeat_at: string;
   readonly finished_at: string | null;
@@ -180,17 +182,17 @@ export class SqliteHeavyJobQueueRepository implements HeavyJobQueueStore {
         this.database.connection.prepare(`
           UPDATE heavy_jobs
           SET state = 'queued', position = ?, attempt = attempt + 1, owner_id = ?,
-              requested_at = ?, started_at = NULL, heartbeat_at = ?,
+              requested_at = ?, trace_id = ?, started_at = NULL, heartbeat_at = ?,
               finished_at = NULL, detail = NULL
           WHERE operation_id = ?
-        `).run(position, this.ownerId, normalized.requestedAt, now, normalized.operationId);
+        `).run(position, this.ownerId, normalized.requestedAt, normalized.traceId ?? null, now, normalized.operationId);
       } else {
         this.database.connection.prepare(`
           INSERT INTO heavy_jobs (
             operation_id, workspace_id, session_id, job_kind, resource_class, cost,
-            blocking, state, position, attempt, owner_id, requested_at,
+            blocking, state, position, attempt, owner_id, requested_at, trace_id,
             started_at, heartbeat_at, finished_at, detail
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 1, ?, ?, NULL, ?, NULL, NULL)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 1, ?, ?, ?, NULL, ?, NULL, NULL)
         `).run(
           normalized.operationId,
           normalized.workspaceId,
@@ -202,6 +204,7 @@ export class SqliteHeavyJobQueueRepository implements HeavyJobQueueStore {
           position,
           this.ownerId,
           normalized.requestedAt,
+          normalized.traceId ?? null,
           now,
         );
       }
@@ -312,10 +315,10 @@ export class SqliteHeavyJobQueueRepository implements HeavyJobQueueStore {
           this.database.connection.prepare(`
             UPDATE heavy_jobs
             SET state = 'queued', position = ?, attempt = attempt + 1, owner_id = ?,
-                requested_at = ?, started_at = NULL, heartbeat_at = ?,
+                requested_at = ?, trace_id = ?, started_at = NULL, heartbeat_at = ?,
                 finished_at = NULL, detail = NULL
             WHERE operation_id = ?
-          `).run(position, this.ownerId, normalized.requestedAt, now, normalized.operationId);
+          `).run(position, this.ownerId, normalized.requestedAt, normalized.traceId ?? null, now, normalized.operationId);
         } else {
           this.insertQueued(normalized, position, now);
         }
@@ -328,10 +331,10 @@ export class SqliteHeavyJobQueueRepository implements HeavyJobQueueStore {
         this.database.connection.prepare(`
           UPDATE heavy_jobs
           SET state = 'queued', position = ?, attempt = attempt + 1, owner_id = ?,
-              requested_at = ?, started_at = NULL, heartbeat_at = ?,
+              requested_at = ?, trace_id = ?, started_at = NULL, heartbeat_at = ?,
               finished_at = NULL, detail = NULL
           WHERE operation_id = ?
-        `).run(position, this.ownerId, normalized.requestedAt, now, normalized.operationId);
+        `).run(position, this.ownerId, normalized.requestedAt, normalized.traceId ?? null, now, normalized.operationId);
       } else {
         this.insertQueued(normalized, position, now);
       }
@@ -497,9 +500,9 @@ export class SqliteHeavyJobQueueRepository implements HeavyJobQueueStore {
     this.database.connection.prepare(`
       INSERT INTO heavy_jobs (
         operation_id, workspace_id, session_id, job_kind, resource_class, cost,
-        blocking, state, position, attempt, owner_id, requested_at,
+        blocking, state, position, attempt, owner_id, requested_at, trace_id,
         started_at, heartbeat_at, finished_at, detail
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 1, ?, ?, NULL, ?, NULL, NULL)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 1, ?, ?, ?, NULL, ?, NULL, NULL)
     `).run(
       entry.operationId,
       entry.workspaceId,
@@ -511,6 +514,7 @@ export class SqliteHeavyJobQueueRepository implements HeavyJobQueueStore {
       position,
       this.ownerId,
       entry.requestedAt,
+      entry.traceId ?? null,
       heartbeatAt,
     );
   }
@@ -549,6 +553,7 @@ export class SqliteHeavyJobQueueRepository implements HeavyJobQueueStore {
       || typeof value.attempt !== 'number'
       || (value.owner_id !== null && typeof value.owner_id !== 'string')
       || typeof value.requested_at !== 'string'
+      || (value.trace_id !== null && (typeof value.trace_id !== 'string' || !isTraceId(value.trace_id)))
       || (value.started_at !== null && typeof value.started_at !== 'string')
       || typeof value.heartbeat_at !== 'string'
       || (value.finished_at !== null && typeof value.finished_at !== 'string')
@@ -569,6 +574,9 @@ function normalizeEntry(entry: HeavyJobQueueEntry): HeavyJobQueueEntry {
   }
   requirePositiveInteger(entry.cost, 'cost');
   validateIso(entry.requestedAt, 'requestedAt');
+  if (entry.traceId !== undefined && !isTraceId(entry.traceId)) {
+    throw new HeavyJobQueueStoreError('invalid_entry', 'traceId is invalid');
+  }
   if (typeof entry.blocking !== 'boolean') {
     throw new HeavyJobQueueStoreError('invalid_entry', 'blocking must be a boolean');
   }
@@ -633,6 +641,7 @@ function toBaseEntry(row: HeavyJobRow): HeavyJobQueueEntry {
     cost: row.cost,
     blocking: row.blocking === 1,
     requestedAt: row.requested_at,
+    ...(row.trace_id === null ? {} : { traceId: row.trace_id }),
   };
 }
 

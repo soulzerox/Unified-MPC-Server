@@ -64,6 +64,10 @@ const RAW_CONTENT_KEYS: ReadonlySet<string> = new Set([
   'content', 'text', 'prompt', 'transcript', 'body', 'raw', 'source', 'message', 'output',
 ]);
 
+export function isTraceId(value: unknown): value is string {
+  return typeof value === 'string' && TRACE_ID_PATTERN.test(value) && value !== '0'.repeat(32);
+}
+
 /**
  * Strict W3C Trace Context traceparent parser. Returns undefined for malformed
  * values, all-zero ids, uppercase hex, version ff, or version 00 with trailing
@@ -73,7 +77,7 @@ export function parseTraceparent(value: string): ParsedTraceparent | undefined {
   const [version, traceId, parentId, traceFlags, ...extra] = value.split('-');
   if (version === undefined || traceId === undefined || parentId === undefined || traceFlags === undefined) return undefined;
   if (!TRACEPARENT_HEX_BYTE_PATTERN.test(version) || version === 'ff') return undefined;
-  if (!TRACE_ID_PATTERN.test(traceId) || traceId === '0'.repeat(32)) return undefined;
+  if (!isTraceId(traceId)) return undefined;
   if (!SPAN_ID_PATTERN.test(parentId) || parentId === '0'.repeat(16)) return undefined;
   if (!TRACEPARENT_HEX_BYTE_PATTERN.test(traceFlags)) return undefined;
   if (version === '00' && extra.length > 0) return undefined;
@@ -82,7 +86,7 @@ export function parseTraceparent(value: string): ParsedTraceparent | undefined {
 }
 
 export function formatTraceparent(traceId: string, parentId: string, traceFlags = '01'): string {
-  if (!TRACE_ID_PATTERN.test(traceId) || traceId === '0'.repeat(32)) {
+  if (!isTraceId(traceId)) {
     throw new TypeError('traceId must be 32 lowercase hex chars and non-zero');
   }
   if (!SPAN_ID_PATTERN.test(parentId) || parentId === '0'.repeat(16)) {
@@ -95,7 +99,7 @@ export function formatTraceparent(traceId: string, parentId: string, traceFlags 
 }
 
 export function validateTraceContext(context: TraceContext): TraceContext {
-  if (!TRACE_ID_PATTERN.test(context.traceId) || context.traceId === '0'.repeat(32)) {
+  if (!isTraceId(context.traceId)) {
     throw new TypeError('traceId must be 32 lowercase hex chars and non-zero');
   }
   for (const [name, value] of [

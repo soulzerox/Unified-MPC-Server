@@ -61,6 +61,21 @@ describe('SqliteHeavyJobQueueRepository (#145 U5)', () => {
     }
   });
 
+  it('persists a bounded trace id on durable rows and rejects a malformed one', () => {
+    const database = new SqliteDatabase(':memory:');
+    try {
+      const queue = repository(database);
+      const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+      expect(queue.claim(entry('job-trace', { traceId }), 8)).toMatchObject({ status: 'queued' });
+      expect(queue.listLive()).toMatchObject([{ operationId: 'job-trace', traceId }]);
+      expect(() => queue.claim(entry('job-bad-trace', { traceId: 'not-a-trace-id' }), 8))
+        .toThrow(HeavyJobQueueStoreError);
+      expect(queue.depth()).toBe(1);
+    } finally {
+      database.close();
+    }
+  });
+
   it('coalesces the same exact input without stealing a live foreign owner', () => {
     const database = new SqliteDatabase(':memory:');
     try {

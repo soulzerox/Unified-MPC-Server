@@ -47,6 +47,7 @@ import type { StructuralQueryReport } from '@unified-mpc/code-intelligence/struc
 import type { ImpactReport, ReviewEvidenceReport, StructuralChangeSet } from '@unified-mpc/code-intelligence';
 import type { ContextEconomyRuntime } from '../context-economy.js';
 import type { BatchManifest } from '../approval-batch.js';
+import type { TraceContext } from '../activity-tracker.js';
 
 export interface WorkspaceInfoPort {
   info(actor: FileActor, workspaceId: string): Promise<Result<unknown>>;
@@ -544,6 +545,8 @@ export interface BatchManifestGrant {
 
 export interface McpToolExecutionContext {
   readonly batchGrant?: BatchManifestGrant;
+  /** Parent trace context, forwarded to nested `tool_batch` child invocations (#136). */
+  readonly traceContext?: TraceContext;
 }
 
 export interface McpToolDefinition {

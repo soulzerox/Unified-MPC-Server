@@ -3,10 +3,11 @@ import { normalizeBatchManifest } from '../approval-batch.js';
 import { executeBatch, type BatchExecutionPlan } from '../parallel-tool-executor.js';
 import { type McpToolResponse } from '../result-mapper.js';
 import { defineTool, type BatchManifestGrant, type McpToolDefinition } from './tool-types.js';
+import type { TraceContext } from '../activity-tracker.js';
 import { toolBatchSchema } from './schemas.js';
 
 export interface BatchToolInvoker {
-  invoke(name: string, input: unknown, signal?: AbortSignal, grant?: BatchManifestGrant, callId?: string): Promise<McpToolResponse>;
+  invoke(name: string, input: unknown, signal?: AbortSignal, grant?: BatchManifestGrant, callId?: string, traceContext?: TraceContext): Promise<McpToolResponse>;
   describe(name: string): Pick<McpToolDefinition, 'permission' | 'annotations'> | undefined;
 }
 
@@ -41,7 +42,7 @@ export function batchTools(invoker: BatchToolInvoker): readonly McpToolDefinitio
 
       try {
         const result = await executeBatch(plan, async (call, childSignal) => {
-          const response = await invoker.invoke(call.tool, call.input, childSignal, grant, call.id);
+          const response = await invoker.invoke(call.tool, call.input, childSignal, grant, call.id, context?.traceContext);
           if (response.isError === true) throw toChildError(response);
           return response;
         }, { signal, maxConcurrency: manifest.maxConcurrency });

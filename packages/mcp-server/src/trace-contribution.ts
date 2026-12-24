@@ -66,6 +66,7 @@ const ARRAY_COUNT_KEYS = [
   'references',
   'imports',
   'callees',
+  'heritage',
 ] as const;
 
 const SCALAR_METRIC_KEYS = [
@@ -157,6 +158,11 @@ function contributionMetrics(value: unknown): Record<string, TraceAttributeValue
       collectContributionMetrics(nested, `${containerKey}.`, metrics, state);
     }
   }
+  // `mapResult` wraps bare array results (for example context_broker_lineage)
+  // as `{ value: [...] }`; count the wrapped entries without copying contents.
+  if (state.count < MAX_CONTRIBUTION_METRICS && Array.isArray(value.value)) {
+    metrics['contribution.valueEntries'] = value.value.length;
+  }
   return metrics;
 }
 
@@ -205,5 +211,186 @@ export function recordContributionTrace(options: RecordContributionTraceOptions)
     });
   } catch {
     // Trace observation is best-effort and never blocks core work.
+  }
+}
+
+/**
+ * Bounded heavy-job queue wait/RSS trace observation (#136).
+ *
+ * Queue status already carries the stored trace id of each queued/running job
+ * and a bounded admission snapshot. Record only allowlisted scalars/enums; job
+ * ids, owners, workspace request text and result payloads never enter trace
+ * attributes. Each observation is best-effort so projection failures never
+ * block diagnostics.
+ */
+
+const RUNTIME_OBSERVATION_TOOL = 'heavy_job_queue_status';
+const MAX_RUNTIME_ENTRY_OBSERVATIONS = 20;
+const RUNTIME_PRESSURE_STATES = new Set(['normal', 'elevated', 'critical']);
+
+export interface RecordRuntimeObservationOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly result: unknown;
+}
+
+function parentSpanIdFor(traceContext: RecordRuntimeObservationOptions['traceContext'], traceId: string): string | undefined {
+  const parsed = traceContext?.traceParent === undefined ? undefined : parseTraceparent(traceContext.traceParent);
+  return parsed !== undefined && parsed.traceId === traceId ? parsed.parentId : undefined;
+}
+
+function putNonNegativeInteger(
+  attributes: Record<string, TraceAttributeValue>,
+  key: string,
+  value: unknown,
+): void {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+    attributes[key] = value;
+  }
+}
+
+function putFiniteNumber(
+  attributes: Record<string, TraceAttributeValue>,
+  key: string,
+  value: unknown,
+): void {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    attributes[key] = value;
+  }
+}
+
+function putBoolean(
+  attributes: Record<string, TraceAttributeValue>,
+  key: string,
+  value: unknown,
+): void {
+  if (typeof value === 'boolean') attributes[key] = value;
+}
+
+function recordSafely(
+  projection: TraceProjection,
+  context: TraceContext,
+  attributes: Record<string, TraceAttributeValue>,
+): void {
+  try {
+    projection.record({
+      context,
+      timestampMs: Date.now(),
+      attributes: sanitizeTraceAttributes(attributes),
+    });
+  } catch {
+    // Trace observation is best-effort and never blocks core work.
+  }
+}
+
+function queueObservationAttributes(
+  options: RecordRuntimeObservationOptions,
+  result: Record<string, unknown> | undefined,
+  entries: readonly unknown[] | undefined,
+): Record<string, TraceAttributeValue> {
+  const attributes: Record<string, TraceAttributeValue> = {
+    'runtime.observation': 'heavy_job_queue_status',
+    'runtime.tool': options.toolName,
+    'runtime.status': options.isError ? 'error' : 'ok',
+  };
+  if (options.isError) attributes['runtime.resultCode'] = options.resultCode;
+  if (result !== undefined) {
+    putNonNegativeInteger(attributes, 'runtime.queueDepth', result.queueDepth);
+    putNonNegativeInteger(attributes, 'runtime.live', result.live);
+    putNonNegativeInteger(attributes, 'runtime.queued', result.queued);
+    putNonNegativeInteger(attributes, 'runtime.running', result.running);
+    putBoolean(attributes, 'runtime.truncated', result.truncated);
+    if (entries !== undefined) {
+      attributes['runtime.entries'] = entries.length;
+      attributes['runtime.observedEntries'] = Math.min(entries.length, MAX_RUNTIME_ENTRY_OBSERVATIONS);
+    }
+    const admission = isRecord(result.admission) ? result.admission : undefined;
+    if (admission !== undefined) {
+      for (const key of [
+        'activeCost',
+        'activeOperations',
+        'activeHeavyOperations',
+        'maxHeavyOperations',
+        'effectiveMaxHeavyOperations',
+        'effectiveGlobalCost',
+        'rejected',
+      ] as const) {
+        putNonNegativeInteger(attributes, `runtime.${key}`, admission[key]);
+      }
+      const pressureState = admission.pressureState;
+      if (typeof pressureState === 'string' && RUNTIME_PRESSURE_STATES.has(pressureState)) {
+        attributes['runtime.pressureState'] = pressureState;
+      }
+      const pressure = isRecord(admission.pressure) ? admission.pressure : undefined;
+      if (pressure !== undefined) {
+        putNonNegativeInteger(attributes, 'runtime.totalMemoryBytes', pressure.totalMemoryBytes);
+        putNonNegativeInteger(attributes, 'runtime.availableMemoryBytes', pressure.availableMemoryBytes);
+        putNonNegativeInteger(attributes, 'runtime.processRssBytes', pressure.processRssBytes);
+        putFiniteNumber(attributes, 'runtime.availableRatio', pressure.availableRatio);
+      }
+      const cpu = isRecord(admission.cpu) ? admission.cpu : undefined;
+      if (cpu !== undefined) {
+        putFiniteNumber(attributes, 'runtime.loadAverage1m', cpu.loadAverage1m);
+        putNonNegativeInteger(attributes, 'runtime.cpuCount', cpu.cpuCount);
+        putFiniteNumber(attributes, 'runtime.loadPerCore', cpu.loadPerCore);
+      }
+    }
+  }
+  return attributes;
+}
+
+function entryObservationAttributes(entry: Record<string, unknown>): Record<string, TraceAttributeValue> {
+  const attributes: Record<string, TraceAttributeValue> = {
+    'runtime.observation': 'heavy_job_queue_entry',
+    'runtime.jobState': entry.state === 'queued' || entry.state === 'running' ? entry.state : 'unknown',
+  };
+  putNonNegativeInteger(attributes, 'runtime.position', entry.position);
+  putNonNegativeInteger(attributes, 'runtime.attempt', entry.attempt);
+  putNonNegativeInteger(attributes, 'runtime.cost', entry.cost);
+  putBoolean(attributes, 'runtime.blocking', entry.blocking);
+  putNonNegativeInteger(attributes, 'runtime.waitedMs', entry.waitedMs);
+  putNonNegativeInteger(attributes, 'runtime.runningMs', entry.runningMs);
+  putNonNegativeInteger(attributes, 'runtime.effectiveRank', entry.effectiveRank);
+  putBoolean(attributes, 'runtime.aged', entry.aged);
+  return attributes;
+}
+
+export function recordRuntimeObservation(options: RecordRuntimeObservationOptions): void {
+  if (options.toolName !== RUNTIME_OBSERVATION_TOOL) return;
+  const result = isRecord(options.result) ? options.result : undefined;
+  const entries = result !== undefined && Array.isArray(result.entries) ? result.entries : undefined;
+
+  const traceId = options.traceContext?.traceId;
+  if (isTraceId(traceId)) {
+    const parentSpanId = parentSpanIdFor(options.traceContext, traceId);
+    const context: TraceContext = {
+      traceId,
+      ...(parentSpanId === undefined ? {} : { parentSpanId }),
+      ...(options.workspaceId === undefined || options.workspaceId.trim().length === 0
+        ? {}
+        : { workspaceId: options.workspaceId }),
+      toolCallId: options.callId,
+    };
+    recordSafely(options.projection, context, queueObservationAttributes(options, result, entries));
+  }
+
+  if (entries === undefined) return;
+  for (const rawEntry of entries.slice(0, MAX_RUNTIME_ENTRY_OBSERVATIONS)) {
+    if (!isRecord(rawEntry)) continue;
+    const entryTraceId = rawEntry.traceId;
+    if (!isTraceId(entryTraceId)) continue;
+    const entryWorkspace = typeof rawEntry.workspaceId === 'string' && rawEntry.workspaceId.trim().length > 0
+      ? rawEntry.workspaceId
+      : options.workspaceId;
+    const context: TraceContext = {
+      traceId: entryTraceId,
+      ...(entryWorkspace === undefined || entryWorkspace.trim().length === 0 ? {} : { workspaceId: entryWorkspace }),
+    };
+    recordSafely(options.projection, context, entryObservationAttributes(rawEntry));
   }
 }

@@ -1,4 +1,14 @@
-import { appError, err, isTraceId, ok, type Result } from '@unified-mpc/domain';
+import {
+  appError,
+  err,
+  isTraceId,
+  ok,
+  sanitizeTraceAttributes,
+  type Result,
+  type TraceAttributeValue,
+  type TraceContext,
+  type TraceProjection,
+} from '@unified-mpc/domain';
 
 import type { CapabilityLifecyclePort, EvictionCandidate } from './capability-supervisor.js';
 
@@ -168,6 +178,8 @@ export interface CapabilityRegistryOptions {
    * newest entries are the ones `health()` and a diagnosis need.
    */
   readonly maxTransitions?: number;
+  /** Optional bounded local trace projection for lifecycle observations (#136). */
+  readonly traceProjection?: TraceProjection;
 }
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
@@ -812,17 +824,52 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
       throw new Error(`capability ${record.manifest.id} cannot move ${from} -> ${to}`);
     }
     const boundedTraceId = readLifecycleTraceId(traceId === undefined ? undefined : { traceId });
+    const at = this.now();
     record.state = to;
     record.transitions.push({
       id: record.manifest.id,
       from,
       to,
       reason,
-      at: this.now(),
+      at,
       ...(boundedTraceId === undefined ? {} : { traceId: boundedTraceId }),
     });
     const cap = this.transitionCap();
     if (record.transitions.length > cap) record.transitions.splice(0, record.transitions.length - cap);
+    this.observeTransition(boundedTraceId, record.manifest.id, from, to, reason, at);
+  }
+
+  /**
+   * Records one bounded lifecycle observation under the transition's trace id.
+   * The free-text reason (which can carry hook error messages) is mapped to a
+   * fixed event vocabulary, never copied; projection failures are swallowed.
+   */
+  private observeTransition(
+    traceId: string | undefined,
+    capabilityId: string,
+    from: CapabilityState,
+    to: CapabilityState,
+    reason: string,
+    at: number,
+  ): void {
+    const projection = this.options.traceProjection;
+    if (projection === undefined || traceId === undefined) return;
+    const attributes: Record<string, TraceAttributeValue> = {
+      'capability.observation': 'lifecycle_transition',
+      'capability.event': lifecycleEvent(reason),
+      'capability.from': from,
+      'capability.to': to,
+    };
+    const context: TraceContext = { traceId, capabilityId };
+    try {
+      projection.record({
+        context,
+        timestampMs: at,
+        attributes: sanitizeTraceAttributes(attributes),
+      });
+    } catch {
+      // Trace observation is best-effort and never blocks lifecycle transitions.
+    }
   }
 
   /**
@@ -845,4 +892,22 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
 function readLifecycleTraceId(options: CapabilityLifecycleOptions | undefined): string | undefined {
   const traceId = options?.traceId;
   return traceId !== undefined && isTraceId(traceId) ? traceId : undefined;
+}
+
+/** Bounded event vocabulary for lifecycle observations; raw reasons never leave the registry. */
+function lifecycleEvent(reason: string): string {
+  if (reason === 'recycled') return 'recycled';
+  if (reason === 'reclaimed' || reason.startsWith('reclaimed ')) return 'reclaimed';
+  if (reason === 'idle TTL elapsed' || reason === 'idle TTL is zero') return 'idle_reclaim';
+  if (reason === 'stopped') return 'stopped';
+  if (reason === 'started') return 'started';
+  if (reason === 'completed') return 'completed';
+  if (reason.startsWith('startup ')) return 'startup_failed';
+  if (reason === 'stop-unverified') return 'stop_unverified';
+  if (reason === 'worker-exited') return 'worker_exited';
+  if (reason === 'idle') return 'idle_reclaim';
+  if (reason === 'acquired while warm') return 'warm_acquire';
+  if (reason === 'acquire' || reason === 'boot' || reason === 'dependency'
+    || reason === 'leased') return 'start';
+  return 'other';
 }

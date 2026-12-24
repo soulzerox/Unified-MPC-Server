@@ -12,7 +12,7 @@ import {
   type CapabilityWorkerSpec,
   type ResolveWorkerCwd,
 } from '@unified-mpc/capabilities';
-import { appError, err, isTraceId, ok, type Result } from '@unified-mpc/domain';
+import { appError, err, isTraceId, ok, type Result, type TraceProjection } from '@unified-mpc/domain';
 import type { ResourcePressureProbe } from '@unified-mpc/workspace';
 
 import { createCapabilityPressureDriver, type CapabilityPressureDriver } from './capability-pressure.js';
@@ -94,6 +94,8 @@ export interface MergeGateCommandRunnerOptions {
   readonly pressureIntervalMs?: number;
   /** A release the registry refused has no caller to return to. */
   readonly onError?: (error: unknown) => void;
+  /** Optional bounded trace projection for capability lifecycle observations (#136). */
+  readonly traceProjection?: TraceProjection;
 }
 
 /** A gate runner that can also stop the worker it owns at host shutdown. */
@@ -180,6 +182,7 @@ async function createMergeGateRuntime(
       holder.supervisor?.start(manifest, traceId) ?? Promise.resolve(ok(undefined)),
     stop: (manifest: CapabilityManifest, traceId?: string): Promise<Result<void>> =>
       holder.supervisor?.stop(manifest, traceId) ?? Promise.resolve(ok(undefined)),
+    ...(options.traceProjection === undefined ? {} : { traceProjection: options.traceProjection }),
   });
   const supervisor = new CapabilitySupervisor({
     lifecycle: registry,

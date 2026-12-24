@@ -1,4 +1,4 @@
-import type { TraceBufferEntry } from './trace-buffer.js';
+import { BoundedTraceBuffer, type TraceBufferEntry, type TraceBufferOptions } from './trace-buffer.js';
 import {
   formatOtlpBatch,
   type OtlpBatchOptions,
@@ -274,6 +274,75 @@ export function createOtlpExporterLifecycle(
     },
     get closed(): boolean {
       return closed;
+    },
+  };
+}
+
+export interface TraceProjectionOptions {
+  readonly buffer: TraceBufferOptions;
+  readonly exporter: OtlpAsyncExportFn;
+  readonly retry?: OtlpExporterLifecycleOptions;
+}
+
+/**
+ * Bounded local trace projection composed over `BoundedTraceBuffer` and the
+ * optional OTLP exporter lifecycle. Recording stays in-memory/bounded; export
+ * only happens on an explicit `flush()`, never in the background. `close()`
+ * closes the exporter lifecycle and refuses later flushes while keeping the
+ * local buffer readable for diagnostics.
+ */
+export interface TraceProjection {
+  record(entry: TraceBufferEntry): void;
+  prune(nowMs: number): number;
+  snapshot(): readonly TraceBufferEntry[];
+  byTraceId(traceId: string): readonly TraceBufferEntry[];
+  flush(options?: OtlpBatchOptions): Promise<OtlpExportResult>;
+  close(): void;
+  readonly closed: boolean;
+  readonly size: number;
+  readonly droppedCount: number;
+  readonly expiredCount: number;
+}
+
+export function createTraceProjection(options: TraceProjectionOptions): TraceProjection {
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('trace projection options must be an object');
+  }
+  if (options.buffer === null || typeof options.buffer !== 'object' || Array.isArray(options.buffer)) {
+    throw new TypeError('trace projection buffer options must be an object');
+  }
+  const buffer = new BoundedTraceBuffer(options.buffer);
+  const lifecycle = createOtlpExporterLifecycle(options.exporter, options.retry === undefined ? {} : options.retry);
+  return {
+    record(entry: TraceBufferEntry): void {
+      buffer.append(entry);
+    },
+    prune(nowMs: number): number {
+      return buffer.prune(nowMs);
+    },
+    snapshot(): readonly TraceBufferEntry[] {
+      return buffer.snapshot();
+    },
+    byTraceId(traceId: string): readonly TraceBufferEntry[] {
+      return buffer.byTraceId(traceId);
+    },
+    flush(batchOptions: OtlpBatchOptions = {}): Promise<OtlpExportResult> {
+      return lifecycle.exportBatch(buffer.snapshot(), batchOptions);
+    },
+    close(): void {
+      lifecycle.close();
+    },
+    get closed(): boolean {
+      return lifecycle.closed;
+    },
+    get size(): number {
+      return buffer.size;
+    },
+    get droppedCount(): number {
+      return buffer.droppedCount;
+    },
+    get expiredCount(): number {
+      return buffer.expiredCount;
     },
   };
 }

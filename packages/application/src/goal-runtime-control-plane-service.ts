@@ -1458,9 +1458,6 @@ export class ContextBrokerService {
     if (!isRecord(capsule)) {
       throw new ContextBrokerValidationError('capsule must be an object');
     }
-    if (capsule.workspaceId !== workspaceId) {
-      throw new ContextBrokerValidationError(`capsule ${capsule.capsuleId} belongs to another workspace`);
-    }
     if (
       capsule.audience !== 'primary'
       || capsule.delegationDepth !== 0
@@ -1470,6 +1467,9 @@ export class ContextBrokerService {
       throw new ContextBrokerValidationError('putCapsule accepts root primary capsules only');
     }
     validateContextCapsule(capsule);
+    if (capsule.workspaceId !== workspaceId) {
+      throw new ContextBrokerValidationError(`capsule ${capsule.capsuleId} belongs to another workspace`);
+    }
     return this.persistMutation(workspaceId, (broker) => broker.capsules.put(capsule));
   }
 
@@ -1505,10 +1505,10 @@ export class ContextBrokerService {
     if (!isRecord(lease)) {
       throw new ContextBrokerValidationError('lease must be an object');
     }
+    validateContextLease(lease);
     if (lease.workspaceId !== workspaceId) {
       throw new ContextBrokerValidationError(`lease ${lease.leaseId} belongs to another workspace`);
     }
-    validateContextLease(lease);
     return this.persistMutation(workspaceId, (broker) => broker.leases.acquire(lease));
   }
 

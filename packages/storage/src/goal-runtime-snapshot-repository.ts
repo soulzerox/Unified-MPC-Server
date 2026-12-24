@@ -3,6 +3,8 @@ import {
   ContextBrokerValidationError,
   ContextCapsuleStore,
   ContextLeaseRegistry,
+  DEFAULT_MAX_CONTEXT_CAPSULES,
+  DEFAULT_MAX_CONTEXT_LEASES,
   restoreContextBrokerWorkspaceSnapshot,
   serializeContextBrokerWorkspaceSnapshot,
   GOAL_RUNTIME_CONTRACT_VERSION,
@@ -661,6 +663,29 @@ function requireContextBrokerSnapshotOptions(
   }
 }
 
+function requireContextBrokerSnapshotCapacity(
+  workspaceId: string,
+  snapshot: ContextBrokerSnapshot,
+  options: ContextBrokerSnapshotOptions,
+): void {
+  const maxCapsules = options.capsules?.maxCapsules ?? DEFAULT_MAX_CONTEXT_CAPSULES;
+  const capsuleCount = snapshot.capsules.list()
+    .filter((capsule) => capsule.workspaceId === workspaceId).length;
+  if (capsuleCount > maxCapsules) {
+    throw new ContextBrokerValidationError(
+      `context broker snapshot capsule count ${capsuleCount} exceeds maxCapsules ${maxCapsules}`,
+    );
+  }
+  const maxLeases = options.leases?.maxLeases ?? DEFAULT_MAX_CONTEXT_LEASES;
+  const leaseCount = snapshot.leases.list()
+    .filter((lease) => lease.workspaceId === workspaceId).length;
+  if (leaseCount > maxLeases) {
+    throw new ContextBrokerValidationError(
+      `context broker snapshot lease count ${leaseCount} exceeds maxLeases ${maxLeases}`,
+    );
+  }
+}
+
 export interface SqliteContextBrokerSnapshotRepositoryOptions {
   readonly now?: () => Date;
 }
@@ -685,9 +710,15 @@ export class SqliteContextBrokerSnapshotRepository {
     }
   }
 
-  public save(workspaceId: string, snapshot: ContextBrokerSnapshot): void {
+  public save(
+    workspaceId: string,
+    snapshot: ContextBrokerSnapshot,
+    options: ContextBrokerSnapshotOptions = {},
+  ): void {
     requireContextBrokerWorkspaceId(workspaceId);
+    requireContextBrokerSnapshotOptions(options);
     const text = serializeContextBrokerWorkspaceSnapshot(snapshot, workspaceId);
+    requireContextBrokerSnapshotCapacity(workspaceId, snapshot, options);
     const updatedAt = (this.options.now?.() ?? new Date()).toISOString();
     this.database.connection.prepare(`
       INSERT INTO context_broker_snapshots (workspace_id, snapshot_json, updated_at)
@@ -740,7 +771,7 @@ export class SqliteContextBrokerSnapshotRepository {
       const broker = this.load(workspaceId, options) ?? new ContextBroker(options);
       const result = mutation(broker);
       try {
-        this.save(workspaceId, broker);
+        this.save(workspaceId, broker, options);
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         throw new ContextBrokerSnapshotStoreError('write_failed', `context broker snapshot persist failed: ${detail}`);

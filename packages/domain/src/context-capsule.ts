@@ -443,7 +443,7 @@ export function mergeDelegatedResult(
 ): readonly EvidenceRef[] {
   validateDelegatedResult(result);
   validateDelegatedLineage(parent, child);
-  if (result.delegationId !== child.delegationId) {
+  if (result.delegationId.trim() !== child.delegationId?.trim()) {
     throw new ContextBrokerValidationError('delegated result delegationId does not match the child capsule');
   }
   const childById = new Map(child.evidenceRefs.map((ref) => [ref.refId.trim(), ref]));

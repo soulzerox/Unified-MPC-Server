@@ -46,15 +46,53 @@ export interface ChildTraceOverrides {
   readonly executionGeneration?: number;
 }
 
+export interface ParsedTraceparent {
+  readonly version: string;
+  readonly traceId: string;
+  readonly parentId: string;
+  readonly traceFlags: string;
+}
+
 export const MAX_TRACE_ATTRIBUTES = 32;
 export const MAX_TRACE_ATTRIBUTE_VALUE_LENGTH = 256;
 
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
+const TRACEPARENT_HEX_BYTE_PATTERN = /^[0-9a-f]{2}$/;
 const SECRET_KEY_PATTERN = /secret|token|password|passwd|authorization|api[-_]?key|credential|private[-_]?key/i;
 const RAW_CONTENT_KEYS: ReadonlySet<string> = new Set([
   'content', 'text', 'prompt', 'transcript', 'body', 'raw', 'source', 'message', 'output',
 ]);
+
+/**
+ * Strict W3C Trace Context traceparent parser. Returns undefined for malformed
+ * values, all-zero ids, uppercase hex, version ff, or version 00 with trailing
+ * fields. Future versions may carry additional dash-separated fields.
+ */
+export function parseTraceparent(value: string): ParsedTraceparent | undefined {
+  const [version, traceId, parentId, traceFlags, ...extra] = value.split('-');
+  if (version === undefined || traceId === undefined || parentId === undefined || traceFlags === undefined) return undefined;
+  if (!TRACEPARENT_HEX_BYTE_PATTERN.test(version) || version === 'ff') return undefined;
+  if (!TRACE_ID_PATTERN.test(traceId) || traceId === '0'.repeat(32)) return undefined;
+  if (!SPAN_ID_PATTERN.test(parentId) || parentId === '0'.repeat(16)) return undefined;
+  if (!TRACEPARENT_HEX_BYTE_PATTERN.test(traceFlags)) return undefined;
+  if (version === '00' && extra.length > 0) return undefined;
+  if (extra.some((field) => field.length === 0)) return undefined;
+  return { version, traceId, parentId, traceFlags };
+}
+
+export function formatTraceparent(traceId: string, parentId: string, traceFlags = '01'): string {
+  if (!TRACE_ID_PATTERN.test(traceId) || traceId === '0'.repeat(32)) {
+    throw new TypeError('traceId must be 32 lowercase hex chars and non-zero');
+  }
+  if (!SPAN_ID_PATTERN.test(parentId) || parentId === '0'.repeat(16)) {
+    throw new TypeError('parentId must be 16 lowercase hex chars and non-zero');
+  }
+  if (!TRACEPARENT_HEX_BYTE_PATTERN.test(traceFlags)) {
+    throw new TypeError('traceFlags must be 2 lowercase hex chars');
+  }
+  return `00-${traceId}-${parentId}-${traceFlags}`;
+}
 
 export function validateTraceContext(context: TraceContext): TraceContext {
   if (!TRACE_ID_PATTERN.test(context.traceId) || context.traceId === '0'.repeat(32)) {

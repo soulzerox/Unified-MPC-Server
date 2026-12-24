@@ -6,6 +6,7 @@ import {
   MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH,
   type AppendGoalRuntimeEventRequest,
   ContextBroker,
+  ContextBrokerValidationError,
   type ContextCapsule,
   type ContextLease,
   type GoalRecord,
@@ -1912,5 +1913,35 @@ describe('ContextBrokerService (#143 durable application wiring)', () => {
       mutate: <T>(_id: string, mutation: (broker: ContextBroker) => T): T => mutation({} as never),
     });
     expect(() => invalidMutate.putCapsule('ws-1', parent)).toThrow(/mutate must provide a ContextBroker/);
+  });
+
+  it('validates capsule and lease payloads before workspace ownership checks', () => {
+    let mutateCalls = 0;
+    const service = new ContextBrokerService({
+      load: (): null => null,
+      mutate: <T>(_workspaceId: string, mutation: (broker: ContextBroker) => T): T => {
+        mutateCalls += 1;
+        return mutation(new ContextBroker());
+      },
+    });
+    const malformedCapsule = {
+      ...parent,
+      capsuleId: Symbol('capsule'),
+      workspaceId: 'ws-2',
+    } as unknown as ContextCapsule;
+    expect(() => service.putCapsule('ws-1', malformedCapsule))
+      .toThrow(ContextBrokerValidationError);
+    expect(() => service.putCapsule('ws-1', malformedCapsule))
+      .toThrow(/capsuleId must be a string/);
+    const malformedLease = {
+      ...lease,
+      leaseId: Symbol('lease'),
+      workspaceId: 'ws-2',
+    } as unknown as ContextLease;
+    expect(() => service.acquireLease('ws-1', malformedLease))
+      .toThrow(ContextBrokerValidationError);
+    expect(() => service.acquireLease('ws-1', malformedLease))
+      .toThrow(/leaseId must be a string/);
+    expect(mutateCalls).toBe(0);
   });
 });

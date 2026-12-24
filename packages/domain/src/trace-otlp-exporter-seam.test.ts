@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { TraceBufferEntry } from './trace-buffer.js';
 import type { OtlpBatchPayload } from './trace-otlp-batch.js';
-import { createOtlpExporter } from './trace-otlp-exporter-seam.js';
+import {
+  MAX_OTLP_RETRY_ATTEMPTS,
+  MAX_OTLP_RETRY_DELAY_MS,
+  createAsyncOtlpExporter,
+  createOtlpExporter,
+  createOtlpExporterLifecycle,
+  type OtlpExportResult,
+} from './trace-otlp-exporter-seam.js';
 
 const TRACE_ID = 'a'.repeat(32);
 const SPAN_ID = 'b'.repeat(16);
@@ -97,5 +104,179 @@ describe('OTLP exporter seam (#136 phase 4)', () => {
     for (const bad of [null, undefined, 'send', 42, {}]) {
       expect(() => createOtlpExporter(bad as never)).toThrow(TypeError);
     }
+  });
+});
+
+describe('OTLP exporter lifecycle (#136 phase 6)', () => {
+  it('retries transport failures with bounded exponential backoff until delivered', async () => {
+    let calls = 0;
+    const sleeps: number[] = [];
+    const exporter = createAsyncOtlpExporter(async (): Promise<unknown> => {
+      calls += 1;
+      return calls === 3;
+    });
+    const lifecycle = createOtlpExporterLifecycle(exporter, {
+      maxAttempts: 3,
+      baseDelayMs: 100,
+      maxDelayMs: 150,
+      sleep: async (delayMs: number, signal: AbortSignal): Promise<void> => {
+        expect(signal.aborted).toBe(false);
+        sleeps.push(delayMs);
+      },
+    });
+    await expect(lifecycle.exportBatch([entry()])).resolves.toEqual({
+      status: 'delivered', spanCount: 1, skippedCount: 0, truncatedCount: 0,
+    });
+    expect(calls).toBe(3);
+    expect(sleeps).toEqual([100, 150]);
+    expect(lifecycle.closed).toBe(false);
+  });
+
+  it('stops after maxAttempts and returns the last failed result with counts', async () => {
+    let calls = 0;
+    const sleeps: number[] = [];
+    const lifecycle = createOtlpExporterLifecycle(
+      createAsyncOtlpExporter(async (): Promise<unknown> => {
+        calls += 1;
+        return false;
+      }),
+      {
+        maxAttempts: 3,
+        baseDelayMs: 10,
+        sleep: async (delayMs: number): Promise<void> => { sleeps.push(delayMs); },
+      },
+    );
+    const second: TraceBufferEntry = {
+      context: { traceId: TRACE_ID, spanId: 'c'.repeat(16) },
+      timestampMs: 2000,
+    };
+    await expect(lifecycle.exportBatch([entry(), second])).resolves.toEqual({
+      status: 'failed', spanCount: 2, skippedCount: 0, truncatedCount: 0,
+    });
+    expect(calls).toBe(3);
+    expect(sleeps).toEqual([10, 20]);
+  });
+
+  it('does not retry delivered, empty, or formatting-failure results', async () => {
+    let sleeps = 0;
+    const noSleep = async (): Promise<void> => { sleeps += 1; };
+    const delivered = createOtlpExporterLifecycle(
+      createAsyncOtlpExporter(async (): Promise<unknown> => true),
+      { maxAttempts: 4, sleep: noSleep },
+    );
+    await expect(delivered.exportBatch([entry()])).resolves.toMatchObject({ status: 'delivered' });
+    const empty = createOtlpExporterLifecycle(
+      createAsyncOtlpExporter(async (): Promise<unknown> => true),
+      { maxAttempts: 4, sleep: noSleep },
+    );
+    await expect(empty.exportBatch([])).resolves.toMatchObject({ status: 'empty' });
+    await expect(empty.exportBatch([entry()], { maxSpans: 0 }))
+      .resolves.toMatchObject({ status: 'failed', spanCount: 0 });
+
+    let calls = 0;
+    const formattingFailed = createOtlpExporterLifecycle(
+      async (): Promise<OtlpExportResult> => {
+        calls += 1;
+        return { status: 'failed', spanCount: 0, skippedCount: 2, truncatedCount: 0 };
+      },
+      { maxAttempts: 4, sleep: noSleep },
+    );
+    await expect(formattingFailed.exportBatch([entry()])).resolves.toEqual({
+      status: 'failed', spanCount: 0, skippedCount: 2, truncatedCount: 0,
+    });
+    expect(calls).toBe(1);
+    expect(sleeps).toBe(0);
+  });
+
+  it('fails closed without retrying when a wrapped exporter throws or returns a malformed result', async () => {
+    let sleeps = 0;
+    const options = {
+      maxAttempts: 3,
+      sleep: async (): Promise<void> => { sleeps += 1; },
+    };
+    const throwing = createOtlpExporterLifecycle(async (): Promise<OtlpExportResult> => {
+      throw new Error('collector down token=secret');
+    }, options);
+    const thrown = await throwing.exportBatch([entry()]);
+    expect(thrown).toEqual({ status: 'failed', spanCount: 0, skippedCount: 0, truncatedCount: 0 });
+    expect(Object.keys(thrown).sort()).toEqual(['skippedCount', 'spanCount', 'status', 'truncatedCount']);
+    const malformed = createOtlpExporterLifecycle(
+      (async (): Promise<OtlpExportResult> => null as never),
+      options,
+    );
+    await expect(malformed.exportBatch([entry()])).resolves.toEqual({
+      status: 'failed', spanCount: 0, skippedCount: 0, truncatedCount: 0,
+    });
+    expect(sleeps).toBe(0);
+  });
+
+  it('close aborts a pending backoff wait, refuses later exports, and is idempotent', async () => {
+    let calls = 0;
+    let sleeps = 0;
+    let markSleeping: (() => void) | undefined;
+    const sleeping = new Promise<void>((resolve) => { markSleeping = resolve; });
+    const lifecycle = createOtlpExporterLifecycle(
+      createAsyncOtlpExporter(async (): Promise<unknown> => {
+        calls += 1;
+        return false;
+      }),
+      {
+        maxAttempts: 5,
+        baseDelayMs: 100,
+        sleep: (_delayMs: number, signal: AbortSignal): Promise<void> => new Promise<void>((resolve) => {
+          sleeps += 1;
+          signal.addEventListener('abort', (): void => resolve(), { once: true });
+          markSleeping?.();
+        }),
+      },
+    );
+    const pending = lifecycle.exportBatch([entry()]);
+    await sleeping;
+    lifecycle.close();
+    lifecycle.close();
+    expect(lifecycle.closed).toBe(true);
+    await expect(pending).resolves.toEqual({
+      status: 'failed', spanCount: 1, skippedCount: 0, truncatedCount: 0,
+    });
+    expect(calls).toBe(1);
+    expect(sleeps).toBe(1);
+    await expect(lifecycle.exportBatch([entry()])).resolves.toEqual({
+      status: 'failed', spanCount: 0, skippedCount: 0, truncatedCount: 0,
+    });
+    expect(calls).toBe(1);
+  });
+
+  it('close clears the default backoff timer instead of leaving it pending', async () => {
+    const lifecycle = createOtlpExporterLifecycle(
+      createAsyncOtlpExporter(async (): Promise<unknown> => false),
+      { maxAttempts: 2, baseDelayMs: MAX_OTLP_RETRY_DELAY_MS, maxDelayMs: MAX_OTLP_RETRY_DELAY_MS },
+    );
+    const started = Date.now();
+    const pending = lifecycle.exportBatch([entry()]);
+    await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
+    lifecycle.close();
+    await expect(pending).resolves.toMatchObject({ status: 'failed', spanCount: 1 });
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it('validates exporter, options, bounds, and sleep at composition time', () => {
+    const exporter = createAsyncOtlpExporter(async (): Promise<unknown> => true);
+    for (const bad of [null, undefined, 'export', 42]) {
+      expect(() => createOtlpExporterLifecycle(bad as never)).toThrow(TypeError);
+    }
+    expect(() => createOtlpExporterLifecycle(exporter, null as never)).toThrow(TypeError);
+    expect(() => createOtlpExporterLifecycle(exporter, [] as never)).toThrow(TypeError);
+    for (const maxAttempts of [0, -1, 1.5, 1e21, MAX_OTLP_RETRY_ATTEMPTS + 1]) {
+      expect(() => createOtlpExporterLifecycle(exporter, { maxAttempts })).toThrow(RangeError);
+    }
+    for (const baseDelayMs of [0, -1, 1.5, 1e21, MAX_OTLP_RETRY_DELAY_MS + 1]) {
+      expect(() => createOtlpExporterLifecycle(exporter, { baseDelayMs })).toThrow(RangeError);
+    }
+    expect(() => createOtlpExporterLifecycle(exporter, { baseDelayMs: 100, maxDelayMs: 99 })).toThrow(RangeError);
+    expect(() => createOtlpExporterLifecycle(exporter, {
+      baseDelayMs: 100,
+      maxDelayMs: MAX_OTLP_RETRY_DELAY_MS + 1,
+    })).toThrow(RangeError);
+    expect(() => createOtlpExporterLifecycle(exporter, { sleep: 'sleep' as never })).toThrow(TypeError);
   });
 });

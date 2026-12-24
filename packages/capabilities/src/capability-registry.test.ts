@@ -662,3 +662,59 @@ describe('capability registry', () => {
     expect(manifests.map((manifest) => manifest.id)).toEqual(['resident']);
   });
 });
+
+describe('capability lifecycle trace correlation (#136)', () => {
+  const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+  it('carries a trace id through acquire, dependency start and release transitions', async () => {
+    const registry = new CapabilityRegistry();
+    await registry.register({ id: 'base', provides: ['base'] });
+    await registry.register({ id: 'top', provides: ['top'], requires: ['base'] });
+
+    const lease = await registry.acquire('top', { traceId });
+    if (!lease.ok) throw new Error('expected a lease');
+    lease.value.release();
+
+    expect(registry.transitions('top').map((transition) => transition.traceId)).toEqual([undefined, traceId, traceId, traceId]);
+    expect(registry.transitions('base').map((transition) => transition.traceId)).toEqual([undefined, traceId, traceId, traceId]);
+  });
+
+  it('drops an invalid trace id instead of storing unbounded metadata', async () => {
+    const registry = new CapabilityRegistry();
+    await registry.register({ id: 'a', provides: ['t'] });
+
+    await registry.acquire('a', { traceId: 'not-a-trace-id' });
+
+    expect(registry.transitions('a').every((transition) => transition.traceId === undefined)).toBe(true);
+  });
+
+  it('carries a reclaim trace id onto the pending stop and its terminal transition', async () => {
+    const registry = new CapabilityRegistry();
+    await registry.register({ id: 'a', provides: ['t'] });
+    const lease = await registry.acquire('a');
+    if (!lease.ok) throw new Error('expected a lease');
+
+    expect((await registry.reclaim('a', { traceId })).ok).toBe(true);
+    lease.value.release();
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+
+    const transitions = registry.transitions('a');
+    expect(transitions.find((transition) => transition.reason === 'reclaimed while leased')?.traceId).toBe(traceId);
+    expect(transitions.at(-1)).toMatchObject({ to: 'COLD', traceId });
+  });
+
+  it('carries trace ids through fail, recycle and complete transitions', async () => {
+    const registry = new CapabilityRegistry();
+    await registry.register({ id: 'a', provides: ['t'] });
+    await registry.register({ id: 'b', provides: ['t'], activation: 'burst' });
+    await registry.acquire('a');
+    await registry.acquire('b', { traceId });
+
+    expect(registry.fail('a', 'worker-exited', { traceId }).ok).toBe(true);
+    expect(registry.transitions('a').at(-1)?.traceId).toBe(traceId);
+    expect(registry.recycle('a', { traceId }).ok).toBe(true);
+    expect(registry.transitions('a').at(-1)?.traceId).toBe(traceId);
+    expect(registry.complete('b', 0, { traceId }).ok).toBe(true);
+    expect(registry.transitions('b').at(-1)).toMatchObject({ to: 'COLD', traceId });
+  });
+});

@@ -200,6 +200,7 @@ export interface MergeVerificationRunPort {
     readonly repository: string;
     readonly pullRequest: number;
     readonly workspaceId?: string;
+    readonly traceId?: string;
     readonly review: {
       readonly outcome: MergeReviewOutcome;
       readonly reviewId?: number;

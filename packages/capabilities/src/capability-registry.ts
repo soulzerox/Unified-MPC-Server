@@ -1,4 +1,4 @@
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { appError, err, isTraceId, ok, type Result } from '@unified-mpc/domain';
 
 import type { CapabilityLifecyclePort, EvictionCandidate } from './capability-supervisor.js';
 
@@ -93,6 +93,13 @@ export interface CapabilityTransition {
   readonly to: CapabilityState;
   readonly reason: string;
   readonly at: number;
+  /** Bounded OTel trace id of the call that caused this transition (#136). */
+  readonly traceId?: string;
+}
+
+/** Optional bounded trace correlation for lifecycle calls (#136). */
+export interface CapabilityLifecycleOptions {
+  readonly traceId?: string;
 }
 
 export interface CapabilityHealth {
@@ -142,7 +149,7 @@ export interface CapabilityRegistryOptions {
    * `STARTING -> FAILED` instead of `ACTIVE`. Coercing the awaited value to
    * `'started'` would record a dead worker as healthy.
    */
-  readonly start?: (manifest: CapabilityManifest) => Promise<Result<void>> | Result<void>;
+  readonly start?: (manifest: CapabilityManifest, traceId?: string) => Promise<Result<void>> | Result<void>;
   /**
    * Verified termination, awaited between `STOPPING` and `COLD`: the record
    * reaches `COLD` only once the worker is confirmed gone. Phase 2 replaces it
@@ -153,7 +160,7 @@ export interface CapabilityRegistryOptions {
    * stopped" — reporting `COLD` there would hand a live process to the next
    * acquire.
    */
-  readonly stop?: (manifest: CapabilityManifest) => Promise<Result<void>> | Result<void>;
+  readonly stop?: (manifest: CapabilityManifest, traceId?: string) => Promise<Result<void>> | Result<void>;
 
   /**
    * How many transitions one capability keeps. A warm capability appends two
@@ -204,6 +211,8 @@ interface CapabilityRecord {
   stopEpoch: number;
   /** A stop a release still owes, marked while a lease is held. */
   pendingStop?: string | undefined;
+  /** Bounded trace id of the call that marked `pendingStop` (#136). */
+  pendingStopTraceId?: string | undefined;
   /**
    * The hook's own message for the last stop that could not be verified. The
    * transition reason is the shared `stop-unverified` vocabulary, so the
@@ -334,7 +343,7 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
         return chainVerdict;
       }
       const bootStarted: CapabilityRecord[] = [];
-      const started = await this.startWithDependencies(record, 'boot', bootStarted);
+      const started = await this.startWithDependencies(record, 'boot', undefined, bootStarted);
       if (!started.ok) {
         // A failed boot must not leave a half-registered id behind (a retry
         // would get CONFLICT), and a dependency this boot started is `ACTIVE`
@@ -378,7 +387,10 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
    * path when needed. Only the requested capability and its dependencies start;
    * unrelated capabilities are left where they are.
    */
-  public async acquire(id: string, options: { readonly generation?: number } = {}): Promise<Result<CapabilityLease>> {
+  public async acquire(
+    id: string,
+    options: { readonly generation?: number; readonly traceId?: string } = {},
+  ): Promise<Result<CapabilityLease>> {
     const record = this.records.get(id);
     if (record === undefined) return invalid(`capability ${id} is not registered`);
 
@@ -397,17 +409,18 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
     const chainVerdict = this.chainVerdict(chain);
     if (!chainVerdict.ok) return chainVerdict;
 
+    const traceId = readLifecycleTraceId(options);
     const acquireStarted: CapabilityRecord[] = [];
-    const started = await this.startWithDependencies(record, 'acquire', acquireStarted);
+    const started = await this.startWithDependencies(record, 'acquire', traceId, acquireStarted);
     if (!started.ok) {
       // A dependency this acquire started is `ACTIVE` with no lease and the
       // sweep only visits `WARM_IDLE`, so hand each one back to the idle path
       // here instead of leaving it resident for the process lifetime.
-      this.releaseStarted(acquireStarted);
+      this.releaseStarted(acquireStarted, traceId);
       return started;
     }
 
-    if (record.state === 'WARM_IDLE') this.transition(record, 'ACTIVE', 'acquired while warm');
+    if (record.state === 'WARM_IDLE') this.transition(record, 'ACTIVE', 'acquired while warm', traceId);
 
     const generation = options.generation;
     if (generation !== undefined) record.highestGeneration = Math.max(record.highestGeneration ?? generation, generation);
@@ -416,8 +429,8 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
     // The dependencies are leased by the lease that needs them: started-once
     // without accounting would leave them resident forever, and the TTL that
     // reclaims a warm capability would have nothing to reclaim them against.
-    for (const dependency of chain) this.takeLease(dependency);
-    this.takeLease(record);
+    for (const dependency of chain) this.takeLease(dependency, traceId);
+    this.takeLease(record, traceId);
 
     let released = false;
     return ok({
@@ -426,8 +439,8 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
       release: (): Result<void> => {
         if (released) return conflict(`capability ${id} lease ${leaseId} was already released`);
         released = true;
-        for (const dependency of chain) this.releaseLease(dependency);
-        this.releaseLease(record);
+        for (const dependency of chain) this.releaseLease(dependency, traceId);
+        this.releaseLease(record, traceId);
         return ok(undefined);
       },
       publish: (): Result<void> => {
@@ -462,11 +475,11 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
   }
 
   /** Returns a failed capability to `COLD` so the next acquire can retry it. */
-  public recycle(id: string): Result<void> {
+  public recycle(id: string, options: CapabilityLifecycleOptions = {}): Result<void> {
     const record = this.records.get(id);
     if (record === undefined) return invalid(`capability ${id} is not registered`);
     if (record.state !== 'FAILED') return conflict(`capability ${id} is ${record.state}, only FAILED can be recycled`);
-    this.transition(record, 'COLD', 'recycled');
+    this.transition(record, 'COLD', 'recycled', readLifecycleTraceId(options));
     return ok(undefined);
   }
 
@@ -504,26 +517,28 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
     return chain;
   }
 
-  private takeLease(record: CapabilityRecord): void {
-    if (record.state === 'WARM_IDLE') this.transition(record, 'ACTIVE', 'leased');
+  private takeLease(record: CapabilityRecord, traceId?: string): void {
+    if (record.state === 'WARM_IDLE') this.transition(record, 'ACTIVE', 'leased', traceId);
     record.leaseCount += 1;
     record.idleSince = 0;
   }
 
-  private releaseLease(record: CapabilityRecord): void {
+  private releaseLease(record: CapabilityRecord, traceId?: string): void {
     record.leaseCount -= 1;
     if (record.leaseCount !== 0) return;
     const pendingStop = record.pendingStop;
+    const pendingStopTraceId = record.pendingStopTraceId;
     record.pendingStop = undefined;
+    record.pendingStopTraceId = undefined;
     // A lease cannot await, so the stop a `reclaim` marked is started here and
     // the terminal transition is written when the hook settles. The releaser
     // observes the outcome through `health(id)`; a hook that could not verify
     // the kill keeps its message there as `lastStopFailure`.
     if (pendingStop !== undefined) {
-      void this.stop(record, pendingStop);
+      void this.stop(record, pendingStop, pendingStopTraceId ?? traceId);
       return;
     }
-    this.releaseIdle(record);
+    this.releaseIdle(record, traceId);
   }
 
   /**
@@ -531,16 +546,18 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
    * returned. On a leased id it only marks the pending stop: a lease forbids a
    * kill, so `releaseLease` completes it when the last holder lets go.
    */
-  public async reclaim(id: string): Promise<Result<void>> {
+  public async reclaim(id: string, options: CapabilityLifecycleOptions = {}): Promise<Result<void>> {
     const record = this.records.get(id);
     if (record === undefined) return invalid(`capability ${id} is not registered`);
     if (!record.manifest.recyclable) return ok(undefined);
     if (record.state !== 'ACTIVE' && record.state !== 'WARM_IDLE') return ok(undefined);
+    const traceId = readLifecycleTraceId(options);
     if (record.leaseCount > 0) {
       record.pendingStop = 'reclaimed while leased';
+      record.pendingStopTraceId = traceId;
       return ok(undefined);
     }
-    return this.stop(record, 'reclaimed');
+    return this.stop(record, 'reclaimed', traceId);
   }
 
   /**
@@ -550,7 +567,7 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
    * a lease cannot keep a dead process in the registry, and `acquire` refuses
    * `FAILED`, so the holder still releases normally.
    */
-  public complete(id: string, exitCode: number | null): Result<void> {
+  public complete(id: string, exitCode: number | null, options: CapabilityLifecycleOptions = {}): Result<void> {
     const record = this.records.get(id);
     if (record === undefined) return invalid(`capability ${id} is not registered`);
     if (record.state !== 'ACTIVE' && record.state !== 'WARM_IDLE') {
@@ -560,11 +577,11 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
       return ok(undefined);
     }
     record.lastExitCode = exitCode;
-    this.transition(record, 'COLD', 'completed');
+    this.transition(record, 'COLD', 'completed', readLifecycleTraceId(options));
     return ok(undefined);
   }
 
-  public fail(id: string, reason: string): Result<void> {
+  public fail(id: string, reason: string, options: CapabilityLifecycleOptions = {}): Result<void> {
     const record = this.records.get(id);
     if (record === undefined) return invalid(`capability ${id} is not registered`);
     if (record.state !== 'ACTIVE' && record.state !== 'WARM_IDLE' && record.state !== 'STOPPING') {
@@ -572,7 +589,7 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
       // both of them write, and neither may move it anywhere else.
       return ok(undefined);
     }
-    this.transition(record, 'FAILED', reason);
+    this.transition(record, 'FAILED', reason, readLifecycleTraceId(options));
     return ok(undefined);
   }
 
@@ -596,6 +613,7 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
   private async startWithDependencies(
     record: CapabilityRecord,
     reason: string,
+    traceId?: string,
     started: CapabilityRecord[] = [],
   ): Promise<Result<void>> {
     for (const dependency of record.manifest.requires) {
@@ -603,14 +621,14 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
       if (dependencyRecord === undefined) {
         return invalid(`capability ${record.manifest.id} requires unregistered capability ${dependency}`);
       }
-      const walked = await this.startWithDependencies(dependencyRecord, 'dependency', started);
+      const walked = await this.startWithDependencies(dependencyRecord, 'dependency', traceId, started);
       if (!walked.ok) return walked;
     }
     // `COLD` is the only state this call can have changed by starting: a record
     // that was already `ACTIVE`, `WARM_IDLE` or `STARTING` belongs to somebody
     // else, and the failure cleanup must not hand it back.
     const wasCold = record.state === 'COLD';
-    const result = await this.start(record, reason);
+    const result = await this.start(record, reason, traceId);
     if (result.ok && wasCold) started.push(record);
     return result;
   }
@@ -620,9 +638,9 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
    * A record another caller already leased keeps running, and one that was
    * resident before the failure is not in the list at all.
    */
-  private releaseStarted(started: readonly CapabilityRecord[]): void {
+  private releaseStarted(started: readonly CapabilityRecord[], traceId?: string): void {
     for (const record of started) {
-      if (record.state === 'ACTIVE' && record.leaseCount === 0) this.releaseIdle(record);
+      if (record.state === 'ACTIVE' && record.leaseCount === 0) this.releaseIdle(record, traceId);
     }
   }
 
@@ -654,13 +672,13 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
   }
 
   /** `COLD -> STARTING -> ACTIVE`, or `STARTING -> FAILED` on an error or timeout. */
-  private async start(record: CapabilityRecord, reason: string): Promise<Result<void>> {
+  private async start(record: CapabilityRecord, reason: string, traceId?: string): Promise<Result<void>> {
     if (record.state === 'ACTIVE' || record.state === 'WARM_IDLE') return ok(undefined);
     if (record.state === 'STARTING') return record.starting ?? ok(undefined);
     const verdict = this.startVerdict(record);
     if (!verdict.ok) return verdict;
 
-    this.transition(record, 'STARTING', reason);
+    this.transition(record, 'STARTING', reason, traceId);
     // A new incarnation starts with no verdict from the one before it. The epoch
     // bump is what enforces that: a stop hook still out from the previous
     // incarnation captured the old number, so it can neither write the record nor
@@ -674,29 +692,29 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
         timer.unref();      });
       try {
         const outcome = await Promise.race([
-          Promise.resolve(this.options.start?.(record.manifest)).then((started) => ({
+          Promise.resolve(this.options.start?.(record.manifest, traceId)).then((started) => ({
             timedOut: false as const,
             started: started ?? ok(undefined),
           })),
           timedOut.then(() => ({ timedOut: true as const, started: ok(undefined) })),
         ]);
         if (outcome.timedOut) {
-          this.transition(record, 'FAILED', 'startup timed out');
+          this.transition(record, 'FAILED', 'startup timed out', traceId);
           return err(appError('PROCESS_TIMEOUT', `capability ${record.manifest.id} did not start in time`, true));
         }
         if (!outcome.started.ok) {
           // Same `FAILED` wording a thrown error produces; the caller's own
           // error is returned rather than masked as `INTERNAL_ERROR`.
-          this.transition(record, 'FAILED', `startup failed: ${outcome.started.error.message}`);
+          this.transition(record, 'FAILED', `startup failed: ${outcome.started.error.message}`, traceId);
           return outcome.started;
         }
       } catch (error) {
-        this.transition(record, 'FAILED', `startup failed: ${error instanceof Error ? error.message : String(error)}`);
+        this.transition(record, 'FAILED', `startup failed: ${error instanceof Error ? error.message : String(error)}`, traceId);
         return err(appError('INTERNAL_ERROR', `capability ${record.manifest.id} failed to start`, true));
       } finally {
         clearTimeout(timer);
       }
-      this.transition(record, 'ACTIVE', 'started');
+      this.transition(record, 'ACTIVE', 'started', traceId);
       return ok(undefined);
     })();
     record.starting = pending;
@@ -708,17 +726,17 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
   }
 
   /** What the last release leads to: warm, or straight out when the TTL is `0`. */
-  private releaseIdle(record: CapabilityRecord): void {
+  private releaseIdle(record: CapabilityRecord, traceId?: string): void {
     if (record.state !== 'ACTIVE') return;
     if (record.manifest.idleTtlMs === 0) {
       // `release()` is synchronous and stays that way, so this stop is started
       // and not awaited: the caller reads the outcome from `health(id)`, which
       // reports `COLD` (or `FAILED` when the hook could not verify the stop).
-      void this.stop(record, 'idle TTL is zero');
+      void this.stop(record, 'idle TTL is zero', traceId);
       return;
     }
     record.idleSince = this.now();
-    this.transition(record, 'WARM_IDLE', 'idle');
+    this.transition(record, 'WARM_IDLE', 'idle', traceId);
   }
 
   /**
@@ -727,10 +745,10 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
    * (`recyclable: false`) never reaches here, and neither does one holding a
    * lease.
    */
-  private async stop(record: CapabilityRecord, reason: string): Promise<Result<void>> {
+  private async stop(record: CapabilityRecord, reason: string, traceId?: string): Promise<Result<void>> {
     if (!record.manifest.recyclable || record.leaseCount > 0) return ok(undefined);
     if (record.state !== 'ACTIVE' && record.state !== 'WARM_IDLE') return ok(undefined);
-    this.transition(record, 'STOPPING', reason);
+    this.transition(record, 'STOPPING', reason, traceId);
     record.stopEpoch += 1;
     const epoch = record.stopEpoch;
     // A new attempt starts with no verdict; the field describes the last stop
@@ -741,7 +759,7 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
     const hook = this.options.stop;
     if (hook !== undefined) {
       try {
-        const stopped = await hook(record.manifest);
+        const stopped = await hook(record.manifest, traceId);
         if (!stopped.ok) failure = stopped;
       } catch (error) {
         // Same verdict for a rejected hook as for one that resolves `err`: the
@@ -773,10 +791,10 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
       return failure ?? ok(undefined);
     }
     if (failure !== undefined) {
-      this.transition(record, 'FAILED', 'stop-unverified');
+      this.transition(record, 'FAILED', 'stop-unverified', traceId);
       return failure;
     }
-    this.transition(record, 'COLD', 'stopped');
+    this.transition(record, 'COLD', 'stopped', traceId);
     return ok(undefined);
   }
 
@@ -788,13 +806,21 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
     return record.state;
   }
 
-  private transition(record: CapabilityRecord, to: CapabilityState, reason: string): void {
+  private transition(record: CapabilityRecord, to: CapabilityState, reason: string, traceId?: string): void {
     const from = record.state;
     if (!ALLOWED_TRANSITIONS[from].includes(to)) {
       throw new Error(`capability ${record.manifest.id} cannot move ${from} -> ${to}`);
     }
+    const boundedTraceId = readLifecycleTraceId(traceId === undefined ? undefined : { traceId });
     record.state = to;
-    record.transitions.push({ id: record.manifest.id, from, to, reason, at: this.now() });
+    record.transitions.push({
+      id: record.manifest.id,
+      from,
+      to,
+      reason,
+      at: this.now(),
+      ...(boundedTraceId === undefined ? {} : { traceId: boundedTraceId }),
+    });
     const cap = this.transitionCap();
     if (record.transitions.length > cap) record.transitions.splice(0, record.transitions.length - cap);
   }
@@ -814,4 +840,9 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
   private now(): number {
     return this.options.now?.() ?? Date.now();
   }
+}
+
+function readLifecycleTraceId(options: CapabilityLifecycleOptions | undefined): string | undefined {
+  const traceId = options?.traceId;
+  return traceId !== undefined && isTraceId(traceId) ? traceId : undefined;
 }

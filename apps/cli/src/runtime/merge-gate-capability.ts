@@ -12,7 +12,7 @@ import {
   type CapabilityWorkerSpec,
   type ResolveWorkerCwd,
 } from '@unified-mpc/capabilities';
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { appError, err, isTraceId, ok, type Result } from '@unified-mpc/domain';
 import type { ResourcePressureProbe } from '@unified-mpc/workspace';
 
 import { createCapabilityPressureDriver, type CapabilityPressureDriver } from './capability-pressure.js';
@@ -132,14 +132,14 @@ export function createMergeGateCommandRunner(options: MergeGateCommandRunnerOpti
   };
 
   return {
-    async run(command, cwd, signal): Promise<VerificationCommandResult> {
+    async run(command, cwd, signal, traceId): Promise<VerificationCommandResult> {
       const controller = new AbortController();
       controllers.add(controller);
       const signals = signal === undefined ? [controller.signal] : [signal, controller.signal];
       const task = (async (): Promise<VerificationCommandResult> => {
         const gate = await ensureRuntime();
         if (!gate.ok) return unavailable(`merge gate capability is unavailable: ${gate.error.message}`);
-        return runGate(gate.value, command, cwd, timeoutMs, signals, options.onError);
+        return runGate(gate.value, command, cwd, timeoutMs, signals, options.onError, traceId);
       })();
       running.add(task);
       try {
@@ -176,10 +176,10 @@ async function createMergeGateRuntime(
 ): Promise<Result<MergeGateRuntime>> {
   const holder: { supervisor?: CapabilitySupervisor } = {};
   const registry = new CapabilityRegistry({
-    start: (manifest: CapabilityManifest): Promise<Result<void>> =>
-      holder.supervisor?.start(manifest) ?? Promise.resolve(ok(undefined)),
-    stop: (manifest: CapabilityManifest): Promise<Result<void>> =>
-      holder.supervisor?.stop(manifest) ?? Promise.resolve(ok(undefined)),
+    start: (manifest: CapabilityManifest, traceId?: string): Promise<Result<void>> =>
+      holder.supervisor?.start(manifest, traceId) ?? Promise.resolve(ok(undefined)),
+    stop: (manifest: CapabilityManifest, traceId?: string): Promise<Result<void>> =>
+      holder.supervisor?.stop(manifest, traceId) ?? Promise.resolve(ok(undefined)),
   });
   const supervisor = new CapabilitySupervisor({
     lifecycle: registry,
@@ -263,6 +263,7 @@ async function runGate(
   timeoutMs: number,
   signals: readonly AbortSignal[],
   onError: ((error: unknown) => void) | undefined,
+  traceId?: string,
 ): Promise<VerificationCommandResult> {
   const { registry, supervisor, manifest } = runtime;
   const executable = await resolveExecutable(command.executable, cwd);
@@ -280,7 +281,8 @@ async function runGate(
   const registered = await supervisor.register(manifest, spec);
   if (!registered.ok) return unavailable(`merge gate worker could not be registered: ${registered.error.message}`);
 
-  const acquired = await registry.acquire(manifest.id);
+  const boundedTraceId = isTraceId(traceId) ? traceId : undefined;
+  const acquired = await registry.acquire(manifest.id, boundedTraceId === undefined ? {} : { traceId: boundedTraceId });
   if (!acquired.ok) return unavailable(`merge gate worker could not start: ${acquired.error.message}`);
   const lease = acquired.value;
 

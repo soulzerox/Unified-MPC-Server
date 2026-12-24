@@ -1,10 +1,15 @@
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { appError, err, isTraceId, ok, type Result } from '@unified-mpc/domain';
 import { ProcessManager } from '@unified-mpc/process';
 
-import type { CapabilityHealth, CapabilityManifest, CapabilityState } from './capability-registry.js';
+import type {
+  CapabilityHealth,
+  CapabilityLifecycleOptions,
+  CapabilityManifest,
+  CapabilityState,
+} from './capability-registry.js';
 
 /**
  * Phase 2 of the on-demand capability runtime (#133): the worker supervisor.
@@ -97,18 +102,18 @@ export interface CapabilityLifecyclePort {
    * `recyclable: false` id is refused without an error, so `shutdown()` skips
    * those ids from `snapshot()`.
    */
-  reclaim(id: string): Promise<Result<void>>;
+  reclaim(id: string, options?: CapabilityLifecycleOptions): Promise<Result<void>>;
   /**
    * The only writes a death needs: `ACTIVE|WARM_IDLE -> FAILED` for an
    * unrequested exit and `STOPPING -> FAILED` for `stop-unverified`.
    */
-  fail(id: string, reason: string): Result<void>;
+  fail(id: string, reason: string, options?: CapabilityLifecycleOptions): Result<void>;
   /**
    * A `burst` worker that ended its own run: `ACTIVE|WARM_IDLE -> COLD` with the
    * exit code, so a finished check is not a crash. A port that cannot express
    * completion omits it, and the exit is then reported as a death.
    */
-  complete?(id: string, exitCode: number | null): Result<void>;
+  complete?(id: string, exitCode: number | null, options?: CapabilityLifecycleOptions): Result<void>;
 }
 
 /** The outcome of a worker's own exit, as the supervisor observed it. */
@@ -170,6 +175,8 @@ interface WorkerRecord {
   lastExit?: CapabilityExit | undefined;
   /** The attempt `lastExit` belongs to, so an older run's code cannot be read as this one's. */
   lastExitAttempt?: number | undefined;
+  /** Bounded trace id that started the current attempt, carried onto its exit events (#136). */
+  attemptTraceId?: string | undefined;
   /** Callers waiting for the next exit of this record. */
   readonly exitWaiters: Array<(exit: CapabilityExit) => void>;
 }
@@ -341,7 +348,7 @@ export class CapabilitySupervisor {
   }
 
   /** Called by the registry in place of its phase-1 `start` callback. */
-  public async start(manifest: CapabilityManifest): Promise<Result<void>> {
+  public async start(manifest: CapabilityManifest, traceId?: string): Promise<Result<void>> {
     const record = this.records.get(manifest.id);
     if (record === undefined) return invalid(`capability ${manifest.id} has no worker registration`);
     if (record.spec === undefined) return ok(undefined);
@@ -357,6 +364,7 @@ export class CapabilitySupervisor {
 
     record.pendingDeath = false;
     record.starts += 1;
+    record.attemptTraceId = traceId !== undefined && isTraceId(traceId) ? traceId : undefined;
     const spec = record.spec;
     // A resident worker must not be killed by a fixed hour, so it is the only
     // activation that drops the manager's wall-clock cap by default. A spec may
@@ -433,7 +441,7 @@ export class CapabilitySupervisor {
    * Called by the registry before `STOPPING -> COLD`. Waits at most
    * `shutdownTimeoutMs` for a verified kill.
    */
-  public async stop(manifest: CapabilityManifest): Promise<Result<void>> {
+  public async stop(manifest: CapabilityManifest, traceId?: string): Promise<Result<void>> {
     const record = this.records.get(manifest.id);
     if (record === undefined || record.spec === undefined) return ok(undefined);
     const processId = record.processId;
@@ -464,7 +472,8 @@ export class CapabilitySupervisor {
 
     record.stopUnverified = true;
     record.lastFailure = 'stop-unverified';
-    this.lifecycle.fail(manifest.id, 'stop-unverified');
+    const boundedTraceId = traceId !== undefined && isTraceId(traceId) ? traceId : undefined;
+    this.lifecycle.fail(manifest.id, 'stop-unverified', boundedTraceId === undefined ? undefined : { traceId: boundedTraceId });
     return err(appError('PROCESS_TIMEOUT', `capability ${manifest.id} stop could not be verified inside ${manifest.shutdownTimeoutMs}ms`, true, { reason: 'stop_unverified' }));
   }
 
@@ -540,7 +549,9 @@ export class CapabilitySupervisor {
       if (remaining <= 0) break;
       // On an unleased id this is a stop; on a leased one it only marks the
       // pending stop, and no kill is ever ordered while a lease is held.
-      await raceDeadline(this.lifecycle.reclaim(candidate.id), remaining);
+      const record = this.records.get(candidate.id);
+      const traceOptions = record?.attemptTraceId === undefined ? undefined : { traceId: record.attemptTraceId };
+      await raceDeadline(this.lifecycle.reclaim(candidate.id, traceOptions), remaining);
     }
 
     const maxPolls = Math.max(1, Math.ceil(this.shutdownDeadlineMs / SHUTDOWN_POLL_MS));
@@ -564,8 +575,9 @@ export class CapabilitySupervisor {
       if (this.lifecycle.health(id)?.state !== 'STOPPING') continue;
       // An id that never reached `STOPPING` keeps `ACTIVE` and gets no write: no
       // kill was attempted, so claiming an unverified one would be a lie.
-      this.lifecycle.fail(id, 'stop-unverified');
       const record = this.records.get(id);
+      const traceOptions = record?.attemptTraceId === undefined ? undefined : { traceId: record.attemptTraceId };
+      this.lifecycle.fail(id, 'stop-unverified', traceOptions);
       if (record !== undefined) {
         record.stopUnverified = true;
         record.lastFailure = 'stop-unverified';
@@ -649,12 +661,13 @@ export class CapabilitySupervisor {
     // A `burst` worker's own exit is the end of its run, not a crash: the
     // registry writes the verdict, and only a port that cannot express
     // completion has to report it as a death.
+    const traceOptions = record.attemptTraceId === undefined ? undefined : { traceId: record.attemptTraceId };
     if (record.manifest.activation === 'burst' && this.lifecycle.complete !== undefined) {
-      this.lifecycle.complete(record.manifest.id, exit.exitCode);
+      this.lifecycle.complete(record.manifest.id, exit.exitCode, traceOptions);
       return;
     }
     this.recordFailure(record, 'worker-exited');
-    this.lifecycle.fail(record.manifest.id, 'worker-exited');
+    this.lifecycle.fail(record.manifest.id, 'worker-exited', traceOptions);
   }
 
   /** The last exit this id's own listener delivered, if it has exited once. */

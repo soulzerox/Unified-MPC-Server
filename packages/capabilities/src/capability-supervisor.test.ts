@@ -8,6 +8,7 @@ import type { ManagedProcess, ManagedProcessStart, ManagedProcessState } from '@
 import {
   normalizeCapabilityManifest,
   type CapabilityHealth,
+  type CapabilityLifecycleOptions,
   type CapabilityManifest,
   type CapabilityState,
 } from './capability-registry.js';
@@ -45,9 +46,15 @@ class FakeLifecycle implements CapabilityLifecyclePort {
 
   public readonly failures: Array<{ id: string; reason: string }> = [];
 
+  public readonly failureTraceIds: Array<string | undefined> = [];
+
   public readonly completions: Array<{ id: string; exitCode: number | null }> = [];
 
+  public readonly completionTraceIds: Array<string | undefined> = [];
+
   public readonly reclaimCalls: string[] = [];
+
+  public readonly reclaimTraceIds: Array<string | undefined> = [];
 
   public snapshotValue: readonly EvictionCandidate[] = [];
 
@@ -65,21 +72,24 @@ class FakeLifecycle implements CapabilityLifecyclePort {
     return worker === undefined ? undefined : { id, state: worker.state, leaseCount: worker.leaseCount };
   }
 
-  public async reclaim(id: string): Promise<Result<void>> {
+  public async reclaim(id: string, options?: CapabilityLifecycleOptions): Promise<Result<void>> {
     this.reclaimCalls.push(id);
+    this.reclaimTraceIds.push(options?.traceId);
     await this.reclaimBehaviour(id);
     return ok(undefined);
   }
 
-  public complete(id: string, exitCode: number | null): Result<void> {
+  public complete(id: string, exitCode: number | null, options?: CapabilityLifecycleOptions): Result<void> {
     this.completions.push({ id, exitCode });
+    this.completionTraceIds.push(options?.traceId);
     const worker = this.workers.get(id);
     if (worker !== undefined) worker.state = 'COLD';
     return ok(undefined);
   }
 
-  public fail(id: string, reason: string): Result<void> {
+  public fail(id: string, reason: string, options?: CapabilityLifecycleOptions): Result<void> {
     this.failures.push({ id, reason });
+    this.failureTraceIds.push(options?.traceId);
     const worker = this.workers.get(id);
     if (worker !== undefined) worker.state = 'FAILED';
     return ok(undefined);
@@ -807,6 +817,24 @@ describe('capability supervisor stop', () => {
     expect(lifecycle.stateOf('worker')).toBe('FAILED');
     expect(supervisor.health()[0]?.stopUnverified).toBe(true);
   });
+
+  it('carries a trace id onto a stop-unverified failure (#136)', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const { supervisor, lifecycle, processes } = build();
+    await supervisor.register(manifest({ shutdownTimeoutMs: 5 }), spec);
+    lifecycle.set('worker', 'ACTIVE');
+    await supervisor.start(manifest({ shutdownTimeoutMs: 5 }), traceId);
+    processes.configure({
+      stop: () => new Promise(() => { /* a kill that never verifies */ }),
+      state: () => 'termination_unverified',
+    });
+
+    const stopped = await supervisor.stop(manifest({ shutdownTimeoutMs: 5 }), traceId);
+
+    expect(stopped.ok).toBe(false);
+    expect(lifecycle.failures).toEqual([{ id: 'worker', reason: 'stop-unverified' }]);
+    expect(lifecycle.failureTraceIds).toEqual([traceId]);
+  });
 });
 
 describe('capability supervisor shutdown', () => {
@@ -839,6 +867,26 @@ describe('capability supervisor shutdown', () => {
     expect(lifecycle.stateOf('leased')).toBe('COLD');
     expect(lifecycle.failures).toEqual([]);
     expect(Date.now() - startedAt).toBeLessThan(200);
+  });
+
+  it('carries the start trace id onto shutdown reclaim and stop-unverified failure (#136)', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const { supervisor, lifecycle } = build({ shutdownDeadlineMs: 30 });
+    await supervisor.register(manifest({ id: 'stuck' }), spec);
+    lifecycle.set('stuck', 'WARM_IDLE');
+    await supervisor.start(manifest({ id: 'stuck' }), traceId);
+    lifecycle.snapshotValue = [
+      { id: 'stuck', state: 'WARM_IDLE', leaseCount: 0, idleSince: 0, idleTtlMs: 0, recyclable: true },
+    ];
+    lifecycle.reclaimBehaviour = async (id): Promise<void> => {
+      if (id === 'stuck') lifecycle.set('stuck', 'STOPPING');
+    };
+
+    await supervisor.shutdown();
+
+    expect(lifecycle.reclaimTraceIds).toEqual([traceId]);
+    expect(lifecycle.failures).toEqual([{ id: 'stuck', reason: 'stop-unverified' }]);
+    expect(lifecycle.failureTraceIds).toEqual([traceId]);
   });
 
   it('fails only the id that reached STOPPING and leaves a still-leased id alone', async () => {
@@ -944,6 +992,23 @@ describe('capability supervisor worker pipes', () => {
 });
 
 describe('capability supervisor burst completion', () => {
+  const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+  it('carries the start trace id onto a burst completion (#136)', async () => {
+    const { supervisor, lifecycle, processes } = build();
+    const burst = manifest({ activation: 'burst' });
+    await supervisor.register(burst, spec);
+    lifecycle.set('worker', 'ACTIVE');
+    await supervisor.start(burst, traceId);
+
+    processes.exitCode = 0;
+    processes.fireExit('proc-0');
+    await Promise.resolve();
+
+    expect(lifecycle.completions).toEqual([{ id: 'worker', exitCode: 0 }]);
+    expect(lifecycle.completionTraceIds).toEqual([traceId]);
+  });
+
   it('reports a burst worker own exit as a completion with its code, not a crash', async () => {
     const { supervisor, lifecycle, processes } = build();
     const burst = manifest({ activation: 'burst' });
@@ -988,6 +1053,20 @@ describe('capability supervisor burst completion', () => {
 
     expect(lifecycle.completions).toEqual([]);
     expect(lifecycle.failures).toEqual([{ id: 'worker', reason: 'worker-exited' }]);
+  });
+
+  it('carries the start trace id onto an unrequested worker exit (#136)', async () => {
+    const { supervisor, lifecycle, processes } = build();
+    await supervisor.register(manifest(), spec);
+    lifecycle.set('worker', 'ACTIVE');
+    await supervisor.start(manifest(), traceId);
+
+    processes.exitCode = 1;
+    processes.fireExit('proc-0');
+    await Promise.resolve();
+
+    expect(lifecycle.failures).toEqual([{ id: 'worker', reason: 'worker-exited' }]);
+    expect(lifecycle.failureTraceIds).toEqual([traceId]);
   });
 
   it('answers a wait that begins after the exit already happened', async () => {

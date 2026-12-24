@@ -211,6 +211,43 @@ describe('createMergeVerificationRunPort', () => {
     expect(receipts.append).toHaveBeenCalledTimes(1);
   });
 
+  it('carries the caller trace id into heavy admission and the local gate runner (#136)', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const admission = permissiveAdmission();
+    const tryAcquire = vi.spyOn(admission, 'tryAcquire');
+    const run = vi.fn(async () => ({ exitCode: 0, stdout: '511 passed', stderr: '' }));
+    const service = createService({
+      github: githubFor(),
+      receipts: receiptWriter().writer,
+      workspaces,
+      workspaceVerifier: workspaceVerifier(),
+      admission,
+      commandRunner: { run },
+      randomId: () => 'receipt-id',
+    });
+
+    const result = await service.run({
+      policy: localPolicy(),
+      repository: REPOSITORY,
+      pullRequest: 17,
+      workspaceId: 'workspace-1',
+      traceId,
+      review: { outcome: 'clean_llm_review', reviewId: 55 },
+    });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(tryAcquire).toHaveBeenCalledWith(expect.objectContaining({
+      resourceClass: 'verification_heavy',
+      traceId,
+    }));
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({ executable: '/usr/bin/env' }),
+      '/workspace',
+      undefined,
+      traceId,
+    );
+  });
+
   it('refuses to persist when the verification workspace changes after a local gate', async () => {
     const receipts = receiptWriter();
     const inspect = vi.fn()

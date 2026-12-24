@@ -1,4 +1,4 @@
-import { appError, err, ok, type MergeEvidenceBlocker } from '@unified-mpc/domain';
+import { appError, err, isTraceId, ok, type MergeEvidenceBlocker } from '@unified-mpc/domain';
 import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 import { guardedPrMergeSchema, mergePolicyGetSchema, mergeReconcileSchema, mergeVerificationRunSchema, mergeVerificationStatusSchema } from './schemas.js';
 
@@ -33,7 +33,7 @@ export function mergeTools(context: McpToolContext): McpToolDefinition[] {
         openWorldHint: true,
       },
       inputSchema: mergeVerificationRunSchema,
-      handler: async (input, signal) => {
+      handler: async (input, signal, _authorization, _budget, executionContext) => {
         if (context.services.mergePolicy === undefined || context.services.mergeVerificationRun === undefined) {
           return missingService();
         }
@@ -51,11 +51,13 @@ export function mergeTools(context: McpToolContext): McpToolDefinition[] {
           ));
         }
 
+        const traceId = executionContext?.traceContext?.traceId;
         return context.services.mergeVerificationRun.run({
           policy,
           repository: input.repository,
           pullRequest: input.pullRequest,
           ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
+          ...(isTraceId(traceId) ? { traceId } : {}),
           review: {
             outcome: input.review.outcome,
             ...(input.review.reviewId === undefined ? {} : { reviewId: input.review.reviewId }),

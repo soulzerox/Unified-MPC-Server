@@ -99,6 +99,7 @@ export {
   type CapabilityCostClass,
   type CapabilityHealth,
   type CapabilityLease,
+  type CapabilityLifecycleOptions,
   type CapabilityManifest,
   type CapabilityManifestInput,
   type CapabilityRegistryOptions,

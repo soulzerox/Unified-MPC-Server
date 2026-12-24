@@ -521,12 +521,64 @@ describe('SqliteContextBrokerSnapshotRepository', () => {
         capsules: new ContextCapsuleStore(),
         leases: new ContextLeaseRegistry(),
       })).toThrow(/workspaceId must be at most 128 characters/);
+      const emptySnapshot = { capsules: new ContextCapsuleStore(), leases: new ContextLeaseRegistry() };
+      expect(() => repository.save('ws-1', emptySnapshot, null as never)).toThrow(/options must be an object/);
+      expect(() => repository.save('ws-1', emptySnapshot, { capsules: { maxCapsules: 0 } }))
+        .toThrow(/maxCapsules/);
       expect(() => repository.load(tooLongWorkspace)).toThrow(ContextBrokerValidationError);
       expect(() => repository.load(tooLongWorkspace)).toThrow(/workspaceId must be at most 128 characters/);
       expect(() => repository.mutate(tooLongWorkspace, (broker) => broker))
         .toThrow(/workspaceId must be at most 128 characters/);
       expect(() => repository.delete(tooLongWorkspace)).toThrow(/workspaceId must be at most 128 characters/);
       expect(repository.load('w'.repeat(MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH))).toBeNull();
+    } finally {
+      database.close();
+    }
+  });
+
+  it('enforces configured snapshot capacities on save and restores matching configured options', async () => {
+    const database = new SqliteDatabase(':memory:');
+    try {
+      const workspaces = new SqliteWorkspaceRepository(database);
+      await workspaces.insert({
+        id: 'ws-1',
+        displayName: 'ws-1',
+        rootPath: '/tmp/ws-1',
+        realRootPath: '/tmp/ws-1',
+        createdAt: now,
+      });
+      const repository = new SqliteContextBrokerSnapshotRepository(database);
+      const count = 1_001;
+      const capsules = new ContextCapsuleStore({ maxCapsules: count });
+      const leases = new ContextLeaseRegistry({ maxLeases: count });
+      for (let index = 0; index < count; index += 1) {
+        const capsuleId = `cap-${String(index).padStart(4, '0')}`;
+        capsules.put(brokerCapsule('ws-1', capsuleId));
+        leases.acquire(brokerLease(`lease-${String(index).padStart(4, '0')}`, 'ws-1', capsuleId));
+      }
+      const snapshot = { capsules, leases };
+
+      expect(() => repository.save('ws-1', snapshot)).toThrow(/maxCapsules 1000/);
+      expect(() => repository.save('ws-1', snapshot, { capsules: { maxCapsules: count } }))
+        .toThrow(/maxLeases 1000/);
+      expect(repository.load('ws-1')).toBeNull();
+
+      repository.save('ws-1', snapshot, {
+        capsules: { maxCapsules: count },
+        leases: { maxLeases: count },
+      });
+      expect(() => repository.load('ws-1')).toThrow(/capacity/);
+      const restored = repository.load('ws-1', {
+        capsules: { maxCapsules: count },
+        leases: { maxLeases: count },
+      });
+      expect(restored?.capsules.list()).toHaveLength(count);
+      expect(restored?.leases.list()).toHaveLength(count);
+      expect(repository.mutate(
+        'ws-1',
+        (broker) => broker.capsules.get('cap-0000')?.capsuleId,
+        { capsules: { maxCapsules: count }, leases: { maxLeases: count } },
+      )).toBe('cap-0000');
     } finally {
       database.close();
     }

@@ -42,6 +42,7 @@ function store(
   workspaceId = 'workspace-a',
   resourceClass: 'goal_process' | 'delegated_agent' = 'goal_process',
   cost = 4,
+  traceId?: string,
 ): void {
   repository.storeActive({
     lease: {
@@ -50,6 +51,7 @@ function store(
       sessionId: `session-${workspaceId}`,
       resourceClass,
       cost,
+      ...(traceId === undefined ? {} : { traceId }),
     },
     logicalHandle: `handle-${operationId}`,
     platform: 'linux',
@@ -252,6 +254,36 @@ describe('ManagedResourceRecoveryService', () => {
         state: 'termination_unverified',
       });
       expect(controller.snapshot().activeOperations).toBe(1);
+    } finally {
+      database.close();
+    }
+  });
+
+  it('restores persisted trace correlation onto recovered process debt', async () => {
+    const { database, repository, controller } = await fixture();
+    try {
+      const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+      store(repository, 'goal-traced', 'workspace-a', 'goal_process', 4, traceId);
+      const service = new ManagedResourceRecoveryService(repository, controller, {
+        platform: 'linux',
+        probe: probe((): PosixProcessRecoveryObservation => ({
+          state: 'verified_live',
+          pid: 4020,
+          startedAt: '2026-09-21T00:00:00.000Z',
+        })),
+      });
+
+      expect(await service.reconcileOnce()).toMatchObject({ restored: 1, released: 0 });
+      expect(repository.listUnreleased()[0]).toMatchObject({ operationId: 'goal-traced', traceId });
+      expect(controller.release({
+        operationId: 'goal-traced',
+        workspaceId: 'workspace-a',
+        sessionId: 'session-workspace-a',
+        resourceClass: 'goal_process',
+        cost: 4,
+        traceId,
+      })).toBe(true);
+      expect(controller.snapshot().activeOperations).toBe(0);
     } finally {
       database.close();
     }

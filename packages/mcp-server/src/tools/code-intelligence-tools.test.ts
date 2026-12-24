@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { err, ok, type Result } from '@unified-mpc/domain';
 import {
   DEFAULT_PROCESS_RESOURCE_ADMISSION_LIMITS,
@@ -742,5 +742,21 @@ describe('code_index tool', () => {
     expect(await runIndex(refused.tool, { workspaceId })).toMatchObject({ ok: false, error: failure });
     // A leaked lease would keep the only heavy slot for the process lifetime.
     expect(controller.snapshot().activeOperations).toBe(0);
+  });
+
+  it('carries the invocation trace id into its resource admission request', async () => {
+    const controller = new ResourceAdmissionController(DEFAULT_PROCESS_RESOURCE_ADMISSION_LIMITS);
+    const acquire = vi.spyOn(controller, 'tryAcquire');
+    const { tool } = indexTool({ index: async () => ok(indexReport), controller });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const parsed = tool.parse({ workspaceId });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    expect(await tool.execute(parsed.value, new AbortController().signal, undefined, undefined, {
+      traceContext: { traceId },
+    })).toMatchObject({ ok: true });
+    expect(acquire).toHaveBeenCalledWith(expect.objectContaining({
+      resourceClass: 'rag_indexing',
+      traceId,
+    }));
   });
 });

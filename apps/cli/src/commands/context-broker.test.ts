@@ -431,6 +431,14 @@ describe('parseContextBrokerAcquireLeaseArgs', () => {
       'acquire-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123',
       '--acquired-at-ms', '0', '--evidence-ref', 'ev_1', '--evidence-ref', ' ev_1 ',
     ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      'acquire-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123',
+      '--acquired-at-ms', '1797897600000', '--expires-at-ms', '1797897600000', '--capsule', 'cap_root',
+    ])).toMatchObject({ ok: false });
+    expect(parseContextBrokerAcquireLeaseArgs([
+      'acquire-lease', '--workspace', WORKSPACE_ID, '--lease', 'lease_1', '--owner', 'unified-mpc:123',
+      '--acquired-at-ms', '1797897600000', '--expires-at-ms', '1797897599999', '--capsule', 'cap_root',
+    ])).toMatchObject({ ok: false });
   });
 
   it('caps each pin list at 256 ids', () => {

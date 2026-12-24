@@ -7,6 +7,7 @@ import {
   createAsyncOtlpExporter,
   createOtlpExporter,
   createOtlpExporterLifecycle,
+  createTraceProjection,
   type OtlpExportResult,
 } from './trace-otlp-exporter-seam.js';
 
@@ -278,5 +279,118 @@ describe('OTLP exporter lifecycle (#136 phase 6)', () => {
       maxDelayMs: MAX_OTLP_RETRY_DELAY_MS + 1,
     })).toThrow(RangeError);
     expect(() => createOtlpExporterLifecycle(exporter, { sleep: 'sleep' as never })).toThrow(TypeError);
+  });
+});
+
+describe('bounded local trace projection (#136 phase 7)', () => {
+  it('records sanitized bounded entries and serves defensive snapshots', () => {
+    const projection = createTraceProjection({
+      buffer: { capacity: 2 },
+      exporter: createAsyncOtlpExporter(async (): Promise<unknown> => true),
+    });
+    projection.record(entry({ attributes: { label: 'one', token: 'secret', prompt: 'raw' } }));
+    projection.record(entry({
+      context: { traceId: TRACE_ID, spanId: 'c'.repeat(16) },
+      timestampMs: 2000,
+      attributes: { label: 'two' },
+    }));
+    projection.record(entry({
+      context: { traceId: TRACE_ID, spanId: 'd'.repeat(16) },
+      timestampMs: 3000,
+      attributes: { label: 'three' },
+    }));
+    expect(projection.size).toBe(2);
+    expect(projection.droppedCount).toBe(1);
+    const snapshot = projection.snapshot();
+    expect(snapshot.map((item) => item.attributes?.label)).toEqual(['two', 'three']);
+    expect(snapshot[0]!.attributes).toEqual({ label: 'two' });
+    expect(projection.byTraceId(TRACE_ID)).toHaveLength(2);
+    expect(projection.byTraceId('f'.repeat(32))).toEqual([]);
+  });
+
+  it('prunes retained entries by maxAge and reports expired count', () => {
+    const projection = createTraceProjection({
+      buffer: { capacity: 3, maxAgeMs: 1000 },
+      exporter: createAsyncOtlpExporter(async (): Promise<unknown> => true),
+    });
+    projection.record(entry({ timestampMs: 1000, attributes: { label: 'old' } }));
+    projection.record(entry({ timestampMs: 2000, attributes: { label: 'fresh' } }));
+    expect(projection.prune(2500)).toBe(1);
+    expect(projection.expiredCount).toBe(1);
+    expect(projection.snapshot().map((item) => item.attributes?.label)).toEqual(['fresh']);
+  });
+
+  it('flushes buffer snapshots on demand and preserves local entries', async () => {
+    const { transport, calls } = recorder(true);
+    const projection = createTraceProjection({
+      buffer: { capacity: 5 },
+      exporter: createAsyncOtlpExporter(transport),
+    });
+    projection.record(entry());
+    projection.record(entry({
+      context: { traceId: TRACE_ID, spanId: 'c'.repeat(16) },
+      timestampMs: 2000,
+    }));
+    await expect(projection.flush({ maxSpans: 1 })).resolves.toEqual({
+      status: 'delivered', spanCount: 1, skippedCount: 0, truncatedCount: 1,
+    });
+    expect(projection.size).toBe(2);
+    await expect(projection.flush()).resolves.toEqual({
+      status: 'delivered', spanCount: 2, skippedCount: 0, truncatedCount: 0,
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.resourceSpans[0]!.scopeSpans[0]!.spans).toHaveLength(2);
+  });
+
+  it('applies bounded retry and close aborts pending backoff and later flushes', async () => {
+    let calls = 0;
+    let markSleeping: (() => void) | undefined;
+    const sleeping = new Promise<void>((resolve) => { markSleeping = resolve; });
+    const projection = createTraceProjection({
+      buffer: { capacity: 2 },
+      exporter: createAsyncOtlpExporter(async (): Promise<unknown> => {
+        calls += 1;
+        return false;
+      }),
+      retry: {
+        maxAttempts: 5,
+        baseDelayMs: 100,
+        sleep: (_delayMs: number, signal: AbortSignal): Promise<void> => new Promise<void>((resolve) => {
+          signal.addEventListener('abort', (): void => resolve(), { once: true });
+          markSleeping?.();
+        }),
+      },
+    });
+    projection.record(entry());
+    const pending = projection.flush();
+    await sleeping;
+    projection.close();
+    projection.close();
+    expect(projection.closed).toBe(true);
+    await expect(pending).resolves.toEqual({
+      status: 'failed', spanCount: 1, skippedCount: 0, truncatedCount: 0,
+    });
+    expect(calls).toBe(1);
+    await expect(projection.flush()).resolves.toEqual({
+      status: 'failed', spanCount: 0, skippedCount: 0, truncatedCount: 0,
+    });
+    expect(calls).toBe(1);
+    expect(projection.snapshot()).toHaveLength(1);
+  });
+
+  it('validates projection options, buffer bounds, exporter, and retry options', () => {
+    const exporter = createAsyncOtlpExporter(async (): Promise<unknown> => true);
+    for (const bad of [null, undefined, [], 'projection']) {
+      expect(() => createTraceProjection(bad as never)).toThrow(TypeError);
+    }
+    expect(() => createTraceProjection({ buffer: null as never, exporter })).toThrow(TypeError);
+    expect(() => createTraceProjection({ buffer: [] as never, exporter })).toThrow(TypeError);
+    expect(() => createTraceProjection({ buffer: { capacity: 0 }, exporter })).toThrow(RangeError);
+    expect(() => createTraceProjection({ buffer: { capacity: 1 }, exporter: null as never })).toThrow(TypeError);
+    expect(() => createTraceProjection({
+      buffer: { capacity: 1 },
+      exporter,
+      retry: null as never,
+    })).toThrow(TypeError);
   });
 });

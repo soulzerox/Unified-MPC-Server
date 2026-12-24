@@ -731,7 +731,9 @@ export class SqliteContextBrokerSnapshotRepository {
   ): T {
     requireContextBrokerWorkspaceId(workspaceId);
     requireContextBrokerSnapshotOptions(options);
-    if (typeof mutation !== 'function') throw new TypeError('mutation must be a function');
+    if (typeof mutation !== 'function') {
+      throw new ContextBrokerValidationError('context broker snapshot mutation must be a function');
+    }
     const connection: DatabaseSync = this.database.connection;
     connection.exec('BEGIN IMMEDIATE;');
     try {

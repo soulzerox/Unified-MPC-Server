@@ -843,6 +843,14 @@ describe('ContextBroker (#143 broker service wiring)', () => {
     expect(() => broker.freshEvidence('cap-parent', null as never)).toThrow(ContextBrokerValidationError);
     expect(() => broker.freshEvidence('cap-parent', [] as never)).toThrow(ContextBrokerValidationError);
     expect(() => broker.freshEvidence('cap-parent', {} as never)).toThrow(/currentFingerprintByRefId must be a map/);
+    const mapLikeWithoutKeys = {
+      get: (refId: string) => (refId.trim() === 'e1' ? 'sha256:e1' : undefined),
+      *[Symbol.iterator](): IterableIterator<[string, string]> {
+        yield ['e1', 'sha256:e1'];
+      },
+    } as unknown as ReadonlyMap<string, string>;
+    expect(() => broker.freshEvidence('cap-parent', mapLikeWithoutKeys))
+      .toThrow(ContextBrokerValidationError);
   });
 
   it('validates stored lineage on every broker capsule lookup', () => {

@@ -351,7 +351,8 @@ export function validateCurrentFingerprintMap(
     currentFingerprintByRefId === null
     || typeof currentFingerprintByRefId !== 'object'
     || Array.isArray(currentFingerprintByRefId)
-    || typeof (currentFingerprintByRefId as { get?: unknown }).get !== 'function'
+    || typeof (currentFingerprintByRefId as { get?: unknown; keys?: unknown }).get !== 'function'
+    || typeof (currentFingerprintByRefId as { get?: unknown; keys?: unknown }).keys !== 'function'
     || typeof (currentFingerprintByRefId as unknown as Record<PropertyKey, unknown>)[Symbol.iterator] !== 'function'
   ) {
     throw new ContextBrokerValidationError('currentFingerprintByRefId must be a map');

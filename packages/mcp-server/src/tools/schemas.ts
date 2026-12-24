@@ -332,6 +332,9 @@ const contextBrokerLeaseSchema = z.object({
 }).strict().refine(
   (lease) => lease.capsuleIds.length > 0 || lease.evidenceRefIds.length > 0,
   'lease must pin at least one capsule or evidence ref',
+).refine(
+  (lease) => lease.expiresAtMs === undefined || lease.expiresAtMs > lease.acquiredAtMs,
+  'expiresAtMs must be after acquiredAtMs',
 );
 export const contextBrokerAcquireLeaseSchema = z.object({
   workspaceId: workspaceIdSchema,

@@ -743,6 +743,7 @@ export function parseContextBrokerAcquireLeaseArgs(args: readonly string[]): Res
     || ownerId === undefined
     || acquiredAtMs === undefined
     || (capsuleIds.length === 0 && evidenceRefIds.length === 0)
+    || (expiresAtMs !== undefined && expiresAtMs <= acquiredAtMs)
   ) {
     return err(appError('INVALID_INPUT', CONTEXT_BROKER_ACQUIRE_LEASE_USAGE));
   }

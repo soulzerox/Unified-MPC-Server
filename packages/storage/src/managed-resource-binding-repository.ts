@@ -1,3 +1,4 @@
+import { isTraceId } from '@unified-mpc/domain';
 import type { ResourceAdmissionClass, ResourceAdmissionLease } from '@unified-mpc/workspace';
 import type { SqliteDatabase } from './database.js';
 
@@ -17,6 +18,8 @@ export interface ManagedResourceBinding {
   readonly state: ManagedResourceBindingState;
   readonly createdAt: string;
   readonly updatedAt: string;
+  /** Bounded OTel trace id carried from the admitted lease (#136). */
+  readonly traceId?: string;
 }
 
 export interface StoreManagedResourceBinding {
@@ -41,6 +44,7 @@ interface ManagedResourceBindingRow {
   readonly state: string;
   readonly created_at: string;
   readonly updated_at: string;
+  readonly trace_id: string | null;
 }
 
 export class ManagedResourceBindingStoreError extends Error {
@@ -62,8 +66,8 @@ export class SqliteManagedResourceBindingRepository {
       INSERT INTO managed_resource_bindings (
         operation_id, workspace_id, session_id, resource_class, cost,
         logical_handle, platform, pid, process_started_at,
-        state, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+        state, created_at, updated_at, trace_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)
       ON CONFLICT(operation_id) DO NOTHING
     `).run(
       normalized.lease.operationId,
@@ -77,6 +81,7 @@ export class SqliteManagedResourceBindingRepository {
       normalized.processStartedAt,
       normalized.createdAt,
       normalized.createdAt,
+      normalized.lease.traceId ?? null,
     );
 
     const stored = this.get(normalized.lease.operationId);
@@ -148,6 +153,9 @@ export class SqliteManagedResourceBindingRepository {
     requireIso(row.process_started_at, 'process_started_at', 'corrupt');
     requireIso(row.created_at, 'created_at', 'corrupt');
     requireIso(row.updated_at, 'updated_at', 'corrupt');
+    if (row.trace_id !== null && !isTraceId(row.trace_id)) {
+      throw new ManagedResourceBindingStoreError('corrupt', 'trace_id is invalid');
+    }
     return {
       operationId: row.operation_id,
       workspaceId: row.workspace_id,
@@ -161,6 +169,7 @@ export class SqliteManagedResourceBindingRepository {
       state,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
+      ...(row.trace_id === null ? {} : { traceId: row.trace_id }),
     };
   }
 
@@ -172,7 +181,8 @@ export class SqliteManagedResourceBindingRepository {
     ];
     if (!stringKeys.every((key) => typeof value[key] === 'string')
       || typeof value.cost !== 'number'
-      || typeof value.pid !== 'number') {
+      || typeof value.pid !== 'number'
+      || (value.trace_id !== null && typeof value.trace_id !== 'string')) {
       throw new ManagedResourceBindingStoreError('corrupt', 'Managed resource binding row has invalid columns');
     }
     return value as unknown as ManagedResourceBindingRow;
@@ -185,6 +195,9 @@ function normalizeInput(input: StoreManagedResourceBinding): StoreManagedResourc
   requireIdentifier(input.lease.sessionId, 'lease.sessionId');
   const resourceClass = managedResourceClass(input.lease.resourceClass);
   requirePositiveInteger(input.lease.cost, 'lease.cost');
+  if (input.lease.traceId !== undefined && !isTraceId(input.lease.traceId)) {
+    throw new ManagedResourceBindingStoreError('invalid_binding', 'lease.traceId is invalid');
+  }
   requireIdentifier(input.logicalHandle, 'logicalHandle', 'invalid_binding', 512);
   const platform = managedPlatform(input.platform);
   requirePositiveInteger(input.pid, 'pid');
@@ -210,7 +223,8 @@ function sameImmutableBinding(stored: ManagedResourceBinding, input: StoreManage
     && stored.platform === input.platform
     && stored.pid === input.pid
     && stored.processStartedAt === input.processStartedAt
-    && stored.createdAt === input.createdAt;
+    && stored.createdAt === input.createdAt
+    && stored.traceId === input.lease.traceId;
 }
 
 function managedResourceClass(

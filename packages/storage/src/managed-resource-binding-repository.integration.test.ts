@@ -31,6 +31,7 @@ function binding(operationId = 'goal-call-1'): StoreManagedResourceBinding {
       sessionId: 'session-a',
       resourceClass: 'goal_process',
       cost: 8,
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
     },
     logicalHandle: 'process-1',
     platform: 'linux',
@@ -62,6 +63,7 @@ describe('SqliteManagedResourceBindingRepository', () => {
         state: 'active',
         createdAt: '2026-09-21T00:00:01.000Z',
         updatedAt: '2026-09-21T00:00:01.000Z',
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
       }]);
     } finally {
       reopened.close();
@@ -77,6 +79,10 @@ describe('SqliteManagedResourceBindingRepository', () => {
         ...binding(),
         lease: { ...binding().lease, workspaceId: 'workspace-b' },
       })).toThrowError(ManagedResourceBindingStoreError);
+      expect(() => repository.storeActive({
+        ...binding(),
+        lease: { ...binding().lease, traceId: 'a'.repeat(32) },
+      })).toThrowError(expect.objectContaining({ reason: 'operation_conflict' }));
       try {
         repository.storeActive({ ...binding(), lease: { ...binding().lease, workspaceId: 'workspace-b' } });
       } catch (error) {
@@ -131,6 +137,29 @@ describe('SqliteManagedResourceBindingRepository', () => {
       expect(() => repository.storeActive(binding())).toThrowError(
         expect.objectContaining({ reason: 'operation_conflict' }),
       );
+    } finally {
+      database.close();
+    }
+  });
+
+  it('rejects a malformed trace id and leaves trace correlation optional', async () => {
+    const { database, repository } = await fixture();
+    try {
+      expect(() => repository.storeActive({
+        ...binding('bad-trace'),
+        lease: { ...binding('bad-trace').lease, traceId: 'not-a-trace-id' },
+      })).toThrowError(ManagedResourceBindingStoreError);
+      const stored = repository.storeActive({
+        ...binding('untraced'),
+        lease: {
+          operationId: 'untraced',
+          workspaceId: 'workspace-a',
+          sessionId: 'session-a',
+          resourceClass: 'goal_process',
+          cost: 8,
+        },
+      });
+      expect(stored.traceId).toBeUndefined();
     } finally {
       database.close();
     }

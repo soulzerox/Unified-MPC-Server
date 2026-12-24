@@ -163,6 +163,7 @@ function toLease(binding: ManagedResourceBinding): ResourceAdmissionLease {
     sessionId: binding.sessionId,
     resourceClass: binding.resourceClass,
     cost: binding.cost,
+    ...(binding.traceId === undefined ? {} : { traceId: binding.traceId }),
   };
 }
 

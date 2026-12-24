@@ -1342,6 +1342,7 @@ export class ToolRegistry {
           operationId: callId,
           workspaceId: mutationFenceWorkspaceId,
           sessionId: this.sessionId ?? (this.actor.sessionId?.trim() || this.actor.clientId),
+          ...(traceContext?.traceId === undefined ? {} : { traceId: traceContext.traceId }),
           cost: this.goalProcessAdmissionCost,
         });
         if (!admission.admitted) {
@@ -1371,6 +1372,7 @@ export class ToolRegistry {
           operationId: callId,
           workspaceId: admissionWorkspaceId,
           sessionId: this.sessionId ?? (this.actor.sessionId?.trim() || this.actor.clientId),
+          ...(traceContext?.traceId === undefined ? {} : { traceId: traceContext.traceId }),
           cost: this.contextScanAdmissionCost,
         });
         if (!admission.admitted) {
@@ -1399,6 +1401,7 @@ export class ToolRegistry {
           operationId: callId,
           workspaceId: admissionWorkspaceId,
           sessionId: this.sessionId ?? (this.actor.sessionId?.trim() || this.actor.clientId),
+          ...(traceContext?.traceId === undefined ? {} : { traceId: traceContext.traceId }),
           cost: this.mcpCallAdmissionCost,
         });
         if (!admission.admitted) {
@@ -1437,6 +1440,7 @@ export class ToolRegistry {
           operationId: callId,
           workspaceId: admissionWorkspaceId,
           sessionId: this.sessionId ?? (this.actor.sessionId?.trim() || this.actor.clientId),
+          ...(traceContext?.traceId === undefined ? {} : { traceId: traceContext.traceId }),
           cost: this.ragIndexAdmissionCost,
         });
         if (!admission.admitted) {

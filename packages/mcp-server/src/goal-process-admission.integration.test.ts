@@ -169,6 +169,7 @@ describe('Goal-owned managed process resource admission', () => {
     let state: 'running' | 'exited' = 'running';
     const storeActive = vi.fn();
     const markReleased = vi.fn();
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const services = {
       managedResourceBindings: {
         storeActive,
@@ -205,7 +206,7 @@ describe('Goal-owned managed process resource admission', () => {
       workspaceId: 'workspace-1',
       userConfirmed: true,
       goalLease,
-    });
+    }, { traceId });
 
     expect(response.isError).not.toBe(true);
     expect(storeActive).toHaveBeenCalledWith(expect.objectContaining({
@@ -214,6 +215,7 @@ describe('Goal-owned managed process resource admission', () => {
         sessionId: 'session-a',
         resourceClass: 'goal_process',
         cost: 8,
+        traceId,
       }),
       logicalHandle: 'process-1',
       platform: 'linux',

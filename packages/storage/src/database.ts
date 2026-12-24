@@ -30,7 +30,10 @@ import { RETIRE_TURN_PERSISTENCE_MIGRATION_SQL } from './migrations/retire_turn_
 import { GOAL_EXECUTION_MIGRATION_SQL } from './migrations/goal-execution-migration.js';
 import { GOAL_RUNTIME_EVENT_MIGRATION_SQL } from './migrations/goal-runtime-event-migration.js';
 import { GOAL_RUNTIME_SNAPSHOT_MIGRATION_SQL } from './migrations/goal-runtime-snapshot-migration.js';
-import { MANAGED_RESOURCE_BINDING_MIGRATION_SQL } from './migrations/managed-resource-binding-migration.js';
+import {
+  MANAGED_RESOURCE_BINDING_MIGRATION_SQL,
+  MANAGED_RESOURCE_BINDING_TRACE_MIGRATION_SQL,
+} from './migrations/managed-resource-binding-migration.js';
 import { GOAL_RUNTIME_WORKSPACE_OBSERVATION_MIGRATION_SQL } from './migrations/goal-runtime-workspace-observation-migration.js';
 import { GOAL_WORKSPACE_METADATA_MIGRATION_SQL } from './migrations/goal-workspace-metadata-migration.js';
 import { GOAL_WORKSPACE_WRITER_LEASE_MIGRATION_SQL } from './migrations/goal-workspace-writer-lease-migration.js';
@@ -131,7 +134,7 @@ export interface Migration {
  * than duplicating a migration literal. Adding a newer migration without
  * advancing this value intentionally keeps those tests red.
  */
-export const CURRENT_SCHEMA_MIGRATION_ID = '063_heavy_job_queue_trace' as const;
+export const CURRENT_SCHEMA_MIGRATION_ID = '064_managed_resource_binding_trace' as const;
 
 export const CONTEXT_BROKER_SNAPSHOT_MIGRATION_SQL = `
 CREATE TABLE IF NOT EXISTS context_broker_snapshots (
@@ -247,6 +250,10 @@ export class SqliteDatabase {
     this.applyMigration({ id: '061_approval_request_target_state', sql: APPROVAL_REQUEST_TARGET_STATE_MIGRATION_SQL });
     this.applyMigration({ id: '062_context_broker_snapshots', sql: CONTEXT_BROKER_SNAPSHOT_MIGRATION_SQL });
     this.applyMigration({ id: '063_heavy_job_queue_trace', sql: HEAVY_JOB_QUEUE_TRACE_MIGRATION_SQL });
+    this.applyMigration({
+      id: '064_managed_resource_binding_trace',
+      sql: MANAGED_RESOURCE_BINDING_TRACE_MIGRATION_SQL,
+    });
   }
 
   private ensureDirectory(): void {

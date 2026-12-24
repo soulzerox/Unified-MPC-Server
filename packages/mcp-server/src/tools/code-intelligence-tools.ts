@@ -308,7 +308,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: codeIndexSchema,
-      handler: async (input, signal) => {
+      handler: async (input, signal, _authorization, _budget, executionContext) => {
         const service = context.services.codeIntelligence;
         if (service === undefined || service.index === undefined) return missingService();
         const workspaceId = await resolveWorkspaceId(context, input, 'code_index');
@@ -322,6 +322,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
             operationId: `code-index:${randomUUID()}`,
             workspaceId: workspaceId.value,
             ...(context.resourceAdmissionSessionId === undefined ? {} : { sessionId: context.resourceAdmissionSessionId }),
+            ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
             cost: context.ragIndexAdmissionCost ?? DEFAULT_RAG_INDEX_ADMISSION_COST,
           });
           if (!decision.admitted) {

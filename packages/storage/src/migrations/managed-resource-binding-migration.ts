@@ -20,3 +20,8 @@ CREATE INDEX IF NOT EXISTS idx_managed_resource_bindings_state
 CREATE INDEX IF NOT EXISTS idx_managed_resource_bindings_workspace
   ON managed_resource_bindings(workspace_id, state, updated_at);
 `;
+
+/** Bounded trace correlation on durable managed process ownership (#136). */
+export const MANAGED_RESOURCE_BINDING_TRACE_MIGRATION_SQL = `
+ALTER TABLE managed_resource_bindings ADD COLUMN trace_id TEXT CHECK (trace_id IS NULL OR length(trace_id) = 32);
+`;

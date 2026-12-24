@@ -653,6 +653,8 @@ describe('SqliteContextBrokerSnapshotRepository', () => {
       expect(() => repository.mutate('ws-1', () => {
         throw new TypeError('caller validation stays typed');
       })).toThrow(TypeError);
+      expect(() => repository.mutate('ws-1', null as never)).toThrow(ContextBrokerValidationError);
+      expect(() => repository.mutate('ws-1', 'not-a-function' as never)).toThrow(ContextBrokerValidationError);
       expect(repository.load('ws-2')).toBeNull();
       expect(repository.mutate('ws-2', (broker) => broker.capsules.put(brokerCapsule('ws-2', 'cap-b')), {
         capsules: { maxCapsules: 1 },

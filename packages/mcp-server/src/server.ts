@@ -1,5 +1,6 @@
 import { McpServer, type CallToolResult, type RegisteredTool } from '@modelcontextprotocol/server';
 import type { DiagnosticLogger, FileActor } from '@unified-mpc/application';
+import type { TraceProjection } from '@unified-mpc/domain';
 import type { PermissionProfile } from '@unified-mpc/permissions';
 import { APP_NAME, APP_VERSION, DEFAULT_PONYTAIL_MODE, parsePonytailMode, type DestructiveAutoApprovalPolicy, type PonytailMode, type ToolAvailabilitySnapshot } from '@unified-mpc/shared';
 import { readTraceContext, type ActivitySink, type ActivityTracker } from './activity-tracker.js';
@@ -43,6 +44,8 @@ export interface McpServerOptions {
   readonly diagnostic?: DiagnosticLogger;
   readonly activity?: ActivitySink;
   readonly activityTracker?: ActivityTracker;
+  /** Opt-in bounded trace projection for RAG/context/code-evidence contribution correlation (#136). */
+  readonly traceProjection?: TraceProjection;
   /** Records the handle a deferred call returned, for the next freshness probe. */
   readonly deferredHandleRecorder?: DeferredHandleRecorder;
   /** Closes the journal row of a call its own response proved finished. */
@@ -123,6 +126,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     ...(options.diagnostic === undefined ? {} : { diagnostic: options.diagnostic }),
     ...(options.activity === undefined ? {} : { activity: options.activity }),
     ...(options.activityTracker === undefined ? {} : { activityTracker: options.activityTracker }),
+    ...(options.traceProjection === undefined ? {} : { traceProjection: options.traceProjection }),
     ...(options.deferredHandleRecorder === undefined ? {} : { deferredHandleRecorder: options.deferredHandleRecorder }),
     ...(options.deferredSettlementRecorder === undefined ? {} : { deferredSettlementRecorder: options.deferredSettlementRecorder }),
     ...(options.requestScope === undefined ? {} : { sessionId: options.requestScope.sessionId }),

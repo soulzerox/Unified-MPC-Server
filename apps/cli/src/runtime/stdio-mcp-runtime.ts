@@ -120,7 +120,7 @@ import {
   DEFERRED_CLOSURE_OPERATION_KINDS,
 } from '@unified-mpc/storage';
 import { ArtifactQuarantineStore, CanonicalManifestStore, CanonicalRefStore, GcLeaseStore, GoalOverlayStore, IndexJobLedger, ProviderGenerationLedger, RevisionPinRegistry, SecretPolicy, WorkspacePathGuard, WorkspaceService, boundCanonicalStatusReport, canonicalRevisionList, canonicalStatus, gcStatus, isHostPathWithin, pinGoalBaseAtCommit, sharedProcessResourceAdmissionController, type Workspace } from '@unified-mpc/workspace';
-import { appError, err, ok, type GoalRecord, type RepositoryMergePolicy, type Result, type WorkspaceAdmissionReceipt, type WorkspaceSourceEvidenceIdentity } from '@unified-mpc/domain';
+import { appError, createAsyncOtlpExporter, createTraceProjection, err, ok, type GoalRecord, type RepositoryMergePolicy, type Result, type TraceProjection, type WorkspaceAdmissionReceipt, type WorkspaceSourceEvidenceIdentity } from '@unified-mpc/domain';
 import {
   DEFAULT_INDEX_STATUS_TIMEOUT_MS,
   DEFAULT_INDEX_STATUS_TIMEOUT_POLLS,
@@ -213,6 +213,8 @@ export interface StdioMcpRuntime {
    */
   readonly managedPolicyRepairReady: Promise<ManagedPolicyRepairReport | undefined>;
   readonly activityTracker: ActivityTracker;
+  /** Bounded local trace projection shared by every transport and CLI registry of this runtime (#136). */
+  readonly traceProjection: TraceProjection;
   readonly activityReady: Promise<void>;
   readonly recoveryReady: Promise<void>;
   readonly profileProvider: () => PermissionProfile;
@@ -1774,6 +1776,13 @@ export function createStdioMcpRuntime(
       );
     }
   };
+  // Local, bounded trace projection (#136). No OTLP endpoint is configured in the
+  // resident host, so export stays explicit and reports failure instead of
+  // silently claiming delivery.
+  const traceProjection = createTraceProjection({
+    buffer: { capacity: 1_000 },
+    exporter: createAsyncOtlpExporter(() => false),
+  });
   const activityTracker = new ActivityTracker({
     async record(event: ActivitySinkEvent): Promise<void> {
       // Publish starts before slower durable evidence so updater quiet-time
@@ -2394,6 +2403,7 @@ export function createStdioMcpRuntime(
     extensions,
     managedPolicyRepairReady,
     activityTracker,
+    traceProjection,
     activityReady,
     recoveryReady,
     profileProvider,
@@ -2435,6 +2445,7 @@ export function createStdioMcpRuntime(
       await (await sharedActivityLease)?.close();
       await extensions.close().catch(() => undefined);
       await workspaceIndex.close().catch(() => undefined);
+      traceProjection.close();
       database.close();
     },
   };

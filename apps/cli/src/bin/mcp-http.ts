@@ -62,6 +62,7 @@ async function main(): Promise<void> {
       deferredHandleRecorder: runtime.deferredHandleRecorder,
       deferredSettlementRecorder: runtime.deferredSettlementRecorder,
       activityTracker: runtime.activityTracker,
+      traceProjection: runtime.traceProjection,
       codexToolsEnabled: runtime.codexToolsEnabled,
       ponytailModeProvider: () => runtime.ponytailMode,
       profileProvider: runtime.profileProvider,

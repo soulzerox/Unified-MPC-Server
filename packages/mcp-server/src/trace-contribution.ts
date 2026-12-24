@@ -39,21 +39,39 @@ const CODE_EVIDENCE_TOOLS = new Set([
 ]);
 
 const ARRAY_COUNT_KEYS = [
-  'files',
-  'matches',
+  'selected',
+  'omitted',
+  'freshEvidenceRefs',
+  'staleEvidenceRefIds',
+  'targets',
+  'changes',
+  'missingPaths',
+  'unparsedPaths',
+  'unrecordedPaths',
+  'callsUnrecordedPaths',
+  'unresolvedPaths',
+  'leads',
+  'dependents',
   'symbols',
+  'matches',
+  'files',
   'jobs',
   'items',
   'results',
   'paths',
-  'targets',
-  'leads',
   'evidenceRefs',
   'capsules',
   'leases',
+  'calls',
+  'references',
+  'imports',
+  'callees',
 ] as const;
 
 const SCALAR_METRIC_KEYS = [
+  'totalTokens',
+  'budget',
+  'overBudget',
   'scannedFiles',
   'matchedFiles',
   'totalMatches',
@@ -62,14 +80,28 @@ const SCALAR_METRIC_KEYS = [
   'scannedWorkspaces',
   'totalRowCount',
   'matchingRowCount',
+  'fileCount',
+  'symbolCount',
+  'unparsedCount',
   'returned',
   'hasMore',
   'truncated',
+  'missingTruncated',
+  'unparsedTruncated',
+  'unrecordedTruncated',
+  'callsUnrecordedTruncated',
+  'unresolvedTruncated',
   'truncatedByTailWindow',
+  'callsRecorded',
+  'importsPresent',
+  'skeletonPresent',
+  'calleesPresent',
   'available',
   'ready',
 ] as const;
 
+/** Known result envelopes whose counts live one level below the response root. */
+const NESTED_METRIC_CONTAINERS = ['changeSet', 'impact', 'evidence'] as const;
 const MAX_CONTRIBUTION_METRICS = 16;
 
 export function contributionKindForTool(toolName: string): ContributionKind | undefined {
@@ -79,28 +111,50 @@ export function contributionKindForTool(toolName: string): ContributionKind | un
   return undefined;
 }
 
-function contributionMetrics(value: unknown): Record<string, TraceAttributeValue> {
-  const metrics: Record<string, TraceAttributeValue> = {};
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return metrics;
-  const record = value as Record<string, unknown>;
-  let count = 0;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function collectContributionMetrics(
+  record: Record<string, unknown>,
+  prefix: string,
+  metrics: Record<string, TraceAttributeValue>,
+  state: { count: number },
+): void {
   for (const key of ARRAY_COUNT_KEYS) {
-    if (count >= MAX_CONTRIBUTION_METRICS) break;
+    if (state.count >= MAX_CONTRIBUTION_METRICS) return;
     const entry = record[key];
     if (Array.isArray(entry)) {
-      metrics[`contribution.${key}`] = entry.length;
-      count += 1;
+      metrics[`contribution.${prefix}${key}`] = entry.length;
+      state.count += 1;
     }
   }
   for (const key of SCALAR_METRIC_KEYS) {
-    if (count >= MAX_CONTRIBUTION_METRICS) break;
+    if (state.count >= MAX_CONTRIBUTION_METRICS) return;
     const entry = record[key];
+    // `token` substrings are dropped by sanitizeTraceAttributes as secret-shaped,
+    // so the context selection token total is recorded under a neutral safe name.
+    const metricKey = key === 'totalTokens' ? 'contextUnitsUsed' : key;
     if (typeof entry === 'boolean') {
-      metrics[`contribution.${key}`] = entry;
-      count += 1;
+      metrics[`contribution.${prefix}${metricKey}`] = entry;
+      state.count += 1;
     } else if (typeof entry === 'number' && Number.isSafeInteger(entry) && entry >= 0) {
-      metrics[`contribution.${key}`] = entry;
-      count += 1;
+      metrics[`contribution.${prefix}${metricKey}`] = entry;
+      state.count += 1;
+    }
+  }
+}
+
+function contributionMetrics(value: unknown): Record<string, TraceAttributeValue> {
+  const metrics: Record<string, TraceAttributeValue> = {};
+  if (!isRecord(value)) return metrics;
+  const state = { count: 0 };
+  collectContributionMetrics(value, '', metrics, state);
+  for (const containerKey of NESTED_METRIC_CONTAINERS) {
+    if (state.count >= MAX_CONTRIBUTION_METRICS) break;
+    const nested = value[containerKey];
+    if (isRecord(nested)) {
+      collectContributionMetrics(nested, `${containerKey}.`, metrics, state);
     }
   }
   return metrics;
@@ -125,9 +179,12 @@ export function recordContributionTrace(options: RecordContributionTraceOptions)
   const parsedParent = options.traceContext?.traceParent === undefined
     ? undefined
     : parseTraceparent(options.traceContext.traceParent);
+  const parentSpanId = parsedParent !== undefined && parsedParent.traceId === traceId
+    ? parsedParent.parentId
+    : undefined;
   const context: TraceContext = {
     traceId,
-    ...(parsedParent === undefined ? {} : { parentSpanId: parsedParent.parentId }),
+    ...(parentSpanId === undefined ? {} : { parentSpanId }),
     ...(options.workspaceId === undefined || options.workspaceId.trim().length === 0
       ? {}
       : { workspaceId: options.workspaceId }),

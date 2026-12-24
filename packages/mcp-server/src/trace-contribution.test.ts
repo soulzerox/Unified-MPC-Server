@@ -1,7 +1,10 @@
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { describe, expect, it } from 'vitest';
 import { createTraceProjection, ok, type TraceProjection } from '@unified-mpc/domain';
+import type { FileActor } from '@unified-mpc/application';
+import { createMcpServer } from './server.js';
 import { ToolRegistry, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
-import { contributionKindForTool } from './trace-contribution.js';
+import { contributionKindForTool, recordContributionTrace } from './trace-contribution.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 const PARENT_SPAN_ID = '00f067aa0ba902b7';
@@ -89,5 +92,165 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
       workspaceId: WORKSPACE_ID,
       query: 'needle',
     }, { traceId: TRACE_ID })).resolves.not.toMatchObject({ isError: true });
+  });
+
+  it('extracts nested code-evidence and context-broker contribution metrics', () => {
+    const traceProjection = projection();
+    const record = (toolName: string, result: unknown): void => {
+      recordContributionTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID },
+        callId: `${toolName}-call`,
+        workspaceId: WORKSPACE_ID,
+        isError: false,
+        resultCode: 'SUCCESS',
+        result,
+      });
+    };
+    const changeSet = {
+      changes: [{ path: 'src/a.ts', change: 'modified' }],
+      truncated: true,
+    };
+    record('code_impact', {
+      baseRef: 'base',
+      headRef: 'head',
+      changeSet,
+      impact: {
+        basis: 'imports-only',
+        targets: [{ path: 'src/a.ts' }, { path: 'src/b.ts' }],
+        missingPaths: ['src/gone.ts'],
+        truncated: true,
+        unparsedPaths: ['src/bad.ts'],
+        unparsedCount: 1,
+        unparsedTruncated: false,
+      },
+    });
+    record('code_review_evidence', {
+      baseRef: 'base',
+      headRef: 'head',
+      changeSet,
+      evidence: {
+        targets: [{ path: 'src/a.ts' }],
+        truncated: false,
+        missingPaths: ['src/gone.ts'],
+        missingTruncated: true,
+        unparsedPaths: [],
+        unparsedTruncated: false,
+        callsUnrecordedPaths: ['src/old.ts', 'src/older.ts'],
+        callsUnrecordedTruncated: true,
+      },
+    });
+    record('context_broker_select_evidence', {
+      selected: [{ refId: 'ev-1' }],
+      omitted: [{ refId: 'ev-2' }, { refId: 'ev-3' }],
+      totalTokens: 15,
+      budget: 20,
+      overBudget: false,
+    });
+    record('context_broker_fresh_evidence', {
+      capsuleId: 'cap-1',
+      freshEvidenceRefs: [{ refId: 'ev-1' }],
+      staleEvidenceRefIds: ['ev-2'],
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(4);
+    expect(entries[0]?.attributes).toMatchObject({
+      'contribution.tool': 'code_impact',
+      'contribution.changeSet.changes': 1,
+      'contribution.changeSet.truncated': true,
+      'contribution.impact.targets': 2,
+      'contribution.impact.missingPaths': 1,
+      'contribution.impact.truncated': true,
+      'contribution.impact.unparsedPaths': 1,
+      'contribution.impact.unparsedCount': 1,
+      'contribution.impact.unparsedTruncated': false,
+    });
+    expect(entries[1]?.attributes).toMatchObject({
+      'contribution.tool': 'code_review_evidence',
+      'contribution.changeSet.changes': 1,
+      'contribution.evidence.targets': 1,
+      'contribution.evidence.truncated': false,
+      'contribution.evidence.missingPaths': 1,
+      'contribution.evidence.missingTruncated': true,
+      'contribution.evidence.callsUnrecordedPaths': 2,
+      'contribution.evidence.callsUnrecordedTruncated': true,
+    });
+    expect(entries[2]?.attributes).toMatchObject({
+      'contribution.tool': 'context_broker_select_evidence',
+      'contribution.selected': 1,
+      'contribution.omitted': 2,
+      'contribution.contextUnitsUsed': 15,
+      'contribution.budget': 20,
+      'contribution.overBudget': false,
+    });
+    expect(entries[3]?.attributes).toMatchObject({
+      'contribution.tool': 'context_broker_fresh_evidence',
+      'contribution.freshEvidenceRefs': 1,
+      'contribution.staleEvidenceRefIds': 1,
+    });
+  });
+
+  it('ignores a traceparent parent span from a different trace id', () => {
+    const traceProjection = projection();
+    const mismatchedTraceParent = `00-${'1'.repeat(32)}-${PARENT_SPAN_ID}-01`;
+    recordContributionTrace({
+      projection: traceProjection,
+      toolName: 'rag_code_search',
+      traceContext: { traceId: TRACE_ID, traceParent: mismatchedTraceParent },
+      callId: 'mismatch-call',
+      isError: false,
+      resultCode: 'SUCCESS',
+      result: { matches: [] },
+    });
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.context).not.toHaveProperty('parentSpanId');
+  });
+
+  it('forwards traceProjection from createMcpServer to production tool invocations', async () => {
+    const traceProjection = projection();
+    const actor: FileActor = { clientId: 'server-trace-test', clientName: 'server-trace-test' };
+    const services = {
+      thaiRag: {
+        async call(): Promise<ReturnType<typeof ok>> {
+          return ok({ matches: [{ path: 'src/a.ts' }], totalMatches: 1, truncated: false });
+        },
+      },
+    } as unknown as McpApplicationServices;
+    const server = createMcpServer({
+      services,
+      actor,
+      traceProjection,
+      requestScope: { sessionId: 'server-trace-session', transport: 'stdio', traceId: TRACE_ID },
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: '/tmp/project' }),
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'trace-contribution-test-client', version: '1.0.0' });
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const response = await client.callTool({
+        name: 'rag_code_search',
+        arguments: { workspaceId: WORKSPACE_ID, query: 'needle' },
+      });
+      expect(response.isError).not.toBe(true);
+    } finally {
+      await client.close().catch(() => undefined);
+      await server.close().catch(() => undefined);
+    }
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      context: { traceId: TRACE_ID, workspaceId: WORKSPACE_ID },
+      attributes: {
+        'contribution.kind': 'rag',
+        'contribution.tool': 'rag_code_search',
+        'contribution.matches': 1,
+        'contribution.totalMatches': 1,
+        'contribution.truncated': false,
+      },
+    });
   });
 });

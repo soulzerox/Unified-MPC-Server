@@ -203,6 +203,9 @@ function density(candidate: ContextCandidate): number {
 }
 
 function isBetterRepresentative(candidate: ContextCandidate, current: ContextCandidate): boolean {
+  const candidateDensity = density(candidate);
+  const currentDensity = density(current);
+  if (candidateDensity !== currentDensity) return candidateDensity > currentDensity;
   if (candidate.score !== current.score) return candidate.score > current.score;
   if (candidate.tokenCost !== current.tokenCost) return candidate.tokenCost < current.tokenCost;
   // Exact tie: pin wins; otherwise keep the earlier representative deterministically.

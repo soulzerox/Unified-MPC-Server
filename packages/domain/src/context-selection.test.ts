@@ -46,6 +46,17 @@ describe('Context selection (#132 phase 1)', () => {
     expect(receipt.omitted).toEqual([expect.objectContaining({ refId: 'e1', reason: 'duplicate' })]);
   });
 
+  it('keeps the best-ranked duplicate by score density, not raw score', () => {
+    // Densities: dense=2/2=1, costly=9/10=0.9. Both point at e1.
+    const input = [cand('e1', 10, 9), cand('e1', 2, 2)];
+    for (const candidates of [input, [...input].reverse()]) {
+      const receipt = selectContextCandidates(candidates, 5);
+      expect(receipt.selected.map((s) => [s.ref.refId, s.tokenCost, s.score])).toEqual([['e1', 2, 2]]);
+      expect(receipt.totalTokens).toBe(2);
+      expect(receipt.omitted).toEqual([expect.objectContaining({ refId: 'e1', reason: 'duplicate' })]);
+    }
+  });
+
   it('treats ref ids that differ only by surrounding whitespace as the same evidence', () => {
     const receipt = selectContextCandidates([
       cand('e1', 10, 3),

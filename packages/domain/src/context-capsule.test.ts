@@ -216,6 +216,8 @@ describe('ContextCapsule (#143 phase 1)', () => {
   it('rejects delegated capsules whose lineage broadens or misstates the parent', () => {
     const child = deriveChildCapsule(parent, childInput);
     expect(() => validateDelegatedLineage(parent, child)).not.toThrow();
+    expect(() => validateDelegatedLineage(parent, { ...child, parentCapsuleId: ' cap-parent ' }))
+      .not.toThrow();
     expect(() => validateDelegatedLineage(parent, parent)).toThrow(/must be delegated/);
     expect(() => validateDelegatedLineage(parent, { ...child, parentCapsuleId: 'cap-other' })).toThrow(/does not derive/);
     expect(() => validateDelegatedLineage(parent, { ...child, delegationDepth: 2 })).toThrow(/delegationDepth/);

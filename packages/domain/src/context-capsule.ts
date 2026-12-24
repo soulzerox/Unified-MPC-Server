@@ -391,7 +391,7 @@ export function validateDelegatedLineage(parent: ContextCapsule, child: ContextC
   if (child.audience !== 'delegated') {
     throw new ContextBrokerValidationError('child capsule must be delegated');
   }
-  if (child.parentCapsuleId !== parent.capsuleId) {
+  if (child.parentCapsuleId?.trim() !== parent.capsuleId.trim()) {
     throw new ContextBrokerValidationError('child capsule does not derive from this parent capsule');
   }
   if (child.delegationDepth !== parent.delegationDepth + 1) {

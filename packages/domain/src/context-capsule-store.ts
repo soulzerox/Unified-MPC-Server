@@ -66,7 +66,8 @@ export class ContextCapsuleStore {
 
   public put(capsule: ContextCapsule): ContextCapsule {
     const copy = copyCapsule(validateContextCapsule(capsule));
-    const existing = this.byId.get(copy.capsuleId);
+    const key = copy.capsuleId.trim();
+    const existing = this.byId.get(key);
     if (existing !== undefined) {
       if (canonical(existing) !== canonical(copy)) {
         throw new ContextBrokerValidationError(`capsule ${copy.capsuleId} already exists with different content`);
@@ -76,24 +77,24 @@ export class ContextCapsuleStore {
     if (this.byId.size >= this.maxCapsules) {
       throw new ContextBrokerValidationError(`capsule store capacity ${this.maxCapsules} exceeded`);
     }
-    this.byId.set(copy.capsuleId, copy);
+    this.byId.set(key, copy);
     return copyCapsule(copy);
   }
 
   public get(capsuleId: string): ContextCapsule | undefined {
     requireId('capsuleId', capsuleId);
-    const stored = this.byId.get(capsuleId);
+    const stored = this.byId.get(capsuleId.trim());
     return stored === undefined ? undefined : copyCapsule(stored);
   }
 
   public has(capsuleId: string): boolean {
     requireId('capsuleId', capsuleId);
-    return this.byId.has(capsuleId);
+    return this.byId.has(capsuleId.trim());
   }
 
   public remove(capsuleId: string): boolean {
     requireId('capsuleId', capsuleId);
-    return this.byId.delete(capsuleId);
+    return this.byId.delete(capsuleId.trim());
   }
 
   /** All capsules, sorted by capsuleId for determinism. */
@@ -110,8 +111,9 @@ export class ContextCapsuleStore {
    */
   public childrenOf(parentCapsuleId: string): readonly ContextCapsule[] {
     requireId('parentCapsuleId', parentCapsuleId);
+    const normalizedParentId = parentCapsuleId.trim();
     return [...this.byId.values()]
-      .filter((capsule) => capsule.parentCapsuleId === parentCapsuleId)
+      .filter((capsule) => capsule.parentCapsuleId?.trim() === normalizedParentId)
       .sort((a, b) => compareStrings(a.capsuleId, b.capsuleId))
       .map((capsule) => {
         const lineage = this.lineage(capsule.capsuleId);
@@ -126,20 +128,21 @@ export class ContextCapsuleStore {
    */
   public lineage(capsuleId: string): readonly ContextCapsule[] | undefined {
     requireId('capsuleId', capsuleId);
-    const start = this.byId.get(capsuleId);
+    const start = this.byId.get(capsuleId.trim());
     if (start === undefined) return undefined;
     const chain: ContextCapsule[] = [];
     const seen = new Set<string>();
     let current: ContextCapsule | undefined = start;
     while (current !== undefined) {
-      if (seen.has(current.capsuleId)) {
+      const normalizedId = current.capsuleId.trim();
+      if (seen.has(normalizedId)) {
         throw new ContextBrokerValidationError(`capsule lineage cycle detected at ${current.capsuleId}`);
       }
-      seen.add(current.capsuleId);
+      seen.add(normalizedId);
       chain.push(current);
       current = current.parentCapsuleId === undefined
         ? undefined
-        : this.byId.get(current.parentCapsuleId);
+        : this.byId.get(current.parentCapsuleId.trim());
     }
     const ordered = chain.reverse();
     for (let index = 1; index < ordered.length; index += 1) {
@@ -265,7 +268,8 @@ export class ContextLeaseRegistry {
 
   public acquire(lease: ContextLease): ContextLease {
     const copy = copyLease(validateContextLease(lease));
-    const existing = this.byId.get(copy.leaseId);
+    const key = copy.leaseId.trim();
+    const existing = this.byId.get(key);
     if (existing !== undefined) {
       if (canonicalLease(existing) !== canonicalLease(copy)) {
         throw new ContextBrokerValidationError(`lease ${copy.leaseId} already exists with different content`);
@@ -275,7 +279,7 @@ export class ContextLeaseRegistry {
     if (this.byId.size >= this.maxLeases) {
       throw new ContextBrokerValidationError(`lease registry capacity ${this.maxLeases} exceeded`);
     }
-    this.byId.set(copy.leaseId, copy);
+    this.byId.set(key, copy);
     return copyLease(copy);
   }
 
@@ -286,12 +290,13 @@ export class ContextLeaseRegistry {
   public release(leaseId: string, ownerId: string): boolean {
     requireId('leaseId', leaseId);
     requireId('ownerId', ownerId);
-    const existing = this.byId.get(leaseId);
+    const key = leaseId.trim();
+    const existing = this.byId.get(key);
     if (existing === undefined) return false;
-    if (existing.ownerId !== ownerId) {
+    if (existing.ownerId.trim() !== ownerId.trim()) {
       throw new ContextBrokerValidationError(`lease ${leaseId} is not owned by ${ownerId}`);
     }
-    return this.byId.delete(leaseId);
+    return this.byId.delete(key);
   }
 
   /**
@@ -301,9 +306,10 @@ export class ContextLeaseRegistry {
    */
   public releaseByOwner(ownerId: string): number {
     requireId('ownerId', ownerId);
+    const normalizedOwnerId = ownerId.trim();
     let removed = 0;
     for (const [leaseId, lease] of this.byId) {
-      if (lease.ownerId === ownerId) {
+      if (lease.ownerId.trim() === normalizedOwnerId) {
         this.byId.delete(leaseId);
         removed += 1;
       }
@@ -320,9 +326,10 @@ export class ContextLeaseRegistry {
     requireId('ownerId', ownerId);
     validateContextTimestamp('expiresAtMs', expiresAtMs);
     validateContextTimestamp('nowMs', nowMs);
-    const existing = this.byId.get(leaseId);
+    const key = leaseId.trim();
+    const existing = this.byId.get(key);
     if (existing === undefined) throw new ContextBrokerValidationError(`lease ${leaseId} does not exist`);
-    if (existing.ownerId !== ownerId) {
+    if (existing.ownerId.trim() !== ownerId.trim()) {
       throw new ContextBrokerValidationError(`lease ${leaseId} is not owned by ${ownerId}`);
     }
     if (existing.expiresAtMs === undefined) {
@@ -336,7 +343,7 @@ export class ContextLeaseRegistry {
     }
     const renewed = copyLease({ ...existing, expiresAtMs });
     validateContextLease(renewed);
-    this.byId.set(leaseId, renewed);
+    this.byId.set(key, renewed);
     return copyLease(renewed);
   }
 
@@ -393,9 +400,10 @@ export class ContextLeaseRegistry {
     if (workspaceId !== undefined) {
       requireId('workspaceId', workspaceId, MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH);
     }
+    const normalizedWorkspaceId = workspaceId?.trim();
     for (const lease of this.byId.values()) {
       if (!isContextLeaseActive(lease, nowMs)) continue;
-      if (workspaceId !== undefined && lease.workspaceId !== workspaceId) continue;
+      if (normalizedWorkspaceId !== undefined && lease.workspaceId.trim() !== normalizedWorkspaceId) continue;
       for (const id of select(lease)) pinned.add(id.trim());
     }
     return [...pinned].sort(compareStrings);
@@ -522,8 +530,9 @@ export function planContextReclaim(
   validateContextReclaimCandidates(candidates);
   requireLeaseRegistry(registry);
   validateContextTimestamp('nowMs', nowMs);
+  const workspaceId = candidates.workspaceId?.trim();
   const active = registry.activeLeases(nowMs)
-    .filter((lease) => candidates.workspaceId === undefined || lease.workspaceId === candidates.workspaceId);
+    .filter((lease) => workspaceId === undefined || lease.workspaceId.trim() === workspaceId);
   const plan = (
     ids: readonly string[],
     kind: ContextReclaimTargetKind,

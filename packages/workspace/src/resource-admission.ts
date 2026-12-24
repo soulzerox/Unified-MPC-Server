@@ -1,3 +1,4 @@
+import { isTraceId } from '@unified-mpc/domain';
 import { ProcessMemoryPressureProbe } from './resource-pressure.js';
 import type { ResourcePressureProbe, ResourcePressureSample, ResourcePressureState } from './resource-pressure.js';
 import { ProcessCpuLoadProbe, type CpuLoadProbe, type CpuLoadSample } from './cpu-load.js';
@@ -150,6 +151,8 @@ export interface ResourceAdmissionRequest {
   readonly sessionId?: string;
   readonly resourceClass: ResourceAdmissionClass;
   readonly cost: number;
+  /** Bounded OTel trace id carried from the request into the lease (#136). */
+  readonly traceId?: string;
 }
 
 export interface ResourceAdmissionLease {
@@ -158,6 +161,7 @@ export interface ResourceAdmissionLease {
   readonly sessionId: string;
   readonly resourceClass: ResourceAdmissionClass;
   readonly cost: number;
+  readonly traceId?: string;
 }
 
 export interface ResourceAdmissionSnapshot {
@@ -328,6 +332,7 @@ export class ResourceAdmissionController {
       sessionId,
       resourceClass: request.resourceClass,
       cost: request.cost,
+      ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
     };
     this.active.set(lease.operationId, lease);
     return { admitted: true, lease, snapshot: this.buildSnapshot(pressure, cpu) };
@@ -588,6 +593,7 @@ function validateRequest(request: ResourceAdmissionRequest): 'invalid_request' |
   if (!isBoundedId(request.operationId)
     || !isBoundedId(request.workspaceId)
     || (request.sessionId !== undefined && !isBoundedId(request.sessionId))
+    || (request.traceId !== undefined && !isTraceId(request.traceId))
     || !isResourceClass(request.resourceClass)
     || !Number.isInteger(request.cost)
     || request.cost < 1) {
@@ -613,5 +619,6 @@ function sameLease(left: ResourceAdmissionLease, right: ResourceAdmissionLease):
     && left.workspaceId === right.workspaceId
     && left.sessionId === right.sessionId
     && left.resourceClass === right.resourceClass
-    && left.cost === right.cost;
+    && left.cost === right.cost
+    && left.traceId === right.traceId;
 }

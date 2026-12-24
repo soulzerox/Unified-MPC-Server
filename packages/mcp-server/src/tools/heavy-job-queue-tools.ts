@@ -35,6 +35,7 @@ function projectEntry(entry: HeavyJobLiveEntry, nowMs: number): Record<string, u
     attempt: entry.attempt,
     requestedAt: entry.requestedAt,
     heartbeatAt: entry.heartbeatAt,
+    ...(entry.traceId === undefined ? {} : { traceId: entry.traceId }),
     ...(entry.startedAt === undefined ? {} : { startedAt: entry.startedAt }),
     ...(entry.ownerId === undefined ? {} : { ownerId: entry.ownerId }),
     ...(waitedMs === undefined ? {} : { waitedMs }),

@@ -10,6 +10,7 @@ import {
   type ShellHeavyAdmissionRequest,
   type ShellHeavyFairnessSnapshot,
 } from './shell-backend.js';
+import { CAPABILITY_TRACE_ID_METADATA_KEY } from './task-ownership.js';
 
 const temporaryRoots: string[] = [];
 
@@ -222,6 +223,24 @@ describe('declared heavy shell admission (#145)', () => {
     expect(fake.settled).toEqual([]);
   });
 
+  it('carries the invocation trace id into heavy admission and the durable task', async () => {
+    const fake = new FakeAdmission();
+    const { root, backend } = await backendWith(fake);
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+    const run = await backend.execute({
+      operation: 'run', executable: process.execPath, arguments: ['-e', LONG_RUN], cwd: root, execution: 'background', userConfirmed: true,
+      admission_class: 'verification_heavy',
+      metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId },
+    });
+
+    expect(run).toMatchObject({
+      ok: true,
+      value: { state: 'waiting_resource', trace_id: traceId },
+    });
+    expect(fake.requests[0]).toMatchObject({ traceId });
+  });
+
   it('starts a parked run when admission grants it and settles on completion', async () => {
     const fake = new FakeAdmission();
     const { root, backend } = await backendWith(fake);
@@ -315,9 +334,11 @@ describe('declared heavy shell admission (#145)', () => {
     const first = new ShellCapabilityBackend({
       allowedRoots: [root], taskStateDirectory: path.join(root, '.tasks'), heavyAdmissionWatchIntervalMs: 15, heavyAdmission: firstAdmission,
     });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const run = await first.execute({
       operation: 'run', executable: process.execPath, arguments: ['-e', ''], cwd: root, execution: 'background', userConfirmed: true,
       admission_class: 'verification_heavy',
+      metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId },
     });
     expect(run).toMatchObject({ ok: true, value: { state: 'waiting_resource' } });
     const taskId = String((run as { value: Record<string, unknown> }).value.task_id);
@@ -329,7 +350,7 @@ describe('declared heavy shell admission (#145)', () => {
     const recovered = await restarted.recoverParkedHeavy();
     expect(recovered).toEqual({ reattached: 1, failed: 0, skipped: 0 });
     expect(fake.requests).toHaveLength(1);
-    expect(fake.requests[0]).toMatchObject({ operationId: `shell:${taskId}`, resourceClass: 'verification_heavy' });
+    expect(fake.requests[0]).toMatchObject({ operationId: `shell:${taskId}`, resourceClass: 'verification_heavy', traceId });
 
     // A second sweep must not enqueue the same task twice.
     expect(await restarted.recoverParkedHeavy()).toEqual({ reattached: 0, failed: 0, skipped: 1 });

@@ -43,3 +43,8 @@ CREATE INDEX IF NOT EXISTS idx_heavy_jobs_queued_age
   ON heavy_jobs(requested_at)
   WHERE state = 'queued';
 `;
+
+/** Bounded trace correlation on durable queue rows (#136). */
+export const HEAVY_JOB_QUEUE_TRACE_MIGRATION_SQL = `
+ALTER TABLE heavy_jobs ADD COLUMN trace_id TEXT CHECK (trace_id IS NULL OR length(trace_id) = 32);
+`;

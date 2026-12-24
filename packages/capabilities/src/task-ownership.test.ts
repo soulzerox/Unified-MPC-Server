@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   CAPABILITY_GOAL_CORRELATION_METADATA_KEY,
   CAPABILITY_TASK_OWNER_METADATA_KEY,
+  CAPABILITY_TRACE_ID_METADATA_KEY,
   capabilityTaskOwnerMatches,
   readCapabilityGoalCorrelation,
   readCapabilityTaskOwner,
+  readCapabilityTraceId,
   withCapabilityGoalCorrelation,
+  withCapabilityTraceId,
 } from './task-ownership.js';
 
 const owner = { clientId: 'client-a', sessionId: 'session-a', workspaceId: 'workspace-a' };
@@ -51,6 +54,42 @@ describe('capability goal correlation', () => {
     expect(readCapabilityGoalCorrelation({
       metadata: { [CAPABILITY_GOAL_CORRELATION_METADATA_KEY]: { goalId: '', executionGeneration: 1 } },
     })).toBeUndefined();
+  });
+});
+
+describe('capability trace correlation', () => {
+  const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+  it('rides beside the owner and goal metadata without displacing them', () => {
+    const input = {
+      workspaceId: 'workspace-a',
+      metadata: {
+        [CAPABILITY_TASK_OWNER_METADATA_KEY]: owner,
+        [CAPABILITY_GOAL_CORRELATION_METADATA_KEY]: { goalId: 'goal-1', executionGeneration: 3 },
+      },
+    };
+    const correlated = withCapabilityTraceId(input, traceId);
+
+    expect(correlated).toEqual({
+      workspaceId: 'workspace-a',
+      metadata: {
+        [CAPABILITY_TASK_OWNER_METADATA_KEY]: owner,
+        [CAPABILITY_GOAL_CORRELATION_METADATA_KEY]: { goalId: 'goal-1', executionGeneration: 3 },
+        [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId,
+      },
+    });
+    expect(readCapabilityTraceId(correlated)).toBe(traceId);
+  });
+
+  it('ignores malformed or absent trace ids instead of inventing correlation', () => {
+    const input = { metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: 'not-a-trace' } };
+
+    expect(readCapabilityTraceId(input)).toBeUndefined();
+    expect(withCapabilityTraceId(input, undefined)).toBe(input);
+    expect(withCapabilityTraceId(input, '0'.repeat(32))).toBe(input);
+    expect(withCapabilityTraceId(input, traceId)).toEqual({
+      metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId },
+    });
   });
 });
 

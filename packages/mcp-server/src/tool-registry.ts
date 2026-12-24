@@ -25,7 +25,7 @@ import { classifySecretMaterial } from '@unified-mpc/code-intelligence';
 import { z } from 'zod';
 import { WORKSPACE_RESUME_DEFAULT_LIMIT, redactDiagnosticText, sanitizeException, type CreateApprovalRequestInput, type CreatedApprovalRequest, type DiagnosticLogger, type FileActor, type WorkspaceResumeSnapshot } from '@unified-mpc/application';
 import type { ActivityTargetDetail } from '@unified-mpc/audit';
-import { CAPABILITY_ACTIVE_WORKSPACE_ROOT_METADATA_KEY, CAPABILITY_GOAL_CORRELATION_METADATA_KEY, withCapabilityGoalCorrelation } from '@unified-mpc/capabilities';
+import { CAPABILITY_ACTIVE_WORKSPACE_ROOT_METADATA_KEY, CAPABILITY_GOAL_CORRELATION_METADATA_KEY, CAPABILITY_TRACE_ID_METADATA_KEY, withCapabilityGoalCorrelation, withCapabilityTraceId } from '@unified-mpc/capabilities';
 import { DefaultPermissionEngine, permissionProfiles, type ApprovalExecutionResult, type PermissionProfile, type PolicyRequest } from '@unified-mpc/permissions';
 import {
   DEFAULT_CHILD_MCP_CALL_ADMISSION_COST,
@@ -709,7 +709,7 @@ export class ToolRegistry {
     const fullBypass = profile.name === 'full' && this.authorizationModeProvider() === 'full_bypass';
     const authorizationMode: AuthorizationMode = fullBypass ? 'full_bypass' : 'standard';
     const activityWorkspaceId = await this.resolveActivityWorkspaceId(name, input);
-    const workspaceActivityInput = withActivityWorkspaceId(stripCallerGoalCorrelation(stripGoalLeaseEnvelope(stripApprovalRationaleEnvelope(input))), activityWorkspaceId);
+    const workspaceActivityInput = withActivityWorkspaceId(stripCallerTraceCorrelation(stripCallerGoalCorrelation(stripGoalLeaseEnvelope(stripApprovalRationaleEnvelope(input)))), activityWorkspaceId);
     const activityInput = this.withRememberedActivityTarget(name, workspaceActivityInput);
     const callId = await this.activity.begin(
       name,
@@ -765,7 +765,7 @@ export class ToolRegistry {
           ? batchGrantContext.grant.goalLeaseFor(batchGrantContext.callId)
           : undefined);
       const agentRationale = readApprovalRationaleEnvelope(parsed.value);
-      const parsedInput = stripCallerGoalCorrelation(stripGoalLeaseEnvelope(stripApprovalRationaleEnvelope(parsed.value)));
+      const parsedInput = stripCallerTraceCorrelation(stripCallerGoalCorrelation(stripGoalLeaseEnvelope(stripApprovalRationaleEnvelope(parsed.value))));
       let activeRoutedInput = await this.routeInputToActiveWorkspace(tool.name, parsedInput);
       const hardBlockedReason = hardBlockedInvocationReason(tool.name, activeRoutedInput);
       if (hardBlockedReason !== undefined) {
@@ -1474,9 +1474,14 @@ export class ToolRegistry {
       // evidence of generation N from what generation N+1 is doing. The
       // correlation rides in the capability request metadata because that is
       // the only per-call channel a tool definition closure does not share.
-      const executionInput = admittedGoalCorrelation === undefined || (tool.name !== 'shell' && tool.name !== 'wsl_exec')
+      const goalCorrelatedInput = admittedGoalCorrelation === undefined || (tool.name !== 'shell' && tool.name !== 'wsl_exec')
         ? approvalExecutionInput
         : withCapabilityGoalCorrelation(approvalExecutionInput, admittedGoalCorrelation);
+      // Trace correlation uses the same per-call channel, bounded to the OTel
+      // trace id so a heavy shell run can be tied back to the request (#136).
+      const executionInput = tool.name !== 'shell' && tool.name !== 'wsl_exec'
+        ? goalCorrelatedInput
+        : withCapabilityTraceId(goalCorrelatedInput, traceContext?.traceId);
       const execution = await this.executeWithinResponseBudget(
         tool,
         executionInput,
@@ -1726,7 +1731,7 @@ export class ToolRegistry {
       // frozen-manifest preparation.
       let childInput = await this.routeInputToActiveWorkspace(
         call.tool,
-        stripCallerGoalCorrelation(stripGoalLeaseEnvelope(stripApprovalEnvelope(parsedChild.value))),
+        stripCallerTraceCorrelation(stripCallerGoalCorrelation(stripGoalLeaseEnvelope(stripApprovalEnvelope(parsedChild.value)))),
       );
       const childHardBlocked = hardBlockedInvocationReason(call.tool, childInput);
       if (childHardBlocked !== undefined) return fail('PERMISSION_DENIED', childHardBlocked);
@@ -4423,7 +4428,7 @@ function withGoalLeaseEnvelope(tool: McpToolDefinition): McpToolDefinition {
       if (parsedGoalLease !== undefined && !parsedGoalLease.success) {
         return err(appError('INVALID_INPUT', 'goalLease is invalid'));
       }
-      const parsed = tool.parse(stripCallerGoalCorrelation(stripGoalLeaseEnvelope(input)));
+      const parsed = tool.parse(stripCallerTraceCorrelation(stripCallerGoalCorrelation(stripGoalLeaseEnvelope(input))));
       if (!parsed.ok || parsedGoalLease === undefined) return parsed;
       if (!isRecord(parsed.value)) return err(appError('INVALID_INPUT', 'Fenced tool input must be an object'));
       return ok({ ...parsed.value, goalLease: parsedGoalLease.data });
@@ -4465,6 +4470,22 @@ function stripCallerGoalCorrelation(input: unknown): unknown {
     ...input,
     metadata: Object.fromEntries(
       Object.entries(input.metadata).filter(([key]) => key !== CAPABILITY_GOAL_CORRELATION_METADATA_KEY),
+    ),
+  };
+}
+
+/**
+ * The runtime injects the invocation's bounded trace id into capability
+ * metadata for shell tools. A caller-supplied copy is stripped first so a
+ * request cannot forge the trace correlation its work is recorded under.
+ */
+function stripCallerTraceCorrelation(input: unknown): unknown {
+  if (!isRecord(input) || !isRecord(input.metadata)) return input;
+  if (!Object.prototype.hasOwnProperty.call(input.metadata, CAPABILITY_TRACE_ID_METADATA_KEY)) return input;
+  return {
+    ...input,
+    metadata: Object.fromEntries(
+      Object.entries(input.metadata).filter(([key]) => key !== CAPABILITY_TRACE_ID_METADATA_KEY),
     ),
   };
 }

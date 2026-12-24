@@ -1,4 +1,6 @@
-﻿export const CAPABILITY_TASK_OWNER_METADATA_KEY = 'unified-mpc.taskOwner.v1';
+﻿import { isTraceId } from '@unified-mpc/domain';
+
+export const CAPABILITY_TASK_OWNER_METADATA_KEY = 'unified-mpc.taskOwner.v1';
 
 export const CAPABILITY_ACTIVE_WORKSPACE_ROOT_METADATA_KEY = 'unified-mpc.activeWorkspaceRoot.v1';
 
@@ -10,6 +12,13 @@ export const CAPABILITY_ACTIVE_WORKSPACE_ROOT_METADATA_KEY = 'unified-mpc.active
  * task started outside a goal has no goal to correlate with.
  */
 export const CAPABILITY_GOAL_CORRELATION_METADATA_KEY = 'unified-mpc.goalCorrelation.v1';
+
+/**
+ * Optional bounded trace correlation (#136). Only the OTel trace id rides in
+ * capability metadata: no baggage or high-cardinality payload. An invalid or
+ * caller-forged value is stripped by the registry before dispatch.
+ */
+export const CAPABILITY_TRACE_ID_METADATA_KEY = 'unified-mpc.traceId.v1';
 
 export interface CapabilityGoalCorrelation {
   readonly goalId: string;
@@ -61,6 +70,21 @@ export function withCapabilityGoalCorrelation(input: unknown, correlation: Capab
   const request = input as Record<string, unknown>;
   const metadata = isRecord(request.metadata) ? request.metadata : {};
   return { ...request, metadata: { ...metadata, [CAPABILITY_GOAL_CORRELATION_METADATA_KEY]: correlation } };
+}
+
+export function readCapabilityTraceId(input: unknown): string | undefined {
+  if (!isRecord(input)) return undefined;
+  const metadata = isRecord(input.metadata) ? input.metadata : undefined;
+  const value = metadata?.[CAPABILITY_TRACE_ID_METADATA_KEY];
+  return isTraceId(value) ? value : undefined;
+}
+
+export function withCapabilityTraceId(input: unknown, traceId: string | undefined): unknown {
+  if (!isTraceId(traceId)) return input;
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return input;
+  const request = input as Record<string, unknown>;
+  const metadata = isRecord(request.metadata) ? request.metadata : {};
+  return { ...request, metadata: { ...metadata, [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId } };
 }
 
 export function readCapabilityActiveWorkspaceRoot(input: unknown): string | undefined {

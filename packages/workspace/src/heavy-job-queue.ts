@@ -36,6 +36,8 @@ export interface HeavyJobRequest {
   readonly jobKind?: string;
   /** Caller-supplied request time; the queue stamps one when omitted. */
   readonly requestedAt?: string;
+  /** Bounded OTel trace id carried through admission to worker diagnostics (#136). */
+  readonly traceId?: string;
 }
 
 /** Normalized durable identity of one queued heavy job. */
@@ -48,6 +50,8 @@ export interface HeavyJobQueueEntry {
   readonly cost: number;
   readonly blocking: boolean;
   readonly requestedAt: string;
+  /** Bounded OTel trace id when the work was invoked inside a trace (#136). */
+  readonly traceId?: string;
 }
 
 export type HeavyJobEnqueueResult =
@@ -495,6 +499,7 @@ export class HeavyJobWaiterQueue {
         operationId: queued.entry.operationId,
         workspaceId: queued.entry.workspaceId,
         ...(queued.entry.sessionId === undefined ? {} : { sessionId: queued.entry.sessionId }),
+        ...(queued.entry.traceId === undefined ? {} : { traceId: queued.entry.traceId }),
         resourceClass: queued.entry.resourceClass,
         cost: queued.entry.cost,
       };
@@ -602,6 +607,7 @@ function normalizeEntry(request: HeavyJobRequest, fallbackRequestedAt: string): 
     cost: request.cost,
     blocking: request.blocking === true,
     requestedAt: request.requestedAt ?? fallbackRequestedAt,
+    ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
   };
 }
 

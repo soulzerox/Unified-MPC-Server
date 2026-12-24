@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { ok } from '@unified-mpc/domain';
+import type { ApprovalExecutionResult } from '@unified-mpc/permissions';
 import { CAPABILITY_TASK_OWNER_METADATA_KEY } from '@unified-mpc/capabilities';
 import type { ActivitySinkEvent } from './activity-tracker.js';
 import { actorForRequestScope, createHttpRequestScope, createProtocolHttpRequestScope, createStdioRequestScope, withCapabilityOwnerMetadata } from './request-scope.js';
-import { ToolRegistry } from './tool-registry.js';
+import { ToolRegistry, type ApprovalExecutionPort, type WorkspaceScope } from './tool-registry.js';
 
 describe('MCP request scope', () => {
   it('keeps protocol HTTP sessions stable and distinct', () => {
@@ -64,6 +65,42 @@ describe('MCP request scope', () => {
     for (const event of events.filter((event) => event.toolName === 'read_file')) {
       expect(event).toMatchObject(traceContext);
     }
+  });
+
+  it('injects the invocation trace id into shell capability metadata and strips caller copies', async () => {
+    const calls: Array<{ readonly tool: string; readonly input: unknown }> = [];
+    const registry = new ToolRegistry({
+      capabilities: { async execute(tool, input): Promise<ReturnType<typeof ok>> {
+        calls.push({ tool, input });
+        return ok({ accepted: true });
+      } },
+    }, { clientId: 'client-1', clientName: 'test' }, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-a', rootPath: '/tmp/Project' }),
+      approvalExecutionPort: { async executeApproved(): Promise<ApprovalExecutionResult> { return { ok: true }; } } satisfies ApprovalExecutionPort,
+    });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const forged = 'a'.repeat(32);
+    const input = {
+      workspaceId: 'workspace-a',
+      operation: 'run',
+      executable: 'node',
+      arguments: ['--version'],
+      cwd: '/tmp/Project',
+      metadata: { 'unified-mpc.traceId.v1': forged },
+    };
+
+    await expect(registry.invoke('shell', input, { traceId })).resolves.not.toMatchObject({ isError: true });
+    await expect(registry.invoke('shell', input)).resolves.not.toMatchObject({ isError: true });
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({ tool: 'shell', input: {
+      metadata: expect.objectContaining({ 'unified-mpc.traceId.v1': traceId }),
+    } });
+    expect((calls[0]?.input as { metadata?: Record<string, unknown> }).metadata?.['unified-mpc.traceId.v1']).toBe(traceId);
+    // A caller cannot forge trace correlation just by putting the metadata key in its request.
+    expect(calls[1]).toMatchObject({ tool: 'shell', input: {
+      metadata: expect.not.objectContaining({ 'unified-mpc.traceId.v1': expect.anything() }),
+    } });
   });
 
   it('overwrites spoofed task ownership metadata with the trusted scoped actor', () => {

@@ -49,7 +49,7 @@ import { GOAL_WORKSPACE_RETENTION_EVIDENCE_MIGRATION_SQL } from './migrations/go
 import { WORKSPACE_AUTHORITY_EPOCH_MIGRATION_SQL } from './migrations/workspace-authority-epoch-migration.js';
 import { GOAL_RELOCATION_APPROVAL_MIGRATION_SQL } from './migrations/goal-relocation-approval-migration.js';
 import { WORKSPACE_ADMISSION_AUTHORITY_MIGRATION_SQL } from './migrations/workspace-admission-authority-migration.js';
-import { HEAVY_JOB_QUEUE_MIGRATION_SQL } from './migrations/heavy-job-queue-migration.js';
+import { HEAVY_JOB_QUEUE_MIGRATION_SQL, HEAVY_JOB_QUEUE_TRACE_MIGRATION_SQL } from './migrations/heavy-job-queue-migration.js';
 import { PUBLISH_APPROVAL_MIGRATION_SQL } from './migrations/publish-approval-migration.js';
 import { PUBLISH_CREDENTIAL_MIGRATION_SQL } from './migrations/publish-credential-migration.js';
 import { PUBLISH_APPROVAL_FINGERPRINT_MIGRATION_SQL } from './migrations/publish-approval-fingerprint-migration.js';
@@ -131,7 +131,7 @@ export interface Migration {
  * than duplicating a migration literal. Adding a newer migration without
  * advancing this value intentionally keeps those tests red.
  */
-export const CURRENT_SCHEMA_MIGRATION_ID = '062_context_broker_snapshots' as const;
+export const CURRENT_SCHEMA_MIGRATION_ID = '063_heavy_job_queue_trace' as const;
 
 export const CONTEXT_BROKER_SNAPSHOT_MIGRATION_SQL = `
 CREATE TABLE IF NOT EXISTS context_broker_snapshots (
@@ -246,6 +246,7 @@ export class SqliteDatabase {
     this.applyMigration({ id: '060_approval_request_analysis', sql: APPROVAL_REQUEST_ANALYSIS_MIGRATION_SQL });
     this.applyMigration({ id: '061_approval_request_target_state', sql: APPROVAL_REQUEST_TARGET_STATE_MIGRATION_SQL });
     this.applyMigration({ id: '062_context_broker_snapshots', sql: CONTEXT_BROKER_SNAPSHOT_MIGRATION_SQL });
+    this.applyMigration({ id: '063_heavy_job_queue_trace', sql: HEAVY_JOB_QUEUE_TRACE_MIGRATION_SQL });
   }
 
   private ensureDirectory(): void {

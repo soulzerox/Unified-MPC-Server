@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
-import { appError, err, ok, type GoalTaskCancellationObservation, type Result } from '@unified-mpc/domain';
+import { appError, err, isTraceId, ok, type GoalTaskCancellationObservation, type Result } from '@unified-mpc/domain';
 import { capabilityTaskOwnerMatches, legacyCapabilityTaskOwner, type CapabilityTaskOwner } from './task-ownership.js';
 
 export type DurableShellTaskState = 'waiting_resource' | 'running' | 'completed' | 'failed' | 'timed_out' | 'cancelled' | 'termination_unverified';
@@ -34,6 +34,8 @@ export interface DurableShellReserveRequest {
   readonly includeStdout: boolean;
   readonly includeStderr: boolean;
   readonly owner: CapabilityTaskOwner;
+  /** Bounded OTel trace id from the invoking request (#136). */
+  readonly traceId?: string;
   readonly externalReconciliation?: DurableShellTaskExternalReconciliationDescriptor;
   /** Declared heavy class (#145), persisted so status survives a backend replacement. */
   readonly admissionClass?: string;
@@ -67,6 +69,7 @@ interface DurableTaskMetadata {
   readonly owner_workspace_id?: string;
   readonly owner_goal_id?: string;
   readonly owner_execution_generation?: number;
+  readonly trace_id?: string;
   readonly cwd?: string;
   readonly external_reconciliation?: DurableShellTaskExternalReconciliationDescriptor;
   readonly admission_class?: string;
@@ -190,6 +193,7 @@ export class DurableShellTaskStore {
       ...(request.owner.workspaceId === undefined ? {} : { owner_workspace_id: request.owner.workspaceId }),
       ...(request.owner.goalId === undefined ? {} : { owner_goal_id: request.owner.goalId }),
       ...(request.owner.executionGeneration === undefined ? {} : { owner_execution_generation: request.owner.executionGeneration }),
+      ...(request.traceId === undefined ? {} : { trace_id: request.traceId }),
       cwd: request.cwd,
       ...(request.externalReconciliation === undefined ? {} : { external_reconciliation: request.externalReconciliation }),
       ...(request.admissionClass === undefined ? {} : { admission_class: request.admissionClass }),
@@ -845,6 +849,7 @@ export class DurableShellTaskStore {
       ...(metadata.owner_workspace_id === undefined ? {} : { workspace_id: metadata.owner_workspace_id }),
       ...(metadata.owner_goal_id === undefined ? {} : { goal_id: metadata.owner_goal_id }),
       ...(metadata.owner_execution_generation === undefined ? {} : { execution_generation: metadata.owner_execution_generation }),
+      ...(metadata.trace_id === undefined ? {} : { trace_id: metadata.trace_id }),
       ...(metadata.cwd === undefined ? {} : { cwd: metadata.cwd }),
       ...(metadata.exit_code === undefined ? {} : { exit_code: metadata.exit_code }),
       ...(stdout === undefined ? {} : { stdout }),
@@ -963,6 +968,7 @@ function isMetadata(value: unknown): value is DurableTaskMetadata {
     && (record.owner_workspace_id === undefined || typeof record.owner_workspace_id === 'string')
     && (record.owner_goal_id === undefined || typeof record.owner_goal_id === 'string')
     && (record.owner_execution_generation === undefined || Number.isSafeInteger(record.owner_execution_generation))
+    && (record.trace_id === undefined || (typeof record.trace_id === 'string' && isTraceId(record.trace_id)))
     && (record.cwd === undefined || typeof record.cwd === 'string')
     && (record.worker_started_at === undefined || typeof record.worker_started_at === 'string')
     && (record.child_started_at === undefined || typeof record.child_started_at === 'string')

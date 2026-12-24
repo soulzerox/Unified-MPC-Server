@@ -400,10 +400,9 @@ export class ContextLeaseRegistry {
     if (workspaceId !== undefined) {
       requireId('workspaceId', workspaceId, MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH);
     }
-    const normalizedWorkspaceId = workspaceId?.trim();
     for (const lease of this.byId.values()) {
       if (!isContextLeaseActive(lease, nowMs)) continue;
-      if (normalizedWorkspaceId !== undefined && lease.workspaceId.trim() !== normalizedWorkspaceId) continue;
+      if (workspaceId !== undefined && lease.workspaceId !== workspaceId) continue;
       for (const id of select(lease)) pinned.add(id.trim());
     }
     return [...pinned].sort(compareStrings);
@@ -530,9 +529,8 @@ export function planContextReclaim(
   validateContextReclaimCandidates(candidates);
   requireLeaseRegistry(registry);
   validateContextTimestamp('nowMs', nowMs);
-  const workspaceId = candidates.workspaceId?.trim();
   const active = registry.activeLeases(nowMs)
-    .filter((lease) => workspaceId === undefined || lease.workspaceId.trim() === workspaceId);
+    .filter((lease) => candidates.workspaceId === undefined || lease.workspaceId === candidates.workspaceId);
   const plan = (
     ids: readonly string[],
     kind: ContextReclaimTargetKind,

@@ -459,20 +459,11 @@ describe('planContextReclaim (#132 §13 / #143 pin-aware retention)', () => {
 
   it('normalizes lease pin ids after trimming for reclaim decisions and pinned-id unions', () => {
     const registry = new ContextLeaseRegistry();
-    registry.acquire(lease('lease-padded', {
-      workspaceId: ' ws-1 ',
-      capsuleIds: [' cap-a '],
-      evidenceRefIds: [' e1 '],
-    }));
+    registry.acquire(lease('lease-padded', { capsuleIds: [' cap-a '], evidenceRefIds: [' e1 '] }));
     expect(registry.pinnedCapsuleIds(1_000)).toEqual(['cap-a']);
-    expect(registry.pinnedCapsuleIds(1_000, 'ws-1')).toEqual(['cap-a']);
-    expect(registry.pinnedEvidenceRefIds(1_000, ' ws-1 ')).toEqual(['e1']);
+    expect(registry.pinnedEvidenceRefIds(1_000)).toEqual(['e1']);
     const plan = planContextReclaim(
-      {
-        capsuleIds: ['cap-a', 'cap-b'],
-        evidenceRefIds: ['e1', 'e2'],
-        workspaceId: 'ws-1',
-      },
+      { capsuleIds: ['cap-a', 'cap-b'], evidenceRefIds: ['e1', 'e2'] },
       registry,
       1_000,
     );
@@ -484,6 +475,27 @@ describe('planContextReclaim (#132 §13 / #143 pin-aware retention)', () => {
     expect(plan.blockedEvidenceRefs).toEqual([
       { id: 'e1', kind: 'evidence-ref', reason: 'pinned-by-lease', leaseIds: ['lease-padded'] },
     ]);
+  });
+
+  it('keeps workspace matching exact for lease pins and reclaim blockers', () => {
+    const registry = new ContextLeaseRegistry();
+    registry.acquire(lease('lease-padded-ws', {
+      workspaceId: ' ws-1 ',
+      capsuleIds: [' cap-a '],
+      evidenceRefIds: [' e1 '],
+    }));
+    expect(registry.pinnedCapsuleIds(1_000, 'ws-1')).toEqual([]);
+    expect(registry.pinnedEvidenceRefIds(1_000, 'ws-1')).toEqual([]);
+    expect(registry.pinnedCapsuleIds(1_000, ' ws-1 ')).toEqual(['cap-a']);
+    const plan = planContextReclaim(
+      { capsuleIds: ['cap-a'], evidenceRefIds: ['e1'], workspaceId: 'ws-1' },
+      registry,
+      1_000,
+    );
+    expect(plan.reclaimableCapsuleIds).toEqual(['cap-a']);
+    expect(plan.reclaimableEvidenceRefIds).toEqual(['e1']);
+    expect(plan.blockedCapsules).toEqual([]);
+    expect(plan.blockedEvidenceRefs).toEqual([]);
   });
 
   it('ignores expired and released leases when deciding blockers', () => {

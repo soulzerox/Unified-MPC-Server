@@ -6,6 +6,7 @@ import {
   appError,
   err,
   evaluateMergeEvidence,
+  isTraceId,
   ok,
   type AppError,
   type CommandSpec,
@@ -57,6 +58,8 @@ export interface MergeVerificationRunRequest {
   readonly repository: string;
   readonly pullRequest: number;
   readonly workspaceId?: string;
+  /** Bounded caller trace id (#136), propagated to admission and local gate lifecycle. */
+  readonly traceId?: string;
   readonly review: {
     readonly outcome: MergeReviewOutcome;
     readonly reviewId?: number;
@@ -117,7 +120,7 @@ export interface VerificationCommandResult {
 }
 
 export interface VerificationCommandRunner {
-  run(command: CommandSpec, cwd: string, signal?: AbortSignal): Promise<VerificationCommandResult>;
+  run(command: CommandSpec, cwd: string, signal?: AbortSignal, traceId?: string): Promise<VerificationCommandResult>;
 }
 
 export interface ExactHeadWorkspaceVerifier {
@@ -244,6 +247,7 @@ export function createMergeVerificationRunPort(
       if (reused !== undefined) return reused;
 
       const localGates = request.policy.requiredGates.filter((gate) => gate.source === 'local_command');
+      const traceId = isTraceId(request.traceId) ? request.traceId : undefined;
       const admission = deps.admission;
       const heavy = localGates.length > 0;
       if (!heavy) return verify(context, request, subject, localGates, signal, undefined);
@@ -254,6 +258,7 @@ export function createMergeVerificationRunPort(
         const admitted = acquireVerificationAdmission(admission, {
           operationId: `merge-verification:${request.pullRequest}@${subject.headSha}`,
           workspaceId: request.workspaceId,
+          ...(traceId === undefined ? {} : { traceId }),
         });
         if (!admitted.ok) return admitted;
         const lease = admitted.value;
@@ -338,6 +343,7 @@ export function createMergeVerificationRunPort(
         const decided = decideVerificationAdmission(admission, {
           operationId: active.attemptId,
           workspaceId: request.workspaceId,
+          ...(traceId === undefined ? {} : { traceId }),
         });
         if (decided.kind === 'rejected') return err(decided.error);
         if (decided.kind === 'pressure') return queued(active.attemptId, decided.pressure);
@@ -369,6 +375,7 @@ export function createMergeVerificationRunPort(
       const decided = decideVerificationAdmission(admission, {
         operationId: attemptId,
         workspaceId: request.workspaceId,
+        ...(traceId === undefined ? {} : { traceId }),
       });
       if (decided.kind === 'rejected') return err(decided.error);
       if (decided.kind === 'pressure') {
@@ -460,13 +467,14 @@ type VerificationAdmissionOutcome =
 
 function decideVerificationAdmission(
   admission: MergeVerificationAdmissionPort,
-  input: { readonly operationId: string; readonly workspaceId: string },
+  input: { readonly operationId: string; readonly workspaceId: string; readonly traceId?: string },
 ): VerificationAdmissionOutcome {
   const decision = admission.tryAcquire({
     operationId: input.operationId,
     workspaceId: input.workspaceId,
     resourceClass: 'verification_heavy',
     cost: MERGE_VERIFICATION_ADMISSION_COST,
+    ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
   });
   if (decision.admitted) return { kind: 'admitted', lease: decision.lease };
   if (decision.code === 'RESOURCE_PRESSURE') {
@@ -502,7 +510,7 @@ function decideVerificationAdmission(
 
 function acquireVerificationAdmission(
   admission: MergeVerificationAdmissionPort,
-  input: { readonly operationId: string; readonly workspaceId: string },
+  input: { readonly operationId: string; readonly workspaceId: string; readonly traceId?: string },
 ): Result<ResourceAdmissionLease> {
   const outcome = decideVerificationAdmission(admission, input);
   if (outcome.kind === 'admitted') return ok(outcome.lease);
@@ -619,6 +627,7 @@ async function verify(
     workspaceRoot = inspected.value.rootPath;
   }
 
+  const traceId = isTraceId(request.traceId) ? request.traceId : undefined;
   const githubRuns = request.policy.requiredGates.some((gate) => gate.source === 'github_check')
     ? await readGitHubWorkflowRuns(deps.github, request.repository, subject.headSha)
     : ok<readonly GitHubWorkflowRun[]>([]);
@@ -643,7 +652,7 @@ async function verify(
 
       const cwdResult = await resolveCommandCwd(workspaceRoot, gate.command.cwdRelative);
       if (!cwdResult.ok) return cwdResult;
-      const commandResult = await runLocalGate(context, gate.name, gate.command, cwdResult.value, signal, attemptId);
+      const commandResult = await runLocalGate(context, gate.name, gate.command, cwdResult.value, signal, attemptId, traceId);
       const outcome: MergeGateOutcome = commandResult.unavailable === true || commandResult.exitCode === null
         ? 'unavailable'
         : commandResult.exitCode === 0 ? 'passed' : 'failed';
@@ -728,10 +737,11 @@ async function runLocalGate(
   cwd: string,
   signal: AbortSignal | undefined,
   attemptId: string | undefined,
+  traceId: string | undefined,
 ): Promise<VerificationCommandResult> {
   const { attempts, now, commandRunner } = context;
   if (attempts === undefined || attemptId === undefined) {
-    return commandRunner.run(command, cwd, signal);
+    return traceId === undefined ? commandRunner.run(command, cwd, signal) : commandRunner.run(command, cwd, signal, traceId);
   }
 
   const beat = (): void => {
@@ -741,7 +751,9 @@ async function runLocalGate(
   const timer = setInterval(beat, ATTEMPT_HEARTBEAT_INTERVAL_MS);
   timer.unref();
   try {
-    return await commandRunner.run(command, cwd, signal);
+    return traceId === undefined
+      ? await commandRunner.run(command, cwd, signal)
+      : await commandRunner.run(command, cwd, signal, traceId);
   } finally {
     clearInterval(timer);
   }

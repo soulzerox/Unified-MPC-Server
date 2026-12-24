@@ -339,8 +339,10 @@ export async function createThaiRagCapabilityRuntime(
 ): Promise<Result<ThaiRagCapabilityRuntime>> {
   const holder: { supervisor?: CapabilitySupervisor } = {};
   const registry = new CapabilityRegistry({
-    start: (manifest: CapabilityManifest): Promise<Result<void>> => holder.supervisor?.start(manifest) ?? Promise.resolve(ok(undefined)),
-    stop: (manifest: CapabilityManifest): Promise<Result<void>> => holder.supervisor?.stop(manifest) ?? Promise.resolve(ok(undefined)),
+    start: (manifest: CapabilityManifest, traceId?: string): Promise<Result<void>> =>
+      holder.supervisor?.start(manifest, traceId) ?? Promise.resolve(ok(undefined)),
+    stop: (manifest: CapabilityManifest, traceId?: string): Promise<Result<void>> =>
+      holder.supervisor?.stop(manifest, traceId) ?? Promise.resolve(ok(undefined)),
   });
   const supervisor = new CapabilitySupervisor({
     lifecycle: registry,

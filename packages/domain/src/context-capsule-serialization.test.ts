@@ -472,6 +472,19 @@ describe('workspace-scoped broker snapshot persistence (#143)', () => {
     expect(() => parseContextBrokerWorkspaceSnapshot(scoped, '')).toThrow();
   });
 
+  it('refuses forged cross-workspace lineage before workspace filtering', () => {
+    const capsules = new ContextCapsuleStore();
+    capsules.put(parent);
+    capsules.put({
+      ...child,
+      workspaceId: 'ws-2',
+      evidenceRefs: [ref('e-other', { workspaceId: 'ws-2' })],
+    });
+    const snapshot = { capsules, leases: new ContextLeaseRegistry() };
+    expect(() => serializeContextBrokerSnapshot(snapshot)).toThrow(/inherit parent project and workspace/);
+    expect(() => serializeContextBrokerWorkspaceSnapshot(snapshot, 'ws-2')).toThrow(/inherit parent project and workspace/);
+  });
+
   it('enforces the shared workspace ID bound on workspace snapshots', () => {
     const exact = 'w'.repeat(MAX_CONTEXT_BROKER_WORKSPACE_ID_LENGTH);
     const oversized = `${exact}w`;

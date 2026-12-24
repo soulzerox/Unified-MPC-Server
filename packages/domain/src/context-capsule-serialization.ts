@@ -242,6 +242,7 @@ export function serializeContextBrokerWorkspaceSnapshot(
 ): string {
   requireContextBrokerSnapshot(snapshot);
   requireWorkspaceId(workspaceId);
+  assertStoredLineage(snapshot.capsules);
   const workspaceCapsules = snapshot.capsules.list()
     .filter((capsule) => capsule.workspaceId === workspaceId);
   const capsules = new ContextCapsuleStore({

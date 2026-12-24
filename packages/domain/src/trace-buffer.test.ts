@@ -4,7 +4,7 @@ import {
   MAX_TRACE_BUFFER_CAPACITY,
   type TraceBufferEntry,
 } from './trace-buffer.js';
-import type { TraceContext } from './trace-context.js';
+import { formatTraceparent, parseTraceparent, type TraceContext } from './trace-context.js';
 
 const TRACE_ID = 'a'.repeat(32);
 const TRACE_ID_2 = 'b'.repeat(32);
@@ -99,5 +99,47 @@ describe('BoundedTraceBuffer (#136 trace buffer)', () => {
     expect(buffer.droppedCount).toBe(1);
     buffer.append(entry(TRACE_ID, 4));
     expect(buffer.snapshot().map((e) => e.timestampMs)).toEqual([4]);
+  });
+});
+
+describe('W3C traceparent (#136 trace context)', () => {
+  const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+  const PARENT_ID = '00f067aa0ba902b7';
+  const HEADER = `00-${TRACE_ID}-${PARENT_ID}-01`;
+
+  it('parses strict version 00 traceparent values and future versions', () => {
+    expect(parseTraceparent(HEADER)).toEqual({
+      version: '00',
+      traceId: TRACE_ID,
+      parentId: PARENT_ID,
+      traceFlags: '01',
+    });
+    expect(parseTraceparent(`00-${TRACE_ID}-${PARENT_ID}-00`)?.traceFlags).toBe('00');
+    expect(parseTraceparent(`01-${TRACE_ID}-${PARENT_ID}-01-extra`)?.version).toBe('01');
+  });
+
+  it('rejects malformed traceparent values', () => {
+    const invalid = [
+      'not-a-traceparent',
+      `00-${TRACE_ID}-${PARENT_ID}`,
+      `00-${TRACE_ID.toUpperCase()}-${PARENT_ID}-01`,
+      `00-${'0'.repeat(32)}-${PARENT_ID}-01`,
+      `00-${TRACE_ID}-${'0'.repeat(16)}-01`,
+      `ff-${TRACE_ID}-${PARENT_ID}-01`,
+      `00-${TRACE_ID}-${PARENT_ID}-01-extra`,
+      `00-${TRACE_ID}-${PARENT_ID}-010`,
+      ` 00-${TRACE_ID}-${PARENT_ID}-01`,
+      `01-${TRACE_ID}-${PARENT_ID}-01-`,
+    ];
+    for (const value of invalid) expect(parseTraceparent(value)).toBeUndefined();
+  });
+
+  it('formats valid traceparent values and rejects malformed ids/flags', () => {
+    expect(formatTraceparent(TRACE_ID, PARENT_ID)).toBe(HEADER);
+    expect(formatTraceparent(TRACE_ID, PARENT_ID, '00')).toBe(`00-${TRACE_ID}-${PARENT_ID}-00`);
+    expect(() => formatTraceparent('short', PARENT_ID)).toThrow(TypeError);
+    expect(() => formatTraceparent('0'.repeat(32), PARENT_ID)).toThrow(TypeError);
+    expect(() => formatTraceparent(TRACE_ID, 'short')).toThrow(TypeError);
+    expect(() => formatTraceparent(TRACE_ID, PARENT_ID, 'zz')).toThrow(TypeError);
   });
 });

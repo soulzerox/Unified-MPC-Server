@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { FileActor } from '@unified-mpc/application';
 import { CAPABILITY_TASK_OWNER_METADATA_KEY } from '@unified-mpc/capabilities';
+import { parseTraceparent } from '@unified-mpc/domain';
 
 export type McpTransportKind = 'http' | 'stdio';
 
@@ -34,6 +35,7 @@ export function createStdioRequestScope(sessionId = randomUUID()): McpRequestSco
 export function createHttpRequestScope(options: HttpRequestScopeOptions): McpRequestScope {
   const protocolSessionId = boundedProtocolSessionId(options.request?.headers.get('mcp-session-id'));
   const traceParent = boundedHeader(options.request?.headers.get('traceparent'), 256);
+  const traceId = traceParent === undefined ? undefined : parseTraceparent(traceParent)?.traceId;
   const traceState = boundedHeader(options.request?.headers.get('tracestate'), 512);
   const baggage = boundedBaggageHeader(options.request?.headers.get('baggage'));
   return {
@@ -42,6 +44,7 @@ export function createHttpRequestScope(options: HttpRequestScopeOptions): McpReq
       : `http-${fingerprint(protocolSessionId)}`,
     transport: 'http',
     ...(protocolSessionId === undefined ? {} : { protocolSessionId }),
+    ...(traceId === undefined ? {} : { traceId }),
     ...(traceParent === undefined ? {} : { traceParent }),
     ...(traceState === undefined ? {} : { traceState }),
     ...(baggage === undefined ? {} : { baggage }),

@@ -27,10 +27,19 @@ describe('MCP request scope', () => {
       baggage: 'tenant=acme,api_key=super-secret,region=apac',
     } });
     expect(createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' })).toMatchObject({
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
       traceParent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
       traceState: 'vendor=opaque',
       baggage: 'tenant=acme,api_key=[redacted],region=apac',
     });
+  });
+
+  it('keeps raw traceparent but omits traceId for malformed W3C headers', () => {
+    const traceParent = `00-${'0'.repeat(32)}-${'0'.repeat(16)}-01`;
+    const request = new Request('http://127.0.0.1/mcp', { headers: { traceparent: traceParent } });
+    const scope = createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' });
+    expect(scope.traceParent).toBe(traceParent);
+    expect(scope.traceId).toBeUndefined();
   });
 
   it('overwrites spoofed task ownership metadata with the trusted scoped actor', () => {

@@ -580,6 +580,26 @@ describe('context broker lease output', () => {
     expect(contextBrokerLeaseExitCode()).toBe(0);
   });
 
+  it('renders timestamps outside the Date ISO range without throwing', () => {
+    const leaseWithLargeTimestamp: ContextLease = {
+      ...lease,
+      acquiredAtMs: Number.MAX_SAFE_INTEGER,
+      expiresAtMs: undefined,
+    };
+    expect(formatContextBrokerAcquireLease(leaseWithLargeTimestamp)).toBe(
+      `acquired lease lease_1 owner unified-mpc:123 acquired ${Number.MAX_SAFE_INTEGER} no-expiry pins capsules=1 evidence=2`,
+    );
+    const leasePastDateRange: ContextLease = {
+      ...lease,
+      acquiredAtMs: 8_640_000_000_000_001,
+      expiresAtMs: Number.MAX_SAFE_INTEGER,
+    };
+    expect(formatContextBrokerSnapshot({
+      capsules: [],
+      leases: [leasePastDateRange],
+    }, WORKSPACE_ID)).toContain(`expires ${Number.MAX_SAFE_INTEGER}`);
+  });
+
   it('renders release results for found and unknown lease ids', () => {
     expect(formatContextBrokerReleaseLease('lease_1', true)).toBe('released lease lease_1');
     expect(formatContextBrokerReleaseLease('lease_1', false)).toBe('lease lease_1 not stored');

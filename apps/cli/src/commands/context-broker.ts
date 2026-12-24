@@ -1220,7 +1220,8 @@ function parseStrictEvidenceRef(value: unknown): EvidenceRef | undefined {
 }
 
 function iso(ms: number): string {
-  return new Date(ms).toISOString();
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? String(ms) : date.toISOString();
 }
 
 function oneLine(text: string): string {

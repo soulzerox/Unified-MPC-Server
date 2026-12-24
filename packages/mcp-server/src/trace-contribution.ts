@@ -1,0 +1,209 @@
+import {
+  isTraceId,
+  parseTraceparent,
+  sanitizeTraceAttributes,
+  type TraceAttributeValue,
+  type TraceContext,
+  type TraceProjection,
+} from '@unified-mpc/domain';
+
+/**
+ * Bounded RAG/context/code-evidence contribution trace observation (#136).
+ *
+ * Records only allowlisted scalar metrics (counts/booleans) and the tool name.
+ * Raw snippets, queries, paths and error text never enter trace attributes;
+ * `sanitizeTraceAttributes` is the final guard. Observability failures are
+ * swallowed so trace projection can never block core tool work.
+ */
+
+export type ContributionKind = 'rag' | 'context' | 'code_evidence';
+
+const CONTEXT_CONTRIBUTION_TOOLS = new Set([
+  'workspace_context',
+  'workspace_context_continue',
+  'workspace_full_scan',
+  'workspace_full_scan_continue',
+  'workspace_snapshot',
+  'search_all',
+  'read_many_files',
+  'context_broker_snapshot',
+  'context_broker_select_evidence',
+  'context_broker_fresh_evidence',
+  'context_broker_lineage',
+]);
+
+const CODE_EVIDENCE_TOOLS = new Set([
+  'code_query',
+  'code_impact',
+  'code_review_evidence',
+]);
+
+const ARRAY_COUNT_KEYS = [
+  'selected',
+  'omitted',
+  'freshEvidenceRefs',
+  'staleEvidenceRefIds',
+  'targets',
+  'changes',
+  'missingPaths',
+  'unparsedPaths',
+  'unrecordedPaths',
+  'callsUnrecordedPaths',
+  'unresolvedPaths',
+  'leads',
+  'dependents',
+  'symbols',
+  'matches',
+  'files',
+  'jobs',
+  'items',
+  'results',
+  'paths',
+  'evidenceRefs',
+  'capsules',
+  'leases',
+  'calls',
+  'references',
+  'imports',
+  'callees',
+] as const;
+
+const SCALAR_METRIC_KEYS = [
+  'totalTokens',
+  'budget',
+  'overBudget',
+  'scannedFiles',
+  'matchedFiles',
+  'totalMatches',
+  'totalFiles',
+  'failedFiles',
+  'scannedWorkspaces',
+  'totalRowCount',
+  'matchingRowCount',
+  'fileCount',
+  'symbolCount',
+  'unparsedCount',
+  'returned',
+  'hasMore',
+  'truncated',
+  'missingTruncated',
+  'unparsedTruncated',
+  'unrecordedTruncated',
+  'callsUnrecordedTruncated',
+  'unresolvedTruncated',
+  'truncatedByTailWindow',
+  'callsRecorded',
+  'importsPresent',
+  'skeletonPresent',
+  'calleesPresent',
+  'available',
+  'ready',
+] as const;
+
+/** Known result envelopes whose counts live one level below the response root. */
+const NESTED_METRIC_CONTAINERS = ['changeSet', 'impact', 'evidence'] as const;
+const MAX_CONTRIBUTION_METRICS = 16;
+
+export function contributionKindForTool(toolName: string): ContributionKind | undefined {
+  if (toolName.startsWith('rag_')) return 'rag';
+  if (CONTEXT_CONTRIBUTION_TOOLS.has(toolName)) return 'context';
+  if (CODE_EVIDENCE_TOOLS.has(toolName)) return 'code_evidence';
+  return undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function collectContributionMetrics(
+  record: Record<string, unknown>,
+  prefix: string,
+  metrics: Record<string, TraceAttributeValue>,
+  state: { count: number },
+): void {
+  for (const key of ARRAY_COUNT_KEYS) {
+    if (state.count >= MAX_CONTRIBUTION_METRICS) return;
+    const entry = record[key];
+    if (Array.isArray(entry)) {
+      metrics[`contribution.${prefix}${key}`] = entry.length;
+      state.count += 1;
+    }
+  }
+  for (const key of SCALAR_METRIC_KEYS) {
+    if (state.count >= MAX_CONTRIBUTION_METRICS) return;
+    const entry = record[key];
+    // `token` substrings are dropped by sanitizeTraceAttributes as secret-shaped,
+    // so the context selection token total is recorded under a neutral safe name.
+    const metricKey = key === 'totalTokens' ? 'contextUnitsUsed' : key;
+    if (typeof entry === 'boolean') {
+      metrics[`contribution.${prefix}${metricKey}`] = entry;
+      state.count += 1;
+    } else if (typeof entry === 'number' && Number.isSafeInteger(entry) && entry >= 0) {
+      metrics[`contribution.${prefix}${metricKey}`] = entry;
+      state.count += 1;
+    }
+  }
+}
+
+function contributionMetrics(value: unknown): Record<string, TraceAttributeValue> {
+  const metrics: Record<string, TraceAttributeValue> = {};
+  if (!isRecord(value)) return metrics;
+  const state = { count: 0 };
+  collectContributionMetrics(value, '', metrics, state);
+  for (const containerKey of NESTED_METRIC_CONTAINERS) {
+    if (state.count >= MAX_CONTRIBUTION_METRICS) break;
+    const nested = value[containerKey];
+    if (isRecord(nested)) {
+      collectContributionMetrics(nested, `${containerKey}.`, metrics, state);
+    }
+  }
+  return metrics;
+}
+
+export interface RecordContributionTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly result: unknown;
+}
+
+export function recordContributionTrace(options: RecordContributionTraceOptions): void {
+  const kind = contributionKindForTool(options.toolName);
+  if (kind === undefined) return;
+  const traceId = options.traceContext?.traceId;
+  if (!isTraceId(traceId)) return;
+  const parsedParent = options.traceContext?.traceParent === undefined
+    ? undefined
+    : parseTraceparent(options.traceContext.traceParent);
+  const parentSpanId = parsedParent !== undefined && parsedParent.traceId === traceId
+    ? parsedParent.parentId
+    : undefined;
+  const context: TraceContext = {
+    traceId,
+    ...(parentSpanId === undefined ? {} : { parentSpanId }),
+    ...(options.workspaceId === undefined || options.workspaceId.trim().length === 0
+      ? {}
+      : { workspaceId: options.workspaceId }),
+    toolCallId: options.callId,
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'contribution.kind': kind,
+    'contribution.tool': options.toolName,
+    'contribution.status': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'contribution.resultCode': options.resultCode } : {}),
+    ...contributionMetrics(options.result),
+  };
+  try {
+    options.projection.record({
+      context,
+      timestampMs: Date.now(),
+      attributes: sanitizeTraceAttributes(attributes),
+    });
+  } catch {
+    // Trace observation is best-effort and never blocks core work.
+  }
+}

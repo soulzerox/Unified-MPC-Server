@@ -19,6 +19,7 @@ import {
   type InvocationAuthorizationSource,
   type Result,
   type ResultBudget,
+  type TraceProjection,
   type WorkspaceSourceEvidenceIdentity,
 } from '@unified-mpc/domain';
 import { classifySecretMaterial } from '@unified-mpc/code-intelligence';
@@ -58,6 +59,7 @@ import {
   type ToolAvailabilitySnapshot,
 } from '@unified-mpc/shared';
 import { ActivityTracker, describeStructuredResultDetail, summarizeStructuredResultTarget, summarizeToolTarget, type ActivitySink, type TraceContext } from './activity-tracker.js';
+import { recordContributionTrace } from './trace-contribution.js';
 import { recordableDeferredHandle, recordableDeferredSettlement, type DeferredHandleRecorder, type DeferredSettlementRecorder } from './deferred-handle-descriptor.js';
 import { ContextEngine } from './context-engine.js';
 import { ContextEconomyRuntime } from './context-economy.js';
@@ -161,6 +163,8 @@ export interface ToolRegistryOptions {
   readonly diagnostic?: DiagnosticLogger;
   readonly activity?: ActivitySink;
   readonly activityTracker?: ActivityTracker;
+  /** Opt-in bounded trace projection for RAG/context/code-evidence contribution correlation (#136). */
+  readonly traceProjection?: TraceProjection;
   /**
    * Records the handle a deferred call returned, so a later probe can ask the
    * authority that owns it. Best-effort: a recorder that throws is swallowed,
@@ -430,6 +434,7 @@ export class ToolRegistry {
   private readonly actor: FileActor;
   private readonly diagnostic: DiagnosticLogger | undefined;
   private readonly activity: ActivityTracker;
+  private readonly traceProjection: TraceProjection | undefined;
   private readonly deferredHandleRecorder: DeferredHandleRecorder | undefined;
   private readonly deferredSettlementRecorder: DeferredSettlementRecorder | undefined;
   private readonly schemaRegistry: ToolSchemaRegistry;
@@ -473,6 +478,7 @@ export class ToolRegistry {
     this.actor = actor;
     this.diagnostic = options.diagnostic;
     this.activity = options.activityTracker ?? new ActivityTracker(options.activity);
+    this.traceProjection = options.traceProjection;
     this.deferredHandleRecorder = options.deferredHandleRecorder;
     this.deferredSettlementRecorder = options.deferredSettlementRecorder;
     this.sessionId = options.sessionId;
@@ -1625,6 +1631,18 @@ export class ToolRegistry {
         }
       }
       const resultCode = response.isError === true ? readErrorCode(response) ?? 'ERROR' : 'SUCCESS';
+      if (this.traceProjection !== undefined) {
+        recordContributionTrace({
+          projection: this.traceProjection,
+          toolName: name,
+          traceContext,
+          callId,
+          ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
+          isError: response.isError === true,
+          resultCode,
+          result: response.structuredContent,
+        });
+      }
       const resultMessage = readErrorMessage(response);
       const resultDetail = withGateNote(describeStructuredResultDetail(response.structuredContent ?? response.content), harnessGateNote);
       if (execution.deferredSettlement !== undefined) {

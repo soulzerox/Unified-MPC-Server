@@ -130,7 +130,7 @@ import { searchTools } from './tools/search-tools.js';
 import { scheduledContinuationTools } from './tools/scheduled-continuation-tools.js';
 import { skillTools } from './tools/skill-tools.js';
 import { workspaceTools } from './tools/workspace-tools.js';
-import type { BatchManifestGrant, CodeFileEvidenceReport, McpApplicationServices, McpToolContext, McpToolDefinition } from './tools/tool-types.js';
+import type { BatchManifestGrant, CodeFileEvidenceReport, McpApplicationServices, McpToolContext, McpToolDefinition, McpToolExecutionContext } from './tools/tool-types.js';
 
 const THAI_RAG_EVENT_TYPES = ['decision', 'requirement', 'constraint', 'preference', 'milestone', 'handoff', 'root_cause_fix', 'explicit_remember'] as const;
 const THAI_RAG_EVENT_TYPE_SET = new Set<string>(THAI_RAG_EVENT_TYPES);
@@ -617,10 +617,10 @@ export class ToolRegistry {
       // Recursive batch children never create or spend approvals: each
       // subcall is covered only by the consumed exact batch manifest grant,
       // so no orphan pending records are buried inside a batch result.
-      invoke: (name, input, signal, grant, callId) => this.invokeInternal(
+      invoke: (name, input, signal, grant, callId, traceContext) => this.invokeInternal(
         name,
         input,
-        undefined,
+        traceContext,
         signal,
         undefined,
         true,
@@ -1485,7 +1485,12 @@ export class ToolRegistry {
         goalLease === undefined ? undefined : goalLease.goalId,
         callId,
         durableGoalExecutionAdmitted || DETACHED_PARENT_LOSS_TOOLS.has(tool.name),
-        batchGrant === undefined ? undefined : { batchGrant },
+        batchGrant === undefined && traceContext === undefined
+          ? undefined
+          : {
+              ...(batchGrant === undefined ? {} : { batchGrant }),
+              ...(traceContext === undefined ? {} : { traceContext }),
+            },
       );
       if (
         goalProcessAdmissionWorkspaceId !== undefined
@@ -3788,7 +3793,7 @@ export class ToolRegistry {
     goalId?: string,
     callId?: string,
     detachExecutionFromParent = false,
-    executionContext?: { readonly batchGrant?: BatchManifestGrant },
+    executionContext?: McpToolExecutionContext,
   ): Promise<BudgetedToolExecution> {
     const controller = new AbortController();
     const registration = goalId === undefined || callId === undefined || this.services.goalRequestCancellation === undefined

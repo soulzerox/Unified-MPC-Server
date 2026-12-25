@@ -120,7 +120,7 @@ import {
   DEFERRED_CLOSURE_OPERATION_KINDS,
 } from '@unified-mpc/storage';
 import { ArtifactQuarantineStore, CanonicalManifestStore, CanonicalRefStore, GcLeaseStore, GoalOverlayStore, IndexJobLedger, ProviderGenerationLedger, RevisionPinRegistry, SecretPolicy, WorkspacePathGuard, WorkspaceService, boundCanonicalStatusReport, canonicalRevisionList, canonicalStatus, gcStatus, isHostPathWithin, pinGoalBaseAtCommit, sharedProcessResourceAdmissionController, type Workspace } from '@unified-mpc/workspace';
-import { appError, createAsyncOtlpExporter, createTraceProjection, err, ok, type GoalRecord, type RepositoryMergePolicy, type Result, type TraceProjection, type WorkspaceAdmissionReceipt, type WorkspaceSourceEvidenceIdentity } from '@unified-mpc/domain';
+import { appError, createAsyncOtlpExporter, createOtlpHttpExporter, createTraceProjection, err, ok, type GoalRecord, type RepositoryMergePolicy, type Result, type TraceProjection, type WorkspaceAdmissionReceipt, type WorkspaceSourceEvidenceIdentity } from '@unified-mpc/domain';
 import {
   DEFAULT_INDEX_STATUS_TIMEOUT_MS,
   DEFAULT_INDEX_STATUS_TIMEOUT_POLLS,
@@ -384,15 +384,18 @@ export function createStdioMcpRuntime(
     recordApproval: async (approval): Promise<boolean> =>
       new SqliteGoalRelocationApprovalRepository(database).record(approval),
   });
-  const databaseFilename = path.join(dataPath, 'unified-mpc.sqlite');
-  const database = new SqliteDatabase(databaseFilename, { backupDirectory: path.join(dataPath, 'backups') });
-  // Local, bounded trace projection (#136). No OTLP endpoint is configured in the
-  // resident host, so export stays explicit and reports failure instead of
-  // silently claiming delivery.
+  // Local, bounded trace projection (#136). OTLP export is opt-in through an
+  // explicit endpoint and only runs on demand via `flush()`; without one the
+  // exporter reports failure instead of silently claiming delivery.
+  const traceOtlpEndpoint = process.env.UNIFIED_MPC_TRACE_OTLP_ENDPOINT?.trim();
   const traceProjection = createTraceProjection({
     buffer: { capacity: 1_000, maxAgeMs: TRACE_BUFFER_MAX_AGE_MS },
-    exporter: createAsyncOtlpExporter(() => false),
+    exporter: traceOtlpEndpoint
+      ? createOtlpHttpExporter(traceOtlpEndpoint)
+      : createAsyncOtlpExporter(() => false),
   });
+  const databaseFilename = path.join(dataPath, 'unified-mpc.sqlite');
+  const database = new SqliteDatabase(databaseFilename, { backupDirectory: path.join(dataPath, 'backups') });
   const resourceAdmissionController = sharedProcessResourceAdmissionController();
   const managedResourceBindings = new SqliteManagedResourceBindingRepository(database);
   const managedResourceRecovery = new ManagedResourceRecoveryService(

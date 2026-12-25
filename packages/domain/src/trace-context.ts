@@ -70,6 +70,14 @@ export function isTraceId(value: unknown): value is string {
   return typeof value === 'string' && TRACE_ID_PATTERN.test(value) && value !== '0'.repeat(32);
 }
 
+/** New random non-zero W3C trace id for a locally recorded trace root. */
+export function createTraceId(): string {
+  for (;;) {
+    const traceId = randomBytes(16).toString('hex');
+    if (traceId !== '0'.repeat(32)) return traceId;
+  }
+}
+
 /** New random non-zero W3C span id for a locally recorded trace observation. */
 export function createTraceSpanId(): string {
   for (;;) {

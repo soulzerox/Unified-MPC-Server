@@ -4,6 +4,7 @@ import {
   appError,
   canonicalJsonStringify,
   classifyWorkspaceSourceEvidence,
+  createTraceId,
   err,
   MAX_APPROVAL_FROZEN_ACTION_JSON_LENGTH,
   MAX_APPROVAL_SUMMARY_LENGTH as MAX_APPROVAL_RECORD_SUMMARY_LENGTH,
@@ -710,7 +711,10 @@ export class ToolRegistry {
     return this.invokeInternal(name, input, traceContext, parentSignal, approvalId, false);
   }
 
-  private async invokeInternal(name: string, input: unknown, traceContext: TraceContext | undefined, parentSignal: AbortSignal | undefined, approvalId: string | undefined, approvalCreationSuppressed: boolean, batchGrantContext?: { readonly grant: BatchManifestGrant; readonly callId: string }): Promise<McpToolResponse> {
+  private async invokeInternal(name: string, input: unknown, suppliedTraceContext: TraceContext | undefined, parentSignal: AbortSignal | undefined, approvalId: string | undefined, approvalCreationSuppressed: boolean, batchGrantContext?: { readonly grant: BatchManifestGrant; readonly callId: string }): Promise<McpToolResponse> {
+    const traceContext: TraceContext = suppliedTraceContext?.traceId === undefined
+      ? { ...(suppliedTraceContext ?? {}), traceId: createTraceId() }
+      : suppliedTraceContext;
     const profile = this.profileProvider();
     const fullBypass = profile.name === 'full' && this.authorizationModeProvider() === 'full_bypass';
     const authorizationMode: AuthorizationMode = fullBypass ? 'full_bypass' : 'standard';
@@ -720,7 +724,7 @@ export class ToolRegistry {
     const callId = await this.activity.begin(
       name,
       activityInput,
-      { ...(traceContext ?? {}), ...(this.sessionId === undefined ? {} : { sessionId: this.sessionId }) },
+      { ...traceContext, ...(this.sessionId === undefined ? {} : { sessionId: this.sessionId }) },
       authorizationMode,
     );
     const started = Date.now();
@@ -1348,7 +1352,7 @@ export class ToolRegistry {
           operationId: callId,
           workspaceId: mutationFenceWorkspaceId,
           sessionId: this.sessionId ?? (this.actor.sessionId?.trim() || this.actor.clientId),
-          ...(traceContext?.traceId === undefined ? {} : { traceId: traceContext.traceId }),
+          ...(traceContext.traceId === undefined ? {} : { traceId: traceContext.traceId }),
           cost: this.goalProcessAdmissionCost,
         });
         if (!admission.admitted) {
@@ -1378,7 +1382,7 @@ export class ToolRegistry {
           operationId: callId,
           workspaceId: admissionWorkspaceId,
           sessionId: this.sessionId ?? (this.actor.sessionId?.trim() || this.actor.clientId),
-          ...(traceContext?.traceId === undefined ? {} : { traceId: traceContext.traceId }),
+          ...(traceContext.traceId === undefined ? {} : { traceId: traceContext.traceId }),
           cost: this.contextScanAdmissionCost,
         });
         if (!admission.admitted) {
@@ -1407,7 +1411,7 @@ export class ToolRegistry {
           operationId: callId,
           workspaceId: admissionWorkspaceId,
           sessionId: this.sessionId ?? (this.actor.sessionId?.trim() || this.actor.clientId),
-          ...(traceContext?.traceId === undefined ? {} : { traceId: traceContext.traceId }),
+          ...(traceContext.traceId === undefined ? {} : { traceId: traceContext.traceId }),
           cost: this.mcpCallAdmissionCost,
         });
         if (!admission.admitted) {
@@ -1446,7 +1450,7 @@ export class ToolRegistry {
           operationId: callId,
           workspaceId: admissionWorkspaceId,
           sessionId: this.sessionId ?? (this.actor.sessionId?.trim() || this.actor.clientId),
-          ...(traceContext?.traceId === undefined ? {} : { traceId: traceContext.traceId }),
+          ...(traceContext.traceId === undefined ? {} : { traceId: traceContext.traceId }),
           cost: this.ragIndexAdmissionCost,
         });
         if (!admission.admitted) {
@@ -1491,7 +1495,7 @@ export class ToolRegistry {
       // trace id so a heavy shell run can be tied back to the request (#136).
       const executionInput = tool.name !== 'shell' && tool.name !== 'wsl_exec'
         ? goalCorrelatedInput
-        : withCapabilityTraceId(goalCorrelatedInput, traceContext?.traceId);
+        : withCapabilityTraceId(goalCorrelatedInput, traceContext.traceId);
       const execution = await this.executeWithinResponseBudget(
         tool,
         executionInput,
@@ -1500,12 +1504,9 @@ export class ToolRegistry {
         goalLease === undefined ? undefined : goalLease.goalId,
         callId,
         durableGoalExecutionAdmitted || DETACHED_PARENT_LOSS_TOOLS.has(tool.name),
-        batchGrant === undefined && traceContext === undefined
-          ? undefined
-          : {
-              ...(batchGrant === undefined ? {} : { batchGrant }),
-              ...(traceContext === undefined ? {} : { traceContext }),
-            },
+        batchGrant === undefined
+          ? { traceContext }
+          : { batchGrant, traceContext },
       );
       if (
         goalProcessAdmissionWorkspaceId !== undefined

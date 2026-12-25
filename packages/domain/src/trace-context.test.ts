@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  createTraceId,
   createTraceSpanId,
   deriveChildTraceContext,
   sanitizeTraceAttributes,
@@ -20,6 +21,15 @@ const root: TraceContext = {
 };
 
 describe('TraceContext (#136 phase 1)', () => {
+  it('creates unique non-zero OTel-shaped root trace ids', () => {
+    const ids = Array.from({ length: 16 }, () => createTraceId());
+    for (const id of ids) {
+      expect(id).toMatch(/^[0-9a-f]{32}$/);
+      expect(id).not.toBe('0'.repeat(32));
+    }
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
   it('creates unique non-zero OTel-shaped span ids', () => {
     const ids = Array.from({ length: 16 }, () => createTraceSpanId());
     for (const id of ids) {

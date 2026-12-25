@@ -98,9 +98,10 @@ describe('MCP request scope', () => {
     } });
     expect((calls[0]?.input as { metadata?: Record<string, unknown> }).metadata?.['unified-mpc.traceId.v1']).toBe(traceId);
     // A caller cannot forge trace correlation just by putting the metadata key in its request.
-    expect(calls[1]).toMatchObject({ tool: 'shell', input: {
-      metadata: expect.not.objectContaining({ 'unified-mpc.traceId.v1': expect.anything() }),
-    } });
+    const generatedTraceId = (calls[1]?.input as { metadata?: Record<string, unknown> }).metadata?.['unified-mpc.traceId.v1'];
+    expect(generatedTraceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(generatedTraceId).not.toBe('0'.repeat(32));
+    expect(generatedTraceId).not.toBe(forged);
   });
 
   it('overwrites spoofed task ownership metadata with the trusted scoped actor', () => {

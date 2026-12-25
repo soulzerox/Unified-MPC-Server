@@ -336,6 +336,99 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
       },
     });
   });
+
+  it('generates one valid local trace root for a server invocation without trace headers', async () => {
+    const traceProjection = projection();
+    const actor: FileActor = { clientId: 'server-local-trace-test', clientName: 'server-local-trace-test' };
+    const services = {
+      thaiRag: {
+        async call(): Promise<ReturnType<typeof ok>> {
+          return ok({ matches: [{ path: 'src/local.ts', content: 'RAW_LOCAL_SOURCE_SHOULD_NOT_LEAK' }], totalMatches: 1, truncated: false });
+        },
+      },
+    } as unknown as McpApplicationServices;
+    const server = createMcpServer({
+      services,
+      actor,
+      traceProjection,
+      requestScope: { sessionId: 'server-local-trace-session', transport: 'stdio' },
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: '/tmp/project' }),
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'local-trace-root-test-client', version: '1.0.0' });
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const response = await client.callTool({
+        name: 'rag_code_search',
+        arguments: { workspaceId: WORKSPACE_ID, query: 'needle' },
+      });
+      expect(response.isError).not.toBe(true);
+    } finally {
+      await client.close().catch(() => undefined);
+      await server.close().catch(() => undefined);
+    }
+    const entries = traceProjection.snapshot();
+    expect(entries).toHaveLength(2);
+    const generatedTraceId = entries[0]?.context.traceId;
+    expect(generatedTraceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(generatedTraceId).not.toBe('0'.repeat(32));
+    expect(entries).toEqual([
+      expect.objectContaining({
+        context: expect.objectContaining({ traceId: generatedTraceId, workspaceId: WORKSPACE_ID }),
+        attributes: expect.objectContaining({
+          'contribution.kind': 'rag',
+          'contribution.tool': 'rag_code_search',
+          'contribution.matches': 1,
+        }),
+      }),
+      expect.objectContaining({
+        context: expect.objectContaining({ traceId: generatedTraceId, workspaceId: WORKSPACE_ID }),
+        attributes: expect.objectContaining({
+          'invocation.observation': 'tool_call',
+          'invocation.tool': 'rag_code_search',
+          'invocation.status': 'success',
+        }),
+      }),
+    ]);
+    expect(JSON.stringify(entries)).not.toContain('RAW_LOCAL_SOURCE_SHOULD_NOT_LEAK');
+    expect(JSON.stringify(entries)).not.toContain('needle');
+  });
+
+  it('propagates a generated local trace root into tool_batch child invocations', async () => {
+    const traceProjection = projection();
+    const registry = new ToolRegistry({
+      thaiRag: {
+        async call(): Promise<ReturnType<typeof ok>> {
+          return ok({ matches: [{ path: 'src/child.ts' }], totalMatches: 1, truncated: false });
+        },
+      },
+    } as unknown as McpApplicationServices, { clientId: 'batch-local-trace-test', clientName: 'batch-local-trace-test' }, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: '/tmp/project' }),
+      traceProjection,
+    });
+    const response = await registry.invoke('tool_batch', {
+      calls: [{
+        id: 'child-rag',
+        tool: 'rag_code_search',
+        arguments: { workspaceId: WORKSPACE_ID, query: 'needle' },
+      }],
+    });
+    expect(response.isError).not.toBe(true);
+    const entries = traceProjection.snapshot();
+    expect(entries).toHaveLength(3);
+    const generatedTraceId = entries[0]?.context.traceId;
+    expect(generatedTraceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(generatedTraceId).not.toBe('0'.repeat(32));
+    for (const entry of entries) {
+      expect(entry.context.traceId).toBe(generatedTraceId);
+    }
+    expect(entries.map((entry) => entry.attributes?.['invocation.tool'] ?? entry.attributes?.['contribution.tool'])).toEqual([
+      'rag_code_search',
+      'rag_code_search',
+      'tool_batch',
+    ]);
+  });
 });
 
 describe('heavy-job queue runtime observation trace correlation (#136)', () => {

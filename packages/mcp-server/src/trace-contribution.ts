@@ -1,4 +1,5 @@
 import {
+  createTraceSpanId,
   isTraceId,
   parseTraceparent,
   sanitizeTraceAttributes,
@@ -190,6 +191,7 @@ export function recordContributionTrace(options: RecordContributionTraceOptions)
     : undefined;
   const context: TraceContext = {
     traceId,
+    spanId: createTraceSpanId(),
     ...(parentSpanId === undefined ? {} : { parentSpanId }),
     ...(options.workspaceId === undefined || options.workspaceId.trim().length === 0
       ? {}
@@ -370,6 +372,7 @@ export function recordRuntimeObservation(options: RecordRuntimeObservationOption
     const parentSpanId = parentSpanIdFor(options.traceContext, traceId);
     const context: TraceContext = {
       traceId,
+      spanId: createTraceSpanId(),
       ...(parentSpanId === undefined ? {} : { parentSpanId }),
       ...(options.workspaceId === undefined || options.workspaceId.trim().length === 0
         ? {}
@@ -389,6 +392,7 @@ export function recordRuntimeObservation(options: RecordRuntimeObservationOption
       : options.workspaceId;
     const context: TraceContext = {
       traceId: entryTraceId,
+      spanId: createTraceSpanId(),
       ...(entryWorkspace === undefined || entryWorkspace.trim().length === 0 ? {} : { workspaceId: entryWorkspace }),
     };
     recordSafely(options.projection, context, entryObservationAttributes(rawEntry));

@@ -1,5 +1,6 @@
 import {
   appError,
+  createTraceSpanId,
   err,
   isTraceId,
   ok,
@@ -860,7 +861,7 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
       'capability.from': from,
       'capability.to': to,
     };
-    const context: TraceContext = { traceId, capabilityId };
+    const context: TraceContext = { traceId, spanId: createTraceSpanId(), capabilityId };
     try {
       projection.record({
         context,

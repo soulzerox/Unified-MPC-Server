@@ -745,6 +745,12 @@ describe('capability lifecycle trace correlation (#136)', () => {
     });
     expect(entries[1]?.attributes).toMatchObject({ 'capability.from': 'STARTING', 'capability.to': 'ACTIVE' });
     expect(entries[2]?.attributes).toMatchObject({ 'capability.from': 'ACTIVE', 'capability.to': 'WARM_IDLE' });
+    const spanIds = entries.map((entry) => entry.context.spanId);
+    for (const spanId of spanIds) {
+      expect(spanId).toMatch(/^[0-9a-f]{16}$/);
+      expect(spanId).not.toBe('0'.repeat(16));
+    }
+    expect(new Set(spanIds).size).toBe(entries.length);
   });
 
   it('never copies raw hook error text into lifecycle observations', async () => {

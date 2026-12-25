@@ -17,6 +17,8 @@
  * collector is required for local operation.
  */
 
+import { randomBytes } from 'node:crypto';
+
 export interface TraceContext {
   /** 32 lowercase hex chars, non-zero (OTel trace id shape). */
   readonly traceId: string;
@@ -66,6 +68,14 @@ const RAW_CONTENT_KEYS: ReadonlySet<string> = new Set([
 
 export function isTraceId(value: unknown): value is string {
   return typeof value === 'string' && TRACE_ID_PATTERN.test(value) && value !== '0'.repeat(32);
+}
+
+/** New random non-zero W3C span id for a locally recorded trace observation. */
+export function createTraceSpanId(): string {
+  for (;;) {
+    const spanId = randomBytes(8).toString('hex');
+    if (spanId !== '0'.repeat(16)) return spanId;
+  }
 }
 
 /**

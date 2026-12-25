@@ -1,6 +1,6 @@
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { describe, expect, it } from 'vitest';
-import { createTraceProjection, ok, type TraceProjection } from '@unified-mpc/domain';
+import { createTraceProjection, formatOtlpBatch, ok, type TraceProjection } from '@unified-mpc/domain';
 import type { FileActor } from '@unified-mpc/application';
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
@@ -219,6 +219,39 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
       'contribution.tool': 'context_broker_lineage',
       'contribution.valueEntries': 3,
     });
+  });
+
+  it('records unique span ids that OTLP export does not skip', () => {
+    const traceProjection = projection();
+    recordContributionTrace({
+      projection: traceProjection,
+      toolName: 'rag_code_search',
+      traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+      callId: 'span-id-contribution',
+      isError: false,
+      resultCode: 'SUCCESS',
+      result: { matches: [] },
+    });
+    recordRuntimeObservation({
+      projection: traceProjection,
+      toolName: 'heavy_job_queue_status',
+      traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+      callId: 'span-id-runtime',
+      isError: false,
+      resultCode: 'SUCCESS',
+      result: { entries: [] },
+    });
+    const entries = traceProjection.snapshot();
+    expect(entries).toHaveLength(2);
+    const spanIds = entries.map((entry) => entry.context.spanId);
+    for (const spanId of spanIds) {
+      expect(spanId).toMatch(/^[0-9a-f]{16}$/);
+      expect(spanId).not.toBe('0'.repeat(16));
+    }
+    expect(new Set(spanIds).size).toBe(2);
+    const batch = formatOtlpBatch(entries);
+    expect(batch.skippedCount).toBe(0);
+    expect(batch.payload.resourceSpans[0]?.scopeSpans[0]?.spans.map((span) => span.spanId)).toEqual(spanIds);
   });
 
   it('ignores a traceparent parent span from a different trace id', () => {

@@ -308,12 +308,12 @@ export function wireThaiRagCapability(options: ThaiRagCapabilityRuntimeOptions):
   const ready = createThaiRagCapabilityRuntime(options);
   let started = false;
   const factory: McpClientFactory = {
-    connect: async (config, signal) => {
+    connect: async (config, signal, trace) => {
       const runtime = await ready;
       if (!runtime.ok) {
         throw new Error(`capability ${THAI_RAG_WORKER_ID} is unavailable: ${runtime.error.message}`);
       }
-      return runtime.value.factory.connect(config, signal);
+      return runtime.value.factory.connect(config, signal, trace);
     },
   };
   return {

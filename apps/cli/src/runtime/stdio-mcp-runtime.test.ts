@@ -814,6 +814,44 @@ describe('stdio MCP runtime', () => {
     }
   });
 
+  it('wires runtime trace projection into Thai-RAG provider call observations', async () => {
+    const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-stdio-rag-trace-'));
+    temporaryRoots.push(dataPath);
+    const healthy = { workerReachable: true, sqliteAvailable: true, ftsAvailable: true, vectorStoreAvailable: true, embedderAvailable: true, lexicalRetrievalAvailable: true, semanticRetrievalAvailable: true, activeJobs: [] };
+    const driver: ThaiRagProviderDriver = {
+      start: async () => ok(healthy),
+      health: async () => ok(healthy),
+      call: async () => ok({ retrieved: true }),
+      stop: async () => ok(undefined),
+    };
+    const runtime = createStdioMcpRuntime(dataPath, workspace, false, { thaiRagDriver: driver });
+    try {
+      await runtime.initializeThaiRag();
+      const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+      const parentSpanId = '00f067aa0ba902b7';
+      await runtime.services.thaiRag?.call(
+        'code_search',
+        { query: 'RAW_QUERY_SHOULD_NOT_LEAK' },
+        undefined,
+        undefined,
+        { traceparent: `00-${traceId}-${parentSpanId}-01` },
+      );
+      const entries = runtime.traceProjection.byTraceId(traceId);
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({
+        context: { traceId, parentSpanId },
+        attributes: {
+          'provider.observation': 'thai_rag_call',
+          'provider.operation': 'code_search',
+          'provider.status': 'success',
+        },
+      });
+      expect(JSON.stringify(entries)).not.toContain('RAW_QUERY_SHOULD_NOT_LEAK');
+    } finally {
+      await runtime.close();
+    }
+  });
+
   it('retries a transient failed Thai-RAG start after the cooldown instead of keeping it for the process lifetime', async () => {
     const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-stdio-rag-start-retry-'));
     temporaryRoots.push(dataPath);

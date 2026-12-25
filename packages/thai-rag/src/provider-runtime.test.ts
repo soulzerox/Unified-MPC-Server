@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { appError, err, ok, type ResultBudget } from '@unified-mpc/domain';
+import { appError, createTraceProjection, err, ok, type ResultBudget, type TraceProjection } from '@unified-mpc/domain';
 import {
   ThaiRagProviderRuntime,
   type ThaiRagProviderDriver,
@@ -40,6 +40,13 @@ function driver(overrides: Partial<ThaiRagProviderDriver> = {}): ThaiRagProvider
     stop: async () => ok(undefined),
     ...overrides,
   };
+}
+
+function projection(): TraceProjection {
+  return createTraceProjection({
+    buffer: { capacity: 16 },
+    exporter: async () => ({ status: 'empty', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+  });
 }
 
 async function root(): Promise<string> {
@@ -273,6 +280,182 @@ describe('ThaiRagProviderRuntime', () => {
     await runtime.call('code_search', { query: 'needle' }, undefined, undefined, { traceparent: 'invalid' });
     expect(observedTrace).toBeUndefined();
     expect((await runtime.stop()).ok).toBe(true);
+  });
+
+  it('records bounded provider call observations with queue wait and duration', async () => {
+    const dataRoot = await root();
+    const traceProjection = projection();
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const parentSpanId = '00f067aa0ba902b7';
+    const trace = { traceparent: `00-${traceId}-${parentSpanId}-01` };
+    let calls = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const runtime = new ThaiRagProviderRuntime({
+      dataRoot,
+      ownerId: 'http-runtime',
+      providerVersion: '4.61.0',
+      embeddingIndexGeneration: 1,
+      driver: driver({
+        call: async () => {
+          calls += 1;
+          if (calls === 1) await firstGate;
+          return ok({ retrieved: true });
+        },
+      }),
+      traceProjection,
+    });
+    expect((await runtime.start()).ok).toBe(true);
+
+    const first = runtime.call(
+      'code_search',
+      { query: 'RAW_QUERY_SHOULD_NOT_LEAK', workspace_id: 'RAW_WORKSPACE_SHOULD_NOT_LEAK' },
+      undefined,
+      undefined,
+      trace,
+    );
+    await waitFor(async () => (calls === 1 ? true : undefined));
+    const second = runtime.call('pre_edit_context', { file_path: 'src/secret-file.ts' }, undefined, undefined, trace);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    releaseFirst();
+    await Promise.all([first, second]);
+
+    const entries = traceProjection.byTraceId(traceId);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({
+      context: { traceId, parentSpanId },
+      attributes: {
+        'provider.observation': 'thai_rag_call',
+        'provider.operation': 'code_search',
+        'provider.status': 'success',
+      },
+    });
+    expect(entries[0]?.context.spanId).toMatch(/^[0-9a-f]{16}$/);
+    expect(entries[0]?.attributes?.['provider.queueWaitMs']).toEqual(expect.any(Number));
+    expect(entries[0]?.attributes?.['provider.durationMs']).toEqual(expect.any(Number));
+    expect(entries[1]?.attributes).toMatchObject({
+      'provider.observation': 'thai_rag_call',
+      'provider.operation': 'pre_edit_context',
+      'provider.status': 'success',
+    });
+    expect(entries[1]?.attributes?.['provider.queueWaitMs']).toEqual(expect.any(Number));
+    expect(Number(entries[1]?.attributes?.['provider.queueWaitMs'])).toBeGreaterThanOrEqual(10);
+    expect(entries[0]?.attributes).not.toHaveProperty('provider.resultCode');
+    expect(JSON.stringify(entries)).not.toContain('RAW_QUERY_SHOULD_NOT_LEAK');
+    expect(JSON.stringify(entries)).not.toContain('RAW_WORKSPACE_SHOULD_NOT_LEAK');
+    expect(JSON.stringify(entries)).not.toContain('src/secret-file.ts');
+    expect((await runtime.stop()).ok).toBe(true);
+  });
+
+  it('records bounded error observations without leaking raw tool names or error text', async () => {
+    const dataRoot = await root();
+    const traceProjection = projection();
+    const traceId = '5cf92f3577b34da6a3ce929d0e0e4737';
+    const trace = { traceparent: `00-${traceId}-${'00f067aa0ba902b7'}-01` };
+    const runtime = new ThaiRagProviderRuntime({
+      dataRoot,
+      ownerId: 'http-runtime',
+      providerVersion: '4.61.0',
+      embeddingIndexGeneration: 1,
+      driver: driver({
+        call: async () => err(appError(
+          'CONFLICT',
+          'RAW_ERROR_MESSAGE_SHOULD_NOT_LEAK',
+          true,
+          { reason: 'RAW_DETAIL_SHOULD_NOT_LEAK' },
+        )),
+      }),
+      traceProjection,
+    });
+    expect((await runtime.start()).ok).toBe(true);
+
+    expect((await runtime.call('arbitrary_tool_name', { query: 'needle' }, undefined, undefined, trace)).ok).toBe(false);
+    expect((await runtime.call('code_search', { query: 'needle' }, undefined, undefined, trace)).ok).toBe(false);
+
+    const entries = traceProjection.byTraceId(traceId);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]?.attributes).toMatchObject({
+      'provider.observation': 'thai_rag_call',
+      'provider.operation': 'unknown',
+      'provider.status': 'error',
+      'provider.resultCode': 'CONFLICT',
+    });
+    expect(entries[1]?.attributes).toMatchObject({
+      'provider.operation': 'code_search',
+      'provider.status': 'error',
+      'provider.resultCode': 'CONFLICT',
+    });
+    expect(JSON.stringify(entries)).not.toContain('arbitrary_tool_name');
+    expect(JSON.stringify(entries)).not.toContain('RAW_ERROR_MESSAGE_SHOULD_NOT_LEAK');
+    expect(JSON.stringify(entries)).not.toContain('RAW_DETAIL_SHOULD_NOT_LEAK');
+    expect((await runtime.stop()).ok).toBe(true);
+  });
+
+  it('records rejected driver calls as errors without swallowing the rejection', async () => {
+    const dataRoot = await root();
+    const traceProjection = projection();
+    const traceId = '6cf92f3577b34da6a3ce929d0e0e4738';
+    const trace = { traceparent: `00-${traceId}-${'00f067aa0ba902b7'}-01` };
+    const runtime = new ThaiRagProviderRuntime({
+      dataRoot,
+      ownerId: 'http-runtime',
+      providerVersion: '4.61.0',
+      embeddingIndexGeneration: 1,
+      driver: driver({
+        call: async () => { throw new Error('DRIVER_FAILURE_SHOULD_NOT_LEAK'); },
+      }),
+      traceProjection,
+    });
+    expect((await runtime.start()).ok).toBe(true);
+
+    await expect(runtime.call('recall', { query: 'needle' }, undefined, undefined, trace))
+      .rejects.toThrow('DRIVER_FAILURE_SHOULD_NOT_LEAK');
+    const entries = traceProjection.byTraceId(traceId);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.attributes).toMatchObject({
+      'provider.observation': 'thai_rag_call',
+      'provider.operation': 'recall',
+      'provider.status': 'error',
+    });
+    expect(entries[0]?.attributes).not.toHaveProperty('provider.resultCode');
+    expect(JSON.stringify(entries)).not.toContain('DRIVER_FAILURE_SHOULD_NOT_LEAK');
+    expect((await runtime.stop()).ok).toBe(true);
+  });
+
+  it('skips invalid trace metadata and keeps projection failures from blocking calls', async () => {
+    const dataRoot = await root();
+    const traceProjection = projection();
+    const traceId = '7cf92f3577b34da6a3ce929d0e0e4739';
+    const trace = { traceparent: `00-${traceId}-${'00f067aa0ba902b7'}-01` };
+    const runtime = new ThaiRagProviderRuntime({
+      dataRoot,
+      ownerId: 'http-runtime',
+      providerVersion: '4.61.0',
+      embeddingIndexGeneration: 1,
+      driver: driver({ call: async () => ok({ retrieved: true }) }),
+      traceProjection,
+    });
+    expect((await runtime.start()).ok).toBe(true);
+    await runtime.call('code_search', { query: 'needle' }, undefined, undefined, { traceparent: 'invalid' });
+    expect(traceProjection.size).toBe(0);
+    expect((await runtime.stop()).ok).toBe(true);
+
+    const broken = {
+      ...projection(),
+      record(): void { throw new Error('projection failed'); },
+    };
+    const failing = new ThaiRagProviderRuntime({
+      dataRoot,
+      ownerId: 'http-runtime',
+      providerVersion: '4.61.0',
+      embeddingIndexGeneration: 1,
+      driver: driver({ call: async () => ok({ retrieved: true }) }),
+      traceProjection: broken,
+    });
+    expect((await failing.start()).ok).toBe(true);
+    await expect(failing.call('code_search', { query: 'needle' }, undefined, undefined, trace))
+      .resolves.toMatchObject({ ok: true });
+    expect((await failing.stop()).ok).toBe(true);
   });
 
   it('passes result budgets to every provider producer', async () => {

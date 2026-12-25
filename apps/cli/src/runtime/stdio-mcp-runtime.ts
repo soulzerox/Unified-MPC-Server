@@ -804,6 +804,7 @@ export function createStdioMcpRuntime(
     ...(thaiRagForwardOnly ? { forwardOnly: true } : {}),
     ...(options.thaiRagFollowerRequestRetryMs === undefined ? {} : { followerRequestRetryMs: options.thaiRagFollowerRequestRetryMs }),
     ...(options.thaiRagOwnerBootWaitMs === undefined ? {} : { ownerBootWaitMs: options.thaiRagOwnerBootWaitMs }),
+    traceProjection,
   });
   const thaiRagStartRetryMs = options.thaiRagStartRetryMs ?? DEFAULT_THAI_RAG_START_RETRY_MS;
   let thaiRagStart: ReturnType<ThaiRagProviderCoordinator['start']> | undefined;

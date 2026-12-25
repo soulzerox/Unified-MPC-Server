@@ -1885,6 +1885,7 @@ export function createStdioMcpRuntime(
       traceDroppedEntries: traceProjection.droppedCount,
       traceExpiredEntries: traceProjection.expiredCount,
     }),
+    traceProjection,
     localProviders: () => ({
       ...(settingsRepository.get(USER_SETTING_KEYS.pdfProviderPath)?.trim() ? { pdfProvider: settingsRepository.get(USER_SETTING_KEYS.pdfProviderPath)!.trim() } : {}),
       lspCommands: parseStringRecordSetting(settingsRepository.get(USER_SETTING_KEYS.lspCommands)),

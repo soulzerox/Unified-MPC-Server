@@ -22,7 +22,7 @@ import {
   type ThaiRagProviderDriver,
 } from '@unified-mpc/thai-rag';
 import { createStdioMcpRuntime, thaiRagProviderLaunchEnv } from './stdio-mcp-runtime.js';
-import { sharedActivityLeaseDirectoryPath } from '@unified-mpc/mcp-server';
+import { sharedActivityLeaseDirectoryPath, ToolRegistry } from '@unified-mpc/mcp-server';
 import {
   CanonicalManifestStore,
   CanonicalRefStore,
@@ -1999,6 +1999,21 @@ describe('stdio MCP runtime', () => {
         traceEntries: 2,
         traceDroppedEntries: 0,
         traceExpiredEntries: 0,
+      });
+      expect(runtime.services.traceProjection).toBe(runtime.traceProjection);
+      const registry = new ToolRegistry(runtime.services, runtime.actor, { traceProjection: runtime.traceProjection });
+      const inspected = await registry.invoke('telemetry_dashboard', { traceId: 'a'.repeat(32) });
+      expect(inspected.isError).not.toBe(true);
+      expect(inspected.structuredContent).toMatchObject({
+        tool: 'telemetry_dashboard',
+        traceInspection: {
+          available: true,
+          traceId: 'a'.repeat(32),
+          totalMatched: 1,
+          returned: 1,
+          truncated: false,
+          entries: [{ context: { traceId: 'a'.repeat(32) } }],
+        },
       });
       expect(runtime.traceProjection.prune(startMs + 2 * 60 * 60_000)).toBe(2);
       expect(runtime.services.runtimeDiagnostics?.()).toMatchObject({

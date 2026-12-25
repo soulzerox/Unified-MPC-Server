@@ -11,6 +11,7 @@ import {
   type ResourceAdmissionLease,
 } from '@unified-mpc/workspace';
 import { codeImpactSchema, codeIndexSchema, codeQuerySchema, codeReviewSchema } from './schemas.js';
+import { recordResourceAdmissionTrace } from '../trace-contribution.js';
 import {
   defineTool,
   missingService,
@@ -316,6 +317,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
         // #13/#145: indexing is a heavy batch, admitted under the class it already shares with
         // RAG indexing and heavy verification, so it cannot overlap a full local gate.
         const controller = context.resourceAdmissionController;
+        const admissionStarted = Date.now();
         let lease: ResourceAdmissionLease | undefined;
         if (controller !== undefined) {
           const decision = tryAdmitRagIndex(controller, {
@@ -325,6 +327,19 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
             ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
             cost: context.ragIndexAdmissionCost ?? DEFAULT_RAG_INDEX_ADMISSION_COST,
           });
+          if (executionContext?.traceProjection !== undefined && executionContext.callId !== undefined) {
+            recordResourceAdmissionTrace({
+              projection: executionContext.traceProjection,
+              toolName: 'code_index',
+              traceContext: executionContext.traceContext,
+              callId: executionContext.callId,
+              workspaceId: workspaceId.value,
+              ...(executionContext.goalId === undefined ? {} : { goalId: executionContext.goalId }),
+              ...(executionContext.executionGeneration === undefined ? {} : { executionGeneration: executionContext.executionGeneration }),
+              durationMs: Date.now() - admissionStarted,
+              decision,
+            });
+          }
           if (!decision.admitted) {
             // A refusal is a fact about the machine, not about the request: name the pressure
             // snapshot so the caller can wait instead of retrying blindly.

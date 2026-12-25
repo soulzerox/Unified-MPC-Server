@@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ok } from '@unified-mpc/domain';
+import { createTraceProjection, ok } from '@unified-mpc/domain';
 import { ResourceAdmissionController } from '@unified-mpc/workspace';
 import { LspRuntimeService } from './lsp-runtime.js';
 import type { McpApplicationServices } from './tools/tool-types.js';
@@ -141,6 +141,94 @@ describe('LspRuntimeService', () => {
       edit: expect.objectContaining({ documentChanges: expect.any(Array) }),
     } });
     if (result.ok) expect((result.value as { applyHint: string }).applyHint).toContain('apply_patch');
+  });
+
+  it('records bounded admission trace for admitted and rejected LSP process decisions', async () => {
+    const root = path.normalize(await mkdtemp(path.join(tmpdir(), 'unified-mpc-lsp-test-')));
+    await writeFile(path.join(root, 'a.ts'), 'export const broken = 1;\n', 'utf8');
+    const fakeServer = await createFakeServer();
+    const traceProjection = createTraceProjection({
+      buffer: { capacity: 10 },
+      exporter: async () => ({ status: 'empty', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+    });
+    const traceId = 'f'.repeat(32);
+    const admittedController = new ResourceAdmissionController({
+      globalCost: 16,
+      workspaceCost: 16,
+      sessionCost: 16,
+      maxOperations: 4,
+    });
+    const runtime = new LspRuntimeService(servicesWithRoot(root), actor, {
+      environment: { UNIFIED_MPC_LSP_TYPESCRIPT_COMMAND: JSON.stringify([process.execPath, fakeServer]) },
+      timeoutMs: 10_000,
+      resourceAdmissionController: admittedController,
+      lspProcessAdmissionCost: 8,
+    });
+    const executionContext = {
+      traceContext: { traceId },
+      callId: 'call-lsp',
+      traceProjection,
+      goalId: 'goal-lsp',
+      executionGeneration: 3,
+    };
+    expect(await runtime.diagnostics({ workspaceId: 'ws-1', files: ['a.ts'] }, undefined, executionContext))
+      .toMatchObject({ ok: true });
+
+    const rejectedController = new ResourceAdmissionController({
+      globalCost: 8,
+      workspaceCost: 8,
+      sessionCost: 8,
+      maxOperations: 1,
+    });
+    expect(rejectedController.tryAcquire({
+      operationId: 'gate',
+      workspaceId: 'ws-1',
+      resourceClass: 'verification_heavy',
+      cost: 8,
+    }).admitted).toBe(true);
+    let spawns = 0;
+    const rejected = new LspRuntimeService(servicesWithRoot(root), actor, {
+      environment: { UNIFIED_MPC_LSP_TYPESCRIPT_COMMAND: JSON.stringify([process.execPath, 'unused.mjs']) },
+      spawner: (): ReturnType<typeof ok> => { spawns += 1; return ok({ kill: () => undefined } as never); },
+      resourceAdmissionController: rejectedController,
+      lspProcessAdmissionCost: 8,
+    });
+    expect(await rejected.renamePlan(
+      { workspaceId: 'ws-1', file: 'a.ts', line: 0, character: 13, newName: 'fixed' },
+      undefined,
+      { ...executionContext, callId: 'call-lsp-rejected' },
+    )).toMatchObject({ ok: false, error: { code: 'RESOURCE_PRESSURE', recoverable: true } });
+    expect(spawns).toBe(0);
+
+    const entries = traceProjection.byTraceId(traceId);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({
+      context: {
+        traceId,
+        workspaceId: 'ws-1',
+        goalId: 'goal-lsp',
+        executionGeneration: 3,
+        toolCallId: 'call-lsp',
+      },
+      attributes: {
+        'resource.observation': 'admission_decision',
+        'resource.tool': 'lsp_diagnostics',
+        'resource.outcome': 'admitted',
+        'resource.class': 'lsp_process',
+        'resource.cost': 8,
+      },
+    });
+    expect(entries[1]).toMatchObject({
+      context: { traceId, workspaceId: 'ws-1', toolCallId: 'call-lsp-rejected' },
+      attributes: {
+        'resource.observation': 'admission_decision',
+        'resource.tool': 'lsp_rename',
+        'resource.outcome': 'rejected',
+        'resource.code': 'RESOURCE_PRESSURE',
+      },
+    });
+    expect(entries[1]?.attributes).not.toHaveProperty('resource.class');
+    expect(JSON.stringify(entries.map((entry) => entry.attributes))).not.toContain(root);
   });
 });
 

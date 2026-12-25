@@ -40,7 +40,7 @@ import {
   type Workspace,
 } from '@unified-mpc/workspace';
 import { z } from 'zod';
-import type { McpApplicationServices, McpToolDefinition } from './tools/tool-types.js';
+import type { McpApplicationServices, McpToolDefinition, McpToolExecutionContext } from './tools/tool-types.js';
 import { summarizeSkillCatalog } from './tools/skill-summary.js';
 import { ContextEngine } from './context-engine.js';
 import type { ActivityTelemetrySnapshot, ActivityTracker, ToolTelemetrySnapshot } from './activity-tracker.js';
@@ -321,7 +321,13 @@ export class UpgradeRuntimeService {
     return this.worktrees.map((entry) => ({ ...entry }));
   }
 
-  public async execute(name: string, input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
+  public async execute(
+    name: string,
+    input: Record<string, unknown>,
+    signal?: AbortSignal,
+    authorization?: InvocationAuthorization,
+    executionContext?: McpToolExecutionContext,
+  ): Promise<Result<unknown>> {
     await this.loadState();
     switch (name) {
       case 'tool_search':
@@ -575,9 +581,9 @@ export class UpgradeRuntimeService {
         }
         return this.database.query(input);
       case 'lsp_diagnostics':
-        return this.lsp.diagnostics(input, signal);
+        return this.lsp.diagnostics(input, signal, executionContext);
       case 'lsp_rename':
-        return this.lsp.renamePlan(input, signal);
+        return this.lsp.renamePlan(input, signal, executionContext);
       case 'git_worktree_remove':
         return this.gitWorktreeRemove(input, authorization);
       case 'pdf_extract_tables':

@@ -14,6 +14,7 @@ import type { LogQuery, ManagedProcess, ManagedProcessRecoveryIdentity, ManagedP
 const DEFAULT_TIMEOUT_MS = 60 * 60 * 1000;
 const MAX_TIMEOUT_MS = 4 * 60 * 60 * 1000;
 const START_CANCELLATION_RETRY_MS = 250;
+const DEFAULT_MEMORY_SAMPLE_INTERVAL_MS = 100;
 
 export const DEFAULT_MAX_ACTIVE_MANAGED_PROCESSES = 24;
 
@@ -40,6 +41,12 @@ export interface ProcessManagerOptions {
   readonly platform?: NodeJS.Platform;
   readonly processStartedAt?: PosixProcessIdentityProbe;
   readonly processMemoryProbe?: ProcessMemoryProbe;
+  /**
+   * How often a live child's RSS/peak is sampled while it runs. The kernel's
+   * peak counter is only readable while the child exists, so periodic sampling
+   * is what lets a natural exit retain a real lifetime peak (#136).
+   */
+  readonly memorySampleIntervalMs?: number;
 }
 
 /** Kept as an alias for callers that only passed restart-recovery options. */
@@ -64,6 +71,8 @@ interface ManagedRecord {
   exitListeners?: Set<() => void>;
   /** Last bounded memory sample; retained so terminal handles can report the peak (#136). */
   memory?: ProcessMemorySample;
+  /** Periodic live-memory sampler; cleared as soon as the child is terminal. */
+  memoryTimer?: ReturnType<typeof setInterval>;
   /** Caller-facing copies of the pipes, present only for `exposeStdio`. */
   tee?: { readonly stdout: PassThrough; readonly stderr: PassThrough };
 }
@@ -74,6 +83,7 @@ export class ProcessManager {
   private readonly recoveryPlatform: NodeJS.Platform;
   private readonly processStartedAt: PosixProcessIdentityProbe | undefined;
   private readonly processMemoryProbe: ProcessMemoryProbe | undefined;
+  private readonly memorySampleIntervalMs: number;
 
   public constructor(
     private readonly terminator: ProcessTreeTerminator = createProcessTreeTerminator(),
@@ -88,6 +98,7 @@ export class ProcessManager {
         ? createPosixProcessIdentityProbe(this.recoveryPlatform)
         : undefined);
     this.processMemoryProbe = options.processMemoryProbe ?? createProcessMemoryProbe(this.recoveryPlatform);
+    this.memorySampleIntervalMs = options.memorySampleIntervalMs ?? DEFAULT_MEMORY_SAMPLE_INTERVAL_MS;
   }
 
   public async start(
@@ -184,6 +195,7 @@ export class ProcessManager {
         }
         if (record.state === 'starting') record.state = 'running';
         this.sampleMemory(record);
+        this.startMemorySampling(record);
         const timeoutMs = spec.timeoutMs ?? DEFAULT_TIMEOUT_MS;
         // `0` is "no wall-clock cap": no timer, so nothing schedules a kill.
         if (timeoutMs > 0) record.timer = setTimeout(() => { void this.timeout(record); }, timeoutMs);
@@ -360,16 +372,31 @@ export class ProcessManager {
   }
 
   private handleError(record: ManagedRecord, error: Error & { code?: string }): void {
+    this.stopMemorySampling(record);
     if (record.stopRequested === undefined && !isTerminal(record.state)) this.finish(record, 'failed');
     if (error.code !== 'ENOENT') record.exitCode = -1;
     this.endTee(record);
   }
 
   private handleClose(record: ManagedRecord, exitCode: number | null): void {
+    this.stopMemorySampling(record);
     if (record.stopRequested === undefined && !isTerminal(record.state)) this.finish(record, 'exited');
     if (record.exitCode === undefined && exitCode !== null) record.exitCode = exitCode;
     this.endTee(record);
     this.notifyExit(record);
+  }
+
+  private startMemorySampling(record: ManagedRecord): void {
+    if (this.processMemoryProbe === undefined || record.memoryTimer !== undefined) return;
+    const timer = setInterval(() => { this.sampleMemory(record); }, this.memorySampleIntervalMs);
+    timer.unref?.();
+    record.memoryTimer = timer;
+  }
+
+  private stopMemorySampling(record: ManagedRecord): void {
+    if (record.memoryTimer === undefined) return;
+    clearInterval(record.memoryTimer);
+    delete record.memoryTimer;
   }
 
   /** A dead child cannot produce more output, so the caller's copies must end too. */
@@ -471,6 +498,7 @@ export class ProcessManager {
 
   private finish(record: ManagedRecord, state: ManagedProcessState): void {
     record.state = state;
+    this.stopMemorySampling(record);
     // A verified stop can land without a `close` event of its own, and a caller
     // waiting on the copy must not wait forever.
     this.endTee(record);

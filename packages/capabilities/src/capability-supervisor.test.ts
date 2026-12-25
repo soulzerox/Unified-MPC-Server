@@ -598,6 +598,7 @@ describe('capability supervisor worker memory observations', () => {
 
     expect(projection.byTraceId(TRACE_ID).map((entry) => entry.attributes?.['worker.phase'])).toEqual(['started']);
     lifecycle.set('worker', 'ACTIVE');
+    processes.memorySample = { rssBytes: 2 * 1024 * 1024, peakRssBytes: 6 * 1024 * 1024 };
     processes.fireExit('proc-0');
 
     const entries = projection.byTraceId(TRACE_ID);
@@ -609,6 +610,16 @@ describe('capability supervisor worker memory observations', () => {
         'worker.phase': 'started',
         'worker.rssBytes': 1024 * 1024,
         'worker.peakRssBytes': 4 * 1024 * 1024,
+      },
+      timestampMs: 1_234,
+    });
+    expect(entries[1]).toMatchObject({
+      context: { traceId: TRACE_ID, capabilityId: 'worker' },
+      attributes: {
+        'worker.observation': 'memory',
+        'worker.phase': 'exited',
+        'worker.rssBytes': 2 * 1024 * 1024,
+        'worker.peakRssBytes': 6 * 1024 * 1024,
       },
       timestampMs: 1_234,
     });

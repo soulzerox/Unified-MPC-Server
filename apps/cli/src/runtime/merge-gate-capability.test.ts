@@ -6,7 +6,7 @@ import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { CapabilityProcessPort } from '@unified-mpc/capabilities';
-import { ok, type Result } from '@unified-mpc/domain';
+import { createTraceProjection, ok, type Result, type TraceProjection } from '@unified-mpc/domain';
 import type { ManagedProcess, ManagedProcessStart, ManagedProcessState } from '@unified-mpc/process';
 
 import { createMergeGateCommandRunner, MERGE_GATE_CAPABILITY_ID } from './merge-gate-capability.js';
@@ -121,6 +121,13 @@ function tick(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function traceProjection(): TraceProjection {
+  return createTraceProjection({
+    buffer: { capacity: 16 },
+    exporter: async () => ({ status: 'empty', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+  });
+}
+
 async function waitUntil(check: () => boolean, label: string): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     if (check()) return;
@@ -144,6 +151,84 @@ describe('merge gate capability runner', () => {
     await expect(run).resolves.toMatchObject({ exitCode: 0, stdout: 'gate output\n' });
     expect(processes.specs).toHaveLength(1);
     expect(processes.specs[0]).toMatchObject({ executable: '/usr/bin/node', cwd: ROOT, exposeStdio: true });
+  });
+
+  it('records bounded gate outcome observations under the forwarded trace id', async () => {
+    const processes = new FakeProcesses();
+    const projection = traceProjection();
+    const runner = createMergeGateCommandRunner({
+      workspaceRoots: async () => [ROOT],
+      processManager: processes,
+      traceProjection: projection,
+    });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+    const run = runner.run(command, ROOT, undefined, traceId);
+    await processes.waitForStart();
+    processes.current?.stdout.write('RAW_GATE_OUTPUT_SHOULD_NOT_LEAK\n');
+    await tick();
+    processes.fireExit();
+    await expect(run).resolves.toMatchObject({ exitCode: 0 });
+
+    const entries = projection
+      .byTraceId(traceId)
+      .filter((entry) => entry.attributes?.['verification.observation'] === 'merge_gate_run');
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      context: { traceId },
+      attributes: {
+        'verification.observation': 'merge_gate_run',
+        'verification.status': 'passed',
+      },
+    });
+    expect(entries[0]?.context.spanId).toMatch(/^[0-9a-f]{16}$/);
+    expect(entries[0]?.attributes?.['verification.durationMs']).toEqual(expect.any(Number));
+    expect(JSON.stringify(entries)).not.toContain('RAW_GATE_OUTPUT_SHOULD_NOT_LEAK');
+    expect(JSON.stringify(entries)).not.toContain('/usr/bin/node');
+  });
+
+  it('records failed and unavailable gate outcomes without blocking', async () => {
+    const processes = new FakeProcesses();
+    const projection = traceProjection();
+    const runner = createMergeGateCommandRunner({
+      workspaceRoots: async () => [ROOT],
+      processManager: processes,
+      traceProjection: projection,
+    });
+    const traceId = '5cf92f3577b34da6a3ce929d0e0e4737';
+
+    const failed = runner.run(command, ROOT, undefined, traceId);
+    await processes.waitForStart();
+    await tick();
+    processes.exitCode = 7;
+    processes.fireExit();
+    await expect(failed).resolves.toMatchObject({ exitCode: 7 });
+
+    const missing = await runner.run({ executable: 'gate-that-does-not-exist', args: [] }, ROOT, undefined, traceId);
+    expect(missing.unavailable).toBe(true);
+    const entries = projection
+      .byTraceId(traceId)
+      .filter((entry) => entry.attributes?.['verification.observation'] === 'merge_gate_run');
+    expect(entries.map((entry) => entry.attributes?.['verification.status'])).toEqual(['failed', 'unavailable']);
+  });
+
+  it('does not block gates when trace projection throws', async () => {
+    const processes = new FakeProcesses();
+    const broken: TraceProjection = {
+      ...traceProjection(),
+      record(): void { throw new Error('projection failed'); },
+    };
+    const runner = createMergeGateCommandRunner({
+      workspaceRoots: async () => [ROOT],
+      processManager: processes,
+      traceProjection: broken,
+    });
+
+    const run = runner.run(command, ROOT, undefined, '6cf92f3577b34da6a3ce929d0e0e4738');
+    await processes.waitForStart();
+    await tick();
+    processes.fireExit();
+    await expect(run).resolves.toMatchObject({ exitCode: 0 });
   });
 
   it('reports a non-zero exit as the verdict rather than as a crash', async () => {

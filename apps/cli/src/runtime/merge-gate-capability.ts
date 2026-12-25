@@ -12,7 +12,18 @@ import {
   type CapabilityWorkerSpec,
   type ResolveWorkerCwd,
 } from '@unified-mpc/capabilities';
-import { appError, err, isTraceId, ok, type Result, type TraceProjection } from '@unified-mpc/domain';
+import {
+  appError,
+  createTraceSpanId,
+  err,
+  isTraceId,
+  ok,
+  sanitizeTraceAttributes,
+  type Result,
+  type TraceAttributeValue,
+  type TraceContext,
+  type TraceProjection,
+} from '@unified-mpc/domain';
 import type { ResourcePressureProbe } from '@unified-mpc/workspace';
 
 import { createCapabilityPressureDriver, type CapabilityPressureDriver } from './capability-pressure.js';
@@ -138,10 +149,17 @@ export function createMergeGateCommandRunner(options: MergeGateCommandRunnerOpti
       const controller = new AbortController();
       controllers.add(controller);
       const signals = signal === undefined ? [controller.signal] : [signal, controller.signal];
+      const startedAtMs = Date.now();
       const task = (async (): Promise<VerificationCommandResult> => {
         const gate = await ensureRuntime();
-        if (!gate.ok) return unavailable(`merge gate capability is unavailable: ${gate.error.message}`);
-        return runGate(gate.value, command, cwd, timeoutMs, signals, options.onError, traceId);
+        if (!gate.ok) {
+          const result = unavailable(`merge gate capability is unavailable: ${gate.error.message}`);
+          recordMergeGateTrace(options.traceProjection, traceId, result, Date.now() - startedAtMs);
+          return result;
+        }
+        const result = await runGate(gate.value, command, cwd, timeoutMs, signals, options.onError, traceId);
+        recordMergeGateTrace(options.traceProjection, traceId, result, Date.now() - startedAtMs);
+        return result;
       })();
       running.add(task);
       try {
@@ -343,6 +361,34 @@ async function runGate(
 
 function unavailable(message: string): VerificationCommandResult {
   return { exitCode: null, stdout: '', stderr: message, unavailable: true };
+}
+
+/** Records one bounded gate observation; raw command/output paths never enter attributes. */
+function recordMergeGateTrace(
+  projection: TraceProjection | undefined,
+  traceId: string | undefined,
+  result: VerificationCommandResult,
+  durationMs: number,
+): void {
+  if (projection === undefined || traceId === undefined || !isTraceId(traceId)) return;
+  const status = result.unavailable === true || result.exitCode === null
+    ? 'unavailable'
+    : result.exitCode === 0 ? 'passed' : 'failed';
+  const context: TraceContext = { traceId, spanId: createTraceSpanId() };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'verification.observation': 'merge_gate_run',
+    'verification.status': status,
+    'verification.durationMs': Math.max(0, Math.trunc(durationMs)),
+  };
+  try {
+    projection.record({
+      context,
+      timestampMs: Date.now(),
+      attributes: sanitizeTraceAttributes(attributes),
+    });
+  } catch {
+    // Trace observation is best-effort and never blocks merge gates.
+  }
 }
 
 /**

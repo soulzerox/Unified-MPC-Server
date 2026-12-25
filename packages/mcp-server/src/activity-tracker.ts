@@ -286,6 +286,8 @@ export class ActivityTracker {
         },
         callId,
         ...(existing.workspaceId === undefined ? {} : { workspaceId: existing.workspaceId }),
+        ...(existing.goalId === undefined ? {} : { goalId: existing.goalId }),
+        ...(existing.executionGeneration === undefined ? {} : { executionGeneration: existing.executionGeneration }),
         outcome: telemetryOutcome(resultCode),
         resultCode,
         durationMs: Math.max(0, Number.isFinite(durationMs) ? durationMs : 0),

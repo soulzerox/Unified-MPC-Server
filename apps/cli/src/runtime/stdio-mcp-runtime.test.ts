@@ -2026,4 +2026,64 @@ describe('stdio MCP runtime', () => {
       db.close();
     }
   });
+
+  it('wires optional OTLP trace export only when an endpoint is configured', async () => {
+    const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-trace-export-data-'));
+    const rootPath = await mkdtemp(path.join(os.tmpdir(), 'unified-trace-export-root-'));
+    temporaryRoots.push(dataPath, rootPath);
+    const project = { id: 'trace-export-project', displayName: 'Trace export', rootPath, realRootPath: rootPath, createdAt: '2026-11-01T00:00:00.000Z' };
+    const db = new SqliteDatabase(path.join(dataPath, 'unified-mpc.sqlite'));
+    await new SqliteWorkspaceRepository(db).insert(project);
+    const entry = {
+      context: { traceId: 'a'.repeat(32), spanId: 'b'.repeat(16) },
+      timestampMs: Date.now(),
+    };
+    const previous = process.env.UNIFIED_MPC_TRACE_OTLP_ENDPOINT;
+    try {
+      delete process.env.UNIFIED_MPC_TRACE_OTLP_ENDPOINT;
+      const unconfigured = createStdioMcpRuntime(dataPath, project);
+      try {
+        unconfigured.traceProjection.record(entry);
+        await expect(unconfigured.traceProjection.flush()).resolves.toMatchObject({
+          status: 'failed',
+          spanCount: 1,
+        });
+      } finally {
+        await unconfigured.close();
+      }
+
+      process.env.UNIFIED_MPC_TRACE_OTLP_ENDPOINT = 'http://collector.invalid/v1/traces';
+      const requests: Array<{ url: string; init: { method: string; headers: Record<string, string>; body: string } }> = [];
+      vi.stubGlobal('fetch', async (url: string, init: { method: string; headers: Record<string, string>; body: string }) => {
+        requests.push({ url, init });
+        return { ok: true, status: 200 };
+      });
+      const configured = createStdioMcpRuntime(dataPath, project);
+      try {
+        configured.traceProjection.record(entry);
+        await expect(configured.traceProjection.flush()).resolves.toMatchObject({
+          status: 'delivered',
+          spanCount: 1,
+        });
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.url).toBe('http://collector.invalid/v1/traces');
+        expect(requests[0]?.init.method).toBe('POST');
+        expect(requests[0]?.init.headers).toMatchObject({ 'Content-Type': 'application/json' });
+        const body = JSON.parse(requests[0]!.init.body) as {
+          resourceSpans: Array<{ scopeSpans: Array<{ spans: Array<{ traceId: string; spanId: string }> }> }>;
+        };
+        expect(body.resourceSpans[0]?.scopeSpans[0]?.spans[0]).toMatchObject({
+          traceId: entry.context.traceId,
+          spanId: entry.context.spanId,
+        });
+      } finally {
+        await configured.close();
+        vi.unstubAllGlobals();
+      }
+    } finally {
+      if (previous === undefined) delete process.env.UNIFIED_MPC_TRACE_OTLP_ENDPOINT;
+      else process.env.UNIFIED_MPC_TRACE_OTLP_ENDPOINT = previous;
+      db.close();
+    }
+  });
 });

@@ -1,5 +1,5 @@
 import { appError, err, ok } from '@unified-mpc/domain';
-import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { defineTool, missingService, traceMetadataForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 import {
   ragAdoptLegacyIndexSchema,
   ragCancelIndexSchema,
@@ -39,31 +39,31 @@ export function ragTools(context: McpToolContext): McpToolDefinition[] {
       description: 'Recall persistent context from the parent-owned native Thai-RAG provider, isolated to one canonical workspace.',
       ...readOnly,
       inputSchema: ragRecallSchema,
-      handler: async (input, signal, _authorization, budget) => context.ragRecall === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.ragRecall === undefined
         ? missingService()
-        : context.ragRecall(input.workspaceId, input.query, input.category, input.limit, signal, budget),
+        : context.ragRecall(input.workspaceId, input.query, input.category, input.limit, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'rag_remember',
       description: 'Persist one selective durable memory in the parent-owned native Thai-RAG provider, tagged to one canonical workspace. Do not use this for automatic conversation capture.',
       ...safeWrite,
       inputSchema: ragRememberSchema,
-      handler: async (input, signal, _authorization, budget) => context.ragRemember === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.ragRemember === undefined
         ? missingService()
-        : context.ragRemember(input.workspaceId, input.content, input.category, signal, budget),
+        : context.ragRemember(input.workspaceId, input.content, input.category, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'workspace_memory_record',
       description: 'Record a concise workspace-scoped decision, constraint, preference, or work note in native Thai-RAG. Writes are explicit and selective.',
       ...safeWrite,
       inputSchema: workspaceMemoryRecordSchema,
-      handler: async (input, signal, _authorization, budget) => context.nativeRagCall === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.nativeRagCall === undefined
         ? missingService()
         : context.nativeRagCall(input.workspaceId, 'workspace_memory_record', {
             name: input.name,
             observations: input.observations,
             ...(input.category === undefined ? {} : { category: input.category }),
-          }, signal, budget),
+          }, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'rag_forget',
@@ -71,54 +71,54 @@ export function ragTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'DANGEROUS',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       inputSchema: ragForgetSchema,
-      handler: async (input, signal, _authorization, budget) => context.nativeRagCall === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.nativeRagCall === undefined
         ? missingService()
-        : context.nativeRagCall(input.workspaceId, 'forget', { memory_id: input.memoryId }, signal, budget),
+        : context.nativeRagCall(input.workspaceId, 'forget', { memory_id: input.memoryId }, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'rag_pre_edit_context',
       description: 'Retrieve native Thai-RAG architectural constraints and code context for a development artifact before editing it.',
       ...readOnly,
       inputSchema: ragPreEditContextSchema,
-      handler: async (input, signal, _authorization, budget) => context.nativeRagCall === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.nativeRagCall === undefined
         ? missingService()
         : context.nativeRagCall(input.workspaceId, 'pre_edit_context', {
             file_path: input.filePath,
             ...(input.proposedSymbol === undefined ? {} : { proposed_symbol: input.proposedSymbol }),
-          }, signal, budget),
+          }, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'rag_code_search',
       description: 'Search indexed code through native Thai-RAG within one canonical workspace.',
       ...readOnly,
       inputSchema: ragCodeSearchSchema,
-      handler: async (input, signal, _authorization, budget) => context.nativeRagCall === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.nativeRagCall === undefined
         ? missingService()
         : context.nativeRagCall(input.workspaceId, 'code_search', {
             query: input.query,
             ...(input.topK === undefined ? {} : { top_k: input.topK }),
             ...(input.pathFilter === undefined ? {} : { path_filter: input.pathFilter }),
-          }, signal, budget),
+          }, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'rag_code_context',
       description: 'Retrieve enclosing code context from native Thai-RAG for one file and line in the selected workspace.',
       ...readOnly,
       inputSchema: ragCodeContextSchema,
-      handler: async (input, signal, _authorization, budget) => context.nativeRagCall === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.nativeRagCall === undefined
         ? missingService()
         : context.nativeRagCall(input.workspaceId, 'code_context', {
             file_path: input.filePath,
             line_number: input.lineNumber,
             ...(input.window === undefined ? {} : { window: input.window }),
-          }, signal, budget),
+          }, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'rag_code_blast_radius',
       description: 'Analyze native Thai-RAG code graph callers and impacted files for one symbol within the selected workspace.',
       ...readOnly,
       inputSchema: ragCodeBlastRadiusSchema,
-      handler: async (input, signal, _authorization, budget) => context.nativeRagCall === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.nativeRagCall === undefined
         ? missingService()
         : context.nativeRagCall(input.workspaceId, 'code_blast_radius', {
             symbol_name: input.symbolName,
@@ -126,14 +126,14 @@ export function ragTools(context: McpToolContext): McpToolDefinition[] {
             ...(input.includeHeuristic === undefined
               ? {}
               : { include_heuristic: input.includeHeuristic }),
-          }, signal, budget),
+          }, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'rag_adopt_legacy_index',
       description: 'Validate and optionally adopt a complete legacy Thai-RAG index as the first active generation for one canonical workspace. Defaults to dry-run and never re-embeds code.',
       ...safeWrite,
       inputSchema: ragAdoptLegacyIndexSchema,
-      handler: async (input, signal, _authorization, budget) => context.nativeRagCall === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.nativeRagCall === undefined
         ? missingService()
         : context.nativeRagCall(input.workspaceId, 'adopt_legacy_index', {
             dry_run: input.dryRun !== false,
@@ -143,28 +143,28 @@ export function ragTools(context: McpToolContext): McpToolDefinition[] {
             ...(input.legacyChunkingFingerprint === undefined ? {} : {
               legacy_chunking_fingerprint: input.legacyChunkingFingerprint,
             }),
-          }, signal, budget),
+          }, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'rag_code_index',
       description: 'Refresh the parent-owned native Thai-RAG code index for one canonical workspace. Background indexing returns a durable provider job ID.',
       ...safeWrite,
       inputSchema: ragCodeIndexSchema,
-      handler: async (input, signal, _authorization, budget) => context.nativeRagCall === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.nativeRagCall === undefined
         ? missingService()
         : context.nativeRagCall(input.workspaceId, 'code_index', {
             force: input.force === true,
             background: input.background === true,
-          }, signal, budget),
+          }, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'rag_index_status',
       description: 'Read one native Thai-RAG background indexing job status for the selected canonical workspace.',
       ...readOnly,
       inputSchema: ragIndexStatusSchema,
-      handler: async (input, signal, _authorization, budget) => context.nativeRagCall === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.nativeRagCall === undefined
         ? missingService()
-        : context.nativeRagCall(input.workspaceId, 'index_status', { job_id: input.jobId }, signal, budget),
+        : context.nativeRagCall(input.workspaceId, 'index_status', { job_id: input.jobId }, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'rag_index_job_list',
@@ -198,53 +198,53 @@ export function ragTools(context: McpToolContext): McpToolDefinition[] {
       description: 'Request cancellation of one parent-owned native Thai-RAG background indexing job in the selected canonical workspace.',
       ...safeWrite,
       inputSchema: ragCancelIndexSchema,
-      handler: async (input, signal, _authorization, budget) => context.nativeRagCall === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.nativeRagCall === undefined
         ? missingService()
-        : context.nativeRagCall(input.workspaceId, 'cancel_index', { job_id: input.jobId }, signal, budget),
+        : context.nativeRagCall(input.workspaceId, 'cancel_index', { job_id: input.jobId }, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'rag_resolve_constraint',
       description: 'Close one recorded native Thai-RAG constraint whose condition no longer holds, with who/when/why/evidence. The turn stays recallable with its closure trail; other still-open constraints on the same file keep blocking.',
       ...safeWrite,
       inputSchema: ragResolveConstraintSchema,
-      handler: async (input, signal, _authorization, budget) => context.nativeRagCall === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.nativeRagCall === undefined
         ? missingService()
         : context.nativeRagCall(input.workspaceId, 'resolve_event', {
             turn_id: input.turnId,
             resolution: input.resolution,
             ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
             ...(input.resolvedBy === undefined ? {} : { resolved_by: input.resolvedBy }),
-          }, signal, budget),
+          }, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'rag_get_event',
       description: 'Read one recorded native Thai-RAG event and its constraint-closure trail by id, including who closed it, when, why and with what evidence.',
       ...readOnly,
       inputSchema: ragGetEventSchema,
-      handler: async (input, signal, _authorization, budget) => context.nativeRagCall === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.nativeRagCall === undefined
         ? missingService()
-        : context.nativeRagCall(input.workspaceId, 'get_event', { turn_id: input.turnId }, signal, budget),
+        : context.nativeRagCall(input.workspaceId, 'get_event', { turn_id: input.turnId }, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'rag_memory_reconcile',
       description: 'Report or replay the durable vector outbox for one canonical workspace, so a memory or recorded event whose vector write never completed becomes vector-searchable again. Defaults to dry-run.',
       ...safeWrite,
       inputSchema: ragMemoryReconcileSchema,
-      handler: async (input, signal, _authorization, budget) => context.nativeRagCall === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.nativeRagCall === undefined
         ? missingService()
         : context.nativeRagCall(input.workspaceId, 'memory_reconcile', {
             dry_run: input.dryRun !== false,
             ...(input.limit === undefined ? {} : { limit: input.limit }),
-          }, signal, budget),
+          }, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'rag_code_reconcile',
       description: 'Report or repair safe drift in the active native Thai-RAG code-index generation for one canonical workspace. Defaults to dry-run.',
       ...safeWrite,
       inputSchema: ragCodeReconcileSchema,
-      handler: async (input, signal, _authorization, budget) => context.nativeRagCall === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.nativeRagCall === undefined
         ? missingService()
-        : context.nativeRagCall(input.workspaceId, 'code_reconcile', { dry_run: input.dryRun !== false }, signal, budget),
+        : context.nativeRagCall(input.workspaceId, 'code_reconcile', { dry_run: input.dryRun !== false }, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
   ];
 }

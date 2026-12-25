@@ -51,6 +51,7 @@ import {
   validateThaiRagHandshake,
   type ThaiRagProviderDriver,
   type ThaiRagProviderDriverHealth,
+  type ThaiRagTraceMetadata,
   type ThaiRagIndexJobProgress,
   type ThaiRagProviderDriverStartOptions,
   type ThaiRagProviderHandshake,
@@ -601,11 +602,23 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     return this.refreshHealth(signal);
   }
 
-  public call(tool: string, args: Readonly<Record<string, unknown>>, signal?: AbortSignal, budget?: ResultBudget): Promise<Result<unknown>> {
-    return this.withOperation(() => this.callStarted(tool, args, signal, budget));
+  public call(
+    tool: string,
+    args: Readonly<Record<string, unknown>>,
+    signal?: AbortSignal,
+    budget?: ResultBudget,
+    trace?: ThaiRagTraceMetadata,
+  ): Promise<Result<unknown>> {
+    return this.withOperation(() => this.callStarted(tool, args, signal, budget, trace));
   }
 
-  private async callStarted(tool: string, args: Readonly<Record<string, unknown>>, signal?: AbortSignal, budget?: ResultBudget): Promise<Result<unknown>> {
+  private async callStarted(
+    tool: string,
+    args: Readonly<Record<string, unknown>>,
+    signal?: AbortSignal,
+    budget?: ResultBudget,
+    trace?: ThaiRagTraceMetadata,
+  ): Promise<Result<unknown>> {
     if (!this.started || this.launchConfig === undefined) {
       return err(appError('CONFLICT', 'Native Thai-RAG worker is not started', true));
     }
@@ -630,7 +643,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         return err(appError('WORKSPACE_NOT_FOUND', `Native Thai-RAG workspace is not registered: ${canonical.value}`));
       }
     }
-    if (tool === 'adopt_legacy_index') return this.adoptLegacyIndex(args, signal, budget);
+    if (tool === 'adopt_legacy_index') return this.adoptLegacyIndex(args, signal, budget, trace);
     if (tool === 'index_status') {
       const jobId = typeof args.job_id === 'string' ? args.job_id.trim() : '';
       const workspaceValue = typeof args.workspace_id === 'string' ? args.workspace_id : '';
@@ -644,7 +657,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       if (!isProviderOwnedIndexJobId(jobId)) {
         return err(appError('FILE_NOT_FOUND', `Native Thai-RAG index job was not found: ${jobId}`));
       }
-      return this.readProviderOwnedIndexJob(jobId, workspace.value, budget);
+      return this.readProviderOwnedIndexJob(jobId, workspace.value, budget, trace);
     }
     const bypassBusyRefresh = INDEX_GATE_EXEMPT_TOOLS.has(tool)
       || ((tool === 'pre_edit_context' || READY_WORKSPACE_READ_TOOLS.has(tool))
@@ -672,19 +685,19 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       }
       return refreshed;
     }
-    if (tool === 'cancel_index') return this.cancelIndex(args, budget);
-    if (tool === 'code_index') return this.codeIndex(args, signal, budget);
+    if (tool === 'cancel_index') return this.cancelIndex(args, budget, trace);
+    if (tool === 'code_index') return this.codeIndex(args, signal, budget, trace);
     const normalizedArgs = tool === 'pre_edit_context' ? this.canonicalPreEditArgs(args) : ok(args);
     if (!normalizedArgs.ok) return normalizedArgs;
     if (bypassBusyRefresh) {
       // A gate-exempt or already-ready read skips the worker queue, so it has
       // its own dispatch and needs its own record (#766): a steady-state
       // `code_search` failure is the exact symptom that was invisible.
-      const raw = await this.sessions.call(SERVER_NAME, this.launchConfig, tool, normalizedArgs.value, signal, {}, budget, this.requestCallBudgetMs());
+      const raw = await this.sessions.call(SERVER_NAME, this.launchConfig, tool, normalizedArgs.value, signal, {}, budget, this.requestCallBudgetMs(), trace);
       this.reportChildCallFailure(tool, raw);
       return normalizeWorkerCallResult(tool, raw);
     }
-    return this.callWorker(tool, normalizedArgs.value, signal, budget, this.requestCallBudgetMs());
+    return this.callWorker(tool, normalizedArgs.value, signal, budget, this.requestCallBudgetMs(), trace);
   }
 
   private async canServeReadyWorkspaceDuringIndex(args: Readonly<Record<string, unknown>>): Promise<boolean> {
@@ -749,6 +762,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     args: Readonly<Record<string, unknown>>,
     signal?: AbortSignal,
     budget?: ResultBudget,
+    trace?: ThaiRagTraceMetadata,
   ): Promise<Result<unknown>> {
     // Refresh aliases/roots without a requested workspace so a relink is
     // observed but cannot trigger admission code_index ahead of adoption.
@@ -773,10 +787,15 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       ...(legacyChunking === undefined ? {} : {
         legacy_chunking_fingerprint: legacyChunking,
       }),
-    }, signal, budget, this.requestCallBudgetMs());
+    }, signal, budget, this.requestCallBudgetMs(), trace);
   }
 
-  private async codeIndex(args: Readonly<Record<string, unknown>>, signal?: AbortSignal, budget?: ResultBudget): Promise<Result<unknown>> {
+  private async codeIndex(
+    args: Readonly<Record<string, unknown>>,
+    signal?: AbortSignal,
+    budget?: ResultBudget,
+    trace?: ThaiRagTraceMetadata,
+  ): Promise<Result<unknown>> {
     const workspaceValue = typeof args.workspace_path === 'string' ? args.workspace_path : '';
     const workspace = this.resolveIndexWorkspace(workspaceValue);
     if (!workspace.ok) return workspace;
@@ -820,7 +839,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       ...canonicalChildArgs(plan.value),
     };
     if (!background) {
-      const result = await this.callIndexWorker('code_index', childArgs, signal, budget);
+      const result = await this.callIndexWorker('code_index', childArgs, signal, budget, trace);
       if (!result.ok) return result;
       let bindingReason: string | undefined;
       try {
@@ -839,9 +858,9 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       return ok(mergeCanonicalIndexRecord(result.value, withBindingReason(plan.value, bindingReason)));
     }
     if (!this.cancellableIndexJobs) {
-      return this.legacyBackgroundCodeIndex(workspace.value.workspaceId, childArgs, force, plan.value, budget);
+      return this.legacyBackgroundCodeIndex(workspace.value.workspaceId, childArgs, force, plan.value, budget, trace);
     }
-    return this.cancellableBackgroundCodeIndex(workspace.value.workspaceId, childArgs, force, plan.value, budget);
+    return this.cancellableBackgroundCodeIndex(workspace.value.workspaceId, childArgs, force, plan.value, budget, trace);
   }
 
   /**
@@ -1356,6 +1375,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     force: boolean,
     plan: CanonicalIndexPlan,
     budget?: ResultBudget,
+    trace?: ThaiRagTraceMetadata,
   ): Promise<Result<unknown>> {
     const job = await this.jobs.create(
       workspaceId,
@@ -1367,7 +1387,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     const operation = this.enqueueWorker(async () => {
       const result = await this.retryStorageBusy(async () => normalizeWorkerCallResult(
         'code_index',
-        await this.indexSessions.call(SERVER_NAME, this.launchConfig!, 'code_index', childArgs, undefined, {}, budget),
+        await this.indexSessions.call(SERVER_NAME, this.launchConfig!, 'code_index', childArgs, undefined, {}, budget, undefined, trace),
       ));
       if (result.ok) {
         const bindingReason = await this.recordProviderGeneration(workspaceId, plan, result.value);
@@ -1391,6 +1411,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     force: boolean,
     plan: CanonicalIndexPlan,
     budget?: ResultBudget,
+    trace?: ThaiRagTraceMetadata,
   ): Promise<Result<unknown>> {
     const ownerId = this.ownerId ?? '';
     const job = await this.jobs.create(
@@ -1401,7 +1422,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     );
     this.canonicalIndexRecords.set(job.jobId, plan);
     const started = await this.retryStorageBusy(
-      () => this.callIndexWorker('code_index', { ...childArgs, background: true }, undefined, budget),
+      () => this.callIndexWorker('code_index', { ...childArgs, background: true }, undefined, budget, trace),
     );
     if (!started.ok) {
       await this.jobs.fail(job.jobId, started.error.message, ownerId);
@@ -1420,7 +1441,11 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     return ok({ job_id: job.jobId, status: 'running', workspace_id: workspaceId, ...canonicalRecordFields(plan) });
   }
 
-  private async cancelIndex(args: Readonly<Record<string, unknown>>, budget?: ResultBudget): Promise<Result<unknown>> {
+  private async cancelIndex(
+    args: Readonly<Record<string, unknown>>,
+    budget?: ResultBudget,
+    trace?: ThaiRagTraceMetadata,
+  ): Promise<Result<unknown>> {
     const jobId = typeof args.job_id === 'string' ? args.job_id.trim() : '';
     const workspaceValue = typeof args.workspace_id === 'string' ? args.workspace_id : '';
     const workspace = parseCanonicalWorkspaceId(workspaceValue);
@@ -1448,7 +1473,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
           { reason: 'cancellation-unavailable', jobId },
         ));
       }
-      return this.cancelProviderOwnedIndexJob(jobId, workspace.value, budget);
+      return this.cancelProviderOwnedIndexJob(jobId, workspace.value, budget, trace);
     }
     if (job.status !== 'running' && job.status !== 'cancelling') return ok(job);
     if (!this.cancellableIndexJobs || job.providerJobId === undefined) {
@@ -1461,8 +1486,8 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     }
 
     const cancelled = this.workspaceIndexJobIds.get(workspace.value) === jobId
-      ? await this.callAdmissionWorker('cancel_index', { job_id: job.providerJobId, workspace_id: workspace.value })
-      : await this.callWorker('cancel_index', { job_id: job.providerJobId, workspace_id: workspace.value }, undefined, budget);
+      ? await this.callAdmissionWorker('cancel_index', { job_id: job.providerJobId, workspace_id: workspace.value }, undefined, trace)
+      : await this.callWorker('cancel_index', { job_id: job.providerJobId, workspace_id: workspace.value }, undefined, budget, undefined, trace);
     if (!cancelled.ok) {
       // Issue #445: the provider can forget a job it accepted (restart or
       // retention expiry). Cancellation can then never succeed, and returning
@@ -1520,12 +1545,15 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     providerJobId: string,
     workspaceId: string,
     budget?: ResultBudget,
+    trace?: ThaiRagTraceMetadata,
   ): Promise<Result<unknown>> {
     const cancelled = await this.callWorker(
       'cancel_index',
       { job_id: providerJobId, workspace_id: workspaceId },
       undefined,
       budget,
+      undefined,
+      trace,
     );
     if (!cancelled.ok) return cancelled;
     const status = nestedString(cancelled.value, 'status');
@@ -1558,12 +1586,15 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     providerJobId: string,
     workspaceId: string,
     budget?: ResultBudget,
+    trace?: ThaiRagTraceMetadata,
   ): Promise<Result<unknown>> {
     const status = await this.callWorker(
       'index_status',
       { job_id: providerJobId, workspace_id: workspaceId },
       undefined,
       budget,
+      undefined,
+      trace,
     );
     if (!status.ok) {
       if (!isLostProviderIndexJob(status.error)) return status;
@@ -2670,8 +2701,9 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     signal?: AbortSignal,
     budget?: ResultBudget,
     callTimeoutMs?: number,
+    trace?: ThaiRagTraceMetadata,
   ): Promise<Result<unknown>> {
-    const raw = await this.enqueueWorker(() => this.sessions.call(SERVER_NAME, this.launchConfig!, tool, args, signal, {}, budget, callTimeoutMs));
+    const raw = await this.enqueueWorker(() => this.sessions.call(SERVER_NAME, this.launchConfig!, tool, args, signal, {}, budget, callTimeoutMs, trace));
     this.reportChildCallFailure(tool, raw);
     return normalizeWorkerCallResult(tool, raw);
   }
@@ -2719,8 +2751,9 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     args: Readonly<Record<string, unknown>>,
     signal?: AbortSignal,
     budget?: ResultBudget,
+    trace?: ThaiRagTraceMetadata,
   ): Promise<Result<unknown>> {
-    const raw = await this.enqueueWorker(() => this.indexSessions.call(SERVER_NAME, this.launchConfig!, tool, args, signal, {}, budget));
+    const raw = await this.enqueueWorker(() => this.indexSessions.call(SERVER_NAME, this.launchConfig!, tool, args, signal, {}, budget, undefined, trace));
     this.reportChildCallFailure(tool, raw);
     return normalizeWorkerCallResult(tool, raw);
   }
@@ -2729,8 +2762,9 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     tool: string,
     args: Readonly<Record<string, unknown>>,
     callTimeoutMs?: number,
+    trace?: ThaiRagTraceMetadata,
   ): Promise<Result<unknown>> {
-    const raw = await this.indexSessions.call(SERVER_NAME, this.launchConfig!, tool, args, undefined, {}, undefined, callTimeoutMs);
+    const raw = await this.indexSessions.call(SERVER_NAME, this.launchConfig!, tool, args, undefined, {}, undefined, callTimeoutMs, trace);
     this.reportChildCallFailure(tool, raw);
     return normalizeWorkerCallResult(tool, raw);
   }

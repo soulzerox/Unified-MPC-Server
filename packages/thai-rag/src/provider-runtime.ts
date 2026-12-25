@@ -1,6 +1,6 @@
 import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { appError, err, ok, type AppError, type Result, type ResultBudget } from '@unified-mpc/domain';
+import { appError, err, ok, parseTraceparent, type AppError, type Result, type ResultBudget } from '@unified-mpc/domain';
 import { createPosixProcessIdentityProbe, type PosixProcessIdentityProbe } from '@unified-mpc/process';
 import { resolveThaiRagProviderRoot } from './canonical-workspace.js';
 import {
@@ -25,10 +25,22 @@ export interface ThaiRagProviderDriverStartOptions {
   readonly embeddingIndexGeneration: number;
 }
 
+/** Bounded W3C trace metadata forwarded to provider workers (#136). */
+export interface ThaiRagTraceMetadata {
+  readonly traceparent: string;
+}
+
+/** Keep only a bounded, valid W3C traceparent; invalid or oversized metadata is dropped. */
+export function boundedThaiRagTraceMetadata(trace: ThaiRagTraceMetadata | undefined): ThaiRagTraceMetadata | undefined {
+  const traceparent = trace?.traceparent.trim();
+  if (traceparent === undefined || traceparent.length === 0 || traceparent.length > 256) return undefined;
+  return parseTraceparent(traceparent) === undefined ? undefined : { traceparent };
+}
+
 export interface ThaiRagProviderDriver {
   start(options: ThaiRagProviderDriverStartOptions, signal?: AbortSignal): Promise<Result<ThaiRagProviderDriverHealth>>;
   health(signal?: AbortSignal): Promise<Result<ThaiRagProviderDriverHealth>>;
-  call(tool: string, args: Readonly<Record<string, unknown>>, signal?: AbortSignal, budget?: ResultBudget): Promise<Result<unknown>>;
+  call(tool: string, args: Readonly<Record<string, unknown>>, signal?: AbortSignal, budget?: ResultBudget, trace?: ThaiRagTraceMetadata): Promise<Result<unknown>>;
   stop(signal?: AbortSignal): Promise<Result<void>>;
 }
 
@@ -200,11 +212,13 @@ export class ThaiRagProviderRuntime {
     args: Readonly<Record<string, unknown>>,
     signal?: AbortSignal,
     budget?: ResultBudget,
+    trace?: ThaiRagTraceMetadata,
   ): Promise<Result<unknown>> {
     if (this.healthState.state !== 'ready' && this.healthState.state !== 'degraded') {
       return err(appError('CONFLICT', `Thai-RAG provider is not callable while ${this.healthState.state}`, true));
     }
-    const operation = (): Promise<Result<unknown>> => this.options.driver.call(tool, args, signal, budget);
+    const boundedTrace = boundedThaiRagTraceMetadata(trace);
+    const operation = (): Promise<Result<unknown>> => this.options.driver.call(tool, args, signal, budget, boundedTrace);
     const pending = this.callQueue.then(operation, operation);
     this.callQueue = pending.then(() => undefined, () => undefined);
     return pending;

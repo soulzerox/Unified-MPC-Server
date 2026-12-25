@@ -842,10 +842,10 @@ export function createStdioMcpRuntime(
       if (!started.ok) return { ok: false, error: started.error };
       return thaiRagCoordinator.health(signal);
     },
-    async call(tool, args, signal, budget) {
+    async call(tool, args, signal, budget, trace) {
       const started = await ensureThaiRagStarted();
       if (!started.ok) return { ok: false, error: started.error };
-      return thaiRagCoordinator.call(tool, args, signal, budget);
+      return thaiRagCoordinator.call(tool, args, signal, budget, trace);
     },
   };
   const initializeThaiRag = async (): Promise<void> => {

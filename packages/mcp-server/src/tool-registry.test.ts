@@ -684,6 +684,7 @@ describe('MCP tool registry', () => {
       { job_id: 'idx-cancel', workspace_id: workspaceId },
       expect.any(AbortSignal),
       expect.any(Object),
+      expect.objectContaining({ traceparent: expect.any(String) }),
     );
     expect(controller.snapshot()).toMatchObject({ activeCost: 0, activeOperations: 0 });
   });

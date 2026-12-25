@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { ResultBudget } from '@unified-mpc/domain';
+import { parseTraceparent, type ResultBudget } from '@unified-mpc/domain';
+import type { McpTraceMetadata } from '@unified-mpc/extensions';
+import { harnessTools } from './harness-tools.js';
 import { ragTools } from './rag-tools.js';
-import type { McpToolContext, McpToolDefinition } from './tool-types.js';
+import { workspaceTools } from './workspace-tools.js';
+import { traceMetadataForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 
 const budget: ResultBudget = { maxItems: 2, maxTextBytes: 128, maxStructuredBytes: 128, maxBinaryBytes: 128, maxBase64Bytes: 128 };
 const signal = new AbortController().signal;
@@ -90,6 +93,63 @@ describe('native RAG tool budgets', () => {
 
     expect(calls).toHaveLength(producers.length);
     expect(calls.every((call) => call.signal === signal && call.budget === budget)).toBe(true);
+  });
+});
+
+describe('native RAG tool trace propagation', () => {
+  it('forwards a bounded traceparent derived from the invocation context to every native producer', async () => {
+    const traceId = 'a'.repeat(32);
+    const traceparent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    const traces: Array<McpTraceMetadata | undefined> = [];
+    const record = (trace?: McpTraceMetadata): Promise<{ ok: true; value: Record<string, never> }> => {
+      traces.push(trace);
+      return Promise.resolve({ ok: true, value: {} });
+    };
+    const tools = ragTools({
+      ragRecall: async (_workspaceId: string, _query: string, _category: string | undefined, _limit: number | undefined, _signal: AbortSignal, _budget?: ResultBudget, trace?: McpTraceMetadata) => record(trace),
+      nativeRagCall: async (_workspaceId: string, _tool: string, _args: Readonly<Record<string, unknown>>, _signal: AbortSignal, _budget?: ResultBudget, trace?: McpTraceMetadata) => record(trace),
+      ragRemember: async (_workspaceId: string, _content: string, _category: string | undefined, _signal: AbortSignal, _budget?: ResultBudget, trace?: McpTraceMetadata) => record(trace),
+    } as never);
+    const producers = tools.filter((tool) => tool.name !== 'rag_index_job_list');
+    for (const tool of producers) {
+      await tool.execute(inputs[tool.name], signal, undefined, budget, {
+        traceContext: { traceId, traceParent: traceparent },
+      });
+    }
+    expect(traces).toHaveLength(producers.length);
+    expect(traces.every((trace) => trace?.traceparent === traceparent)).toBe(true);
+
+    expect(traceMetadataForContext({ traceParent: '00-invalid' })).toBeUndefined();
+    const fallback = traceMetadataForContext({ traceId });
+    expect(parseTraceparent(fallback?.traceparent ?? '')?.traceId).toBe(traceId);
+  });
+
+  it('forwards bounded trace metadata from working-memory and prepare_code_change tools', async () => {
+    const traceId = 'c'.repeat(32);
+    const traceparent = `00-${traceId}-${'d'.repeat(16)}-01`;
+    const traces: Array<McpTraceMetadata | undefined> = [];
+    const record = (trace?: McpTraceMetadata): Promise<{ ok: true; value: Record<string, never> }> => {
+      traces.push(trace);
+      return Promise.resolve({ ok: true, value: {} });
+    };
+    const context = { traceContext: { traceId, traceParent: traceparent } };
+    const harness = harnessTools({
+      workingMemorySearch: async (_workspaceId: string, _query: string, _signal: AbortSignal, _budget?: ResultBudget, trace?: McpTraceMetadata) => record(trace),
+      workingMemoryRecord: async (_workspaceId: string, _name: string, _entityType: string, _observations: readonly string[], _signal: AbortSignal, _budget?: ResultBudget, trace?: McpTraceMetadata) => record(trace),
+    } as never);
+    const workspace = workspaceTools({
+      prepareCodeChange: async (_workspaceId: string, _filePath: string, _proposedSymbol: string | undefined, _runGodkillerSafetyCheck: boolean, _signal: AbortSignal, trace?: McpTraceMetadata) => record(trace),
+    } as never);
+    await harness.find((tool) => tool.name === 'working_memory_search')!.execute(
+      { workspaceId: 'workspace-1', query: 'needle' }, signal, undefined, budget, context,
+    );
+    await harness.find((tool) => tool.name === 'working_memory_record')!.execute(
+      { workspaceId: 'workspace-1', name: 'note', observations: ['value'] }, signal, undefined, budget, context,
+    );
+    await workspace.find((tool) => tool.name === 'prepare_code_change')!.execute(
+      { workspaceId: 'workspace-1', filePath: 'src/index.ts' }, signal, undefined, budget, context,
+    );
+    expect(traces).toEqual([{ traceparent }, { traceparent }, { traceparent }]);
   });
 });
 

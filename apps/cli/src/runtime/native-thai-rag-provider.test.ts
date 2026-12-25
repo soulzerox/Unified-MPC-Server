@@ -105,6 +105,46 @@ describe('NativeThaiRagProviderDriver', () => {
     await driver.stop();
   });
 
+  it('forwards bounded trace metadata to request, index, and worker sessions', async () => {
+    const dataRoot = await tempRoot();
+    const workspaceRoot = await tempRoot();
+    const calls: Array<{ tool: string; trace?: { readonly traceparent: string } }> = [];
+    const driver = new NativeThaiRagProviderDriver({
+      dataRoot,
+      launchConfig: { command: '/python' },
+      workspacesProvider: async (): Promise<readonly { id: string; realRootPath: string }[]> => [{ id: workspaceId, realRootPath: workspaceRoot }],
+      clientFactory: clientFactory({
+        async onCall(tool, args, trace): Promise<unknown> {
+          calls.push({ tool, ...(trace === undefined ? {} : { trace }) });
+          if (tool === 'health' || tool === 'version') return success(tool, defaultHandshake());
+          if (tool === 'code_index') return success('indexed');
+          if (args.workspace_id !== workspaceId) return structuredFailure('workspace_scope_required');
+          return success(tool);
+        },
+      }),
+    });
+    expect((await driver.start({ providerRoot: path.join(dataRoot, 'thai-rag'), ownerId: 'owner', providerVersion: '4.61.0', embeddingIndexGeneration: 1 })).ok).toBe(true);
+
+    const trace = { traceparent: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01` };
+    // `recall` takes the gate-exempt direct path, `code_search` the worker path,
+    // and `code_index` the dedicated index session.
+    await driver.call('recall', { workspace_id: workspaceId, query: 'trace' }, undefined, undefined, trace);
+    await driver.call('code_search', { workspace_id: workspaceId, query: 'trace' }, undefined, undefined, trace);
+    await driver.call('code_index', { workspace_path: workspaceRoot, workspace_id: workspaceId, force: false }, undefined, undefined, trace);
+
+    for (const tool of ['recall', 'code_search', 'code_index']) {
+      expect(
+        calls.some((call) => call.tool === tool && call.trace?.traceparent === trace.traceparent),
+        tool,
+      ).toBe(true);
+    }
+
+    calls.length = 0;
+    await driver.call('recall', { workspace_id: workspaceId, query: 'trace' }, undefined, undefined, { traceparent: 'invalid' });
+    expect(calls.filter((call) => call.tool === 'recall')).toEqual([{ tool: 'recall' }]);
+    await driver.stop();
+  });
+
   it('reports a transport failure on a worker call so a dropped child is diagnosable (#766)', async () => {
     const dataRoot = await tempRoot();
     const workspaceRoot = await tempRoot();
@@ -3521,7 +3561,7 @@ describe('NativeThaiRagProviderDriver', () => {
 function clientFactory(options: {
   readonly onConnect?: (config: McpServerLaunchConfig) => void;
   readonly onClose?: (connection: number) => void;
-  readonly onCall?: (tool: string, args: Readonly<Record<string, unknown>>) => Promise<unknown>;
+  readonly onCall?: (tool: string, args: Readonly<Record<string, unknown>>, trace?: { readonly traceparent: string }) => Promise<unknown>;
   readonly handshake?: Record<string, unknown>;
   readonly scopeDrift?: string;
   readonly schemaDrift?: string;
@@ -3557,12 +3597,12 @@ function clientFactory(options: {
           }));
         },
         async listResources(): Promise<[]> { return []; },
-        async callTool(tool, args): Promise<unknown> {
+        async callTool(tool, args, _signal, _timeoutMs, trace): Promise<unknown> {
           if (tool === 'version' || tool === 'health') {
             const data = options.handshake ?? defaultHandshake();
             return options.jsonTextResponses ? jsonTextResponse({ status: 'ok', data }) : success(tool, data);
           }
-          return options.onCall === undefined ? success('ok') : options.onCall(tool, args);
+          return options.onCall === undefined ? success('ok') : options.onCall(tool, args, trace);
         },
         async close(): Promise<void> { options.onClose?.(connection); },
       };

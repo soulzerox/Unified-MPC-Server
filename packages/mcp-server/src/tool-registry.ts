@@ -61,7 +61,7 @@ import {
   type ToolAvailabilitySnapshot,
 } from '@unified-mpc/shared';
 import { ActivityTracker, describeStructuredResultDetail, summarizeStructuredResultTarget, summarizeToolTarget, type ActivitySink, type TraceContext } from './activity-tracker.js';
-import { recordContributionTrace, recordRuntimeObservation } from './trace-contribution.js';
+import { recordApprovalTrace, recordContributionTrace, recordPolicyDecisionTrace, recordRuntimeObservation, type ApprovalTraceOutcome } from './trace-contribution.js';
 import { recordableDeferredHandle, recordableDeferredSettlement, type DeferredHandleRecorder, type DeferredSettlementRecorder } from './deferred-handle-descriptor.js';
 import { ContextEngine } from './context-engine.js';
 import { ContextEconomyRuntime } from './context-economy.js';
@@ -762,6 +762,18 @@ export class ToolRegistry {
       if (approvalId !== undefined && this.approvalExecutionPort === undefined) {
         const message = 'Exact-action approval execution is unavailable; configure the approval broker (UNIFIED_MPC_APPROVAL_BROKER_SOCKET) to consume an approval';
         const response = mapError(appError('PERMISSION_DENIED', message));
+        if (this.traceProjection !== undefined) {
+          recordApprovalTrace({
+            projection: this.traceProjection,
+            traceContext,
+            callId,
+            ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
+            observation: 'spend',
+            outcome: 'unavailable',
+            toolName: name,
+            batch: name === 'tool_batch',
+          });
+        }
         await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
         return response;
       }
@@ -901,6 +913,23 @@ export class ToolRegistry {
         && !policyAllowsScopedDestructive
         && (permissionDecision === 'ASK'
           || (!fullBypass && requiresProfileMutationConfirmation(tool.name, mutationDecision, profile)));
+      if (this.traceProjection !== undefined) {
+        recordPolicyDecisionTrace({
+          projection: this.traceProjection,
+          traceContext,
+          callId,
+          ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
+          toolName: tool.name,
+          profile: profile.name,
+          mutationKind: mutationDecision.kind,
+          permissionLevel: effectivePermission,
+          permissionDecision,
+          destructive: isDestructiveMutation(mutationDecision),
+          governedApprovalRequired,
+          fullBypass,
+          scopedAutoApproval: policyAllowsScopedDestructive,
+        });
+      }
       // A profile DENY is never overridden by an approval or a batch grant.
       if (permissionDecision === 'DENY') {
         const message = 'MCP tool ' + tool.name + ' is denied by the active permission profile';
@@ -914,6 +943,17 @@ export class ToolRegistry {
           ? `Batch child ${tool.name} requires a unified approval that only an exact batch manifest grant can supply; configure the approval broker (UNIFIED_MPC_APPROVAL_BROKER_SOCKET) to create a request`
           : 'Unified approval creation is unavailable for this mutation; configure the approval broker (UNIFIED_MPC_APPROVAL_BROKER_SOCKET) to create a request';
         const response = mapError(appError('PERMISSION_REQUIRED', message, true));
+        if (this.traceProjection !== undefined) {
+          recordApprovalTrace({
+            projection: this.traceProjection,
+            traceContext,
+            callId,
+            ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
+            observation: 'request',
+            outcome: 'unavailable',
+            toolName: tool.name,
+          });
+        }
         await this.activity.end(callId, 'PERMISSION_REQUIRED', Date.now() - started, message);
         return response;
       }
@@ -1037,6 +1077,9 @@ export class ToolRegistry {
           profile,
           fullBypass,
           parentSignal,
+          traceContext,
+          callId,
+          ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
         });
         if (batchRefusal !== undefined) {
           await this.activity.end(callId, batchRefusal.code, Date.now() - started, batchRefusal.message);
@@ -1076,6 +1119,18 @@ export class ToolRegistry {
         if (!targetState.ok) {
           const message = `Approval request refused: target state is ${targetState.reason} and cannot be bounded`;
           const response = mapError(appError('PERMISSION_REQUIRED', message, true));
+          if (this.traceProjection !== undefined) {
+            recordApprovalTrace({
+              projection: this.traceProjection,
+              traceContext,
+              callId,
+              ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
+              observation: 'request',
+              outcome: 'refused',
+              toolName: tool.name,
+              category,
+            });
+          }
           await this.activity.end(callId, 'PERMISSION_REQUIRED', Date.now() - started, message);
           return response;
         }
@@ -1107,8 +1162,34 @@ export class ToolRegistry {
         if (created === null) {
           const message = 'Approval request could not be created for this mutation';
           const response = mapError(appError('PERMISSION_REQUIRED', message, true));
+          if (this.traceProjection !== undefined) {
+            recordApprovalTrace({
+              projection: this.traceProjection,
+              traceContext,
+              callId,
+              ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
+              observation: 'request',
+              outcome: 'refused',
+              toolName: tool.name,
+              category,
+              targetStateRequired: targetState.required,
+            });
+          }
           await this.activity.end(callId, 'PERMISSION_REQUIRED', Date.now() - started, message);
           return response;
+        }
+        if (this.traceProjection !== undefined) {
+          recordApprovalTrace({
+            projection: this.traceProjection,
+            traceContext,
+            callId,
+            ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
+            observation: 'request',
+            outcome: 'created',
+            toolName: tool.name,
+            category,
+            targetStateRequired: targetState.required,
+          });
         }
         const message = `Approval required (${created.approvalId}): ${effectSummary} Decide this exact action, then retry via invokeApproved with approvalId ${created.approvalId}.`;
         const response = mapError(appError('PERMISSION_REQUIRED', message, true, {
@@ -1213,10 +1294,35 @@ export class ToolRegistry {
               ? 'Approval invalidated: target changed; request a fresh approval with the new analysis'
               : `Exact-action approval refused: ${spend.reason}`;
             const response = mapError(appError('PERMISSION_DENIED', message));
+            if (this.traceProjection !== undefined) {
+              recordApprovalTrace({
+                projection: this.traceProjection,
+                traceContext,
+                callId,
+                ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
+                observation: 'spend',
+                outcome: 'refused',
+                toolName: 'tool_batch',
+                batch: true,
+                refusalReason: spend.reason,
+              });
+            }
             await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
             return response;
           }
           approvalConsumed = true;
+          if (this.traceProjection !== undefined) {
+            recordApprovalTrace({
+              projection: this.traceProjection,
+              traceContext,
+              callId,
+              ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
+              observation: 'spend',
+              outcome: 'consumed',
+              toolName: 'tool_batch',
+              batch: true,
+            });
+          }
           const claimed = new Set<string>();
           const manifestCalls = [
             ...batchPlan.preparedManifest.calls,
@@ -1242,11 +1348,34 @@ export class ToolRegistry {
               return true;
             },
           };
+        } else if (this.traceProjection !== undefined) {
+          recordApprovalTrace({
+            projection: this.traceProjection,
+            traceContext,
+            callId,
+            ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
+            observation: 'spend',
+            outcome: 'not_required',
+            toolName: 'tool_batch',
+            batch: true,
+          });
         }
       }
       // Spend exactly when the unified approval is substituting for the
       // governed confirmation a plain call would have needed.
       const approvalSubstitutionRequired = governedApprovalRequired;
+      if (approvalId !== undefined && tool.name !== 'tool_batch'
+        && !approvalSubstitutionRequired && this.traceProjection !== undefined) {
+        recordApprovalTrace({
+          projection: this.traceProjection,
+          traceContext,
+          callId,
+          ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
+          observation: 'spend',
+          outcome: 'not_required',
+          toolName: tool.name,
+        });
+      }
       if (approvalId !== undefined && tool.name !== 'tool_batch' && approvalSubstitutionRequired) {
         const port = this.approvalExecutionPort;
         if (port === undefined) {
@@ -1293,10 +1422,33 @@ export class ToolRegistry {
             ? 'Approval invalidated: target changed; request a fresh approval with the new analysis'
             : `Exact-action approval refused: ${spend.reason}`;
           const response = mapError(appError('PERMISSION_DENIED', message));
+          if (this.traceProjection !== undefined) {
+            recordApprovalTrace({
+              projection: this.traceProjection,
+              traceContext,
+              callId,
+              ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
+              observation: 'spend',
+              outcome: 'refused',
+              toolName: tool.name,
+              refusalReason: spend.reason,
+            });
+          }
           await this.activity.end(callId, 'PERMISSION_DENIED', Date.now() - started, message);
           return response;
         }
         approvalConsumed = true;
+        if (this.traceProjection !== undefined) {
+          recordApprovalTrace({
+            projection: this.traceProjection,
+            traceContext,
+            callId,
+            ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
+            observation: 'spend',
+            outcome: 'consumed',
+            toolName: tool.name,
+          });
+        }
       }
       if (
         mutationFenceProof !== undefined
@@ -1933,9 +2085,35 @@ export class ToolRegistry {
     readonly profile: PermissionProfile;
     readonly fullBypass: boolean;
     readonly parentSignal: AbortSignal | undefined;
+    readonly traceContext: TraceContext | undefined;
+    readonly callId: string;
+    readonly workspaceId?: string;
   }): Promise<BatchRefusal | undefined> {
-    const refusal = (code: string, message: string): BatchRefusal =>
-      ({ response: mapError(appError(code as AppErrorCode, message, code === 'PERMISSION_REQUIRED')), code, message });
+    const refusal = (
+      code: string,
+      message: string,
+      trace?: {
+        readonly outcome?: ApprovalTraceOutcome;
+        readonly category?: string;
+        readonly targetStateRequired?: boolean;
+      },
+    ): BatchRefusal => {
+      if (this.traceProjection !== undefined) {
+        recordApprovalTrace({
+          projection: this.traceProjection,
+          traceContext: params.traceContext,
+          callId: params.callId,
+          ...(params.workspaceId === undefined ? {} : { workspaceId: params.workspaceId }),
+          observation: 'request',
+          outcome: trace?.outcome ?? 'refused',
+          toolName: 'tool_batch',
+          batch: true,
+          ...(trace?.category === undefined ? {} : { category: trace.category }),
+          ...(trace?.targetStateRequired === undefined ? {} : { targetStateRequired: trace.targetStateRequired }),
+        });
+      }
+      return { response: mapError(appError(code as AppErrorCode, message, code === 'PERMISSION_REQUIRED')), code, message };
+    };
     const evaluated = await this.evaluateBatchManifest(params);
     if (!evaluated.ok) return evaluated.refusal;
     const { orderedCalls, preparedManifest, children: approvedOnlyChildren, childWorkspaceIds, needsApproval, askingCount, highestMutationKind } = evaluated.value;
@@ -1949,6 +2127,7 @@ export class ToolRegistry {
       return refusal(
         'PERMISSION_REQUIRED',
         'Unified approval creation is unavailable for this batch; configure the approval broker (UNIFIED_MPC_APPROVAL_BROKER_SOCKET) to create a request',
+        { outcome: 'unavailable' },
       );
     }
     for (const child of approvedOnlyChildren) {
@@ -2040,7 +2219,24 @@ export class ToolRegistry {
       created = null;
     }
     if (created === null) {
-      return refusal('PERMISSION_REQUIRED', 'Approval request could not be created for this batch manifest');
+      return refusal('PERMISSION_REQUIRED', 'Approval request could not be created for this batch manifest', {
+        category: aggregate.analysis.category,
+        targetStateRequired,
+      });
+    }
+    if (this.traceProjection !== undefined) {
+      recordApprovalTrace({
+        projection: this.traceProjection,
+        traceContext: params.traceContext,
+        callId: params.callId,
+        ...(params.workspaceId === undefined ? {} : { workspaceId: params.workspaceId }),
+        observation: 'request',
+        outcome: 'created',
+        toolName: 'tool_batch',
+        batch: true,
+        category: aggregate.analysis.category,
+        targetStateRequired,
+      });
     }
     const message = `Approval required (${created.approvalId}): ${effectSummary} Decide this exact batch manifest, then retry via invokeApproved('tool_batch', manifest, approvalId ${created.approvalId}).`;
     const response = mapError(appError('PERMISSION_REQUIRED', message, true, {

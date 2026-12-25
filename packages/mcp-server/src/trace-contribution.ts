@@ -439,6 +439,33 @@ export interface RecordInvocationTraceOptions {
   readonly durationMs: number;
 }
 
+const SAFE_TOOL_NAME_PATTERN = /^[a-z0-9][a-z0-9_.:-]{0,127}$/i;
+
+function safeToolName(toolName: string): string {
+  return SAFE_TOOL_NAME_PATTERN.test(toolName) ? toolName : 'unknown';
+}
+
+function observationTraceContext(
+  traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined,
+  callId: string,
+  workspaceId: string | undefined,
+): TraceContext | undefined {
+  const traceId = traceContext?.traceId;
+  if (!isTraceId(traceId)) return undefined;
+  const parentSpanId = parentSpanIdFor(traceContext, traceId);
+  return {
+    traceId,
+    spanId: createTraceSpanId(),
+    ...(parentSpanId === undefined ? {} : { parentSpanId }),
+    ...(workspaceId === undefined || workspaceId.trim().length === 0 ? {} : { workspaceId }),
+    toolCallId: callId,
+  };
+}
+
+function allowedTraceValue(value: string, allowed: ReadonlySet<string>): string {
+  return allowed.has(value) ? value : 'unknown';
+}
+
 export function recordInvocationTrace(options: RecordInvocationTraceOptions): void {
   const traceId = options.traceContext?.traceId;
   if (!isTraceId(traceId)) return;
@@ -454,10 +481,104 @@ export function recordInvocationTrace(options: RecordInvocationTraceOptions): vo
   };
   const attributes: Record<string, TraceAttributeValue> = {
     'invocation.observation': 'tool_call',
-    'invocation.tool': /^[a-z0-9][a-z0-9_.:-]{0,127}$/i.test(options.toolName) ? options.toolName : 'unknown',
+    'invocation.tool': safeToolName(options.toolName),
     'invocation.status': options.outcome,
     ...(options.outcome === 'error' ? { 'invocation.resultCode': options.resultCode } : {}),
   };
   putNonNegativeInteger(attributes, 'invocation.durationMs', options.durationMs);
+  recordSafely(options.projection, context, attributes);
+}
+
+const POLICY_PROFILES = new Set(['safe', 'balanced', 'full', 'custom']);
+const POLICY_MUTATION_KINDS = new Set(['read', 'execute', 'bounded_write', 'replace', 'delete', 'opaque_mutation']);
+const POLICY_PERMISSION_LEVELS = new Set(['READ', 'WRITE', 'EXECUTE', 'DANGEROUS']);
+const POLICY_DECISIONS = new Set(['ALLOW', 'ASK', 'DENY']);
+const APPROVAL_CATEGORIES = new Set([
+  'SAFE_READ', 'SAFE_BOUNDED_WRITE', 'BOUNDED_MUTATION', 'DESTRUCTIVE_FILE',
+  'DESTRUCTIVE_GIT', 'PERMISSION_CHANGE', 'PACKAGE_INSTALL', 'SYSTEM_CONFIGURATION',
+  'NETWORK_MUTATION', 'EXTERNAL_SIDE_EFFECT', 'CREDENTIAL_OR_SECRET_ACCESS',
+  'PRIVILEGED_SYSTEM', 'UNKNOWN_HIGH_RISK',
+]);
+const APPROVAL_REFUSAL_REASONS = new Set([
+  'malformed-request', 'principal-mismatch', 'action-mismatch', 'resource-mismatch',
+  'workspace-mismatch', 'goal-mismatch', 'generation-mismatch', 'not-found',
+  'not-approved', 'fingerprint-mismatch', 'target-drift', 'store-failed',
+]);
+
+/**
+ * Bounded policy and approval trace observations (#136, #19/#134).
+ *
+ * Only allowlisted enums, booleans and sanitized tool names enter attributes;
+ * request inputs, target paths, approval ids, frozen actions, rationale and
+ * error text never do. Projection failures are swallowed so tracing never
+ * blocks authorization or execution.
+ */
+export interface RecordPolicyDecisionTraceOptions {
+  readonly projection: TraceProjection;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly toolName: string;
+  readonly profile: string;
+  readonly mutationKind: string;
+  readonly permissionLevel: string;
+  readonly permissionDecision: string;
+  readonly destructive: boolean;
+  readonly governedApprovalRequired: boolean;
+  readonly fullBypass: boolean;
+  readonly scopedAutoApproval: boolean;
+}
+
+export function recordPolicyDecisionTrace(options: RecordPolicyDecisionTraceOptions): void {
+  const context = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (context === undefined) return;
+  recordSafely(options.projection, context, {
+    'policy.observation': 'permission_decision',
+    'policy.tool': safeToolName(options.toolName),
+    'policy.profile': allowedTraceValue(options.profile, POLICY_PROFILES),
+    'policy.mutationKind': allowedTraceValue(options.mutationKind, POLICY_MUTATION_KINDS),
+    'policy.permissionLevel': allowedTraceValue(options.permissionLevel, POLICY_PERMISSION_LEVELS),
+    'policy.decision': allowedTraceValue(options.permissionDecision, POLICY_DECISIONS),
+    'policy.destructive': options.destructive,
+    'policy.approvalRequired': options.governedApprovalRequired,
+    'policy.fullBypass': options.fullBypass,
+    'policy.scopedAutoApproval': options.scopedAutoApproval,
+  });
+}
+
+export type ApprovalTraceOutcome = 'created' | 'refused' | 'unavailable' | 'consumed' | 'not_required';
+
+export interface RecordApprovalTraceOptions {
+  readonly projection: TraceProjection;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly observation: 'request' | 'spend';
+  readonly outcome: ApprovalTraceOutcome;
+  readonly toolName: string;
+  readonly batch?: boolean;
+  readonly category?: string;
+  readonly targetStateRequired?: boolean;
+  readonly refusalReason?: string;
+}
+
+export function recordApprovalTrace(options: RecordApprovalTraceOptions): void {
+  const context = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (context === undefined) return;
+  const attributes: Record<string, TraceAttributeValue> = {
+    'approval.observation': options.observation,
+    'approval.outcome': options.outcome,
+    'approval.tool': safeToolName(options.toolName),
+    'approval.batch': options.batch === true,
+  };
+  if (options.category !== undefined && APPROVAL_CATEGORIES.has(options.category)) {
+    attributes['approval.category'] = options.category;
+  }
+  if (typeof options.targetStateRequired === 'boolean') {
+    attributes['approval.targetStateRequired'] = options.targetStateRequired;
+  }
+  if (options.refusalReason !== undefined && APPROVAL_REFUSAL_REASONS.has(options.refusalReason)) {
+    attributes['approval.refusalReason'] = options.refusalReason;
+  }
   recordSafely(options.projection, context, attributes);
 }

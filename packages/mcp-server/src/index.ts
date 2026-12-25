@@ -31,3 +31,4 @@ export * from './tools/tool-types.js';
 export * from './tools/schemas.js';
 
 export * from './request-scope.js';
+export { recordResourceAdmissionTrace } from './trace-contribution.js';

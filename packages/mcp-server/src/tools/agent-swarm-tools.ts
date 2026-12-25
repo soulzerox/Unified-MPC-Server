@@ -64,11 +64,18 @@ export function agentSwarmTools(context: McpToolContext): McpToolDefinition[] {
     permission: 'EXECUTE',
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: agentSwarmSchema,
-    handler: async (input, signal, authorization) => {
+    handler: async (input, signal, authorization, _budget, executionContext) => {
       const service = context.services.agentSwarm;
       if (service === undefined) return missingService();
       switch (input.operation) {
-        case 'start':
+        case 'start': {
+          const trace = executionContext === undefined ? undefined : {
+            toolName: 'agent_swarm_run',
+            ...(executionContext.traceContext === undefined ? {} : { traceContext: executionContext.traceContext }),
+            ...(executionContext.callId === undefined ? {} : { callId: executionContext.callId }),
+            ...(executionContext.goalId === undefined ? {} : { goalId: executionContext.goalId }),
+            ...(executionContext.executionGeneration === undefined ? {} : { executionGeneration: executionContext.executionGeneration }),
+          };
           return service.start(context.actor, {
             workspaceId: input.workspaceId,
             idempotencyKey: input.idempotencyKey,
@@ -79,7 +86,8 @@ export function agentSwarmTools(context: McpToolContext): McpToolDefinition[] {
               ...(task.dependsOn === undefined ? {} : { dependsOn: task.dependsOn }),
             })),
             ...(input.maxConcurrency === undefined ? {} : { maxConcurrency: input.maxConcurrency }),
-          }, signal, authorization);
+          }, signal, authorization, trace);
+        }
         case 'status':
           return service.status(context.actor, input.workspaceId, input.swarmId);
         case 'result':

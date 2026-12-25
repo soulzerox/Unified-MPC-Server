@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Redactor } from '@unified-mpc/audit';
-import { appError, err, isApplicationAuthorized, ok, type GoalTaskCancellationObservation, type InvocationAuthorization, type Result, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
+import { appError, err, isApplicationAuthorized, isTraceId, ok, type GoalTaskCancellationObservation, type InvocationAuthorization, type Result, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
 import type { ManagedProcess, ManagedProcessRecoveryIdentity, ProcessLogResult } from '@unified-mpc/process';
-import { DEFAULT_DELEGATED_AGENT_ADMISSION_COST, tryAdmitDelegatedAgent, type ResourceAdmissionController, type ResourceAdmissionLease } from '@unified-mpc/workspace';
+import { DEFAULT_DELEGATED_AGENT_ADMISSION_COST, tryAdmitDelegatedAgent, type ResourceAdmissionController, type ResourceAdmissionDecision, type ResourceAdmissionLease } from '@unified-mpc/workspace';
 import {
   SqliteAgentSwarmRepository,
   type SqliteManagedResourceBindingRepository,
@@ -36,9 +36,25 @@ export interface AgentSwarmCodexPort {
   recoveryIdentityForGoal?(workspaceId: string, codexTaskId: string): Promise<Result<ManagedProcessRecoveryIdentity>>;
 }
 
+export interface AgentSwarmStartTrace {
+  readonly toolName: string;
+  readonly traceContext?: { readonly traceId?: string; readonly traceParent?: string };
+  readonly callId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+}
+
+export interface AgentSwarmAdmissionTraceEvent {
+  readonly trace: AgentSwarmStartTrace;
+  readonly workspaceId: string;
+  readonly durationMs: number;
+  readonly decision: ResourceAdmissionDecision;
+}
+
 export interface AgentSwarmServiceOptions {
   readonly resourceAdmissionController?: ResourceAdmissionController;
   readonly delegatedAgentAdmissionCost?: number;
+  readonly recordAdmissionTrace?: (event: AgentSwarmAdmissionTraceEvent) => void;
   readonly managedResourceBindings?: Pick<
     SqliteManagedResourceBindingRepository,
     'storeActive' | 'markTerminationUnverified' | 'markReleased'
@@ -55,6 +71,7 @@ interface LiveSwarm {
   readonly authorization: InvocationAuthorization;
   readonly abortController: AbortController;
   readonly resourceLeases: Map<string, ResourceAdmissionLease>;
+  readonly trace?: AgentSwarmStartTrace;
   monitor?: Promise<void>;
 }
 
@@ -62,6 +79,7 @@ export class AgentSwarmService {
   private readonly live = new Map<string, LiveSwarm>();
   private readonly resourceAdmissionController: ResourceAdmissionController | undefined;
   private readonly delegatedAgentAdmissionCost: number;
+  private readonly recordAdmissionTrace: AgentSwarmServiceOptions['recordAdmissionTrace'];
   private readonly managedResourceBindings: AgentSwarmServiceOptions['managedResourceBindings'];
   private readonly workspaceAdmissionProjection: AgentSwarmServiceOptions['workspaceAdmissionProjection'];
 
@@ -74,6 +92,7 @@ export class AgentSwarmService {
   ) {
     this.resourceAdmissionController = options.resourceAdmissionController;
     this.delegatedAgentAdmissionCost = normalizePositiveInteger(options.delegatedAgentAdmissionCost, DEFAULT_DELEGATED_AGENT_ADMISSION_COST);
+    this.recordAdmissionTrace = options.recordAdmissionTrace;
     this.managedResourceBindings = options.managedResourceBindings;
     this.workspaceAdmissionProjection = options.workspaceAdmissionProjection;
     // Never reattach by PID/task id after restart. Persisted active tasks are
@@ -87,6 +106,7 @@ export class AgentSwarmService {
     request: AgentSwarmStartRequest,
     signal?: AbortSignal,
     authorization?: InvocationAuthorization,
+    trace?: AgentSwarmStartTrace,
   ): Promise<Result<AgentSwarmSnapshot>> {
     const validated = validateStart(request);
     if (!validated.ok) return validated;
@@ -141,6 +161,7 @@ export class AgentSwarmService {
       authorization: authorization as InvocationAuthorization,
       abortController: new AbortController(),
       resourceLeases: new Map<string, ResourceAdmissionLease>(),
+      ...(trace === undefined ? {} : { trace }),
     };
     this.live.set(stored.id, live);
     await this.tick(stored.id, live, signal);
@@ -327,12 +348,27 @@ export class AgentSwarmService {
         continue;
       }
       if (this.resourceAdmissionController !== undefined && !live.resourceLeases.has(task.id)) {
+        const admissionStarted = Date.now();
+        const traceId = live.trace?.traceContext?.traceId;
         const admission = tryAdmitDelegatedAgent(this.resourceAdmissionController, {
           operationId: `agent-swarm:${swarmId}:${task.id}`,
           workspaceId: launchSwarm.workspaceId,
           sessionId: actorSessionId(live.actor),
           cost: this.delegatedAgentAdmissionCost,
+          ...(traceId !== undefined && isTraceId(traceId) ? { traceId } : {}),
         });
+        if (live.trace !== undefined) {
+          try {
+            this.recordAdmissionTrace?.({
+              trace: live.trace,
+              workspaceId: launchSwarm.workspaceId,
+              durationMs: Date.now() - admissionStarted,
+              decision: admission,
+            });
+          } catch {
+            // Trace observation is best-effort and never blocks delegated work.
+          }
+        }
         if (!admission.admitted) {
           if (admission.code === 'RESOURCE_PRESSURE') continue;
           this.repository.updateTask(swarmId, task.id, {

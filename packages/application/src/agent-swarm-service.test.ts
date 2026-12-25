@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { appError, err, ok, type InvocationAuthorization, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
 import type { ManagedProcess } from '@unified-mpc/process';
 import { SqliteAgentSwarmRepository, SqliteDatabase, SqliteManagedResourceBindingRepository } from '@unified-mpc/storage';
-import { AgentSwarmService, type AgentSwarmCodexPort, type AgentSwarmServiceOptions } from './agent-swarm-service.js';
+import { AgentSwarmService, type AgentSwarmAdmissionTraceEvent, type AgentSwarmCodexPort, type AgentSwarmServiceOptions } from './agent-swarm-service.js';
 import type { AgentSwarmStartRequest } from './agent-swarm-types.js';
 import type { FileActor } from './file-service.js';
 import { ResourceAdmissionController } from '@unified-mpc/workspace';
@@ -337,6 +337,90 @@ describe('AgentSwarmService', () => {
         activeCostByClass: { delegated_agent: 0 },
       });
     } finally {
+      database.close();
+    }
+  });
+
+  it('reports delegated-agent admission decisions with the invoking trace context', async () => {
+    const resourceAdmissionController = new ResourceAdmissionController({
+      globalCost: 16,
+      workspaceCost: 8,
+      sessionCost: 8,
+      maxOperations: 4,
+      resourceClassCost: { delegated_agent: 16 },
+    });
+    const events: AgentSwarmAdmissionTraceEvent[] = [];
+    const fake = runningCodex();
+    const { database, service } = await fixture(fake.codex, {
+      resourceAdmissionController,
+      recordAdmissionTrace: (event) => events.push(event),
+    });
+    const traceId = 'a'.repeat(32);
+    try {
+      const started = await service.start(actor, startRequest([
+        { id: 'first', prompt: 'first task' },
+        { id: 'second', prompt: 'second task' },
+      ], 2), undefined, authorization, {
+        toolName: 'parallel_delegate',
+        traceContext: { traceId },
+        callId: 'call-delegate',
+        goalId: 'goal-delegate',
+        executionGeneration: 4,
+      });
+      expect(started.ok).toBe(true);
+      if (!started.ok) return;
+      await service.cancel(actor, 'workspace-a', started.value.swarmId, authorization);
+      expect(events.length).toBeGreaterThanOrEqual(2);
+      const admitted = events.find((event) => event.decision.admitted);
+      const rejected = events.find((event) => !event.decision.admitted);
+      expect(admitted).toMatchObject({
+        trace: {
+          toolName: 'parallel_delegate',
+          traceContext: { traceId },
+          callId: 'call-delegate',
+          goalId: 'goal-delegate',
+          executionGeneration: 4,
+        },
+        workspaceId: 'workspace-a',
+        decision: { admitted: true, lease: { resourceClass: 'delegated_agent', cost: 8, traceId } },
+      });
+      expect(admitted?.durationMs).toBeGreaterThanOrEqual(0);
+      expect(rejected).toMatchObject({
+        trace: { toolName: 'parallel_delegate', callId: 'call-delegate' },
+        workspaceId: 'workspace-a',
+        decision: { admitted: false, code: 'RESOURCE_PRESSURE' },
+      });
+    } finally {
+      // Let the abort-aware monitor observe cancellation and exit before closing SQLite.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      database.close();
+    }
+  });
+
+  it('never lets a throwing admission trace recorder block delegated launch', async () => {
+    const resourceAdmissionController = new ResourceAdmissionController({
+      globalCost: 16,
+      workspaceCost: 16,
+      sessionCost: 16,
+      maxOperations: 4,
+    });
+    const fake = runningCodex();
+    const { database, service } = await fixture(fake.codex, {
+      resourceAdmissionController,
+      recordAdmissionTrace: (): void => { throw new Error('trace backend is down'); },
+    });
+    try {
+      const started = await service.start(actor, startRequest(), undefined, authorization, {
+        toolName: 'agent_swarm_run',
+        traceContext: { traceId: 'b'.repeat(32) },
+        callId: 'call-swarm',
+      });
+      expect(started).toMatchObject({ ok: true, value: { state: 'running' } });
+      if (!started.ok) return;
+      await service.cancel(actor, 'workspace-a', started.value.swarmId, authorization);
+    } finally {
+      // Let the abort-aware monitor observe cancellation and exit before closing SQLite.
+      await new Promise((resolve) => setTimeout(resolve, 300));
       database.close();
     }
   });

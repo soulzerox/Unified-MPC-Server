@@ -29,6 +29,39 @@ describe('upgrade runtime', () => {
     expect(UPGRADE_TOOL_CATALOG.some((entry) => entry.name === 'context_economy_stats')).toBe(true);
   });
 
+  it('forwards bounded execution trace context into delegated swarm start', async () => {
+    const observed: { readonly trace: unknown; readonly request: unknown }[] = [];
+    const traceId = 'c'.repeat(32);
+    const runtime = new UpgradeRuntimeService({
+      agentSwarm: {
+        async start(_actor: unknown, request: unknown, _signal?: AbortSignal, _authorization?: unknown, trace?: unknown): Promise<ReturnType<typeof ok>> {
+          observed.push({ request, trace });
+          return ok({ swarmId: '11111111-1111-4111-8111-111111111111', state: 'running', tasks: [] });
+        },
+      },
+    } as unknown as McpApplicationServices, actor);
+    const result = await runtime.execute('delegate', {
+      workspaceId: 'workspace-a',
+      instruction: 'Inspect only.',
+    }, undefined, undefined, {
+      traceContext: { traceId },
+      callId: 'call-delegate',
+      goalId: 'goal-delegate',
+      executionGeneration: 5,
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(observed).toEqual([{
+      request: expect.objectContaining({ workspaceId: 'workspace-a', accessMode: 'read_only' }),
+      trace: {
+        toolName: 'delegate',
+        traceContext: { traceId },
+        callId: 'call-delegate',
+        goalId: 'goal-delegate',
+        executionGeneration: 5,
+      },
+    }]);
+  });
+
   it('serves an index query through the reconciling read path (#139)', async () => {
     // `status()` reports freshness but never repairs it, so answering a symbol query from it would
     // serve an aged snapshot for the life of the process. The query must go through `readSnapshot`.

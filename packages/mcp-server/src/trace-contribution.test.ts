@@ -9,7 +9,7 @@ import { permissionProfiles, type ApprovalExecutionResult, type PermissionProfil
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordApprovalTrace, recordContributionTrace, recordGitOperationTrace, recordInvocationTrace, recordPolicyDecisionTrace, recordRuntimeObservation } from './trace-contribution.js';
+import { contributionKindForTool, recordApprovalTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordPolicyDecisionTrace, recordRuntimeObservation } from './trace-contribution.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 const ENTRY_TRACE_ID = '5cf92f3577b34da6a3ce929d0e0e4737';
@@ -975,6 +975,268 @@ describe('Git operation trace observations (#136)', () => {
       'secret path',
       'https://secret.example',
       'c'.repeat(40),
+    ]) expect(serialized).not.toContain(raw);
+  });
+});
+
+describe('goal operation trace observations (#136)', () => {
+  it('records bounded goal lifecycle metrics without raw goal text or secrets', () => {
+    const traceProjection = projection();
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+    ): void => {
+      recordGoalOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `${toolName}-call`,
+        workspaceId: WORKSPACE_ID,
+        goalId: toolName === 'run_goal' ? undefined : 'admitted-goal',
+        executionGeneration: toolName === 'run_goal' ? undefined : 2,
+        isError,
+        resultCode,
+        durationMs: 9,
+        result,
+      });
+    };
+    record('run_goal', {
+      goalId: 'goal-1',
+      executionId: 'exec-1',
+      executionGeneration: 4,
+      status: 'active',
+      acquired: true,
+      admissionRequired: false,
+      leaseToken: 'RAW_LEASE_TOKEN_SHOULD_NOT_LEAK',
+      objective: 'RAW_OBJECTIVE_SHOULD_NOT_LEAK',
+      plan: { steps: [{}, {}] },
+      completedSteps: [{}],
+      pendingSteps: [{}, {}],
+      blockers: ['RAW_BLOCKER_SHOULD_NOT_LEAK'],
+      activeTaskIds: ['secret-task-id'],
+      trackedTasks: [{ taskId: 'secret-tracked-id' }],
+      nextAction: 'RAW_NEXT_ACTION_SHOULD_NOT_LEAK',
+    });
+    record('finish_goal', {
+      goalId: 'goal-1',
+      status: 'active',
+      completionState: 'pending_native_cleanup',
+      cancelledApprovalIds: ['secret-approval-id'],
+      planStepCount: 2,
+      completedStepCount: 2,
+      pendingStepCount: 0,
+      blockerCount: 1,
+      activeTaskIdCount: 1,
+      trackedTaskCount: 2,
+      summary: 'RAW_SUMMARY_SHOULD_NOT_LEAK',
+    });
+    record('cancel_goal', {
+      goalId: 'goal-1',
+      status: 'cancelled',
+      allTasksStopped: false,
+      allRequestsStopped: true,
+      taskCancellations: [{}, {}],
+      cancelledApprovalIds: ['secret-approval-id'],
+      requestCancellation: { remaining: 3 },
+    });
+    record('reconcile_goals', { apply: true, reason: 'superseded', results: [{}, {}] });
+    record('reconcile_goal_worktrees', {
+      entries: [{ worktreePath: '/secret/worktree' }],
+      removalBlockedCount: 1,
+    });
+    record('list_goals', { goalCount: 2, goals: [{ objective: 'RAW_OBJECTIVE_SHOULD_NOT_LEAK' }] });
+    record('checkpoint_goal', { goalId: 'goal-1', status: 'active' }, true, 'CONFLICT');
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(7);
+    expect(entries[0]?.context).toMatchObject({
+      traceId: TRACE_ID,
+      parentSpanId: PARENT_SPAN_ID,
+      workspaceId: WORKSPACE_ID,
+      goalId: 'goal-1',
+      executionGeneration: 4,
+      toolCallId: 'run_goal-call',
+    });
+    expect(entries[0]?.attributes).toMatchObject({
+      'goal.observation': 'tool_operation',
+      'goal.tool': 'run_goal',
+      'goal.outcome': 'ok',
+      'goal.durationMs': 9,
+      'goal.acquired': true,
+      'goal.admissionRequired': false,
+      'goal.state': 'active',
+      'goal.planSteps': 2,
+      'goal.completedSteps': 1,
+      'goal.pendingSteps': 2,
+      'goal.blockers': 1,
+      'goal.activeTasks': 1,
+      'goal.trackedTasks': 1,
+    });
+    expect(entries[1]?.attributes).toMatchObject({
+      'goal.tool': 'finish_goal',
+      'goal.state': 'active',
+      'goal.completionState': 'pending_native_cleanup',
+      'goal.cancelledApprovals': 1,
+      'goal.planSteps': 2,
+      'goal.completedSteps': 2,
+      'goal.pendingSteps': 0,
+      'goal.blockers': 1,
+      'goal.activeTasks': 1,
+      'goal.trackedTasks': 2,
+    });
+    expect(entries[2]?.attributes).toMatchObject({
+      'goal.tool': 'cancel_goal',
+      'goal.state': 'cancelled',
+      'goal.allTasksStopped': false,
+      'goal.allRequestsStopped': true,
+      'goal.taskCancellations': 2,
+      'goal.cancelledApprovals': 1,
+      'goal.requestsRemaining': 3,
+    });
+    expect(entries[3]?.attributes).toMatchObject({
+      'goal.tool': 'reconcile_goals',
+      'goal.apply': true,
+      'goal.reconcileReason': 'superseded',
+      'goal.results': 2,
+    });
+    expect(entries[4]?.attributes).toMatchObject({
+      'goal.tool': 'reconcile_goal_worktrees',
+      'goal.worktrees': 1,
+      'goal.removalBlocked': 1,
+    });
+    expect(entries[5]?.attributes).toMatchObject({
+      'goal.tool': 'list_goals',
+      'goal.count': 2,
+    });
+    expect(entries[6]?.attributes).toMatchObject({
+      'goal.tool': 'checkpoint_goal',
+      'goal.outcome': 'error',
+      'goal.resultCode': 'CONFLICT',
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_LEASE_TOKEN_SHOULD_NOT_LEAK',
+      'RAW_OBJECTIVE_SHOULD_NOT_LEAK',
+      'RAW_BLOCKER_SHOULD_NOT_LEAK',
+      'RAW_NEXT_ACTION_SHOULD_NOT_LEAK',
+      'RAW_SUMMARY_SHOULD_NOT_LEAK',
+      'secret-task-id',
+      'secret-tracked-id',
+      'secret-approval-id',
+      '/secret/worktree',
+      'exec-1',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed trace ids, non-goal tools and projection failures', () => {
+    const malformed = projection();
+    recordGoalOperationTrace({
+      projection: malformed,
+      toolName: 'run_goal',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { goalId: 'goal-1' },
+    });
+    recordGoalOperationTrace({
+      projection: malformed,
+      toolName: 'git_diff',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'other',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { goalId: 'goal-1' },
+    });
+    expect(malformed.size).toBe(0);
+
+    const broken: TraceProjection = {
+      ...projection(),
+      record(): void { throw new Error('projection failed'); },
+    };
+    expect(() => recordGoalOperationTrace({
+      projection: broken,
+      toolName: 'checkpoint_goal',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { goalId: 'goal-1', status: 'active' },
+    })).not.toThrow();
+  });
+
+  it('records goal tool operations through the tool registry without raw goal content', async () => {
+    const traceProjection = projection();
+    const actor: FileActor = { clientId: 'goal-trace-test', clientName: 'goal-trace-test' };
+    const registry = new ToolRegistry({
+      goals: {
+        async runGoal() {
+          return ok({
+            goalId: 'goal-1',
+            goalKey: 'stable-key',
+            status: 'active',
+            acquired: true,
+            admissionRequired: false,
+            leaseToken: 'RAW_LEASE_TOKEN_SHOULD_NOT_LEAK',
+            leaseExpiresAt: '2026-08-26T00:10:00.000Z',
+            currentPhase: 'RAW_PHASE_SHOULD_NOT_LEAK',
+            plan: { steps: [{}] },
+            completedSteps: [],
+            pendingSteps: [{}],
+            nextAction: 'RAW_NEXT_ACTION_SHOULD_NOT_LEAK',
+            blockers: [],
+            activeTaskIds: [],
+            trackedTasks: [],
+            objective: 'RAW_OBJECTIVE_SHOULD_NOT_LEAK',
+          });
+        },
+        async listGoals() {
+          return err(appError('CONFLICT', 'secret goal path /home/alpha/secret', true));
+        },
+      },
+    } as unknown as McpApplicationServices, actor, { traceProjection });
+
+    const run = await registry.invoke('run_goal', {
+      workspaceId: WORKSPACE_ID,
+      goalKey: 'stable-key',
+      objective: 'RAW_INPUT_OBJECTIVE_SHOULD_NOT_LEAK',
+    }, { traceId: TRACE_ID, traceParent: TRACE_PARENT });
+    expect(run.isError).not.toBe(true);
+    const failedTraceId = '7cf92f3577b34da6a3ce929d0e0e4737';
+    const failed = await registry.invoke('list_goals', {}, {
+      traceId: failedTraceId,
+      traceParent: `00-${failedTraceId}-${PARENT_SPAN_ID}-01`,
+    });
+    expect(failed.isError).toBe(true);
+
+    const runEntries = traceProjection.byTraceId(TRACE_ID);
+    expect(runEntries.find((entry) => entry.attributes?.['goal.tool'] === 'run_goal')?.attributes).toMatchObject({
+      'goal.observation': 'tool_operation',
+      'goal.outcome': 'ok',
+      'goal.acquired': true,
+      'goal.state': 'active',
+      'goal.planSteps': 1,
+      'goal.pendingSteps': 1,
+    });
+    const failedEntries = traceProjection.byTraceId(failedTraceId);
+    expect(failedEntries.find((entry) => entry.attributes?.['goal.tool'] === 'list_goals')?.attributes).toMatchObject({
+      'goal.observation': 'tool_operation',
+      'goal.outcome': 'error',
+      'goal.resultCode': 'CONFLICT',
+    });
+    const serialized = JSON.stringify([...runEntries, ...failedEntries]);
+    for (const raw of [
+      'RAW_LEASE_TOKEN_SHOULD_NOT_LEAK',
+      'RAW_OBJECTIVE_SHOULD_NOT_LEAK',
+      'RAW_INPUT_OBJECTIVE_SHOULD_NOT_LEAK',
+      'RAW_PHASE_SHOULD_NOT_LEAK',
+      'RAW_NEXT_ACTION_SHOULD_NOT_LEAK',
+      'secret goal path',
     ]) expect(serialized).not.toContain(raw);
   });
 });

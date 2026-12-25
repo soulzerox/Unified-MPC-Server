@@ -581,6 +581,175 @@ export function recordGitOperationTrace(options: RecordGitOperationTraceOptions)
   recordSafely(options.projection, context, attributes);
 }
 
+const GOAL_OBSERVATION_TOOLS = new Set([
+  'run_goal',
+  'retry_goal_workspace_admission',
+  'rebase_goal_workspace',
+  'get_goal',
+  'checkpoint_goal',
+  'finish_goal',
+  'cancel_goal',
+  'reconcile_goals',
+  'reconcile_goal_worktrees',
+  'list_goals',
+]);
+const GOAL_STATES = new Set(['active', 'completed', 'failed', 'blocked', 'cancelled']);
+const GOAL_COMPLETION_STATES = new Set(['completed', 'pending_native_cleanup']);
+const GOAL_RECONCILE_REASONS = new Set(['abandoned', 'superseded']);
+const GOAL_ADMISSION_OUTCOMES = new Set(['admitted', 'admission_required']);
+const GOAL_REBASE_OUTCOMES = new Set(['rebased', 'recovery_required']);
+
+/**
+ * Bounded goal tool trace observation (#136, #82).
+ *
+ * Records only the allowlisted tool name, outcome, duration and bounded goal
+ * lifecycle metrics. Objectives, plans, summaries, blockers, evidence, lease
+ * tokens, task ids, approval ids and error messages never enter trace
+ * attributes. Projection failures are swallowed so tracing never blocks goal
+ * work.
+ */
+export interface RecordGoalOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function putAllowedEnum(
+  attributes: Record<string, TraceAttributeValue>,
+  key: string,
+  value: unknown,
+  allowed: ReadonlySet<string>,
+): void {
+  if (typeof value === 'string' && allowed.has(value)) attributes[key] = value;
+}
+
+function putArrayCount(
+  attributes: Record<string, TraceAttributeValue>,
+  key: string,
+  value: unknown,
+): void {
+  if (Array.isArray(value)) attributes[key] = value.length;
+}
+
+function preferredCount(value: unknown, fallback: unknown): unknown {
+  if (typeof value === 'number') return value;
+  return Array.isArray(fallback) ? fallback.length : undefined;
+}
+
+function addGoalSnapshotAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'goal.state', result.status, GOAL_STATES);
+  const plan = isRecord(result.plan) ? result.plan : undefined;
+  putNonNegativeInteger(attributes, 'goal.planSteps', preferredCount(result.planStepCount, plan?.steps));
+  putNonNegativeInteger(attributes, 'goal.completedSteps', preferredCount(result.completedStepCount, result.completedSteps));
+  putNonNegativeInteger(attributes, 'goal.pendingSteps', preferredCount(result.pendingStepCount, result.pendingSteps));
+  putNonNegativeInteger(attributes, 'goal.blockers', preferredCount(result.blockerCount, result.blockers));
+  putNonNegativeInteger(attributes, 'goal.activeTasks', preferredCount(result.activeTaskIdCount, result.activeTaskIds));
+  putNonNegativeInteger(attributes, 'goal.trackedTasks', preferredCount(result.trackedTaskCount, result.trackedTasks));
+}
+
+function addGoalResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  toolName: string,
+  result: Record<string, unknown>,
+): void {
+  if (toolName === 'run_goal') {
+    putBoolean(attributes, 'goal.acquired', result.acquired);
+    putBoolean(attributes, 'goal.admissionRequired', result.admissionRequired);
+    addGoalSnapshotAttributes(attributes, result);
+    return;
+  }
+  if (toolName === 'retry_goal_workspace_admission') {
+    putAllowedEnum(attributes, 'goal.admissionOutcome', result.outcome, GOAL_ADMISSION_OUTCOMES);
+    putBoolean(attributes, 'goal.admissionRequired', result.admissionRequired);
+    return;
+  }
+  if (toolName === 'rebase_goal_workspace') {
+    putAllowedEnum(attributes, 'goal.rebaseOutcome', result.outcome, GOAL_REBASE_OUTCOMES);
+    return;
+  }
+  if (toolName === 'get_goal' || toolName === 'checkpoint_goal') {
+    addGoalSnapshotAttributes(attributes, result);
+    return;
+  }
+  if (toolName === 'finish_goal') {
+    addGoalSnapshotAttributes(attributes, result);
+    putAllowedEnum(attributes, 'goal.completionState', result.completionState, GOAL_COMPLETION_STATES);
+    putArrayCount(attributes, 'goal.cancelledApprovals', result.cancelledApprovalIds);
+    return;
+  }
+  if (toolName === 'cancel_goal') {
+    addGoalSnapshotAttributes(attributes, result);
+    putBoolean(attributes, 'goal.allTasksStopped', result.allTasksStopped);
+    putBoolean(attributes, 'goal.allRequestsStopped', result.allRequestsStopped);
+    putArrayCount(attributes, 'goal.taskCancellations', result.taskCancellations);
+    putArrayCount(attributes, 'goal.cancelledApprovals', result.cancelledApprovalIds);
+    const requestCancellation = isRecord(result.requestCancellation) ? result.requestCancellation : undefined;
+    if (requestCancellation !== undefined) {
+      putNonNegativeInteger(attributes, 'goal.requestsRemaining', requestCancellation.remaining);
+    }
+    return;
+  }
+  if (toolName === 'reconcile_goals') {
+    putBoolean(attributes, 'goal.apply', result.apply);
+    putAllowedEnum(attributes, 'goal.reconcileReason', result.reason, GOAL_RECONCILE_REASONS);
+    putArrayCount(attributes, 'goal.results', result.results);
+    return;
+  }
+  if (toolName === 'reconcile_goal_worktrees') {
+    putArrayCount(attributes, 'goal.worktrees', result.entries);
+    putNonNegativeInteger(attributes, 'goal.removalBlocked', result.removalBlockedCount);
+    return;
+  }
+  if (toolName === 'list_goals') {
+    putNonNegativeInteger(attributes, 'goal.count', preferredCount(result.goalCount, result.goals));
+  }
+}
+
+function boundedResultReference(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length === 0 ? undefined : trimmed.slice(0, 256);
+}
+
+function boundedResultGeneration(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+export function recordGoalOperationTrace(options: RecordGoalOperationTraceOptions): void {
+  if (!GOAL_OBSERVATION_TOOLS.has(options.toolName)) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const resultRecord = isRecord(options.result) ? options.result : undefined;
+  const goalContext = boundedGoalTraceContext(options.goalId, options.executionGeneration);
+  const goalId = goalContext.goalId ?? boundedResultReference(resultRecord?.goalId);
+  const executionGeneration = goalContext.executionGeneration ?? boundedResultGeneration(resultRecord?.executionGeneration);
+  const context: TraceContext = {
+    ...baseContext,
+    ...(goalId === undefined ? {} : { goalId }),
+    ...(executionGeneration === undefined ? {} : { executionGeneration }),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'goal.observation': 'tool_operation',
+    'goal.tool': options.toolName,
+    'goal.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'goal.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'goal.durationMs', options.durationMs);
+  if (resultRecord !== undefined) addGoalResultAttributes(attributes, options.toolName, resultRecord);
+  recordSafely(options.projection, context, attributes);
+}
+
 const POLICY_PROFILES = new Set(['safe', 'balanced', 'full', 'custom']);
 const POLICY_MUTATION_KINDS = new Set(['read', 'execute', 'bounded_write', 'replace', 'delete', 'opaque_mutation']);
 const POLICY_PERMISSION_LEVELS = new Set(['READ', 'WRITE', 'EXECUTE', 'DANGEROUS']);

@@ -3,13 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createTraceProjection, formatOtlpBatch, ok, type TraceProjection } from '@unified-mpc/domain';
+import { appError, createTraceProjection, err, formatOtlpBatch, ok, type TraceProjection } from '@unified-mpc/domain';
 import type { CreateApprovalRequestInput, CreatedApprovalRequest, FileActor } from '@unified-mpc/application';
 import { permissionProfiles, type ApprovalExecutionResult, type PermissionProfile } from '@unified-mpc/permissions';
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordApprovalTrace, recordContributionTrace, recordInvocationTrace, recordPolicyDecisionTrace, recordRuntimeObservation } from './trace-contribution.js';
+import { contributionKindForTool, recordApprovalTrace, recordContributionTrace, recordGitOperationTrace, recordInvocationTrace, recordPolicyDecisionTrace, recordRuntimeObservation } from './trace-contribution.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 const ENTRY_TRACE_ID = '5cf92f3577b34da6a3ce929d0e0e4737';
@@ -758,6 +758,224 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
       'runtime.observedEntries': 20,
     });
     expect(bounded.size).toBe(21);
+  });
+});
+
+describe('Git operation trace observations (#136)', () => {
+  it('records bounded Git result metrics without raw patch, output, or publish bindings', () => {
+    const traceProjection = projection();
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+    ): void => {
+      recordGitOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `${toolName}-call`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-1',
+        executionGeneration: 3,
+        isError,
+        resultCode,
+        durationMs: 12,
+        result,
+      });
+    };
+    record('git', {
+      exitCode: 2,
+      stdout: 'RAW_STDOUT_SHOULD_NOT_LEAK',
+      stderr: 'RAW_STDERR_SHOULD_NOT_LEAK',
+    });
+    record('git_diff', { patch: 'RAW_PATCH_SHOULD_NOT_LEAK', truncated: true });
+    record('git_publish_preflight', {
+      remote: 'secret-remote',
+      branch: 'secret-branch',
+      head: 'a'.repeat(40),
+      defaultBranches: ['main', 'master'],
+      protectedBranch: false,
+      targets: ['https://secret.example/repo'],
+      remoteBranchSha: 'b'.repeat(40),
+      runtime: { ready: true },
+      approval: 'pending',
+    });
+    record('git_publish', {
+      remote: 'secret-remote',
+      branch: 'secret-branch',
+      sha: 'a'.repeat(40),
+      targets: ['file'],
+      approvalId: 'secret-approval-id',
+    });
+    record('git_status', { entries: [] }, true, 'CONFLICT');
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(5);
+    expect(entries[0]?.context).toMatchObject({
+      traceId: TRACE_ID,
+      parentSpanId: PARENT_SPAN_ID,
+      workspaceId: WORKSPACE_ID,
+      goalId: 'goal-1',
+      executionGeneration: 3,
+      toolCallId: 'git-call',
+    });
+    expect(entries[0]?.attributes).toMatchObject({
+      'git.observation': 'tool_operation',
+      'git.tool': 'git',
+      'git.status': 'ok',
+      'git.exitCode': 2,
+      'git.durationMs': 12,
+    });
+    expect(entries[1]?.attributes).toMatchObject({
+      'git.tool': 'git_diff',
+      'git.truncated': true,
+    });
+    expect(entries[2]?.attributes).toMatchObject({
+      'git.tool': 'git_publish_preflight',
+      'git.protectedBranch': false,
+      'git.runtimeReady': true,
+      'git.approvalState': 'pending',
+      'git.defaultBranches': 2,
+      'git.targets': 1,
+      'git.remoteBranchPresent': true,
+    });
+    expect(entries[3]?.attributes).toMatchObject({
+      'git.tool': 'git_publish',
+      'git.targets': 1,
+    });
+    expect(entries[4]?.attributes).toMatchObject({
+      'git.tool': 'git_status',
+      'git.status': 'error',
+      'git.resultCode': 'CONFLICT',
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_STDOUT_SHOULD_NOT_LEAK',
+      'RAW_STDERR_SHOULD_NOT_LEAK',
+      'RAW_PATCH_SHOULD_NOT_LEAK',
+      'secret-remote',
+      'secret-branch',
+      'secret-approval-id',
+      'https://secret.example',
+      'a'.repeat(40),
+      'b'.repeat(40),
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed trace ids, non-Git tools and projection failures', () => {
+    const malformed = projection();
+    recordGitOperationTrace({
+      projection: malformed,
+      toolName: 'git_diff',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { truncated: false },
+    });
+    recordGitOperationTrace({
+      projection: malformed,
+      toolName: 'read_file',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'other',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    expect(malformed.size).toBe(0);
+
+    const broken: TraceProjection = {
+      ...projection(),
+      record(): void { throw new Error('projection failed'); },
+    };
+    expect(() => recordGitOperationTrace({
+      projection: broken,
+      toolName: 'git_publish_preflight',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { targets: ['secret'], approval: 'pending' },
+    })).not.toThrow();
+  });
+
+  it('records Git operations through the tool registry without raw outputs', async () => {
+    const traceProjection = projection();
+    const actor: FileActor = { clientId: 'git-trace-test', clientName: 'git-trace-test' };
+    const registry = new ToolRegistry({
+      git: {
+        async diff() {
+          return ok({ patch: 'RAW_DIFF_PATCH_SHOULD_NOT_LEAK', truncated: true });
+        },
+        async publishPreflight() {
+          return ok({
+            remote: 'secret-remote',
+            branch: 'secret-branch',
+            head: 'c'.repeat(40),
+            defaultBranches: ['main'],
+            protectedBranch: false,
+            targets: ['https://secret.example'],
+            runtime: { ready: true },
+            approval: 'missing',
+          });
+        },
+        async status() {
+          return err(appError('CONFLICT', 'secret path /home/alpha/secret', true));
+        },
+      },
+    } as unknown as McpApplicationServices, actor, { traceProjection });
+
+    const diff = await registry.invoke('git_diff', { workspaceId: WORKSPACE_ID }, {
+      traceId: TRACE_ID,
+      traceParent: TRACE_PARENT,
+    });
+    expect(diff.isError).not.toBe(true);
+    const preflight = await registry.invoke('git_publish_preflight', {
+      workspaceId: WORKSPACE_ID,
+      remote: 'origin',
+      branch: 'goal/publish',
+    }, { traceId: TRACE_ID, traceParent: TRACE_PARENT });
+    expect(preflight.isError).not.toBe(true);
+    const failedTraceId = '6cf92f3577b34da6a3ce929d0e0e4737';
+    const failed = await registry.invoke('git_status', { workspaceId: WORKSPACE_ID }, {
+      traceId: failedTraceId,
+      traceParent: `00-${failedTraceId}-${PARENT_SPAN_ID}-01`,
+    });
+    expect(failed.isError).toBe(true);
+
+    const diffEntries = traceProjection.byTraceId(TRACE_ID);
+    expect(diffEntries.find((entry) => entry.attributes?.['git.tool'] === 'git_diff')?.attributes).toMatchObject({
+      'git.observation': 'tool_operation',
+      'git.status': 'ok',
+      'git.truncated': true,
+    });
+    expect(diffEntries.find((entry) => entry.attributes?.['git.tool'] === 'git_publish_preflight')?.attributes).toMatchObject({
+      'git.observation': 'tool_operation',
+      'git.protectedBranch': false,
+      'git.runtimeReady': true,
+      'git.approvalState': 'missing',
+      'git.defaultBranches': 1,
+      'git.targets': 1,
+    });
+    const failedEntries = traceProjection.byTraceId(failedTraceId);
+    expect(failedEntries.find((entry) => entry.attributes?.['git.tool'] === 'git_status')?.attributes).toMatchObject({
+      'git.observation': 'tool_operation',
+      'git.status': 'error',
+    });
+    const serialized = JSON.stringify([...diffEntries, ...failedEntries]);
+    for (const raw of [
+      'RAW_DIFF_PATCH_SHOULD_NOT_LEAK',
+      'RAW_PATCH_SHOULD_NOT_LEAK',
+      'secret-remote',
+      'secret-branch',
+      'secret path',
+      'https://secret.example',
+      'c'.repeat(40),
+    ]) expect(serialized).not.toContain(raw);
   });
 });
 

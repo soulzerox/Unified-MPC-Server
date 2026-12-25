@@ -489,6 +489,98 @@ export function recordInvocationTrace(options: RecordInvocationTraceOptions): vo
   recordSafely(options.projection, context, attributes);
 }
 
+const GIT_OBSERVATION_TOOLS = new Set([
+  'git_status',
+  'git_diff',
+  'git_log',
+  'git',
+  'git_publish_preflight',
+  'publish_approve',
+  'git_publish',
+]);
+const PUBLISH_APPROVAL_STATES = new Set(['missing', 'pending', 'expired', 'consumed']);
+
+/**
+ * Bounded Git tool trace observation (#136).
+ *
+ * Records only the allowlisted tool name, outcome, duration and bounded result
+ * metrics. Repository paths, remotes, branches, commit ids, stdout/stderr,
+ * patches, approval ids and error messages never enter trace attributes.
+ * Projection failures are swallowed so tracing never blocks Git work.
+ */
+export interface RecordGitOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function addGitResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  toolName: string,
+  result: Record<string, unknown>,
+): void {
+  if (toolName === 'git_status') {
+    if (Array.isArray(result.entries)) attributes['git.entries'] = result.entries.length;
+    return;
+  }
+  if (toolName === 'git_diff') {
+    putBoolean(attributes, 'git.truncated', result.truncated);
+    return;
+  }
+  if (toolName === 'git_log') {
+    if (Array.isArray(result.entries)) attributes['git.entries'] = result.entries.length;
+    putBoolean(attributes, 'git.truncated', result.truncated);
+    return;
+  }
+  if (toolName === 'git') {
+    putNonNegativeInteger(attributes, 'git.exitCode', result.exitCode);
+    return;
+  }
+  if (toolName === 'git_publish_preflight') {
+    putBoolean(attributes, 'git.protectedBranch', result.protectedBranch);
+    const runtime = isRecord(result.runtime) ? result.runtime : undefined;
+    if (runtime !== undefined) putBoolean(attributes, 'git.runtimeReady', runtime.ready);
+    if (typeof result.approval === 'string' && PUBLISH_APPROVAL_STATES.has(result.approval)) {
+      attributes['git.approvalState'] = result.approval;
+    }
+    if (Array.isArray(result.defaultBranches)) attributes['git.defaultBranches'] = result.defaultBranches.length;
+    if (Array.isArray(result.targets)) attributes['git.targets'] = result.targets.length;
+    if (typeof result.remoteBranchSha === 'string') attributes['git.remoteBranchPresent'] = true;
+    else if (result.remoteBranchSha === null) attributes['git.remoteBranchPresent'] = false;
+    return;
+  }
+  if (toolName === 'git_publish' && Array.isArray(result.targets)) {
+    attributes['git.targets'] = result.targets.length;
+  }
+}
+
+export function recordGitOperationTrace(options: RecordGitOperationTraceOptions): void {
+  if (!GIT_OBSERVATION_TOOLS.has(options.toolName)) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'git.observation': 'tool_operation',
+    'git.tool': options.toolName,
+    'git.status': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'git.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'git.durationMs', options.durationMs);
+  if (isRecord(options.result)) addGitResultAttributes(attributes, options.toolName, options.result);
+  recordSafely(options.projection, context, attributes);
+}
+
 const POLICY_PROFILES = new Set(['safe', 'balanced', 'full', 'custom']);
 const POLICY_MUTATION_KINDS = new Set(['read', 'execute', 'bounded_write', 'replace', 'delete', 'opaque_mutation']);
 const POLICY_PERMISSION_LEVELS = new Set(['READ', 'WRITE', 'EXECUTE', 'DANGEROUS']);

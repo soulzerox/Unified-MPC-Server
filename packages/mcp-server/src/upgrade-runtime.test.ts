@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { appError, createTraceProjection, err, ok } from '@unified-mpc/domain';
+import type { TraceProjection } from '@unified-mpc/domain';
 import { CAPABILITY_TASK_OWNER_METADATA_KEY, sanitizedChildEnvironment } from '@unified-mpc/capabilities';
 import type { FileActor } from '@unified-mpc/application';
 import { UpgradeRuntimeService, sanitizedDiagnosticEnvironment } from './upgrade-runtime.js';
@@ -222,6 +223,98 @@ describe('upgrade runtime', () => {
           available: false,
           traceId: null,
           limit: 5,
+          totalMatched: 0,
+          returned: 0,
+          truncated: false,
+          entries: [],
+        },
+      },
+    });
+  });
+
+  it('reports trace inspection unavailable when projection lookups throw', async () => {
+    const traceId = 'c'.repeat(32);
+    const base = createTraceProjection({
+      buffer: { capacity: 8, maxAgeMs: 60_000 },
+      exporter: async () => true,
+    });
+    const throwing = {
+      ...base,
+      snapshot: (): readonly never[] => { throw new Error('snapshot failed'); },
+      byTraceId: (): readonly never[] => { throw new Error('byTraceId failed'); },
+    } as unknown as TraceProjection;
+    const runtime = new UpgradeRuntimeService({ traceProjection: throwing }, actor);
+
+    const snapshotResult = await runtime.execute('telemetry_dashboard', { limit: 3 });
+    expect(snapshotResult).toMatchObject({
+      ok: true,
+      value: {
+        traceInspection: {
+          available: false,
+          traceId: null,
+          limit: 3,
+          totalMatched: 0,
+          returned: 0,
+          truncated: false,
+          entries: [],
+        },
+      },
+    });
+
+    const traceResult = await runtime.execute('telemetry_dashboard', { traceId, limit: 2 });
+    expect(traceResult).toMatchObject({
+      ok: true,
+      value: {
+        traceInspection: {
+          available: false,
+          traceId,
+          limit: 2,
+          totalMatched: 0,
+          returned: 0,
+          truncated: false,
+          entries: [],
+        },
+      },
+    });
+  });
+
+  it('reports trace inspection unavailable when projection returns a non-array', async () => {
+    const traceId = 'd'.repeat(32);
+    const base = createTraceProjection({
+      buffer: { capacity: 8, maxAgeMs: 60_000 },
+      exporter: async () => true,
+    });
+    const malformed = {
+      ...base,
+      snapshot: () => ({ not: 'an array' }),
+      byTraceId: () => null,
+    } as unknown as TraceProjection;
+    const runtime = new UpgradeRuntimeService({ traceProjection: malformed }, actor);
+
+    const snapshotResult = await runtime.execute('telemetry_dashboard', { limit: 4 });
+    expect(snapshotResult).toMatchObject({
+      ok: true,
+      value: {
+        traceInspection: {
+          available: false,
+          traceId: null,
+          limit: 4,
+          totalMatched: 0,
+          returned: 0,
+          truncated: false,
+          entries: [],
+        },
+      },
+    });
+
+    const traceResult = await runtime.execute('telemetry_dashboard', { traceId, limit: 6 });
+    expect(traceResult).toMatchObject({
+      ok: true,
+      value: {
+        traceInspection: {
+          available: false,
+          traceId,
+          limit: 6,
           totalMatched: 0,
           returned: 0,
           truncated: false,

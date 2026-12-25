@@ -298,7 +298,7 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
       services,
       actor,
       traceProjection,
-      requestScope: { sessionId: 'server-trace-session', transport: 'stdio', traceId: TRACE_ID },
+      requestScope: { sessionId: 'server-trace-session', transport: 'stdio' },
       activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: '/tmp/project' }),
     });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -309,6 +309,7 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
       const response = await client.callTool({
         name: 'rag_code_search',
         arguments: { workspaceId: WORKSPACE_ID, query: 'needle' },
+        _meta: { traceparent: TRACE_PARENT },
       });
       expect(response.isError).not.toBe(true);
     } finally {
@@ -318,7 +319,7 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
     const entries = traceProjection.byTraceId(TRACE_ID);
     expect(entries).toHaveLength(2);
     expect(entries[0]).toMatchObject({
-      context: { traceId: TRACE_ID, workspaceId: WORKSPACE_ID },
+      context: { traceId: TRACE_ID, parentSpanId: PARENT_SPAN_ID, workspaceId: WORKSPACE_ID },
       attributes: {
         'contribution.kind': 'rag',
         'contribution.tool': 'rag_code_search',
@@ -328,13 +329,39 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
       },
     });
     expect(entries[1]).toMatchObject({
-      context: { traceId: TRACE_ID, workspaceId: WORKSPACE_ID },
+      context: { traceId: TRACE_ID, parentSpanId: PARENT_SPAN_ID, workspaceId: WORKSPACE_ID },
       attributes: {
         'invocation.observation': 'tool_call',
         'invocation.tool': 'rag_code_search',
         'invocation.status': 'success',
       },
     });
+  });
+
+  it('forwards a bounded traceparent from mcp_call into the child MCP request metadata', async () => {
+    const childCall = vi.fn(async () => ok({ content: [] }));
+    const registry = new ToolRegistry({
+      extensions: { callMcpTool: childCall } as unknown as McpApplicationServices['extensions'],
+    }, { clientId: 'mcp-call-trace-test', clientName: 'mcp-call-trace-test' }, {
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+    });
+
+    await expect(registry.invoke('mcp_call', {
+      server: 'child',
+      tool: 'echo',
+      arguments: { value: 'ok' },
+    }, { traceId: TRACE_ID, traceParent: TRACE_PARENT })).resolves.not.toMatchObject({ isError: true });
+    expect(childCall.mock.calls[0]?.[3]).toEqual({ traceparent: TRACE_PARENT });
+
+    await expect(registry.invoke('mcp_call', {
+      server: 'child',
+      tool: 'echo',
+      arguments: {},
+    }, { traceId: TRACE_ID, traceParent: 'malformed-secret' })).resolves.not.toMatchObject({ isError: true });
+    const derived = childCall.mock.calls[1]?.[3] as { readonly traceparent?: string } | undefined;
+    expect(derived?.traceparent).toMatch(new RegExp(`^00-${TRACE_ID}-[0-9a-f]{16}-01$`));
+    expect(JSON.stringify(childCall.mock.calls)).not.toContain('malformed-secret');
   });
 
   it('generates one valid local trace root for a server invocation without trace headers', async () => {

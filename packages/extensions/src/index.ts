@@ -8,6 +8,7 @@ export type {
   McpServerLaunchConfig,
   McpServerListItem,
   McpToolSummary,
+  McpTraceMetadata,
   ResolvedPolicyEntry,
   RuntimePolicySnapshot,
   SkillContent,

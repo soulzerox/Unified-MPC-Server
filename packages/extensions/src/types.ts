@@ -40,6 +40,11 @@ export interface McpServerLaunchConfig {
   readonly url?: string;
 }
 
+/** Bounded W3C trace metadata carried as MCP request `_meta` on child calls. */
+export interface McpTraceMetadata {
+  readonly traceparent: string;
+}
+
 export interface ExtensionsSettings {
   readonly mode: ExtensionsMode;
   readonly disabledServers: readonly string[];
@@ -163,7 +168,7 @@ export interface ExtensionsService {
     readonly arguments?: Readonly<Record<string, unknown>>;
     readonly descriptorFingerprint?: string;
     readonly catalogFingerprint?: string;
-  }, signal?: AbortSignal, budget?: ResultBudget): Promise<Result<unknown>>;
+  }, signal?: AbortSignal, budget?: ResultBudget, trace?: McpTraceMetadata): Promise<Result<unknown>>;
   /** Remove one canonical Skill from the parent-owned store without touching legacy client copies. */
   removeSkill(input: { readonly name: string }): Promise<Result<PruneSkillResult>>;
   /** Remove one canonical MCP server registration, stopping its live child session and managed source. */

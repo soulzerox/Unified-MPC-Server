@@ -5,6 +5,7 @@ const transportState = vi.hoisted(() => ({
   httpUrls: [] as string[],
   sseUrls: [] as string[],
   requestOptions: [] as Array<Record<string, unknown>>,
+  requestParams: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('@modelcontextprotocol/client', () => {
@@ -25,7 +26,11 @@ vi.mock('@modelcontextprotocol/client', () => {
     async close(): Promise<void> {}
     async listTools(): Promise<{ tools: Array<{ name: string; description: string }> }> { return { tools: [{ name: 'slow', description: 'Slow tool' }] }; }
     async listResources(): Promise<{ resources: never[] }> { return { resources: [] }; }
-    async callTool(_request: unknown, options?: Record<string, unknown>): Promise<unknown> { transportState.requestOptions.push(options ?? {}); return { content: [{ type: 'text', text: 'ok' }] }; }
+    async callTool(request: unknown, options?: Record<string, unknown>): Promise<unknown> {
+      transportState.requestParams.push(request as Record<string, unknown>);
+      transportState.requestOptions.push(options ?? {});
+      return { content: [{ type: 'text', text: 'ok' }] };
+    }
   }
   return { Client, StreamableHTTPClientTransport, SSEClientTransport };
 });
@@ -48,6 +53,7 @@ describe('defaultMcpClientFactory remote transports', () => {
     transportState.httpUrls.length = 0;
     transportState.sseUrls.length = 0;
     transportState.requestOptions.length = 0;
+    transportState.requestParams.length = 0;
   });
 
   it('passes the configured manager timeout to the MCP SDK request', async () => {
@@ -58,6 +64,26 @@ describe('defaultMcpClientFactory remote transports', () => {
       url: 'https://mcp.example.com/rpc',
     } as McpServerLaunchConfig, 'slow', {})).resolves.toMatchObject({ ok: true });
     expect(transportState.requestOptions[0]).toMatchObject({ timeout: 180_000 });
+    expect(transportState.requestParams[0]).not.toHaveProperty('_meta');
+
+    await manager.close();
+  });
+
+  it('forwards a bounded W3C traceparent in child MCP request _meta', async () => {
+    const manager = new McpSessionManager({ clientFactory: defaultMcpClientFactory });
+    const traceparent = `00-${'4'.repeat(32)}-${'0'.repeat(15)}1-01`;
+
+    await expect(manager.call('remote', {
+      type: 'http',
+      url: 'https://mcp.example.com/rpc',
+    } as McpServerLaunchConfig, 'slow', {}, undefined, {}, undefined, undefined, { traceparent })).resolves.toMatchObject({ ok: true });
+    expect(transportState.requestParams[0]).toMatchObject({ _meta: { traceparent } });
+
+    await expect(manager.call('remote', {
+      type: 'http',
+      url: 'https://mcp.example.com/rpc',
+    } as McpServerLaunchConfig, 'slow', {}, undefined, {}, undefined, undefined, { traceparent: 'not-a-traceparent' })).resolves.toMatchObject({ ok: true });
+    expect(transportState.requestParams[1]).not.toHaveProperty('_meta');
 
     await manager.close();
   });

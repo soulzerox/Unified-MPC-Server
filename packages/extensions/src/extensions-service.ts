@@ -18,6 +18,7 @@ import type {
   ExtensionsSettings,
   MandatoryMcpBootstrapResult,
   McpServerListItem,
+  McpTraceMetadata,
   RuntimePolicySnapshot,
   SkillContent,
   SkillSummary,
@@ -260,7 +261,7 @@ export class LocalExtensionsService implements ExtensionsService {
     readonly arguments?: Readonly<Record<string, unknown>>;
     readonly descriptorFingerprint?: string;
     readonly catalogFingerprint?: string;
-  }, signal?: AbortSignal, budget?: ResultBudget): Promise<Result<unknown>> {
+  }, signal?: AbortSignal, budget?: ResultBudget, trace?: McpTraceMetadata): Promise<Result<unknown>> {
     if (isAborted(signal)) return cancelledMcpCall();
     const server = await this.findServer(input.server);
     if (isAborted(signal)) return cancelledMcpCall();
@@ -287,6 +288,8 @@ export class LocalExtensionsService implements ExtensionsService {
       signal,
       expected,
       budget,
+      undefined,
+      trace,
     );
   }
 

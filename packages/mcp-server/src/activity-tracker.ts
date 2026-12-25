@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { TraceProjection } from '@unified-mpc/domain';
+import { parseTraceparent, type TraceProjection } from '@unified-mpc/domain';
 import {
   activityTargetReference,
   redactActivityTargetDetail,
@@ -524,10 +524,34 @@ export function summarizeStructuredResultTarget(value: unknown): string | undefi
 export function readTraceContext(input: unknown): TraceContext {
   if (!isRecord(input)) return {};
   const metadata = isRecord(input.metadata) ? input.metadata : undefined;
-  const traceId = boundedTraceValue(input.trace_id ?? input.traceId ?? metadata?.trace_id ?? metadata?.traceId);
-  const traceParent = boundedTraceValue(input.traceparent ?? input.traceParent ?? metadata?.traceparent ?? metadata?.traceParent);
-  const traceState = boundedTraceValue(input.tracestate ?? input.traceState ?? metadata?.tracestate ?? metadata?.traceState);
-  const baggage = boundedBaggage(input.baggage ?? metadata?.baggage);
+  const requestMeta = isRecord(input._meta) ? input._meta : undefined;
+  const rpcMeta = isRecord(input.mcpReq) && isRecord(input.mcpReq._meta) ? input.mcpReq._meta : undefined;
+  const traceParent = boundedTraceValue(
+    input.traceparent
+    ?? input.traceParent
+    ?? metadata?.traceparent
+    ?? metadata?.traceParent
+    ?? requestMeta?.traceparent
+    ?? rpcMeta?.traceparent,
+  );
+  const explicitTraceId = boundedTraceValue(
+    input.trace_id
+    ?? input.traceId
+    ?? metadata?.trace_id
+    ?? metadata?.traceId
+    ?? requestMeta?.trace_id
+    ?? requestMeta?.traceId
+    ?? rpcMeta?.trace_id
+    ?? rpcMeta?.traceId,
+  );
+  // W3C traceparent carries the trace id; keep server handlers correlated when a
+  // caller supplies only MCP `_meta.traceparent` (SEP-414).
+  const traceId = explicitTraceId ?? (traceParent === undefined ? undefined : parseTraceparent(traceParent)?.traceId);
+  const traceState = boundedTraceValue(
+    input.tracestate ?? input.traceState ?? metadata?.tracestate ?? metadata?.traceState
+    ?? requestMeta?.tracestate ?? rpcMeta?.tracestate,
+  );
+  const baggage = boundedBaggage(input.baggage ?? metadata?.baggage ?? requestMeta?.baggage ?? rpcMeta?.baggage);
   return {
     ...(traceId === undefined ? {} : { traceId }),
     ...(traceParent === undefined ? {} : { traceParent }),

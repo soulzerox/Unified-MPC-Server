@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordApprovalTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordPolicyDecisionTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordApprovalTrace, recordCodexOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordPolicyDecisionTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 const ENTRY_TRACE_ID = '5cf92f3577b34da6a3ce929d0e0e4737';
@@ -18,9 +18,9 @@ const PARENT_SPAN_ID = '00f067aa0ba902b7';
 const TRACE_PARENT = `00-${TRACE_ID}-${PARENT_SPAN_ID}-01`;
 const WORKSPACE_ID = '11111111-1111-4111-8111-111111111111';
 
-function projection(): TraceProjection {
+function projection(capacity = 10): TraceProjection {
   return createTraceProjection({
-    buffer: { capacity: 10 },
+    buffer: { capacity },
     exporter: async () => ({ status: 'empty', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
   });
 }
@@ -2173,5 +2173,155 @@ describe('telemetry_dashboard on-demand OTLP trace export (#136)', () => {
         traceExport: { available: false, status: 'unavailable', spanCount: 0, skippedCount: 0, truncatedCount: 0 },
       },
     });
+  });
+});
+
+describe('Codex sandbox worker trace observations (#136)', () => {
+  it('records bounded Codex tool metrics through the registry without raw handles, paths, instructions, logs, or errors', async () => {
+    const traceProjection = projection(32);
+    const actor: FileActor = { clientId: 'codex-trace-test', clientName: 'codex-trace-test' };
+    const process: Record<string, unknown> = {
+      processId: 'proc-secret',
+      executable: 'codex-secret',
+      args: ['RAW_INSTRUCTION_SHOULD_NOT_LEAK'],
+      cwd: '/secret/path',
+      state: 'exited',
+      startedAt: '2026-08-31T00:00:00.000Z',
+      finishedAt: '2026-08-31T00:00:01.000Z',
+      exitCode: 0,
+      error: 'RAW_ERROR_SHOULD_NOT_LEAK',
+    };
+    const registry = new ToolRegistry({
+      codex: {
+        async status() {
+          return ok({
+            installed: true,
+            executablePath: '/secret/path/codex-secret',
+            version: '9.9.9-secret',
+            capabilities: ['exec', 'sandbox'],
+          });
+        },
+        async list() {
+          return ok([
+            { codexTaskId: 'secret-task', process },
+            { codexTaskId: 'secret-task-2', process: { ...process, state: 'running' } },
+          ]);
+        },
+        async taskStatus(_actor: FileActor, _workspaceId: string, codexTaskId: string) {
+          if (codexTaskId === 'missing') return err(appError('PROCESS_NOT_FOUND', 'RAW_ERROR_SHOULD_NOT_LEAK'));
+          return ok(process);
+        },
+        async taskLogs() {
+          return ok({ entries: [{ sequence: 1, stream: 'stdout', text: 'RAW_LOG_SHOULD_NOT_LEAK' }], truncated: true, nextSequence: 2 });
+        },
+      },
+    } as unknown as McpApplicationServices, actor, { traceProjection, codexToolsEnabled: true });
+
+    expect((await registry.invoke('codex_status', {}, { traceId: TRACE_ID, traceParent: TRACE_PARENT })).isError).not.toBe(true);
+    expect((await registry.invoke('codex_task_list', { workspaceId: WORKSPACE_ID }, { traceId: TRACE_ID, traceParent: TRACE_PARENT })).isError).not.toBe(true);
+    expect((await registry.invoke('codex_task_status', { workspaceId: WORKSPACE_ID, codexTaskId: 'secret-task' }, { traceId: TRACE_ID, traceParent: TRACE_PARENT })).isError).not.toBe(true);
+    expect((await registry.invoke('codex_task_logs', { workspaceId: WORKSPACE_ID, codexTaskId: 'secret-task', tailLines: 5 }, { traceId: TRACE_ID, traceParent: TRACE_PARENT })).isError).not.toBe(true);
+
+    const failedTraceId = '8cf92f3577b34da6a3ce929d0e0e4737';
+    const failed = await registry.invoke('codex_task_status', { workspaceId: WORKSPACE_ID, codexTaskId: 'missing' }, {
+      traceId: failedTraceId,
+      traceParent: `00-${failedTraceId}-${PARENT_SPAN_ID}-01`,
+    });
+    expect(failed.isError).toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries.find((entry) => entry.attributes?.['codex.tool'] === 'codex_status')?.attributes).toMatchObject({
+      'codex.observation': 'tool_operation',
+      'codex.outcome': 'ok',
+      'codex.installed': true,
+      'codex.capabilities': 2,
+    });
+    expect(entries.find((entry) => entry.attributes?.['codex.tool'] === 'codex_task_list')?.attributes).toMatchObject({
+      'codex.observation': 'tool_operation',
+      'codex.outcome': 'ok',
+      'codex.tasks': 2,
+      'codex.running': 1,
+      'codex.terminal': 1,
+    });
+    expect(entries.find((entry) => entry.attributes?.['codex.tool'] === 'codex_task_status')?.attributes).toMatchObject({
+      'codex.observation': 'tool_operation',
+      'codex.outcome': 'ok',
+      'codex.processState': 'exited',
+      'codex.exitCode': 0,
+      'codex.hasError': true,
+    });
+    expect(entries.find((entry) => entry.attributes?.['codex.tool'] === 'codex_task_logs')?.attributes).toMatchObject({
+      'codex.observation': 'tool_operation',
+      'codex.outcome': 'ok',
+      'codex.entries': 1,
+      'codex.truncated': true,
+      'codex.nextSequence': 2,
+    });
+    const failedEntries = traceProjection.byTraceId(failedTraceId);
+    expect(failedEntries.find((entry) => entry.attributes?.['codex.tool'] === 'codex_task_status')?.attributes).toMatchObject({
+      'codex.observation': 'tool_operation',
+      'codex.outcome': 'error',
+      'codex.resultCode': 'PROCESS_NOT_FOUND',
+    });
+    const serialized = JSON.stringify([...entries, ...failedEntries]);
+    for (const raw of [
+      '/secret/path/codex-secret',
+      '9.9.9-secret',
+      'secret-task',
+      'proc-secret',
+      'RAW_INSTRUCTION_SHOULD_NOT_LEAK',
+      'RAW_LOG_SHOULD_NOT_LEAK',
+      'RAW_ERROR_SHOULD_NOT_LEAK',
+      '/secret/path',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('records codex_run handle presence and omits malformed traces or projection failures', () => {
+    const traceProjection = projection();
+    recordCodexOperationTrace({
+      projection: traceProjection,
+      toolName: 'codex_run',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'call-codex-run',
+      workspaceId: WORKSPACE_ID,
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 5,
+      result: { codexTaskId: 'secret-task', processId: 'proc-secret' },
+    });
+    recordCodexOperationTrace({
+      projection: traceProjection,
+      toolName: 'codex_run',
+      traceContext: { traceId: 'not-a-valid-trace' },
+      callId: 'call-invalid',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 5,
+      result: {},
+    });
+    expect(() => recordCodexOperationTrace({
+      projection: {
+        ...traceProjection,
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'codex_stop',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'call-codex-stop',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 5,
+      result: {},
+    })).not.toThrow();
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.attributes).toMatchObject({
+      'codex.observation': 'tool_operation',
+      'codex.tool': 'codex_run',
+      'codex.outcome': 'ok',
+      'codex.taskHandle': true,
+    });
+    expect(JSON.stringify(entries)).not.toContain('secret-task');
+    expect(JSON.stringify(entries)).not.toContain('proc-secret');
   });
 });

@@ -583,6 +583,130 @@ export function recordGitOperationTrace(options: RecordGitOperationTraceOptions)
   recordSafely(options.projection, context, attributes);
 }
 
+const CODEX_OBSERVATION_TOOLS = new Set([
+  'codex_status',
+  'codex_run',
+  'codex_task_list',
+  'codex_task_status',
+  'codex_task_logs',
+  'codex_stop',
+]);
+const CODEX_PROCESS_STATES = new Set([
+  'starting',
+  'running',
+  'exited',
+  'failed',
+  'stopped',
+  'timed_out',
+  'termination_unverified',
+]);
+const CODEX_ACTIVE_PROCESS_STATES = new Set(['starting', 'running']);
+const CODEX_TERMINAL_PROCESS_STATES = new Set([
+  'exited',
+  'failed',
+  'stopped',
+  'timed_out',
+  'termination_unverified',
+]);
+
+/**
+ * Bounded Codex sandbox-worker tool trace observation (#136).
+ *
+ * Records only allowlisted tool names, outcomes, durations and scalar worker
+ * lifecycle metrics. Instructions, executable paths, task/process ids, logs,
+ * errors and raw result fields never enter trace attributes. Projection
+ * failures are swallowed so tracing never blocks Codex work.
+ */
+export interface RecordCodexOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function addCodexResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  toolName: string,
+  result: unknown,
+): void {
+  const resultRecord = isRecord(result) ? result : undefined;
+  if (toolName === 'codex_status' && resultRecord !== undefined) {
+    putBoolean(attributes, 'codex.installed', resultRecord.installed);
+    putArrayCount(attributes, 'codex.capabilities', resultRecord.capabilities);
+    return;
+  }
+  if (toolName === 'codex_run' && resultRecord !== undefined) {
+    putBoolean(
+      attributes,
+      'codex.taskHandle',
+      typeof resultRecord.codexTaskId === 'string' && resultRecord.codexTaskId.length > 0,
+    );
+    return;
+  }
+  if (toolName === 'codex_task_status' && resultRecord !== undefined) {
+    putAllowedEnum(attributes, 'codex.processState', resultRecord.state, CODEX_PROCESS_STATES);
+    putNonNegativeInteger(attributes, 'codex.exitCode', resultRecord.exitCode);
+    putBoolean(attributes, 'codex.hasError', typeof resultRecord.error === 'string' && resultRecord.error.length > 0);
+    return;
+  }
+  if (toolName === 'codex_task_logs' && resultRecord !== undefined) {
+    putArrayCount(attributes, 'codex.entries', resultRecord.entries);
+    putBoolean(attributes, 'codex.truncated', resultRecord.truncated);
+    putNonNegativeInteger(attributes, 'codex.nextSequence', resultRecord.nextSequence);
+    return;
+  }
+  if (toolName === 'codex_task_list') {
+    const items = Array.isArray(result)
+      ? result
+      : resultRecord !== undefined && Array.isArray(resultRecord.value)
+        ? resultRecord.value
+        : resultRecord !== undefined && Array.isArray(resultRecord.items)
+          ? resultRecord.items
+          : resultRecord !== undefined && Array.isArray(resultRecord.tasks)
+            ? resultRecord.tasks
+            : undefined;
+    if (items === undefined) return;
+    let running = 0;
+    let terminal = 0;
+    for (const item of items) {
+      const process = isRecord(item) && isRecord(item.process) ? item.process : undefined;
+      const state = process?.state;
+      if (typeof state !== 'string') continue;
+      if (CODEX_ACTIVE_PROCESS_STATES.has(state)) running += 1;
+      else if (CODEX_TERMINAL_PROCESS_STATES.has(state)) terminal += 1;
+    }
+    attributes['codex.tasks'] = items.length;
+    attributes['codex.running'] = running;
+    attributes['codex.terminal'] = terminal;
+  }
+}
+
+export function recordCodexOperationTrace(options: RecordCodexOperationTraceOptions): void {
+  if (!CODEX_OBSERVATION_TOOLS.has(options.toolName)) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'codex.observation': 'tool_operation',
+    'codex.tool': options.toolName,
+    'codex.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'codex.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'codex.durationMs', options.durationMs);
+  addCodexResultAttributes(attributes, options.toolName, options.result);
+  recordSafely(options.projection, context, attributes);
+}
+
 const GOAL_OBSERVATION_TOOLS = new Set([
   'run_goal',
   'retry_goal_workspace_admission',

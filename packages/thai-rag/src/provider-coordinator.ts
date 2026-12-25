@@ -5,14 +5,16 @@ import { appError, err, isAppErrorCode, ok, type AppError, type AppErrorCode, ty
 import type { PosixProcessIdentityProbe } from '@unified-mpc/process';
 import { resolveThaiRagProviderRoot } from './canonical-workspace.js';
 import {
+  boundedThaiRagTraceMetadata,
   isThaiRagOwnerLockConflict,
   THAI_RAG_FORWARD_HOST_UNREACHABLE_REASON,
   ThaiRagProviderRuntime,
   type ThaiRagProviderDriver,
+  type ThaiRagTraceMetadata,
 } from './provider-runtime.js';
 import type { ThaiRagProviderHealth } from './provider-contract.js';
 
-export type { ThaiRagProviderDriver, ThaiRagProviderDriverHealth } from './provider-runtime.js';
+export type { ThaiRagProviderDriver, ThaiRagProviderDriverHealth, ThaiRagTraceMetadata } from './provider-runtime.js';
 
 export interface ThaiRagProviderCoordinatorOptions {
   readonly dataRoot: string;
@@ -63,7 +65,7 @@ export interface ThaiRagProviderCoordinatorStartResult {
 
 type ProviderRequest =
   | { readonly id: string; readonly method: 'health' }
-  | { readonly id: string; readonly method: 'call'; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly budget?: ResultBudget };
+  | { readonly id: string; readonly method: 'call'; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly budget?: ResultBudget; readonly trace?: ThaiRagTraceMetadata };
 
 type ProviderResponse =
   | { readonly id: string; readonly ok: true; readonly value: unknown }
@@ -171,10 +173,19 @@ export class ThaiRagProviderCoordinator {
     args: Readonly<Record<string, unknown>>,
     signal?: AbortSignal,
     budget?: ResultBudget,
+    trace?: ThaiRagTraceMetadata,
   ): Promise<Result<unknown>> {
-    if (this.role === 'owner') return this.runtime.call(tool, args, signal, budget);
+    const boundedTrace = boundedThaiRagTraceMetadata(trace);
+    if (this.role === 'owner') return this.runtime.call(tool, args, signal, budget, boundedTrace);
     if (this.role === 'follower') {
-      return this.requestFollower({ id: this.requestId(), method: 'call', tool, args, ...(budget === undefined ? {} : { budget }) }, signal);
+      return this.requestFollower({
+        id: this.requestId(),
+        method: 'call',
+        tool,
+        args,
+        ...(budget === undefined ? {} : { budget }),
+        ...(boundedTrace === undefined ? {} : { trace: boundedTrace }),
+      }, signal);
     }
     return err(appError('CONFLICT', 'Thai-RAG provider coordinator is not started', true));
   }
@@ -261,7 +272,7 @@ export class ThaiRagProviderCoordinator {
           ? { id: parsed.value.id, ok: true, value: health.value }
           : failureResponse(parsed.value.id, health.error);
       }
-      const result = await this.runtime.call(parsed.value.tool, parsed.value.args, signal, parsed.value.budget);
+      const result = await this.runtime.call(parsed.value.tool, parsed.value.args, signal, parsed.value.budget, parsed.value.trace);
       return result.ok
         ? { id: parsed.value.id, ok: true, value: result.value }
         : failureResponse(parsed.value.id, result.error);
@@ -449,7 +460,19 @@ function parseRequest(line: string): Result<ProviderRequest> {
     }
     if (value.method === 'health') return ok({ id: value.id, method: 'health' });
     if (value.method === 'call' && typeof value.tool === 'string' && isRecord(value.args)) {
-    return ok({ id: value.id, method: 'call', tool: value.tool, args: value.args, ...(isResultBudget(value.budget) ? { budget: value.budget } : {}) });
+      const trace = boundedThaiRagTraceMetadata(
+        isRecord(value.trace) && typeof value.trace.traceparent === 'string'
+          ? { traceparent: value.trace.traceparent }
+          : undefined,
+      );
+      return ok({
+        id: value.id,
+        method: 'call',
+        tool: value.tool,
+        args: value.args,
+        ...(isResultBudget(value.budget) ? { budget: value.budget } : {}),
+        ...(trace === undefined ? {} : { trace }),
+      });
     }
     return err(appError('INVALID_INPUT', 'Unsupported Thai-RAG provider request'));
   } catch {

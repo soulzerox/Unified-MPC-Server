@@ -1,21 +1,6 @@
 import { z } from 'zod';
-import { createTraceSpanId, formatTraceparent, isTraceId, parseTraceparent } from '@unified-mpc/domain';
-import { defineTool, missingService, type McpToolContext, type McpToolDefinition, type McpToolExecutionContext } from './tool-types.js';
+import { defineTool, missingService, traceMetadataForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 import { mcpCallSchema, mcpDescribeSchema, mcpListSchema, policySnapshotSchema, taskBootstrapSchema } from './schemas.js';
-
-function childTraceMetadata(trace: McpToolExecutionContext['traceContext']): { readonly traceparent: string } | undefined {
-  if (trace === undefined) return undefined;
-  const rawTraceparent = trace.traceParent?.trim();
-  if (rawTraceparent !== undefined && rawTraceparent.length <= 256) {
-    const parsed = parseTraceparent(rawTraceparent);
-    if (parsed !== undefined && (trace.traceId === undefined || trace.traceId === parsed.traceId)) {
-      return { traceparent: rawTraceparent };
-    }
-  }
-  return trace.traceId !== undefined && isTraceId(trace.traceId)
-    ? { traceparent: formatTraceparent(trace.traceId, createTraceSpanId()) }
-    : undefined;
-}
 
 const mcpInstallSchema = z.object({
   name: z.string().min(1),
@@ -124,7 +109,7 @@ export function mcpBridgeTools(context: McpToolContext): McpToolDefinition[] {
           ...(input.arguments === undefined ? {} : { arguments: input.arguments }),
           ...(input.descriptorFingerprint === undefined ? {} : { descriptorFingerprint: input.descriptorFingerprint }),
           ...(input.catalogFingerprint === undefined ? {} : { catalogFingerprint: input.catalogFingerprint }),
-        }, signal, budget, childTraceMetadata(executionContext?.traceContext)),
+        }, signal, budget, traceMetadataForContext(executionContext?.traceContext)),
     }),
   ];
 }

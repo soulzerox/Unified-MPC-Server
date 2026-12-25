@@ -1,6 +1,6 @@
-import { err, ok, type GoalLeaseProof, type InvocationAuthorization, type MergeEvidenceDecision, type MergeReviewOutcome, type MergeVerificationRunOutcome, type RepositoryMergePolicy, type Result, type ResultBudget, type TraceProjection, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
+import { createTraceSpanId, err, formatTraceparent, isTraceId, ok, parseTraceparent, type GoalLeaseProof, type InvocationAuthorization, type MergeEvidenceDecision, type MergeReviewOutcome, type MergeVerificationRunOutcome, type RepositoryMergePolicy, type Result, type ResultBudget, type TraceProjection, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
 import type { CapabilityService, EventLogBackendOptions, ShellHeavyAdmissionPort } from '@unified-mpc/capabilities';
-import type { ExtensionsService, InstallerService } from '@unified-mpc/extensions';
+import type { ExtensionsService, InstallerService, McpTraceMetadata } from '@unified-mpc/extensions';
 import type {
   CanonicalRevisionListReport,
   CanonicalStatusReport,
@@ -176,7 +176,7 @@ export interface ThaiRagProviderPort {
       readonly activeJobs: readonly unknown[];
     };
   }>>;
-  call(tool: string, args: Readonly<Record<string, unknown>>, signal?: AbortSignal, budget?: ResultBudget): Promise<Result<unknown>>;
+  call(tool: string, args: Readonly<Record<string, unknown>>, signal?: AbortSignal, budget?: ResultBudget, trace?: McpTraceMetadata): Promise<Result<unknown>>;
 }
 
 export interface ManagedResourceBindingPort {
@@ -557,6 +557,21 @@ export interface McpToolExecutionContext {
   readonly traceContext?: TraceContext;
 }
 
+/** Derive bounded MCP trace metadata from an invocation's trace context (#136). */
+export function traceMetadataForContext(trace: McpToolExecutionContext['traceContext']): McpTraceMetadata | undefined {
+  if (trace === undefined) return undefined;
+  const rawTraceparent = trace.traceParent?.trim();
+  if (rawTraceparent !== undefined && rawTraceparent.length <= 256) {
+    const parsed = parseTraceparent(rawTraceparent);
+    if (parsed !== undefined && (trace.traceId === undefined || trace.traceId === parsed.traceId)) {
+      return { traceparent: rawTraceparent };
+    }
+  }
+  return trace.traceId !== undefined && isTraceId(trace.traceId)
+    ? { traceparent: formatTraceparent(trace.traceId, createTraceSpanId()) }
+    : undefined;
+}
+
 export interface McpToolDefinition {
   readonly name: string;
   readonly description: string;
@@ -604,11 +619,11 @@ export interface McpToolContext {
   /** Create or append a work-log entity through the canonical parent-owned native working-memory capability. */
   readonly workingMemoryRecord?: (workspaceId: string, name: string, entityType: string, observations: readonly string[], signal: AbortSignal, budget?: ResultBudget) => Promise<Result<unknown>>;
   /** Search parent-owned native Thai-RAG within one canonical workspace. */
-  readonly ragRecall?: (workspaceId: string, query: string, category: string | undefined, limit: number | undefined, signal: AbortSignal, budget?: ResultBudget) => Promise<Result<unknown>>;
+  readonly ragRecall?: (workspaceId: string, query: string, category: string | undefined, limit: number | undefined, signal: AbortSignal, budget?: ResultBudget, trace?: McpTraceMetadata) => Promise<Result<unknown>>;
   /** Persist one bounded long-term memory through the parent-owned native Thai-RAG capability. */
-  readonly ragRemember?: (workspaceId: string, content: string, category: string | undefined, signal: AbortSignal, budget?: ResultBudget) => Promise<Result<unknown>>;
+  readonly ragRemember?: (workspaceId: string, content: string, category: string | undefined, signal: AbortSignal, budget?: ResultBudget, trace?: McpTraceMetadata) => Promise<Result<unknown>>;
   /** Invoke one parent-owned native Thai-RAG operation after canonical workspace validation. */
-  readonly nativeRagCall?: (workspaceId: string, tool: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal, budget?: ResultBudget) => Promise<Result<unknown>>;
+  readonly nativeRagCall?: (workspaceId: string, tool: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal, budget?: ResultBudget, trace?: McpTraceMetadata) => Promise<Result<unknown>>;
 }
 
 export interface ToolConfig<T extends z.ZodType> {

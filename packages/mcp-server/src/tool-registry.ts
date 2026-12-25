@@ -24,6 +24,7 @@ import {
   type WorkspaceSourceEvidenceIdentity,
 } from '@unified-mpc/domain';
 import { classifySecretMaterial } from '@unified-mpc/code-intelligence';
+import type { McpTraceMetadata } from '@unified-mpc/extensions';
 import { z } from 'zod';
 import { WORKSPACE_RESUME_DEFAULT_LIMIT, redactDiagnosticText, sanitizeException, type CreateApprovalRequestInput, type CreatedApprovalRequest, type DiagnosticLogger, type FileActor, type WorkspaceResumeSnapshot } from '@unified-mpc/application';
 import type { ActivityTargetDetail } from '@unified-mpc/audit';
@@ -570,9 +571,9 @@ export class ToolRegistry {
       prepareCodeChange: (workspaceId, filePath, proposedSymbol, runGodkillerSafetyCheck, signal) => this.prepareCodeChange(workspaceId, filePath, proposedSymbol, runGodkillerSafetyCheck, signal, false),
       workingMemorySearch: (workspaceId, query, signal) => this.workingMemorySearch(workspaceId, query, signal),
       workingMemoryRecord: (workspaceId, name, entityType, observations, signal) => this.workingMemoryRecord(workspaceId, name, entityType, observations, signal),
-      ragRecall: (workspaceId, query, category, limit, signal) => this.ragRecall(workspaceId, query, category, limit, signal),
-      ragRemember: (workspaceId, content, category, signal) => this.ragRemember(workspaceId, content, category, signal),
-      nativeRagCall: (workspaceId, tool, args, signal, budget) => this.nativeRagCall(workspaceId, tool, args, signal, budget),
+      ragRecall: (workspaceId, query, category, limit, signal, budget, trace) => this.ragRecall(workspaceId, query, category, limit, signal, budget, trace),
+      ragRemember: (workspaceId, content, category, signal, budget, trace) => this.ragRemember(workspaceId, content, category, signal, budget, trace),
+      nativeRagCall: (workspaceId, tool, args, signal, budget, trace) => this.nativeRagCall(workspaceId, tool, args, signal, budget, trace),
     };
     const contextEngine = new ContextEngine(services, actor, contextEconomy);
     const filePageEngine = new FilePageEngine(services, actor);
@@ -2873,12 +2874,14 @@ export class ToolRegistry {
     category: string | undefined,
     limit: number | undefined,
     signal: AbortSignal,
+    budget?: ResultBudget,
+    trace?: McpTraceMetadata,
   ): Promise<ReturnType<typeof ok> | ReturnType<typeof err>> {
     return this.nativeRagCall(workspaceId, 'recall', {
       query,
       ...(category === undefined ? {} : { category }),
       ...(limit === undefined ? {} : { limit }),
-    }, signal);
+    }, signal, budget, trace);
   }
 
   private async ragRemember(
@@ -2886,11 +2889,13 @@ export class ToolRegistry {
     content: string,
     category: string | undefined,
     signal: AbortSignal,
+    budget?: ResultBudget,
+    trace?: McpTraceMetadata,
   ): Promise<ReturnType<typeof ok> | ReturnType<typeof err>> {
     return this.nativeRagCall(workspaceId, 'remember', {
       content,
       ...(category === undefined ? {} : { category }),
-    }, signal);
+    }, signal, budget, trace);
   }
 
   private async nativeRagCall(
@@ -2899,6 +2904,7 @@ export class ToolRegistry {
     args: Readonly<Record<string, unknown>>,
     signal: AbortSignal,
     budget?: ResultBudget,
+    trace?: McpTraceMetadata,
   ): Promise<ReturnType<typeof ok> | ReturnType<typeof err>> {
     const scope = await this.resolveActiveWorkspaceScope(workspaceId);
     if (scope === null || scope.workspaceId !== workspaceId) {
@@ -2973,7 +2979,9 @@ export class ToolRegistry {
       }
     }
 
-    const result = await thaiRag.call(providerTool, providerArgs, signal, budget);
+    const result = trace === undefined
+      ? await thaiRag.call(providerTool, providerArgs, signal, budget)
+      : await thaiRag.call(providerTool, providerArgs, signal, budget, trace);
     if (!result.ok) {
       return result;
     }

@@ -189,6 +189,66 @@ describe('ThaiRagProviderCoordinator', () => {
     await owner.close();
   });
 
+  it('propagates bounded trace metadata through follower and owner calls', async () => {
+    const dataRoot = await root();
+    const traces: Array<{ readonly traceparent: string } | undefined> = [];
+    const owner = new ThaiRagProviderCoordinator({
+      dataRoot,
+      ownerId: 'owner',
+      providerVersion: '4.61.0',
+      embeddingIndexGeneration: 1,
+      driver: driver({
+        call: async (_tool, _args, _signal, _budget, trace) => {
+          traces.push(trace);
+          return ok({ traced: true });
+        },
+      }),
+    });
+    const follower = new ThaiRagProviderCoordinator({
+      dataRoot,
+      ownerId: 'follower',
+      providerVersion: '4.61.0',
+      embeddingIndexGeneration: 1,
+      driver: driver({ call: async () => { throw new Error('follower driver must not run'); } }),
+    });
+    expect((await owner.start()).ok).toBe(true);
+    expect((await follower.start()).ok).toBe(true);
+
+    const trace = { traceparent: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01` };
+    await follower.call('code_search', { query: 'needle' }, undefined, undefined, trace);
+    await owner.call('code_search', { query: 'needle' }, undefined, undefined, trace);
+    await follower.call('code_search', { query: 'needle' }, undefined, undefined, { traceparent: 'invalid' });
+    await follower.call('code_search', { query: 'needle' }, undefined, undefined, {
+      traceparent: `${trace.traceparent}-${'x'.repeat(300)}`,
+    });
+    // A rogue peer sending malformed trace metadata over the wire must not fail the call.
+    const wireResponse = await new Promise<unknown>((resolve, reject) => {
+      const socket = createConnection(path.join(dataRoot, 'thai-rag', 'provider.sock'));
+      socket.setEncoding('utf8');
+      socket.once('data', (chunk: string) => {
+        socket.destroy();
+        try {
+          resolve(JSON.parse(chunk));
+        } catch (error) {
+          reject(error);
+        }
+      });
+      socket.once('error', reject);
+      socket.write(`${JSON.stringify({
+        id: 'raw-trace',
+        method: 'call',
+        tool: 'code_search',
+        args: { query: 'needle' },
+        trace: { traceparent: '00-invalid' },
+      })}\n`);
+    });
+    expect(wireResponse).toEqual({ id: 'raw-trace', ok: true, value: { traced: true } });
+    expect(traces).toEqual([trace, trace, undefined, undefined, undefined]);
+
+    await follower.close();
+    await owner.close();
+  });
+
   it('forwards the owner error code, recoverability and details to a follower', async () => {
     const dataRoot = await root();
     const terminal = appError('CONFLICT', 'Native Thai-RAG code_index failed: some_future_state', false, {

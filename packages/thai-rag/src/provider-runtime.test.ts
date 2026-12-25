@@ -249,6 +249,32 @@ describe('ThaiRagProviderRuntime', () => {
     expect((await first.stop()).ok).toBe(true);
   });
 
+  it('forwards bounded trace metadata to every provider producer', async () => {
+    const dataRoot = await root();
+    let observedTrace: { readonly traceparent: string } | undefined;
+    const runtime = new ThaiRagProviderRuntime({
+      dataRoot,
+      ownerId: 'http-runtime',
+      providerVersion: '4.61.0',
+      embeddingIndexGeneration: 1,
+      driver: driver({
+        call: async (_tool, _args, _signal, _budget, trace) => {
+          observedTrace = trace;
+          return ok({ traced: true });
+        },
+      }),
+    });
+    expect((await runtime.start()).ok).toBe(true);
+
+    const trace = { traceparent: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01` };
+    await runtime.call('code_search', { query: 'needle' }, undefined, undefined, trace);
+    expect(observedTrace).toEqual(trace);
+
+    await runtime.call('code_search', { query: 'needle' }, undefined, undefined, { traceparent: 'invalid' });
+    expect(observedTrace).toBeUndefined();
+    expect((await runtime.stop()).ok).toBe(true);
+  });
+
   it('passes result budgets to every provider producer', async () => {
     const dataRoot = await root();
     let observedBudget: ResultBudget | undefined;

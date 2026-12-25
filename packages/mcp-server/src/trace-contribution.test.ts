@@ -4,9 +4,10 @@ import { createTraceProjection, ok, type TraceProjection } from '@unified-mpc/do
 import type { FileActor } from '@unified-mpc/application';
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
-import { contributionKindForTool, recordContributionTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordContributionTrace, recordRuntimeObservation } from './trace-contribution.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const ENTRY_TRACE_ID = '5cf92f3577b34da6a3ce929d0e0e4737';
 const PARENT_SPAN_ID = '00f067aa0ba902b7';
 const TRACE_PARENT = `00-${TRACE_ID}-${PARENT_SPAN_ID}-01`;
 const WORKSPACE_ID = '11111111-1111-4111-8111-111111111111';
@@ -192,6 +193,34 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
     });
   });
 
+  it('counts code_query heritage and wrapped context_broker_lineage arrays', () => {
+    const traceProjection = projection();
+    const record = (toolName: string, result: unknown): void => {
+      recordContributionTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID },
+        callId: `${toolName}-call`,
+        isError: false,
+        resultCode: 'SUCCESS',
+        result,
+      });
+    };
+    record('code_query', { heritage: [{ id: 'a' }, { id: 'b' }] });
+    record('context_broker_lineage', { value: [{ refId: 'ev-1' }, { refId: 'ev-2' }, { refId: 'ev-3' }] });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]?.attributes).toMatchObject({
+      'contribution.tool': 'code_query',
+      'contribution.heritage': 2,
+    });
+    expect(entries[1]?.attributes).toMatchObject({
+      'contribution.tool': 'context_broker_lineage',
+      'contribution.valueEntries': 3,
+    });
+  });
+
   it('ignores a traceparent parent span from a different trace id', () => {
     const traceProjection = projection();
     const mismatchedTraceParent = `00-${'1'.repeat(32)}-${PARENT_SPAN_ID}-01`;
@@ -252,5 +281,152 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
         'contribution.truncated': false,
       },
     });
+  });
+});
+
+describe('heavy-job queue runtime observation trace correlation (#136)', () => {
+  function queueRegistry(projectionValue: TraceProjection): ToolRegistry {
+    return new ToolRegistry({
+      heavyJobQueue: {
+        depth: () => 2,
+        listLive: () => [
+          {
+            operationId: 'pre-edit:secret-operation-id',
+            workspaceId: WORKSPACE_ID,
+            jobKind: 'pre_edit_demand',
+            resourceClass: 'context_scan',
+            cost: 3,
+            blocking: true,
+            requestedAt: '2026-12-24T23:00:00.000Z',
+            state: 'queued',
+            position: 2,
+            attempt: 1,
+            heartbeatAt: '2026-12-24T23:00:00.000Z',
+            traceId: ENTRY_TRACE_ID,
+          },
+          {
+            operationId: 'rag:running-operation-id',
+            workspaceId: WORKSPACE_ID,
+            jobKind: 'rag_index',
+            resourceClass: 'rag_indexing',
+            cost: 8,
+            blocking: false,
+            requestedAt: '2026-12-24T22:59:00.000Z',
+            state: 'running',
+            position: 0,
+            attempt: 1,
+            startedAt: '2026-12-24T23:00:05.000Z',
+            heartbeatAt: '2026-12-24T23:00:10.000Z',
+            ownerId: 'secret-owner-id',
+          },
+        ],
+      },
+    } as unknown as McpApplicationServices, { clientId: 'client-1', clientName: 'test' }, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: '/tmp/project' }),
+      traceProjection: projectionValue,
+    });
+  }
+
+  it('records bounded queue and entry metrics without raw identifiers', async () => {
+    const traceProjection = projection();
+    const response = await queueRegistry(traceProjection).invoke('heavy_job_queue_status', {
+      workspaceId: WORKSPACE_ID,
+    }, {
+      traceId: TRACE_ID,
+      traceParent: TRACE_PARENT,
+    });
+    expect(response.isError).not.toBe(true);
+
+    const summary = traceProjection.byTraceId(TRACE_ID);
+    expect(summary).toHaveLength(1);
+    expect(summary[0]).toMatchObject({
+      context: {
+        traceId: TRACE_ID,
+        parentSpanId: PARENT_SPAN_ID,
+        workspaceId: WORKSPACE_ID,
+      },
+      attributes: {
+        'runtime.observation': 'heavy_job_queue_status',
+        'runtime.tool': 'heavy_job_queue_status',
+        'runtime.status': 'ok',
+        'runtime.queueDepth': 2,
+        'runtime.live': 2,
+        'runtime.queued': 1,
+        'runtime.running': 1,
+        'runtime.truncated': false,
+        'runtime.entries': 2,
+        'runtime.observedEntries': 2,
+      },
+    });
+    const entry = traceProjection.byTraceId(ENTRY_TRACE_ID);
+    expect(entry).toHaveLength(1);
+    expect(entry[0]).toMatchObject({
+      context: { traceId: ENTRY_TRACE_ID, workspaceId: WORKSPACE_ID },
+      attributes: {
+        'runtime.observation': 'heavy_job_queue_entry',
+        'runtime.jobState': 'queued',
+        'runtime.position': 2,
+        'runtime.attempt': 1,
+        'runtime.cost': 3,
+        'runtime.blocking': true,
+      },
+    });
+    const serialized = JSON.stringify([...summary, ...entry]);
+    expect(serialized).not.toContain('secret-operation-id');
+    expect(serialized).not.toContain('secret-owner-id');
+    expect(serialized).not.toContain('running-operation-id');
+  });
+
+  it('ignores malformed trace ids, swallows projection failures and bounds entry observations', () => {
+    const malformed = projection();
+    recordRuntimeObservation({
+      projection: malformed,
+      toolName: 'heavy_job_queue_status',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      result: { entries: [{ traceId: 'not-a-trace-id', state: 'queued' }] },
+    });
+    expect(malformed.size).toBe(0);
+
+    const broken: TraceProjection = {
+      ...projection(),
+      record(): void { throw new Error('projection failed'); },
+    };
+    expect(() => recordRuntimeObservation({
+      projection: broken,
+      toolName: 'heavy_job_queue_status',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken-projection',
+      isError: false,
+      resultCode: 'SUCCESS',
+      result: { entries: [] },
+    })).not.toThrow();
+
+    const bounded = createTraceProjection({
+      buffer: { capacity: 30 },
+      exporter: async () => ({ status: 'empty', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+    });
+    const manyEntries = Array.from({ length: 25 }, (_, index) => ({
+      operationId: `op-${index}`,
+      traceId: (index + 1).toString(16).padStart(32, '0'),
+      state: 'queued',
+      position: index + 1,
+    }));
+    recordRuntimeObservation({
+      projection: bounded,
+      toolName: 'heavy_job_queue_status',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'many-entries',
+      isError: false,
+      resultCode: 'SUCCESS',
+      result: { entries: manyEntries },
+    });
+    expect(bounded.byTraceId(TRACE_ID)[0]?.attributes).toMatchObject({
+      'runtime.entries': 25,
+      'runtime.observedEntries': 20,
+    });
+    expect(bounded.size).toBe(21);
   });
 });

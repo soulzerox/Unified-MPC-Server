@@ -59,7 +59,7 @@ import {
   type ToolAvailabilitySnapshot,
 } from '@unified-mpc/shared';
 import { ActivityTracker, describeStructuredResultDetail, summarizeStructuredResultTarget, summarizeToolTarget, type ActivitySink, type TraceContext } from './activity-tracker.js';
-import { recordContributionTrace } from './trace-contribution.js';
+import { recordContributionTrace, recordRuntimeObservation } from './trace-contribution.js';
 import { recordableDeferredHandle, recordableDeferredSettlement, type DeferredHandleRecorder, type DeferredSettlementRecorder } from './deferred-handle-descriptor.js';
 import { ContextEngine } from './context-engine.js';
 import { ContextEconomyRuntime } from './context-economy.js';
@@ -1633,6 +1633,16 @@ export class ToolRegistry {
       const resultCode = response.isError === true ? readErrorCode(response) ?? 'ERROR' : 'SUCCESS';
       if (this.traceProjection !== undefined) {
         recordContributionTrace({
+          projection: this.traceProjection,
+          toolName: name,
+          traceContext,
+          callId,
+          ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
+          isError: response.isError === true,
+          resultCode,
+          result: response.structuredContent,
+        });
+        recordRuntimeObservation({
           projection: this.traceProjection,
           toolName: name,
           traceContext,

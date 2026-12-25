@@ -379,6 +379,13 @@ export function createStdioMcpRuntime(
   });
   const databaseFilename = path.join(dataPath, 'unified-mpc.sqlite');
   const database = new SqliteDatabase(databaseFilename, { backupDirectory: path.join(dataPath, 'backups') });
+  // Local, bounded trace projection (#136). No OTLP endpoint is configured in the
+  // resident host, so export stays explicit and reports failure instead of
+  // silently claiming delivery.
+  const traceProjection = createTraceProjection({
+    buffer: { capacity: 1_000 },
+    exporter: createAsyncOtlpExporter(() => false),
+  });
   const resourceAdmissionController = sharedProcessResourceAdmissionController();
   const managedResourceBindings = new SqliteManagedResourceBindingRepository(database);
   const managedResourceRecovery = new ManagedResourceRecoveryService(
@@ -635,6 +642,7 @@ export function createStdioMcpRuntime(
       onError: (error: unknown): void => {
         thaiRagDiagnostics(`thai-rag capability pressure sweep failed: ${error instanceof Error ? error.message : String(error)}`);
       },
+      traceProjection,
     });
   if (thaiRagCapability !== undefined) {
     thaiRagCapability.start();
@@ -989,6 +997,7 @@ export function createStdioMcpRuntime(
     workspaceRoots: async (): Promise<readonly string[]> =>
       ((await workspaceRepository.listAll?.()) ?? (await workspaceRepository.list()))
         .map((workspace) => workspace.realRootPath),
+    traceProjection,
   });
   const mergeVerificationRun = createMergeVerificationRunPort({
     github: githubApi,
@@ -1776,13 +1785,6 @@ export function createStdioMcpRuntime(
       );
     }
   };
-  // Local, bounded trace projection (#136). No OTLP endpoint is configured in the
-  // resident host, so export stays explicit and reports failure instead of
-  // silently claiming delivery.
-  const traceProjection = createTraceProjection({
-    buffer: { capacity: 1_000 },
-    exporter: createAsyncOtlpExporter(() => false),
-  });
   const activityTracker = new ActivityTracker({
     async record(event: ActivitySinkEvent): Promise<void> {
       // Publish starts before slower durable evidence so updater quiet-time

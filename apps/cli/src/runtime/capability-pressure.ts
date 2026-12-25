@@ -13,7 +13,7 @@ import {
   type ResolveWorkerCwd,
   type WorkerPipes,
 } from '@unified-mpc/capabilities';
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { appError, err, ok, type Result, type TraceProjection } from '@unified-mpc/domain';
 import { ProcessManagerMcpClientFactory, type McpClientFactory } from '@unified-mpc/extensions';
 import { ProcessMemoryPressureProbe, type ResourcePressureProbe } from '@unified-mpc/workspace';
 
@@ -267,6 +267,8 @@ export interface ThaiRagCapabilityRuntimeOptions {
   readonly ownsLeasedWorker?: (id: string) => boolean;
   /** Injected only so a test can avoid spawning a real child. */
   readonly processManager?: CapabilityProcessPort;
+  /** Optional bounded trace projection for capability lifecycle observations (#136). */
+  readonly traceProjection?: TraceProjection;
 }
 
 /**
@@ -343,6 +345,7 @@ export async function createThaiRagCapabilityRuntime(
       holder.supervisor?.start(manifest, traceId) ?? Promise.resolve(ok(undefined)),
     stop: (manifest: CapabilityManifest, traceId?: string): Promise<Result<void>> =>
       holder.supervisor?.stop(manifest, traceId) ?? Promise.resolve(ok(undefined)),
+    ...(options.traceProjection === undefined ? {} : { traceProjection: options.traceProjection }),
   });
   const supervisor = new CapabilitySupervisor({
     lifecycle: registry,

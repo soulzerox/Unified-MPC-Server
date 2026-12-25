@@ -1,4 +1,4 @@
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { appError, createTraceProjection, err, ok, type Result, type TraceProjection } from '@unified-mpc/domain';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -716,5 +716,74 @@ describe('capability lifecycle trace correlation (#136)', () => {
     expect(registry.transitions('a').at(-1)?.traceId).toBe(traceId);
     expect(registry.complete('b', 0, { traceId }).ok).toBe(true);
     expect(registry.transitions('b').at(-1)).toMatchObject({ to: 'COLD', traceId });
+  });
+
+  function projection(): TraceProjection {
+    return createTraceProjection({
+      buffer: { capacity: 20 },
+      exporter: async () => ({ status: 'empty', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+    });
+  }
+
+  it('records bounded lifecycle observations under the transition trace id', async () => {
+    const traceProjection = projection();
+    const registry = new CapabilityRegistry({ traceProjection });
+    await registry.register({ id: 'a', provides: ['t'] });
+    const lease = await registry.acquire('a', { traceId });
+    if (!lease.ok) throw new Error('expected a lease');
+    lease.value.release();
+
+    const entries = traceProjection.byTraceId(traceId);
+    expect(entries.map((entry) => entry.attributes?.['capability.event'])).toEqual(['start', 'started', 'idle_reclaim']);
+    expect(entries[0]).toMatchObject({
+      context: { traceId, capabilityId: 'a' },
+      attributes: {
+        'capability.observation': 'lifecycle_transition',
+        'capability.from': 'COLD',
+        'capability.to': 'STARTING',
+      },
+    });
+    expect(entries[1]?.attributes).toMatchObject({ 'capability.from': 'STARTING', 'capability.to': 'ACTIVE' });
+    expect(entries[2]?.attributes).toMatchObject({ 'capability.from': 'ACTIVE', 'capability.to': 'WARM_IDLE' });
+  });
+
+  it('never copies raw hook error text into lifecycle observations', async () => {
+    const traceProjection = projection();
+    const registry = new CapabilityRegistry({
+      traceProjection,
+      start: (): Result<void> => err(appError('INTERNAL_ERROR', 'worker failed at /secret/path/token', true)),
+    });
+    await registry.register({ id: 'a', provides: ['t'] });
+
+    expect((await registry.acquire('a', { traceId })).ok).toBe(false);
+    const entries = traceProjection.byTraceId(traceId);
+    expect(entries.at(-1)?.attributes).toMatchObject({
+      'capability.event': 'startup_failed',
+      'capability.from': 'STARTING',
+      'capability.to': 'FAILED',
+    });
+    expect(JSON.stringify(entries)).not.toContain('/secret/path/token');
+  });
+
+  it('swallows projection failures and ignores malformed trace ids', async () => {
+    const broken = projection();
+    const registry = new CapabilityRegistry({
+      traceProjection: { ...broken, record(): void { throw new Error('projection failed'); } },
+    });
+    await registry.register({ id: 'a', provides: ['t'] });
+
+    const lease = await registry.acquire('a', { traceId: 'not-a-trace-id' });
+    if (!lease.ok) throw new Error('expected a lease');
+    expect(lease.value.release().ok).toBe(true);
+    expect(broken.size).toBe(0);
+
+    const noisy = projection();
+    const healthy = new CapabilityRegistry({
+      traceProjection: { ...noisy, record(): void { throw new Error('projection failed'); } },
+    });
+    await healthy.register({ id: 'b', provides: ['t'] });
+    const healthyLease = await healthy.acquire('b', { traceId });
+    expect(healthyLease.ok).toBe(true);
+    if (healthyLease.ok) expect(healthyLease.value.release().ok).toBe(true);
   });
 });

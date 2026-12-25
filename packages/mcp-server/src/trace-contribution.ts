@@ -17,6 +17,8 @@ import {
  * swallowed so trace projection can never block core tool work.
  */
 
+import type { ResourceAdmissionDecision } from '@unified-mpc/workspace';
+
 export type ContributionKind = 'rag' | 'context' | 'code_evidence';
 
 const CONTEXT_CONTRIBUTION_TOOLS = new Set([
@@ -892,6 +894,91 @@ export function recordApprovalTrace(options: RecordApprovalTraceOptions): void {
   }
   if (options.refusalReason !== undefined && APPROVAL_REFUSAL_REASONS.has(options.refusalReason)) {
     attributes['approval.refusalReason'] = options.refusalReason;
+  }
+  recordSafely(options.projection, context, attributes);
+}
+
+const RESOURCE_ADMISSION_CLASSES = new Set([
+  'dependency_bootstrap',
+  'context_scan',
+  'child_mcp_call',
+  'lsp_process',
+  'rag_indexing',
+  'goal_process',
+  'delegated_agent',
+  'verification_heavy',
+]);
+const RESOURCE_ADMISSION_CODES = new Set(['RESOURCE_PRESSURE', 'INVALID_INPUT']);
+const RESOURCE_ADMISSION_REJECTION_REASONS = new Set([
+  'invalid_request',
+  'duplicate_operation',
+  'memory_pressure',
+  'global_cost_exhausted',
+  'workspace_cost_exhausted',
+  'session_cost_exhausted',
+  'resource_class_cost_exhausted',
+  'heavy_capacity_exhausted',
+  'operation_limit_exhausted',
+]);
+const RESOURCE_PRESSURE_STATES = new Set(['normal', 'elevated', 'critical']);
+
+/**
+ * Bounded resource admission decision trace observation (#136, #145).
+ *
+ * Records only the allowlisted resource class, outcome/rejection reason and
+ * bounded snapshot scalars. Operation ids, session/workspace ownership,
+ * request inputs and error messages never enter trace attributes. Projection
+ * failures are swallowed so admission tracing never blocks tool work.
+ */
+export interface RecordResourceAdmissionTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly durationMs: number;
+  readonly decision: ResourceAdmissionDecision;
+}
+
+export function recordResourceAdmissionTrace(options: RecordResourceAdmissionTraceOptions): void {
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const decision = options.decision;
+  const attributes: Record<string, TraceAttributeValue> = {
+    'resource.observation': 'admission_decision',
+    'resource.tool': safeToolName(options.toolName),
+    'resource.outcome': decision.admitted ? 'admitted' : 'rejected',
+  };
+  putNonNegativeInteger(attributes, 'resource.durationMs', options.durationMs);
+  if (decision.admitted) {
+    putAllowedEnum(attributes, 'resource.class', decision.lease.resourceClass, RESOURCE_ADMISSION_CLASSES);
+    putNonNegativeInteger(attributes, 'resource.cost', decision.lease.cost);
+  } else {
+    putAllowedEnum(attributes, 'resource.code', decision.code, RESOURCE_ADMISSION_CODES);
+    putAllowedEnum(attributes, 'resource.reason', decision.reason, RESOURCE_ADMISSION_REJECTION_REASONS);
+    putNonNegativeInteger(attributes, 'resource.cost', decision.requestedCost);
+    putBoolean(attributes, 'resource.retryable', decision.retryable);
+  }
+  const snapshot = isRecord(decision.snapshot) ? decision.snapshot : undefined;
+  if (snapshot !== undefined) {
+    for (const key of [
+      'activeCost',
+      'activeOperations',
+      'activeHeavyOperations',
+      'maxHeavyOperations',
+      'effectiveMaxHeavyOperations',
+      'effectiveGlobalCost',
+      'rejected',
+    ] as const) {
+      putNonNegativeInteger(attributes, `resource.${key}`, snapshot[key]);
+    }
+    putAllowedEnum(attributes, 'resource.pressureState', snapshot.pressureState, RESOURCE_PRESSURE_STATES);
   }
   recordSafely(options.projection, context, attributes);
 }

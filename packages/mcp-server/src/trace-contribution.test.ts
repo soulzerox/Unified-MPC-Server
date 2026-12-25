@@ -747,3 +747,66 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
     expect(bounded.size).toBe(21);
   });
 });
+
+describe('telemetry_dashboard on-demand OTLP trace export (#136)', () => {
+  it('flushes the bounded trace projection only on explicit exportTrace', async () => {
+    const batches: unknown[] = [];
+    const traceProjection = createTraceProjection({
+      buffer: { capacity: 10 },
+      exporter: async () => {
+        batches.push(batches.length + 1);
+        return { status: 'delivered' as const, spanCount: 1, skippedCount: 0, truncatedCount: 0 };
+      },
+    });
+    traceProjection.record({ context: { traceId: TRACE_ID, spanId: PARENT_SPAN_ID }, timestampMs: 1_700_000_000_000 });
+    const registry = new ToolRegistry({ traceProjection } as unknown as McpApplicationServices, { clientId: 'client-1', clientName: 'test' });
+
+    const exported = await registry.invoke('telemetry_dashboard', { exportTrace: true });
+    expect(exported.isError).not.toBe(true);
+    expect(exported.structuredContent).toMatchObject({
+      traceExport: { available: true, status: 'delivered', spanCount: 1, skippedCount: 0, truncatedCount: 0 },
+    });
+    expect(batches).toHaveLength(1);
+
+    const skippedProjection = createTraceProjection({
+      buffer: { capacity: 10 },
+      exporter: async () => {
+        batches.push(batches.length + 1);
+        return { status: 'delivered' as const, spanCount: 1, skippedCount: 0, truncatedCount: 0 };
+      },
+    });
+    skippedProjection.record({ context: { traceId: TRACE_ID, spanId: PARENT_SPAN_ID }, timestampMs: 1_700_000_000_000 });
+    const skippedRegistry = new ToolRegistry({ traceProjection: skippedProjection } as unknown as McpApplicationServices, { clientId: 'client-1', clientName: 'test' });
+    const skipped = await skippedRegistry.invoke('telemetry_dashboard', { exportTrace: false });
+    expect(skipped.isError).not.toBe(true);
+    expect(skipped.structuredContent).not.toHaveProperty('traceExport');
+    expect(batches).toHaveLength(1);
+
+    const invalid = await skippedRegistry.invoke('telemetry_dashboard', { exportTrace: 'yes' });
+    expect(invalid.isError).toBe(true);
+  });
+
+  it('reports exporter failure and projection absence without blocking the dashboard', async () => {
+    const base = createTraceProjection({
+      buffer: { capacity: 10 },
+      exporter: async () => ({ status: 'empty' as const, spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+    });
+    const throwing: TraceProjection = {
+      ...base,
+      async flush() { throw new Error('collector unreachable'); },
+    };
+    const registry = new ToolRegistry({ traceProjection: throwing } as unknown as McpApplicationServices, { clientId: 'client-1', clientName: 'test' });
+    const failed = await registry.invoke('telemetry_dashboard', { exportTrace: true });
+    expect(failed.isError).not.toBe(true);
+    expect(failed.structuredContent).toMatchObject({
+      traceExport: { available: true, status: 'failed', spanCount: 0, skippedCount: 0, truncatedCount: 0 },
+    });
+
+    const absentRegistry = new ToolRegistry({}, { clientId: 'client-1', clientName: 'test' });
+    const absent = await absentRegistry.invoke('telemetry_dashboard', { exportTrace: true });
+    expect(absent.isError).not.toBe(true);
+    expect(absent.structuredContent).toMatchObject({
+      traceExport: { available: false, status: 'unavailable', spanCount: 0, skippedCount: 0, truncatedCount: 0 },
+    });
+  });
+});

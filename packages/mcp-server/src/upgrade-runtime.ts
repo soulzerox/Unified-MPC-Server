@@ -1059,6 +1059,9 @@ export class UpgradeRuntimeService {
   }
 
   private async telemetryDashboard(input: Record<string, unknown> = {}): Promise<Result<unknown>> {
+    if (input.exportTrace !== undefined && typeof input.exportTrace !== 'boolean') {
+      return err(appError('INVALID_INPUT', 'telemetry_dashboard exportTrace must be a boolean'));
+    }
     let traceInspection: Record<string, unknown> | undefined;
     if (input.traceId !== undefined || input.limit !== undefined) {
       let traceId: string | undefined;
@@ -1097,6 +1100,38 @@ export class UpgradeRuntimeService {
           truncated: matched.length > entries.length,
           entries,
         };
+      }
+    }
+    let traceExport: Record<string, unknown> | undefined;
+    if (input.exportTrace === true) {
+      const projection = this.services.traceProjection;
+      if (projection === undefined) {
+        traceExport = {
+          available: false,
+          status: 'unavailable',
+          spanCount: 0,
+          skippedCount: 0,
+          truncatedCount: 0,
+        };
+      } else {
+        try {
+          const exported = await projection.flush();
+          traceExport = {
+            available: true,
+            status: exported.status,
+            spanCount: exported.spanCount,
+            skippedCount: exported.skippedCount,
+            truncatedCount: exported.truncatedCount,
+          };
+        } catch {
+          traceExport = {
+            available: true,
+            status: 'failed',
+            spanCount: 0,
+            skippedCount: 0,
+            truncatedCount: 0,
+          };
+        }
       }
     }
     const contextEconomy = this.contextEconomy.snapshot();
@@ -1160,6 +1195,7 @@ export class UpgradeRuntimeService {
         filesDelivered: contextEconomy.filesDelivered,
         contextEconomy,
         ...(traceInspection === undefined ? {} : { traceInspection }),
+        ...(traceExport === undefined ? {} : { traceExport }),
       });
     }
     const filePath = this.activityLogPath();
@@ -1172,6 +1208,7 @@ export class UpgradeRuntimeService {
         filesScanned: contextEconomy.filesDiscovered, filesDelivered: contextEconomy.filesDelivered,
         contextEconomy,
         ...(traceInspection === undefined ? {} : { traceInspection }),
+        ...(traceExport === undefined ? {} : { traceExport }),
       });
     }
     let lines: readonly string[] = [];
@@ -1205,6 +1242,7 @@ export class UpgradeRuntimeService {
       filesScanned: contextEconomy.filesDiscovered, filesDelivered: contextEconomy.filesDelivered,
       contextEconomy,
       ...(traceInspection === undefined ? {} : { traceInspection }),
+      ...(traceExport === undefined ? {} : { traceExport }),
     });
   }
 

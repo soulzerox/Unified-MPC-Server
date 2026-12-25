@@ -89,10 +89,12 @@ function sweepPort(
   readonly calls: { tier: PressureTier; snapshot: readonly EvictionCandidate[] }[];
   readonly pendingCalls: { tier: PressureTier; snapshot: readonly EvictionCandidate[] }[];
   readonly sweeps: number[];
+  readonly sweepTraceIds: Array<string | undefined>;
+  readonly reclaimTraceIds: Array<string | undefined>;
   readonly registry: {
     snapshot: () => readonly EvictionCandidate[];
-    reclaim: (id: string) => Promise<Result<void>>;
-    sweep: () => Promise<void>;
+    reclaim: (id: string, options?: { readonly traceId?: string }) => Promise<Result<void>>;
+    sweep: (options?: { readonly traceId?: string }) => Promise<void>;
   };
   readonly supervisor: {
     evictionPlan: (tier: PressureTier, snapshot: readonly EvictionCandidate[]) => readonly string[];
@@ -102,14 +104,22 @@ function sweepPort(
   const calls: { tier: PressureTier; snapshot: readonly EvictionCandidate[] }[] = [];
   const pendingCalls: { tier: PressureTier; snapshot: readonly EvictionCandidate[] }[] = [];
   const sweeps: number[] = [];
+  const sweepTraceIds: Array<string | undefined> = [];
+  const reclaimTraceIds: Array<string | undefined> = [];
   return {
     calls,
     pendingCalls,
     sweeps,
+    sweepTraceIds,
+    reclaimTraceIds,
     registry: {
       snapshot: (): readonly EvictionCandidate[] => [candidate],
-      reclaim,
-      sweep: async (): Promise<void> => {
+      reclaim: async (id: string, options?: { readonly traceId?: string }): Promise<Result<void>> => {
+        reclaimTraceIds.push(options?.traceId);
+        return reclaim(id);
+      },
+      sweep: async (options?: { readonly traceId?: string }): Promise<void> => {
+        sweepTraceIds.push(options?.traceId);
         sweeps.push(Date.now());
       },
     },
@@ -155,6 +165,22 @@ describe('capability pressure driver', () => {
     expect(port.sweeps).toHaveLength(1);
     expect(port.calls).toEqual([]);
     expect(reclaimed).toEqual([]);
+  });
+
+  it('correlates one tick sweep and its pressure reclaims under one local trace root', async () => {
+    const port = sweepPort([THAI_RAG_WORKER_ID], async () => ok(undefined));
+    const driver = createCapabilityPressureDriver({ ...port, probe: probeReturning('elevated') });
+
+    await driver.tick();
+    await driver.tick();
+
+    expect(port.sweepTraceIds).toHaveLength(2);
+    expect(port.reclaimTraceIds).toEqual(port.sweepTraceIds);
+    for (const traceId of port.sweepTraceIds) {
+      expect(traceId).toMatch(/^[0-9a-f]{32}$/);
+      expect(traceId).not.toBe('0'.repeat(32));
+    }
+    expect(port.sweepTraceIds[0]).not.toBe(port.sweepTraceIds[1]);
   });
 
   it('plans and reclaims at the sampled tier', async () => {

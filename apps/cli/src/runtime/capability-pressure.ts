@@ -4,6 +4,7 @@ import {
   CapabilityRegistry,
   CapabilitySupervisor,
   type CapabilityLease,
+  type CapabilityLifecycleOptions,
   type CapabilityManifest,
   type CapabilityManifestInput,
   type CapabilityProcessPort,
@@ -13,7 +14,7 @@ import {
   type ResolveWorkerCwd,
   type WorkerPipes,
 } from '@unified-mpc/capabilities';
-import { appError, err, ok, type Result, type TraceProjection } from '@unified-mpc/domain';
+import { appError, createTraceId, err, ok, type Result, type TraceProjection } from '@unified-mpc/domain';
 import { ProcessManagerMcpClientFactory, type McpClientFactory } from '@unified-mpc/extensions';
 import { ProcessMemoryPressureProbe, type ResourcePressureProbe } from '@unified-mpc/workspace';
 
@@ -64,9 +65,9 @@ export const CAPABILITY_PRESSURE_INTERVAL_MS = 30_000;
 export interface CapabilityPressureSweepPort {
   readonly registry: {
     snapshot(): readonly EvictionCandidate[];
-    reclaim(id: string): Promise<Result<void>>;
+    reclaim(id: string, options?: CapabilityLifecycleOptions): Promise<Result<void>>;
     /** Stops warm workers whose idle TTL elapsed; time-based, not pressure-based. */
-    sweep(): Promise<void>;
+    sweep(options?: CapabilityLifecycleOptions): Promise<void>;
     /**
      * The stop a `reclaim` left waiting on a lease. Optional: a port that cannot
      * report it is never nudged, which is the pre-phase-4 behaviour.
@@ -131,11 +132,14 @@ export function createCapabilityPressureDriver(options: CapabilityPressureDriver
     if (sweeping) return;
     sweeping = true;
     try {
+      // One local trace root per sweep correlates every lifecycle stop this tick
+      // causes (idle TTL and pressure reclaim) without requiring a collector.
+      const traceId = createTraceId();
       // An idle TTL is time, not a symptom: a released worker must not wait for
       // memory pressure to be reclaimed, or a warm 5-minute provider stays up for
       // as long as the host is healthy. The registry owns that rule (`sweep`),
       // skipping leased and non-recyclable ids itself.
-      await options.registry.sweep();
+      await options.registry.sweep({ traceId });
       const tier = probe.sample().state;
       if (tier === 'normal') return;
       const snapshot = options.registry.snapshot();
@@ -154,7 +158,7 @@ export function createCapabilityPressureDriver(options: CapabilityPressureDriver
       }
       const blocked: string[] = [];
       for (const id of plan) {
-        const reclaimed = await options.registry.reclaim(id);
+        const reclaimed = await options.registry.reclaim(id, { traceId });
         if (!reclaimed.ok) {
           report(reclaimed.error);
           continue;

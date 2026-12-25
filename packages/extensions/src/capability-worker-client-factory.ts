@@ -1,9 +1,9 @@
 import { Client, type JSONRPCMessage, type Transport } from '@modelcontextprotocol/client';
-import type { Result } from '@unified-mpc/domain';
+import { parseTraceparent, type Result } from '@unified-mpc/domain';
 import type { Readable, Writable } from 'node:stream';
-import { mcpClientSession } from './mcp-session-manager.js';
+import { boundedTraceMetadata, mcpClientSession } from './mcp-session-manager.js';
 import type { McpClientFactory, McpClientSession } from './mcp-session-manager.js';
-import type { McpServerLaunchConfig } from './types.js';
+import type { McpServerLaunchConfig, McpTraceMetadata } from './types.js';
 
 /** The child's own pipes, as the supervisor holds them. */
 export interface CapabilityWorkerPipes {
@@ -18,7 +18,7 @@ export interface CapabilityWorkerPipes {
  * supervisor.
  */
 export interface CapabilityWorkerSource {
-  acquire(id: string): Promise<Result<{ readonly release: () => Result<void> }>>;
+  acquire(id: string, traceId?: string): Promise<Result<{ readonly release: () => Result<void> }>>;
   pipes(id: string): CapabilityWorkerPipes | undefined;
 }
 
@@ -140,7 +140,7 @@ export class ProcessManagerMcpClientFactory implements McpClientFactory {
 
   public constructor(private readonly options: ProcessManagerMcpClientFactoryOptions) {}
 
-  public async connect(config: McpServerLaunchConfig, signal?: AbortSignal): Promise<McpClientSession> {
+  public async connect(config: McpServerLaunchConfig, signal?: AbortSignal, trace?: McpTraceMetadata): Promise<McpClientSession> {
     const { manifestId, launch } = this.options;
     if (config.type !== undefined && config.type !== 'stdio') {
       throw new Error(`capability ${manifestId} is a supervised process and cannot serve a ${config.type} transport`);
@@ -155,7 +155,9 @@ export class ProcessManagerMcpClientFactory implements McpClientFactory {
     }
     this.connected = true;
 
-    const lease = await this.options.source.acquire(manifestId);
+    const traceparent = boundedTraceMetadata(trace)?.traceparent;
+    const traceId = traceparent === undefined ? undefined : parseTraceparent(traceparent)?.traceId;
+    const lease = await this.options.source.acquire(manifestId, traceId);
     if (!lease.ok) {
       this.connected = false;
       throw new Error(`capability ${manifestId} refused the lease: ${lease.error.message}`);

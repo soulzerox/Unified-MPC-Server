@@ -14,7 +14,7 @@ import {
   type ResolveWorkerCwd,
   type WorkerPipes,
 } from '@unified-mpc/capabilities';
-import { appError, createTraceId, err, ok, type Result, type TraceProjection } from '@unified-mpc/domain';
+import { appError, createTraceId, err, isTraceId, ok, type Result, type TraceProjection } from '@unified-mpc/domain';
 import { ProcessManagerMcpClientFactory, type McpClientFactory } from '@unified-mpc/extensions';
 import { ProcessMemoryPressureProbe, type ResourcePressureProbe } from '@unified-mpc/workspace';
 
@@ -308,12 +308,12 @@ export function wireThaiRagCapability(options: ThaiRagCapabilityRuntimeOptions):
   const ready = createThaiRagCapabilityRuntime(options);
   let started = false;
   const factory: McpClientFactory = {
-    connect: async (config, signal) => {
+    connect: async (config, signal, trace) => {
       const runtime = await ready;
       if (!runtime.ok) {
         throw new Error(`capability ${THAI_RAG_WORKER_ID} is unavailable: ${runtime.error.message}`);
       }
-      return runtime.value.factory.connect(config, signal);
+      return runtime.value.factory.connect(config, signal, trace);
     },
   };
   return {
@@ -387,16 +387,17 @@ export async function createThaiRagCapabilityRuntime(
       // fresh child (its `#766` retry path), so a dead attempt is returned to
       // `COLD` here. Only when nothing is alive or unverified: recycling a
       // `stop-unverified` id could spawn a second child beside a live one.
-      acquire: async (id: string): Promise<Result<CapabilityLease>> => {
-        // One local trace root per connect correlates the refused acquire on a
-        // dead id, its recycle, and the fresh acquire that replaces it.
-        const traceId = createTraceId();
-        const lease = await registry.acquire(id, { traceId });
+      acquire: async (id: string, traceId?: string): Promise<Result<CapabilityLease>> => {
+        // Prefer the caller's request trace and otherwise open one local root per
+        // connect so a refused acquire on a dead id, its recycle, and the fresh
+        // acquire that replaces it all share one trace.
+        const rootTraceId = traceId !== undefined && isTraceId(traceId) ? traceId : createTraceId();
+        const lease = await registry.acquire(id, { traceId: rootTraceId });
         if (lease.ok) return lease;
         const worker = supervisor.health().find((entry) => entry.id === id);
         if (!canRecycleDeadWorker(registry.health(id), worker)) return lease;
-        const recycled = registry.recycle(id, { traceId });
-        return recycled.ok ? registry.acquire(id, { traceId }) : lease;
+        const recycled = registry.recycle(id, { traceId: rootTraceId });
+        return recycled.ok ? registry.acquire(id, { traceId: rootTraceId }) : lease;
       },
       pipes: (id: string): WorkerPipes | undefined => supervisor.pipes(id),
     },

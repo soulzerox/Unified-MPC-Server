@@ -49,17 +49,20 @@ function fakeWorker(): CapabilityWorkerPipes {
 function source(options: {
   pipes?: CapabilityWorkerPipes | undefined;
   acquire?: () => Promise<Result<{ readonly release: () => Result<void> }>>;
-} = {}): { source: CapabilityWorkerSource; acquires: string[]; releases: number } {
+} = {}): { source: CapabilityWorkerSource; acquires: string[]; acquireTraceIds: Array<string | undefined>; releases: number } {
   const acquires: string[] = [];
+  const acquireTraceIds: Array<string | undefined> = [];
   const state = { releases: 0 };
   return {
     acquires,
+    acquireTraceIds,
     get releases(): number {
       return state.releases;
     },
     source: {
-      async acquire(id: string): Promise<Result<{ readonly release: () => Result<void> }>> {
+      async acquire(id: string, traceId?: string): Promise<Result<{ readonly release: () => Result<void> }>> {
         acquires.push(id);
+        acquireTraceIds.push(traceId);
         if (options.acquire !== undefined) return options.acquire();
         return ok({
           release: (): Result<void> => {
@@ -166,6 +169,21 @@ describe('ProcessManagerMcpClientFactory', () => {
     await expect(factory.connect(config({ args: ['other.js'] }))).rejects.toThrow(/not registered for/);
     await expect(factory.connect(config({ type: 'http', url: 'http://127.0.0.1:1' }))).rejects.toThrow(/cannot serve a http transport/);
     expect(harness.acquires).toEqual([]);
+  });
+
+  it('forwards a valid caller trace id to lease acquisition and drops malformed metadata', async () => {
+    const harness = source({ pipes: fakeWorker() });
+    const factory = new ProcessManagerMcpClientFactory({ source: harness.source, manifestId: 'provider', launch: LAUNCH });
+    const traceId = '4'.repeat(32);
+    const traceparent = `00-${traceId}-${'0'.repeat(15)}1-01`;
+
+    const first = await factory.connect(config(), undefined, { traceparent });
+    expect(harness.acquireTraceIds).toEqual([traceId]);
+    await first.close();
+
+    const second = await factory.connect(config(), undefined, { traceparent: 'not-a-traceparent' });
+    expect(harness.acquireTraceIds).toEqual([traceId, undefined]);
+    await second.close();
   });
 });
 

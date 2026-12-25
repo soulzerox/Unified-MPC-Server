@@ -14,7 +14,7 @@ export interface McpClientSession {
 }
 
 export interface McpClientFactory {
-  connect(config: McpServerLaunchConfig, signal?: AbortSignal): Promise<McpClientSession>;
+  connect(config: McpServerLaunchConfig, signal?: AbortSignal, trace?: McpTraceMetadata): Promise<McpClientSession>;
 }
 
 export interface McpSessionManagerOptions {
@@ -48,7 +48,7 @@ interface PendingConnection {
 const MAX_EXTERNAL_MCP_ARGUMENT_BYTES = 1 * 1024 * 1024;
 const MAX_EXTERNAL_MCP_RESULT_BYTES = 8 * 1024 * 1024;
 
-function boundedTraceMetadata(trace?: McpTraceMetadata): McpTraceMetadata | undefined {
+export function boundedTraceMetadata(trace?: McpTraceMetadata): McpTraceMetadata | undefined {
   const traceparent = trace?.traceparent.trim();
   if (traceparent === undefined || traceparent.length === 0 || traceparent.length > 256) return undefined;
   return parseTraceparent(traceparent) === undefined ? undefined : { traceparent };
@@ -194,7 +194,7 @@ export class McpSessionManager {
       if (jsonByteLength(args) > MAX_EXTERNAL_MCP_ARGUMENT_BYTES) {
         return err(appError('INVALID_INPUT', `Child MCP arguments exceed ${MAX_EXTERNAL_MCP_ARGUMENT_BYTES} bytes`));
       }
-      managed = await this.ensure(server, config, signal);
+      managed = await this.ensure(server, config, signal, traceMetadata);
       const activeManaged = managed;
       if (isAborted(signal)) return cancelledCall();
       await this.refreshCatalog(server, activeManaged, signal, timeoutMs);
@@ -310,7 +310,7 @@ export class McpSessionManager {
     await Promise.all(closers);
   }
 
-  private async ensure(server: string, config: McpServerLaunchConfig, signal?: AbortSignal): Promise<ManagedSession> {
+  private async ensure(server: string, config: McpServerLaunchConfig, signal?: AbortSignal, trace?: McpTraceMetadata): Promise<ManagedSession> {
     if (this.closed) throw new Error('Child MCP session manager is closed');
     if (isAborted(signal)) throw new Error('Child MCP connection was cancelled');
     const launchFingerprint = fingerprintExternalMcpValue(config);
@@ -325,14 +325,14 @@ export class McpSessionManager {
     if (pending !== undefined) {
       if (pending.launchFingerprint === launchFingerprint) return pending.promise;
       await pending.promise.catch(() => undefined);
-      return this.ensure(server, config, signal);
+      return this.ensure(server, config, signal, trace);
     }
 
     const abortController = new AbortController();
     const abortPending = (): void => abortController.abort();
     signal?.addEventListener('abort', abortPending, { once: true });
     if (signal?.aborted === true) abortController.abort();
-    const promise = this.connectManaged(server, config, launchFingerprint, abortController.signal);
+    const promise = this.connectManaged(server, config, launchFingerprint, abortController.signal, trace);
     this.pendingConnections.set(server, { launchFingerprint, promise, abortController });
     try {
       return await promise;
@@ -347,10 +347,11 @@ export class McpSessionManager {
     config: McpServerLaunchConfig,
     launchFingerprint: string,
     signal?: AbortSignal,
+    trace?: McpTraceMetadata,
   ): Promise<ManagedSession> {
     const session = await withTimeout(
       async (connectSignal) => {
-        const connected = await this.factory.connect(config, connectSignal);
+        const connected = await this.factory.connect(config, connectSignal, trace);
         if (connectSignal.aborted) {
           await connected.close().catch(() => undefined);
           throw new Error('Child MCP connection was cancelled');

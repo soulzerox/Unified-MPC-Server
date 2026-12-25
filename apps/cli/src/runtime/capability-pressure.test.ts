@@ -682,13 +682,14 @@ describe('thai-rag capability runtime', () => {
       args: [path.join(installRoot, 'thai_rag_context_mcp.py')],
       cwd: installRoot,
     };
-    const runtime = await createThaiRagCapabilityRuntime({
+    const wiring = wireThaiRagCapability({
       installRoot,
       workspaceRoots: async () => [],
       launch,
       processManager: processes,
       traceProjection,
     });
+    const runtime = await wiring.ready;
     expect(runtime.ok).toBe(true);
     if (!runtime.ok) return;
 
@@ -700,7 +701,7 @@ describe('thai-rag capability runtime', () => {
     exits.get('proc-1')?.();
     expect(runtime.value.registry.health(THAI_RAG_WORKER_ID)?.state).toBe('FAILED');
 
-    const session = await runtime.value.factory.connect({
+    const session = await wiring.factory.connect({
       command: launch.executable,
       args: [...launch.args],
       cwd: launch.cwd,
@@ -719,7 +720,29 @@ describe('thai-rag capability runtime', () => {
     expect(traceId).not.toBe('0'.repeat(32));
 
     await session.close();
-    await runtime.value.close();
+    exits.get('proc-2')?.();
+    expect(runtime.value.registry.health(THAI_RAG_WORKER_ID)?.state).toBe('FAILED');
+    const providedTraceId = 'a'.repeat(32);
+    const traced = await wiring.factory.connect(
+      { command: launch.executable, args: [...launch.args], cwd: launch.cwd },
+      undefined,
+      { traceparent: `00-${providedTraceId}-${'1'.repeat(16)}-01` },
+    );
+    expect(starts).toBe(3);
+    const tracedEntries = [...traceProjection.snapshot()].slice(-3);
+    expect(tracedEntries.map((entry) => entry.attributes?.['capability.event'])).toEqual([
+      'recycled',
+      'start',
+      'started',
+    ]);
+    expect(tracedEntries.map((entry) => entry.context.traceId)).toEqual([
+      providedTraceId,
+      providedTraceId,
+      providedTraceId,
+    ]);
+
+    await traced.close();
+    await wiring.close();
   });
 
   it('refuses a registration whose cwd is outside the allowlist', async () => {

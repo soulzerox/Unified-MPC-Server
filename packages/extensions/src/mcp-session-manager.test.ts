@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { McpSessionManager, type McpClientSession } from './mcp-session-manager.js';
+import type { McpTraceMetadata } from './types.js';
 
 const MOCK_CONFIG = { command: 'node', args: ['mock.js'] };
 const STALL_CEILING_MS = 50;
@@ -136,5 +137,36 @@ describe('McpSessionManager lane drop', () => {
 
     expect((await manager.describe('mock', MOCK_CONFIG)).ok).toBe(true);
     expect(connects).toBe(2);
+  });
+});
+
+describe('McpSessionManager connect trace propagation', () => {
+  it('forwards bounded caller trace metadata to the factory when a call establishes the connection', async () => {
+    const traces: Array<McpTraceMetadata | undefined> = [];
+    const session: McpClientSession = {
+      listTools: async () => [{ name: 'ping', description: 'Ping tool' }],
+      listResources: async () => [],
+      callTool: async () => ({}),
+      close: async () => undefined,
+    };
+    const manager = new McpSessionManager({
+      clientFactory: {
+        connect: async (_config, _signal, trace): Promise<McpClientSession> => {
+          traces.push(trace);
+          return session;
+        },
+      },
+    });
+    const traceparent = `00-${'4'.repeat(32)}-${'0'.repeat(15)}1-01`;
+
+    await expect(manager.call('mock', MOCK_CONFIG, 'ping', {}, undefined, {}, undefined, undefined, { traceparent }))
+      .resolves.toMatchObject({ ok: true });
+    expect(traces).toEqual([{ traceparent }]);
+
+    await manager.dropServer('mock');
+    await expect(manager.call('mock', MOCK_CONFIG, 'ping', {}, undefined, {}, undefined, undefined, { traceparent: 'not-a-traceparent' }))
+      .resolves.toMatchObject({ ok: true });
+    expect(traces).toEqual([{ traceparent }, undefined]);
+    await manager.close();
   });
 });

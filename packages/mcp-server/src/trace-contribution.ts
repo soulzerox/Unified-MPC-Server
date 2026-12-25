@@ -806,6 +806,82 @@ export function recordProcessOperationTrace(options: RecordProcessOperationTrace
   recordSafely(options.projection, context, attributes);
 }
 
+const LSP_OBSERVATION_TOOLS = new Set(['lsp_diagnostics', 'lsp_rename']);
+const LSP_RESULT_STATUSES = new Set(['ready', 'needs_setup']);
+
+/**
+ * Bounded LSP tool trace observation (#136).
+ *
+ * Records only allowlisted tool names, outcomes, durations and scalar LSP
+ * result metrics. Language-server commands, paths, file names, diagnostics
+ * messages, rename edits, errors and raw result fields never enter trace
+ * attributes. Projection failures are swallowed so tracing never blocks LSP
+ * work.
+ */
+export interface RecordLspOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function addLspResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: unknown,
+): void {
+  const wrapped = isRecord(result) ? result : undefined;
+  const resultRecord = wrapped !== undefined && isRecord(wrapped.value) ? wrapped.value : wrapped;
+  if (resultRecord === undefined) return;
+  putAllowedEnum(attributes, 'lsp.status', resultRecord.status, LSP_RESULT_STATUSES);
+  putBoolean(attributes, 'lsp.available', resultRecord.available);
+  putBoolean(attributes, 'lsp.ready', resultRecord.ready);
+  putBoolean(attributes, 'lsp.executed', resultRecord.executed);
+  putBoolean(attributes, 'lsp.applied', resultRecord.applied);
+  putBoolean(attributes, 'lsp.requiresApproval', resultRecord.requiresApproval);
+  putNonNegativeInteger(attributes, 'lsp.filesChecked', resultRecord.filesChecked);
+  if (Array.isArray(resultRecord.diagnostics)) {
+    attributes['lsp.diagnosticsFiles'] = resultRecord.diagnostics.length;
+    let diagnosticsCount = 0;
+    for (const entry of resultRecord.diagnostics) {
+      if (!isRecord(entry)) continue;
+      const count = entry.count;
+      if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
+        diagnosticsCount += count;
+      }
+    }
+    attributes['lsp.diagnosticsCount'] = diagnosticsCount;
+  }
+  if (resultRecord.edit !== undefined && resultRecord.edit !== null) {
+    attributes['lsp.editPresent'] = true;
+  }
+}
+
+export function recordLspOperationTrace(options: RecordLspOperationTraceOptions): void {
+  if (!LSP_OBSERVATION_TOOLS.has(options.toolName)) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'lsp.observation': 'tool_operation',
+    'lsp.tool': options.toolName,
+    'lsp.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'lsp.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'lsp.durationMs', options.durationMs);
+  addLspResultAttributes(attributes, options.result);
+  recordSafely(options.projection, context, attributes);
+}
+
 const GOAL_OBSERVATION_TOOLS = new Set([
   'run_goal',
   'retry_goal_workspace_admission',

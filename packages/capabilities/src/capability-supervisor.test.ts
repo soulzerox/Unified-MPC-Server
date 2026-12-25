@@ -604,7 +604,7 @@ describe('capability supervisor worker memory observations', () => {
     const entries = projection.byTraceId(TRACE_ID);
     expect(entries.map((entry) => entry.attributes?.['worker.phase'])).toEqual(['started', 'exited']);
     expect(entries[0]).toMatchObject({
-      context: { traceId: TRACE_ID, capabilityId: 'worker' },
+      context: { traceId: TRACE_ID, capabilityId: 'worker', workerId: 'proc-0' },
       attributes: {
         'worker.observation': 'memory',
         'worker.phase': 'started',
@@ -614,7 +614,7 @@ describe('capability supervisor worker memory observations', () => {
       timestampMs: 1_234,
     });
     expect(entries[1]).toMatchObject({
-      context: { traceId: TRACE_ID, capabilityId: 'worker' },
+      context: { traceId: TRACE_ID, capabilityId: 'worker', workerId: 'proc-0' },
       attributes: {
         'worker.observation': 'memory',
         'worker.phase': 'exited',
@@ -641,7 +641,7 @@ describe('capability supervisor worker memory observations', () => {
 
     expect(projection.byTraceId(STOP_TRACE_ID)).toHaveLength(1);
     expect(projection.byTraceId(STOP_TRACE_ID)[0]).toMatchObject({
-      context: { traceId: STOP_TRACE_ID, capabilityId: 'worker' },
+      context: { traceId: STOP_TRACE_ID, capabilityId: 'worker', workerId: 'proc-0' },
       attributes: {
         'worker.phase': 'stopped',
         'worker.rssBytes': 512 * 1024,

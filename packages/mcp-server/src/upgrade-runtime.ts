@@ -478,7 +478,7 @@ export class UpgradeRuntimeService {
       case 'delegate_cancel':
       case 'delegate_result':
       case 'parallel_delegate':
-        return this.agentDelegation(name, input, signal, authorization);
+        return this.agentDelegation(name, input, signal, authorization, executionContext);
       case 'repo_map':
         return this.repositoryMap(readString(input, 'workspaceId'));
       case 'context_expand':
@@ -1298,6 +1298,7 @@ export class UpgradeRuntimeService {
     input: Record<string, unknown>,
     signal?: AbortSignal,
     authorization?: InvocationAuthorization,
+    executionContext?: McpToolExecutionContext,
   ): Promise<Result<unknown>> {
     const provider = this.services.agentSwarm;
     if (provider === undefined) return ok(truthfulUnavailable(name, 'needs_setup', ['configured owned agent-swarm provider']));
@@ -1325,13 +1326,20 @@ export class UpgradeRuntimeService {
         if (task.dependsOn?.some((dependency) => !ids.has(dependency) || dependency === task.id)) return err(appError('INVALID_INPUT', 'Delegated task dependencies must reference another task in the same request'));
       }
       const idempotencyKey = readString(input, 'idempotencyKey') ?? digest({ workspaceId, tasks: rawTasks });
+      const trace = executionContext === undefined ? undefined : {
+        toolName: name,
+        ...(executionContext.traceContext === undefined ? {} : { traceContext: executionContext.traceContext }),
+        ...(executionContext.callId === undefined ? {} : { callId: executionContext.callId }),
+        ...(executionContext.goalId === undefined ? {} : { goalId: executionContext.goalId }),
+        ...(executionContext.executionGeneration === undefined ? {} : { executionGeneration: executionContext.executionGeneration }),
+      };
       const started = await provider.start(this.actor, {
         workspaceId,
         idempotencyKey,
         accessMode: 'read_only',
         tasks: rawTasks,
         maxConcurrency: name === 'delegate' ? 1 : boundedInteger(input.maxConcurrency, Math.min(2, rawTasks.length), 1, 4),
-      }, signal, authorization);
+      }, signal, authorization, trace);
       return started.ok ? ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, delegateId: started.value.swarmId, swarm: started.value }) : started;
     }
 

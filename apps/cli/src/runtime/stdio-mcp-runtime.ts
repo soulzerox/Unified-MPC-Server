@@ -79,7 +79,7 @@ import {
   type ExtensionsService,
   type ManagedPolicyRepairReport,
 } from '@unified-mpc/extensions';
-import { ActivityTracker, RuntimeGoalManagedTaskStateReader, SharedActivitySnapshotLease, activityLogMaxBytes, composeActivitySinks, createFileActivitySink, createGoalWorktreeLedgerReader, currentSharedActivityOwner, DIRECT_PROCESS_TOOLS, isAgentSwarmTool, isCodexTaskTool, isDirectProcessTool, isDurableTaskTool, isWrappedProcessTool, WRAPPED_PROCESS_TOOLS, mcpActivityLogPath, type ActivitySink, type ActivitySinkEvent, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope, type WorkspaceScopeUnavailable } from '@unified-mpc/mcp-server';
+import { ActivityTracker, RuntimeGoalManagedTaskStateReader, SharedActivitySnapshotLease, activityLogMaxBytes, composeActivitySinks, createFileActivitySink, createGoalWorktreeLedgerReader, currentSharedActivityOwner, DIRECT_PROCESS_TOOLS, isAgentSwarmTool, isCodexTaskTool, isDirectProcessTool, isDurableTaskTool, isWrappedProcessTool, WRAPPED_PROCESS_TOOLS, mcpActivityLogPath, recordResourceAdmissionTrace, type ActivitySink, type ActivitySinkEvent, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope, type WorkspaceScopeUnavailable } from '@unified-mpc/mcp-server';
 import { permissionProfiles, type PermissionProfile, type PermissionProfileName } from '@unified-mpc/permissions';
 import {
   ThaiRagIndexJobStore,
@@ -1601,6 +1601,20 @@ export function createStdioMcpRuntime(
       resourceAdmissionController,
       managedResourceBindings,
       workspaceAdmissionProjection: goalRuntimeControlPlane,
+      recordAdmissionTrace: (event): void => {
+        if (event.trace.callId === undefined) return;
+        recordResourceAdmissionTrace({
+          projection: traceProjection,
+          toolName: event.trace.toolName,
+          traceContext: event.trace.traceContext,
+          callId: event.trace.callId,
+          workspaceId: event.workspaceId,
+          ...(event.trace.goalId === undefined ? {} : { goalId: event.trace.goalId }),
+          ...(event.trace.executionGeneration === undefined ? {} : { executionGeneration: event.trace.executionGeneration }),
+          durationMs: event.durationMs,
+          decision: event.decision,
+        });
+      },
     },
   );
   const taskCancellation = new GoalTaskCancellationService([

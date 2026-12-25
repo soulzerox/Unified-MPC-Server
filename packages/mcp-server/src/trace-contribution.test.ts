@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordApprovalTrace, recordCodexOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordApprovalTrace, recordCodexOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 const ENTRY_TRACE_ID = '5cf92f3577b34da6a3ce929d0e0e4737';
@@ -2457,5 +2457,155 @@ describe('managed process tool trace observations (#136)', () => {
     });
     expect(JSON.stringify(entries)).not.toContain('proc-secret');
     expect(JSON.stringify(entries)).not.toContain('secret-binary');
+  });
+});
+
+describe('LSP tool trace observations (#136)', () => {
+  it('records bounded LSP tool metrics through the registry without raw paths, diagnostics, edits, or messages', async () => {
+    const traceProjection = projection(32);
+    const actor: FileActor = { clientId: 'lsp-trace-test', clientName: 'lsp-trace-test' };
+    const registry = new ToolRegistry({} as unknown as McpApplicationServices, actor, { traceProjection });
+
+    const diagnostics = await registry.invoke('lsp_diagnostics', {
+      workspaceId: WORKSPACE_ID,
+      files: ['/secret/path/secret-file.ts'],
+      language: 'unconfiguredfixture',
+    }, { traceId: TRACE_ID, traceParent: TRACE_PARENT });
+    expect(diagnostics.isError).not.toBe(true);
+
+    const failedTraceId = '9cf92f3577b34da6a3ce929d0e0e4737';
+    const failed = await registry.invoke('lsp_rename', { workspaceId: WORKSPACE_ID }, {
+      traceId: failedTraceId,
+      traceParent: `00-${failedTraceId}-${PARENT_SPAN_ID}-01`,
+    });
+    expect(failed.isError).toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries.find((entry) => entry.attributes?.['lsp.tool'] === 'lsp_diagnostics')?.attributes).toMatchObject({
+      'lsp.observation': 'tool_operation',
+      'lsp.outcome': 'ok',
+      'lsp.status': 'needs_setup',
+      'lsp.available': false,
+      'lsp.ready': false,
+    });
+    const failedEntries = traceProjection.byTraceId(failedTraceId);
+    expect(failedEntries.find((entry) => entry.attributes?.['lsp.tool'] === 'lsp_rename')?.attributes).toMatchObject({
+      'lsp.observation': 'tool_operation',
+      'lsp.outcome': 'error',
+      'lsp.resultCode': 'INVALID_INPUT',
+    });
+    const serialized = JSON.stringify([...entries, ...failedEntries]);
+    for (const raw of ['/secret/path/secret-file.ts', 'secret-file.ts', 'unconfiguredfixture', 'UNIFIED_MPC_LSP']) {
+      expect(serialized).not.toContain(raw);
+    }
+  });
+
+  it('records ready diagnostics and rename metrics, ignoring malformed traces or projection failures', () => {
+    const traceProjection = projection();
+    recordLspOperationTrace({
+      projection: traceProjection,
+      toolName: 'lsp_diagnostics',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'call-lsp-diagnostics',
+      workspaceId: WORKSPACE_ID,
+      goalId: 'goal-lsp',
+      executionGeneration: 2,
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 12,
+      result: {
+        tool: 'lsp_diagnostics',
+        status: 'ready',
+        available: true,
+        ready: true,
+        filesChecked: 2,
+        diagnostics: [
+          { file: '/secret/path/secret-file.ts', count: 2, entries: [{ message: 'RAW_DIAGNOSTIC_SHOULD_NOT_LEAK' }] },
+          { file: '/secret/path/secret-other.ts', count: 1, entries: [{ message: 'RAW_OTHER_DIAGNOSTIC' }] },
+        ],
+      },
+    });
+    recordLspOperationTrace({
+      projection: traceProjection,
+      toolName: 'lsp_rename',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'call-lsp-rename',
+      workspaceId: WORKSPACE_ID,
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 9,
+      result: {
+        tool: 'lsp_rename',
+        status: 'ready',
+        available: true,
+        ready: true,
+        applied: false,
+        requiresApproval: true,
+        file: '/secret/path/secret-file.ts',
+        newName: 'RAW_RENAME_SHOULD_NOT_LEAK',
+        edit: { documentChanges: [{ textDocument: { uri: 'file:///secret/path/secret-file.ts' } }] },
+      },
+    });
+    recordLspOperationTrace({
+      projection: traceProjection,
+      toolName: 'lsp_diagnostics',
+      traceContext: { traceId: 'not-a-valid-trace' },
+      callId: 'call-invalid-lsp',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 5,
+      result: {},
+    });
+    expect(() => recordLspOperationTrace({
+      projection: {
+        ...traceProjection,
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'lsp_rename',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'call-lsp-throws',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 5,
+      result: {},
+    })).not.toThrow();
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-lsp-diagnostics')?.attributes).toMatchObject({
+      'lsp.observation': 'tool_operation',
+      'lsp.tool': 'lsp_diagnostics',
+      'lsp.outcome': 'ok',
+      'lsp.status': 'ready',
+      'lsp.available': true,
+      'lsp.ready': true,
+      'lsp.filesChecked': 2,
+      'lsp.diagnosticsFiles': 2,
+      'lsp.diagnosticsCount': 3,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-lsp-rename')?.attributes).toMatchObject({
+      'lsp.observation': 'tool_operation',
+      'lsp.tool': 'lsp_rename',
+      'lsp.outcome': 'ok',
+      'lsp.status': 'ready',
+      'lsp.applied': false,
+      'lsp.requiresApproval': true,
+      'lsp.editPresent': true,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-lsp-diagnostics')?.context).toMatchObject({
+      traceId: TRACE_ID,
+      workspaceId: WORKSPACE_ID,
+      goalId: 'goal-lsp',
+      executionGeneration: 2,
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      '/secret/path/secret-file.ts',
+      '/secret/path/secret-other.ts',
+      'secret-file.ts',
+      'RAW_DIAGNOSTIC_SHOULD_NOT_LEAK',
+      'RAW_OTHER_DIAGNOSTIC',
+      'RAW_RENAME_SHOULD_NOT_LEAK',
+      'documentChanges',
+    ]) expect(serialized).not.toContain(raw);
   });
 });

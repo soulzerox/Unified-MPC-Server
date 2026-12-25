@@ -35,6 +35,31 @@ describe('MCP runtime diagnostics provider', () => {
       incrementalVerificationEntries: 7,
       contextLedgerEntries: null,
       toolAvailabilitySubscriptions: null,
+      traceEntries: null,
+      traceDroppedEntries: null,
+      traceExpiredEntries: null,
+    });
+  });
+
+  it('reports trace projection retention when the runtime owns one', async () => {
+    const provider = createMcpRuntimeDiagnosticsProvider({
+      services: {
+        runtimeDiagnostics: () => ({
+          toolAvailabilitySubscriptions: 3,
+          traceEntries: 12,
+          traceDroppedEntries: 2,
+          traceExpiredEntries: 4,
+        }),
+      },
+      actor: { clientId: 'diagnostics-provider-test', clientName: 'diagnostics-provider-test' },
+    });
+
+    const diagnostics = await provider();
+    expect(diagnostics.runtimeRetention).toMatchObject({
+      toolAvailabilitySubscriptions: 3,
+      traceEntries: 12,
+      traceDroppedEntries: 2,
+      traceExpiredEntries: 4,
     });
   });
 

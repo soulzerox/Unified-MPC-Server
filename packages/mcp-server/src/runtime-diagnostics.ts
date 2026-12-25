@@ -50,6 +50,9 @@ export function createMcpRuntimeDiagnosticsProvider(options: {
         activityCompletedEntryLimit: options.activityTracker === undefined ? null : retention.activityCompletedEntryLimit,
         incrementalVerificationEntries: options.incrementalVerifier === undefined ? null : retention.incrementalVerificationEntries,
         toolAvailabilitySubscriptions: options.services.runtimeDiagnostics === undefined ? null : retention.toolAvailabilitySubscriptions,
+        traceEntries: options.services.runtimeDiagnostics === undefined ? null : retention.traceEntries,
+        traceDroppedEntries: options.services.runtimeDiagnostics === undefined ? null : retention.traceDroppedEntries,
+        traceExpiredEntries: options.services.runtimeDiagnostics === undefined ? null : retention.traceExpiredEntries,
       },
     };
   };

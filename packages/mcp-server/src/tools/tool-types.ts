@@ -434,7 +434,12 @@ export interface McpApplicationServices {
   readonly runtimeDeploymentReferenceOptions?: RuntimeDeploymentReferenceOptions;
   readonly runtimeTiming?: () => McpRuntimeTiming;
   /** Lightweight process/runtime cardinalities for diagnostics only; must stay bounded and side-effect free. */
-  readonly runtimeDiagnostics?: () => { readonly toolAvailabilitySubscriptions: number };
+  readonly runtimeDiagnostics?: () => {
+    readonly toolAvailabilitySubscriptions: number;
+    readonly traceEntries: number;
+    readonly traceDroppedEntries: number;
+    readonly traceExpiredEntries: number;
+  };
   /** Live session cardinality and last eviction; bounded and side-effect free (#174). */
   readonly sessionRecovery?: () => McpSessionRecoverySnapshot;
   /** Test-only deterministic override for Windows Sandbox discovery; production runtimes leave this undefined. */

@@ -5,7 +5,7 @@ import { createConnection, createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { appError, err, ok, type AppError, type ResultBudget } from '@unified-mpc/domain';
+import { appError, createTraceProjection, err, ok, type AppError, type ResultBudget, type TraceProjection } from '@unified-mpc/domain';
 import {
   ThaiRagProviderCoordinator,
   type ThaiRagProviderDriver,
@@ -32,6 +32,13 @@ async function root(): Promise<string> {
 
 async function delay(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function projection(): TraceProjection {
+  return createTraceProjection({
+    buffer: { capacity: 16 },
+    exporter: async () => ({ status: 'empty', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+  });
 }
 
 afterEach(async () => {
@@ -244,6 +251,57 @@ describe('ThaiRagProviderCoordinator', () => {
     });
     expect(wireResponse).toEqual({ id: 'raw-trace', ok: true, value: { traced: true } });
     expect(traces).toEqual([trace, trace, undefined, undefined, undefined]);
+
+    await follower.close();
+    await owner.close();
+  });
+
+  it('records owner provider call observations from follower calls through the configured projection', async () => {
+    const dataRoot = await root();
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const parentSpanId = '00f067aa0ba902b7';
+    const traceProjection = projection();
+    const owner = new ThaiRagProviderCoordinator({
+      dataRoot,
+      ownerId: 'owner',
+      providerVersion: '4.61.0',
+      embeddingIndexGeneration: 1,
+      driver: driver({ call: async () => ok({ retrieved: true }) }),
+      traceProjection,
+    });
+    const follower = new ThaiRagProviderCoordinator({
+      dataRoot,
+      ownerId: 'follower',
+      providerVersion: '4.61.0',
+      embeddingIndexGeneration: 1,
+      driver: driver({ call: async () => { throw new Error('follower driver must not run'); } }),
+    });
+    expect((await owner.start()).ok).toBe(true);
+    expect((await follower.start()).ok).toBe(true);
+
+    const trace = { traceparent: `00-${traceId}-${parentSpanId}-01` };
+    await follower.call(
+      'code_search',
+      { query: 'RAW_QUERY_SHOULD_NOT_LEAK', workspace_id: 'RAW_WORKSPACE_SHOULD_NOT_LEAK' },
+      undefined,
+      undefined,
+      trace,
+    );
+    const entries = traceProjection.byTraceId(traceId);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      context: { traceId, parentSpanId },
+      attributes: {
+        'provider.observation': 'thai_rag_call',
+        'provider.operation': 'code_search',
+        'provider.status': 'success',
+      },
+    });
+    expect(JSON.stringify(entries)).not.toContain('RAW_QUERY_SHOULD_NOT_LEAK');
+    expect(JSON.stringify(entries)).not.toContain('RAW_WORKSPACE_SHOULD_NOT_LEAK');
+
+    await follower.call('code_search', { query: 'needle' }, undefined, undefined, { traceparent: 'invalid' });
+    expect(traceProjection.byTraceId(traceId)).toHaveLength(1);
 
     await follower.close();
     await owner.close();

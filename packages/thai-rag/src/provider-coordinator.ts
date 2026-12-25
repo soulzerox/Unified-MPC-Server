@@ -1,7 +1,7 @@
 import { readFile, unlink } from 'node:fs/promises';
 import { createConnection, createServer, type Server } from 'node:net';
 import path from 'node:path';
-import { appError, err, isAppErrorCode, ok, type AppError, type AppErrorCode, type Result, type ResultBudget } from '@unified-mpc/domain';
+import { appError, err, isAppErrorCode, ok, type AppError, type AppErrorCode, type Result, type ResultBudget, type TraceProjection } from '@unified-mpc/domain';
 import type { PosixProcessIdentityProbe } from '@unified-mpc/process';
 import { resolveThaiRagProviderRoot } from './canonical-workspace.js';
 import {
@@ -56,6 +56,8 @@ export interface ThaiRagProviderCoordinatorOptions {
    * option the try-acquire-then-forward election stays the default.
    */
   readonly forwardOnly?: boolean;
+  /** Optional bounded trace projection for provider call observations (#136). */
+  readonly traceProjection?: TraceProjection;
 }
 
 export interface ThaiRagProviderCoordinatorStartResult {
@@ -117,6 +119,7 @@ export class ThaiRagProviderCoordinator {
       ...(options.now === undefined ? {} : { now: options.now }),
       ...(options.isProcessAlive === undefined ? {} : { isProcessAlive: options.isProcessAlive }),
       ...(options.processIdentityProbe === undefined ? {} : { processIdentityProbe: options.processIdentityProbe }),
+      ...(options.traceProjection === undefined ? {} : { traceProjection: options.traceProjection }),
     });
   }
 

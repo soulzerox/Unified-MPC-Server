@@ -1,6 +1,20 @@
 import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { appError, err, ok, parseTraceparent, type AppError, type Result, type ResultBudget } from '@unified-mpc/domain';
+import {
+  appError,
+  createTraceSpanId,
+  err,
+  isAppErrorCode,
+  ok,
+  parseTraceparent,
+  sanitizeTraceAttributes,
+  type AppError,
+  type Result,
+  type ResultBudget,
+  type TraceAttributeValue,
+  type TraceContext,
+  type TraceProjection,
+} from '@unified-mpc/domain';
 import { createPosixProcessIdentityProbe, type PosixProcessIdentityProbe } from '@unified-mpc/process';
 import { resolveThaiRagProviderRoot } from './canonical-workspace.js';
 import {
@@ -59,6 +73,8 @@ export interface ThaiRagProviderRuntimeOptions {
   readonly ownerLockTtlMs?: number;
   /** Heartbeat rewrite interval while this runtime owns the lock. */
   readonly heartbeatIntervalMs?: number;
+  /** Optional bounded trace projection for provider call observations (#136). */
+  readonly traceProjection?: TraceProjection;
 }
 
 export const THAI_RAG_OWNER_LOCK_CONFLICT_REASON = 'owner-lock';
@@ -69,6 +85,55 @@ export const THAI_RAG_UNRESPONSIVE_OWNER_LOCK_REASON = 'owner-lock-unresponsive'
 export const THAI_RAG_FORWARD_HOST_UNREACHABLE_REASON = 'forward-host-unreachable';
 
 const DEFAULT_OWNER_LOCK_TTL_MS = 30_000;
+
+/** Provider operations eligible for bounded Thai-RAG call trace attributes (#136). */
+const THAI_RAG_PROVIDER_OPERATIONS: ReadonlySet<string> = new Set([
+  'remember', 'remember_turn', 'recall', 'record_event', 'resolve_event', 'forget',
+  'get_event', 'pre_edit_context', 'code_search', 'code_context', 'code_blast_radius',
+  'code_index', 'index_status', 'cancel_index', 'adopt_legacy_index',
+  'memory_reconcile', 'code_reconcile', 'health', 'version',
+]);
+
+type ProviderCallTraceOutcome =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly code?: unknown };
+
+function recordProviderCallTrace(
+  projection: TraceProjection | undefined,
+  trace: ThaiRagTraceMetadata | undefined,
+  operation: string,
+  outcome: ProviderCallTraceOutcome,
+  queueWaitMs: number,
+  durationMs: number,
+): void {
+  if (projection === undefined || trace === undefined) return;
+  try {
+    const parsed = parseTraceparent(trace.traceparent);
+    if (parsed === undefined) return;
+    const context: TraceContext = {
+      traceId: parsed.traceId,
+      spanId: createTraceSpanId(),
+      parentSpanId: parsed.parentId,
+    };
+    const attributes: Record<string, TraceAttributeValue> = {
+      'provider.observation': 'thai_rag_call',
+      'provider.operation': THAI_RAG_PROVIDER_OPERATIONS.has(operation) ? operation : 'unknown',
+      'provider.status': outcome.ok ? 'success' : 'error',
+      'provider.queueWaitMs': Math.max(0, Math.trunc(queueWaitMs)),
+      'provider.durationMs': Math.max(0, Math.trunc(durationMs)),
+    };
+    if (!outcome.ok && isAppErrorCode(outcome.code)) {
+      attributes['provider.resultCode'] = outcome.code;
+    }
+    projection.record({
+      context,
+      timestampMs: Date.now(),
+      attributes: sanitizeTraceAttributes(attributes),
+    });
+  } catch {
+    // Trace observation is best-effort and never blocks Thai-RAG calls.
+  }
+}
 
 export function isThaiRagOwnerLockConflict(error: AppError): boolean {
   return error.code === 'CONFLICT' && error.details?.reason === THAI_RAG_OWNER_LOCK_CONFLICT_REASON;
@@ -218,7 +283,38 @@ export class ThaiRagProviderRuntime {
       return err(appError('CONFLICT', `Thai-RAG provider is not callable while ${this.healthState.state}`, true));
     }
     const boundedTrace = boundedThaiRagTraceMetadata(trace);
-    const operation = (): Promise<Result<unknown>> => this.options.driver.call(tool, args, signal, budget, boundedTrace);
+    const queuedAtMs = Date.now();
+    const operation = (): Promise<Result<unknown>> => {
+      const startedAtMs = Date.now();
+      const queueWaitMs = startedAtMs - queuedAtMs;
+      const record = (outcome: ProviderCallTraceOutcome): void => {
+        recordProviderCallTrace(
+          this.options.traceProjection,
+          boundedTrace,
+          tool,
+          outcome,
+          queueWaitMs,
+          Date.now() - startedAtMs,
+        );
+      };
+      let pending: Promise<Result<unknown>>;
+      try {
+        pending = this.options.driver.call(tool, args, signal, budget, boundedTrace);
+      } catch (error: unknown) {
+        record({ ok: false });
+        throw error;
+      }
+      return pending.then(
+        (result) => {
+          record(result.ok ? { ok: true } : { ok: false, code: result.error.code });
+          return result;
+        },
+        (error: unknown) => {
+          record({ ok: false });
+          throw error;
+        },
+      );
+    };
     const pending = this.callQueue.then(operation, operation);
     this.callQueue = pending.then(() => undefined, () => undefined);
     return pending;

@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordApprovalTrace, recordCodexOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordPolicyDecisionTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordApprovalTrace, recordCodexOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 const ENTRY_TRACE_ID = '5cf92f3577b34da6a3ce929d0e0e4737';
@@ -2323,5 +2323,139 @@ describe('Codex sandbox worker trace observations (#136)', () => {
     });
     expect(JSON.stringify(entries)).not.toContain('secret-task');
     expect(JSON.stringify(entries)).not.toContain('proc-secret');
+  });
+});
+
+describe('managed process tool trace observations (#136)', () => {
+  it('records bounded process tool metrics through the registry without raw handles, commands, paths, logs, or errors', async () => {
+    const traceProjection = projection(32);
+    const actor: FileActor = { clientId: 'process-trace-test', clientName: 'process-trace-test' };
+    const process: Record<string, unknown> = {
+      processId: 'proc-secret',
+      executable: '/secret/path/secret-binary',
+      args: ['RAW_ARG_SHOULD_NOT_LEAK'],
+      cwd: '/secret/path',
+      state: 'exited',
+      startedAt: '2026-08-31T00:00:00.000Z',
+      finishedAt: '2026-08-31T00:00:01.000Z',
+      exitCode: 0,
+      error: 'RAW_ERROR_SHOULD_NOT_LEAK',
+    };
+    const registry = new ToolRegistry({
+      process: {
+        async list() {
+          return ok([
+            { ...process, processId: 'proc-secret-1' },
+            { ...process, processId: 'proc-secret-2', state: 'running' },
+          ]);
+        },
+        async status(_actor: FileActor, _workspaceId: string, processId: string) {
+          if (processId === 'missing') return err(appError('PROCESS_NOT_FOUND', 'RAW_ERROR_SHOULD_NOT_LEAK'));
+          return ok(process);
+        },
+        async logs() {
+          return ok({ entries: [{ sequence: 1, stream: 'stdout', text: 'RAW_LOG_SHOULD_NOT_LEAK' }], truncated: true, nextSequence: 2 });
+        },
+      },
+    } as unknown as McpApplicationServices, actor, { traceProjection });
+
+    expect((await registry.invoke('process_list', { workspaceId: WORKSPACE_ID }, { traceId: TRACE_ID, traceParent: TRACE_PARENT })).isError).not.toBe(true);
+    expect((await registry.invoke('process_status', { workspaceId: WORKSPACE_ID, processId: 'proc-secret' }, { traceId: TRACE_ID, traceParent: TRACE_PARENT })).isError).not.toBe(true);
+    expect((await registry.invoke('process_logs', { workspaceId: WORKSPACE_ID, processId: 'proc-secret', tailLines: 5 }, { traceId: TRACE_ID, traceParent: TRACE_PARENT })).isError).not.toBe(true);
+
+    const failedTraceId = '8cf92f3577b34da6a3ce929d0e0e4737';
+    const failed = await registry.invoke('process_status', { workspaceId: WORKSPACE_ID, processId: 'missing' }, {
+      traceId: failedTraceId,
+      traceParent: `00-${failedTraceId}-${PARENT_SPAN_ID}-01`,
+    });
+    expect(failed.isError).toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries.find((entry) => entry.attributes?.['process.tool'] === 'process_list')?.attributes).toMatchObject({
+      'process.observation': 'tool_operation',
+      'process.outcome': 'ok',
+      'process.processes': 2,
+      'process.running': 1,
+      'process.terminal': 1,
+    });
+    expect(entries.find((entry) => entry.attributes?.['process.tool'] === 'process_status')?.attributes).toMatchObject({
+      'process.observation': 'tool_operation',
+      'process.outcome': 'ok',
+      'process.processState': 'exited',
+      'process.exitCode': 0,
+      'process.hasError': true,
+    });
+    expect(entries.find((entry) => entry.attributes?.['process.tool'] === 'process_logs')?.attributes).toMatchObject({
+      'process.observation': 'tool_operation',
+      'process.outcome': 'ok',
+      'process.entries': 1,
+      'process.truncated': true,
+      'process.nextSequence': 2,
+    });
+    const failedEntries = traceProjection.byTraceId(failedTraceId);
+    expect(failedEntries.find((entry) => entry.attributes?.['process.tool'] === 'process_status')?.attributes).toMatchObject({
+      'process.observation': 'tool_operation',
+      'process.outcome': 'error',
+      'process.resultCode': 'PROCESS_NOT_FOUND',
+    });
+    const serialized = JSON.stringify([...entries, ...failedEntries]);
+    for (const raw of [
+      '/secret/path/secret-binary',
+      'secret-binary',
+      'proc-secret',
+      'RAW_ARG_SHOULD_NOT_LEAK',
+      'RAW_LOG_SHOULD_NOT_LEAK',
+      'RAW_ERROR_SHOULD_NOT_LEAK',
+      '/secret/path',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('records process_start handle presence and omits malformed traces or projection failures', () => {
+    const traceProjection = projection();
+    recordProcessOperationTrace({
+      projection: traceProjection,
+      toolName: 'process_start',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'call-process-start',
+      workspaceId: WORKSPACE_ID,
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 5,
+      result: { processId: 'proc-secret', executable: '/secret/path/secret-binary' },
+    });
+    recordProcessOperationTrace({
+      projection: traceProjection,
+      toolName: 'process_start',
+      traceContext: { traceId: 'not-a-valid-trace' },
+      callId: 'call-invalid',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 5,
+      result: {},
+    });
+    expect(() => recordProcessOperationTrace({
+      projection: {
+        ...traceProjection,
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'process_stop',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'call-process-stop',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 5,
+      result: {},
+    })).not.toThrow();
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.attributes).toMatchObject({
+      'process.observation': 'tool_operation',
+      'process.tool': 'process_start',
+      'process.outcome': 'ok',
+      'process.processHandle': true,
+    });
+    expect(JSON.stringify(entries)).not.toContain('proc-secret');
+    expect(JSON.stringify(entries)).not.toContain('secret-binary');
   });
 });

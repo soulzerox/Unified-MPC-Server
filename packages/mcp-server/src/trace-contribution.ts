@@ -591,7 +591,7 @@ const CODEX_OBSERVATION_TOOLS = new Set([
   'codex_task_logs',
   'codex_stop',
 ]);
-const CODEX_PROCESS_STATES = new Set([
+const PROCESS_STATES = new Set([
   'starting',
   'running',
   'exited',
@@ -600,8 +600,8 @@ const CODEX_PROCESS_STATES = new Set([
   'timed_out',
   'termination_unverified',
 ]);
-const CODEX_ACTIVE_PROCESS_STATES = new Set(['starting', 'running']);
-const CODEX_TERMINAL_PROCESS_STATES = new Set([
+const ACTIVE_PROCESS_STATES = new Set(['starting', 'running']);
+const TERMINAL_PROCESS_STATES = new Set([
   'exited',
   'failed',
   'stopped',
@@ -651,7 +651,7 @@ function addCodexResultAttributes(
     return;
   }
   if (toolName === 'codex_task_status' && resultRecord !== undefined) {
-    putAllowedEnum(attributes, 'codex.processState', resultRecord.state, CODEX_PROCESS_STATES);
+    putAllowedEnum(attributes, 'codex.processState', resultRecord.state, PROCESS_STATES);
     putNonNegativeInteger(attributes, 'codex.exitCode', resultRecord.exitCode);
     putBoolean(attributes, 'codex.hasError', typeof resultRecord.error === 'string' && resultRecord.error.length > 0);
     return;
@@ -679,8 +679,8 @@ function addCodexResultAttributes(
       const process = isRecord(item) && isRecord(item.process) ? item.process : undefined;
       const state = process?.state;
       if (typeof state !== 'string') continue;
-      if (CODEX_ACTIVE_PROCESS_STATES.has(state)) running += 1;
-      else if (CODEX_TERMINAL_PROCESS_STATES.has(state)) terminal += 1;
+      if (ACTIVE_PROCESS_STATES.has(state)) running += 1;
+      else if (TERMINAL_PROCESS_STATES.has(state)) terminal += 1;
     }
     attributes['codex.tasks'] = items.length;
     attributes['codex.running'] = running;
@@ -704,6 +704,105 @@ export function recordCodexOperationTrace(options: RecordCodexOperationTraceOpti
   };
   putNonNegativeInteger(attributes, 'codex.durationMs', options.durationMs);
   addCodexResultAttributes(attributes, options.toolName, options.result);
+  recordSafely(options.projection, context, attributes);
+}
+
+const PROCESS_OBSERVATION_TOOLS = new Set([
+  'process_start',
+  'process_list',
+  'process_status',
+  'process_logs',
+  'process_stop',
+]);
+
+/**
+ * Bounded managed-process tool trace observation (#136).
+ *
+ * Records only allowlisted tool names, outcomes, durations and scalar process
+ * lifecycle metrics. Executables, arguments, working directories, process ids,
+ * logs, errors and raw result fields never enter trace attributes. Projection
+ * failures are swallowed so tracing never blocks process work.
+ */
+export interface RecordProcessOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function addProcessResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  toolName: string,
+  result: unknown,
+): void {
+  const resultRecord = isRecord(result) ? result : undefined;
+  if (toolName === 'process_start' && resultRecord !== undefined) {
+    putBoolean(
+      attributes,
+      'process.processHandle',
+      typeof resultRecord.processId === 'string' && resultRecord.processId.length > 0,
+    );
+    return;
+  }
+  if (toolName === 'process_status' && resultRecord !== undefined) {
+    putAllowedEnum(attributes, 'process.processState', resultRecord.state, PROCESS_STATES);
+    putNonNegativeInteger(attributes, 'process.exitCode', resultRecord.exitCode);
+    putBoolean(attributes, 'process.hasError', typeof resultRecord.error === 'string' && resultRecord.error.length > 0);
+    return;
+  }
+  if (toolName === 'process_logs' && resultRecord !== undefined) {
+    putArrayCount(attributes, 'process.entries', resultRecord.entries);
+    putBoolean(attributes, 'process.truncated', resultRecord.truncated);
+    putNonNegativeInteger(attributes, 'process.nextSequence', resultRecord.nextSequence);
+    return;
+  }
+  if (toolName === 'process_list') {
+    const items = Array.isArray(result)
+      ? result
+      : resultRecord !== undefined && Array.isArray(resultRecord.value)
+        ? resultRecord.value
+        : resultRecord !== undefined && Array.isArray(resultRecord.items)
+          ? resultRecord.items
+          : undefined;
+    if (items === undefined) return;
+    let running = 0;
+    let terminal = 0;
+    for (const item of items) {
+      if (!isRecord(item)) continue;
+      const state = item.state;
+      if (typeof state !== 'string') continue;
+      if (ACTIVE_PROCESS_STATES.has(state)) running += 1;
+      else if (TERMINAL_PROCESS_STATES.has(state)) terminal += 1;
+    }
+    attributes['process.processes'] = items.length;
+    attributes['process.running'] = running;
+    attributes['process.terminal'] = terminal;
+  }
+}
+
+export function recordProcessOperationTrace(options: RecordProcessOperationTraceOptions): void {
+  if (!PROCESS_OBSERVATION_TOOLS.has(options.toolName)) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'process.observation': 'tool_operation',
+    'process.tool': options.toolName,
+    'process.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'process.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'process.durationMs', options.durationMs);
+  addProcessResultAttributes(attributes, options.toolName, options.result);
   recordSafely(options.projection, context, attributes);
 }
 

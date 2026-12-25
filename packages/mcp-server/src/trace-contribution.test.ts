@@ -9,7 +9,7 @@ import { permissionProfiles, type ApprovalExecutionResult, type PermissionProfil
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordApprovalTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordPolicyDecisionTrace, recordRuntimeObservation } from './trace-contribution.js';
+import { contributionKindForTool, recordApprovalTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordPolicyDecisionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 const ENTRY_TRACE_ID = '5cf92f3577b34da6a3ce929d0e0e4737';
@@ -1544,6 +1544,188 @@ describe('policy and approval trace correlation (#136)', () => {
     } finally {
       await rm(rootPath, { recursive: true, force: true });
     }
+  });
+});
+
+describe('shell heavy admission trace observations (#136, #145)', () => {
+  it('records bounded shell admission metrics without raw command or task fields', () => {
+    const traceProjection = projection();
+    recordShellAdmissionTrace({
+      projection: traceProjection,
+      toolName: 'shell',
+      traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+      callId: 'shell-admission-call',
+      workspaceId: WORKSPACE_ID,
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 25,
+      result: {
+        state: 'waiting_resource',
+        task_id: 'RAW_TASK_ID_SHOULD_NOT_LEAK',
+        executable: 'RAW_EXECUTABLE_SHOULD_NOT_LEAK',
+        admission: {
+          class: 'verification_heavy',
+          cost: 8,
+          state: 'queued',
+          position: 2,
+          waitedMs: 1250,
+          raw: 'RAW_ADMISSION_EXTRA_SHOULD_NOT_LEAK',
+        },
+      },
+    });
+    recordShellAdmissionTrace({
+      projection: traceProjection,
+      toolName: 'shell',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'shell-admission-invalid-enums',
+      isError: true,
+      resultCode: 'RESOURCE_PRESSURE',
+      durationMs: 5,
+      result: {
+        admission: {
+          class: 'not_a_real_class',
+          cost: -1,
+          state: 'not_a_real_state',
+          position: 1.5,
+          waitedMs: 'soon',
+        },
+      },
+    });
+    recordShellAdmissionTrace({
+      projection: traceProjection,
+      toolName: 'shell',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'shell-without-admission',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { state: 'running', task_id: 'ordinary-shell-task' },
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({
+      context: {
+        traceId: TRACE_ID,
+        parentSpanId: PARENT_SPAN_ID,
+        workspaceId: WORKSPACE_ID,
+        toolCallId: 'shell-admission-call',
+      },
+      attributes: {
+        'shell.observation': 'heavy_admission',
+        'shell.tool': 'shell',
+        'shell.status': 'ok',
+        'shell.durationMs': 25,
+        'shell.admissionClass': 'verification_heavy',
+        'shell.admissionState': 'queued',
+        'shell.admissionCost': 8,
+        'shell.admissionPosition': 2,
+        'shell.admissionWaitedMs': 1250,
+      },
+    });
+    expect(entries[1]?.attributes).toMatchObject({
+      'shell.observation': 'heavy_admission',
+      'shell.status': 'error',
+      'shell.resultCode': 'RESOURCE_PRESSURE',
+      'shell.durationMs': 5,
+    });
+    expect(entries[1]?.attributes).not.toHaveProperty('shell.admissionClass');
+    expect(entries[1]?.attributes).not.toHaveProperty('shell.admissionState');
+    expect(entries[1]?.attributes).not.toHaveProperty('shell.admissionCost');
+    expect(entries[1]?.attributes).not.toHaveProperty('shell.admissionPosition');
+    expect(entries[1]?.attributes).not.toHaveProperty('shell.admissionWaitedMs');
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_TASK_ID_SHOULD_NOT_LEAK',
+      'RAW_EXECUTABLE_SHOULD_NOT_LEAK',
+      'RAW_ADMISSION_EXTRA_SHOULD_NOT_LEAK',
+      'ordinary-shell-task',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed trace ids and never lets projection failures block shell admission tracing', () => {
+    const malformed = projection();
+    recordShellAdmissionTrace({
+      projection: malformed,
+      toolName: 'shell',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { admission: { class: 'rag_indexing', state: 'queued', cost: 8 } },
+    });
+    expect(malformed.size).toBe(0);
+
+    const broken: TraceProjection = {
+      ...projection(),
+      record(): void { throw new Error('projection failed'); },
+    };
+    expect(() => recordShellAdmissionTrace({
+      projection: broken,
+      toolName: 'shell',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken-projection',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { admission: { class: 'rag_indexing', state: 'queued', cost: 8 } },
+    })).not.toThrow();
+  });
+
+  it('records shell admission through the tool registry and forwards the trace id metadata', async () => {
+    const traceProjection = projection();
+    const actor: FileActor = { clientId: 'shell-trace-test', clientName: 'shell-trace-test' };
+    const capabilityInputs: unknown[] = [];
+    const registry = new ToolRegistry({
+      capabilities: {
+        async execute(_tool, input): Promise<ReturnType<typeof ok>> {
+          capabilityInputs.push(input);
+          return ok({
+            state: 'waiting_resource',
+            task_id: 'RAW_SHELL_TASK_SHOULD_NOT_LEAK',
+            trace_id: TRACE_ID,
+            admission: {
+              class: 'verification_heavy',
+              cost: 8,
+              state: 'queued',
+              position: 1,
+              waitedMs: 40,
+            },
+          });
+        },
+      },
+    } as unknown as McpApplicationServices, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: '/tmp/project' }),
+      approvalExecutionPort: { async executeApproved(): Promise<ApprovalExecutionResult> { return { ok: true }; } },
+      traceProjection,
+    });
+
+    const response = await registry.invoke('shell', {
+      workspaceId: WORKSPACE_ID,
+      operation: 'run',
+      executable: 'node',
+      arguments: ['--version'],
+      admission_class: 'verification_heavy',
+    }, { traceId: TRACE_ID, traceParent: TRACE_PARENT });
+    expect(response.isError).not.toBe(true);
+    expect(capabilityInputs).toHaveLength(1);
+    expect(capabilityInputs[0]).toMatchObject({
+      metadata: { 'unified-mpc.traceId.v1': TRACE_ID },
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries.find((entry) => entry.attributes?.['shell.observation'] === 'heavy_admission')?.attributes).toMatchObject({
+      'shell.observation': 'heavy_admission',
+      'shell.tool': 'shell',
+      'shell.status': 'ok',
+      'shell.admissionClass': 'verification_heavy',
+      'shell.admissionState': 'queued',
+      'shell.admissionCost': 8,
+      'shell.admissionPosition': 1,
+      'shell.admissionWaitedMs': 40,
+    });
+    expect(JSON.stringify(entries)).not.toContain('RAW_SHELL_TASK_SHOULD_NOT_LEAK');
   });
 });
 

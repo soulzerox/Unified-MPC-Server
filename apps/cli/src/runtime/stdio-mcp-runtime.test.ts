@@ -2015,12 +2015,12 @@ describe('stdio MCP runtime', () => {
           entries: [{ context: { traceId: 'a'.repeat(32) } }],
         },
       });
-      // The untraced telemetry_dashboard invocation records one local-root observation (three total).
-      expect(runtime.traceProjection.prune(startMs + 2 * 60 * 60_000)).toBe(3);
+      // The untraced telemetry_dashboard invocation records policy and local-root observations (four total).
+      expect(runtime.traceProjection.prune(startMs + 2 * 60 * 60_000)).toBe(4);
       expect(runtime.services.runtimeDiagnostics?.()).toMatchObject({
         traceEntries: 0,
         traceDroppedEntries: 0,
-        traceExpiredEntries: 3,
+        traceExpiredEntries: 4,
       });
     } finally {
       await runtime.close();

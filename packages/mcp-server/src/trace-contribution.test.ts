@@ -1,12 +1,15 @@
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { createTraceProjection, formatOtlpBatch, ok, type TraceProjection } from '@unified-mpc/domain';
-import type { FileActor } from '@unified-mpc/application';
-import { permissionProfiles, type PermissionProfile } from '@unified-mpc/permissions';
+import type { CreateApprovalRequestInput, CreatedApprovalRequest, FileActor } from '@unified-mpc/application';
+import { permissionProfiles, type ApprovalExecutionResult, type PermissionProfile } from '@unified-mpc/permissions';
 import { createMcpServer } from './server.js';
-import { ToolRegistry, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
+import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordContributionTrace, recordInvocationTrace, recordRuntimeObservation } from './trace-contribution.js';
+import { contributionKindForTool, recordApprovalTrace, recordContributionTrace, recordInvocationTrace, recordPolicyDecisionTrace, recordRuntimeObservation } from './trace-contribution.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 const ENTRY_TRACE_ID = '5cf92f3577b34da6a3ce929d0e0e4737';
@@ -56,8 +59,8 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
     expect(response.isError).not.toBe(true);
 
     const entries = traceProjection.byTraceId(TRACE_ID);
-    expect(entries).toHaveLength(2);
-    expect(entries[0]).toMatchObject({
+    expect(entries).toHaveLength(3);
+    expect(entries[1]).toMatchObject({
       context: {
         traceId: TRACE_ID,
         parentSpanId: PARENT_SPAN_ID,
@@ -72,7 +75,7 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
         'contribution.truncated': false,
       },
     });
-    expect(entries[1]).toMatchObject({
+    expect(entries[2]).toMatchObject({
       context: {
         traceId: TRACE_ID,
         parentSpanId: PARENT_SPAN_ID,
@@ -84,7 +87,7 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
         'invocation.status': 'success',
       },
     });
-    expect(entries[0]?.context.toolCallId).toEqual(entries[1]?.context.toolCallId);
+    expect(entries[1]?.context.toolCallId).toEqual(entries[2]?.context.toolCallId);
     const serialized = JSON.stringify(entries);
     expect(serialized).not.toContain('RAW_SOURCE_SHOULD_NOT_LEAK');
     expect(serialized).not.toContain('secret-file.ts');
@@ -318,8 +321,8 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
       await server.close().catch(() => undefined);
     }
     const entries = traceProjection.byTraceId(TRACE_ID);
-    expect(entries).toHaveLength(2);
-    expect(entries[0]).toMatchObject({
+    expect(entries).toHaveLength(3);
+    expect(entries[1]).toMatchObject({
       context: { traceId: TRACE_ID, parentSpanId: PARENT_SPAN_ID, workspaceId: WORKSPACE_ID },
       attributes: {
         'contribution.kind': 'rag',
@@ -329,7 +332,7 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
         'contribution.truncated': false,
       },
     });
-    expect(entries[1]).toMatchObject({
+    expect(entries[2]).toMatchObject({
       context: { traceId: TRACE_ID, parentSpanId: PARENT_SPAN_ID, workspaceId: WORKSPACE_ID },
       attributes: {
         'invocation.observation': 'tool_call',
@@ -397,11 +400,18 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
       await server.close().catch(() => undefined);
     }
     const entries = traceProjection.snapshot();
-    expect(entries).toHaveLength(2);
+    expect(entries).toHaveLength(3);
     const generatedTraceId = entries[0]?.context.traceId;
     expect(generatedTraceId).toMatch(/^[0-9a-f]{32}$/);
     expect(generatedTraceId).not.toBe('0'.repeat(32));
     expect(entries).toEqual([
+      expect.objectContaining({
+        context: expect.objectContaining({ traceId: generatedTraceId, workspaceId: WORKSPACE_ID }),
+        attributes: expect.objectContaining({
+          'policy.observation': 'permission_decision',
+          'policy.tool': 'rag_code_search',
+        }),
+      }),
       expect.objectContaining({
         context: expect.objectContaining({ traceId: generatedTraceId, workspaceId: WORKSPACE_ID }),
         attributes: expect.objectContaining({
@@ -444,14 +454,16 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
     });
     expect(response.isError).not.toBe(true);
     const entries = traceProjection.snapshot();
-    expect(entries).toHaveLength(3);
+    expect(entries).toHaveLength(5);
     const generatedTraceId = entries[0]?.context.traceId;
     expect(generatedTraceId).toMatch(/^[0-9a-f]{32}$/);
     expect(generatedTraceId).not.toBe('0'.repeat(32));
     for (const entry of entries) {
       expect(entry.context.traceId).toBe(generatedTraceId);
     }
-    expect(entries.map((entry) => entry.attributes?.['invocation.tool'] ?? entry.attributes?.['contribution.tool'])).toEqual([
+    expect(entries.map((entry) => entry.attributes?.['invocation.tool'] ?? entry.attributes?.['contribution.tool'] ?? entry.attributes?.['policy.tool'])).toEqual([
+      'tool_batch',
+      'rag_code_search',
       'rag_code_search',
       'rag_code_search',
       'tool_batch',
@@ -513,8 +525,8 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
     expect(response.isError).not.toBe(true);
 
     const summary = traceProjection.byTraceId(TRACE_ID);
-    expect(summary).toHaveLength(2);
-    expect(summary[0]).toMatchObject({
+    expect(summary).toHaveLength(3);
+    expect(summary[1]).toMatchObject({
       context: {
         traceId: TRACE_ID,
         parentSpanId: PARENT_SPAN_ID,
@@ -533,7 +545,7 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
         'runtime.observedEntries': 2,
       },
     });
-    expect(summary[1]).toMatchObject({
+    expect(summary[2]).toMatchObject({
       context: { traceId: TRACE_ID, workspaceId: WORKSPACE_ID },
       attributes: {
         'invocation.observation': 'tool_call',
@@ -638,7 +650,7 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
 
     expect(response.isError).not.toBe(true);
     const entries = traceProjection.byTraceId(TRACE_ID);
-    expect(entries).toHaveLength(2);
+    expect(entries).toHaveLength(3);
     expect(entries.find((entry) => entry.attributes?.['contribution.kind'] === 'rag')?.context).toMatchObject({
       traceId: TRACE_ID,
       parentSpanId: PARENT_SPAN_ID,
@@ -746,6 +758,312 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
       'runtime.observedEntries': 20,
     });
     expect(bounded.size).toBe(21);
+  });
+});
+
+describe('policy and approval trace correlation (#136)', () => {
+  it('records allowlisted policy decisions and bounds unknown enum values and unsafe tool names', () => {
+    const traceProjection = projection();
+    recordPolicyDecisionTrace({
+      projection: traceProjection,
+      traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+      callId: 'policy-direct-call',
+      workspaceId: WORKSPACE_ID,
+      toolName: 'unsafe tool name\nwith secret',
+      profile: 'custom-secret-profile',
+      mutationKind: 'delete',
+      permissionLevel: 'EXECUTE',
+      permissionDecision: 'ASK',
+      destructive: true,
+      governedApprovalRequired: true,
+      fullBypass: false,
+      scopedAutoApproval: false,
+    });
+    recordApprovalTrace({
+      projection: traceProjection,
+      traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+      callId: 'policy-direct-call',
+      workspaceId: WORKSPACE_ID,
+      observation: 'spend',
+      outcome: 'refused',
+      toolName: 'unsafe tool name\nwith secret',
+      batch: true,
+      category: 'RAW_UNKNOWN_CATEGORY',
+      targetStateRequired: true,
+      refusalReason: 'UNKNOWN_REFUSAL_TEXT',
+    });
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]?.attributes).toMatchObject({
+      'policy.observation': 'permission_decision',
+      'policy.tool': 'unknown',
+      'policy.profile': 'unknown',
+      'policy.mutationKind': 'delete',
+      'policy.permissionLevel': 'EXECUTE',
+      'policy.decision': 'ASK',
+      'policy.destructive': true,
+      'policy.approvalRequired': true,
+      'policy.fullBypass': false,
+      'policy.scopedAutoApproval': false,
+    });
+    expect(entries[1]?.attributes).toEqual({
+      'approval.observation': 'spend',
+      'approval.outcome': 'refused',
+      'approval.tool': 'unknown',
+      'approval.batch': true,
+      'approval.targetStateRequired': true,
+    });
+    const serialized = JSON.stringify(entries);
+    expect(serialized).not.toContain('unsafe tool name');
+    expect(serialized).not.toContain('custom-secret-profile');
+    expect(serialized).not.toContain('RAW_UNKNOWN_CATEGORY');
+    expect(serialized).not.toContain('UNKNOWN_REFUSAL_TEXT');
+
+    const broken: TraceProjection = {
+      ...projection(),
+      record(): void { throw new Error('projection failed'); },
+    };
+    expect(() => recordPolicyDecisionTrace({
+      projection: broken,
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken-policy-call',
+      toolName: 'read_file',
+      profile: 'safe',
+      mutationKind: 'read',
+      permissionLevel: 'READ',
+      permissionDecision: 'ALLOW',
+      destructive: false,
+      governedApprovalRequired: false,
+      fullBypass: false,
+      scopedAutoApproval: false,
+    })).not.toThrow();
+    expect(() => recordApprovalTrace({
+      projection: broken,
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken-approval-call',
+      observation: 'request',
+      outcome: 'created',
+      toolName: 'write_file',
+    })).not.toThrow();
+  });
+
+  it('records governed approval creation without leaking approval id, target path, or content', async () => {
+    const rootPath = await mkdtemp(path.join(tmpdir(), 'unified-mpc-trace-approval-'));
+    try {
+      const traceProjection = projection();
+      const createdInputs: CreateApprovalRequestInput[] = [];
+      const creationPort: ApprovalRequestCreationPort = {
+        async requestApproval(input): Promise<CreatedApprovalRequest> {
+          createdInputs.push(input);
+          return { approvalId: 'ap-secret-approval-id', actionFingerprint: `sha256:${'a'.repeat(64)}` };
+        },
+      };
+      const actor: FileActor = { clientId: 'policy-trace-test', clientName: 'policy-trace-test' };
+      const registry = new ToolRegistry({
+        file: {
+          async writeFile(): Promise<ReturnType<typeof ok>> { return ok({ path: 'secret-target.ts' }); },
+        } as unknown as McpApplicationServices['file'],
+      }, actor, {
+        profileProvider: (): PermissionProfile => permissionProfiles.safe,
+        activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath }),
+        approvalRequestCreationPort: creationPort,
+        traceProjection,
+      });
+
+      const targetPath = path.join(rootPath, 'approval-target.ts');
+      const pending = await registry.invoke('write_file', {
+        workspaceId: WORKSPACE_ID,
+        path: targetPath,
+        content: 'RAW_APPROVAL_CONTENT_SHOULD_NOT_LEAK',
+      }, { traceId: TRACE_ID, traceParent: TRACE_PARENT });
+
+      expect(pending.isError).toBe(true);
+      expect(pending.structuredContent).toMatchObject({ error: { code: 'PERMISSION_REQUIRED' } });
+      expect(createdInputs).toHaveLength(1);
+      const entries = traceProjection.byTraceId(TRACE_ID);
+      expect(entries).toHaveLength(3);
+      expect(entries[0]).toMatchObject({
+        context: { traceId: TRACE_ID, parentSpanId: PARENT_SPAN_ID, workspaceId: WORKSPACE_ID },
+        attributes: {
+          'policy.observation': 'permission_decision',
+          'policy.tool': 'write_file',
+          'policy.profile': 'safe',
+          'policy.mutationKind': 'bounded_write',
+          'policy.permissionLevel': 'WRITE',
+          'policy.decision': 'ASK',
+          'policy.destructive': false,
+          'policy.approvalRequired': true,
+          'policy.fullBypass': false,
+          'policy.scopedAutoApproval': false,
+        },
+      });
+      expect(entries[1]).toMatchObject({
+        context: { traceId: TRACE_ID, parentSpanId: PARENT_SPAN_ID, workspaceId: WORKSPACE_ID },
+        attributes: {
+          'approval.observation': 'request',
+          'approval.outcome': 'created',
+          'approval.tool': 'write_file',
+          'approval.batch': false,
+          'approval.category': 'BOUNDED_MUTATION',
+          'approval.targetStateRequired': true,
+        },
+      });
+      expect(entries[2]).toMatchObject({
+        attributes: {
+          'invocation.observation': 'tool_call',
+          'invocation.tool': 'write_file',
+          'invocation.status': 'error',
+          'invocation.resultCode': 'PERMISSION_REQUIRED',
+        },
+      });
+      const serialized = JSON.stringify(entries);
+      expect(serialized).not.toContain('ap-secret-approval-id');
+      expect(serialized).not.toContain('approval-target.ts');
+      expect(serialized).not.toContain('RAW_APPROVAL_CONTENT_SHOULD_NOT_LEAK');
+    } finally {
+      await rm(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it('records governed batch approval creation without leaking manifest inputs', async () => {
+    const rootPath = await mkdtemp(path.join(tmpdir(), 'unified-mpc-trace-batch-'));
+    try {
+      const traceProjection = projection();
+      const creationPort: ApprovalRequestCreationPort = {
+        async requestApproval(): Promise<CreatedApprovalRequest> {
+          return { approvalId: 'ap-batch-secret-id', actionFingerprint: `sha256:${'a'.repeat(64)}` };
+        },
+      };
+      const actor: FileActor = { clientId: 'batch-policy-trace-test', clientName: 'batch-policy-trace-test' };
+      const registry = new ToolRegistry({
+        file: {
+          async writeFile(): Promise<ReturnType<typeof ok>> { return ok({ path: 'batch-target.ts' }); },
+        } as unknown as McpApplicationServices['file'],
+      }, actor, {
+        profileProvider: (): PermissionProfile => permissionProfiles.safe,
+        activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath }),
+        approvalRequestCreationPort: creationPort,
+        traceProjection,
+      });
+
+      const response = await registry.invoke('tool_batch', {
+        calls: [{
+          id: 'write-child',
+          tool: 'write_file',
+          arguments: {
+            workspaceId: WORKSPACE_ID,
+            path: path.join(rootPath, 'batch-target.ts'),
+            content: 'RAW_BATCH_CONTENT_SHOULD_NOT_LEAK',
+          },
+        }],
+      }, { traceId: TRACE_ID, traceParent: TRACE_PARENT });
+
+      expect(response).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+      const entries = traceProjection.byTraceId(TRACE_ID);
+      expect(entries).toHaveLength(3);
+      expect(entries[0]).toMatchObject({
+        attributes: {
+          'policy.observation': 'permission_decision',
+          'policy.tool': 'tool_batch',
+        },
+      });
+      expect(entries[1]).toMatchObject({
+        attributes: {
+          'approval.observation': 'request',
+          'approval.outcome': 'created',
+          'approval.tool': 'tool_batch',
+          'approval.batch': true,
+          'approval.targetStateRequired': true,
+        },
+      });
+      expect(entries[2]).toMatchObject({
+        attributes: {
+          'invocation.observation': 'tool_call',
+          'invocation.tool': 'tool_batch',
+          'invocation.resultCode': 'PERMISSION_REQUIRED',
+        },
+      });
+      const serialized = JSON.stringify(entries);
+      expect(serialized).not.toContain('ap-batch-secret-id');
+      expect(serialized).not.toContain('batch-target.ts');
+      expect(serialized).not.toContain('RAW_BATCH_CONTENT_SHOULD_NOT_LEAK');
+    } finally {
+      await rm(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it('records approval spend outcomes and refusal reasons for invokeApproved', async () => {
+    const rootPath = await mkdtemp(path.join(tmpdir(), 'unified-mpc-trace-spend-'));
+    try {
+      const traceProjection = projection();
+      let spendResult: ApprovalExecutionResult = { ok: true };
+      const executionPort: ApprovalExecutionPort = {
+        async executeApproved(): Promise<ApprovalExecutionResult> { return spendResult; },
+      };
+      let executions = 0;
+      const actor: FileActor = { clientId: 'spend-trace-test', clientName: 'spend-trace-test' };
+      const registry = new ToolRegistry({
+        file: {
+          async writeFile(): Promise<ReturnType<typeof ok>> {
+            executions += 1;
+            return ok({ path: 'secret-target.ts' });
+          },
+        } as unknown as McpApplicationServices['file'],
+      }, actor, {
+        profileProvider: (): PermissionProfile => permissionProfiles.safe,
+        activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath }),
+        approvalExecutionPort: executionPort,
+        traceProjection,
+      });
+
+      const input = {
+        workspaceId: WORKSPACE_ID,
+        path: path.join(rootPath, 'secret-target.ts'),
+        content: 'RAW_SPEND_CONTENT_SHOULD_NOT_LEAK',
+      };
+      const approved = await registry.invokeApproved('write_file', input, 'ap-consumed-secret-id', {
+        traceId: TRACE_ID,
+        traceParent: TRACE_PARENT,
+      });
+      expect(approved.isError).not.toBe(true);
+      expect(executions).toBe(1);
+      const consumedEntries = traceProjection.byTraceId(TRACE_ID);
+      expect(consumedEntries).toHaveLength(3);
+      expect(consumedEntries[1]).toMatchObject({
+        attributes: {
+          'approval.observation': 'spend',
+          'approval.outcome': 'consumed',
+          'approval.tool': 'write_file',
+          'approval.batch': false,
+        },
+      });
+
+      spendResult = { ok: false, reason: 'fingerprint-mismatch' };
+      const refused = await registry.invokeApproved('write_file', input, 'ap-refused-secret-id', {
+        traceId: ENTRY_TRACE_ID,
+      });
+      expect(refused).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
+      expect(executions).toBe(1);
+      const refusedEntries = traceProjection.byTraceId(ENTRY_TRACE_ID);
+      expect(refusedEntries).toHaveLength(3);
+      expect(refusedEntries[1]).toMatchObject({
+        attributes: {
+          'approval.observation': 'spend',
+          'approval.outcome': 'refused',
+          'approval.tool': 'write_file',
+          'approval.batch': false,
+          'approval.refusalReason': 'fingerprint-mismatch',
+        },
+      });
+
+      const serialized = JSON.stringify([...consumedEntries, ...refusedEntries]);
+      expect(serialized).not.toContain('ap-consumed-secret-id');
+      expect(serialized).not.toContain('ap-refused-secret-id');
+      expect(serialized).not.toContain('secret-target.ts');
+      expect(serialized).not.toContain('RAW_SPEND_CONTENT_SHOULD_NOT_LEAK');
+    } finally {
+      await rm(rootPath, { recursive: true, force: true });
+    }
   });
 });
 

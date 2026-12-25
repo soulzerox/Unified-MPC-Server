@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { appError, createTraceProjection, err, ok, type Result } from '@unified-mpc/domain';
 import type { CapabilityProcessPort, EvictionCandidate, PressureTier } from '@unified-mpc/capabilities';
 import type { ResourcePressureProbe, ResourcePressureState } from '@unified-mpc/workspace';
 import {
@@ -632,6 +632,94 @@ describe('thai-rag capability runtime', () => {
     expect(runtime.value.registry.snapshot()[0]).toMatchObject({ state: 'WARM_IDLE', leaseCount: 0 });
     await runtime.value.close();
     expect(runtime.value.registry.health(THAI_RAG_WORKER_ID)?.state).toBe('COLD');
+  });
+
+  it('correlates dead-worker recycle and reacquire under one local trace root', async () => {
+    const installRoot = await dir();
+    await mkdir(path.join(installRoot, 'venv'));
+    const exits = new Map<string, () => void>();
+    let starts = 0;
+    const processes: CapabilityProcessPort = {
+      start: async (spec, _signal, onCreated) => {
+        starts += 1;
+        const pipes = fakeWorkerPipes();
+        const spawned = {
+          processId: `proc-${starts}`,
+          executable: spec.executable,
+          args: spec.args,
+          cwd: spec.cwd,
+          state: 'running' as const,
+          startedAt: new Date(0).toISOString(),
+          stdin: pipes.stdin,
+          stdout: pipes.stdout,
+          stderr: pipes.stderr,
+        };
+        onCreated?.(spawned);
+        return ok(spawned);
+      },
+      stop: async () => ok(undefined),
+      status: (processId) => ok({
+        processId,
+        executable: '/usr/bin/node',
+        args: [],
+        cwd: installRoot,
+        state: 'running',
+        startedAt: new Date(0).toISOString(),
+      }),
+      onExit: (processId, listener) => {
+        exits.set(processId, listener);
+        return () => {
+          exits.delete(processId);
+        };
+      },
+    };
+    const traceProjection = createTraceProjection({
+      buffer: { capacity: 20 },
+      exporter: async () => ({ status: 'empty', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+    });
+    const launch = {
+      executable: path.join(installRoot, 'venv', 'bin', 'python3'),
+      args: [path.join(installRoot, 'thai_rag_context_mcp.py')],
+      cwd: installRoot,
+    };
+    const runtime = await createThaiRagCapabilityRuntime({
+      installRoot,
+      workspaceRoots: async () => [],
+      launch,
+      processManager: processes,
+      traceProjection,
+    });
+    expect(runtime.ok).toBe(true);
+    if (!runtime.ok) return;
+
+    const initial = await runtime.value.registry.acquire(THAI_RAG_WORKER_ID);
+    expect(initial.ok).toBe(true);
+    if (!initial.ok) return;
+    expect(initial.value.release().ok).toBe(true);
+    expect(runtime.value.registry.health(THAI_RAG_WORKER_ID)?.state).toBe('WARM_IDLE');
+    exits.get('proc-1')?.();
+    expect(runtime.value.registry.health(THAI_RAG_WORKER_ID)?.state).toBe('FAILED');
+
+    const session = await runtime.value.factory.connect({
+      command: launch.executable,
+      args: [...launch.args],
+      cwd: launch.cwd,
+    });
+    expect(starts).toBe(2);
+    const entries = [...traceProjection.snapshot()];
+    expect(entries.map((entry) => entry.attributes?.['capability.event'])).toEqual([
+      'recycled',
+      'start',
+      'started',
+    ]);
+    const traceIds = new Set(entries.map((entry) => entry.context.traceId));
+    expect(traceIds.size).toBe(1);
+    const [traceId] = [...traceIds];
+    expect(traceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(traceId).not.toBe('0'.repeat(32));
+
+    await session.close();
+    await runtime.value.close();
   });
 
   it('refuses a registration whose cwd is outside the allowlist', async () => {

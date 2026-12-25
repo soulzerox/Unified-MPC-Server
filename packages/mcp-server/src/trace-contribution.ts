@@ -750,6 +750,58 @@ export function recordGoalOperationTrace(options: RecordGoalOperationTraceOption
   recordSafely(options.projection, context, attributes);
 }
 
+const SHELL_ADMISSION_CLASSES = new Set(['rag_indexing', 'verification_heavy']);
+const SHELL_ADMISSION_STATES = new Set([
+  'queued',
+  'running',
+  'completed',
+  'failed',
+  'timed_out',
+  'cancelled',
+  'termination_unverified',
+]);
+
+/**
+ * Bounded heavy-shell admission trace observation (#136, #145).
+ *
+ * Records only the allowlisted admission class/state and scalar queue metrics
+ * from a `shell` result that carries an `admission` block. Commands, arguments,
+ * task ids, paths, output and raw result fields never enter trace attributes.
+ * Projection failures are swallowed so tracing never blocks shell work.
+ */
+export interface RecordShellAdmissionTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordShellAdmissionTrace(options: RecordShellAdmissionTraceOptions): void {
+  if (options.toolName !== 'shell' || !isRecord(options.result)) return;
+  const admission = isRecord(options.result.admission) ? options.result.admission : undefined;
+  if (admission === undefined) return;
+  const context = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (context === undefined) return;
+  const attributes: Record<string, TraceAttributeValue> = {
+    'shell.observation': 'heavy_admission',
+    'shell.tool': options.toolName,
+    'shell.status': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'shell.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'shell.durationMs', options.durationMs);
+  putAllowedEnum(attributes, 'shell.admissionClass', admission.class, SHELL_ADMISSION_CLASSES);
+  putAllowedEnum(attributes, 'shell.admissionState', admission.state, SHELL_ADMISSION_STATES);
+  putNonNegativeInteger(attributes, 'shell.admissionCost', admission.cost);
+  putNonNegativeInteger(attributes, 'shell.admissionPosition', admission.position);
+  putNonNegativeInteger(attributes, 'shell.admissionWaitedMs', admission.waitedMs);
+  recordSafely(options.projection, context, attributes);
+}
+
 const POLICY_PROFILES = new Set(['safe', 'balanced', 'full', 'custom']);
 const POLICY_MUTATION_KINDS = new Set(['read', 'execute', 'bounded_write', 'replace', 'delete', 'opaque_mutation']);
 const POLICY_PERMISSION_LEVELS = new Set(['READ', 'WRITE', 'EXECUTE', 'DANGEROUS']);

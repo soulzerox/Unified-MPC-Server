@@ -61,7 +61,7 @@ import {
   type ToolAvailabilitySnapshot,
 } from '@unified-mpc/shared';
 import { ActivityTracker, describeStructuredResultDetail, summarizeStructuredResultTarget, summarizeToolTarget, type ActivitySink, type TraceContext } from './activity-tracker.js';
-import { recordApprovalTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordPolicyDecisionTrace, recordRuntimeObservation, type ApprovalTraceOutcome } from './trace-contribution.js';
+import { recordApprovalTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordPolicyDecisionTrace, recordRuntimeObservation, recordShellAdmissionTrace, type ApprovalTraceOutcome } from './trace-contribution.js';
 import { recordableDeferredHandle, recordableDeferredSettlement, type DeferredHandleRecorder, type DeferredSettlementRecorder } from './deferred-handle-descriptor.js';
 import { ContextEngine } from './context-engine.js';
 import { ContextEconomyRuntime } from './context-economy.js';
@@ -1827,6 +1827,17 @@ export class ToolRegistry {
           callId,
           ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
           ...(admittedGoalCorrelation === undefined ? {} : admittedGoalCorrelation),
+          isError: response.isError === true,
+          resultCode,
+          durationMs: Date.now() - started,
+          result: response.structuredContent,
+        });
+        recordShellAdmissionTrace({
+          projection: this.traceProjection,
+          toolName: name,
+          traceContext,
+          callId,
+          ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
           isError: response.isError === true,
           resultCode,
           durationMs: Date.now() - started,

@@ -192,6 +192,7 @@ const INPUT_FIELDS: Readonly<Record<string, readonly FieldName[]>> = Object.free
   parallel_delegate: ['workspaceId', 'tasks', 'idempotencyKey', 'maxConcurrency'],
   permission_check: ['action', 'permission'],
   live_logs_query: ['workspaceId', 'limit', 'toolName', 'tool', 'correlationId', 'callId', 'traceId', 'phase', 'resultCode'],
+  telemetry_dashboard: ['traceId', 'limit'],
   execution_plan: ['prompt', 'query'],
   repo_map: ['workspaceId', 'path', 'maxDepth'],
   context_expand: ['workspaceId', 'path', 'query'],

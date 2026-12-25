@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { appError, err, ok } from '@unified-mpc/domain';
+import { appError, createTraceProjection, err, ok } from '@unified-mpc/domain';
 import { CAPABILITY_TASK_OWNER_METADATA_KEY, sanitizedChildEnvironment } from '@unified-mpc/capabilities';
 import type { FileActor } from '@unified-mpc/application';
 import { UpgradeRuntimeService, sanitizedDiagnosticEnvironment } from './upgrade-runtime.js';
@@ -133,7 +133,102 @@ describe('upgrade runtime', () => {
         },
       },
     });
-    if (result.ok) expect(result.value.processMemory.rssBytes).toBeGreaterThan(0);
+    if (result.ok) {
+      expect(result.value.processMemory.rssBytes).toBeGreaterThan(0);
+      expect(result.value).not.toHaveProperty('traceInspection');
+    }
+  });
+
+  it('inspects bounded sanitized local trace projection entries on request', async () => {
+    const traceId = 'a'.repeat(32);
+    const projection = createTraceProjection({
+      buffer: { capacity: 8, maxAgeMs: 60_000 },
+      exporter: async () => true,
+    });
+    const firstTimestamp = 1_700_000_000_000;
+    projection.record({
+      context: { traceId, spanId: '1'.repeat(16), workspaceId: 'ws-1', toolCallId: 'call-1' },
+      timestampMs: firstTimestamp,
+      attributes: { 'contribution.kind': 'context', 'contribution.safe': true },
+    });
+    projection.record({
+      context: { traceId, spanId: '2'.repeat(16), workspaceId: 'ws-1', executionGeneration: 2 },
+      timestampMs: firstTimestamp + 1,
+      attributes: {
+        'contribution.kind': 'rag',
+        secretToken: 'must-not-leak',
+        content: 'raw content must not leak',
+        longValue: 'x'.repeat(300),
+        nested: { hidden: true },
+      },
+    });
+    projection.record({ context: { traceId: 'b'.repeat(32) }, timestampMs: firstTimestamp + 2 });
+    const runtime = new UpgradeRuntimeService({ traceProjection: projection }, actor);
+
+    const latest = await runtime.execute('telemetry_dashboard', { traceId, limit: 1 });
+    expect(latest).toMatchObject({
+      ok: true,
+      value: {
+        traceInspection: {
+          available: true,
+          traceId,
+          limit: 1,
+          totalMatched: 2,
+          returned: 1,
+          truncated: true,
+          entries: [{
+            context: { traceId, spanId: '2'.repeat(16), workspaceId: 'ws-1', executionGeneration: 2 },
+            timestampMs: firstTimestamp + 1,
+            attributes: {
+              'contribution.kind': 'rag',
+              longValue: 'x'.repeat(256),
+            },
+          }],
+        },
+      },
+    });
+    if (latest.ok) {
+      const entries = (latest.value as {
+        traceInspection: { entries: { attributes?: Record<string, unknown> }[] };
+      }).traceInspection.entries;
+      expect(entries[0]?.attributes).not.toHaveProperty('secretToken');
+      expect(entries[0]?.attributes).not.toHaveProperty('content');
+      expect(entries[0]?.attributes).not.toHaveProperty('nested');
+    }
+
+    const capped = await runtime.execute('telemetry_dashboard', { limit: 9999 });
+    expect(capped).toMatchObject({
+      ok: true,
+      value: {
+        traceInspection: {
+          available: true,
+          traceId: null,
+          limit: 200,
+          totalMatched: 3,
+          returned: 3,
+          truncated: false,
+        },
+      },
+    });
+
+    const invalid = await runtime.execute('telemetry_dashboard', { traceId: 'not-a-trace-id' });
+    expect(invalid).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+
+    const absent = await new UpgradeRuntimeService({}, actor).execute('telemetry_dashboard', { limit: 5 });
+    expect(absent).toMatchObject({
+      ok: true,
+      value: {
+        traceInspection: {
+          available: false,
+          traceId: null,
+          limit: 5,
+          totalMatched: 0,
+          returned: 0,
+          truncated: false,
+          entries: [],
+        },
+      },
+    });
   });
 
   it('reports legacy noncanonical worktree ledger entries without mutating them', async () => {
@@ -296,6 +391,14 @@ describe('upgrade runtime', () => {
 
     const valid = await registry.invoke('live_logs_query', { toolName: 'shell', phase: 'completed', limit: 10 });
     expect(valid.structuredContent).toBeDefined();
+
+    const invalidTelemetry = await registry.invoke('telemetry_dashboard', { unexpected: true });
+    expect(invalidTelemetry.isError).toBe(true);
+    const validTelemetry = await registry.invoke('telemetry_dashboard', { traceId: 'a'.repeat(32), limit: 5 });
+    expect(validTelemetry.isError).not.toBe(true);
+    expect(validTelemetry.structuredContent).toMatchObject({
+      traceInspection: { available: false, traceId: 'a'.repeat(32), limit: 5, returned: 0 },
+    });
 
     const runtime = new UpgradeRuntimeService({}, actor);
     const described = await runtime.execute('tool_describe', { name: 'live_logs_query' });

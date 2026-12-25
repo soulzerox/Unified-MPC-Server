@@ -8,7 +8,9 @@ import {
   err,
   isApplicationAuthorized,
   isFullBypassAuthorization,
+  isTraceId,
   ok,
+  sanitizeTraceAttributes,
   type InvocationAuthorization,
   type Result,
 } from '@unified-mpc/domain';
@@ -495,7 +497,7 @@ export class UpgradeRuntimeService {
       case 'live_logs_query':
         return this.liveLogsQuery(input);
       case 'telemetry_dashboard':
-        return this.telemetryDashboard();
+        return this.telemetryDashboard(input);
       case 'context_economy_stats':
         return ok({ ...this.contextEconomy.snapshot(), policy: { automaticDiscovery: 'filtered-and-progressive', explicitAccess: 'full-and-unrestricted-by-economy', ledger: 'bounded-in-memory' } });
       case 'execution_plan':
@@ -1056,7 +1058,47 @@ export class UpgradeRuntimeService {
     };
   }
 
-  private async telemetryDashboard(): Promise<Result<unknown>> {
+  private async telemetryDashboard(input: Record<string, unknown> = {}): Promise<Result<unknown>> {
+    let traceInspection: Record<string, unknown> | undefined;
+    if (input.traceId !== undefined || input.limit !== undefined) {
+      let traceId: string | undefined;
+      if (input.traceId !== undefined) {
+        if (!isTraceId(input.traceId)) {
+          return err(appError('INVALID_INPUT', 'telemetry_dashboard traceId must be 32 lowercase hex characters and non-zero'));
+        }
+        traceId = input.traceId;
+      }
+      const limit = boundedInteger(input.limit, DEFAULT_TRACE_INSPECTION_LIMIT, 1, MAX_TRACE_INSPECTION_LIMIT);
+      const projection = this.services.traceProjection;
+      if (projection === undefined) {
+        traceInspection = {
+          available: false, traceId: traceId ?? null, limit,
+          totalMatched: 0, returned: 0, truncated: false, entries: [],
+        };
+      } else {
+        let matched: readonly Record<string, unknown>[] = [];
+        let available = true;
+        try {
+          const rawEntries: unknown = traceId === undefined ? projection.snapshot() : projection.byTraceId(traceId);
+          if (!Array.isArray(rawEntries)) throw new TypeError('Trace projection returned a non-array snapshot');
+          matched = rawEntries
+            .map(inspectTraceProjectionEntry)
+            .filter((entry): entry is Record<string, unknown> => entry !== undefined);
+        } catch {
+          available = false;
+        }
+        const entries = matched.slice(-limit);
+        traceInspection = {
+          available,
+          traceId: traceId ?? null,
+          limit,
+          totalMatched: matched.length,
+          returned: entries.length,
+          truncated: matched.length > entries.length,
+          entries,
+        };
+      }
+    }
     const contextEconomy = this.contextEconomy.snapshot();
     const verification = this.incrementalVerifier.stats();
     const cacheHits = verification.hits + contextEconomy.ledgerHits;
@@ -1117,6 +1159,7 @@ export class UpgradeRuntimeService {
         filesScanned: contextEconomy.filesDiscovered,
         filesDelivered: contextEconomy.filesDelivered,
         contextEconomy,
+        ...(traceInspection === undefined ? {} : { traceInspection }),
       });
     }
     const filePath = this.activityLogPath();
@@ -1128,6 +1171,7 @@ export class UpgradeRuntimeService {
         cacheHitRate: hitRate(this.cache), contextBytes: contextEconomy.contextSentBytes,
         filesScanned: contextEconomy.filesDiscovered, filesDelivered: contextEconomy.filesDelivered,
         contextEconomy,
+        ...(traceInspection === undefined ? {} : { traceInspection }),
       });
     }
     let lines: readonly string[] = [];
@@ -1160,6 +1204,7 @@ export class UpgradeRuntimeService {
       cacheHitRate: hitRate(this.cache), contextBytes: contextEconomy.contextSentBytes,
       filesScanned: contextEconomy.filesDiscovered, filesDelivered: contextEconomy.filesDelivered,
       contextEconomy,
+      ...(traceInspection === undefined ? {} : { traceInspection }),
     });
   }
 
@@ -3354,6 +3399,61 @@ function diagnosticProcessResult(
     [field]: result.value.stdout,
     ...(result.value.stderr.trim().length === 0 ? {} : { stderr: result.value.stderr }),
   });
+}
+
+const MAX_TRACE_CONTEXT_FIELD_LENGTH = 256;
+const MAX_TRACE_INSPECTION_LIMIT = 200;
+const DEFAULT_TRACE_INSPECTION_LIMIT = 50;
+const TRACE_CONTEXT_ID_FIELDS = [
+  'projectId',
+  'workspaceId',
+  'goalId',
+  'executionId',
+  'taskId',
+  'toolCallId',
+  'capabilityId',
+  'workerId',
+  'sourceSnapshotId',
+  'evidenceId',
+] as const;
+
+function boundedTraceContextValue(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return undefined;
+  return trimmed.slice(0, MAX_TRACE_CONTEXT_FIELD_LENGTH);
+}
+
+function boundedTraceSpanId(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[0-9a-f]{16}$/.test(value) && value !== '0'.repeat(16)
+    ? value
+    : undefined;
+}
+
+function inspectTraceProjectionEntry(entry: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(entry) || !isRecord(entry.context)) return undefined;
+  const { context, timestampMs } = entry;
+  if (!isTraceId(context.traceId)) return undefined;
+  if (typeof timestampMs !== 'number' || !Number.isFinite(timestampMs) || timestampMs < 0) return undefined;
+  const projectedContext: Record<string, unknown> = { traceId: context.traceId };
+  for (const key of ['spanId', 'parentSpanId'] as const) {
+    const value = boundedTraceSpanId(context[key]);
+    if (value !== undefined) projectedContext[key] = value;
+  }
+  for (const key of TRACE_CONTEXT_ID_FIELDS) {
+    const value = boundedTraceContextValue(context[key]);
+    if (value !== undefined) projectedContext[key] = value;
+  }
+  const generation = context.executionGeneration;
+  if (typeof generation === 'number' && Number.isInteger(generation) && generation >= 0) {
+    projectedContext.executionGeneration = generation;
+  }
+  const attributes = isRecord(entry.attributes) ? sanitizeTraceAttributes(entry.attributes) : undefined;
+  return {
+    context: projectedContext,
+    timestampMs,
+    ...(attributes === undefined ? {} : { attributes }),
+  };
 }
 
 function readString(input: Record<string, unknown>, key: string): string | undefined {

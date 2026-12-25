@@ -1,4 +1,4 @@
-import { err, ok, type GoalLeaseProof, type InvocationAuthorization, type MergeEvidenceDecision, type MergeReviewOutcome, type MergeVerificationRunOutcome, type RepositoryMergePolicy, type Result, type ResultBudget, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
+import { err, ok, type GoalLeaseProof, type InvocationAuthorization, type MergeEvidenceDecision, type MergeReviewOutcome, type MergeVerificationRunOutcome, type RepositoryMergePolicy, type Result, type ResultBudget, type TraceProjection, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
 import type { CapabilityService, EventLogBackendOptions, ShellHeavyAdmissionPort } from '@unified-mpc/capabilities';
 import type { ExtensionsService, InstallerService } from '@unified-mpc/extensions';
 import type {
@@ -440,6 +440,8 @@ export interface McpApplicationServices {
     readonly traceDroppedEntries: number;
     readonly traceExpiredEntries: number;
   };
+  /** Bounded local trace projection exposed by `telemetry_dashboard` inspection (#136). */
+  readonly traceProjection?: TraceProjection;
   /** Live session cardinality and last eviction; bounded and side-effect free (#174). */
   readonly sessionRecovery?: () => McpSessionRecoverySnapshot;
   /** Test-only deterministic override for Windows Sandbox discovery; production runtimes leave this undefined. */

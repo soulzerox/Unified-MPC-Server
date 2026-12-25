@@ -137,7 +137,7 @@ export const UPGRADE_TOOL_CATALOG: readonly UpgradeToolCatalogEntry[] = [
   read('permission_profile', 25, 'Return the active Permission v2 profile.', ['permission', 'policy']),
   read('live_logs_query', 26, 'Query bounded structured MCP activity events with tool, workspace, phase, result, call/trace correlation filters.', ['logs', 'audit']),
   read('live_logs_status', 26, 'Return the built-in MCP activity-log pipeline health and bounded source status.', ['logs', 'audit']),
-  read('telemetry_dashboard', 27, 'Return measured MCP activity, latency, error, cache, and context-economy telemetry from the local runtime.', ['telemetry', 'dashboard']),
+  read('telemetry_dashboard', 27, 'Return measured MCP activity, latency, error, cache, and context-economy telemetry from the local runtime; pass traceId or limit to inspect bounded local trace projection entries.', ['telemetry', 'dashboard', 'trace']),
   read('context_economy_stats', 41, 'Return context discovery, deduplication, ledger, and token-efficiency telemetry.', ['context', 'economy', 'quota', 'telemetry']),
   read('execution_plan', 28, 'Return the cheapest deterministic execution plan and reason.', ['planner', 'telemetry']),
   read('repo_map', 29, 'Return a traversable repository structural map.', ['repository', 'map'], { streamable: true }),

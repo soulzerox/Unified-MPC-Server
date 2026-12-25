@@ -5,6 +5,7 @@ import type { FileActor } from '@unified-mpc/application';
 import { permissionProfiles, type PermissionProfile } from '@unified-mpc/permissions';
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
+import { UpgradeRuntimeService } from './upgrade-runtime.js';
 import { contributionKindForTool, recordContributionTrace, recordInvocationTrace, recordRuntimeObservation } from './trace-contribution.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -745,5 +746,90 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
       'runtime.observedEntries': 20,
     });
     expect(bounded.size).toBe(21);
+  });
+});
+
+describe('telemetry_dashboard on-demand OTLP trace export (#136)', () => {
+  const actor: FileActor = { clientId: 'client-1', clientName: 'test' };
+
+  it('gates exportTrace behind approval and flushes the bounded trace projection only on explicit exportTrace', async () => {
+    const batches: unknown[] = [];
+    const traceProjection = createTraceProjection({
+      buffer: { capacity: 10 },
+      exporter: async () => {
+        batches.push(batches.length + 1);
+        return { status: 'delivered' as const, spanCount: 1, skippedCount: 0, truncatedCount: 0 };
+      },
+    });
+    traceProjection.record({ context: { traceId: TRACE_ID, spanId: PARENT_SPAN_ID }, timestampMs: 1_700_000_000_000 });
+    const registry = new ToolRegistry({ traceProjection } as unknown as McpApplicationServices, actor);
+
+    const blocked = await registry.invoke('telemetry_dashboard', { exportTrace: true });
+    expect(blocked.isError).toBe(true);
+    expect(blocked.structuredContent).toMatchObject({ error: { code: 'PERMISSION_REQUIRED' } });
+    expect(batches).toHaveLength(0);
+
+    const runtime = new UpgradeRuntimeService({ traceProjection }, actor);
+    const exported = await runtime.execute('telemetry_dashboard', { exportTrace: true });
+    expect(exported).toMatchObject({
+      ok: true,
+      value: {
+        traceExport: { available: true, status: 'delivered', spanCount: 1, skippedCount: 0, truncatedCount: 0 },
+      },
+    });
+    expect(batches).toHaveLength(1);
+
+    const skippedProjection = createTraceProjection({
+      buffer: { capacity: 10 },
+      exporter: async () => {
+        batches.push(batches.length + 1);
+        return { status: 'delivered' as const, spanCount: 1, skippedCount: 0, truncatedCount: 0 };
+      },
+    });
+    skippedProjection.record({ context: { traceId: TRACE_ID, spanId: PARENT_SPAN_ID }, timestampMs: 1_700_000_000_000 });
+    const skippedRegistry = new ToolRegistry({ traceProjection: skippedProjection } as unknown as McpApplicationServices, actor);
+    const skipped = await skippedRegistry.invoke('telemetry_dashboard', { exportTrace: false });
+    expect(skipped.isError).not.toBe(true);
+    expect(skipped.structuredContent).not.toHaveProperty('traceExport');
+    expect(batches).toHaveLength(1);
+
+    const invalid = await skippedRegistry.invoke('telemetry_dashboard', { exportTrace: 'yes' });
+    expect(invalid.isError).toBe(true);
+    expect(invalid.structuredContent).toMatchObject({ error: { code: 'INVALID_INPUT' } });
+
+    const directInvalid = await new UpgradeRuntimeService({ traceProjection: skippedProjection }, actor)
+      .execute('telemetry_dashboard', { exportTrace: 'yes' });
+    expect(directInvalid).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: 'telemetry_dashboard exportTrace must be a boolean' },
+    });
+    expect(batches).toHaveLength(1);
+  });
+
+  it('reports exporter failure and projection absence without blocking the dashboard', async () => {
+    const base = createTraceProjection({
+      buffer: { capacity: 10 },
+      exporter: async () => ({ status: 'empty' as const, spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+    });
+    const throwing: TraceProjection = {
+      ...base,
+      async flush() { throw new Error('collector unreachable'); },
+    };
+    const failed = await new UpgradeRuntimeService({ traceProjection: throwing }, actor)
+      .execute('telemetry_dashboard', { exportTrace: true });
+    expect(failed).toMatchObject({
+      ok: true,
+      value: {
+        traceExport: { available: true, status: 'failed', spanCount: 0, skippedCount: 0, truncatedCount: 0 },
+      },
+    });
+
+    const absent = await new UpgradeRuntimeService({}, actor).execute('telemetry_dashboard', { exportTrace: true });
+    expect(absent).toMatchObject({
+      ok: true,
+      value: {
+        traceExport: { available: false, status: 'unavailable', spanCount: 0, skippedCount: 0, truncatedCount: 0 },
+      },
+    });
   });
 });

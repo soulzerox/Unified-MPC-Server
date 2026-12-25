@@ -347,6 +347,7 @@ export function classifyToolApprovalRiskCategory(
   if (toolName === 'git_publish') return 'NETWORK_MUTATION';
   if (toolName === 'publish_approve') return 'NETWORK_MUTATION';
   if (toolName === 'web_fetch') return classifyWebFetchRisk(record);
+  if (toolName === 'telemetry_dashboard') return 'NETWORK_MUTATION';
   if (toolName === 'mcp_call') return 'EXTERNAL_SIDE_EFFECT';
   if (['shell', 'wsl_exec', 'process_start', 'project_dev', 'project_test', 'project_lint', 'project_typecheck', 'project_build'].includes(toolName)) {
     return classifyCommandRisk(toolName, record, mutationKind, gitCheckoutRefContext);
@@ -759,6 +760,10 @@ export function buildToolApprovalScopeFacts(
     pushFact(method === 'GET' || method === 'HEAD'
       ? `Read-only network request (${method}).`
       : `Network mutation (${method}); sends data to and changes state at the remote destination.`);
+  }
+  if (toolName === 'telemetry_dashboard' && record.exportTrace === true) {
+    pushFact('External OTLP trace export: sends the local trace projection to the configured OTLP endpoint over HTTP POST with retries.');
+    pushFact('Exported trace data leaves the local runtime and remote collector state may be affected.');
   }
   if (toolName === 'mcp_call') {
     const server = stringField(record, 'server') ?? stringField(record, 'serverName');

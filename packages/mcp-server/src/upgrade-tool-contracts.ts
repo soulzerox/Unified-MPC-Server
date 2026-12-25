@@ -111,6 +111,7 @@ const FIELD_SCHEMAS = {
   correlationId: stringField,
   callId: stringField,
   traceId: stringField,
+  exportTrace: booleanField,
   scope: stringField,
   event: stringField,
   language: stringField,
@@ -192,7 +193,7 @@ const INPUT_FIELDS: Readonly<Record<string, readonly FieldName[]>> = Object.free
   parallel_delegate: ['workspaceId', 'tasks', 'idempotencyKey', 'maxConcurrency'],
   permission_check: ['action', 'permission'],
   live_logs_query: ['workspaceId', 'limit', 'toolName', 'tool', 'correlationId', 'callId', 'traceId', 'phase', 'resultCode'],
-  telemetry_dashboard: ['traceId', 'limit'],
+  telemetry_dashboard: ['traceId', 'limit', 'exportTrace'],
   execution_plan: ['prompt', 'query'],
   repo_map: ['workspaceId', 'path', 'maxDepth'],
   context_expand: ['workspaceId', 'path', 'query'],
@@ -257,6 +258,7 @@ export function upgradeToolAnnotations(entry: UpgradeToolCatalogEntry): McpToolA
     destructiveHint: entry.permission === 'DANGEROUS',
     idempotentHint: entry.permission === 'READ',
     openWorldHint: entry.tags.some((tag) => OPEN_WORLD_TAGS.has(tag.toLowerCase())),
+    ...entry.annotations,
   };
 }
 

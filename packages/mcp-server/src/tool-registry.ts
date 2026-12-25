@@ -134,7 +134,7 @@ import { searchTools } from './tools/search-tools.js';
 import { scheduledContinuationTools } from './tools/scheduled-continuation-tools.js';
 import { skillTools } from './tools/skill-tools.js';
 import { workspaceTools } from './tools/workspace-tools.js';
-import type { BatchManifestGrant, CodeFileEvidenceReport, McpApplicationServices, McpToolContext, McpToolDefinition, McpToolExecutionContext } from './tools/tool-types.js';
+import { traceMetadataForContext, type BatchManifestGrant, type CodeFileEvidenceReport, type McpApplicationServices, type McpToolContext, type McpToolDefinition, type McpToolExecutionContext } from './tools/tool-types.js';
 
 const THAI_RAG_EVENT_TYPES = ['decision', 'requirement', 'constraint', 'preference', 'milestone', 'handoff', 'root_cause_fix', 'explicit_remember'] as const;
 const THAI_RAG_EVENT_TYPE_SET = new Set<string>(THAI_RAG_EVENT_TYPES);
@@ -967,6 +967,7 @@ export class ToolRegistry {
           tool.name,
           activeRoutedInput,
           parentSignal,
+          traceMetadataForContext(traceContext),
         );
         if (!harnessAdmission.ok) {
           const response = mapError(harnessAdmission.error);
@@ -3120,6 +3121,7 @@ export class ToolRegistry {
     toolName: string,
     input: unknown,
     signal?: AbortSignal,
+    trace?: McpTraceMetadata,
   ): Promise<HarnessMutationAdmission> {
     if (workspaceId === undefined || this.services.extensions?.bootstrapMandatoryMcpServers === undefined) return { ok: true };
     // One profile read answers both settings. A restore names its subject only
@@ -3233,7 +3235,7 @@ export class ToolRegistry {
 
     for (const path of paths) {
       if (this.harnessActivation.isPathPrepared(context, path)) continue;
-      const prepared = await this.prepareCodeChange(workspaceId, path, undefined, false, operationSignal, true);
+      const prepared = await this.prepareCodeChange(workspaceId, path, undefined, false, operationSignal, true, trace);
       if (!prepared.ok) return err(prepared.error);
     }
     return { ok: true };

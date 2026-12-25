@@ -40,6 +40,7 @@ function createHarnessServices(): {
   childCalls: string[];
   nativeRagCalls: string[];
   nativeRagArguments: Array<{ tool: string; args: Readonly<Record<string, unknown>> }>;
+  nativeRagTraces: unknown[];
   bootstrapEvents: string[];
   setAgentsMd(content: string): void;
   setHead(value: string): void;
@@ -70,6 +71,7 @@ function createHarnessServices(): {
   const childCalls: string[] = [];
   const nativeRagCalls: string[] = [];
   const nativeRagArguments: Array<{ tool: string; args: Readonly<Record<string, unknown>> }> = [];
+  const nativeRagTraces: unknown[] = [];
   const bootstrapEvents: string[] = [];
   let agentsMd = '# Rules\nUse mandatory child MCP preflight.\n';
   let head = 'a'.repeat(40);
@@ -176,9 +178,10 @@ function createHarnessServices(): {
           },
         });
       },
-      async call(tool: string, args: Readonly<Record<string, unknown>>) {
+      async call(tool: string, args: Readonly<Record<string, unknown>>, _signal?: unknown, _budget?: unknown, trace?: unknown) {
         nativeRagCalls.push(tool);
         nativeRagArguments.push({ tool, args });
+        nativeRagTraces.push(trace);
         if (tool === 'pre_edit_context' && headOnPreEdit !== undefined) {
           // The admitted source view can move while the provider is thinking.
           head = headOnPreEdit;
@@ -260,6 +263,7 @@ function createHarnessServices(): {
     childCalls,
     nativeRagCalls,
     nativeRagArguments,
+    nativeRagTraces,
     bootstrapEvents,
     setAgentsMd(content: string): void { agentsMd = content; },
     setHead(value: string): void { head = value; },
@@ -1005,6 +1009,22 @@ describe('workspace engineering harness enforcement', () => {
     expect(childCalls).toEqual([]);
     expect(nativeRagCalls).toEqual(['pre_edit_context', 'pre_edit_context']);
     expect(writes).toEqual(['src/app.ts', 'src/app.ts']);
+  });
+
+  it('forwards the caller trace to automatic mutation preflight', async () => {
+    const { services, writes, nativeRagCalls, nativeRagTraces } = createHarnessServices();
+    const registry = new ToolRegistry(services, actor, { harnessActivationLedger: new HarnessActivationLedger(), activeWorkspaceScopeProvider });
+
+    const traceId = 'a'.repeat(32);
+    const traceparent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    const response = await registry.invoke('write_file', {
+      workspaceId: 'workspace-1', path: 'src/traced.ts', content: 'export const traced = 1;\n',
+    }, { traceId, traceParent: traceparent });
+
+    expect(response.isError).not.toBe(true);
+    expect(writes).toEqual(['src/traced.ts']);
+    expect(nativeRagCalls).toEqual(['pre_edit_context']);
+    expect(nativeRagTraces).toEqual([{ traceparent }]);
   });
 
   it('preserves bootstrap and single-use prepared-path state across request-scoped registry recreation', async () => {

@@ -477,7 +477,7 @@ export class ToolRegistry {
     this.services = services;
     this.actor = actor;
     this.diagnostic = options.diagnostic;
-    this.activity = options.activityTracker ?? new ActivityTracker(options.activity);
+    this.activity = options.activityTracker ?? new ActivityTracker(options.activity, undefined, undefined, options.traceProjection);
     this.traceProjection = options.traceProjection;
     this.deferredHandleRecorder = options.deferredHandleRecorder;
     this.deferredSettlementRecorder = options.deferredSettlementRecorder;

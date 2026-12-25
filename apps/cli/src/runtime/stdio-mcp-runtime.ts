@@ -1853,7 +1853,7 @@ export function createStdioMcpRuntime(
       // release point must not depend on which tool the next request happens to be.
       await sweepDeferredClosure(event);
     },
-  });
+  }, traceProjection);
   // #80 slice 3: read-only worktree lifecycle inspection. The ownership ledger
   // is shared runtime state (read lazily, never cached twice), and a workspace
   // that still holds a live goal lease can never be reported cleanable, so a

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { TraceProjection } from '@unified-mpc/domain';
 import {
   activityTargetReference,
   redactActivityTargetDetail,
@@ -6,6 +7,7 @@ import {
   type ActivityTargetDetail,
   type ActivityTargetReference,
 } from '@unified-mpc/audit';
+import { recordInvocationTrace } from './trace-contribution.js';
 
 export interface ActivitySinkEvent {
   readonly callId: string;
@@ -114,6 +116,7 @@ export class ActivityTracker {
     private readonly sink?: ActivitySink,
     private readonly onRecordError?: ActivityRecordErrorHandler,
     private readonly auditSink?: ActivityAuditSink,
+    private readonly traceProjection?: TraceProjection,
   ) {}
 
   public listInFlight(): readonly InFlightToolCall[] {
@@ -273,6 +276,21 @@ export class ActivityTracker {
       partialFailure: existing?.toolName === 'tool_batch' && hasPartialFailure(resultDetail),
     });
     if (this.completedTelemetry.length > this.maxTelemetryEntries) this.completedTelemetry.splice(0, this.completedTelemetry.length - this.maxTelemetryEntries);
+    if (this.traceProjection !== undefined && existing !== undefined) {
+      recordInvocationTrace({
+        projection: this.traceProjection,
+        toolName: existing.toolName,
+        traceContext: {
+          ...(existing.traceId === undefined ? {} : { traceId: existing.traceId }),
+          ...(existing.traceParent === undefined ? {} : { traceParent: existing.traceParent }),
+        },
+        callId,
+        ...(existing.workspaceId === undefined ? {} : { workspaceId: existing.workspaceId }),
+        outcome: telemetryOutcome(resultCode),
+        resultCode,
+        durationMs: Math.max(0, Number.isFinite(durationMs) ? durationMs : 0),
+      });
+    }
     const timestamp = new Date().toISOString();
     const targetDetail = resultDetail === undefined
       ? existing?.targetDetail ?? activityTargetReference(null, undefined, undefined)

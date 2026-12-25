@@ -398,3 +398,44 @@ export function recordRuntimeObservation(options: RecordRuntimeObservationOption
     recordSafely(options.projection, context, entryObservationAttributes(rawEntry));
   }
 }
+
+/**
+ * Bounded generic tool invocation trace observation (#136).
+ *
+ * Every completed invocation inside a valid trace records only its tool name,
+ * outcome, error code (on error) and duration. Inputs, results, target paths
+ * and messages never enter trace attributes. Projection failures are swallowed
+ * so tracing never blocks tool work.
+ */
+export interface RecordInvocationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly outcome: 'success' | 'error' | 'cancelled';
+  readonly resultCode: string;
+  readonly durationMs: number;
+}
+
+export function recordInvocationTrace(options: RecordInvocationTraceOptions): void {
+  const traceId = options.traceContext?.traceId;
+  if (!isTraceId(traceId)) return;
+  const parentSpanId = parentSpanIdFor(options.traceContext, traceId);
+  const workspaceId = options.workspaceId;
+  const context: TraceContext = {
+    traceId,
+    spanId: createTraceSpanId(),
+    ...(parentSpanId === undefined ? {} : { parentSpanId }),
+    ...(workspaceId === undefined || workspaceId.trim().length === 0 ? {} : { workspaceId }),
+    toolCallId: options.callId,
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'invocation.observation': 'tool_call',
+    'invocation.tool': /^[a-z0-9][a-z0-9_.:-]{0,127}$/i.test(options.toolName) ? options.toolName : 'unknown',
+    'invocation.status': options.outcome,
+    ...(options.outcome === 'error' ? { 'invocation.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'invocation.durationMs', options.durationMs);
+  recordSafely(options.projection, context, attributes);
+}

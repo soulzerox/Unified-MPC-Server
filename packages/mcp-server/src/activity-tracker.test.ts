@@ -1,7 +1,70 @@
 import { describe, expect, it } from 'vitest';
+import { createTraceProjection } from '@unified-mpc/domain';
 import { ActivityTracker, describeStructuredResultDetail, describeToolTarget, summarizeStructuredResultTarget, summarizeToolTarget, type ActivitySinkEvent } from './activity-tracker.js';
 
 describe('ActivityTracker', () => {
+  it('records bounded invocation trace observations without target text', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const parentSpanId = '00f067aa0ba902b7';
+    const projection = createTraceProjection({
+      buffer: { capacity: 10 },
+      exporter: async () => ({ status: 'empty', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+    });
+    const tracker = new ActivityTracker(undefined, undefined, undefined, projection);
+    const callId = await tracker.begin(
+      'read_file',
+      { workspaceId: 'ws-1', path: 'secret/path' },
+      { traceId, traceParent: `00-${traceId}-${parentSpanId}-01` },
+    );
+    await tracker.end(callId, 'SUCCESS', 42);
+    const failureId = await tracker.begin('shell', { workspaceId: 'ws-1' }, { traceId });
+    await tracker.end(failureId, 'PERMISSION_DENIED', 7);
+
+    const entries = projection.byTraceId(traceId);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({
+      context: { traceId, parentSpanId, workspaceId: 'ws-1', toolCallId: callId },
+      attributes: {
+        'invocation.observation': 'tool_call',
+        'invocation.tool': 'read_file',
+        'invocation.status': 'success',
+        'invocation.durationMs': 42,
+      },
+    });
+    expect(entries[0]?.attributes).not.toHaveProperty('invocation.resultCode');
+    expect(entries[1]).toMatchObject({
+      context: { traceId, workspaceId: 'ws-1', toolCallId: failureId },
+      attributes: {
+        'invocation.observation': 'tool_call',
+        'invocation.tool': 'shell',
+        'invocation.status': 'error',
+        'invocation.resultCode': 'PERMISSION_DENIED',
+        'invocation.durationMs': 7,
+      },
+    });
+    expect(JSON.stringify(entries)).not.toContain('secret/path');
+
+    const broken = createTraceProjection({
+      buffer: { capacity: 10 },
+      exporter: async () => ({ status: 'empty', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+    });
+    const failing = new ActivityTracker(undefined, undefined, undefined, {
+      ...broken,
+      record(): void { throw new Error('projection failed'); },
+    });
+    const brokenCall = await failing.begin('shell', { workspaceId: 'ws-1' }, { traceId });
+    await expect(failing.end(brokenCall, 'SUCCESS', 1)).resolves.toBeUndefined();
+
+    const malformed = createTraceProjection({
+      buffer: { capacity: 10 },
+      exporter: async () => ({ status: 'empty', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+    });
+    const invalid = new ActivityTracker(undefined, undefined, undefined, malformed);
+    const invalidCall = await invalid.begin('read_file', {}, { traceId: 'not-a-trace-id' });
+    await invalid.end(invalidCall, 'SUCCESS', 1);
+    expect(malformed.size).toBe(0);
+  });
+
   it('tracks in-flight calls and records started/completed sink events', async () => {
     const events: ActivitySinkEvent[] = [];
     const tracker = new ActivityTracker({

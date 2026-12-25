@@ -54,7 +54,7 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
     expect(response.isError).not.toBe(true);
 
     const entries = traceProjection.byTraceId(TRACE_ID);
-    expect(entries).toHaveLength(1);
+    expect(entries).toHaveLength(2);
     expect(entries[0]).toMatchObject({
       context: {
         traceId: TRACE_ID,
@@ -70,8 +70,20 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
         'contribution.truncated': false,
       },
     });
-    expect(entries[0]?.context.toolCallId).toEqual(expect.any(String));
-    const serialized = JSON.stringify(entries[0]);
+    expect(entries[1]).toMatchObject({
+      context: {
+        traceId: TRACE_ID,
+        parentSpanId: PARENT_SPAN_ID,
+        workspaceId: WORKSPACE_ID,
+      },
+      attributes: {
+        'invocation.observation': 'tool_call',
+        'invocation.tool': 'rag_code_search',
+        'invocation.status': 'success',
+      },
+    });
+    expect(entries[0]?.context.toolCallId).toEqual(entries[1]?.context.toolCallId);
+    const serialized = JSON.stringify(entries);
     expect(serialized).not.toContain('RAW_SOURCE_SHOULD_NOT_LEAK');
     expect(serialized).not.toContain('secret-file.ts');
     expect(serialized).not.toContain('needle');
@@ -303,7 +315,7 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
       await server.close().catch(() => undefined);
     }
     const entries = traceProjection.byTraceId(TRACE_ID);
-    expect(entries).toHaveLength(1);
+    expect(entries).toHaveLength(2);
     expect(entries[0]).toMatchObject({
       context: { traceId: TRACE_ID, workspaceId: WORKSPACE_ID },
       attributes: {
@@ -312,6 +324,14 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
         'contribution.matches': 1,
         'contribution.totalMatches': 1,
         'contribution.truncated': false,
+      },
+    });
+    expect(entries[1]).toMatchObject({
+      context: { traceId: TRACE_ID, workspaceId: WORKSPACE_ID },
+      attributes: {
+        'invocation.observation': 'tool_call',
+        'invocation.tool': 'rag_code_search',
+        'invocation.status': 'success',
       },
     });
   });
@@ -371,7 +391,7 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
     expect(response.isError).not.toBe(true);
 
     const summary = traceProjection.byTraceId(TRACE_ID);
-    expect(summary).toHaveLength(1);
+    expect(summary).toHaveLength(2);
     expect(summary[0]).toMatchObject({
       context: {
         traceId: TRACE_ID,
@@ -391,6 +411,14 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
         'runtime.observedEntries': 2,
       },
     });
+    expect(summary[1]).toMatchObject({
+      context: { traceId: TRACE_ID, workspaceId: WORKSPACE_ID },
+      attributes: {
+        'invocation.observation': 'tool_call',
+        'invocation.tool': 'heavy_job_queue_status',
+        'invocation.status': 'success',
+      },
+    });
     const entry = traceProjection.byTraceId(ENTRY_TRACE_ID);
     expect(entry).toHaveLength(1);
     expect(entry[0]).toMatchObject({
@@ -408,6 +436,35 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
     expect(serialized).not.toContain('secret-operation-id');
     expect(serialized).not.toContain('secret-owner-id');
     expect(serialized).not.toContain('running-operation-id');
+  });
+
+  it('records bounded generic tool invocation observations including early failures', async () => {
+    const actor: FileActor = { clientId: 'generic-trace-test', clientName: 'generic-trace-test' };
+    const traceProjection = projection();
+    const registry = new ToolRegistry({} as McpApplicationServices, actor, { traceProjection });
+    const response = await registry.invoke('unknown_trace_tool', { path: 'secret/input/path' }, {
+      traceId: TRACE_ID,
+      traceParent: TRACE_PARENT,
+    });
+    expect(response.isError).toBe(true);
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      context: {
+        traceId: TRACE_ID,
+        parentSpanId: PARENT_SPAN_ID,
+        toolCallId: expect.any(String),
+      },
+      attributes: {
+        'invocation.observation': 'tool_call',
+        'invocation.tool': 'unknown_trace_tool',
+        'invocation.status': 'error',
+        'invocation.resultCode': 'INVALID_INPUT',
+      },
+    });
+    expect(entries[0]?.attributes?.['invocation.durationMs']).toEqual(expect.any(Number));
+    expect(JSON.stringify(entries)).not.toContain('secret/input/path');
+    expect(JSON.stringify(entries)).not.toContain('Unknown MCP tool');
   });
 
   it('ignores malformed trace ids, swallows projection failures and bounds entry observations', () => {

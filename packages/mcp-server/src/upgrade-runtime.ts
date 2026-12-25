@@ -1086,6 +1086,9 @@ export class UpgradeRuntimeService {
       incrementalVerificationEntries: verification.entries,
       contextLedgerEntries: contextEconomy.ledgerEntries,
       toolAvailabilitySubscriptions: runtimeDiagnostics?.toolAvailabilitySubscriptions ?? 0,
+      traceEntries: runtimeDiagnostics?.traceEntries ?? 0,
+      traceDroppedEntries: runtimeDiagnostics?.traceDroppedEntries ?? 0,
+      traceExpiredEntries: runtimeDiagnostics?.traceExpiredEntries ?? 0,
     };
     if (runtimeTelemetry !== undefined) {
       return ok({

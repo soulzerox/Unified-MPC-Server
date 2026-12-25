@@ -124,6 +124,9 @@ export function getClientScriptJs(): string {
           ['Incremental verification', 'incrementalVerificationEntries'],
           ['Context ledger', 'contextLedgerEntries'],
           ['Tool availability subscriptions', 'toolAvailabilitySubscriptions'],
+          ['Trace buffer entries', 'traceEntries'],
+          ['Trace dropped entries', 'traceDroppedEntries'],
+          ['Trace expired entries', 'traceExpiredEntries'],
         ];
         const formatCounter = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? String(value) : '—';
         for (const [label, key, limitKey] of rows) {

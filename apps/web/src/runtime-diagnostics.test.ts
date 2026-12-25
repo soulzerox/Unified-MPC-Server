@@ -26,6 +26,9 @@ describe('WebUI runtime diagnostics proxy', () => {
         incrementalVerificationEntries: 4,
         contextLedgerEntries: null,
         toolAvailabilitySubscriptions: 1,
+        traceEntries: 3,
+        traceDroppedEntries: 1,
+        traceExpiredEntries: 0,
       },
     };
     const gateway = new GatewayService({

@@ -26,6 +26,9 @@ describe('MCP runtime diagnostics HTTP boundary', () => {
         incrementalVerificationEntries: 4,
         contextLedgerEntries: null,
         toolAvailabilitySubscriptions: 1,
+        traceEntries: 3,
+        traceDroppedEntries: 1,
+        traceExpiredEntries: 0,
       },
     };
     const handle = await startMcpHttp({

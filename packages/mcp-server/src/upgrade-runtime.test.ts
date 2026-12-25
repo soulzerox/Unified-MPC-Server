@@ -90,7 +90,17 @@ describe('upgrade runtime', () => {
 
   it('reports process memory and bounded runtime retention diagnostics', async () => {
     const runtime = new UpgradeRuntimeService({
-      runtimeDiagnostics: (): { readonly toolAvailabilitySubscriptions: number } => ({ toolAvailabilitySubscriptions: 3 }),
+      runtimeDiagnostics: (): {
+        readonly toolAvailabilitySubscriptions: number;
+        readonly traceEntries: number;
+        readonly traceDroppedEntries: number;
+        readonly traceExpiredEntries: number;
+      } => ({
+        toolAvailabilitySubscriptions: 3,
+        traceEntries: 5,
+        traceDroppedEntries: 2,
+        traceExpiredEntries: 1,
+      }),
     }, actor);
     const result = await runtime.execute('telemetry_dashboard', {});
 
@@ -117,6 +127,9 @@ describe('upgrade runtime', () => {
           incrementalVerificationEntries: 0,
           contextLedgerEntries: 0,
           toolAvailabilitySubscriptions: 3,
+          traceEntries: 5,
+          traceDroppedEntries: 2,
+          traceExpiredEntries: 1,
         },
       },
     });

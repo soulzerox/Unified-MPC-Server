@@ -1977,4 +1977,38 @@ describe('stdio MCP runtime', () => {
       await runtime.close();
     }
   }, 15_000);
+
+  it('reports bounded trace projection retention and prunes expired entries', async () => {
+    const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-trace-retention-data-'));
+    const rootPath = await mkdtemp(path.join(os.tmpdir(), 'unified-trace-retention-root-'));
+    temporaryRoots.push(dataPath, rootPath);
+    const project = { id: 'trace-retention-project', displayName: 'Trace retention', rootPath, realRootPath: rootPath, createdAt: '2026-11-01T00:00:00.000Z' };
+    const db = new SqliteDatabase(path.join(dataPath, 'unified-mpc.sqlite'));
+    await new SqliteWorkspaceRepository(db).insert(project);
+    const runtime = createStdioMcpRuntime(dataPath, project);
+    try {
+      expect(runtime.services.runtimeDiagnostics?.()).toMatchObject({
+        traceEntries: 0,
+        traceDroppedEntries: 0,
+        traceExpiredEntries: 0,
+      });
+      const startMs = Date.now();
+      runtime.traceProjection.record({ context: { traceId: 'a'.repeat(32) }, timestampMs: startMs });
+      runtime.traceProjection.record({ context: { traceId: 'b'.repeat(32) }, timestampMs: startMs + 1 });
+      expect(runtime.services.runtimeDiagnostics?.()).toMatchObject({
+        traceEntries: 2,
+        traceDroppedEntries: 0,
+        traceExpiredEntries: 0,
+      });
+      expect(runtime.traceProjection.prune(startMs + 2 * 60 * 60_000)).toBe(2);
+      expect(runtime.services.runtimeDiagnostics?.()).toMatchObject({
+        traceEntries: 0,
+        traceDroppedEntries: 0,
+        traceExpiredEntries: 2,
+      });
+    } finally {
+      await runtime.close();
+      db.close();
+    }
+  });
 });

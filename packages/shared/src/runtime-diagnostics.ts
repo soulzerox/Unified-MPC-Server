@@ -20,6 +20,9 @@ export interface McpRuntimeRetentionSnapshot {
   readonly incrementalVerificationEntries: number | null;
   readonly contextLedgerEntries: number | null;
   readonly toolAvailabilitySubscriptions: number | null;
+  readonly traceEntries: number | null;
+  readonly traceDroppedEntries: number | null;
+  readonly traceExpiredEntries: number | null;
 }
 
 export interface McpRuntimeDiagnosticsSnapshot {
@@ -49,6 +52,9 @@ export function isMcpRuntimeDiagnosticsSnapshot(value: unknown): value is McpRun
     'incrementalVerificationEntries',
     'contextLedgerEntries',
     'toolAvailabilitySubscriptions',
+    'traceEntries',
+    'traceDroppedEntries',
+    'traceExpiredEntries',
   ] as const) {
     if (!isCounterOrUnavailable(value.runtimeRetention[key])) return false;
   }

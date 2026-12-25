@@ -254,6 +254,13 @@ const DEFAULT_THAI_RAG_START_RETRY_MS = 5_000;
 const HEAVY_JOB_QUEUE_RECOVERY_INTERVAL_MS = 60_000;
 
 /**
+ * Age bound for the resident local trace projection (#136). The buffer is also
+ * capacity-bounded; pruning on the existing recovery tick keeps idle processes
+ * from retaining expired observations until the next append.
+ */
+const TRACE_BUFFER_MAX_AGE_MS = 60 * 60_000;
+
+/**
  * Tools whose call can leave work behind in a workspace, so the durable journal
  * keeps a row for them (#170, first slice). Read-only and preview-only tools are
  * deliberately absent: they cannot own a result worth recovering, and journaling
@@ -383,7 +390,7 @@ export function createStdioMcpRuntime(
   // resident host, so export stays explicit and reports failure instead of
   // silently claiming delivery.
   const traceProjection = createTraceProjection({
-    buffer: { capacity: 1_000 },
+    buffer: { capacity: 1_000, maxAgeMs: TRACE_BUFFER_MAX_AGE_MS },
     exporter: createAsyncOtlpExporter(() => false),
   });
   const resourceAdmissionController = sharedProcessResourceAdmissionController();
@@ -1687,6 +1694,7 @@ export function createStdioMcpRuntime(
   heavyJobQueue.startHeartbeat();
   const heavyJobQueueRecoveryTimer = setInterval(() => {
     try {
+      traceProjection.prune(Date.now());
       heavyJobQueueRecovery.reconcileOnce();
       // Parked declared shell runs follow the same sweep: once a dead owner's
       // queue row is orphaned, this runtime adopts it and starts the reserved
@@ -1871,7 +1879,12 @@ export function createStdioMcpRuntime(
     runtimeTiming: () => ({
       mcpPollWaitSeconds: parseIntegerSetting(settingsRepository.get(USER_SETTING_KEYS.mcpPollWaitSeconds), DEFAULT_MCP_POLL_WAIT_SECONDS, MIN_CONFIGURABLE_WAIT_SECONDS, MAX_CONFIGURABLE_WAIT_SECONDS),
     }),
-    runtimeDiagnostics: () => ({ toolAvailabilitySubscriptions: toolAvailabilityService.listenerCount() }),
+    runtimeDiagnostics: () => ({
+      toolAvailabilitySubscriptions: toolAvailabilityService.listenerCount(),
+      traceEntries: traceProjection.size,
+      traceDroppedEntries: traceProjection.droppedCount,
+      traceExpiredEntries: traceProjection.expiredCount,
+    }),
     localProviders: () => ({
       ...(settingsRepository.get(USER_SETTING_KEYS.pdfProviderPath)?.trim() ? { pdfProvider: settingsRepository.get(USER_SETTING_KEYS.pdfProviderPath)!.trim() } : {}),
       lspCommands: parseStringRecordSetting(settingsRepository.get(USER_SETTING_KEYS.lspCommands)),

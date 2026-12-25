@@ -1,7 +1,7 @@
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
-import { appError, err, isTraceId, ok, type Result } from '@unified-mpc/domain';
+import { appError, createTraceSpanId, err, isTraceId, ok, sanitizeTraceAttributes, type Result, type TraceAttributeValue, type TraceContext, type TraceProjection } from '@unified-mpc/domain';
 import { ProcessManager } from '@unified-mpc/process';
 
 import type {
@@ -130,7 +130,8 @@ export interface CapabilityExit {
  * satisfies it, and a test fake can too, which a class-typed option would forbid
  * because the real class carries private fields.
  */
-export type CapabilityProcessPort = Pick<ProcessManager, 'start' | 'stop' | 'status' | 'onExit'>;
+export type CapabilityProcessPort = Pick<ProcessManager, 'start' | 'stop' | 'status' | 'onExit'>
+  & Partial<Pick<ProcessManager, 'memory'>>;
 
 export interface CapabilitySupervisorOptions {
   readonly now?: () => number;
@@ -147,6 +148,8 @@ export interface CapabilitySupervisorOptions {
    * capabilities cannot add up to a hundred per-manifest windows.
    */
   readonly shutdownDeadlineMs?: number;
+  /** Optional bounded local trace projection for worker memory observations (#136). */
+  readonly traceProjection?: TraceProjection;
 }
 
 export type WorkerPipes = {
@@ -257,6 +260,8 @@ export class CapabilitySupervisor {
 
   private readonly resolveWorkerCwd: ResolveWorkerCwd;
 
+  private readonly traceProjection: TraceProjection | undefined;
+
   constructor(options: CapabilitySupervisorOptions) {
     this.now = options.now ?? Date.now;
     this.crashWindowMs = options.crashWindowMs ?? DEFAULT_CRASH_WINDOW_MS;
@@ -265,6 +270,7 @@ export class CapabilitySupervisor {
     this.lifecycle = options.lifecycle;
     this.processManager = options.processManager ?? new ProcessManager();
     this.resolveWorkerCwd = options.resolveWorkerCwd;
+    this.traceProjection = options.traceProjection;
   }
 
   /**
@@ -429,6 +435,7 @@ export class CapabilitySupervisor {
 
       record.processId = started.value.processId;
       record.stopUnverified = false;
+      this.observeWorkerMemory(record, started.value.processId, 'started');
       return ok(undefined);
     } finally {
       const remaining = (this.starting.get(manifest.id) ?? 1) - 1;
@@ -446,6 +453,7 @@ export class CapabilitySupervisor {
     if (record === undefined || record.spec === undefined) return ok(undefined);
     const processId = record.processId;
     if (processId === undefined) return ok(undefined);
+    this.observeWorkerMemory(record, processId, 'stopped', traceId);
 
     // Drop the subscription before ordering the kill: the manager reports the
     // exit it was asked to perform too, and the guard must not depend on which
@@ -656,6 +664,7 @@ export class CapabilitySupervisor {
       return;
     }
     if (state !== 'ACTIVE' && state !== 'WARM_IDLE') return;
+    if (processId !== undefined) this.observeWorkerMemory(record, processId, 'exited');
     record.processId = undefined;
     record.pipes = undefined;
     // A `burst` worker's own exit is the end of its run, not a crash: the
@@ -700,6 +709,49 @@ export class CapabilitySupervisor {
     // attempt's own subscription may be dropped.
     if (record.subscribedProcessId === late.value.processId) this.unsubscribe(record);
     void this.processManager.stop(late.value.processId);
+  }
+
+  /** Records one bounded worker RSS/peak observation; failures never block lifecycle work. */
+  private observeWorkerMemory(
+    record: WorkerRecord,
+    processId: string,
+    phase: 'started' | 'stopped' | 'exited',
+    traceHint?: string,
+  ): void {
+    const projection = this.traceProjection;
+    const memory = this.processManager.memory;
+    if (projection === undefined || memory === undefined) return;
+    const traceId = traceHint !== undefined && isTraceId(traceHint) ? traceHint : record.attemptTraceId;
+    if (traceId === undefined || !isTraceId(traceId)) return;
+    let sample: ReturnType<typeof memory>;
+    try {
+      sample = memory.call(this.processManager, processId);
+    } catch {
+      return;
+    }
+    if (sample === undefined
+      || !Number.isSafeInteger(sample.rssBytes) || sample.rssBytes < 0
+      || !Number.isSafeInteger(sample.peakRssBytes) || sample.peakRssBytes < 0) return;
+    const context: TraceContext = {
+      traceId,
+      spanId: createTraceSpanId(),
+      capabilityId: record.manifest.id,
+    };
+    const attributes: Record<string, TraceAttributeValue> = {
+      'worker.observation': 'memory',
+      'worker.phase': phase,
+      'worker.rssBytes': sample.rssBytes,
+      'worker.peakRssBytes': sample.peakRssBytes,
+    };
+    try {
+      projection.record({
+        context,
+        timestampMs: this.now(),
+        attributes: sanitizeTraceAttributes(attributes),
+      });
+    } catch {
+      // Trace observation is best-effort and never blocks worker lifecycle.
+    }
   }
 
   private recordFailure(record: WorkerRecord, failure: WorkerFailure): void {

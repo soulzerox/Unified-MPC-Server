@@ -7,12 +7,14 @@ import { PathExecutableResolver, type ExecutableResolver } from './executable-re
 import { LogRingBuffer } from './ring-buffer.js';
 import { createProcessTreeTerminator, type ProcessTreeTerminator } from './process-tree.js';
 import { createPosixProcessIdentityProbe, type PosixProcessIdentityProbe } from './posix-process-identity.js';
+import { createProcessMemoryProbe, type ProcessMemoryProbe } from './process-memory.js';
 import { createSpawnInvocationFactory, type SpawnInvocationFactory } from './spawn-invocation.js';
-import type { LogQuery, ManagedProcess, ManagedProcessRecoveryIdentity, ManagedProcessStart, ManagedProcessState, ProcessLogResult } from './process-types.js';
+import type { LogQuery, ManagedProcess, ManagedProcessRecoveryIdentity, ManagedProcessStart, ManagedProcessState, ProcessLogResult, ProcessMemorySample } from './process-types.js';
 
 const DEFAULT_TIMEOUT_MS = 60 * 60 * 1000;
 const MAX_TIMEOUT_MS = 4 * 60 * 60 * 1000;
 const START_CANCELLATION_RETRY_MS = 250;
+const DEFAULT_MEMORY_SAMPLE_INTERVAL_MS = 100;
 
 export const DEFAULT_MAX_ACTIVE_MANAGED_PROCESSES = 24;
 
@@ -35,10 +37,20 @@ export const MAX_RETAINED_TERMINAL_LOG_BYTES = 16 * 1024 * 1024;
  */
 export const MAX_TEE_BUFFER_BYTES = 8 * 1024 * 1024;
 
-export interface ProcessManagerRecoveryOptions {
+export interface ProcessManagerOptions {
   readonly platform?: NodeJS.Platform;
   readonly processStartedAt?: PosixProcessIdentityProbe;
+  readonly processMemoryProbe?: ProcessMemoryProbe;
+  /**
+   * How often a live child's RSS/peak is sampled while it runs. The kernel's
+   * peak counter is only readable while the child exists, so periodic sampling
+   * is what lets a natural exit retain a real lifetime peak (#136).
+   */
+  readonly memorySampleIntervalMs?: number;
 }
+
+/** Kept as an alias for callers that only passed restart-recovery options. */
+export type ProcessManagerRecoveryOptions = ProcessManagerOptions;
 
 interface ManagedRecord {
   readonly processId: string;
@@ -57,6 +69,10 @@ interface ManagedRecord {
   terminationVerified?: Promise<void>;
   resolveTerminationVerified?: () => void;
   exitListeners?: Set<() => void>;
+  /** Last bounded memory sample; retained so terminal handles can report the peak (#136). */
+  memory?: ProcessMemorySample;
+  /** Periodic live-memory sampler; cleared as soon as the child is terminal. */
+  memoryTimer?: ReturnType<typeof setInterval>;
   /** Caller-facing copies of the pipes, present only for `exposeStdio`. */
   tee?: { readonly stdout: PassThrough; readonly stderr: PassThrough };
 }
@@ -66,19 +82,23 @@ export class ProcessManager {
 
   private readonly recoveryPlatform: NodeJS.Platform;
   private readonly processStartedAt: PosixProcessIdentityProbe | undefined;
+  private readonly processMemoryProbe: ProcessMemoryProbe | undefined;
+  private readonly memorySampleIntervalMs: number;
 
   public constructor(
     private readonly terminator: ProcessTreeTerminator = createProcessTreeTerminator(),
     private readonly executableResolver: ExecutableResolver = new PathExecutableResolver(),
     private readonly maxActiveProcesses: number = DEFAULT_MAX_ACTIVE_MANAGED_PROCESSES,
     private readonly invocationFactory: SpawnInvocationFactory = createSpawnInvocationFactory(),
-    recoveryOptions: ProcessManagerRecoveryOptions = {},
+    options: ProcessManagerOptions = {},
   ) {
-    this.recoveryPlatform = recoveryOptions.platform ?? process.platform;
-    this.processStartedAt = recoveryOptions.processStartedAt
+    this.recoveryPlatform = options.platform ?? process.platform;
+    this.processStartedAt = options.processStartedAt
       ?? (isPosixRecoveryPlatform(this.recoveryPlatform)
         ? createPosixProcessIdentityProbe(this.recoveryPlatform)
         : undefined);
+    this.processMemoryProbe = options.processMemoryProbe ?? createProcessMemoryProbe(this.recoveryPlatform);
+    this.memorySampleIntervalMs = options.memorySampleIntervalMs ?? DEFAULT_MEMORY_SAMPLE_INTERVAL_MS;
   }
 
   public async start(
@@ -174,6 +194,8 @@ export class ProcessManager {
           return;
         }
         if (record.state === 'starting') record.state = 'running';
+        this.sampleMemory(record);
+        this.startMemorySampling(record);
         const timeoutMs = spec.timeoutMs ?? DEFAULT_TIMEOUT_MS;
         // `0` is "no wall-clock cap": no timer, so nothing schedules a kill.
         if (timeoutMs > 0) record.timer = setTimeout(() => { void this.timeout(record); }, timeoutMs);
@@ -194,6 +216,16 @@ export class ProcessManager {
   public status(processId: string): Result<ManagedProcess> {
     const record = this.records.get(processId);
     return record === undefined ? err(appError('PROCESS_NOT_FOUND', 'Process was not found')) : ok(this.snapshot(record));
+  }
+
+  /**
+   * Best-effort bounded RSS/peak sample for one managed process (#136).
+   * Never throws and returns undefined when platform support or the process is
+   * gone; a terminal record keeps the last sampled peak captured before exit.
+   */
+  public memory(processId: string): ProcessMemorySample | undefined {
+    const record = this.records.get(processId);
+    return record === undefined ? undefined : this.sampleMemory(record);
   }
 
   /**
@@ -340,16 +372,31 @@ export class ProcessManager {
   }
 
   private handleError(record: ManagedRecord, error: Error & { code?: string }): void {
+    this.stopMemorySampling(record);
     if (record.stopRequested === undefined && !isTerminal(record.state)) this.finish(record, 'failed');
     if (error.code !== 'ENOENT') record.exitCode = -1;
     this.endTee(record);
   }
 
   private handleClose(record: ManagedRecord, exitCode: number | null): void {
+    this.stopMemorySampling(record);
     if (record.stopRequested === undefined && !isTerminal(record.state)) this.finish(record, 'exited');
     if (record.exitCode === undefined && exitCode !== null) record.exitCode = exitCode;
     this.endTee(record);
     this.notifyExit(record);
+  }
+
+  private startMemorySampling(record: ManagedRecord): void {
+    if (this.processMemoryProbe === undefined || record.memoryTimer !== undefined) return;
+    const timer = setInterval(() => { this.sampleMemory(record); }, this.memorySampleIntervalMs);
+    timer.unref?.();
+    record.memoryTimer = timer;
+  }
+
+  private stopMemorySampling(record: ManagedRecord): void {
+    if (record.memoryTimer === undefined) return;
+    clearInterval(record.memoryTimer);
+    delete record.memoryTimer;
   }
 
   /** A dead child cannot produce more output, so the caller's copies must end too. */
@@ -436,6 +483,7 @@ export class ProcessManager {
       return false;
     }
     try {
+      this.sampleMemory(record);
       await this.terminator.stop(record.child, pid);
       this.finish(record, targetState);
       return true;
@@ -450,6 +498,7 @@ export class ProcessManager {
 
   private finish(record: ManagedRecord, state: ManagedProcessState): void {
     record.state = state;
+    this.stopMemorySampling(record);
     // A verified stop can land without a `close` event of its own, and a caller
     // waiting on the copy must not wait forever.
     this.endTee(record);
@@ -519,6 +568,23 @@ export class ProcessManager {
     return record.terminationVerified;
   }
 
+  private sampleMemory(record: ManagedRecord): ProcessMemorySample | undefined {
+    const pid = record.child.pid;
+    if (!isChildLive(record.child) || pid === undefined || this.processMemoryProbe === undefined) {
+      return record.memory;
+    }
+    let sample: ProcessMemorySample | undefined;
+    try {
+      sample = this.processMemoryProbe(pid);
+    } catch {
+      sample = undefined;
+    }
+    if (sample === undefined || !isValidMemorySample(sample)) return record.memory;
+    const peakRssBytes = Math.max(sample.peakRssBytes, record.memory?.peakRssBytes ?? 0);
+    record.memory = { rssBytes: sample.rssBytes, peakRssBytes };
+    return record.memory;
+  }
+
   private snapshot(record: ManagedRecord, tee?: { readonly stdout: PassThrough; readonly stderr: PassThrough }): ManagedProcess {
     const { stdin } = record.child;
     return {
@@ -562,6 +628,11 @@ function isChildLive(child: ChildProcess): boolean {
 }
 
 
+
+function isValidMemorySample(sample: ProcessMemorySample): boolean {
+  return typeof sample.rssBytes === 'number' && Number.isSafeInteger(sample.rssBytes) && sample.rssBytes >= 0
+    && typeof sample.peakRssBytes === 'number' && Number.isSafeInteger(sample.peakRssBytes) && sample.peakRssBytes >= 0;
+}
 
 function isPosixRecoveryPlatform(platform: NodeJS.Platform): platform is 'linux' | 'darwin' {
   return platform === 'linux' || platform === 'darwin';

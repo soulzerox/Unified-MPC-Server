@@ -2,7 +2,7 @@ import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ok } from '@unified-mpc/domain';
-import { PathExecutableResolver, ProcessManager, MAX_RETAINED_TERMINAL_LOG_BYTES, MAX_RETAINED_TERMINAL_RECORDS, MAX_TEE_BUFFER_BYTES, type ExecutableResolver, type ProcessTreeTerminator } from './index.js';
+import { PathExecutableResolver, ProcessManager, MAX_RETAINED_TERMINAL_LOG_BYTES, MAX_RETAINED_TERMINAL_RECORDS, MAX_TEE_BUFFER_BYTES, type ExecutableResolver, type ProcessMemorySample, type ProcessTreeTerminator } from './index.js';
 
 async function waitForState(manager: ProcessManager, processId: string, state: string): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -33,6 +33,79 @@ describe('ProcessManager', () => {
       expect.stringContaining('stdout:stdout-marker'),
       expect.stringContaining('stderr:stderr-marker'),
     ]));
+  });
+
+  it('reports bounded RSS and peak samples and keeps the peak after stop', async () => {
+    let sample = { rssBytes: 1024, peakRssBytes: 2048 };
+    let probes = 0;
+    const manager = new ProcessManager(undefined, undefined, undefined, undefined, {
+      platform: 'linux',
+      processMemoryProbe: (pid): typeof sample | undefined => {
+        probes += 1;
+        return pid > 0 ? sample : undefined;
+      },
+    });
+    const started = await manager.start({
+      executable: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)'],
+      cwd: process.cwd(),
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    expect(manager.memory(started.value.processId)).toEqual({ rssBytes: 1024, peakRssBytes: 2048 });
+    sample = { rssBytes: 512, peakRssBytes: 4096 };
+    await expect(manager.stop(started.value.processId)).resolves.toMatchObject({ ok: true });
+    expect(manager.memory(started.value.processId)).toEqual({ rssBytes: 512, peakRssBytes: 4096 });
+    expect(probes).toBeGreaterThanOrEqual(3);
+    expect(manager.memory('missing-process')).toBeUndefined();
+  });
+
+  it('samples memory while a child runs so a natural exit keeps its lifetime peak', async () => {
+    let probes = 0;
+    const manager = new ProcessManager(undefined, undefined, undefined, undefined, {
+      platform: 'linux',
+      memorySampleIntervalMs: 10,
+      processMemoryProbe: (): ProcessMemorySample => {
+        probes += 1;
+        return probes === 1
+          ? { rssBytes: 1024, peakRssBytes: 2048 }
+          : { rssBytes: 2048, peakRssBytes: 8192 };
+      },
+    });
+    const started = await manager.start({
+      executable: process.execPath,
+      args: ['-e', 'setTimeout(() => process.exit(0), 80)'],
+      cwd: process.cwd(),
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    await waitForState(manager, started.value.processId, 'exited');
+    expect(manager.memory(started.value.processId)).toEqual({ rssBytes: 2048, peakRssBytes: 8192 });
+    const probesAtExit = probes;
+    expect(probesAtExit).toBeGreaterThan(1);
+    await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    expect(probes).toBe(probesAtExit);
+  });
+
+  it('does not let a failing memory probe block process start or stop', async () => {
+    const manager = new ProcessManager(undefined, undefined, undefined, undefined, {
+      platform: 'linux',
+      processMemoryProbe: (): undefined => {
+        throw new Error('probe failed');
+      },
+    });
+    const started = await manager.start({
+      executable: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)'],
+      cwd: process.cwd(),
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    expect(manager.memory(started.value.processId)).toBeUndefined();
+    await expect(manager.stop(started.value.processId)).resolves.toMatchObject({ ok: true });
   });
 
   it('times out a running child and stops only an owned process handle', async () => {

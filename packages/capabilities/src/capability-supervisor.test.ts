@@ -2,8 +2,8 @@ import { PassThrough } from 'node:stream';
 
 import { describe, expect, it } from 'vitest';
 
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
-import type { ManagedProcess, ManagedProcessStart, ManagedProcessState } from '@unified-mpc/process';
+import { appError, createTraceProjection, err, ok, type Result, type TraceProjection } from '@unified-mpc/domain';
+import type { ManagedProcess, ManagedProcessStart, ManagedProcessState, ProcessMemorySample } from '@unified-mpc/process';
 
 import {
   normalizeCapabilityManifest,
@@ -21,6 +21,15 @@ import {
 } from './capability-supervisor.js';
 
 const ROOT = '/home/test/workspace';
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const STOP_TRACE_ID = '5cf92f3577b34da6a3ce929d0e0e4737';
+
+function traceProjection(): TraceProjection {
+  return createTraceProjection({
+    buffer: { capacity: 10 },
+    exporter: async () => ({ status: 'empty', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+  });
+}
 
 function manifest(overrides: Partial<CapabilityManifest> = {}): CapabilityManifest {
   const normalized = normalizeCapabilityManifest({
@@ -129,6 +138,11 @@ class FakeProcesses implements CapabilityProcessPort {
   /** The code `status` reports once the child is gone. */
   public exitCode: number | undefined;
 
+  /** Optional bounded memory sample returned for any process id. */
+  public memorySample: ProcessMemorySample | undefined;
+
+  public memoryThrows = false;
+
   private readonly exitListeners = new Map<string, () => void>();
 
   private nextProcess = 0;
@@ -180,6 +194,11 @@ class FakeProcesses implements CapabilityProcessPort {
     };
   }
 
+  public memory(_processId: string): ProcessMemorySample | undefined {
+    if (this.memoryThrows) throw new Error('memory probe failed');
+    return this.memorySample;
+  }
+
   public fireLastListener(): void {
     this.lastListener?.();
   }
@@ -196,6 +215,7 @@ function build(options: {
   resolveWorkerCwd?: (requested: string) => Promise<Result<string>>;
   maxCrashRestarts?: number;
   shutdownDeadlineMs?: number;
+  traceProjection?: TraceProjection;
 } = {}): { supervisor: CapabilitySupervisor; lifecycle: FakeLifecycle; processes: FakeProcesses } {
   const lifecycle = options.lifecycle ?? new FakeLifecycle();
   const processes = options.processes ?? new FakeProcesses();
@@ -206,6 +226,7 @@ function build(options: {
     resolveWorkerCwd: options.resolveWorkerCwd ?? (async (requested): Promise<Result<string>> => ok(`${ROOT}/${requested}`)),
     ...(options.maxCrashRestarts === undefined ? {} : { maxCrashRestarts: options.maxCrashRestarts }),
     ...(options.shutdownDeadlineMs === undefined ? {} : { shutdownDeadlineMs: options.shutdownDeadlineMs }),
+    ...(options.traceProjection === undefined ? {} : { traceProjection: options.traceProjection }),
   });
   return { supervisor, lifecycle, processes };
 }
@@ -563,6 +584,111 @@ describe('capability supervisor worker exit', () => {
     expect(lifecycle.failures).toEqual([]);
     expect(processes.unsubscribes).toBeGreaterThan(0);
     expect(supervisor.health()[0]?.crashLoop).toBe(false);
+  });
+});
+
+describe('capability supervisor worker memory observations', () => {
+  it('records bounded RSS and peak observations on start and unexpected exit', async () => {
+    const projection = traceProjection();
+    const { supervisor, lifecycle, processes } = build({ traceProjection: projection, now: () => 1_234 });
+    processes.memorySample = { rssBytes: 1024 * 1024, peakRssBytes: 4 * 1024 * 1024 };
+    await supervisor.register(manifest(), spec);
+    lifecycle.set('worker', 'STARTING');
+    expect((await supervisor.start(manifest(), TRACE_ID)).ok).toBe(true);
+
+    expect(projection.byTraceId(TRACE_ID).map((entry) => entry.attributes?.['worker.phase'])).toEqual(['started']);
+    lifecycle.set('worker', 'ACTIVE');
+    processes.memorySample = { rssBytes: 2 * 1024 * 1024, peakRssBytes: 6 * 1024 * 1024 };
+    processes.fireExit('proc-0');
+
+    const entries = projection.byTraceId(TRACE_ID);
+    expect(entries.map((entry) => entry.attributes?.['worker.phase'])).toEqual(['started', 'exited']);
+    expect(entries[0]).toMatchObject({
+      context: { traceId: TRACE_ID, capabilityId: 'worker' },
+      attributes: {
+        'worker.observation': 'memory',
+        'worker.phase': 'started',
+        'worker.rssBytes': 1024 * 1024,
+        'worker.peakRssBytes': 4 * 1024 * 1024,
+      },
+      timestampMs: 1_234,
+    });
+    expect(entries[1]).toMatchObject({
+      context: { traceId: TRACE_ID, capabilityId: 'worker' },
+      attributes: {
+        'worker.observation': 'memory',
+        'worker.phase': 'exited',
+        'worker.rssBytes': 2 * 1024 * 1024,
+        'worker.peakRssBytes': 6 * 1024 * 1024,
+      },
+      timestampMs: 1_234,
+    });
+    for (const entry of entries) {
+      expect(entry.context.spanId).toMatch(/^[0-9a-f]{16}$/);
+      expect(entry.context.spanId).not.toBe('0'.repeat(16));
+    }
+    expect(new Set(entries.map((entry) => entry.context.spanId)).size).toBe(entries.length);
+  });
+
+  it('attributes a stop sample to the stop trace id and records peak separately from current RSS', async () => {
+    const projection = traceProjection();
+    const { supervisor, lifecycle, processes } = build({ traceProjection: projection });
+    processes.memorySample = { rssBytes: 512 * 1024, peakRssBytes: 3 * 1024 * 1024 };
+    await supervisor.register(manifest(), spec);
+    lifecycle.set('worker', 'STARTING');
+    expect((await supervisor.start(manifest(), TRACE_ID)).ok).toBe(true);
+    expect((await supervisor.stop(manifest(), STOP_TRACE_ID)).ok).toBe(true);
+
+    expect(projection.byTraceId(STOP_TRACE_ID)).toHaveLength(1);
+    expect(projection.byTraceId(STOP_TRACE_ID)[0]).toMatchObject({
+      context: { traceId: STOP_TRACE_ID, capabilityId: 'worker' },
+      attributes: {
+        'worker.phase': 'stopped',
+        'worker.rssBytes': 512 * 1024,
+        'worker.peakRssBytes': 3 * 1024 * 1024,
+      },
+    });
+    expect(projection.byTraceId(TRACE_ID).map((entry) => entry.attributes?.['worker.phase'])).toEqual(['started']);
+  });
+
+  it('ignores invalid trace ids and malformed samples, and never blocks lifecycle on probe or projection failure', async () => {
+    const invalidTrace = traceProjection();
+    const invalid = build({ traceProjection: invalidTrace });
+    invalid.processes.memorySample = { rssBytes: 10, peakRssBytes: 20 };
+    await invalid.supervisor.register(manifest(), spec);
+    invalid.lifecycle.set('worker', 'STARTING');
+    expect((await invalid.supervisor.start(manifest(), 'not-a-trace-id')).ok).toBe(true);
+    expect(invalidTrace.size).toBe(0);
+
+    const malformed = traceProjection();
+    const malformedSample = build({ traceProjection: malformed });
+    malformedSample.processes.memorySample = { rssBytes: -1, peakRssBytes: 20 };
+    await malformedSample.supervisor.register(manifest(), spec);
+    malformedSample.lifecycle.set('worker', 'STARTING');
+    expect((await malformedSample.supervisor.start(manifest(), TRACE_ID)).ok).toBe(true);
+    expect(malformed.size).toBe(0);
+
+    const failingProbe = traceProjection();
+    const probe = build({ traceProjection: failingProbe });
+    probe.processes.memoryThrows = true;
+    await probe.supervisor.register(manifest(), spec);
+    probe.lifecycle.set('worker', 'STARTING');
+    expect((await probe.supervisor.start(manifest(), TRACE_ID)).ok).toBe(true);
+    expect((await probe.supervisor.stop(manifest(), STOP_TRACE_ID)).ok).toBe(true);
+    expect(failingProbe.size).toBe(0);
+
+    const failingProjection: TraceProjection = {
+      ...traceProjection(),
+      record(): void { throw new Error('projection failed'); },
+    };
+    const projection = build({ traceProjection: failingProjection });
+    projection.processes.memorySample = { rssBytes: 10, peakRssBytes: 20 };
+    await projection.supervisor.register(manifest(), spec);
+    projection.lifecycle.set('worker', 'STARTING');
+    expect((await projection.supervisor.start(manifest(), TRACE_ID)).ok).toBe(true);
+    projection.lifecycle.set('worker', 'ACTIVE');
+    projection.processes.fireExit('proc-0');
+    expect(projection.lifecycle.stateOf('worker')).toBe('FAILED');
   });
 });
 

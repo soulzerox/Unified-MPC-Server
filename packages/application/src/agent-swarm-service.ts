@@ -71,6 +71,7 @@ interface LiveSwarm {
   readonly authorization: InvocationAuthorization;
   readonly abortController: AbortController;
   readonly resourceLeases: Map<string, ResourceAdmissionLease>;
+  readonly admissionRejectionSignatures: Map<string, string>;
   readonly trace?: AgentSwarmStartTrace;
   monitor?: Promise<void>;
 }
@@ -161,6 +162,7 @@ export class AgentSwarmService {
       authorization: authorization as InvocationAuthorization,
       abortController: new AbortController(),
       resourceLeases: new Map<string, ResourceAdmissionLease>(),
+      admissionRejectionSignatures: new Map<string, string>(),
       ...(trace === undefined ? {} : { trace }),
     };
     this.live.set(stored.id, live);
@@ -357,7 +359,15 @@ export class AgentSwarmService {
           cost: this.delegatedAgentAdmissionCost,
           ...(traceId !== undefined && isTraceId(traceId) ? { traceId } : {}),
         });
-        if (live.trace !== undefined) {
+        let shouldRecordAdmissionTrace = true;
+        if (admission.admitted) {
+          live.admissionRejectionSignatures.delete(task.id);
+        } else {
+          const signature = `${admission.code}:${admission.reason}`;
+          shouldRecordAdmissionTrace = live.admissionRejectionSignatures.get(task.id) !== signature;
+          live.admissionRejectionSignatures.set(task.id, signature);
+        }
+        if (live.trace !== undefined && shouldRecordAdmissionTrace) {
           try {
             this.recordAdmissionTrace?.({
               trace: live.trace,

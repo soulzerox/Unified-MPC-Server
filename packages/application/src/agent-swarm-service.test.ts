@@ -397,6 +397,41 @@ describe('AgentSwarmService', () => {
     }
   });
 
+  it('coalesces repeated resource-pressure admission rejection observations per queued task', async () => {
+    const resourceAdmissionController = new ResourceAdmissionController({
+      globalCost: 16,
+      workspaceCost: 8,
+      sessionCost: 8,
+      maxOperations: 4,
+      resourceClassCost: { delegated_agent: 16 },
+    });
+    const events: AgentSwarmAdmissionTraceEvent[] = [];
+    const fake = runningCodex();
+    const { database, service } = await fixture(fake.codex, {
+      resourceAdmissionController,
+      recordAdmissionTrace: (event) => events.push(event),
+    });
+    try {
+      const started = await service.start(actor, startRequest([
+        { id: 'first', prompt: 'first task' },
+        { id: 'second', prompt: 'second task' },
+      ], 2), undefined, authorization, {
+        toolName: 'parallel_delegate',
+        traceContext: { traceId: 'c'.repeat(32) },
+        callId: 'call-coalesce',
+      });
+      expect(started.ok).toBe(true);
+      if (!started.ok) return;
+      // Let several monitor ticks retry the queued task under sustained pressure.
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      expect(events.filter((event) => !event.decision.admitted && event.decision.code === 'RESOURCE_PRESSURE')).toHaveLength(1);
+      await service.cancel(actor, 'workspace-a', started.value.swarmId, authorization);
+    } finally {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      database.close();
+    }
+  });
+
   it('never lets a throwing admission trace recorder block delegated launch', async () => {
     const resourceAdmissionController = new ResourceAdmissionController({
       globalCost: 16,

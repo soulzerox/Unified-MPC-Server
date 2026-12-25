@@ -732,10 +732,12 @@ export class CapabilitySupervisor {
     if (sample === undefined
       || !Number.isSafeInteger(sample.rssBytes) || sample.rssBytes < 0
       || !Number.isSafeInteger(sample.peakRssBytes) || sample.peakRssBytes < 0) return;
+    const boundedWorkerId = processId.trim();
     const context: TraceContext = {
       traceId,
       spanId: createTraceSpanId(),
       capabilityId: record.manifest.id,
+      ...(boundedWorkerId.length === 0 ? {} : { workerId: boundedWorkerId.slice(0, 256) }),
     };
     const attributes: Record<string, TraceAttributeValue> = {
       'worker.observation': 'memory',

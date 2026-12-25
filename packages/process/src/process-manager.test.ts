@@ -35,6 +35,51 @@ describe('ProcessManager', () => {
     ]));
   });
 
+  it('reports bounded RSS and peak samples and keeps the peak after stop', async () => {
+    let sample = { rssBytes: 1024, peakRssBytes: 2048 };
+    let probes = 0;
+    const manager = new ProcessManager(undefined, undefined, undefined, undefined, {
+      platform: 'linux',
+      processMemoryProbe: (pid): typeof sample | undefined => {
+        probes += 1;
+        return pid > 0 ? sample : undefined;
+      },
+    });
+    const started = await manager.start({
+      executable: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)'],
+      cwd: process.cwd(),
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    expect(manager.memory(started.value.processId)).toEqual({ rssBytes: 1024, peakRssBytes: 2048 });
+    sample = { rssBytes: 512, peakRssBytes: 4096 };
+    await expect(manager.stop(started.value.processId)).resolves.toMatchObject({ ok: true });
+    expect(manager.memory(started.value.processId)).toEqual({ rssBytes: 512, peakRssBytes: 4096 });
+    expect(probes).toBeGreaterThanOrEqual(3);
+    expect(manager.memory('missing-process')).toBeUndefined();
+  });
+
+  it('does not let a failing memory probe block process start or stop', async () => {
+    const manager = new ProcessManager(undefined, undefined, undefined, undefined, {
+      platform: 'linux',
+      processMemoryProbe: (): undefined => {
+        throw new Error('probe failed');
+      },
+    });
+    const started = await manager.start({
+      executable: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)'],
+      cwd: process.cwd(),
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    expect(manager.memory(started.value.processId)).toBeUndefined();
+    await expect(manager.stop(started.value.processId)).resolves.toMatchObject({ ok: true });
+  });
+
   it('times out a running child and stops only an owned process handle', async () => {
     const manager = new ProcessManager();
     const started = await manager.start({

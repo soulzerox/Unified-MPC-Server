@@ -26,6 +26,11 @@ export interface ManagedProcessStart {
   readonly env?: Readonly<Record<string, string>>;
 }
 
+export interface ProcessMemorySample {
+  readonly rssBytes: number;
+  readonly peakRssBytes: number;
+}
+
 export interface ManagedProcess {
   readonly processId: string;
   readonly executable: string;

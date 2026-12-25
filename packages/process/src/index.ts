@@ -5,5 +5,6 @@ export * from './process-tree.js';
 export * from './posix-process-tree.js';
 export * from './posix-process-identity.js';
 export * from './process-recovery.js';
+export * from './process-memory.js';
 export * from './executable-resolver.js';
 export * from './spawn-invocation.js';

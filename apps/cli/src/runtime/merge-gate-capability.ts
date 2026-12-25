@@ -188,6 +188,7 @@ async function createMergeGateRuntime(
     lifecycle: registry,
     resolveWorkerCwd: createGateCwdResolver(options.workspaceRoots),
     ...(options.processManager === undefined ? {} : { processManager: options.processManager }),
+    ...(options.traceProjection === undefined ? {} : { traceProjection: options.traceProjection }),
   });
   holder.supervisor = supervisor;
 

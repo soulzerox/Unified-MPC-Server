@@ -355,6 +355,7 @@ export async function createThaiRagCapabilityRuntime(
       ...(options.extraCwdRoots === undefined ? {} : { extraRoots: options.extraCwdRoots }),
     }),
     ...(options.processManager === undefined ? {} : { processManager: options.processManager }),
+    ...(options.traceProjection === undefined ? {} : { traceProjection: options.traceProjection }),
   });
   holder.supervisor = supervisor;
 

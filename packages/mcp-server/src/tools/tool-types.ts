@@ -613,11 +613,11 @@ export interface McpToolContext {
   /** Bootstrap the effective workspace engineering harness and verify required native capabilities; optional child MCP connections cannot replace them. */
   readonly bootstrapWorkspaceHarness?: (workspaceId: string, signal: AbortSignal) => Promise<Result<unknown>>;
   /** Run required canonical native pre-edit diagnostics, optionally add Godkiller safety analysis, and authorize one development-artifact path; unavailable required capabilities fail closed. */
-  readonly prepareCodeChange?: (workspaceId: string, filePath: string, proposedSymbol: string | undefined, runGodkillerSafetyCheck: boolean, signal: AbortSignal) => Promise<Result<unknown>>;
+  readonly prepareCodeChange?: (workspaceId: string, filePath: string, proposedSymbol: string | undefined, runGodkillerSafetyCheck: boolean, signal: AbortSignal, trace?: McpTraceMetadata) => Promise<Result<unknown>>;
   /** Search the canonical parent-owned native working-memory capability through its curated read surface. */
-  readonly workingMemorySearch?: (workspaceId: string, query: string, signal: AbortSignal, budget?: ResultBudget) => Promise<Result<unknown>>;
+  readonly workingMemorySearch?: (workspaceId: string, query: string, signal: AbortSignal, budget?: ResultBudget, trace?: McpTraceMetadata) => Promise<Result<unknown>>;
   /** Create or append a work-log entity through the canonical parent-owned native working-memory capability. */
-  readonly workingMemoryRecord?: (workspaceId: string, name: string, entityType: string, observations: readonly string[], signal: AbortSignal, budget?: ResultBudget) => Promise<Result<unknown>>;
+  readonly workingMemoryRecord?: (workspaceId: string, name: string, entityType: string, observations: readonly string[], signal: AbortSignal, budget?: ResultBudget, trace?: McpTraceMetadata) => Promise<Result<unknown>>;
   /** Search parent-owned native Thai-RAG within one canonical workspace. */
   readonly ragRecall?: (workspaceId: string, query: string, category: string | undefined, limit: number | undefined, signal: AbortSignal, budget?: ResultBudget, trace?: McpTraceMetadata) => Promise<Result<unknown>>;
   /** Persist one bounded long-term memory through the parent-owned native Thai-RAG capability. */

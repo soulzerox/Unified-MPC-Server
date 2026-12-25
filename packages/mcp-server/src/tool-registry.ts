@@ -568,9 +568,9 @@ export class ToolRegistry {
       setPonytailSessionSuppressed: (workspaceId, goalId, suppressed) => this.setPonytailSessionSuppressed(workspaceId, goalId, suppressed),
       bootstrapTaskContext: (signal) => this.bootstrapTaskContext(signal),
       bootstrapWorkspaceHarness: (workspaceId, signal) => this.bootstrapWorkspaceHarness(workspaceId, signal),
-      prepareCodeChange: (workspaceId, filePath, proposedSymbol, runGodkillerSafetyCheck, signal) => this.prepareCodeChange(workspaceId, filePath, proposedSymbol, runGodkillerSafetyCheck, signal, false),
-      workingMemorySearch: (workspaceId, query, signal) => this.workingMemorySearch(workspaceId, query, signal),
-      workingMemoryRecord: (workspaceId, name, entityType, observations, signal) => this.workingMemoryRecord(workspaceId, name, entityType, observations, signal),
+      prepareCodeChange: (workspaceId, filePath, proposedSymbol, runGodkillerSafetyCheck, signal, trace) => this.prepareCodeChange(workspaceId, filePath, proposedSymbol, runGodkillerSafetyCheck, signal, false, trace),
+      workingMemorySearch: (workspaceId, query, signal, budget, trace) => this.workingMemorySearch(workspaceId, query, signal, budget, trace),
+      workingMemoryRecord: (workspaceId, name, entityType, observations, signal, budget, trace) => this.workingMemoryRecord(workspaceId, name, entityType, observations, signal, budget, trace),
       ragRecall: (workspaceId, query, category, limit, signal, budget, trace) => this.ragRecall(workspaceId, query, category, limit, signal, budget, trace),
       ragRemember: (workspaceId, content, category, signal, budget, trace) => this.ragRemember(workspaceId, content, category, signal, budget, trace),
       nativeRagCall: (workspaceId, tool, args, signal, budget, trace) => this.nativeRagCall(workspaceId, tool, args, signal, budget, trace),
@@ -2601,6 +2601,7 @@ export class ToolRegistry {
     runGodkillerSafetyCheck: boolean,
     signal: AbortSignal,
     automaticPreflight: boolean,
+    trace?: McpTraceMetadata,
   ): Promise<ReturnType<typeof ok> | ReturnType<typeof err>> {
     const context = this.harnessContext(workspaceId);
     const state = this.harnessActivation.state(context);
@@ -2648,7 +2649,7 @@ export class ToolRegistry {
       const thaiCheck = await this.nativeRagCall(workspaceId, 'pre_edit_context', {
         file_path: filePath,
         ...(proposedSymbol === undefined ? {} : { proposed_symbol: proposedSymbol }),
-      }, signal);
+      }, signal, undefined, trace);
       if (!thaiCheck.ok) {
         // Issue #407: keep the provider's code and machine-readable details. Queued or
         // indexing denials carry the blocking workspace/job in `details`, and a timeout must
@@ -2684,7 +2685,7 @@ export class ToolRegistry {
             const recheck = await this.nativeRagCall(workspaceId, 'pre_edit_context', {
               file_path: filePath,
               ...(proposedSymbol === undefined ? {} : { proposed_symbol: proposedSymbol }),
-            }, signal);
+            }, signal, undefined, trace);
             if (recheck.ok) {
               const rechecked = readPreEditReadiness(recheck.value);
               if (rechecked.ready) verdict = rechecked;
@@ -2850,8 +2851,8 @@ export class ToolRegistry {
     }, detached);
   }
 
-  private async workingMemorySearch(workspaceId: string, query: string, signal: AbortSignal): Promise<ReturnType<typeof ok> | ReturnType<typeof err>> {
-    return this.ragRecall(workspaceId, query, 'working-memory', 10, signal);
+  private async workingMemorySearch(workspaceId: string, query: string, signal: AbortSignal, budget?: ResultBudget, trace?: McpTraceMetadata): Promise<ReturnType<typeof ok> | ReturnType<typeof err>> {
+    return this.ragRecall(workspaceId, query, 'working-memory', 10, signal, budget, trace);
   }
 
   private async workingMemoryRecord(
@@ -2860,12 +2861,14 @@ export class ToolRegistry {
     entityType: string,
     observations: readonly string[],
     signal: AbortSignal,
+    budget?: ResultBudget,
+    trace?: McpTraceMetadata,
   ): Promise<ReturnType<typeof ok> | ReturnType<typeof err>> {
     return this.nativeRagCall(workspaceId, 'workspace_memory_record', {
       name,
       entityType,
       observations,
-    }, signal);
+    }, signal, budget, trace);
   }
 
   private async ragRecall(

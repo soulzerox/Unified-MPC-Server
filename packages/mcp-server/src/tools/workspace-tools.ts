@@ -1,4 +1,4 @@
-import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { defineTool, missingService, traceMetadataForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 import { ok, type Result } from '@unified-mpc/domain';
 import {
   prepareCodeChangeSchema,
@@ -115,9 +115,9 @@ export function workspaceTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: prepareCodeChangeSchema,
-      handler: async (input, signal) => context.prepareCodeChange === undefined
+      handler: async (input, signal, _authorization, _budget, executionContext) => context.prepareCodeChange === undefined
         ? missingService()
-        : context.prepareCodeChange(input.workspaceId, input.filePath, input.proposedSymbol, input.runGodkillerSafetyCheck === true, signal),
+        : context.prepareCodeChange(input.workspaceId, input.filePath, input.proposedSymbol, input.runGodkillerSafetyCheck === true, signal, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'workspace_tree',

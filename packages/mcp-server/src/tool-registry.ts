@@ -4389,7 +4389,7 @@ export const SCHEDULED_CONTINUATION_FENCED_TOOLS = new Set([
   'process_start', 'process_stop', 'project_dev', 'project_test', 'project_lint', 'project_typecheck', 'project_build',
   'verify_incremental', 'codex_run', 'codex_stop', 'agent_swarm_run', 'git_worktree_spawn', 'git_worktree_remove', 'self_heal_apply',
   'mcp_call', 'context_broker_put_capsule', 'context_broker_delegate', 'context_broker_complete_delegation', 'context_broker_acquire_lease', 'context_broker_renew_lease', 'context_broker_release_lease', 'context_broker_release_leases_by_owner', 'context_broker_reclaim', 'rag_remember', 'workspace_memory_record', 'rag_forget', 'rag_code_index', 'code_index', 'rag_cancel_index', 'computer_use', 'dom_cdp', 'accessibility', 'input_event', 'ui_target_action', 'window',
-  'clipboard', 'file_dialog', 'notification', 'web_fetch', 'scheduler',
+  'clipboard', 'file_dialog', 'notification', 'web_fetch', 'telemetry_dashboard', 'scheduler',
   'office', 'audio', 'screen_record', 'docx_merge', 'office_ppt',
 ]);
 const goalLeaseProofSchema = z.object({
@@ -4973,7 +4973,7 @@ function commandExecutionLeavesActiveWorkspace(toolName: string, input: unknown,
 }
 function isDestructiveMutation(decision: MutationPolicyDecision): boolean { return decision.kind === 'replace' || decision.kind === 'delete' || decision.kind === 'opaque_mutation'; }
 export const ALWAYS_CONFIRM_MUTATION_TOOLS: ReadonlySet<string> = new Set([
-  'codex_run', 'codex_stop', 'agent_swarm_run', 'cancel_goal', 'cancel_scheduled_continuation', 'mcp_call', 'web_fetch', 'scheduler',
+  'codex_run', 'codex_stop', 'agent_swarm_run', 'cancel_goal', 'cancel_scheduled_continuation', 'mcp_call', 'web_fetch', 'telemetry_dashboard', 'scheduler',
   'office', 'office_ppt', 'docx_merge', 'dom_cdp', 'computer_use',
   'accessibility', 'input_event', 'ui_target_action', 'window', 'clipboard',
   'audio', 'screen_record', 'publish_approve', 'git_publish',

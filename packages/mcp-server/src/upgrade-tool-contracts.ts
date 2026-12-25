@@ -258,6 +258,7 @@ export function upgradeToolAnnotations(entry: UpgradeToolCatalogEntry): McpToolA
     destructiveHint: entry.permission === 'DANGEROUS',
     idempotentHint: entry.permission === 'READ',
     openWorldHint: entry.tags.some((tag) => OPEN_WORLD_TAGS.has(tag.toLowerCase())),
+    ...entry.annotations,
   };
 }
 

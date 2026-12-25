@@ -227,6 +227,8 @@ export function inspectMutationOperation(
       return inspectMcpCall(value);
     case 'web_fetch':
       return inspectWebFetch(value);
+    case 'telemetry_dashboard':
+      return inspectTelemetryDashboard(value);
     case 'scheduler':
       return inspectScheduler(value);
     case 'office':
@@ -526,6 +528,11 @@ function inspectWebFetch(value: Readonly<Record<string, unknown>>): MutationPoli
   if (method === 'DELETE') return deletion('HTTP DELETE can remove remote state');
   if (method === 'PUT' || method === 'PATCH') return replace(`HTTP ${method} can replace remote state`);
   return opaque(`HTTP ${method} can trigger remote side effects`);
+}
+
+function inspectTelemetryDashboard(value: Readonly<Record<string, unknown>>): MutationPolicyDecision {
+  if (value.exportTrace === true) return opaque('telemetry trace export sends the local trace projection to a configured external OTLP endpoint with HTTP POST and retries');
+  return read('local telemetry dashboard read');
 }
 
 function inspectScheduler(value: Readonly<Record<string, unknown>>): MutationPolicyDecision {

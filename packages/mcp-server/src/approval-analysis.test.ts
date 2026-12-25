@@ -346,6 +346,12 @@ describe('classifyToolApprovalRiskCategory', () => {
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'http', arguments: ['GET', 'example.test'] }, 'execute')).toBe('SAFE_READ');
     expect(classifyToolApprovalRiskCategory('shell', { executable: 'cp', arguments: ['.env', '/tmp/copy'] }, 'execute')).toBe('CREDENTIAL_OR_SECRET_ACCESS');
     expect(classifyToolApprovalRiskCategory('web_fetch', { method: 'DELETE', url: 'https://example.test' }, 'delete')).toBe('NETWORK_MUTATION');
+    expect(classifyToolApprovalRiskCategory('telemetry_dashboard', { exportTrace: true }, 'opaque_mutation')).toBe('NETWORK_MUTATION');
+    expect(buildToolApprovalScopeFacts('telemetry_dashboard', { exportTrace: true }))
+      .toEqual(expect.arrayContaining([
+        expect.stringContaining('External OTLP trace export'),
+        expect.stringContaining('Exported trace data leaves the local runtime'),
+      ]));
     expect(classifyToolApprovalRiskCategory('mcp_call', { server: 'x', tool: 'do' }, 'opaque_mutation')).toBe('EXTERNAL_SIDE_EFFECT');
     expect(classifyToolApprovalRiskCategory('write_file', { path: '.env' }, 'bounded_write')).toBe('CREDENTIAL_OR_SECRET_ACCESS');
     expect(classifyToolApprovalRiskCategory('read_file', { path: '.env' }, 'read')).toBe('CREDENTIAL_OR_SECRET_ACCESS');

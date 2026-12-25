@@ -278,6 +278,10 @@ export const DELEGATED_EFFECT_TOOLS: ReadonlySet<string> = new Set([
   'working_memory_record', 'workspace_memory_record', 'rag_remember', 'rag_forget',
   'rag_resolve_constraint', 'rag_memory_reconcile', 'rag_code_reconcile',
   'rag_code_index', 'code_index', 'rag_cancel_index', 'rag_adopt_legacy_index',
+  // Telemetry reads are local evidence, but `exportTrace: true` posts the local
+  // trace projection to an external OTLP endpoint. It stays with the mutation
+  // policy's approval gate instead of becoming a workspace artifact to prepare.
+  'telemetry_dashboard',
 ]);
 
 /**

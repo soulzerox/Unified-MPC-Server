@@ -263,7 +263,7 @@ Run `pnpm docs:tools` after intentionally changing the registry; CI runs `pnpm d
 | 242 | `permission_profile` | READ | default | operational | deterministic_operation | yes | no |
 | 243 | `live_logs_query` | READ | default | operational | truthful_unavailable | yes | no |
 | 244 | `live_logs_status` | READ | default | operational | truthful_unavailable | yes | no |
-| 245 | `telemetry_dashboard` | READ | default | operational | deterministic_operation | yes | no |
+| 245 | `telemetry_dashboard` | READ | default | operational | deterministic_operation | no | yes |
 | 246 | `context_economy_stats` | READ | default | operational | deterministic_operation | yes | no |
 | 247 | `execution_plan` | READ | default | operational | deterministic_operation | yes | no |
 | 248 | `repo_map` | READ | default | operational | service_dispatch | yes | no |

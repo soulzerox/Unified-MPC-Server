@@ -5,6 +5,7 @@ import type { FileActor } from '@unified-mpc/application';
 import { permissionProfiles, type PermissionProfile } from '@unified-mpc/permissions';
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
+import { UpgradeRuntimeService } from './upgrade-runtime.js';
 import { contributionKindForTool, recordContributionTrace, recordInvocationTrace, recordRuntimeObservation } from './trace-contribution.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -749,7 +750,9 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
 });
 
 describe('telemetry_dashboard on-demand OTLP trace export (#136)', () => {
-  it('flushes the bounded trace projection only on explicit exportTrace', async () => {
+  const actor: FileActor = { clientId: 'client-1', clientName: 'test' };
+
+  it('gates exportTrace behind approval and flushes the bounded trace projection only on explicit exportTrace', async () => {
     const batches: unknown[] = [];
     const traceProjection = createTraceProjection({
       buffer: { capacity: 10 },
@@ -759,12 +762,20 @@ describe('telemetry_dashboard on-demand OTLP trace export (#136)', () => {
       },
     });
     traceProjection.record({ context: { traceId: TRACE_ID, spanId: PARENT_SPAN_ID }, timestampMs: 1_700_000_000_000 });
-    const registry = new ToolRegistry({ traceProjection } as unknown as McpApplicationServices, { clientId: 'client-1', clientName: 'test' });
+    const registry = new ToolRegistry({ traceProjection } as unknown as McpApplicationServices, actor);
 
-    const exported = await registry.invoke('telemetry_dashboard', { exportTrace: true });
-    expect(exported.isError).not.toBe(true);
-    expect(exported.structuredContent).toMatchObject({
-      traceExport: { available: true, status: 'delivered', spanCount: 1, skippedCount: 0, truncatedCount: 0 },
+    const blocked = await registry.invoke('telemetry_dashboard', { exportTrace: true });
+    expect(blocked.isError).toBe(true);
+    expect(blocked.structuredContent).toMatchObject({ error: { code: 'PERMISSION_REQUIRED' } });
+    expect(batches).toHaveLength(0);
+
+    const runtime = new UpgradeRuntimeService({ traceProjection }, actor);
+    const exported = await runtime.execute('telemetry_dashboard', { exportTrace: true });
+    expect(exported).toMatchObject({
+      ok: true,
+      value: {
+        traceExport: { available: true, status: 'delivered', spanCount: 1, skippedCount: 0, truncatedCount: 0 },
+      },
     });
     expect(batches).toHaveLength(1);
 
@@ -776,7 +787,7 @@ describe('telemetry_dashboard on-demand OTLP trace export (#136)', () => {
       },
     });
     skippedProjection.record({ context: { traceId: TRACE_ID, spanId: PARENT_SPAN_ID }, timestampMs: 1_700_000_000_000 });
-    const skippedRegistry = new ToolRegistry({ traceProjection: skippedProjection } as unknown as McpApplicationServices, { clientId: 'client-1', clientName: 'test' });
+    const skippedRegistry = new ToolRegistry({ traceProjection: skippedProjection } as unknown as McpApplicationServices, actor);
     const skipped = await skippedRegistry.invoke('telemetry_dashboard', { exportTrace: false });
     expect(skipped.isError).not.toBe(true);
     expect(skipped.structuredContent).not.toHaveProperty('traceExport');
@@ -784,6 +795,15 @@ describe('telemetry_dashboard on-demand OTLP trace export (#136)', () => {
 
     const invalid = await skippedRegistry.invoke('telemetry_dashboard', { exportTrace: 'yes' });
     expect(invalid.isError).toBe(true);
+    expect(invalid.structuredContent).toMatchObject({ error: { code: 'INVALID_INPUT' } });
+
+    const directInvalid = await new UpgradeRuntimeService({ traceProjection: skippedProjection }, actor)
+      .execute('telemetry_dashboard', { exportTrace: 'yes' });
+    expect(directInvalid).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: 'telemetry_dashboard exportTrace must be a boolean' },
+    });
+    expect(batches).toHaveLength(1);
   });
 
   it('reports exporter failure and projection absence without blocking the dashboard', async () => {
@@ -795,18 +815,21 @@ describe('telemetry_dashboard on-demand OTLP trace export (#136)', () => {
       ...base,
       async flush() { throw new Error('collector unreachable'); },
     };
-    const registry = new ToolRegistry({ traceProjection: throwing } as unknown as McpApplicationServices, { clientId: 'client-1', clientName: 'test' });
-    const failed = await registry.invoke('telemetry_dashboard', { exportTrace: true });
-    expect(failed.isError).not.toBe(true);
-    expect(failed.structuredContent).toMatchObject({
-      traceExport: { available: true, status: 'failed', spanCount: 0, skippedCount: 0, truncatedCount: 0 },
+    const failed = await new UpgradeRuntimeService({ traceProjection: throwing }, actor)
+      .execute('telemetry_dashboard', { exportTrace: true });
+    expect(failed).toMatchObject({
+      ok: true,
+      value: {
+        traceExport: { available: true, status: 'failed', spanCount: 0, skippedCount: 0, truncatedCount: 0 },
+      },
     });
 
-    const absentRegistry = new ToolRegistry({}, { clientId: 'client-1', clientName: 'test' });
-    const absent = await absentRegistry.invoke('telemetry_dashboard', { exportTrace: true });
-    expect(absent.isError).not.toBe(true);
-    expect(absent.structuredContent).toMatchObject({
-      traceExport: { available: false, status: 'unavailable', spanCount: 0, skippedCount: 0, truncatedCount: 0 },
+    const absent = await new UpgradeRuntimeService({}, actor).execute('telemetry_dashboard', { exportTrace: true });
+    expect(absent).toMatchObject({
+      ok: true,
+      value: {
+        traceExport: { available: false, status: 'unavailable', spanCount: 0, skippedCount: 0, truncatedCount: 0 },
+      },
     });
   });
 });

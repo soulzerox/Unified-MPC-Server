@@ -255,7 +255,7 @@ describe('the phase decides every mutation it was not told to delegate', () => {
       'project_test', 'project_typecheck', 'rag_adopt_legacy_index', 'rag_cancel_index', 'rag_code_index',
       'rag_code_reconcile', 'rag_forget', 'rag_memory_reconcile', 'rag_remember', 'rag_resolve_constraint',
       'recipe_run', 'reconcile_goals', 'record_scheduled_continuation_receipt',
-      'retry_goal_workspace_admission', 'run_affected_tests', 'ui_target_action', 'verify_incremental', 'web_fetch',
+      'retry_goal_workspace_admission', 'run_affected_tests', 'telemetry_dashboard', 'ui_target_action', 'verify_incremental', 'web_fetch',
       'window', 'working_memory_record', 'workspace_activate', 'workspace_deactivate', 'workspace_memory_record',
       'workspace_register', 'workspace_set_primary',
     ]);
@@ -388,7 +388,7 @@ describe('the phase decides every mutation it was not told to delegate', () => {
     // absence here is deliberate.
     const expected = [
       'accessibility', 'cancel_goal', 'cancel_scheduled_continuation', 'clipboard', 'computer_use',
-      'dom_cdp', 'input_event', 'mcp_call', 'ui_target_action', 'web_fetch', 'window',
+      'dom_cdp', 'input_event', 'mcp_call', 'telemetry_dashboard', 'ui_target_action', 'web_fetch', 'window',
     ];
     expect([...ALWAYS_CONFIRM_MUTATION_TOOLS].filter((tool) => DELEGATED_EFFECT_TOOLS.has(tool)).sort()).toEqual(expected);
   });

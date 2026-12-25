@@ -492,6 +492,13 @@ describe('upgrade runtime', () => {
     expect(validTelemetry.structuredContent).toMatchObject({
       traceInspection: { available: false, traceId: 'a'.repeat(32), limit: 5, returned: 0 },
     });
+    const telemetryTool = registry.list().find((tool) => tool.name === 'telemetry_dashboard');
+    expect(telemetryTool?.annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    });
 
     const runtime = new UpgradeRuntimeService({}, actor);
     const described = await runtime.execute('tool_describe', { name: 'live_logs_query' });
@@ -507,6 +514,16 @@ describe('upgrade runtime', () => {
         openWorldHint: false,
       },
       execution: { taskSupport: 'forbidden' },
+    } });
+    await expect(runtime.execute('tool_describe', { name: 'telemetry_dashboard' })).resolves.toMatchObject({ ok: true, value: {
+      found: true,
+      contractSource: 'upgrade-tool-contracts',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
     } });
   });
 

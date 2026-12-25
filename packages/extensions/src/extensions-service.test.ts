@@ -875,11 +875,13 @@ describe('LocalExtensionsService MCP bridge', () => {
 
   it('lists, describes, and calls child MCP tools through the session manager', async () => {
     const calls: string[] = [];
+    const traces: Array<{ readonly traceparent?: string } | undefined> = [];
     const session: McpClientSession = {
       listTools: async () => [{ name: 'ping', description: 'Ping tool', inputSchema: { type: 'object' } }],
       listResources: async () => [{ uri: 'file:///docs/readme.md', name: 'README', description: 'Project docs', mimeType: 'text/markdown' }],
-      callTool: async (name, args) => {
+      callTool: async (name, args, _signal, _timeoutMs, trace) => {
         calls.push(`${name}:${JSON.stringify(args)}`);
+        traces.push(trace);
         return { content: [{ type: 'text', text: 'pong' }] };
       },
       close: async () => undefined,
@@ -912,12 +914,14 @@ describe('LocalExtensionsService MCP bridge', () => {
       value: { server: 'mock', connected: true, resources: [{ uri: 'file:///docs/readme.md', name: 'README', mimeType: 'text/markdown' }] },
     });
 
+    const traceparent = `00-${'4'.repeat(32)}-${'0'.repeat(15)}1-01`;
     const called = await service.callMcpTool({
       server: 'mock', tool: 'ping', arguments: { n: 1 },
       ...(await currentMockContract(service)),
-    });
+    }, undefined, undefined, { traceparent });
     expect(called.ok).toBe(true);
     expect(calls).toEqual(['ping:{"n":1}']);
+    expect(traces).toEqual([{ traceparent }]);
 
     await service.close();
   });

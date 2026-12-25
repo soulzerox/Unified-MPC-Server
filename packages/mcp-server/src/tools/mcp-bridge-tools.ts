@@ -1,6 +1,21 @@
 import { z } from 'zod';
-import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { createTraceSpanId, formatTraceparent, isTraceId, parseTraceparent } from '@unified-mpc/domain';
+import { defineTool, missingService, type McpToolContext, type McpToolDefinition, type McpToolExecutionContext } from './tool-types.js';
 import { mcpCallSchema, mcpDescribeSchema, mcpListSchema, policySnapshotSchema, taskBootstrapSchema } from './schemas.js';
+
+function childTraceMetadata(trace: McpToolExecutionContext['traceContext']): { readonly traceparent: string } | undefined {
+  if (trace === undefined) return undefined;
+  const rawTraceparent = trace.traceParent?.trim();
+  if (rawTraceparent !== undefined && rawTraceparent.length <= 256) {
+    const parsed = parseTraceparent(rawTraceparent);
+    if (parsed !== undefined && (trace.traceId === undefined || trace.traceId === parsed.traceId)) {
+      return { traceparent: rawTraceparent };
+    }
+  }
+  return trace.traceId !== undefined && isTraceId(trace.traceId)
+    ? { traceparent: formatTraceparent(trace.traceId, createTraceSpanId()) }
+    : undefined;
+}
 
 const mcpInstallSchema = z.object({
   name: z.string().min(1),
@@ -101,7 +116,7 @@ export function mcpBridgeTools(context: McpToolContext): McpToolDefinition[] {
       description: 'Call a tool on a discovered local MCP server. Standard mode fails closed as an opaque mutation unless the parent runtime policy explicitly lists this exact child tool in readOnlyTools and the supplied descriptor/catalog fingerprints match the live drift-free MCP contract; only that verified case is classified as a read without mutation approval. All other child calls preserve explicit chat plus host exact-action approval. Trusted Full Bypass skips unified-mpc application approval; the child server still enforces its own policy.',
       ...opaqueChildMutation,
       inputSchema: mcpCallSchema,
-      handler: async (input, signal, _authorization, budget) => context.services.extensions === undefined
+      handler: async (input, signal, _authorization, budget, executionContext) => context.services.extensions === undefined
         ? missingService()
         : context.services.extensions.callMcpTool({
           server: input.server,
@@ -109,7 +124,7 @@ export function mcpBridgeTools(context: McpToolContext): McpToolDefinition[] {
           ...(input.arguments === undefined ? {} : { arguments: input.arguments }),
           ...(input.descriptorFingerprint === undefined ? {} : { descriptorFingerprint: input.descriptorFingerprint }),
           ...(input.catalogFingerprint === undefined ? {} : { catalogFingerprint: input.catalogFingerprint }),
-        }, signal, budget),
+        }, signal, budget, childTraceMetadata(executionContext?.traceContext)),
     }),
   ];
 }

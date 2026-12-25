@@ -2,14 +2,14 @@ import { createHash } from 'node:crypto';
 import { Client, SSEClientTransport, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { captureChildStderr, withChildStderr } from './child-stderr-capture.js';
-import { appError, err, MAX_TIMER_DELAY_MS, ok, type Result, type ResultBudget } from '@unified-mpc/domain';
-import type { ExternalMcpContractDrift, McpResourceSummary, McpServerLaunchConfig, McpToolSummary } from './types.js';
+import { appError, err, MAX_TIMER_DELAY_MS, ok, parseTraceparent, type Result, type ResultBudget } from '@unified-mpc/domain';
+import type { ExternalMcpContractDrift, McpResourceSummary, McpServerLaunchConfig, McpToolSummary, McpTraceMetadata } from './types.js';
 
 export interface McpClientSession {
   listTools(signal?: AbortSignal): Promise<readonly McpToolSummary[]>;
   listResources(signal?: AbortSignal): Promise<readonly McpResourceSummary[]>;
-  callTool(name: string, args: Readonly<Record<string, unknown>>, signal?: AbortSignal, timeoutMs?: number): Promise<unknown>;
-  callToolBounded?(name: string, args: Readonly<Record<string, unknown>>, budget: ResultBudget, signal?: AbortSignal, timeoutMs?: number): Promise<unknown>;
+  callTool(name: string, args: Readonly<Record<string, unknown>>, signal?: AbortSignal, timeoutMs?: number, trace?: McpTraceMetadata): Promise<unknown>;
+  callToolBounded?(name: string, args: Readonly<Record<string, unknown>>, budget: ResultBudget, signal?: AbortSignal, timeoutMs?: number, trace?: McpTraceMetadata): Promise<unknown>;
   close(): Promise<void>;
 }
 
@@ -47,6 +47,12 @@ interface PendingConnection {
 
 const MAX_EXTERNAL_MCP_ARGUMENT_BYTES = 1 * 1024 * 1024;
 const MAX_EXTERNAL_MCP_RESULT_BYTES = 8 * 1024 * 1024;
+
+function boundedTraceMetadata(trace?: McpTraceMetadata): McpTraceMetadata | undefined {
+  const traceparent = trace?.traceparent.trim();
+  if (traceparent === undefined || traceparent.length === 0 || traceparent.length > 256) return undefined;
+  return parseTraceparent(traceparent) === undefined ? undefined : { traceparent };
+}
 
 /**
  * Await a child session close under a ceiling. A wedged child can leave transport close
@@ -175,11 +181,13 @@ export class McpSessionManager {
     expected: { readonly catalogFingerprint?: string } = {},
     budget?: ResultBudget,
     callTimeoutMs?: number,
+    trace?: McpTraceMetadata,
   ): Promise<Result<unknown>> {
     // Bound once, at the source: the same deadline arms this manager's timer and
     // is forwarded to the child as its own request timeout. Passing the raw
     // configured value would let a Node timer clamp it to 1 ms on either side.
     const timeoutMs = Math.min(callTimeoutMs ?? this.callTimeoutMs, MAX_TIMER_DELAY_MS);
+    const traceMetadata = boundedTraceMetadata(trace);
     let managed: ManagedSession | undefined;
     try {
       if (isAborted(signal)) return cancelledCall();
@@ -202,10 +210,10 @@ export class McpSessionManager {
       const resultLimit = Math.min(MAX_EXTERNAL_MCP_RESULT_BYTES, budget?.maxStructuredBytes ?? MAX_EXTERNAL_MCP_RESULT_BYTES);
       const result = await withTimeout(
         (callSignal) => this.enqueue(activeManaged, () => budget === undefined
-          ? activeManaged.session.callTool(tool, args, callSignal, timeoutMs)
+          ? activeManaged.session.callTool(tool, args, callSignal, timeoutMs, traceMetadata)
           : activeManaged.session.callToolBounded === undefined
-            ? activeManaged.session.callTool(tool, args, callSignal, timeoutMs)
-            : activeManaged.session.callToolBounded(tool, args, { ...budget, maxStructuredBytes: resultLimit }, callSignal, timeoutMs), callSignal),
+            ? activeManaged.session.callTool(tool, args, callSignal, timeoutMs, traceMetadata)
+            : activeManaged.session.callToolBounded(tool, args, { ...budget, maxStructuredBytes: resultLimit }, callSignal, timeoutMs, traceMetadata), callSignal),
         timeoutMs,
         `Timed out calling ${server}/${tool}`,
         signal,
@@ -478,9 +486,14 @@ export function mcpClientSession(client: Client, close: () => Promise<void>): Mc
         ...(resource.mimeType === undefined ? {} : { mimeType: resource.mimeType }),
       }));
     },
-    async callTool(name: string, args: Readonly<Record<string, unknown>>, callSignal?: AbortSignal, timeoutMs?: number): Promise<unknown> {
+    async callTool(name: string, args: Readonly<Record<string, unknown>>, callSignal?: AbortSignal, timeoutMs?: number, trace?: McpTraceMetadata): Promise<unknown> {
+      const traceMetadata = boundedTraceMetadata(trace);
       return client.callTool(
-        { name, arguments: { ...args } },
+        {
+          name,
+          arguments: { ...args },
+          ...(traceMetadata === undefined ? {} : { _meta: { traceparent: traceMetadata.traceparent } }),
+        },
         callSignal === undefined && timeoutMs === undefined
           ? undefined
           : { ...(callSignal === undefined ? {} : { signal: callSignal }), ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }) },

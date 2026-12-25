@@ -6,10 +6,11 @@ import path from 'node:path';
 import { appError, createTraceProjection, err, formatOtlpBatch, ok, type TraceProjection } from '@unified-mpc/domain';
 import type { CreateApprovalRequestInput, CreatedApprovalRequest, FileActor } from '@unified-mpc/application';
 import { permissionProfiles, type ApprovalExecutionResult, type PermissionProfile } from '@unified-mpc/permissions';
+import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@unified-mpc/workspace';
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordApprovalTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordPolicyDecisionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordApprovalTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordPolicyDecisionTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 const ENTRY_TRACE_ID = '5cf92f3577b34da6a3ce929d0e0e4737';
@@ -1726,6 +1727,319 @@ describe('shell heavy admission trace observations (#136, #145)', () => {
       'shell.admissionWaitedMs': 40,
     });
     expect(JSON.stringify(entries)).not.toContain('RAW_SHELL_TASK_SHOULD_NOT_LEAK');
+  });
+});
+
+describe('resource admission decision trace observations (#136)', () => {
+  it('records bounded admitted and rejected decisions with snapshot scalars and goal correlation', () => {
+    const traceProjection = projection();
+    const admittedController = new ResourceAdmissionController({
+      globalCost: 16,
+      workspaceCost: 8,
+      maxOperations: 4,
+      maxHeavyOperations: 1,
+    });
+    const admittedDecision = admittedController.tryAcquire({
+      operationId: 'RAW_OPERATION_ID_SHOULD_NOT_LEAK',
+      workspaceId: WORKSPACE_ID,
+      sessionId: 'RAW_SESSION_ID_SHOULD_NOT_LEAK',
+      resourceClass: 'rag_indexing',
+      cost: 8,
+      traceId: TRACE_ID,
+    });
+    recordResourceAdmissionTrace({
+      projection: traceProjection,
+      toolName: 'rag_code_index',
+      traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+      callId: 'call-admitted',
+      workspaceId: WORKSPACE_ID,
+      goalId: 'goal-admitted',
+      executionGeneration: 2,
+      durationMs: 12,
+      decision: admittedDecision,
+    });
+
+    const rejectedController = new ResourceAdmissionController({ globalCost: 8, workspaceCost: 8, maxOperations: 4 });
+    const held = rejectedController.tryAcquire({
+      operationId: 'RAW_OPERATION_ID_SHOULD_NOT_LEAK',
+      workspaceId: WORKSPACE_ID,
+      resourceClass: 'child_mcp_call',
+      cost: 8,
+    });
+    if (!held.admitted) throw new Error('expected held admission');
+    const rejectedDecision = rejectedController.tryAcquire({
+      operationId: 'RAW_SECOND_OPERATION_ID_SHOULD_NOT_LEAK',
+      workspaceId: WORKSPACE_ID,
+      sessionId: 'RAW_SESSION_ID_SHOULD_NOT_LEAK',
+      resourceClass: 'child_mcp_call',
+      cost: 8,
+      traceId: TRACE_ID,
+    });
+    recordResourceAdmissionTrace({
+      projection: traceProjection,
+      toolName: 'mcp_call',
+      traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+      callId: 'call-rejected',
+      workspaceId: WORKSPACE_ID,
+      durationMs: 4,
+      decision: rejectedDecision,
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({
+      context: {
+        traceId: TRACE_ID,
+        parentSpanId: PARENT_SPAN_ID,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-admitted',
+        executionGeneration: 2,
+        toolCallId: 'call-admitted',
+      },
+      attributes: {
+        'resource.observation': 'admission_decision',
+        'resource.tool': 'rag_code_index',
+        'resource.outcome': 'admitted',
+        'resource.class': 'rag_indexing',
+        'resource.cost': 8,
+        'resource.durationMs': 12,
+        'resource.activeCost': 8,
+        'resource.activeOperations': 1,
+        'resource.activeHeavyOperations': 1,
+        'resource.maxHeavyOperations': 1,
+        'resource.effectiveGlobalCost': 16,
+        'resource.rejected': 0,
+        'resource.pressureState': 'normal',
+      },
+    });
+    expect(typeof entries[0]?.attributes?.['resource.effectiveMaxHeavyOperations']).toBe('number');
+    expect(entries[0]?.attributes).not.toHaveProperty('resource.code');
+    expect(entries[0]?.attributes).not.toHaveProperty('resource.reason');
+    expect(entries[0]?.attributes).not.toHaveProperty('resource.retryable');
+
+    expect(entries[1]).toMatchObject({
+      context: {
+        traceId: TRACE_ID,
+        parentSpanId: PARENT_SPAN_ID,
+        workspaceId: WORKSPACE_ID,
+        toolCallId: 'call-rejected',
+      },
+      attributes: {
+        'resource.observation': 'admission_decision',
+        'resource.tool': 'mcp_call',
+        'resource.outcome': 'rejected',
+        'resource.code': 'RESOURCE_PRESSURE',
+        'resource.reason': 'global_cost_exhausted',
+        'resource.cost': 8,
+        'resource.retryable': true,
+        'resource.durationMs': 4,
+        'resource.activeCost': 8,
+        'resource.activeOperations': 1,
+        'resource.activeHeavyOperations': 0,
+        'resource.maxHeavyOperations': 1,
+        'resource.effectiveGlobalCost': 8,
+        'resource.rejected': 1,
+        'resource.pressureState': 'normal',
+      },
+    });
+    expect(entries[1]?.attributes).not.toHaveProperty('resource.class');
+    expect(entries[1]?.context).not.toHaveProperty('goalId');
+
+    const attributesOnly = JSON.stringify(entries.map((entry) => entry.attributes));
+    for (const raw of [
+      'RAW_OPERATION_ID_SHOULD_NOT_LEAK',
+      'RAW_SECOND_OPERATION_ID_SHOULD_NOT_LEAK',
+      'RAW_SESSION_ID_SHOULD_NOT_LEAK',
+      'goal-admitted',
+      WORKSPACE_ID,
+    ]) expect(attributesOnly).not.toContain(raw);
+  });
+
+  it('ignores malformed trace ids, disallowed enums and projection failures', () => {
+    const malformed = projection();
+    const admitted = new ResourceAdmissionController({ globalCost: 16, workspaceCost: 8, maxOperations: 4 }).tryAcquire({
+      operationId: 'op',
+      workspaceId: WORKSPACE_ID,
+      resourceClass: 'verification_heavy',
+      cost: 8,
+    });
+    recordResourceAdmissionTrace({
+      projection: malformed,
+      toolName: 'mcp_call',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      durationMs: 1,
+      decision: admitted,
+    });
+    expect(malformed.size).toBe(0);
+
+    const filtered = projection();
+    const unsafeDecision = {
+      admitted: false,
+      code: 'RAW_CODE_SHOULD_NOT_LEAK',
+      reason: 'RAW_REASON_SHOULD_NOT_LEAK',
+      requestedCost: 3,
+      retryable: false,
+      snapshot: {
+        ...admitted.snapshot,
+        pressureState: 'RAW_PRESSURE_SHOULD_NOT_LEAK',
+        activeCost: 'RAW_COST_SHOULD_NOT_LEAK',
+      },
+    } as unknown as ResourceAdmissionDecision;
+    recordResourceAdmissionTrace({
+      projection: filtered,
+      toolName: 'RAW TOOL NAME SHOULD NOT LEAK',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unsafe-enums',
+      durationMs: 1,
+      decision: unsafeDecision,
+    });
+    const unsafeAdmitted = {
+      admitted: true,
+      lease: { ...admitted.lease, resourceClass: 'RAW_CLASS_SHOULD_NOT_LEAK' },
+      snapshot: admitted.snapshot,
+    } as unknown as ResourceAdmissionDecision;
+    recordResourceAdmissionTrace({
+      projection: filtered,
+      toolName: 'mcp_call',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unsafe-class',
+      durationMs: 1,
+      decision: unsafeAdmitted,
+    });
+    const entries = filtered.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]?.attributes).toMatchObject({
+      'resource.tool': 'unknown',
+      'resource.outcome': 'rejected',
+      'resource.cost': 3,
+      'resource.retryable': false,
+    });
+    expect(entries[0]?.attributes).not.toHaveProperty('resource.code');
+    expect(entries[0]?.attributes).not.toHaveProperty('resource.reason');
+    expect(entries[0]?.attributes).not.toHaveProperty('resource.pressureState');
+    expect(entries[0]?.attributes).not.toHaveProperty('resource.activeCost');
+    expect(entries[1]?.attributes).toMatchObject({ 'resource.outcome': 'admitted', 'resource.cost': 8 });
+    expect(entries[1]?.attributes).not.toHaveProperty('resource.class');
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_CODE_SHOULD_NOT_LEAK',
+      'RAW_REASON_SHOULD_NOT_LEAK',
+      'RAW_PRESSURE_SHOULD_NOT_LEAK',
+      'RAW_COST_SHOULD_NOT_LEAK',
+      'RAW_CLASS_SHOULD_NOT_LEAK',
+      'RAW TOOL NAME SHOULD NOT LEAK',
+    ]) expect(serialized).not.toContain(raw);
+
+    const broken: TraceProjection = {
+      ...projection(),
+      record(): void { throw new Error('projection failed'); },
+    };
+    expect(() => recordResourceAdmissionTrace({
+      projection: broken,
+      toolName: 'mcp_call',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken-projection',
+      durationMs: 1,
+      decision: admitted,
+    })).not.toThrow();
+  });
+
+  it('records admitted and rejected resource admission through the tool registry', async () => {
+    const controller = new ResourceAdmissionController({ globalCost: 3, workspaceCost: 3, maxOperations: 2 });
+    const traceProjection = projection();
+    const actor: FileActor = { clientId: 'admission-trace-test', clientName: 'admission-trace-test' };
+    const registry = new ToolRegistry({
+      extensions: {
+        async callMcpTool(): Promise<ReturnType<typeof ok>> {
+          return ok({ ok: true, raw: 'RAW_CHILD_RESULT_SHOULD_NOT_LEAK' });
+        },
+      },
+    } as unknown as McpApplicationServices, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: '/tmp/project' }),
+      resourceAdmissionController: controller,
+      mcpCallAdmissionCost: 3,
+      traceProjection,
+    });
+
+    const admitted = await registry.invoke('mcp_call', {
+      server: 'child',
+      tool: 'read',
+      arguments: { RAW_CHILD_ARGUMENT_SHOULD_NOT_LEAK: true },
+    }, { traceId: TRACE_ID, traceParent: TRACE_PARENT });
+    expect(admitted.isError).not.toBe(true);
+
+    const admittedEntries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['resource.observation'] === 'admission_decision');
+    expect(admittedEntries).toHaveLength(1);
+    expect(admittedEntries[0]).toMatchObject({
+      context: {
+        traceId: TRACE_ID,
+        parentSpanId: PARENT_SPAN_ID,
+        workspaceId: WORKSPACE_ID,
+      },
+      attributes: {
+        'resource.observation': 'admission_decision',
+        'resource.tool': 'mcp_call',
+        'resource.outcome': 'admitted',
+        'resource.class': 'child_mcp_call',
+        'resource.cost': 3,
+        'resource.activeCost': 3,
+        'resource.activeOperations': 1,
+        'resource.rejected': 0,
+      },
+    });
+
+    const held = controller.tryAcquire({
+      operationId: 'RAW_HELD_OPERATION_ID_SHOULD_NOT_LEAK',
+      workspaceId: WORKSPACE_ID,
+      resourceClass: 'child_mcp_call',
+      cost: 3,
+    });
+    if (!held.admitted) throw new Error('expected held admission');
+    const rejected = await registry.invoke('mcp_call', {
+      server: 'child',
+      tool: 'read',
+      arguments: { RAW_CHILD_ARGUMENT_SHOULD_NOT_LEAK: true },
+    }, { traceId: ENTRY_TRACE_ID });
+    expect(rejected).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'RESOURCE_PRESSURE', details: { reason: 'global_cost_exhausted' } } },
+    });
+
+    const rejectedEntries = traceProjection.byTraceId(ENTRY_TRACE_ID)
+      .filter((entry) => entry.attributes?.['resource.observation'] === 'admission_decision');
+    expect(rejectedEntries).toHaveLength(1);
+    expect(rejectedEntries[0]).toMatchObject({
+      context: {
+        traceId: ENTRY_TRACE_ID,
+        workspaceId: WORKSPACE_ID,
+      },
+      attributes: {
+        'resource.observation': 'admission_decision',
+        'resource.tool': 'mcp_call',
+        'resource.outcome': 'rejected',
+        'resource.code': 'RESOURCE_PRESSURE',
+        'resource.reason': 'global_cost_exhausted',
+        'resource.cost': 3,
+        'resource.retryable': true,
+        'resource.activeCost': 3,
+        'resource.activeOperations': 1,
+        'resource.rejected': 1,
+      },
+    });
+    expect(rejectedEntries[0]?.attributes).not.toHaveProperty('resource.class');
+    const serializedAttributes = JSON.stringify(traceProjection.byTraceId(TRACE_ID).concat(traceProjection.byTraceId(ENTRY_TRACE_ID))
+      .map((entry) => entry.attributes));
+    for (const raw of [
+      'RAW_HELD_OPERATION_ID_SHOULD_NOT_LEAK',
+      'RAW_CHILD_ARGUMENT_SHOULD_NOT_LEAK',
+      'RAW_CHILD_RESULT_SHOULD_NOT_LEAK',
+      'admission-trace-test',
+    ]) expect(serializedAttributes).not.toContain(raw);
+    expect(controller.release(held.lease)).toBe(true);
   });
 });
 

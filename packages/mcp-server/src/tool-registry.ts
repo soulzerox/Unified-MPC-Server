@@ -61,7 +61,7 @@ import {
   type ToolAvailabilitySnapshot,
 } from '@unified-mpc/shared';
 import { ActivityTracker, describeStructuredResultDetail, summarizeStructuredResultTarget, summarizeToolTarget, type ActivitySink, type TraceContext } from './activity-tracker.js';
-import { recordApprovalTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordPolicyDecisionTrace, recordRuntimeObservation, recordShellAdmissionTrace, type ApprovalTraceOutcome } from './trace-contribution.js';
+import { recordApprovalTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordPolicyDecisionTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace, type ApprovalTraceOutcome } from './trace-contribution.js';
 import { recordableDeferredHandle, recordableDeferredSettlement, type DeferredHandleRecorder, type DeferredSettlementRecorder } from './deferred-handle-descriptor.js';
 import { ContextEngine } from './context-engine.js';
 import { ContextEconomyRuntime } from './context-economy.js';
@@ -1509,6 +1509,18 @@ export class ToolRegistry {
           ...(traceContext.traceId === undefined ? {} : { traceId: traceContext.traceId }),
           cost: this.goalProcessAdmissionCost,
         });
+        if (this.traceProjection !== undefined) {
+          recordResourceAdmissionTrace({
+            projection: this.traceProjection,
+            toolName: name,
+            traceContext,
+            callId,
+            workspaceId: mutationFenceWorkspaceId,
+            ...(admittedGoalCorrelation === undefined ? {} : admittedGoalCorrelation),
+            durationMs: Date.now() - started,
+            decision: admission,
+          });
+        }
         if (!admission.admitted) {
           await fencedMutationEnd?.();
           fencedMutationEnd = undefined;
@@ -1539,6 +1551,18 @@ export class ToolRegistry {
           ...(traceContext.traceId === undefined ? {} : { traceId: traceContext.traceId }),
           cost: this.contextScanAdmissionCost,
         });
+        if (this.traceProjection !== undefined) {
+          recordResourceAdmissionTrace({
+            projection: this.traceProjection,
+            toolName: name,
+            traceContext,
+            callId,
+            workspaceId: admissionWorkspaceId,
+            ...(admittedGoalCorrelation === undefined ? {} : admittedGoalCorrelation),
+            durationMs: Date.now() - started,
+            decision: admission,
+          });
+        }
         if (!admission.admitted) {
           await fencedMutationEnd?.();
           fencedMutationEnd = undefined;
@@ -1568,6 +1592,18 @@ export class ToolRegistry {
           ...(traceContext.traceId === undefined ? {} : { traceId: traceContext.traceId }),
           cost: this.mcpCallAdmissionCost,
         });
+        if (this.traceProjection !== undefined) {
+          recordResourceAdmissionTrace({
+            projection: this.traceProjection,
+            toolName: name,
+            traceContext,
+            callId,
+            workspaceId: admissionWorkspaceId,
+            ...(admittedGoalCorrelation === undefined ? {} : admittedGoalCorrelation),
+            durationMs: Date.now() - started,
+            decision: admission,
+          });
+        }
         if (!admission.admitted) {
           await fencedMutationEnd?.();
           fencedMutationEnd = undefined;
@@ -1607,6 +1643,18 @@ export class ToolRegistry {
           ...(traceContext.traceId === undefined ? {} : { traceId: traceContext.traceId }),
           cost: this.ragIndexAdmissionCost,
         });
+        if (this.traceProjection !== undefined) {
+          recordResourceAdmissionTrace({
+            projection: this.traceProjection,
+            toolName: name,
+            traceContext,
+            callId,
+            workspaceId: admissionWorkspaceId,
+            ...(admittedGoalCorrelation === undefined ? {} : admittedGoalCorrelation),
+            durationMs: Date.now() - started,
+            decision: admission,
+          });
+        }
         if (!admission.admitted) {
           await fencedMutationEnd?.();
           fencedMutationEnd = undefined;

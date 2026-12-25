@@ -2041,6 +2041,54 @@ describe('resource admission decision trace observations (#136)', () => {
     ]) expect(serializedAttributes).not.toContain(raw);
     expect(controller.release(held.lease)).toBe(true);
   });
+
+  it('records code_index admission observations when invoked through the registry', async () => {
+    const controller = new ResourceAdmissionController({
+      globalCost: 16,
+      workspaceCost: 16,
+      sessionCost: 16,
+      maxOperations: 2,
+    });
+    const traceProjection = projection();
+    const actor: FileActor = { clientId: 'code-index-trace-test', clientName: 'code-index-trace-test' };
+    const registry = new ToolRegistry({
+      codeIntelligence: {
+        async index(): Promise<ReturnType<typeof ok>> {
+          return ok({ generationId: 'gen-1', fileCount: 1 });
+        },
+      },
+    } as unknown as McpApplicationServices, actor, {
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: '/tmp/project' }),
+      resourceAdmissionController: controller,
+      traceProjection,
+    });
+
+    const response = await registry.invoke('code_index', { workspaceId: WORKSPACE_ID }, {
+      traceId: TRACE_ID,
+      traceParent: TRACE_PARENT,
+    });
+    expect(response.isError).not.toBe(true);
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['resource.observation'] === 'admission_decision');
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      context: {
+        traceId: TRACE_ID,
+        parentSpanId: PARENT_SPAN_ID,
+        workspaceId: WORKSPACE_ID,
+        toolCallId: expect.any(String),
+      },
+      attributes: {
+        'resource.observation': 'admission_decision',
+        'resource.tool': 'code_index',
+        'resource.outcome': 'admitted',
+        'resource.class': 'rag_indexing',
+        'resource.cost': 8,
+      },
+    });
+  });
 });
 
 describe('telemetry_dashboard on-demand OTLP trace export (#136)', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { err, ok, type Result } from '@unified-mpc/domain';
+import { createTraceProjection, err, ok, type Result } from '@unified-mpc/domain';
 import {
   DEFAULT_PROCESS_RESOURCE_ADMISSION_LIMITS,
   ResourceAdmissionController,
@@ -758,5 +758,61 @@ describe('code_index tool', () => {
       resourceClass: 'rag_indexing',
       traceId,
     }));
+  });
+
+  it('records bounded admission trace for admitted and rejected code_index decisions', async () => {
+    const controller = new ResourceAdmissionController(DEFAULT_PROCESS_RESOURCE_ADMISSION_LIMITS);
+    const traceProjection = createTraceProjection({
+      buffer: { capacity: 10 },
+      exporter: async () => ({ status: 'empty', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+    });
+    const traceId = 'e'.repeat(32);
+    const { tool } = indexTool({ index: async () => ok(indexReport), controller });
+    const parsed = tool.parse({ workspaceId });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    const executionContext = {
+      traceContext: { traceId },
+      callId: 'call-code-index',
+      traceProjection,
+      goalId: 'goal-code-index',
+      executionGeneration: 2,
+    };
+    expect(await tool.execute(parsed.value, new AbortController().signal, undefined, undefined, executionContext)).toMatchObject({ ok: true });
+
+    const gate = tryAdmitVerificationHeavy(controller, { operationId: 'gate', workspaceId, cost: 8 });
+    expect(gate.admitted).toBe(true);
+    expect(await tool.execute(parsed.value, new AbortController().signal, undefined, undefined, {
+      ...executionContext,
+      callId: 'call-code-index-rejected',
+    })).toMatchObject({ ok: false, error: { code: 'RESOURCE_PRESSURE', recoverable: true } });
+
+    const entries = traceProjection.byTraceId(traceId);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({
+      context: {
+        traceId,
+        workspaceId,
+        goalId: 'goal-code-index',
+        executionGeneration: 2,
+        toolCallId: 'call-code-index',
+      },
+      attributes: {
+        'resource.observation': 'admission_decision',
+        'resource.tool': 'code_index',
+        'resource.outcome': 'admitted',
+        'resource.class': 'rag_indexing',
+        'resource.cost': 8,
+      },
+    });
+    expect(entries[1]).toMatchObject({
+      context: { traceId, workspaceId, toolCallId: 'call-code-index-rejected' },
+      attributes: {
+        'resource.observation': 'admission_decision',
+        'resource.tool': 'code_index',
+        'resource.outcome': 'rejected',
+        'resource.code': 'RESOURCE_PRESSURE',
+      },
+    });
+    expect(entries[1]?.attributes).not.toHaveProperty('resource.class');
   });
 });

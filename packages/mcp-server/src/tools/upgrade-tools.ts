@@ -40,6 +40,6 @@ export function upgradeTools(context: McpToolContext, incrementalVerifier: Incre
     inputSchema: upgradeToolInputSchema(entry),
     outputSchema: upgradeToolOutputSchema,
     execution: upgradeToolExecution(entry),
-    handler: async (input, signal, authorization) => runtime.execute(entry.name, input, signal, authorization),
+    handler: async (input, signal, authorization, _budget, executionContext) => runtime.execute(entry.name, input, signal, authorization, executionContext),
   }));
 }

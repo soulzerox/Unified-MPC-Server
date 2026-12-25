@@ -15,7 +15,8 @@ import {
   type ResourceAdmissionController,
   type ResourceAdmissionLease,
 } from '@unified-mpc/workspace';
-import type { McpApplicationServices } from './tools/tool-types.js';
+import type { McpApplicationServices, McpToolExecutionContext } from './tools/tool-types.js';
+import { recordResourceAdmissionTrace } from './trace-contribution.js';
 
 /**
  * Wave 6 minimal stdio LSP client behind `lsp_diagnostics` and `lsp_rename`.
@@ -174,15 +175,19 @@ export class LspRuntimeService {
     this.lspProcessAdmissionCost = normalizePositiveInteger(options.lspProcessAdmissionCost, DEFAULT_LSP_PROCESS_ADMISSION_COST);
   }
 
-  public async diagnostics(input: Record<string, unknown>, signal?: AbortSignal): Promise<Result<unknown>> {
+  public async diagnostics(
+    input: Record<string, unknown>,
+    signal?: AbortSignal,
+    executionContext?: McpToolExecutionContext,
+  ): Promise<Result<unknown>> {
     const published = new Map<string, unknown[]>();
-    const session = await this.startSession(input, (connection) => {
+    const session = await this.startSession('lsp_diagnostics', input, (connection) => {
       connection.onNotification((method, params) => {
         if (method !== 'textDocument/publishDiagnostics') return;
         const uri = typeof params.uri === 'string' ? params.uri : undefined;
         if (uri !== undefined) published.set(uri, Array.isArray(params.diagnostics) ? params.diagnostics : []);
       });
-    }, signal);
+    }, signal, executionContext);
     if (!session.ok) {
       if (session.error.message.startsWith('No language server configured for ')) {
         return ok({ tool: 'lsp_diagnostics', status: 'needs_setup', available: false, ready: false, executed: false, requirements: ['configured local language server'] });
@@ -205,11 +210,15 @@ export class LspRuntimeService {
     }
   }
 
-  public async renamePlan(input: Record<string, unknown>, signal?: AbortSignal): Promise<Result<unknown>> {
+  public async renamePlan(
+    input: Record<string, unknown>,
+    signal?: AbortSignal,
+    executionContext?: McpToolExecutionContext,
+  ): Promise<Result<unknown>> {
     const requestedFile = firstFile(input);
     const newName = readString(input.newName ?? input.new_name);
     if (requestedFile === undefined || newName === undefined) return err(appError('INVALID_INPUT', 'lsp_rename requires file and newName'));
-    const session = await this.startSession(input, () => undefined, signal);
+    const session = await this.startSession('lsp_rename', input, () => undefined, signal, executionContext);
     if (!session.ok) {
       if (session.error.message.startsWith('No language server configured for ')) {
         return ok({ tool: 'lsp_rename', status: 'needs_setup', available: false, ready: false, executed: false, requirements: ['configured local language server'] });
@@ -237,10 +246,13 @@ export class LspRuntimeService {
   }
 
   private async startSession(
+    toolName: 'lsp_diagnostics' | 'lsp_rename',
     input: Record<string, unknown>,
     attach: (connection: LspConnection) => void,
     signal?: AbortSignal,
+    executionContext?: McpToolExecutionContext,
   ): Promise<Result<{ root: string; language: string; command: readonly string[]; files: readonly string[]; connection: LspConnection }>> {
+    const admissionStarted = Date.now();
     const workspaceId = readString(input.workspaceId);
     if (workspaceId === undefined) return err(appError('INVALID_INPUT', 'LSP tools require workspaceId'));
 
@@ -269,6 +281,19 @@ export class LspRuntimeService {
         sessionId: this.resourceAdmissionSessionId,
         cost: this.lspProcessAdmissionCost,
       });
+      if (executionContext?.traceProjection !== undefined && executionContext.callId !== undefined) {
+        recordResourceAdmissionTrace({
+          projection: executionContext.traceProjection,
+          toolName,
+          traceContext: executionContext.traceContext,
+          callId: executionContext.callId,
+          workspaceId,
+          ...(executionContext.goalId === undefined ? {} : { goalId: executionContext.goalId }),
+          ...(executionContext.executionGeneration === undefined ? {} : { executionGeneration: executionContext.executionGeneration }),
+          durationMs: Date.now() - admissionStarted,
+          decision: admission,
+        });
+      }
       if (!admission.admitted) {
         return err(appError(
           admission.code,

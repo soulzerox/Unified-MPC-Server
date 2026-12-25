@@ -1706,9 +1706,13 @@ export class ToolRegistry {
         goalLease === undefined ? undefined : goalLease.goalId,
         callId,
         durableGoalExecutionAdmitted || DETACHED_PARENT_LOSS_TOOLS.has(tool.name),
-        batchGrant === undefined
-          ? { traceContext }
-          : { batchGrant, traceContext },
+        {
+          ...(batchGrant === undefined ? {} : { batchGrant }),
+          traceContext,
+          callId,
+          ...(this.traceProjection === undefined ? {} : { traceProjection: this.traceProjection }),
+          ...(admittedGoalCorrelation === undefined ? {} : admittedGoalCorrelation),
+        },
       );
       if (
         goalProcessAdmissionWorkspaceId !== undefined

@@ -555,6 +555,13 @@ export interface McpToolExecutionContext {
   readonly batchGrant?: BatchManifestGrant;
   /** Parent trace context, forwarded to nested `tool_batch` child invocations (#136). */
   readonly traceContext?: TraceContext;
+  /** Owning invocation call id for bounded tool-local trace observations (#136). */
+  readonly callId?: string;
+  /** Process trace projection for bounded tool-local admission observations (#136). */
+  readonly traceProjection?: TraceProjection;
+  /** Fence-admitted goal correlation for bounded tool-local observations (#136). */
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
 }
 
 /** Derive bounded MCP trace metadata from an invocation's trace context (#136). */

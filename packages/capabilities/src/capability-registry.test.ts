@@ -703,6 +703,27 @@ describe('capability lifecycle trace correlation (#136)', () => {
     expect(transitions.at(-1)).toMatchObject({ to: 'COLD', traceId });
   });
 
+  it('carries a sweep trace id into idle TTL stop transitions and observations', async () => {
+    let now = 0;
+    const traceProjection = projection();
+    const registry = new CapabilityRegistry({ now: (): number => now, traceProjection });
+    await registry.register({ id: 'a', provides: ['t'], idleTtlMs: 1_000 });
+    const lease = await registry.acquire('a');
+    if (!lease.ok) throw new Error('expected a lease');
+    lease.value.release();
+
+    now += 1_000;
+    await registry.sweep({ traceId });
+
+    expect(registry.health('a')?.state).toBe('COLD');
+    expect(registry.transitions('a').slice(-2)).toMatchObject([
+      { to: 'STOPPING', traceId },
+      { to: 'COLD', traceId },
+    ]);
+    expect(traceProjection.byTraceId(traceId).map((entry) => entry.attributes?.['capability.event']))
+      .toEqual(['idle_reclaim', 'stopped']);
+  });
+
   it('carries trace ids through fail, recycle and complete transitions', async () => {
     const registry = new CapabilityRegistry();
     await registry.register({ id: 'a', provides: ['t'] });

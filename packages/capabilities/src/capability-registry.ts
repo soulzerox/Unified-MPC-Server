@@ -474,7 +474,8 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
    * Reclaims warm capabilities whose idle TTL has elapsed. Phase 3 calls this
    * from a pressure signal; phase 1 calls it from a clock tick or a test.
    */
-  public async sweep(): Promise<void> {
+  public async sweep(options: CapabilityLifecycleOptions = {}): Promise<void> {
+    const traceId = readLifecycleTraceId(options);
     const now = this.now();
     for (const record of this.records.values()) {
       if (record.state !== 'WARM_IDLE') continue;
@@ -483,7 +484,7 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
       if (now - record.idleSince < record.manifest.idleTtlMs) continue;
       // Sequential on purpose: the `stop` hook owns a real process in phase 2,
       // and one reclaim at a time keeps the reason on each transition truthful.
-      await this.stop(record, 'idle TTL elapsed');
+      await this.stop(record, 'idle TTL elapsed', traceId);
     }
   }
 

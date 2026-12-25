@@ -173,6 +173,8 @@ export interface RecordContributionTraceOptions {
   readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
   readonly callId: string;
   readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
   readonly isError: boolean;
   readonly resultCode: string;
   readonly result: unknown;
@@ -196,6 +198,7 @@ export function recordContributionTrace(options: RecordContributionTraceOptions)
     ...(options.workspaceId === undefined || options.workspaceId.trim().length === 0
       ? {}
       : { workspaceId: options.workspaceId }),
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
     toolCallId: options.callId,
   };
   const attributes: Record<string, TraceAttributeValue> = {
@@ -288,6 +291,21 @@ function recordSafely(
   } catch {
     // Trace observation is best-effort and never blocks core work.
   }
+}
+
+/** Bounds fence-admitted goal identity before it enters a validated trace context. */
+function boundedGoalTraceContext(
+  goalId: string | undefined,
+  executionGeneration: number | undefined,
+): Pick<TraceContext, 'goalId' | 'executionGeneration'> {
+  const boundedGoalId = goalId?.trim();
+  const boundedGeneration = Number.isSafeInteger(executionGeneration) && (executionGeneration ?? -1) >= 0
+    ? executionGeneration
+    : undefined;
+  return {
+    ...(boundedGoalId === undefined || boundedGoalId.length === 0 ? {} : { goalId: boundedGoalId.slice(0, 256) }),
+    ...(boundedGeneration === undefined ? {} : { executionGeneration: boundedGeneration }),
+  };
 }
 
 function queueObservationAttributes(
@@ -426,17 +444,12 @@ export function recordInvocationTrace(options: RecordInvocationTraceOptions): vo
   if (!isTraceId(traceId)) return;
   const parentSpanId = parentSpanIdFor(options.traceContext, traceId);
   const workspaceId = options.workspaceId;
-  const goalId = options.goalId?.trim();
-  const executionGeneration = Number.isSafeInteger(options.executionGeneration) && (options.executionGeneration ?? -1) >= 0
-    ? options.executionGeneration
-    : undefined;
   const context: TraceContext = {
     traceId,
     spanId: createTraceSpanId(),
     ...(parentSpanId === undefined ? {} : { parentSpanId }),
     ...(workspaceId === undefined || workspaceId.trim().length === 0 ? {} : { workspaceId }),
-    ...(goalId === undefined || goalId.length === 0 ? {} : { goalId: goalId.slice(0, 256) }),
-    ...(executionGeneration === undefined ? {} : { executionGeneration }),
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
     toolCallId: options.callId,
   };
   const attributes: Record<string, TraceAttributeValue> = {

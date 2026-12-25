@@ -719,6 +719,28 @@ describe('thai-rag capability runtime', () => {
     expect(traceId).not.toBe('0'.repeat(32));
 
     await session.close();
+    exits.get('proc-2')?.();
+    expect(runtime.value.registry.health(THAI_RAG_WORKER_ID)?.state).toBe('FAILED');
+    const providedTraceId = 'a'.repeat(32);
+    const traced = await runtime.value.factory.connect(
+      { command: launch.executable, args: [...launch.args], cwd: launch.cwd },
+      undefined,
+      { traceparent: `00-${providedTraceId}-${'1'.repeat(16)}-01` },
+    );
+    expect(starts).toBe(3);
+    const tracedEntries = [...traceProjection.snapshot()].slice(-3);
+    expect(tracedEntries.map((entry) => entry.attributes?.['capability.event'])).toEqual([
+      'recycled',
+      'start',
+      'started',
+    ]);
+    expect(tracedEntries.map((entry) => entry.context.traceId)).toEqual([
+      providedTraceId,
+      providedTraceId,
+      providedTraceId,
+    ]);
+
+    await traced.close();
     await runtime.value.close();
   });
 

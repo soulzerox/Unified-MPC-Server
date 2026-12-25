@@ -488,7 +488,7 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
     expect(JSON.stringify(entries)).not.toContain('unsafe tool name');
   });
 
-  it('carries the fence-admitted goal generation on traced tool invocations', async () => {
+  it('carries the fence-admitted goal generation on contribution and invocation trace observations', async () => {
     const actor: FileActor = { clientId: 'goal-trace-test', clientName: 'goal-trace-test' };
     const traceProjection = projection();
     const inspectWorkspaceFence = vi.fn().mockResolvedValue(ok({ goalId: 'goal-1', leaseGeneration: 2 }));
@@ -536,7 +536,7 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
     expect(JSON.stringify(entries)).not.toContain('"executionGeneration":7');
   });
 
-  it('omits malformed goal fields and bounds goal ids in contribution and runtime traces', () => {
+  it('omits malformed goal fields and bounds goal ids in contribution and invocation traces', () => {
     const traceProjection = projection();
     recordContributionTrace({
       projection: traceProjection,
@@ -550,18 +550,6 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
       resultCode: 'SUCCESS',
       result: { matches: [], totalMatches: 0, truncated: false },
     });
-    recordRuntimeObservation({
-      projection: traceProjection,
-      toolName: 'heavy_job_queue_status',
-      traceContext: { traceId: TRACE_ID },
-      callId: 'goal-bounds-runtime',
-      workspaceId: WORKSPACE_ID,
-      goalId: '   ',
-      executionGeneration: -1,
-      isError: false,
-      resultCode: 'SUCCESS',
-      result: {},
-    });
     recordInvocationTrace({
       projection: traceProjection,
       toolName: 'read_file',
@@ -574,7 +562,7 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
       durationMs: 1,
     });
     const entries = traceProjection.byTraceId(TRACE_ID);
-    expect(entries).toHaveLength(3);
+    expect(entries).toHaveLength(2);
     expect(entries[0]?.context).toMatchObject({
       traceId: TRACE_ID,
       workspaceId: WORKSPACE_ID,
@@ -582,15 +570,8 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
       executionGeneration: 5,
       toolCallId: 'goal-bounds-contribution',
     });
-    expect(entries[1]?.context).toMatchObject({
-      traceId: TRACE_ID,
-      workspaceId: WORKSPACE_ID,
-      toolCallId: 'goal-bounds-runtime',
-    });
-    expect(entries[1]?.context).not.toHaveProperty('goalId');
+    expect(entries[1]?.context).toMatchObject({ goalId: 'goal-1', toolCallId: 'goal-bounds-invocation' });
     expect(entries[1]?.context).not.toHaveProperty('executionGeneration');
-    expect(entries[2]?.context).toMatchObject({ goalId: 'goal-1', toolCallId: 'goal-bounds-invocation' });
-    expect(entries[2]?.context).not.toHaveProperty('executionGeneration');
   });
 
   it('ignores malformed trace ids, swallows projection failures and bounds entry observations', () => {

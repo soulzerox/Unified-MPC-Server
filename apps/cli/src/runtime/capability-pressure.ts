@@ -388,12 +388,15 @@ export async function createThaiRagCapabilityRuntime(
       // `COLD` here. Only when nothing is alive or unverified: recycling a
       // `stop-unverified` id could spawn a second child beside a live one.
       acquire: async (id: string): Promise<Result<CapabilityLease>> => {
-        const lease = await registry.acquire(id);
+        // One local trace root per connect correlates the refused acquire on a
+        // dead id, its recycle, and the fresh acquire that replaces it.
+        const traceId = createTraceId();
+        const lease = await registry.acquire(id, { traceId });
         if (lease.ok) return lease;
         const worker = supervisor.health().find((entry) => entry.id === id);
         if (!canRecycleDeadWorker(registry.health(id), worker)) return lease;
-        const recycled = registry.recycle(id);
-        return recycled.ok ? registry.acquire(id) : lease;
+        const recycled = registry.recycle(id, { traceId });
+        return recycled.ok ? registry.acquire(id, { traceId }) : lease;
       },
       pipes: (id: string): WorkerPipes | undefined => supervisor.pipes(id),
     },

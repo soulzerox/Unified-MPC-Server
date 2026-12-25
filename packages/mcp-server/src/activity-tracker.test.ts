@@ -16,6 +16,7 @@ describe('ActivityTracker', () => {
       { workspaceId: 'ws-1', path: 'secret/path' },
       { traceId, traceParent: `00-${traceId}-${parentSpanId}-01` },
     );
+    tracker.updateGoalCorrelation(callId, { goalId: 'goal-1', executionGeneration: 4 });
     await tracker.end(callId, 'SUCCESS', 42);
     const failureId = await tracker.begin('shell', { workspaceId: 'ws-1' }, { traceId });
     await tracker.end(failureId, 'PERMISSION_DENIED', 7);
@@ -23,7 +24,7 @@ describe('ActivityTracker', () => {
     const entries = projection.byTraceId(traceId);
     expect(entries).toHaveLength(2);
     expect(entries[0]).toMatchObject({
-      context: { traceId, parentSpanId, workspaceId: 'ws-1', toolCallId: callId },
+      context: { traceId, parentSpanId, workspaceId: 'ws-1', goalId: 'goal-1', executionGeneration: 4, toolCallId: callId },
       attributes: {
         'invocation.observation': 'tool_call',
         'invocation.tool': 'read_file',
@@ -32,6 +33,8 @@ describe('ActivityTracker', () => {
       },
     });
     expect(entries[0]?.attributes).not.toHaveProperty('invocation.resultCode');
+    expect(entries[1].context).not.toHaveProperty('goalId');
+    expect(entries[1].context).not.toHaveProperty('executionGeneration');
     expect(entries[1]).toMatchObject({
       context: { traceId, workspaceId: 'ws-1', toolCallId: failureId },
       attributes: {

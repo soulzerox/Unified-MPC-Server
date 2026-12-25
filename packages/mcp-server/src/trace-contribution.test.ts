@@ -1,10 +1,11 @@
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createTraceProjection, formatOtlpBatch, ok, type TraceProjection } from '@unified-mpc/domain';
 import type { FileActor } from '@unified-mpc/application';
+import { permissionProfiles, type PermissionProfile } from '@unified-mpc/permissions';
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
-import { contributionKindForTool, recordContributionTrace, recordRuntimeObservation } from './trace-contribution.js';
+import { contributionKindForTool, recordContributionTrace, recordInvocationTrace, recordRuntimeObservation } from './trace-contribution.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 const ENTRY_TRACE_ID = '5cf92f3577b34da6a3ce929d0e0e4737';
@@ -465,6 +466,67 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
     expect(entries[0]?.attributes?.['invocation.durationMs']).toEqual(expect.any(Number));
     expect(JSON.stringify(entries)).not.toContain('secret/input/path');
     expect(JSON.stringify(entries)).not.toContain('Unknown MCP tool');
+  });
+
+  it('records unsafe tool names as unknown in invocation traces', () => {
+    const traceProjection = projection();
+    recordInvocationTrace({
+      projection: traceProjection,
+      toolName: 'unsafe tool name\nwith text',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unsafe-call',
+      outcome: 'success',
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+    });
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.attributes).toMatchObject({
+      'invocation.observation': 'tool_call',
+      'invocation.tool': 'unknown',
+    });
+    expect(JSON.stringify(entries)).not.toContain('unsafe tool name');
+  });
+
+  it('carries the fence-admitted goal generation on traced tool invocations', async () => {
+    const actor: FileActor = { clientId: 'goal-trace-test', clientName: 'goal-trace-test' };
+    const traceProjection = projection();
+    const inspectWorkspaceFence = vi.fn().mockResolvedValue(ok({ goalId: 'goal-1', leaseGeneration: 2 }));
+    const begin = vi.fn().mockResolvedValue(ok({ goalId: 'goal-1', leaseGeneration: 2 }));
+    const registry = new ToolRegistry({
+      goalMutationFence: {
+        inspectWorkspaceFence,
+        begin,
+        heartbeat: vi.fn().mockResolvedValue(undefined),
+        end: vi.fn().mockResolvedValue(undefined),
+      },
+      thaiRag: { call: vi.fn().mockResolvedValue(ok({ job_id: 'idx-provider-1', status: 'running' })) },
+    } as unknown as McpApplicationServices, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: '/tmp/project' }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      traceProjection,
+    });
+
+    const response = await registry.invoke('rag_code_index', {
+      workspaceId: WORKSPACE_ID,
+      background: true,
+      userConfirmed: true,
+      // The caller's claim is not the record: the fence admitted generation 2.
+      goalLease: { goalId: 'goal-1', leaseToken: 'current-token', leaseGeneration: 7 },
+    }, { traceId: TRACE_ID, traceParent: TRACE_PARENT });
+
+    expect(response.isError).not.toBe(true);
+    const invocation = traceProjection.byTraceId(TRACE_ID)
+      .find((entry) => entry.attributes?.['invocation.observation'] === 'tool_call');
+    expect(invocation?.context).toMatchObject({
+      traceId: TRACE_ID,
+      parentSpanId: PARENT_SPAN_ID,
+      workspaceId: WORKSPACE_ID,
+      goalId: 'goal-1',
+      executionGeneration: 2,
+    });
+    expect(JSON.stringify(traceProjection.byTraceId(TRACE_ID))).not.toContain('current-token');
+    expect(JSON.stringify(traceProjection.byTraceId(TRACE_ID))).not.toContain('"executionGeneration":7');
   });
 
   it('ignores malformed trace ids, swallows projection failures and bounds entry observations', () => {

@@ -403,9 +403,10 @@ export function recordRuntimeObservation(options: RecordRuntimeObservationOption
  * Bounded generic tool invocation trace observation (#136).
  *
  * Every completed invocation inside a valid trace records only its tool name,
- * outcome, error code (on error) and duration. Inputs, results, target paths
- * and messages never enter trace attributes. Projection failures are swallowed
- * so tracing never blocks tool work.
+ * outcome, error code (on error), duration and any fence-admitted goal
+ * generation. Inputs, results, target paths and messages never enter trace
+ * attributes. Projection failures are swallowed so tracing never blocks tool
+ * work.
  */
 export interface RecordInvocationTraceOptions {
   readonly projection: TraceProjection;
@@ -413,6 +414,8 @@ export interface RecordInvocationTraceOptions {
   readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
   readonly callId: string;
   readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
   readonly outcome: 'success' | 'error' | 'cancelled';
   readonly resultCode: string;
   readonly durationMs: number;
@@ -423,11 +426,17 @@ export function recordInvocationTrace(options: RecordInvocationTraceOptions): vo
   if (!isTraceId(traceId)) return;
   const parentSpanId = parentSpanIdFor(options.traceContext, traceId);
   const workspaceId = options.workspaceId;
+  const goalId = options.goalId?.trim();
+  const executionGeneration = Number.isSafeInteger(options.executionGeneration) && (options.executionGeneration ?? -1) >= 0
+    ? options.executionGeneration
+    : undefined;
   const context: TraceContext = {
     traceId,
     spanId: createTraceSpanId(),
     ...(parentSpanId === undefined ? {} : { parentSpanId }),
     ...(workspaceId === undefined || workspaceId.trim().length === 0 ? {} : { workspaceId }),
+    ...(goalId === undefined || goalId.length === 0 ? {} : { goalId: goalId.slice(0, 256) }),
+    ...(executionGeneration === undefined ? {} : { executionGeneration }),
     toolCallId: options.callId,
   };
   const attributes: Record<string, TraceAttributeValue> = {

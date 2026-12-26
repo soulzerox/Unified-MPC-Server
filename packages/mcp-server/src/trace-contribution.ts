@@ -4500,3 +4500,132 @@ export function recordCapabilityOperationTrace(options: RecordCapabilityOperatio
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const TOOL_DISCOVERY_OPERATION_TOOLS = new Map<string, string>([
+  ['capabilities', 'capabilities'],
+  ['tool_search', 'tool_search'],
+  ['tool_dynamic_filter', 'tool_dynamic_filter'],
+  ['tool_function_find', 'tool_function_find'],
+  ['tool_describe', 'tool_describe'],
+  ['tool_categories', 'tool_categories'],
+  ['tool_aliases', 'tool_aliases'],
+  ['tool_schema_list', 'tool_schema_list'],
+  ['tool_schema_register', 'tool_schema_register'],
+]);
+
+const DISCOVERY_STATUSES = new Set(['ready', 'needs_setup', 'disabled', 'unsupported']);
+const DISCOVERY_ROUTES = new Set(['workspace', 'debug', 'test', 'review', 'frontend', 'release']);
+const DISCOVERY_RERANKER_DISPOSITIONS = new Set(['deterministic', 'unavailable', 'unsupported']);
+const DISCOVERY_CONTRACT_SOURCES = new Set(['upgrade-tool-contracts', 'primitive-registry', 'primitive-registry-canonical']);
+const DISCOVERY_SCHEMA_DETAILS = new Set(['summary', 'full']);
+const DISCOVERY_PERSISTENCE = new Set(['memory_only', 'session_locked_state']);
+
+function addToolDiscoveryResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'discovery.status', result.status, DISCOVERY_STATUSES);
+  putBoolean(attributes, 'discovery.available', result.available);
+  putBoolean(attributes, 'discovery.ready', result.ready);
+  putBoolean(attributes, 'discovery.executed', result.executed);
+  putBoolean(attributes, 'discovery.policyUnchanged', result.authorizationUnchanged);
+  putBoolean(attributes, 'discovery.primitiveToolsRemainAvailable', result.primitiveToolsRemainAvailable);
+  const harnessSurface = isRecord(result.harnessSurface) ? result.harnessSurface : undefined;
+  if (harnessSurface !== undefined) {
+    putBoolean(attributes, 'discovery.harnessWorkspaceBootstrap', harnessSurface.workspaceBootstrap);
+    putBoolean(attributes, 'discovery.harnessPrepareCodeChange', harnessSurface.prepareCodeChange);
+  }
+  if (operation === 'tool_search' || operation === 'tool_dynamic_filter' || operation === 'tool_function_find') {
+    putArrayCount(attributes, 'discovery.matchCount', result.matches);
+    putArrayCount(attributes, 'discovery.rankedCandidateCount', result.rankedCandidates);
+    putNonNegativeInteger(attributes, 'discovery.totalMatches', result.totalMatches);
+    putNonNegativeInteger(attributes, 'discovery.limit', result.limit);
+    putAllowedEnum(attributes, 'discovery.route', result.route, DISCOVERY_ROUTES);
+    const reranker = isRecord(result.reranker) ? result.reranker : undefined;
+    if (reranker !== undefined) {
+      putAllowedEnum(attributes, 'discovery.rerankerDisposition', reranker.disposition, DISCOVERY_RERANKER_DISPOSITIONS);
+      putBoolean(attributes, 'discovery.rerankerLocalExecutionPerformed', reranker.localExecutionPerformed);
+      putBoolean(attributes, 'discovery.rerankerDeterministicFallbackApplied', reranker.deterministicFallbackApplied);
+    }
+    return;
+  }
+  if (operation === 'tool_describe') {
+    putBoolean(attributes, 'discovery.found', result.found);
+    putAllowedEnum(attributes, 'discovery.contractSource', result.contractSource, DISCOVERY_CONTRACT_SOURCES);
+    putBoolean(attributes, 'discovery.schemaPresent', result.schema !== undefined);
+    putBoolean(attributes, 'discovery.inputSchemaPresent', result.inputSchema !== undefined);
+    putBoolean(attributes, 'discovery.outputSchemaPresent', result.outputSchema !== undefined);
+    putBoolean(attributes, 'discovery.annotationsPresent', result.annotations !== undefined);
+    putBoolean(attributes, 'discovery.executionPresent', result.execution !== undefined);
+    return;
+  }
+  if (operation === 'capabilities' || operation === 'tool_categories') {
+    putArrayCount(attributes, 'discovery.categoryCount', result.categories);
+    putNonNegativeInteger(attributes, 'discovery.totalUpgradeTools', result.totalUpgradeTools);
+    return;
+  }
+  if (operation === 'tool_aliases') {
+    if (isRecord(result.aliases)) attributes['discovery.aliasCount'] = Object.keys(result.aliases).length;
+    return;
+  }
+  if (operation === 'tool_schema_list') {
+    putArrayCount(attributes, 'discovery.schemaCount', result.schemas);
+    putNonNegativeInteger(attributes, 'discovery.total', result.total);
+    putAllowedEnum(attributes, 'discovery.detail', result.detail, DISCOVERY_SCHEMA_DETAILS);
+    putBoolean(attributes, 'discovery.catalogFingerprintPresent', hasNonEmptyText(result.catalogFingerprint));
+    putAllowedEnum(attributes, 'discovery.persistence', result.persistence, DISCOVERY_PERSISTENCE);
+    return;
+  }
+  putBoolean(attributes, 'discovery.registered', result.registered);
+  putBoolean(attributes, 'discovery.backwardCompatible', result.backwardCompatible);
+  putAllowedEnum(attributes, 'discovery.persistence', result.persistence, DISCOVERY_PERSISTENCE);
+}
+
+/**
+ * Bounded tool discovery/schema introspection trace observation (#136).
+ *
+ * Covers `capabilities`, `tool_search`, `tool_dynamic_filter`,
+ * `tool_function_find`, `tool_describe`, `tool_categories`, `tool_aliases`,
+ * `tool_schema_list` and `tool_schema_register`. Records only allowlisted
+ * operation names, outcomes, counts, booleans and bounded enums. Queries,
+ * prompts, tool names, descriptions, schemas, aliases, categories, schema
+ * fingerprints, persistence paths and errors never enter trace attributes.
+ * Projection failures are swallowed.
+ */
+export interface RecordToolDiscoveryOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordToolDiscoveryOperationTrace(options: RecordToolDiscoveryOperationTraceOptions): void {
+  const operation = TOOL_DISCOVERY_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'discovery.observation': 'tool_operation',
+    'discovery.tool': options.toolName,
+    'discovery.operation': operation,
+    'discovery.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'discovery.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'discovery.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addToolDiscoveryResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

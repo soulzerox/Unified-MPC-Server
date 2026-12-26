@@ -1059,6 +1059,121 @@ export function recordGoalOperationTrace(options: RecordGoalOperationTraceOption
   recordSafely(options.projection, context, attributes);
 }
 
+const AGENT_SWARM_OBSERVATION_TOOLS = new Set(['agent_swarm_run']);
+const AGENT_SWARM_OPERATIONS = new Set(['start', 'status', 'result', 'cancel', 'list']);
+const AGENT_SWARM_STATES = new Set(['queued', 'running', 'completed', 'failed', 'cancelled', 'termination_unverified']);
+const AGENT_SWARM_TASK_STATES = new Set(['blocked', 'queued', 'running', 'completed', 'failed', 'cancelled', 'termination_unverified']);
+const AGENT_SWARM_TERMINAL_STATES = new Set(['completed', 'failed', 'cancelled', 'termination_unverified']);
+
+/**
+ * Bounded delegated-agent swarm tool trace observation (#136).
+ *
+ * Records only allowlisted operation names, outcomes, durations and scalar
+ * swarm/task state counts. Prompts, task text, results, swarm/task ids, error
+ * messages, cursors and raw result fields never enter trace attributes.
+ * Projection failures are swallowed so tracing never blocks swarm work.
+ */
+export interface RecordAgentSwarmOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly operation?: string;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function addAgentSwarmResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: unknown,
+): void {
+  const resultRecord = isRecord(result) ? result : undefined;
+  if (resultRecord === undefined) return;
+  if (Array.isArray(resultRecord.tasks)) {
+    putAllowedEnum(attributes, 'swarm.state', resultRecord.state, AGENT_SWARM_STATES);
+    putNonNegativeInteger(attributes, 'swarm.tasks', resultRecord.tasks.length);
+    putNonNegativeInteger(attributes, 'swarm.maxConcurrency', resultRecord.maxConcurrency);
+    const stateCounts: Record<string, number> = {
+      blocked: 0,
+      queued: 0,
+      running: 0,
+      completed: 0,
+      failed: 0,
+      cancelled: 0,
+      termination_unverified: 0,
+    };
+    let resultAvailable = 0;
+    let outputTruncated = 0;
+    for (const item of resultRecord.tasks) {
+      if (!isRecord(item)) continue;
+      if (typeof item.state === 'string' && AGENT_SWARM_TASK_STATES.has(item.state)) {
+        stateCounts[item.state] = (stateCounts[item.state] ?? 0) + 1;
+      }
+      if (item.resultAvailable === true) resultAvailable += 1;
+      if (item.outputTruncated === true) outputTruncated += 1;
+    }
+    attributes['swarm.blockedTasks'] = stateCounts.blocked ?? 0;
+    attributes['swarm.queuedTasks'] = stateCounts.queued ?? 0;
+    attributes['swarm.runningTasks'] = stateCounts.running ?? 0;
+    attributes['swarm.completedTasks'] = stateCounts.completed ?? 0;
+    attributes['swarm.failedTasks'] = stateCounts.failed ?? 0;
+    attributes['swarm.cancelledTasks'] = stateCounts.cancelled ?? 0;
+    attributes['swarm.unverifiedTasks'] = stateCounts.termination_unverified ?? 0;
+    attributes['swarm.resultAvailable'] = resultAvailable;
+    attributes['swarm.outputTruncatedTasks'] = outputTruncated;
+    return;
+  }
+  if (Array.isArray(resultRecord.items)) {
+    let running = 0;
+    let terminal = 0;
+    let tasks = 0;
+    for (const item of resultRecord.items) {
+      if (!isRecord(item)) continue;
+      if (typeof item.state === 'string') {
+        if (item.state === 'running') running += 1;
+        else if (AGENT_SWARM_TERMINAL_STATES.has(item.state)) terminal += 1;
+      }
+      if (Array.isArray(item.tasks)) tasks += item.tasks.length;
+    }
+    attributes['swarm.swarms'] = resultRecord.items.length;
+    attributes['swarm.runningSwarms'] = running;
+    attributes['swarm.terminalSwarms'] = terminal;
+    attributes['swarm.tasks'] = tasks;
+    return;
+  }
+  if (typeof resultRecord.eof === 'boolean') {
+    putAllowedEnum(attributes, 'swarm.taskState', resultRecord.state, AGENT_SWARM_TASK_STATES);
+    putBoolean(attributes, 'swarm.eof', resultRecord.eof);
+    putBoolean(attributes, 'swarm.outputTruncated', resultRecord.outputTruncated);
+    putBoolean(attributes, 'swarm.hasNextCursor', typeof resultRecord.nextCursor === 'string');
+  }
+}
+
+export function recordAgentSwarmOperationTrace(options: RecordAgentSwarmOperationTraceOptions): void {
+  if (!AGENT_SWARM_OBSERVATION_TOOLS.has(options.toolName)) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'swarm.observation': 'tool_operation',
+    'swarm.tool': options.toolName,
+    'swarm.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'swarm.resultCode': options.resultCode } : {}),
+  };
+  putAllowedEnum(attributes, 'swarm.operation', options.operation, AGENT_SWARM_OPERATIONS);
+  putNonNegativeInteger(attributes, 'swarm.durationMs', options.durationMs);
+  if (!options.isError) addAgentSwarmResultAttributes(attributes, options.result);
+  recordSafely(options.projection, context, attributes);
+}
+
 const SHELL_ADMISSION_CLASSES = new Set(['rag_indexing', 'verification_heavy']);
 const SHELL_ADMISSION_STATES = new Set([
   'queued',

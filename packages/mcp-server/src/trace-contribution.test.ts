@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -14587,5 +14587,224 @@ describe('compound context tool trace observations (#136)', () => {
       'compound.rawToolsRemainAvailable': true,
     });
     expect(JSON.stringify(entries)).not.toContain(rawQuery);
+  });
+});
+
+describe('code navigation tool trace observations (#136)', () => {
+  it('records bounded code navigation traces and swallows malformed shapes and leaks', () => {
+    const traceProjection = projection(32);
+    const raw = {
+      query: 'RAW_NAVIGATION_QUERY_SHOULD_NOT_LEAK',
+      path: 'RAW_NAVIGATION_PATH_SHOULD_NOT_LEAK',
+      symbol: 'RAW_NAVIGATION_SYMBOL_SHOULD_NOT_LEAK',
+      functionName: 'RAW_NAVIGATION_FUNCTION_SHOULD_NOT_LEAK',
+      className: 'RAW_NAVIGATION_CLASS_SHOULD_NOT_LEAK',
+      interfaceName: 'RAW_NAVIGATION_INTERFACE_SHOULD_NOT_LEAK',
+      importName: 'RAW_NAVIGATION_IMPORT_SHOULD_NOT_LEAK',
+      exportName: 'RAW_NAVIGATION_EXPORT_SHOULD_NOT_LEAK',
+      requirement: 'RAW_NAVIGATION_REQUIREMENT_SHOULD_NOT_LEAK',
+      status: 'RAW_NAVIGATION_STATUS_SHOULD_NOT_LEAK',
+      number: 'RAW_NAVIGATION_NUMBER_SHOULD_NOT_LEAK',
+      bool: 'RAW_NAVIGATION_BOOL_SHOULD_NOT_LEAK',
+      match: 'RAW_NAVIGATION_MATCH_SHOULD_NOT_LEAK',
+    };
+    const tools = [
+      'symbol_search',
+      'find_definition',
+      'find_references',
+      'find_implementations',
+      'call_hierarchy',
+      'import_graph',
+      'dependency_graph',
+      'module_graph',
+      'type_search',
+      'trace_symbol',
+      'changed_symbols',
+    ] as const;
+    const record = (overrides: Partial<Parameters<typeof recordCodeNavigationOperationTrace>[0]>): void => {
+      recordCodeNavigationOperationTrace({
+        projection: traceProjection,
+        toolName: 'symbol_search',
+        traceContext: { traceId: TRACE_ID },
+        callId: 'navigation-default',
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 1,
+        result: {},
+        ...overrides,
+      });
+    };
+
+    for (const toolName of tools) {
+      record({
+        callId: `success-${toolName}`,
+        toolName,
+        durationMs: 2,
+        result: {
+          tool: toolName,
+          query: raw.query,
+          indexed: true,
+          lowerRankedResultsRemainAvailable: true,
+          matches: [
+            {
+              path: raw.path,
+              symbols: [raw.symbol],
+              functions: [raw.functionName],
+              classes: [raw.className],
+              interfaces: [raw.interfaceName],
+              imports: [raw.importName],
+              exports: [raw.exportName],
+              isTest: false,
+            },
+            {
+              path: raw.match,
+              symbols: [raw.symbol],
+              functions: [],
+              classes: [],
+              interfaces: [],
+              imports: [],
+              exports: [],
+              isTest: true,
+            },
+          ],
+        },
+      });
+    }
+    record({
+      callId: 'unavailable-call-hierarchy',
+      toolName: 'call_hierarchy',
+      result: {
+        tool: 'call_hierarchy',
+        status: 'needs_setup',
+        available: false,
+        ready: false,
+        executed: false,
+        requirements: [raw.requirement, raw.requirement],
+        query: raw.query,
+      },
+    });
+    record({
+      callId: 'malformed',
+      result: {
+        status: raw.status,
+        available: raw.bool,
+        ready: raw.bool,
+        executed: raw.bool,
+        requirements: raw.requirement,
+        indexed: raw.bool,
+        matches: raw.match,
+        lowerRankedResultsRemainAvailable: raw.bool,
+      },
+    });
+    record({
+      callId: 'error',
+      toolName: 'find_definition',
+      isError: true,
+      resultCode: 'INVALID_INPUT',
+      durationMs: 6,
+      result: {
+        tool: 'find_definition',
+        query: raw.query,
+        indexed: true,
+        matches: [{ path: raw.path, symbols: [raw.symbol] }],
+        lowerRankedResultsRemainAvailable: true,
+      },
+    });
+    record({ callId: 'unrelated-tool', toolName: 'workspace_context', result: { matches: [] } });
+    record({ callId: 'invalid-context', traceContext: undefined });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(14);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+    for (const toolName of tools) {
+      expect(attributesFor(`success-${toolName}`)).toMatchObject({
+        'codeNavigation.observation': 'tool_operation',
+        'codeNavigation.tool': toolName,
+        'codeNavigation.operation': toolName,
+        'codeNavigation.outcome': 'ok',
+        'codeNavigation.durationMs': 2,
+        'codeNavigation.indexed': true,
+        'codeNavigation.matchCount': 2,
+        'codeNavigation.lowerRankedResultsRemainAvailable': true,
+      });
+    }
+    expect(attributesFor('unavailable-call-hierarchy')).toMatchObject({
+      'codeNavigation.operation': 'call_hierarchy',
+      'codeNavigation.status': 'needs_setup',
+      'codeNavigation.available': false,
+      'codeNavigation.ready': false,
+      'codeNavigation.executed': false,
+      'codeNavigation.requirementCount': 2,
+    });
+    expect(attributesFor('unavailable-call-hierarchy')).not.toHaveProperty('codeNavigation.matchCount');
+    const malformed = attributesFor('malformed');
+    expect(malformed).toMatchObject({
+      'codeNavigation.observation': 'tool_operation',
+      'codeNavigation.tool': 'symbol_search',
+      'codeNavigation.operation': 'symbol_search',
+      'codeNavigation.outcome': 'ok',
+    });
+    expect(Object.keys(malformed ?? {})).toHaveLength(5);
+    expect(attributesFor('error')).toMatchObject({
+      'codeNavigation.tool': 'find_definition',
+      'codeNavigation.outcome': 'error',
+      'codeNavigation.resultCode': 'INVALID_INPUT',
+      'codeNavigation.durationMs': 6,
+    });
+    expect(attributesFor('error')).not.toHaveProperty('codeNavigation.matchCount');
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of Object.values(raw)) expect(serialized).not.toContain(sentinel);
+
+    expect(() => record({
+      callId: 'broken-projection',
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+    })).not.toThrow();
+  });
+
+  it('records bounded code navigation traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'navigation-trace-test', clientName: 'navigation-trace-test' };
+    const services = createRuntimeSuccessServices([]) as unknown as McpApplicationServices;
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const unavailable = await registry.invoke('call_hierarchy', {}, traceContext);
+    const success = await registry.invoke('symbol_search', {
+      workspaceId: WORKSPACE_ID,
+      query: 'smoke',
+    }, traceContext);
+    expect(unavailable.isError).not.toBe(true);
+    expect(success.isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['codeNavigation.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(2);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['codeNavigation.tool'] === tool)?.attributes;
+    expect(attributesFor('call_hierarchy')).toMatchObject({
+      'codeNavigation.operation': 'call_hierarchy',
+      'codeNavigation.outcome': 'ok',
+      'codeNavigation.status': 'needs_setup',
+      'codeNavigation.available': false,
+      'codeNavigation.ready': false,
+      'codeNavigation.executed': false,
+      'codeNavigation.requirementCount': 1,
+    });
+    expect(attributesFor('symbol_search')).toMatchObject({
+      'codeNavigation.operation': 'symbol_search',
+      'codeNavigation.outcome': 'ok',
+      'codeNavigation.indexed': true,
+      'codeNavigation.matchCount': 1,
+      'codeNavigation.lowerRankedResultsRemainAvailable': true,
+    });
   });
 });

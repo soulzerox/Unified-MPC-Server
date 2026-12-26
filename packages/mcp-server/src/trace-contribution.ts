@@ -5534,3 +5534,82 @@ export function recordCompoundContextOperationTrace(options: RecordCompoundConte
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const CODE_NAVIGATION_OPERATION_TOOLS = new Map<string, string>([
+  ['symbol_search', 'symbol_search'],
+  ['find_definition', 'find_definition'],
+  ['find_references', 'find_references'],
+  ['find_implementations', 'find_implementations'],
+  ['call_hierarchy', 'call_hierarchy'],
+  ['import_graph', 'import_graph'],
+  ['dependency_graph', 'dependency_graph'],
+  ['module_graph', 'module_graph'],
+  ['type_search', 'type_search'],
+  ['trace_symbol', 'trace_symbol'],
+  ['changed_symbols', 'changed_symbols'],
+]);
+
+const CODE_NAVIGATION_STATUSES = new Set(['ready', 'optional', 'needs_setup', 'disabled', 'unsupported']);
+
+function addCodeNavigationResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'codeNavigation.status', result.status, CODE_NAVIGATION_STATUSES);
+  putBoolean(attributes, 'codeNavigation.available', result.available);
+  putBoolean(attributes, 'codeNavigation.ready', result.ready);
+  putBoolean(attributes, 'codeNavigation.executed', result.executed);
+  putArrayCount(attributes, 'codeNavigation.requirementCount', result.requirements);
+  putBoolean(attributes, 'codeNavigation.indexed', result.indexed);
+  putArrayCount(attributes, 'codeNavigation.matchCount', result.matches);
+  putBoolean(attributes, 'codeNavigation.lowerRankedResultsRemainAvailable', result.lowerRankedResultsRemainAvailable);
+}
+
+/**
+ * Bounded indexed code navigation and graph query tool trace observation
+ * (#136).
+ *
+ * Covers `symbol_search`, `find_definition`, `find_references`,
+ * `find_implementations`, `call_hierarchy`, `import_graph`,
+ * `dependency_graph`, `module_graph`, `type_search`, `trace_symbol` and
+ * `changed_symbols`. Records only allowlisted operation names, outcomes,
+ * closed status enums, booleans and scalar counts. Queries, symbols, paths,
+ * match details, requirement text and error text never enter trace attributes.
+ * Projection failures are swallowed so tracing never blocks navigation work.
+ */
+export interface RecordCodeNavigationOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordCodeNavigationOperationTrace(options: RecordCodeNavigationOperationTraceOptions): void {
+  const operation = CODE_NAVIGATION_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'codeNavigation.observation': 'tool_operation',
+    'codeNavigation.tool': options.toolName,
+    'codeNavigation.operation': operation,
+    'codeNavigation.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'codeNavigation.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'codeNavigation.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addCodeNavigationResultAttributes(attributes, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

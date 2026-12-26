@@ -2190,6 +2190,253 @@ export function recordSessionOperationTrace(options: RecordSessionOperationTrace
   recordSafely(options.projection, context, attributes);
 }
 
+const SCHEDULED_CONTINUATION_OPERATION_TOOLS = new Map<string, string>([
+  ['prepare_scheduled_continuation', 'prepare'],
+  ['record_scheduled_continuation_receipt', 'record_receipt'],
+  ['claim_scheduled_continuation', 'claim'],
+  ['get_scheduled_continuation', 'get'],
+  ['expedite_scheduled_continuation', 'expedite'],
+  ['cancel_scheduled_continuation', 'cancel'],
+]);
+const SCHEDULED_CONTINUATION_RESULT_OUTCOMES = new Set([
+  'prepared',
+  'already_prepared',
+  'acquired',
+  'recurring_acquired',
+  'worker_busy_noop',
+  'orphan_probe_noop',
+  'terminal_cleanup_required',
+  'successor_required',
+  'reschedule_required',
+  'receipt_required',
+  'already_claimed',
+  'terminal_noop',
+  'not_due',
+  'admission_required',
+  'cleanup_required',
+  'cancelled',
+  'already_cancelled',
+  'already_fired',
+  'native_task_unverified',
+  'update_required',
+  'unchanged',
+]);
+const SCHEDULED_CONTINUATION_STATUSES = new Set([
+  'prepared',
+  'scheduled',
+  'create_failed',
+  'create_uncertain',
+  'reschedule_required',
+  'reschedule_failed',
+  'reschedule_uncertain',
+  'claimed',
+  'terminal_noop',
+  'superseded',
+  'cancel_required',
+  'cancelled',
+  'cancel_failed',
+  'cancel_uncertain',
+]);
+const SCHEDULED_CONTINUATION_OCCURRENCES = new Set(['once', 'interval']);
+const SCHEDULED_CONTINUATION_EXECUTION_PREFERENCES = new Set(['auto', 'cloud', 'local']);
+const SCHEDULED_CONTINUATION_RUNS_ON = new Set(['cloud', 'local', 'unverified']);
+const SCHEDULED_CONTINUATION_RESCHEDULE_REASONS = new Set([
+  'collision',
+  'expedite:host_deadline_warning',
+  'expedite:host_budget_warning',
+  'expedite:tool_access_degradation',
+  'expedite:turn_yield_signal',
+]);
+const SCHEDULED_CONTINUATION_WATCHDOG_ACTIONS = new Set(['create', 'retime', 'reuse', 'reconcile']);
+const SCHEDULED_CONTINUATION_ACQUISITIONS = new Set(['normal', 'expired_lease', 'orphan_recovered']);
+const SCHEDULED_CONTINUATION_REASONS = new Set([
+  'native_task_creation_uncertain',
+  'native_task_id_already_recorded',
+  'native_task_receipt_missing',
+  'native_task_unconfirmed',
+  'already_due_within_two_minutes',
+]);
+const SCHEDULED_CONTINUATION_NEXT_ACTIONS = new Set([
+  'create_native_task_and_record_receipt_before_yield',
+  'create_native_recurring_task_and_record_receipt_before_yield',
+  'update_same_pending_native_task_and_record_receipt_before_yield',
+  'continue_with_existing_pending_watchdog',
+  'continue_with_existing_recurring_watchdog',
+  'reconcile_existing_native_watchdog_before_create_update_or_yield',
+  'create_native_task_and_record_receipt_before_current_wake_returns',
+  'continue_work_with_existing_recurring_watchdog',
+  'retry_claim_after_stale_grace_window',
+  'return_without_mutation_and_wait_for_next_interval',
+  'make_same_recurring_native_task_non_runnable_and_record_receipt',
+  'reconcile_reserved_successor_native_receipt_before_create_or_return',
+  'update_same_native_task_and_record_receipt_before_current_wake_returns',
+  'reconcile_native_task_receipt_before_mutation_or_return',
+  'reschedule_same_native_task_to_safe_due_time',
+  'retry_goal_workspace_admission_with_current_lease',
+]);
+const SCHEDULED_CONTINUATION_CANCELLATION_ACTIONS = new Set(['make_native_task_non_runnable', 'none']);
+const SCHEDULED_CONTINUATION_CANCELLATION_REASONS = new Set([
+  'live_task_confirmed',
+  'no_live_task',
+  'already_fired',
+  'already_cancelled',
+  'native_task_unverified',
+]);
+const SCHEDULED_CONTINUATION_REQUIRED_EFFECTS = new Set(['non_runnable']);
+
+/**
+ * Bounded scheduled-continuation watchdog tool trace observation (#136).
+ *
+ * Records only allowlisted operation names, outcomes, enums, presence
+ * booleans, bounded counters and remaining-time integers. Prompts, schedules,
+ * continuation/goal/native task IDs, lease tokens, request fingerprints,
+ * run keys, summaries, blockers, evidence, details, timestamps and raw
+ * payloads never enter trace attributes. Projection failures are swallowed so
+ * tracing never blocks scheduled-continuation work.
+ */
+export interface RecordScheduledContinuationOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function hasNonEmptyText(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function addScheduledContinuationSnapshotAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  snapshot: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'scheduledContinuation.status', snapshot.status, SCHEDULED_CONTINUATION_STATUSES);
+  putAllowedEnum(attributes, 'scheduledContinuation.occurrence', snapshot.occurrence, SCHEDULED_CONTINUATION_OCCURRENCES);
+  putAllowedEnum(attributes, 'scheduledContinuation.executionPreference', snapshot.executionPreference, SCHEDULED_CONTINUATION_EXECUTION_PREFERENCES);
+  putAllowedEnum(attributes, 'scheduledContinuation.confirmedRunsOn', snapshot.confirmedRunsOn, SCHEDULED_CONTINUATION_RUNS_ON);
+  putAllowedEnum(attributes, 'scheduledContinuation.rescheduleReason', snapshot.rescheduleReason, SCHEDULED_CONTINUATION_RESCHEDULE_REASONS);
+  putNonNegativeInteger(attributes, 'scheduledContinuation.rescheduleCount', snapshot.rescheduleCount);
+  putNonNegativeInteger(attributes, 'scheduledContinuation.orphanRecoveryCount', snapshot.orphanRecoveryCount);
+  putNonNegativeInteger(attributes, 'scheduledContinuation.version', snapshot.version);
+  attributes['scheduledContinuation.nativeTaskIdPresent'] = hasNonEmptyText(snapshot.nativeTaskId);
+  attributes['scheduledContinuation.pendingDueAtPresent'] = hasNonEmptyText(snapshot.pendingDueAt);
+}
+
+function addScheduledContinuationResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  if (operation === 'prepare') {
+    putAllowedEnum(attributes, 'scheduledContinuation.resultOutcome', result.outcome, SCHEDULED_CONTINUATION_RESULT_OUTCOMES);
+    putAllowedEnum(attributes, 'scheduledContinuation.watchdogAction', result.watchdogAction, SCHEDULED_CONTINUATION_WATCHDOG_ACTIONS);
+    putAllowedEnum(attributes, 'scheduledContinuation.nextRequiredAction', result.nextRequiredAction, SCHEDULED_CONTINUATION_NEXT_ACTIONS);
+    putBoolean(attributes, 'scheduledContinuation.handoffReady', result.handoffReady);
+    putBoolean(attributes, 'scheduledContinuation.nativeTaskConfirmationRequired', result.nativeTaskConfirmationRequired);
+    putBoolean(attributes, 'scheduledContinuation.currentRunMayContinue', result.currentRunMayContinue);
+    attributes['scheduledContinuation.handoffDeadlinePresent'] = hasNonEmptyText(result.handoffDeadlineAt);
+    attributes['scheduledContinuation.scheduleRequestPresent'] = isRecord(result.scheduleRequest);
+    attributes['scheduledContinuation.taskUpdateRequestPresent'] = isRecord(result.taskUpdateRequest);
+    if (isRecord(result.continuation)) {
+      attributes['scheduledContinuation.continuationPresent'] = true;
+      addScheduledContinuationSnapshotAttributes(attributes, result.continuation);
+    } else {
+      attributes['scheduledContinuation.continuationPresent'] = false;
+    }
+    if (isRecord(result.goal)) putAllowedEnum(attributes, 'goal.state', result.goal.status, GOAL_STATES);
+    return;
+  }
+  if (operation === 'record_receipt' || operation === 'get') {
+    attributes['scheduledContinuation.continuationPresent'] = true;
+    addScheduledContinuationSnapshotAttributes(attributes, result);
+    return;
+  }
+  if (operation === 'claim') {
+    putAllowedEnum(attributes, 'scheduledContinuation.resultOutcome', result.outcome, SCHEDULED_CONTINUATION_RESULT_OUTCOMES);
+    putAllowedEnum(attributes, 'scheduledContinuation.acquisition', result.acquisition, SCHEDULED_CONTINUATION_ACQUISITIONS);
+    putAllowedEnum(attributes, 'scheduledContinuation.reason', result.reason, SCHEDULED_CONTINUATION_REASONS);
+    putAllowedEnum(attributes, 'scheduledContinuation.nextRequiredAction', result.nextRequiredAction, SCHEDULED_CONTINUATION_NEXT_ACTIONS);
+    putBoolean(attributes, 'scheduledContinuation.currentWakeMayReturn', result.currentWakeMayReturn);
+    putBoolean(attributes, 'scheduledContinuation.handoffReady', result.handoffReady);
+    putBoolean(attributes, 'scheduledContinuation.admissionRequired', result.admissionRequired);
+    putNonNegativeInteger(attributes, 'scheduledContinuation.retryAfterSeconds', result.retryAfterSeconds);
+    putNonNegativeInteger(attributes, 'scheduledContinuation.leaseGeneration', result.leaseGeneration);
+    putNonNegativeInteger(attributes, 'scheduledContinuation.admissionGeneration', result.admissionGeneration);
+    attributes['scheduledContinuation.scheduleRequestPresent'] = isRecord(result.scheduleRequest);
+    attributes['scheduledContinuation.taskUpdateRequestPresent'] = isRecord(result.taskUpdateRequest);
+    attributes['scheduledContinuation.successorPresent'] = isRecord(result.successor);
+    if (isRecord(result.continuation)) {
+      attributes['scheduledContinuation.continuationPresent'] = true;
+      addScheduledContinuationSnapshotAttributes(attributes, result.continuation);
+    } else {
+      attributes['scheduledContinuation.continuationPresent'] = false;
+    }
+    if (isRecord(result.successor)) {
+      putAllowedEnum(attributes, 'scheduledContinuation.successorStatus', result.successor.status, SCHEDULED_CONTINUATION_STATUSES);
+    }
+    if (isRecord(result.goal)) putAllowedEnum(attributes, 'goal.state', result.goal.status, GOAL_STATES);
+    return;
+  }
+  if (operation === 'expedite') {
+    putAllowedEnum(attributes, 'scheduledContinuation.resultOutcome', result.outcome, SCHEDULED_CONTINUATION_RESULT_OUTCOMES);
+    putAllowedEnum(attributes, 'scheduledContinuation.reason', result.reason, SCHEDULED_CONTINUATION_REASONS);
+    attributes['scheduledContinuation.handoffDeadlinePresent'] = hasNonEmptyText(result.handoffDeadlineAt);
+    attributes['scheduledContinuation.taskUpdateRequestPresent'] = isRecord(result.taskUpdateRequest);
+    if (isRecord(result.continuation)) {
+      attributes['scheduledContinuation.continuationPresent'] = true;
+      addScheduledContinuationSnapshotAttributes(attributes, result.continuation);
+    } else {
+      attributes['scheduledContinuation.continuationPresent'] = false;
+    }
+    return;
+  }
+  putAllowedEnum(attributes, 'scheduledContinuation.resultOutcome', result.outcome, SCHEDULED_CONTINUATION_RESULT_OUTCOMES);
+  if (isRecord(result.continuation)) {
+    attributes['scheduledContinuation.continuationPresent'] = true;
+    addScheduledContinuationSnapshotAttributes(attributes, result.continuation);
+  } else {
+    attributes['scheduledContinuation.continuationPresent'] = false;
+  }
+  const cancellation = isRecord(result.cancellation) ? result.cancellation : undefined;
+  attributes['scheduledContinuation.cancellationPresent'] = cancellation !== undefined;
+  if (cancellation !== undefined) {
+    putAllowedEnum(attributes, 'scheduledContinuation.cancellationAction', cancellation.action, SCHEDULED_CONTINUATION_CANCELLATION_ACTIONS);
+    putAllowedEnum(attributes, 'scheduledContinuation.cancellationReason', cancellation.reason, SCHEDULED_CONTINUATION_CANCELLATION_REASONS);
+    putBoolean(attributes, 'scheduledContinuation.cancellationReceiptRequired', cancellation.receiptRequired);
+    putAllowedEnum(attributes, 'scheduledContinuation.cancellationRequiredEffect', cancellation.requiredEffect, SCHEDULED_CONTINUATION_REQUIRED_EFFECTS);
+    attributes['scheduledContinuation.cancellationNativeTaskIdPresent'] = hasNonEmptyText(cancellation.nativeTaskId);
+  }
+}
+
+export function recordScheduledContinuationOperationTrace(options: RecordScheduledContinuationOperationTraceOptions): void {
+  const operation = SCHEDULED_CONTINUATION_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'scheduledContinuation.observation': 'tool_operation',
+    'scheduledContinuation.tool': options.toolName,
+    'scheduledContinuation.operation': operation,
+    'scheduledContinuation.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'scheduledContinuation.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'scheduledContinuation.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addScheduledContinuationResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}
+
 const RAG_INDEX_OPERATION_TOOLS = new Map<string, string>([
   ['rag_code_index', 'code_index'],
   ['rag_index_status', 'index_status'],

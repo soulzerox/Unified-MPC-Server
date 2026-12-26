@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -4235,5 +4235,300 @@ describe('bounded merge and review flow tool traces (#136)', () => {
       String(pullRequest),
       '1'.repeat(40),
     ]) expect(serialized).not.toContain(raw);
+  });
+});
+
+describe('bounded canonical store tool traces (#136)', () => {
+  it('records bounded index, GC and revision metrics without raw fields or ids', () => {
+    const traceProjection = projection(32);
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+    ): void => {
+      recordCanonicalOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}-${traceProjection.size}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-canonical',
+        executionGeneration: 2,
+        isError,
+        resultCode,
+        durationMs: 12,
+        result,
+      });
+    };
+
+    record('canonical_index_status', {
+      scope: 'canonical-store',
+      status: 'degraded',
+      refs: [
+        { ref: 'RAW_REF_SHOULD_NOT_LEAK', manifestId: 'RAW_MANIFEST_ID_SHOULD_NOT_LEAK', manifestExists: false, pinned: true },
+        { ref: 'RAW_SECOND_REF_SHOULD_NOT_LEAK', manifestId: 'RAW_MANIFEST_ID_SHOULD_NOT_LEAK', manifestExists: true, pinned: false },
+      ],
+      overlays: [
+        { goalWorkspaceId: 'RAW_GOAL_WORKSPACE_ID_SHOULD_NOT_LEAK', baseMatchesLiveRef: false, baseManifestExists: false },
+        { goalWorkspaceId: 'RAW_SECOND_GOAL_WORKSPACE_ID_SHOULD_NOT_LEAK', baseMatchesLiveRef: true, baseManifestExists: true },
+      ],
+      jobs: [
+        { operationId: 'RAW_OPERATION_ID_SHOULD_NOT_LEAK', manifestId: 'RAW_JOB_MANIFEST_SHOULD_NOT_LEAK', manifestExists: false },
+        { operationId: 'RAW_SECOND_OPERATION_ID_SHOULD_NOT_LEAK', manifestId: 'RAW_SECOND_JOB_MANIFEST_SHOULD_NOT_LEAK', manifestExists: true },
+      ],
+      manifestCount: 2,
+      pinCount: 1,
+      refCount: 2,
+      overlayCount: 2,
+      quarantinedCount: 3,
+      activeJobCount: 2,
+      danglingRefs: [{ ref: 'RAW_DANGLING_REF_SHOULD_NOT_LEAK', manifestId: 'RAW_DANGLING_MANIFEST_SHOULD_NOT_LEAK' }],
+      missingOverlayBases: ['RAW_MISSING_OVERLAY_BASE_SHOULD_NOT_LEAK'],
+      orphanedPins: ['RAW_ORPHANED_PIN_SHOULD_NOT_LEAK'],
+      danglingRefCount: 1,
+      missingOverlayBaseCount: 1,
+      orphanedPinCount: 1,
+    });
+    record('canonical_gc_status', {
+      scope: 'canonical-store',
+      status: 'healthy',
+      lease: {
+        status: 'held',
+        ownerId: 'RAW_OWNER_ID_SHOULD_NOT_LEAK',
+        generation: 4,
+        acquiredAt: 'RAW_ACQUIRED_AT_SHOULD_NOT_LEAK',
+        expiresAt: 'RAW_EXPIRES_AT_SHOULD_NOT_LEAK',
+        expired: true,
+      },
+      quarantine: {
+        total: 3,
+        due: 2,
+        inGrace: 1,
+        rows: [
+          { target: { kind: 'artifact-key', repositoryId: 'RAW_QUARANTINE_TARGET_SHOULD_NOT_LEAK' }, quarantinedAt: 'RAW_QUARANTINED_AT_SHOULD_NOT_LEAK', due: true },
+          { target: { kind: 'artifact-key', repositoryId: 'RAW_SECOND_QUARANTINE_TARGET_SHOULD_NOT_LEAK' }, quarantinedAt: 'RAW_SECOND_QUARANTINED_AT_SHOULD_NOT_LEAK', due: false },
+        ],
+      },
+      returned: 2,
+    });
+    record('canonical_revision_list', {
+      scope: 'canonical-store',
+      total: 4,
+      returned: 2,
+      revisions: [
+        {
+          manifestId: 'RAW_REVISION_MANIFEST_SHOULD_NOT_LEAK',
+          repositoryId: 'RAW_REPOSITORY_ID_SHOULD_NOT_LEAK',
+          revisionId: 'RAW_REVISION_ID_SHOULD_NOT_LEAK',
+          commitSha: 'RAW_COMMIT_SHA_SHOULD_NOT_LEAK',
+          treeOid: 'RAW_TREE_OID_SHOULD_NOT_LEAK',
+          targetRef: 'RAW_TARGET_REF_SHOULD_NOT_LEAK',
+          refs: ['RAW_RETAINING_REF_SHOULD_NOT_LEAK'],
+          pins: ['RAW_PIN_REASON_SHOULD_NOT_LEAK'],
+          overlayGoalIds: ['RAW_OVERLAY_GOAL_ID_SHOULD_NOT_LEAK'],
+          indexJobOperationIds: ['RAW_JOB_OPERATION_ID_SHOULD_NOT_LEAK'],
+          providerGenerationWorkspaceIds: ['RAW_PROVIDER_GENERATION_WORKSPACE_ID_SHOULD_NOT_LEAK'],
+        },
+        {
+          manifestId: 'RAW_SECOND_REVISION_MANIFEST_SHOULD_NOT_LEAK',
+          refs: [],
+          pins: [],
+          overlayGoalIds: [],
+          indexJobOperationIds: [],
+        },
+      ],
+    });
+    record('canonical_gc_status', {
+      scope: 'canonical-store',
+      status: 'RAW_STATUS_SHOULD_NOT_LEAK',
+      lease: { status: 'RAW_LEASE_STATUS_SHOULD_NOT_LEAK', expired: 'RAW_EXPIRED_SHOULD_NOT_LEAK', generation: -1 },
+      quarantine: { total: -1, due: 'RAW_DUE_SHOULD_NOT_LEAK', inGrace: 1 },
+      returned: 0,
+    });
+    record('canonical_gc_status', {
+      error: 'RAW_ERROR_SHOULD_NOT_LEAK',
+      detail: 'RAW_ERROR_DETAIL_SHOULD_NOT_LEAK',
+    }, true, 'INTERNAL_ERROR');
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(5);
+    expect(entries.find((entry) => entry.attributes?.['canonical.operation'] === 'index_status')?.attributes).toMatchObject({
+      'canonical.observation': 'tool_operation',
+      'canonical.tool': 'canonical_index_status',
+      'canonical.outcome': 'ok',
+      'canonical.durationMs': 12,
+      'canonical.status': 'degraded',
+      'canonical.manifests': 2,
+      'canonical.pins': 1,
+      'canonical.refs': 2,
+      'canonical.overlays': 2,
+      'canonical.quarantined': 3,
+      'canonical.activeJobs': 2,
+      'canonical.danglingRefs': 1,
+      'canonical.missingOverlayBases': 1,
+      'canonical.orphanedPins': 1,
+      'canonical.returnedRefs': 2,
+      'canonical.missingManifestRefs': 1,
+      'canonical.pinnedRefs': 1,
+      'canonical.returnedOverlays': 2,
+      'canonical.driftedOverlays': 1,
+      'canonical.missingBaseOverlays': 1,
+      'canonical.returnedJobs': 2,
+      'canonical.missingManifestJobs': 1,
+      'canonical.returnedDanglingRefs': 1,
+      'canonical.returnedMissingOverlayBases': 1,
+      'canonical.returnedOrphanedPins': 1,
+    });
+    expect(entries.find((entry) => entry.attributes?.['canonical.operation'] === 'gc_status' && entry.attributes?.['canonical.status'] === 'healthy')?.attributes).toMatchObject({
+      'canonical.leaseStatus': 'held',
+      'canonical.leaseExpired': true,
+      'canonical.leaseGeneration': 4,
+      'canonical.quarantineTotal': 3,
+      'canonical.quarantineDue': 2,
+      'canonical.quarantineInGrace': 1,
+      'canonical.returnedQuarantineRows': 2,
+      'canonical.returned': 2,
+    });
+    expect(entries.find((entry) => entry.attributes?.['canonical.operation'] === 'revision_list')?.attributes).toMatchObject({
+      'canonical.total': 4,
+      'canonical.returned': 2,
+      'canonical.revisions': 2,
+      'canonical.pinnedRevisions': 1,
+      'canonical.refRetainedRevisions': 1,
+      'canonical.overlayRetainedRevisions': 1,
+      'canonical.jobRetainedRevisions': 1,
+      'canonical.providerRetainedRevisions': 1,
+    });
+    const unsafe = entries.filter((entry) => entry.attributes?.['canonical.operation'] === 'gc_status' && entry.attributes?.['canonical.outcome'] === 'ok' && entry.attributes?.['canonical.returned'] === 0)[0];
+    expect(unsafe?.attributes).not.toHaveProperty('canonical.status');
+    expect(unsafe?.attributes).not.toHaveProperty('canonical.leaseStatus');
+    expect(unsafe?.attributes).not.toHaveProperty('canonical.leaseExpired');
+    expect(unsafe?.attributes).not.toHaveProperty('canonical.leaseGeneration');
+    expect(unsafe?.attributes).not.toHaveProperty('canonical.quarantineTotal');
+    expect(unsafe?.attributes).not.toHaveProperty('canonical.quarantineDue');
+    expect(entries.find((entry) => entry.attributes?.['canonical.outcome'] === 'error')?.attributes).toMatchObject({
+      'canonical.tool': 'canonical_gc_status',
+      'canonical.operation': 'gc_status',
+      'canonical.outcome': 'error',
+      'canonical.resultCode': 'INTERNAL_ERROR',
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_REF_SHOULD_NOT_LEAK',
+      'RAW_SECOND_REF_SHOULD_NOT_LEAK',
+      'RAW_MANIFEST_ID_SHOULD_NOT_LEAK',
+      'RAW_GOAL_WORKSPACE_ID_SHOULD_NOT_LEAK',
+      'RAW_SECOND_GOAL_WORKSPACE_ID_SHOULD_NOT_LEAK',
+      'RAW_OPERATION_ID_SHOULD_NOT_LEAK',
+      'RAW_SECOND_OPERATION_ID_SHOULD_NOT_LEAK',
+      'RAW_JOB_MANIFEST_SHOULD_NOT_LEAK',
+      'RAW_SECOND_JOB_MANIFEST_SHOULD_NOT_LEAK',
+      'RAW_DANGLING_REF_SHOULD_NOT_LEAK',
+      'RAW_DANGLING_MANIFEST_SHOULD_NOT_LEAK',
+      'RAW_MISSING_OVERLAY_BASE_SHOULD_NOT_LEAK',
+      'RAW_ORPHANED_PIN_SHOULD_NOT_LEAK',
+      'RAW_OWNER_ID_SHOULD_NOT_LEAK',
+      'RAW_ACQUIRED_AT_SHOULD_NOT_LEAK',
+      'RAW_EXPIRES_AT_SHOULD_NOT_LEAK',
+      'RAW_QUARANTINE_TARGET_SHOULD_NOT_LEAK',
+      'RAW_QUARANTINED_AT_SHOULD_NOT_LEAK',
+      'RAW_SECOND_QUARANTINE_TARGET_SHOULD_NOT_LEAK',
+      'RAW_SECOND_QUARANTINED_AT_SHOULD_NOT_LEAK',
+      'RAW_REVISION_MANIFEST_SHOULD_NOT_LEAK',
+      'RAW_SECOND_REVISION_MANIFEST_SHOULD_NOT_LEAK',
+      'RAW_REPOSITORY_ID_SHOULD_NOT_LEAK',
+      'RAW_REVISION_ID_SHOULD_NOT_LEAK',
+      'RAW_COMMIT_SHA_SHOULD_NOT_LEAK',
+      'RAW_TREE_OID_SHOULD_NOT_LEAK',
+      'RAW_TARGET_REF_SHOULD_NOT_LEAK',
+      'RAW_RETAINING_REF_SHOULD_NOT_LEAK',
+      'RAW_PIN_REASON_SHOULD_NOT_LEAK',
+      'RAW_OVERLAY_GOAL_ID_SHOULD_NOT_LEAK',
+      'RAW_JOB_OPERATION_ID_SHOULD_NOT_LEAK',
+      'RAW_PROVIDER_GENERATION_WORKSPACE_ID_SHOULD_NOT_LEAK',
+      'RAW_STATUS_SHOULD_NOT_LEAK',
+      'RAW_LEASE_STATUS_SHOULD_NOT_LEAK',
+      'RAW_EXPIRED_SHOULD_NOT_LEAK',
+      'RAW_DUE_SHOULD_NOT_LEAK',
+      'RAW_ERROR_SHOULD_NOT_LEAK',
+      'RAW_ERROR_DETAIL_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed traces, unknown canonical tools and swallows projection failures', () => {
+    const traceProjection = projection();
+    recordCanonicalOperationTrace({
+      projection: traceProjection,
+      toolName: 'canonical_gc_status',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    recordCanonicalOperationTrace({
+      projection: traceProjection,
+      toolName: 'canonical_unknown',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unknown-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    expect(traceProjection.size).toBe(0);
+    expect(() => recordCanonicalOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'canonical_gc_status',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    })).not.toThrow();
+  });
+
+  it('records canonical store traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'canonical-trace-test', clientName: 'canonical-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+
+    expect((await registry.invoke('canonical_index_status', {}, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('canonical_gc_status', {}, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('canonical_revision_list', {}, traceContext)).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['canonical.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(3);
+    expect(entries.find((entry) => entry.attributes?.['canonical.tool'] === 'canonical_index_status')?.attributes).toMatchObject({
+      'canonical.operation': 'index_status',
+      'canonical.status': 'healthy',
+      'canonical.refs': 0,
+      'canonical.returnedRefs': 0,
+    });
+    expect(entries.find((entry) => entry.attributes?.['canonical.tool'] === 'canonical_gc_status')?.attributes).toMatchObject({
+      'canonical.operation': 'gc_status',
+      'canonical.status': 'healthy',
+      'canonical.leaseStatus': 'free',
+      'canonical.quarantineTotal': 0,
+      'canonical.returnedQuarantineRows': 0,
+    });
+    expect(entries.find((entry) => entry.attributes?.['canonical.tool'] === 'canonical_revision_list')?.attributes).toMatchObject({
+      'canonical.operation': 'revision_list',
+      'canonical.total': 0,
+      'canonical.returned': 0,
+      'canonical.revisions': 0,
+    });
   });
 });

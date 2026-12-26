@@ -1519,6 +1519,183 @@ export function recordMergeOperationTrace(options: RecordMergeOperationTraceOpti
   recordSafely(options.projection, context, attributes);
 }
 
+const CANONICAL_OPERATION_TOOLS = new Map<string, string>([
+  ['canonical_index_status', 'index_status'],
+  ['canonical_gc_status', 'gc_status'],
+  ['canonical_revision_list', 'revision_list'],
+]);
+const CANONICAL_STORE_STATUSES = new Set(['healthy', 'degraded']);
+const CANONICAL_GC_LEASE_STATUSES = new Set(['free', 'held', 'released', 'corrupt']);
+
+/**
+ * Bounded canonical index store observability tool trace observation (#136).
+ *
+ * Records only allowlisted operation names, outcomes, durations and bounded
+ * status/count scalars. Ref names, commit/tree/manifest/revision ids, overlay
+ * goal ids, job operation ids, quarantine targets, lease owners, timestamps and
+ * raw payloads never enter trace attributes. Projection failures are swallowed
+ * so tracing never blocks canonical store reads.
+ */
+export interface RecordCanonicalOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function addCanonicalIndexStatusAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'canonical.status', result.status, CANONICAL_STORE_STATUSES);
+  putNonNegativeInteger(attributes, 'canonical.manifests', result.manifestCount);
+  putNonNegativeInteger(attributes, 'canonical.pins', result.pinCount);
+  putNonNegativeInteger(attributes, 'canonical.refs', result.refCount);
+  putNonNegativeInteger(attributes, 'canonical.overlays', result.overlayCount);
+  putNonNegativeInteger(attributes, 'canonical.quarantined', result.quarantinedCount);
+  putNonNegativeInteger(attributes, 'canonical.activeJobs', result.activeJobCount);
+  putNonNegativeInteger(attributes, 'canonical.danglingRefs', result.danglingRefCount);
+  putNonNegativeInteger(attributes, 'canonical.missingOverlayBases', result.missingOverlayBaseCount);
+  putNonNegativeInteger(attributes, 'canonical.orphanedPins', result.orphanedPinCount);
+  const refs = Array.isArray(result.refs) ? result.refs : undefined;
+  if (refs !== undefined) {
+    attributes['canonical.returnedRefs'] = refs.length;
+    let missingManifest = 0;
+    let pinned = 0;
+    for (const ref of refs) {
+      if (!isRecord(ref)) continue;
+      if (ref.manifestExists === false) missingManifest += 1;
+      if (ref.pinned === true) pinned += 1;
+    }
+    attributes['canonical.missingManifestRefs'] = missingManifest;
+    attributes['canonical.pinnedRefs'] = pinned;
+  }
+  const overlays = Array.isArray(result.overlays) ? result.overlays : undefined;
+  if (overlays !== undefined) {
+    attributes['canonical.returnedOverlays'] = overlays.length;
+    let drifted = 0;
+    let missingBase = 0;
+    for (const overlay of overlays) {
+      if (!isRecord(overlay)) continue;
+      if (overlay.baseMatchesLiveRef === false) drifted += 1;
+      if (overlay.baseManifestExists === false) missingBase += 1;
+    }
+    attributes['canonical.driftedOverlays'] = drifted;
+    attributes['canonical.missingBaseOverlays'] = missingBase;
+  }
+  const jobs = Array.isArray(result.jobs) ? result.jobs : undefined;
+  if (jobs !== undefined) {
+    attributes['canonical.returnedJobs'] = jobs.length;
+    let missingManifest = 0;
+    for (const job of jobs) {
+      if (isRecord(job) && job.manifestExists === false) missingManifest += 1;
+    }
+    attributes['canonical.missingManifestJobs'] = missingManifest;
+  }
+  putArrayCount(attributes, 'canonical.returnedDanglingRefs', result.danglingRefs);
+  putArrayCount(attributes, 'canonical.returnedMissingOverlayBases', result.missingOverlayBases);
+  putArrayCount(attributes, 'canonical.returnedOrphanedPins', result.orphanedPins);
+}
+
+function addCanonicalGcStatusAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'canonical.status', result.status, CANONICAL_STORE_STATUSES);
+  const lease = isRecord(result.lease) ? result.lease : undefined;
+  if (lease !== undefined) {
+    putAllowedEnum(attributes, 'canonical.leaseStatus', lease.status, CANONICAL_GC_LEASE_STATUSES);
+    putBoolean(attributes, 'canonical.leaseExpired', lease.expired);
+    putNonNegativeInteger(attributes, 'canonical.leaseGeneration', lease.generation);
+  }
+  const quarantine = isRecord(result.quarantine) ? result.quarantine : undefined;
+  if (quarantine !== undefined) {
+    putNonNegativeInteger(attributes, 'canonical.quarantineTotal', quarantine.total);
+    putNonNegativeInteger(attributes, 'canonical.quarantineDue', quarantine.due);
+    putNonNegativeInteger(attributes, 'canonical.quarantineInGrace', quarantine.inGrace);
+    if (Array.isArray(quarantine.rows)) attributes['canonical.returnedQuarantineRows'] = quarantine.rows.length;
+  }
+  putNonNegativeInteger(attributes, 'canonical.returned', result.returned);
+}
+
+function addCanonicalRevisionListAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  const revisions = Array.isArray(result.revisions) ? result.revisions : undefined;
+  if (revisions !== undefined) {
+    attributes['canonical.revisions'] = revisions.length;
+    let pinned = 0;
+    let refRetained = 0;
+    let overlayRetained = 0;
+    let jobRetained = 0;
+    let providerRetained = 0;
+    for (const revision of revisions) {
+      if (!isRecord(revision)) continue;
+      if (Array.isArray(revision.pins) && revision.pins.length > 0) pinned += 1;
+      if (Array.isArray(revision.refs) && revision.refs.length > 0) refRetained += 1;
+      if (Array.isArray(revision.overlayGoalIds) && revision.overlayGoalIds.length > 0) overlayRetained += 1;
+      if (Array.isArray(revision.indexJobOperationIds) && revision.indexJobOperationIds.length > 0) jobRetained += 1;
+      if (Array.isArray(revision.providerGenerationWorkspaceIds) && revision.providerGenerationWorkspaceIds.length > 0) providerRetained += 1;
+    }
+    attributes['canonical.pinnedRevisions'] = pinned;
+    attributes['canonical.refRetainedRevisions'] = refRetained;
+    attributes['canonical.overlayRetainedRevisions'] = overlayRetained;
+    attributes['canonical.jobRetainedRevisions'] = jobRetained;
+    attributes['canonical.providerRetainedRevisions'] = providerRetained;
+  }
+  putNonNegativeInteger(attributes, 'canonical.total', result.total);
+  putNonNegativeInteger(attributes, 'canonical.returned', result.returned);
+}
+
+function addCanonicalResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  if (operation === 'index_status') {
+    addCanonicalIndexStatusAttributes(attributes, result);
+    return;
+  }
+  if (operation === 'gc_status') {
+    addCanonicalGcStatusAttributes(attributes, result);
+    return;
+  }
+  if (operation === 'revision_list') {
+    addCanonicalRevisionListAttributes(attributes, result);
+  }
+}
+
+export function recordCanonicalOperationTrace(options: RecordCanonicalOperationTraceOptions): void {
+  const operation = CANONICAL_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'canonical.observation': 'tool_operation',
+    'canonical.tool': options.toolName,
+    'canonical.operation': operation,
+    'canonical.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'canonical.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'canonical.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addCanonicalResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}
+
 const RAG_INDEX_OPERATION_TOOLS = new Map<string, string>([
   ['rag_code_index', 'code_index'],
   ['rag_index_status', 'index_status'],

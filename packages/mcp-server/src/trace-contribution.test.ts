@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCodexOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCodexOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 const ENTRY_TRACE_ID = '5cf92f3577b34da6a3ce929d0e0e4737';
@@ -739,7 +739,14 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
 
     expect(response.isError).not.toBe(true);
     const entries = traceProjection.byTraceId(TRACE_ID);
-    expect(entries).toHaveLength(3);
+    expect(entries).toHaveLength(4);
+    const ragOperationEntry = entries.find((entry) => entry.attributes?.['rag.observation'] === 'tool_operation');
+    expect(ragOperationEntry?.attributes).toMatchObject({
+      'rag.operation': 'code_index',
+      'rag.outcome': 'ok',
+      'rag.status': 'running',
+    });
+    expect(JSON.stringify(ragOperationEntry)).not.toContain('idx-provider-1');
     expect(entries.find((entry) => entry.attributes?.['contribution.kind'] === 'rag')?.context).toMatchObject({
       traceId: TRACE_ID,
       parentSpanId: PARENT_SPAN_ID,
@@ -2985,6 +2992,290 @@ describe('agent swarm tool trace observations (#136)', () => {
       'RAW_RESULT_TEXT_SHOULD_NOT_LEAK',
       'secret-task-2',
       swarmId,
+    ]) expect(serialized).not.toContain(raw);
+  });
+});
+
+describe('Thai-RAG index lifecycle tool trace observations (#136)', () => {
+  it('records bounded index, job-list and cancel metrics without raw provider fields or errors', () => {
+    const traceProjection = projection();
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+    ): void => {
+      recordRagIndexOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-rag',
+        executionGeneration: 4,
+        isError,
+        resultCode,
+        durationMs: 21,
+        result,
+      });
+    };
+
+    record('rag_code_index', {
+      status: 'indexed',
+      cancelled: false,
+      indexed: 2,
+      skipped: 1,
+      unchanged: 3,
+      policy_skipped: 1,
+      embed_fallbacks: 0,
+      duration_s: 1.5,
+      workspace: 'RAW_WORKSPACE_PATH_SHOULD_NOT_LEAK',
+      generation_id: 'RAW_GENERATION_ID_SHOULD_NOT_LEAK',
+      errors: { 'RAW_ERROR_PATH_SHOULD_NOT_LEAK': 'RAW_ERROR_TEXT_SHOULD_NOT_LEAK' },
+      warnings: ['RAW_WARNING_SHOULD_NOT_LEAK'],
+      lexical_only: false,
+      vector_coverage: 'full',
+      reconciliation: {
+        reused_active_generation: true,
+        stale_paths: ['RAW_STALE_PATH_SHOULD_NOT_LEAK'],
+      },
+    });
+    record('rag_index_job_list', {
+      scope: 'index-jobs',
+      totalRowCount: 5,
+      matchingRowCount: 4,
+      legacyRowCount: 1,
+      returned: 4,
+      jobs: [
+        { jobId: 'RAW_JOB_ID_SHOULD_NOT_LEAK', workspaceId: WORKSPACE_ID, status: 'running', error: 'RAW_JOB_ERROR_SHOULD_NOT_LEAK' },
+        { jobId: 'raw-job-2', workspaceId: WORKSPACE_ID, status: 'running' },
+        { jobId: 'raw-job-3', workspaceId: WORKSPACE_ID, status: 'completed' },
+        { jobId: 'raw-job-4', workspaceId: WORKSPACE_ID, status: 'failed' },
+      ],
+    });
+    record('rag_cancel_index', {
+      status: 'cancelling',
+      indexed_files: 7,
+      cancellation_requested: true,
+      cancellation_completed: false,
+      job_id: 'RAW_PROVIDER_JOB_ID_SHOULD_NOT_LEAK',
+    });
+    record('rag_index_status', {
+      status: 'failed',
+      indexed_files: 3,
+      error: 'RAW_PROVIDER_ERROR_SHOULD_NOT_LEAK',
+    }, true, 'PROVIDER_UNAVAILABLE');
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(4);
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_code_index')?.attributes).toMatchObject({
+      'rag.observation': 'tool_operation',
+      'rag.tool': 'rag_code_index',
+      'rag.operation': 'code_index',
+      'rag.outcome': 'ok',
+      'rag.status': 'indexed',
+      'rag.durationMs': 21,
+      'rag.indexed': 2,
+      'rag.skipped': 1,
+      'rag.unchanged': 3,
+      'rag.policySkipped': 1,
+      'rag.embedFallbacks': 0,
+      'rag.providerDurationSeconds': 1.5,
+      'rag.errorPaths': 1,
+      'rag.warnings': 1,
+      'rag.lexicalOnly': false,
+      'rag.vectorCoverage': 'full',
+      'rag.reusedActiveGeneration': true,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_index_job_list')?.attributes).toMatchObject({
+      'rag.operation': 'index_job_list',
+      'rag.jobs': 4,
+      'rag.runningJobs': 2,
+      'rag.cancellingJobs': 0,
+      'rag.cancelledJobs': 0,
+      'rag.completedJobs': 1,
+      'rag.failedJobs': 1,
+      'rag.interruptedJobs': 0,
+      'rag.returned': 4,
+      'rag.totalRowCount': 5,
+      'rag.matchingRowCount': 4,
+      'rag.legacyRowCount': 1,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_cancel_index')?.attributes).toMatchObject({
+      'rag.operation': 'cancel_index',
+      'rag.status': 'cancelling',
+      'rag.indexedFiles': 7,
+      'rag.cancellationRequested': true,
+      'rag.cancellationCompleted': false,
+    });
+    const errorEntry = entries.find((entry) => entry.context.toolCallId === 'call-rag_index_status');
+    expect(errorEntry?.attributes).toMatchObject({
+      'rag.operation': 'index_status',
+      'rag.outcome': 'error',
+      'rag.resultCode': 'PROVIDER_UNAVAILABLE',
+    });
+    expect(errorEntry?.attributes).not.toHaveProperty('rag.status');
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_code_index')?.context).toMatchObject({
+      traceId: TRACE_ID,
+      parentSpanId: PARENT_SPAN_ID,
+      workspaceId: WORKSPACE_ID,
+      goalId: 'goal-rag',
+      executionGeneration: 4,
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_WORKSPACE_PATH_SHOULD_NOT_LEAK',
+      'RAW_GENERATION_ID_SHOULD_NOT_LEAK',
+      'RAW_ERROR_PATH_SHOULD_NOT_LEAK',
+      'RAW_ERROR_TEXT_SHOULD_NOT_LEAK',
+      'RAW_WARNING_SHOULD_NOT_LEAK',
+      'RAW_STALE_PATH_SHOULD_NOT_LEAK',
+      'RAW_JOB_ID_SHOULD_NOT_LEAK',
+      'RAW_JOB_ERROR_SHOULD_NOT_LEAK',
+      'RAW_PROVIDER_JOB_ID_SHOULD_NOT_LEAK',
+      'RAW_PROVIDER_ERROR_SHOULD_NOT_LEAK',
+      'raw-job-2',
+      'raw-job-3',
+      'raw-job-4',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed traces, non-index tools and statuses outside the allowlist', () => {
+    const traceProjection = projection();
+    recordRagIndexOperationTrace({
+      projection: traceProjection,
+      toolName: 'rag_code_index',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { status: 'indexed' },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordRagIndexOperationTrace({
+      projection: traceProjection,
+      toolName: 'rag_code_search',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'wrong-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { status: 'indexed' },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordRagIndexOperationTrace({
+      projection: traceProjection,
+      toolName: 'rag_code_index',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unsafe-status',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        status: 'RAW_STATUS_SHOULD_NOT_LEAK',
+        vector_coverage: 'RAW_COVERAGE_SHOULD_NOT_LEAK',
+        indexed: -1,
+        duration_s: Number.NaN,
+      },
+    });
+    const [entry] = traceProjection.byTraceId(TRACE_ID);
+    expect(entry?.attributes).not.toHaveProperty('rag.status');
+    expect(entry?.attributes).not.toHaveProperty('rag.vectorCoverage');
+    expect(entry?.attributes).not.toHaveProperty('rag.indexed');
+    expect(entry?.attributes).not.toHaveProperty('rag.providerDurationSeconds');
+    expect(JSON.stringify(entry)).not.toContain('RAW_STATUS_SHOULD_NOT_LEAK');
+    expect(JSON.stringify(entry)).not.toContain('RAW_COVERAGE_SHOULD_NOT_LEAK');
+
+    expect(() => recordRagIndexOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'rag_code_index',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { status: 'indexed' },
+    })).not.toThrow();
+  });
+
+  it('records bounded RAG index traces through the registry', async () => {
+    const traceProjection = projection(32);
+    const actor: FileActor = { clientId: 'rag-index-trace-test', clientName: 'rag-index-trace-test' };
+    const registry = new ToolRegistry({
+      thaiRag: {
+        async call(tool: string): Promise<ReturnType<typeof ok>> {
+          if (tool === 'index_status') {
+            return ok({
+              job_id: 'RAW_PROVIDER_JOB_ID_SHOULD_NOT_LEAK',
+              status: 'running',
+              indexed_files: 4,
+              cancellation_requested: false,
+              cancellation_completed: true,
+              error: 'RAW_PROVIDER_ERROR_SHOULD_NOT_LEAK',
+            });
+          }
+          return ok({});
+        },
+      },
+      ragIndexJobList: async () => ({
+        jobs: [{
+          jobId: 'RAW_JOB_ID_SHOULD_NOT_LEAK',
+          workspaceId: WORKSPACE_ID,
+          status: 'completed',
+          force: false,
+          startedAt: '2026-08-31T00:00:00.000Z',
+          error: 'RAW_JOB_ERROR_SHOULD_NOT_LEAK',
+        }],
+        totalRowCount: 1,
+        matchingRowCount: 1,
+        legacyRowCount: 0,
+      }),
+    } as unknown as McpApplicationServices, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: '/tmp/project' }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      traceProjection,
+    });
+
+    expect((await registry.invoke('rag_index_status', {
+      workspaceId: WORKSPACE_ID,
+      jobId: 'RAW_REQUEST_JOB_ID_SHOULD_NOT_LEAK',
+    }, { traceId: TRACE_ID, traceParent: TRACE_PARENT })).isError).not.toBe(true);
+    expect((await registry.invoke('rag_index_job_list', {
+      workspaceId: WORKSPACE_ID,
+    }, { traceId: TRACE_ID, traceParent: TRACE_PARENT })).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['rag.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(2);
+    expect(entries.find((entry) => entry.attributes?.['rag.operation'] === 'index_status')?.attributes).toMatchObject({
+      'rag.tool': 'rag_index_status',
+      'rag.outcome': 'ok',
+      'rag.status': 'running',
+      'rag.indexedFiles': 4,
+      'rag.cancellationRequested': false,
+      'rag.cancellationCompleted': true,
+    });
+    expect(entries.find((entry) => entry.attributes?.['rag.operation'] === 'index_job_list')?.attributes).toMatchObject({
+      'rag.tool': 'rag_index_job_list',
+      'rag.jobs': 1,
+      'rag.completedJobs': 1,
+      'rag.returned': 1,
+      'rag.totalRowCount': 1,
+      'rag.matchingRowCount': 1,
+      'rag.legacyRowCount': 0,
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_PROVIDER_JOB_ID_SHOULD_NOT_LEAK',
+      'RAW_PROVIDER_ERROR_SHOULD_NOT_LEAK',
+      'RAW_JOB_ID_SHOULD_NOT_LEAK',
+      'RAW_JOB_ERROR_SHOULD_NOT_LEAK',
+      'RAW_REQUEST_JOB_ID_SHOULD_NOT_LEAK',
     ]) expect(serialized).not.toContain(raw);
   });
 });

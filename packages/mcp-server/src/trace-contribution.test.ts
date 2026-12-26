@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordFileOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordExtensionCatalogOperationTrace, recordFileOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -7347,6 +7347,498 @@ describe('bounded code intelligence tool traces (#136)', () => {
       'codeIntelligence.operation': 'review_evidence',
       'codeIntelligence.changedPaths': 0,
       'codeIntelligence.targetCount': 0,
+    });
+  });
+});
+
+describe('bounded extension catalog tool traces (#136)', () => {
+  it('records bounded skill, MCP, plugin, hook and recipe catalog metrics without raw fields', () => {
+    const traceProjection = projection(256);
+    const raw = 'RAW_EXTENSION_CATALOG_SENTINEL_SHOULD_NOT_LEAK';
+    let callCount = 0;
+    const record = (toolName: string, result: unknown, extra: { isError?: boolean; resultCode?: string } = {}): void => {
+      callCount += 1;
+      recordExtensionCatalogOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `extension-catalog-call-${callCount}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-extension-catalog',
+        executionGeneration: 4,
+        isError: extra.isError === true,
+        resultCode: extra.resultCode ?? 'SUCCESS',
+        durationMs: 7,
+        result,
+      });
+    };
+
+    record('skills_list', {
+      status: 'ready',
+      available: true,
+      ready: true,
+      executed: true,
+      total: 5,
+      returned: 2,
+      truncated: true,
+      detail: 'summary',
+      duplicateNames: [{ name: raw, ids: [raw] }],
+      skills: [
+        { id: raw, name: raw, description: raw, source: raw, trustTier: 'external' },
+        { id: raw, name: raw, description: raw, source: raw },
+      ],
+    });
+    record('skills_read', {
+      id: raw,
+      name: raw,
+      description: raw,
+      source: raw,
+      trustTier: 'workspace',
+      path: raw,
+      canonicalPath: raw,
+      content: raw,
+    });
+    record('skill_match', {
+      tool: 'skill_match',
+      status: 'ready',
+      available: true,
+      ready: true,
+      executed: true,
+      query: raw,
+      total: 4,
+      returned: 1,
+      truncated: true,
+      duplicateNames: [{ name: raw, ids: [raw, raw] }],
+      skills: [{ id: raw, name: raw, description: raw, source: raw }],
+    });
+    record('skill_load', {
+      tool: 'skill_load',
+      status: 'ready',
+      available: true,
+      ready: true,
+      executed: true,
+      skill: { id: raw, name: raw, description: raw, source: raw, path: raw, content: raw },
+    });
+    record('mcp_list', {
+      servers: [
+        { name: raw, source: raw, enabled: true, connected: true, pinned: true, required: true, excluded: false, state: 'connected', command: raw },
+        { name: raw, source: raw, enabled: false, connected: false, excluded: true, state: 'offline' },
+        { name: raw, state: 'degraded' },
+      ],
+    });
+    record('mcp_describe', {
+      server: raw,
+      enabled: true,
+      connected: true,
+      provenance: {
+        source: raw,
+        trustTier: 'external',
+        namespace: raw,
+        descriptorFingerprint: raw,
+        catalogFingerprint: raw,
+        drift: { detected: true, reasons: ['launch_config', raw] },
+      },
+      tools: [{ name: raw, qualifiedName: raw, description: raw }, { name: raw }],
+    });
+    record('mcp_resources', {
+      server: raw,
+      enabled: true,
+      connected: false,
+      resources: [{ uri: raw, name: raw }, { uri: raw }],
+    });
+    record('mcp_resources', {
+      servers: [
+        { server: raw, connected: true, resources: [{ uri: raw }, { uri: raw }] },
+        { server: raw, connected: false, status: 'unknown', error: raw },
+      ],
+    });
+    record('mcp_discover', {
+      tool: 'mcp_discover',
+      status: 'ready',
+      available: true,
+      ready: true,
+      executed: true,
+      servers: [{ name: raw, enabled: true, connected: true }],
+      nativeToolsRemainVisible: true,
+      flattenChildTools: false,
+    });
+    record('mcp_health', {
+      tool: 'mcp_health',
+      status: 'ready',
+      available: true,
+      ready: true,
+      executed: true,
+      servers: [{ name: raw, enabled: true, connected: true }, { name: raw, enabled: false, connected: false }],
+      connected: 1,
+      enabled: 1,
+    });
+    record('mcp_hub', {
+      tool: 'mcp_hub',
+      status: 'ready',
+      available: true,
+      ready: true,
+      executed: true,
+      servers: [{ name: raw, enabled: true, connected: false, excluded: true }],
+      connected: 0,
+      flattenChildTools: false,
+      credentialsStoredInRepository: false,
+      authorizationUnchanged: true,
+    });
+    record('plugin_list', {
+      tool: 'plugin_list',
+      status: 'ready',
+      available: true,
+      ready: true,
+      executed: true,
+      persistence: 'shared_locked_state',
+      plugins: [
+        { name: raw, source: raw, version: raw, namespace: raw, enabled: true },
+        { name: raw, enabled: false },
+      ],
+    });
+    record('hook_list', {
+      hooks: [{ name: raw, event: raw }, { name: raw, event: raw }],
+      lifecycleEvents: [raw, raw, raw],
+    });
+    record('recipe_list', {
+      recipes: [
+        { name: raw, steps: [raw], optional: false },
+        { name: raw, steps: [raw, raw], optional: true },
+      ],
+    });
+    record('recipe_catalog', {
+      recipes: [{ name: raw, steps: [raw], optional: true }],
+    });
+    record('recipe_describe', { name: raw, steps: [raw, raw, raw], optional: true });
+    record('mcp_health', {
+      tool: 'mcp_health',
+      status: 'needs_setup',
+      available: false,
+      ready: false,
+      executed: false,
+      requirements: [raw, raw],
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['extensions.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(17);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['extensions.tool'] === tool)?.attributes;
+
+    expect(attributesFor('skills_list')).toMatchObject({
+      'extensions.operation': 'skills_list',
+      'extensions.outcome': 'ok',
+      'extensions.durationMs': 7,
+      'extensions.status': 'ready',
+      'extensions.available': true,
+      'extensions.ready': true,
+      'extensions.executed': true,
+      'extensions.skillCount': 2,
+      'extensions.totalCount': 5,
+      'extensions.returnedCount': 2,
+      'extensions.truncated': true,
+      'extensions.detail': 'summary',
+      'extensions.duplicateNameCount': 1,
+    });
+    expect(attributesFor('skills_read')).toMatchObject({
+      'extensions.operation': 'skills_read',
+      'extensions.trustTier': 'workspace',
+      'extensions.contentPresent': true,
+      'extensions.canonicalPathPresent': true,
+    });
+    expect(attributesFor('skill_match')).toMatchObject({
+      'extensions.operation': 'skill_match',
+      'extensions.skillCount': 1,
+      'extensions.totalCount': 4,
+      'extensions.returnedCount': 1,
+      'extensions.truncated': true,
+      'extensions.duplicateNameCount': 1,
+    });
+    expect(attributesFor('skill_load')).toMatchObject({
+      'extensions.operation': 'skill_load',
+      'extensions.contentPresent': true,
+      'extensions.canonicalPathPresent': false,
+    });
+    expect(attributesFor('mcp_list')).toMatchObject({
+      'extensions.operation': 'mcp_list',
+      'extensions.serverCount': 3,
+      'extensions.connectedCount': 1,
+      'extensions.enabledCount': 1,
+      'extensions.excludedCount': 1,
+      'extensions.pinnedCount': 1,
+      'extensions.requiredCount': 1,
+      'extensions.degradedCount': 1,
+      'extensions.offlineCount': 1,
+    });
+    expect(attributesFor('mcp_describe')).toMatchObject({
+      'extensions.operation': 'mcp_describe',
+      'extensions.enabled': true,
+      'extensions.connected': true,
+      'extensions.toolCount': 2,
+      'extensions.trustTier': 'external',
+      'extensions.provenancePresent': true,
+      'extensions.driftDetected': true,
+      'extensions.driftReasonCount': 2,
+    });
+    expect(entries.filter((entry) => entry.attributes?.['extensions.tool'] === 'mcp_resources')[0]?.attributes).toMatchObject({
+      'extensions.operation': 'mcp_resources',
+      'extensions.enabled': true,
+      'extensions.connected': false,
+      'extensions.resourceCount': 2,
+    });
+    expect(entries.filter((entry) => entry.attributes?.['extensions.tool'] === 'mcp_resources')[1]?.attributes).toMatchObject({
+      'extensions.operation': 'mcp_resources',
+      'extensions.serverCount': 2,
+      'extensions.resourceCount': 2,
+      'extensions.connectedCount': 1,
+      'extensions.unknownStatusCount': 1,
+    });
+    expect(entries.filter((entry) => entry.attributes?.['extensions.tool'] === 'mcp_resources')[1]?.attributes?.['extensions.enabled']).toBeUndefined();
+    expect(attributesFor('mcp_discover')).toMatchObject({
+      'extensions.operation': 'mcp_discover',
+      'extensions.serverCount': 1,
+      'extensions.nativeToolsRemainVisible': true,
+      'extensions.flattenChildTools': false,
+    });
+    const mcpHealthEntries = entries.filter((entry) => entry.attributes?.['extensions.tool'] === 'mcp_health');
+    expect(mcpHealthEntries[0]?.attributes).toMatchObject({
+      'extensions.operation': 'mcp_health',
+      'extensions.status': 'ready',
+      'extensions.serverCount': 2,
+      'extensions.connectedCount': 1,
+      'extensions.enabledCount': 1,
+    });
+    expect(mcpHealthEntries[1]?.attributes).toMatchObject({
+      'extensions.status': 'needs_setup',
+      'extensions.available': false,
+      'extensions.ready': false,
+      'extensions.executed': false,
+      'extensions.requirementCount': 2,
+    });
+    expect(mcpHealthEntries[1]?.attributes?.['extensions.serverCount']).toBeUndefined();
+    expect(attributesFor('mcp_hub')).toMatchObject({
+      'extensions.operation': 'mcp_hub',
+      'extensions.serverCount': 1,
+      'extensions.connectedCount': 0,
+      'extensions.excludedCount': 1,
+      'extensions.flattenChildTools': false,
+      'extensions.repoDataStored': false,
+      'extensions.policyUnchanged': true,
+    });
+    for (const key of [
+      'extensions.pinnedCount',
+      'extensions.requiredCount',
+      'extensions.degradedCount',
+      'extensions.offlineCount',
+    ]) expect(attributesFor('mcp_hub')?.[key]).toBeUndefined();
+    expect(attributesFor('plugin_list')).toMatchObject({
+      'extensions.operation': 'plugin_list',
+      'extensions.pluginCount': 2,
+      'extensions.enabledPluginCount': 1,
+      'extensions.persistence': 'shared_locked_state',
+    });
+    expect(attributesFor('hook_list')).toMatchObject({
+      'extensions.operation': 'hook_list',
+      'extensions.hookCount': 2,
+      'extensions.lifecycleEventCount': 3,
+    });
+    expect(entries.find((entry) => entry.attributes?.['extensions.operation'] === 'recipe_list')?.attributes).toMatchObject({
+      'extensions.recipeCount': 2,
+      'extensions.optionalRecipeCount': 1,
+    });
+    expect(entries.find((entry) => entry.attributes?.['extensions.operation'] === 'recipe_catalog')?.attributes).toMatchObject({
+      'extensions.recipeCount': 1,
+      'extensions.optionalRecipeCount': 1,
+    });
+    expect(attributesFor('recipe_describe')).toMatchObject({
+      'extensions.operation': 'recipe_describe',
+      'extensions.stepCount': 3,
+      'extensions.optional': true,
+    });
+    expect(entries[0]?.context).toMatchObject({
+      traceId: TRACE_ID,
+      parentSpanId: PARENT_SPAN_ID,
+      workspaceId: WORKSPACE_ID,
+      goalId: 'goal-extension-catalog',
+      executionGeneration: 4,
+    });
+    expect(JSON.stringify(entries)).not.toContain(raw);
+  });
+
+  it('drops unsafe enums, wrong shapes, error payloads, malformed traces and projection failures', () => {
+    const traceProjection = projection();
+    let callCount = 0;
+    const record = (toolName: string, result: unknown, extra: { isError?: boolean; resultCode?: string } = {}): void => {
+      callCount += 1;
+      recordExtensionCatalogOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `extension-catalog-error-call-${callCount}`,
+        isError: extra.isError === true,
+        resultCode: extra.resultCode ?? 'SUCCESS',
+        durationMs: 2,
+        result,
+      });
+    };
+
+    record('skills_list', {
+      status: 'RAW_STATUS_SENTINEL',
+      detail: 'RAW_DETAIL_SENTINEL',
+      total: -1,
+      returned: 1.5,
+      truncated: 'yes',
+      skills: 'RAW_SKILLS_SENTINEL',
+      duplicateNames: 'RAW_DUPLICATES_SENTINEL',
+    });
+    record('skills_read', {
+      trustTier: 'RAW_TRUST_SENTINEL',
+      content: '',
+      canonicalPath: 'RAW_CANONICAL_PATH_SENTINEL',
+    });
+    record('mcp_list', { servers: 'RAW_SERVERS_SENTINEL' });
+    record('recipe_describe', { steps: 'RAW_STEPS_SENTINEL', optional: 'yes' });
+    record('other_extension_tool', { status: 'ready' });
+    record('skills_list', {
+      skills: [{ id: 'RAW_ERROR_SKILL_SENTINEL' }],
+      total: 9,
+    }, { isError: true, resultCode: 'INVALID_INPUT' });
+    recordExtensionCatalogOperationTrace({
+      projection: traceProjection,
+      toolName: 'mcp_list',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    expect(() => recordExtensionCatalogOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'mcp_list',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    })).not.toThrow();
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['extensions.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(5);
+    expect(entries[0]?.attributes).toMatchObject({
+      'extensions.tool': 'skills_list',
+      'extensions.operation': 'skills_list',
+      'extensions.outcome': 'ok',
+    });
+    for (const key of [
+      'extensions.status',
+      'extensions.detail',
+      'extensions.totalCount',
+      'extensions.returnedCount',
+      'extensions.truncated',
+      'extensions.skillCount',
+      'extensions.duplicateNameCount',
+    ]) expect(entries[0]?.attributes?.[key]).toBeUndefined();
+    expect(entries[1]?.attributes).toMatchObject({
+      'extensions.tool': 'skills_read',
+      'extensions.contentPresent': false,
+      'extensions.canonicalPathPresent': true,
+    });
+    expect(entries[1]?.attributes?.['extensions.trustTier']).toBeUndefined();
+    expect(entries[2]?.attributes?.['extensions.serverCount']).toBeUndefined();
+    expect(entries[3]?.attributes?.['extensions.stepCount']).toBeUndefined();
+    expect(entries[3]?.attributes?.['extensions.optional']).toBeUndefined();
+    expect(entries[4]?.attributes).toMatchObject({
+      'extensions.tool': 'skills_list',
+      'extensions.outcome': 'error',
+      'extensions.resultCode': 'INVALID_INPUT',
+    });
+    expect(entries[4]?.attributes?.['extensions.skillCount']).toBeUndefined();
+    expect(entries[4]?.attributes?.['extensions.totalCount']).toBeUndefined();
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_STATUS_SENTINEL',
+      'RAW_DETAIL_SENTINEL',
+      'RAW_SKILLS_SENTINEL',
+      'RAW_DUPLICATES_SENTINEL',
+      'RAW_TRUST_SENTINEL',
+      'RAW_CANONICAL_PATH_SENTINEL',
+      'RAW_SERVERS_SENTINEL',
+      'RAW_STEPS_SENTINEL',
+      'RAW_ERROR_SKILL_SENTINEL',
+      'other_extension_tool',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('records extension catalog traces through the registry', async () => {
+    const traceProjection = projection(128);
+    const actor: FileActor = { clientId: 'extension-catalog-trace-test', clientName: 'extension-catalog-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+
+    for (const [tool, input] of [
+      ['skills_list', {}],
+      ['mcp_list', {}],
+      ['mcp_describe', { server: 'server-1' }],
+      ['mcp_resources', { server: 'server-1' }],
+      ['plugin_list', {}],
+      ['hook_list', {}],
+      ['recipe_list', {}],
+    ] as const) {
+      expect((await registry.invoke(tool, input, traceContext)).isError, tool).not.toBe(true);
+    }
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['extensions.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(7);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['extensions.tool'] === tool)?.attributes;
+    expect(attributesFor('skills_list')).toMatchObject({
+      'extensions.operation': 'skills_list',
+      'extensions.skillCount': 0,
+      'extensions.outcome': 'ok',
+    });
+    expect(attributesFor('mcp_list')).toMatchObject({
+      'extensions.operation': 'mcp_list',
+      'extensions.serverCount': 1,
+      'extensions.connectedCount': 0,
+    });
+    expect(attributesFor('mcp_describe')).toMatchObject({
+      'extensions.operation': 'mcp_describe',
+      'extensions.enabled': true,
+      'extensions.connected': true,
+      'extensions.toolCount': 0,
+      'extensions.trustTier': 'external',
+      'extensions.driftDetected': false,
+      'extensions.driftReasonCount': 0,
+    });
+    expect(attributesFor('mcp_resources')).toMatchObject({
+      'extensions.operation': 'mcp_resources',
+      'extensions.enabled': true,
+      'extensions.connected': true,
+      'extensions.resourceCount': 1,
+    });
+    expect(attributesFor('plugin_list')).toMatchObject({
+      'extensions.operation': 'plugin_list',
+      'extensions.pluginCount': 0,
+      'extensions.enabledPluginCount': 0,
+    });
+    expect(attributesFor('hook_list')?.['extensions.hookCount']).toBeTypeOf('number');
+    expect(attributesFor('recipe_list')).toMatchObject({
+      'extensions.operation': 'recipe_list',
+      'extensions.recipeCount': 4,
+      'extensions.optionalRecipeCount': 1,
     });
   });
 });

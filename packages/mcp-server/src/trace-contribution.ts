@@ -3255,3 +3255,242 @@ export function recordCodeIntelligenceOperationTrace(options: RecordCodeIntellig
   }
   recordSafely(options.projection, context, attributes);
 }
+
+/**
+ * Bounded extension catalog discovery tool trace observation (#136).
+ *
+ * Records only allowlisted operation enums, booleans and scalar counts.
+ * Skill names, paths, contents, server names/commands/URLs, provenance
+ * fingerprints, plugin names, hook names, recipe names, queries and error text
+ * never enter trace attributes. Projection failures are swallowed so tracing
+ * never blocks extension work.
+ */
+export interface RecordExtensionCatalogOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+const EXTENSION_CATALOG_OPERATION_TOOLS = new Map<string, string>([
+  ['skills_list', 'skills_list'],
+  ['skills_read', 'skills_read'],
+  ['skill_match', 'skill_match'],
+  ['skill_load', 'skill_load'],
+  ['mcp_list', 'mcp_list'],
+  ['mcp_describe', 'mcp_describe'],
+  ['mcp_resources', 'mcp_resources'],
+  ['mcp_discover', 'mcp_discover'],
+  ['mcp_health', 'mcp_health'],
+  ['mcp_hub', 'mcp_hub'],
+  ['plugin_list', 'plugin_list'],
+  ['hook_list', 'hook_list'],
+  ['recipe_list', 'recipe_list'],
+  ['recipe_catalog', 'recipe_catalog'],
+  ['recipe_describe', 'recipe_describe'],
+]);
+
+const EXTENSION_STATUSES = new Set(['ready', 'needs_setup', 'disabled', 'unsupported']);
+const EXTENSION_TRUST_TIERS = new Set(['bundled', 'workspace', 'user', 'external']);
+const EXTENSION_PERSISTENCE_MODES = new Set(['memory_only', 'shared_locked_state', 'session_only']);
+const EXTENSION_DETAIL_MODES = new Set(['summary', 'full']);
+
+function addMcpServerInventoryAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  servers: unknown,
+  options: { readonly pinnedRequired: boolean; readonly state: boolean },
+): void {
+  if (!Array.isArray(servers)) return;
+  let connectedCount = 0;
+  let enabledCount = 0;
+  let excludedCount = 0;
+  let pinnedCount = 0;
+  let requiredCount = 0;
+  let degradedCount = 0;
+  let offlineCount = 0;
+  for (const item of servers) {
+    if (!isRecord(item)) continue;
+    if (item.connected === true) connectedCount += 1;
+    if (item.enabled === true) enabledCount += 1;
+    if (item.excluded === true) excludedCount += 1;
+    if (options.pinnedRequired) {
+      if (item.pinned === true) pinnedCount += 1;
+      if (item.required === true) requiredCount += 1;
+    }
+    if (options.state) {
+      if (item.state === 'degraded') degradedCount += 1;
+      if (item.state === 'offline') offlineCount += 1;
+    }
+  }
+  attributes['extensions.serverCount'] = servers.length;
+  attributes['extensions.connectedCount'] = connectedCount;
+  attributes['extensions.enabledCount'] = enabledCount;
+  attributes['extensions.excludedCount'] = excludedCount;
+  if (options.pinnedRequired) {
+    attributes['extensions.pinnedCount'] = pinnedCount;
+    attributes['extensions.requiredCount'] = requiredCount;
+  }
+  if (options.state) {
+    attributes['extensions.degradedCount'] = degradedCount;
+    attributes['extensions.offlineCount'] = offlineCount;
+  }
+}
+
+function addSkillContentAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  skill: unknown,
+): void {
+  if (!isRecord(skill)) return;
+  putAllowedEnum(attributes, 'extensions.trustTier', skill.trustTier, EXTENSION_TRUST_TIERS);
+  putBoolean(attributes, 'extensions.contentPresent', typeof skill.content === 'string' && skill.content.length > 0);
+  putBoolean(attributes, 'extensions.canonicalPathPresent', hasNonEmptyText(skill.canonicalPath));
+  putBoolean(attributes, 'extensions.canonicalSkillPresent', hasNonEmptyText(skill.id));
+}
+
+function countArrayTrue(items: unknown, key: string): number | undefined {
+  if (!Array.isArray(items)) return undefined;
+  let count = 0;
+  for (const item of items) {
+    if (isRecord(item) && item[key] === true) count += 1;
+  }
+  return count;
+}
+
+function addExtensionCatalogResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'extensions.status', result.status, EXTENSION_STATUSES);
+  putBoolean(attributes, 'extensions.available', result.available);
+  putBoolean(attributes, 'extensions.ready', result.ready);
+  putBoolean(attributes, 'extensions.executed', result.executed);
+  putArrayCount(attributes, 'extensions.requirementCount', result.requirements);
+  putAllowedEnum(attributes, 'extensions.persistence', result.persistence, EXTENSION_PERSISTENCE_MODES);
+
+  if (operation === 'skills_list' || operation === 'skill_match') {
+    putArrayCount(attributes, 'extensions.skillCount', result.skills);
+    putNonNegativeInteger(attributes, 'extensions.totalCount', result.total);
+    putNonNegativeInteger(attributes, 'extensions.returnedCount', result.returned);
+    putBoolean(attributes, 'extensions.truncated', result.truncated);
+    putAllowedEnum(attributes, 'extensions.detail', result.detail, EXTENSION_DETAIL_MODES);
+    putArrayCount(attributes, 'extensions.duplicateNameCount', result.duplicateNames);
+    return;
+  }
+  if (operation === 'skills_read') {
+    addSkillContentAttributes(attributes, result);
+    return;
+  }
+  if (operation === 'skill_load') {
+    addSkillContentAttributes(attributes, result.skill);
+    return;
+  }
+  if (operation === 'mcp_list' || operation === 'mcp_discover') {
+    addMcpServerInventoryAttributes(attributes, result.servers, { pinnedRequired: true, state: true });
+    putBoolean(attributes, 'extensions.nativeToolsRemainVisible', result.nativeToolsRemainVisible);
+    putBoolean(attributes, 'extensions.flattenChildTools', result.flattenChildTools);
+    return;
+  }
+  if (operation === 'mcp_health') {
+    addMcpServerInventoryAttributes(attributes, result.servers, { pinnedRequired: true, state: true });
+    if (!Array.isArray(result.servers)) {
+      putNonNegativeInteger(attributes, 'extensions.connectedCount', result.connected);
+      putNonNegativeInteger(attributes, 'extensions.enabledCount', result.enabled);
+    }
+    return;
+  }
+  if (operation === 'mcp_hub') {
+    addMcpServerInventoryAttributes(attributes, result.servers, { pinnedRequired: false, state: false });
+    putBoolean(attributes, 'extensions.flattenChildTools', result.flattenChildTools);
+    putBoolean(attributes, 'extensions.repoDataStored', result.credentialsStoredInRepository);
+    putBoolean(attributes, 'extensions.policyUnchanged', result.authorizationUnchanged);
+    return;
+  }
+  if (operation === 'mcp_describe') {
+    putBoolean(attributes, 'extensions.enabled', result.enabled);
+    putBoolean(attributes, 'extensions.connected', result.connected);
+    putArrayCount(attributes, 'extensions.toolCount', result.tools);
+    const provenance = isRecord(result.provenance) ? result.provenance : undefined;
+    if (provenance !== undefined) {
+      putAllowedEnum(attributes, 'extensions.trustTier', provenance.trustTier, EXTENSION_TRUST_TIERS);
+      putBoolean(attributes, 'extensions.provenancePresent', hasNonEmptyText(provenance.source));
+      const drift = isRecord(provenance.drift) ? provenance.drift : undefined;
+      if (drift !== undefined) {
+        putBoolean(attributes, 'extensions.driftDetected', drift.detected);
+        putArrayCount(attributes, 'extensions.driftReasonCount', drift.reasons);
+      }
+    }
+    return;
+  }
+  if (operation === 'mcp_resources') {
+    if (Array.isArray(result.servers)) {
+      let resourceCount = 0;
+      let connectedCount = 0;
+      let unknownStatusCount = 0;
+      for (const item of result.servers) {
+        if (!isRecord(item)) continue;
+        if (Array.isArray(item.resources)) resourceCount += item.resources.length;
+        if (item.connected === true) connectedCount += 1;
+        if (item.status === 'unknown') unknownStatusCount += 1;
+      }
+      attributes['extensions.serverCount'] = result.servers.length;
+      attributes['extensions.resourceCount'] = resourceCount;
+      attributes['extensions.connectedCount'] = connectedCount;
+      attributes['extensions.unknownStatusCount'] = unknownStatusCount;
+      return;
+    }
+    putBoolean(attributes, 'extensions.enabled', result.enabled);
+    putBoolean(attributes, 'extensions.connected', result.connected);
+    putArrayCount(attributes, 'extensions.resourceCount', result.resources);
+    return;
+  }
+  if (operation === 'plugin_list') {
+    putArrayCount(attributes, 'extensions.pluginCount', result.plugins);
+    putNonNegativeInteger(attributes, 'extensions.enabledPluginCount', countArrayTrue(result.plugins, 'enabled'));
+    return;
+  }
+  if (operation === 'hook_list') {
+    putArrayCount(attributes, 'extensions.hookCount', result.hooks);
+    putArrayCount(attributes, 'extensions.lifecycleEventCount', result.lifecycleEvents);
+    return;
+  }
+  if (operation === 'recipe_list' || operation === 'recipe_catalog') {
+    putArrayCount(attributes, 'extensions.recipeCount', result.recipes);
+    putNonNegativeInteger(attributes, 'extensions.optionalRecipeCount', countArrayTrue(result.recipes, 'optional'));
+    return;
+  }
+  if (operation === 'recipe_describe') {
+    putArrayCount(attributes, 'extensions.stepCount', result.steps);
+    putBoolean(attributes, 'extensions.optional', result.optional);
+  }
+}
+
+export function recordExtensionCatalogOperationTrace(options: RecordExtensionCatalogOperationTraceOptions): void {
+  const operation = EXTENSION_CATALOG_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'extensions.observation': 'tool_operation',
+    'extensions.tool': options.toolName,
+    'extensions.operation': operation,
+    'extensions.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'extensions.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'extensions.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addExtensionCatalogResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

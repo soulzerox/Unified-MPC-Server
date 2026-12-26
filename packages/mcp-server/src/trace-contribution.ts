@@ -3089,3 +3089,169 @@ export function recordSearchOperationTrace(options: RecordSearchOperationTraceOp
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const CODE_INTELLIGENCE_OPERATION_TOOLS = new Map<string, string>([
+  ['code_query', 'query'],
+  ['code_impact', 'impact'],
+  ['code_index', 'index'],
+  ['code_review_evidence', 'review_evidence'],
+]);
+const CODE_INTELLIGENCE_QUERY_KINDS = new Set([
+  'symbols',
+  'summary',
+  'callers',
+  'references',
+  'heritage',
+  'dependents',
+  'imports',
+  'callees',
+  'skeleton',
+]);
+const CODE_INTELLIGENCE_IMPACT_BASES = new Set(['imports-only']);
+
+/**
+ * Bounded code-intelligence structural store tool trace observation (#136).
+ *
+ * Records only allowlisted operation/query/basis enums, booleans and scalar
+ * counts. Refs, commit/ref/generation ids, paths, symbol names, language names,
+ * specifiers, call sites, error text and raw result fields never enter trace
+ * attributes. Projection failures are swallowed so tracing never blocks code
+ * intelligence work.
+ */
+export interface RecordCodeIntelligenceOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function addCodeIntelligenceChangeSetAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  changeSet: unknown,
+): void {
+  if (!isRecord(changeSet)) return;
+  putArrayCount(attributes, 'codeIntelligence.changedPaths', changeSet.changes);
+  putBoolean(attributes, 'codeIntelligence.changeSetTruncated', changeSet.truncated);
+}
+
+function addCodeIntelligenceQueryAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'codeIntelligence.queryKind', result.query, CODE_INTELLIGENCE_QUERY_KINDS);
+  putBoolean(attributes, 'codeIntelligence.truncated', result.truncated);
+  putNonNegativeInteger(attributes, 'codeIntelligence.fileCount', result.fileCount);
+  putNonNegativeInteger(attributes, 'codeIntelligence.symbolCount', result.symbolCount);
+  putNonNegativeInteger(attributes, 'codeIntelligence.unparsedCount', preferredCount(result.unparsedCount, result.unparsedPaths));
+  putBoolean(attributes, 'codeIntelligence.unparsedTruncated', result.unparsedTruncated);
+  putArrayCount(attributes, 'codeIntelligence.languageCount', result.languages);
+  putNonNegativeInteger(attributes, 'codeIntelligence.unrecordedCount', preferredCount(undefined, result.unrecordedPaths));
+  putBoolean(attributes, 'codeIntelligence.unrecordedTruncated', result.unrecordedTruncated);
+  putNonNegativeInteger(attributes, 'codeIntelligence.unresolvedCount', preferredCount(undefined, result.unresolvedPaths));
+  putBoolean(attributes, 'codeIntelligence.unresolvedTruncated', result.unresolvedTruncated);
+  const items = result.query === 'symbols'
+    ? result.symbols
+    : result.query === 'callers'
+      ? result.calls
+      : result.query === 'references'
+        ? result.references
+        : result.query === 'heritage'
+          ? result.heritage
+          : result.query === 'dependents'
+            ? result.dependents
+            : result.query === 'imports'
+              ? result.imports
+              : result.query === 'callees'
+                ? result.callees
+                : result.query === 'skeleton'
+                  ? result.symbols
+                  : undefined;
+  putArrayCount(attributes, 'codeIntelligence.itemCount', items);
+  if (result.query === 'imports') {
+    putBoolean(attributes, 'codeIntelligence.importsPresent', result.importsPresent);
+  }
+  if (result.query === 'skeleton') {
+    putBoolean(attributes, 'codeIntelligence.skeletonPresent', result.skeletonPresent);
+  }
+  if (result.query === 'callees') {
+    putBoolean(attributes, 'codeIntelligence.callsRecorded', result.callsRecorded);
+    putBoolean(attributes, 'codeIntelligence.calleesPresent', result.calleesPresent);
+  }
+}
+
+function addCodeIntelligenceResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  if (operation === 'query') {
+    addCodeIntelligenceQueryAttributes(attributes, result);
+    return;
+  }
+  if (operation === 'index') {
+    attributes['codeIntelligence.generationPresent'] = hasNonEmptyText(result.generationId);
+    putNonNegativeInteger(attributes, 'codeIntelligence.fileCount', result.fileCount);
+    putArrayCount(attributes, 'codeIntelligence.skippedCount', result.skippedPaths);
+    putBoolean(attributes, 'codeIntelligence.skippedTruncated', result.skippedTruncated);
+    return;
+  }
+  if (operation === 'impact') {
+    addCodeIntelligenceChangeSetAttributes(attributes, result.changeSet);
+    const impact = isRecord(result.impact) ? result.impact : undefined;
+    if (impact === undefined) return;
+    putAllowedEnum(attributes, 'codeIntelligence.impactBasis', impact.basis, CODE_INTELLIGENCE_IMPACT_BASES);
+    putArrayCount(attributes, 'codeIntelligence.targetCount', impact.targets);
+    putNonNegativeInteger(attributes, 'codeIntelligence.missingCount', preferredCount(undefined, impact.missingPaths));
+    putBoolean(attributes, 'codeIntelligence.impactTruncated', impact.truncated);
+    putNonNegativeInteger(attributes, 'codeIntelligence.unparsedCount', preferredCount(undefined, impact.unparsedPaths));
+    putBoolean(attributes, 'codeIntelligence.unparsedTruncated', impact.unparsedTruncated);
+    return;
+  }
+  if (operation === 'review_evidence') {
+    addCodeIntelligenceChangeSetAttributes(attributes, result.changeSet);
+    const evidence = isRecord(result.evidence) ? result.evidence : undefined;
+    if (evidence === undefined) return;
+    putArrayCount(attributes, 'codeIntelligence.targetCount', evidence.targets);
+    putBoolean(attributes, 'codeIntelligence.evidenceTruncated', evidence.truncated);
+    putNonNegativeInteger(attributes, 'codeIntelligence.missingCount', preferredCount(undefined, evidence.missingPaths));
+    putBoolean(attributes, 'codeIntelligence.missingTruncated', evidence.missingTruncated);
+    putNonNegativeInteger(attributes, 'codeIntelligence.unparsedCount', preferredCount(undefined, evidence.unparsedPaths));
+    putBoolean(attributes, 'codeIntelligence.unparsedTruncated', evidence.unparsedTruncated);
+    putNonNegativeInteger(
+      attributes,
+      'codeIntelligence.callsUnrecordedCount',
+      preferredCount(undefined, evidence.callsUnrecordedPaths),
+    );
+    putBoolean(attributes, 'codeIntelligence.callsUnrecordedTruncated', evidence.callsUnrecordedTruncated);
+  }
+}
+
+export function recordCodeIntelligenceOperationTrace(options: RecordCodeIntelligenceOperationTraceOptions): void {
+  const operation = CODE_INTELLIGENCE_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'codeIntelligence.observation': 'tool_operation',
+    'codeIntelligence.tool': options.toolName,
+    'codeIntelligence.operation': operation,
+    'codeIntelligence.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'codeIntelligence.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'codeIntelligence.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addCodeIntelligenceResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

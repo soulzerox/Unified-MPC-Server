@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -10849,6 +10849,404 @@ describe('core dispatch and bridge tool trace observations (#136)', () => {
       'RAW_CHILD_ARGUMENT_SHOULD_NOT_LEAK',
       'RAW_BATCH_CALL_ID_SHOULD_NOT_LEAK',
       'RAW_BATCH_URL_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+});
+
+describe('capability tool operation trace observations (#136)', () => {
+  const capabilityTools = [
+    'accessibility',
+    'audio',
+    'clipboard',
+    'computer_use',
+    'dom_cdp',
+    'file_dialog',
+    'health',
+    'input_event',
+    'notification',
+    'office',
+    'scheduler',
+    'screen_record',
+    'system_info',
+    'ui_target_action',
+    'vision',
+    'vision_annotated_capture',
+    'window',
+    'wsl_exec',
+    'wsl_fs',
+  ] as const;
+
+  it('records bounded capability tool metrics without raw fields', () => {
+    const traceProjection = projection(32);
+    const results: Record<string, unknown> = {
+      'clipboard': {
+        text: 'RAW_CLIPBOARD_TEXT_SHOULD_NOT_LEAK',
+        matched: true,
+      },
+      'dom_cdp': {
+        tabs: [{ id: 'RAW_TAB_ID_SHOULD_NOT_LEAK', title: 'RAW_TAB_TITLE_SHOULD_NOT_LEAK' }],
+        url: 'RAW_URL_SHOULD_NOT_LEAK',
+        ready: true,
+      },
+      'health': {
+        available: true,
+        readinessReason: 'RAW_READINESS_SHOULD_NOT_LEAK',
+        capabilities: {
+          shell: { status: 'RAW_CAPABILITY_STATUS_SHOULD_NOT_LEAK' },
+          filesystem: { status: 'raw' },
+        },
+      },
+      'scheduler': {
+        tasks: [{ name: 'RAW_TASK_NAME_SHOULD_NOT_LEAK' }],
+        timed_out: false,
+      },
+      'vision': {
+        dry_run: true,
+        local: true,
+        timedOut: false,
+        marks: [1, 2],
+        elements: [1, 2, 3],
+        displays: [1],
+        devices: [1],
+        items: [1],
+        results: [1],
+        events: [1],
+        processes: [1],
+        steps: [1, 2],
+        tabs: [1],
+        windows: [1, 2],
+        paths: ['RAW_PATH_1_SHOULD_NOT_LEAK', 'RAW_PATH_2_SHOULD_NOT_LEAK'],
+        content: 'RAW_CONTENT_SHOULD_NOT_LEAK',
+        error: 'RAW_ERROR_SHOULD_NOT_LEAK',
+      },
+      'wsl_exec': {
+        is_directory: true,
+        isDirectory: false,
+        exists: true,
+        stdout: 'RAW_STDOUT_SHOULD_NOT_LEAK',
+      },
+      'wsl_fs': {
+        exists: false,
+        isDirectory: true,
+        path: 'RAW_WSL_PATH_SHOULD_NOT_LEAK',
+      },
+    };
+    for (const toolName of capabilityTools) {
+      recordCapabilityOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-capability',
+        executionGeneration: 2,
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 11,
+        result: results[toolName] ?? { available: true },
+      });
+    }
+    recordCapabilityOperationTrace({
+      projection: traceProjection,
+      toolName: 'scheduler',
+      traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+      callId: 'call-scheduler-error',
+      workspaceId: WORKSPACE_ID,
+      isError: true,
+      resultCode: 'CAPABILITY_FAILED',
+      durationMs: 13,
+      result: {
+        tasks: [{ name: 'RAW_ERROR_TASK_SHOULD_NOT_LEAK' }],
+        warnings: ['RAW_WARNING_SHOULD_NOT_LEAK'],
+      },
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(capabilityTools.length + 1);
+    for (const toolName of capabilityTools) {
+      expect(entries.find((entry) => entry.context.toolCallId === `call-${toolName}`)?.attributes).toMatchObject({
+        'capability.observation': 'tool_operation',
+        'capability.tool': toolName,
+        'capability.operation': toolName,
+        'capability.outcome': 'ok',
+        'capability.durationMs': 11,
+      });
+    }
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-clipboard')?.attributes).toMatchObject({
+      'capability.matched': true,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-dom_cdp')?.attributes).toMatchObject({
+      'capability.tabCount': 1,
+      'capability.ready': true,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-health')?.attributes).toMatchObject({
+      'capability.available': true,
+      'capability.capabilityCount': 2,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-scheduler')?.attributes).toMatchObject({
+      'capability.taskCount': 1,
+      'capability.timedOut': false,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-vision')?.attributes).toMatchObject({
+      'capability.dryRun': true,
+      'capability.local': true,
+      'capability.timedOut': false,
+      'capability.markCount': 2,
+      'capability.elementCount': 3,
+      'capability.displayCount': 1,
+      'capability.deviceCount': 1,
+      'capability.itemCount': 1,
+      'capability.resultCount': 1,
+      'capability.eventCount': 1,
+      'capability.processCount': 1,
+      'capability.stepCount': 2,
+      'capability.tabCount': 1,
+      'capability.windowCount': 2,
+      'capability.pathCount': 2,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-wsl_exec')?.attributes).toMatchObject({
+      'capability.isDirectory': true,
+      'capability.exists': true,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-wsl_fs')?.attributes).toMatchObject({
+      'capability.exists': false,
+      'capability.isDirectory': true,
+    });
+    const errorEntry = entries.find((entry) => entry.context.toolCallId === 'call-scheduler-error');
+    expect(errorEntry?.attributes).toMatchObject({
+      'capability.outcome': 'error',
+      'capability.resultCode': 'CAPABILITY_FAILED',
+      'capability.durationMs': 13,
+    });
+    expect(errorEntry?.attributes).not.toHaveProperty('capability.taskCount');
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_CLIPBOARD_TEXT_SHOULD_NOT_LEAK',
+      'RAW_TAB_ID_SHOULD_NOT_LEAK',
+      'RAW_TAB_TITLE_SHOULD_NOT_LEAK',
+      'RAW_URL_SHOULD_NOT_LEAK',
+      'RAW_READINESS_SHOULD_NOT_LEAK',
+      'RAW_CAPABILITY_STATUS_SHOULD_NOT_LEAK',
+      'RAW_TASK_NAME_SHOULD_NOT_LEAK',
+      'RAW_PATH_1_SHOULD_NOT_LEAK',
+      'RAW_PATH_2_SHOULD_NOT_LEAK',
+      'RAW_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_ERROR_SHOULD_NOT_LEAK',
+      'RAW_STDOUT_SHOULD_NOT_LEAK',
+      'RAW_WSL_PATH_SHOULD_NOT_LEAK',
+      'RAW_ERROR_TASK_SHOULD_NOT_LEAK',
+      'RAW_WARNING_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed traces, unrelated tools, invalid shapes and projection failures', () => {
+    const traceProjection = projection();
+    recordCapabilityOperationTrace({
+      projection: traceProjection,
+      toolName: 'window',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { available: true },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordCapabilityOperationTrace({
+      projection: traceProjection,
+      toolName: 'shell',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'wrong-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { available: true },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordCapabilityOperationTrace({
+      projection: traceProjection,
+      toolName: 'window',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        dry_run: 'yes',
+        available: 1,
+        ready: null,
+        local: 'true',
+        timed_out: 0,
+        matched: 'RAW_MATCHED_SHOULD_NOT_LEAK',
+        exists: {},
+        is_directory: 1,
+        tasks: 'RAW_TASKS_SHOULD_NOT_LEAK',
+        tabs: -1,
+        steps: { length: 2 },
+        windows: null,
+        marks: 1.5,
+        paths: true,
+        items: 1,
+        results: 'RAW_RESULTS_SHOULD_NOT_LEAK',
+        events: 2,
+        processes: {},
+        displays: null,
+        devices: false,
+        elements: 'RAW_ELEMENTS_SHOULD_NOT_LEAK',
+        capabilities: ['RAW_CAPABILITY_SHOULD_NOT_LEAK'],
+      },
+    });
+    recordCapabilityOperationTrace({
+      projection: traceProjection,
+      toolName: 'wsl_fs',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'non-record',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: 'RAW_STRING_SHOULD_NOT_LEAK',
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(2);
+    const malformed = entries.find((entry) => entry.context.toolCallId === 'malformed')?.attributes;
+    expect(malformed).toMatchObject({
+      'capability.observation': 'tool_operation',
+      'capability.tool': 'window',
+      'capability.operation': 'window',
+      'capability.outcome': 'ok',
+      'capability.durationMs': 1,
+    });
+    for (const key of [
+      'capability.dryRun',
+      'capability.available',
+      'capability.ready',
+      'capability.local',
+      'capability.timedOut',
+      'capability.matched',
+      'capability.exists',
+      'capability.isDirectory',
+      'capability.taskCount',
+      'capability.tabCount',
+      'capability.stepCount',
+      'capability.windowCount',
+      'capability.markCount',
+      'capability.pathCount',
+      'capability.itemCount',
+      'capability.resultCount',
+      'capability.eventCount',
+      'capability.processCount',
+      'capability.displayCount',
+      'capability.deviceCount',
+      'capability.elementCount',
+      'capability.capabilityCount',
+    ]) expect(malformed).not.toHaveProperty(key);
+    expect(entries.find((entry) => entry.context.toolCallId === 'non-record')?.attributes)
+      .not.toHaveProperty('capability.available');
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_MATCHED_SHOULD_NOT_LEAK',
+      'RAW_TASKS_SHOULD_NOT_LEAK',
+      'RAW_RESULTS_SHOULD_NOT_LEAK',
+      'RAW_ELEMENTS_SHOULD_NOT_LEAK',
+      'RAW_CAPABILITY_SHOULD_NOT_LEAK',
+      'RAW_STRING_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+
+    expect(() => recordCapabilityOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'window',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { available: true },
+    })).not.toThrow();
+  });
+
+  it('records bounded capability traces through the registry', async () => {
+    const traceProjection = projection(32);
+    const actor: FileActor = { clientId: 'capability-trace-test', clientName: 'capability-trace-test' };
+    const registry = new ToolRegistry({
+      capabilities: {
+        async execute(tool: string): Promise<ReturnType<typeof ok>> {
+          if (tool === 'clipboard') {
+            return ok({
+              text: 'RAW_CLIPBOARD_TEXT_SHOULD_NOT_LEAK',
+              matched: true,
+              available: true,
+            });
+          }
+          if (tool === 'window') {
+            return ok({
+              dry_run: false,
+              ready: true,
+              windows: [{ id: 'RAW_WINDOW_ID_SHOULD_NOT_LEAK' }],
+            });
+          }
+          if (tool === 'health') {
+            return ok({
+              available: true,
+              capabilities: { shell: {}, filesystem: {} },
+            });
+          }
+          return ok({
+            tasks: [{ name: 'RAW_TASK_NAME_SHOULD_NOT_LEAK' }],
+            timed_out: false,
+          });
+        },
+      } as unknown as McpApplicationServices['capabilities'],
+    } as unknown as McpApplicationServices, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: '/tmp/project' }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+
+    expect((await registry.invoke('clipboard', { action: 'get_text' }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('window', { operation: 'list' }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('health', { operation: 'check_all' }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('scheduler', { action: 'list' }, traceContext)).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['capability.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(4);
+    expect(entries.find((entry) => entry.attributes?.['capability.tool'] === 'clipboard')?.attributes).toMatchObject({
+      'capability.operation': 'clipboard',
+      'capability.outcome': 'ok',
+      'capability.matched': true,
+      'capability.available': true,
+    });
+    expect(entries.find((entry) => entry.attributes?.['capability.tool'] === 'window')?.attributes).toMatchObject({
+      'capability.operation': 'window',
+      'capability.outcome': 'ok',
+      'capability.dryRun': false,
+      'capability.ready': true,
+      'capability.windowCount': 1,
+    });
+    expect(entries.find((entry) => entry.attributes?.['capability.tool'] === 'health')?.attributes).toMatchObject({
+      'capability.operation': 'health',
+      'capability.available': true,
+      'capability.capabilityCount': 2,
+    });
+    expect(entries.find((entry) => entry.attributes?.['capability.tool'] === 'scheduler')?.attributes).toMatchObject({
+      'capability.operation': 'scheduler',
+      'capability.outcome': 'ok',
+      'capability.taskCount': 1,
+      'capability.timedOut': false,
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_CLIPBOARD_TEXT_SHOULD_NOT_LEAK',
+      'RAW_WINDOW_ID_SHOULD_NOT_LEAK',
+      'RAW_TASK_NAME_SHOULD_NOT_LEAK',
     ]) expect(serialized).not.toContain(raw);
   });
 });

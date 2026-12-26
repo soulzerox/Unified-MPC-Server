@@ -4382,3 +4382,121 @@ export function recordDispatchOperationTrace(options: RecordDispatchOperationTra
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const CAPABILITY_OPERATION_TOOLS = new Map<string, string>([
+  ['accessibility', 'accessibility'],
+  ['audio', 'audio'],
+  ['clipboard', 'clipboard'],
+  ['computer_use', 'computer_use'],
+  ['dom_cdp', 'dom_cdp'],
+  ['file_dialog', 'file_dialog'],
+  ['health', 'health'],
+  ['input_event', 'input_event'],
+  ['notification', 'notification'],
+  ['office', 'office'],
+  ['scheduler', 'scheduler'],
+  ['screen_record', 'screen_record'],
+  ['system_info', 'system_info'],
+  ['ui_target_action', 'ui_target_action'],
+  ['vision', 'vision'],
+  ['vision_annotated_capture', 'vision_annotated_capture'],
+  ['window', 'window'],
+  ['wsl_exec', 'wsl_exec'],
+  ['wsl_fs', 'wsl_fs'],
+]);
+
+const CAPABILITY_RESULT_BOOLEANS: readonly (readonly [string, readonly string[]])[] = [
+  ['capability.dryRun', ['dry_run', 'dryRun']],
+  ['capability.available', ['available']],
+  ['capability.ready', ['ready']],
+  ['capability.local', ['local']],
+  ['capability.timedOut', ['timed_out', 'timedOut']],
+  ['capability.matched', ['matched']],
+  ['capability.exists', ['exists']],
+  ['capability.isDirectory', ['is_directory', 'isDirectory']],
+];
+
+const CAPABILITY_RESULT_ARRAYS: readonly (readonly [string, string])[] = [
+  ['capability.taskCount', 'tasks'],
+  ['capability.tabCount', 'tabs'],
+  ['capability.stepCount', 'steps'],
+  ['capability.windowCount', 'windows'],
+  ['capability.markCount', 'marks'],
+  ['capability.pathCount', 'paths'],
+  ['capability.itemCount', 'items'],
+  ['capability.resultCount', 'results'],
+  ['capability.eventCount', 'events'],
+  ['capability.processCount', 'processes'],
+  ['capability.displayCount', 'displays'],
+  ['capability.deviceCount', 'devices'],
+  ['capability.elementCount', 'elements'],
+];
+
+function capabilityResultBoolean(result: Record<string, unknown>, keys: readonly string[]): unknown {
+  for (const key of keys) {
+    if (result[key] !== undefined) return result[key];
+  }
+  return undefined;
+}
+
+function addCapabilityResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  for (const [attribute, keys] of CAPABILITY_RESULT_BOOLEANS) {
+    putBoolean(attributes, attribute, capabilityResultBoolean(result, keys));
+  }
+  for (const [attribute, key] of CAPABILITY_RESULT_ARRAYS) {
+    putArrayCount(attributes, attribute, result[key]);
+  }
+  if (isRecord(result.capabilities)) {
+    attributes['capability.capabilityCount'] = Object.keys(result.capabilities).length;
+  }
+}
+
+/**
+ * Bounded capability tool trace observation (#136).
+ *
+ * Covers the host capability tools that do not already have a dedicated
+ * observation path. Records only allowlisted operation names, outcomes,
+ * counts and booleans. Tool arguments, file paths, clipboard/text content,
+ * URLs, window/element identifiers, process output, warnings, errors and raw
+ * provider payloads never enter trace attributes. Projection failures are
+ * swallowed.
+ */
+export interface RecordCapabilityOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordCapabilityOperationTrace(options: RecordCapabilityOperationTraceOptions): void {
+  const operation = CAPABILITY_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'capability.observation': 'tool_operation',
+    'capability.tool': options.toolName,
+    'capability.operation': operation,
+    'capability.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'capability.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'capability.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addCapabilityResultAttributes(attributes, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

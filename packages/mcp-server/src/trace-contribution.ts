@@ -967,6 +967,18 @@ function putArrayCount(
   if (Array.isArray(value)) attributes[key] = value.length;
 }
 
+function putTagCount(
+  attributes: Record<string, TraceAttributeValue>,
+  key: string,
+  value: unknown,
+): void {
+  if (Array.isArray(value)) {
+    attributes[key] = value.length;
+  } else if (typeof value === 'string') {
+    attributes[key] = value.split(',').filter((tag) => tag.trim().length > 0).length;
+  }
+}
+
 function preferredCount(value: unknown, fallback: unknown): unknown {
   if (typeof value === 'number') return value;
   return Array.isArray(fallback) ? fallback.length : undefined;
@@ -2892,9 +2904,8 @@ const RAG_RETRIEVAL_STATUSES = new Set([
   'not_a_constraint',
 ]);
 const RAG_VECTOR_STATES = new Set([
-  'ok',
-  'lexical_only',
-  'missing',
+  'ready',
+  'pending',
   'degraded',
   'legacy_unverified',
   'failed_retryable',
@@ -2950,7 +2961,7 @@ function addRagRetrievalResultAttributes(
   if (operation === 'record_event') {
     putAllowedEnum(attributes, 'rag.vectorState', ragResultField(result, 'vector_state', 'vectorState'), RAG_VECTOR_STATES);
     putAllowedEnum(attributes, 'rag.eventType', ragResultField(result, 'event_type', 'eventType'), RAG_EVENT_TYPES);
-    putArrayCount(attributes, 'rag.tags', ragResultField(result, 'tags'));
+    putTagCount(attributes, 'rag.tags', ragResultField(result, 'tags'));
   } else if (operation === 'pre_edit_context') {
     putAllowedEnum(
       attributes,
@@ -3010,7 +3021,7 @@ function addRagRetrievalResultAttributes(
     putBoolean(attributes, 'rag.applied', ragResultField(result, 'applied'));
   } else if (operation === 'get_event') {
     putAllowedEnum(attributes, 'rag.eventType', ragResultField(result, 'event_type', 'eventType'), RAG_EVENT_TYPES);
-    putArrayCount(attributes, 'rag.tags', ragResultField(result, 'tags'));
+    putTagCount(attributes, 'rag.tags', ragResultField(result, 'tags'));
     const resolvedAt = ragResultField(result, 'resolved_at', 'resolvedAt');
     const resolution = ragResultField(result, 'resolution');
     if (typeof resolvedAt === 'string' || resolvedAt === null || typeof resolution === 'string' || resolution === null) {

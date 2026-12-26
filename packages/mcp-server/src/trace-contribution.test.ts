@@ -4326,7 +4326,7 @@ describe('Thai-RAG retrieval and memory tool trace observations (#136)', () => {
         event_type: 'constraint',
         content: 'RAW_EVENT_BODY_SHOULD_NOT_LEAK',
         summary: 'RAW_EVENT_SUMMARY_SHOULD_NOT_LEAK',
-        tags: ['RAW_EVENT_TAG_SHOULD_NOT_LEAK', 'constraint'],
+        tags: 'RAW_EVENT_TAG_SHOULD_NOT_LEAK,constraint',
         created_at: 'RAW_CREATED_AT_SHOULD_NOT_LEAK',
         resolved_at: '2026-08-31T00:00:00.000Z',
         resolved_by: 'RAW_RESOLVER_SHOULD_NOT_LEAK',
@@ -4694,7 +4694,7 @@ describe('Thai-RAG retrieval and memory tool trace observations (#136)', () => {
                   content: 'RAW_RECORDED_BODY_SHOULD_NOT_LEAK',
                   summary: 'RAW_RECORDED_SUMMARY_SHOULD_NOT_LEAK',
                   tags: ['decision'],
-                  vector_state: 'ok',
+                  vector_state: 'ready',
                 },
               },
             });
@@ -4707,7 +4707,7 @@ describe('Thai-RAG retrieval and memory tool trace observations (#136)', () => {
               role: 'event',
               event_type: 'constraint',
               content: 'RAW_EVENT_BODY_SHOULD_NOT_LEAK',
-              tags: ['constraint'],
+              tags: 'constraint',
               resolved_at: null,
               resolved_by: null,
               resolution: null,
@@ -4758,7 +4758,7 @@ describe('Thai-RAG retrieval and memory tool trace observations (#136)', () => {
     expect(entries.find((entry) => entry.attributes?.['rag.tool'] === 'workspace_memory_record')?.attributes).toMatchObject({
       'rag.operation': 'record_event',
       'rag.status': 'ok',
-      'rag.vectorState': 'ok',
+      'rag.vectorState': 'ready',
       'rag.eventType': 'decision',
       'rag.tags': 1,
     });

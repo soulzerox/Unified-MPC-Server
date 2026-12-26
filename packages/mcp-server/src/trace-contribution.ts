@@ -2312,18 +2312,23 @@ const SESSION_RECOVERY_OPERATION_TOOLS = new Map<string, string>([
   ['session_handoff', 'handoff'],
   ['verify_incremental', 'verify'],
   ['workspace_resume', 'resume'],
+  ['session_context', 'session_context'],
+  ['session_resume', 'session_resume'],
+  ['session_checkpoint', 'session_checkpoint'],
+  ['session_history', 'session_history'],
 ]);
 const VERIFY_CACHE_STATES = new Set(['hit', 'miss']);
 const VERIFY_REUSE_STATES = new Set(['fresh', 'stale', 'not_reusable', 'unknown']);
 
 /**
- * Bounded session recovery and incremental verification tool trace observation (#136).
+ * Bounded session recovery, lifecycle and incremental verification tool trace observation (#136).
  *
  * Records only allowlisted operation names, outcomes, durations, scalar counts
  * and booleans. Prompts, tracker excerpts, paths, diffs, changed-file names,
- * cache keys, process ids/commands/errors, journal summaries, cursors and raw
- * payloads never enter trace attributes. Projection failures are swallowed so
- * tracing never blocks recovery or verification work.
+ * cache keys, process ids/commands/errors, journal summaries, cursors, session
+ * values, checkpoint summaries/id/summary content and raw payloads never enter
+ * trace attributes. Projection failures are swallowed so tracing never blocks
+ * recovery or verification work.
  */
 export interface RecordSessionOperationTraceOptions {
   readonly projection: TraceProjection;
@@ -2402,6 +2407,22 @@ function addSessionResultAttributes(
   operation: string,
   result: Record<string, unknown>,
 ): void {
+  if (operation === 'session_context' || operation === 'session_resume') {
+    if (isRecord(result.session)) attributes['session.sessionKeyCount'] = Object.keys(result.session).length;
+    if (Array.isArray(result.checkpoints)) attributes['session.checkpointCount'] = result.checkpoints.length;
+    return;
+  }
+  if (operation === 'session_checkpoint') {
+    putBoolean(attributes, 'session.checkpointIdPresent', hasNonEmptyText(result.id));
+    putBoolean(attributes, 'session.checkpointSummaryPresent', hasNonEmptyText(result.summary));
+    putBoolean(attributes, 'session.checkpointInputDigestPresent', hasNonEmptyText(result.inputDigest));
+    putBoolean(attributes, 'session.checkpointCreatedAtPresent', hasNonEmptyText(result.createdAt));
+    return;
+  }
+  if (operation === 'session_history') {
+    if (Array.isArray(result.checkpoints)) attributes['session.checkpointCount'] = result.checkpoints.length;
+    return;
+  }
   if (operation === 'handoff') {
     if (Array.isArray(result.changed_files)) attributes['session.changedFiles'] = result.changed_files.length;
     if (Array.isArray(result.git_status)) attributes['session.gitStatusEntries'] = result.git_status.length;

@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordScheduledContinuationOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -5750,6 +5750,734 @@ describe('bounded session recovery and verification tool traces (#136)', () => {
       'session.backgroundTasks': 0,
       'session.journalState': 'available',
       'session.journalEvents': 0,
+    });
+  });
+});
+
+describe('bounded scheduled continuation tool traces (#136)', () => {
+  it('records allowlisted prepare, receipt, claim, get, expedite and cancel metrics without raw content', () => {
+    const traceProjection = projection(64);
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+    ): void => {
+      recordScheduledContinuationOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}-${traceProjection.size}`,
+        workspaceId: WORKSPACE_ID,
+        executionGeneration: 3,
+        isError,
+        resultCode,
+        durationMs: 9,
+        result,
+      });
+    };
+
+    const baseSnapshot = {
+      continuationId: 'RAW_CONTINUATION_ID_SHOULD_NOT_LEAK',
+      goalId: 'RAW_SNAPSHOT_GOAL_ID_SHOULD_NOT_LEAK',
+      generation: 4,
+      sourceGoalRevision: 12,
+      status: 'scheduled',
+      occurrence: 'interval',
+      intervalMinutes: 60,
+      destination: 'current_chat',
+      executionPreference: 'cloud',
+      confirmedRunsOn: 'cloud',
+      dueAt: 'RAW_DUE_AT_SHOULD_NOT_LEAK',
+      pendingDueAt: 'RAW_PENDING_DUE_AT_SHOULD_NOT_LEAK',
+      nativeTaskId: 'RAW_NATIVE_TASK_ID_SHOULD_NOT_LEAK',
+      rescheduleReason: 'expedite:host_deadline_warning',
+      rescheduleCount: 2,
+      lastCollisionAt: 'RAW_LAST_COLLISION_SHOULD_NOT_LEAK',
+      lastRescheduledAt: 'RAW_LAST_RESCHEDULED_SHOULD_NOT_LEAK',
+      orphanProbeStartedAt: 'RAW_ORPHAN_PROBE_STARTED_SHOULD_NOT_LEAK',
+      orphanProbeLeaseGeneration: 3,
+      orphanProbeActivitySeq: 9,
+      orphanRecoveryCount: 1,
+      version: 5,
+      createdAt: 'RAW_CREATED_AT_SHOULD_NOT_LEAK',
+      updatedAt: 'RAW_UPDATED_AT_SHOULD_NOT_LEAK',
+      sourceSessionId: 'RAW_SOURCE_SESSION_ID_SHOULD_NOT_LEAK',
+      requestFingerprint: 'RAW_REQUEST_FINGERPRINT_SHOULD_NOT_LEAK',
+      lastDetail: 'RAW_LAST_DETAIL_SHOULD_NOT_LEAK',
+    };
+
+    record('prepare_scheduled_continuation', {
+      outcome: 'prepared',
+      watchdogAction: 'create',
+      nextRequiredAction: 'create_native_recurring_task_and_record_receipt_before_yield',
+      handoffReady: false,
+      nativeTaskConfirmationRequired: true,
+      currentRunMayContinue: true,
+      handoffDeadlineAt: null,
+      scheduleRequest: {
+        prompt: 'RAW_SCHEDULE_PROMPT_SHOULD_NOT_LEAK',
+        schedule: 'RAW_SCHEDULE_VEVENT_SHOULD_NOT_LEAK',
+        name: 'RAW_SCHEDULE_NAME_SHOULD_NOT_LEAK',
+      },
+      taskUpdateRequest: {
+        prompt: 'RAW_UPDATE_PROMPT_SHOULD_NOT_LEAK',
+      },
+      continuation: baseSnapshot,
+      goal: { status: 'active', objective: 'RAW_GOAL_OBJECTIVE_SHOULD_NOT_LEAK' },
+    });
+    record('record_scheduled_continuation_receipt', {
+      continuationId: 'RAW_RECEIPT_CONTINUATION_ID_SHOULD_NOT_LEAK',
+      status: 'cancelled',
+      occurrence: 'once',
+      executionPreference: 'auto',
+      confirmedRunsOn: 'unverified',
+      rescheduleCount: 0,
+      orphanRecoveryCount: 0,
+      version: 9,
+      generation: 1,
+      detail: 'RAW_RECEIPT_DETAIL_SHOULD_NOT_LEAK',
+    });
+    record('claim_scheduled_continuation', {
+      outcome: 'admission_required',
+      acquisition: 'orphan_recovered',
+      reason: 'native_task_unconfirmed',
+      nextRequiredAction: 'retry_goal_workspace_admission_with_current_lease',
+      currentWakeMayReturn: false,
+      handoffReady: false,
+      admissionRequired: true,
+      admissionError: {
+        code: 'RAW_ADMISSION_CODE_SHOULD_NOT_LEAK',
+        message: 'RAW_ADMISSION_MESSAGE_SHOULD_NOT_LEAK',
+      },
+      retryAfterSeconds: 30,
+      leaseGeneration: 7,
+      admissionGeneration: 2,
+      runKey: 'RAW_RUN_KEY_SHOULD_NOT_LEAK',
+      leaseToken: 'RAW_LEASE_TOKEN_SHOULD_NOT_LEAK',
+      scheduleRequest: { prompt: 'RAW_CLAIM_SCHEDULE_PROMPT_SHOULD_NOT_LEAK' },
+      taskUpdateRequest: { prompt: 'RAW_CLAIM_UPDATE_PROMPT_SHOULD_NOT_LEAK' },
+      successor: {
+        continuationId: 'RAW_SUCCESSOR_ID_SHOULD_NOT_LEAK',
+        status: 'prepared',
+        nativeTaskId: 'RAW_SUCCESSOR_NATIVE_ID_SHOULD_NOT_LEAK',
+      },
+      continuation: baseSnapshot,
+      goal: { status: 'blocked', objective: 'RAW_CLAIM_GOAL_OBJECTIVE_SHOULD_NOT_LEAK' },
+    });
+    record('get_scheduled_continuation', {
+      continuationId: 'RAW_GET_CONTINUATION_ID_SHOULD_NOT_LEAK',
+      status: 'cancel_required',
+      occurrence: 'once',
+      executionPreference: 'local',
+      confirmedRunsOn: 'local',
+      rescheduleReason: 'collision',
+      intervalMinutes: 60,
+      rescheduleCount: 1,
+      orphanRecoveryCount: 0,
+      generation: 2,
+      version: 3,
+      nativeTaskId: 'RAW_GET_NATIVE_TASK_ID_SHOULD_NOT_LEAK',
+      pendingDueAt: undefined,
+      lastCollisionAt: '',
+      lastRescheduledAt: undefined,
+      orphanProbeStartedAt: undefined,
+    });
+    record('expedite_scheduled_continuation', {
+      outcome: 'update_required',
+      continuation: {
+        continuationId: 'RAW_EXPEDITE_CONTINUATION_ID_SHOULD_NOT_LEAK',
+        status: 'reschedule_required',
+        occurrence: 'once',
+        executionPreference: 'cloud',
+        confirmedRunsOn: 'cloud',
+        rescheduleCount: 0,
+        orphanRecoveryCount: 0,
+        generation: 5,
+        version: 6,
+      },
+      handoffDeadlineAt: 'RAW_EXPEDITE_DEADLINE_SHOULD_NOT_LEAK',
+      taskUpdateRequest: { schedule: 'RAW_EXPEDITE_SCHEDULE_SHOULD_NOT_LEAK' },
+    });
+    record('cancel_scheduled_continuation', {
+      outcome: 'cleanup_required',
+      continuation: baseSnapshot,
+      cancellation: {
+        action: 'make_native_task_non_runnable',
+        continuationId: 'RAW_CANCEL_CONTINUATION_ID_SHOULD_NOT_LEAK',
+        nativeTaskId: 'RAW_CANCEL_NATIVE_TASK_ID_SHOULD_NOT_LEAK',
+        provider: 'chatgpt_scheduled_task',
+        expectedContinuationVersion: 5,
+        receiptRequired: true,
+        requiredEffect: 'non_runnable',
+        reason: 'live_task_confirmed',
+      },
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(6);
+    expect(entries[0]?.context).toMatchObject({
+      traceId: TRACE_ID,
+      parentSpanId: PARENT_SPAN_ID,
+      workspaceId: WORKSPACE_ID,
+      executionGeneration: 3,
+    });
+    expect(entries[0]?.attributes).toMatchObject({
+      'scheduledContinuation.observation': 'tool_operation',
+      'scheduledContinuation.tool': 'prepare_scheduled_continuation',
+      'scheduledContinuation.operation': 'prepare',
+      'scheduledContinuation.outcome': 'ok',
+      'scheduledContinuation.durationMs': 9,
+      'scheduledContinuation.resultOutcome': 'prepared',
+      'scheduledContinuation.watchdogAction': 'create',
+      'scheduledContinuation.nextRequiredAction': 'create_native_recurring_task_and_record_receipt_before_yield',
+      'scheduledContinuation.handoffReady': false,
+      'scheduledContinuation.nativeTaskConfirmationRequired': true,
+      'scheduledContinuation.currentRunMayContinue': true,
+      'scheduledContinuation.handoffDeadlinePresent': false,
+      'scheduledContinuation.scheduleRequestPresent': true,
+      'scheduledContinuation.taskUpdateRequestPresent': true,
+      'scheduledContinuation.continuationPresent': true,
+      'scheduledContinuation.status': 'scheduled',
+      'scheduledContinuation.occurrence': 'interval',
+      'scheduledContinuation.executionPreference': 'cloud',
+      'scheduledContinuation.confirmedRunsOn': 'cloud',
+      'scheduledContinuation.rescheduleReason': 'expedite:host_deadline_warning',
+      'scheduledContinuation.rescheduleCount': 2,
+      'scheduledContinuation.orphanRecoveryCount': 1,
+      'scheduledContinuation.version': 5,
+      'scheduledContinuation.nativeTaskIdPresent': true,
+      'scheduledContinuation.pendingDueAtPresent': true,
+      'goal.state': 'active',
+    });
+    expect(entries[1]?.attributes).toMatchObject({
+      'scheduledContinuation.tool': 'record_scheduled_continuation_receipt',
+      'scheduledContinuation.operation': 'record_receipt',
+      'scheduledContinuation.continuationPresent': true,
+      'scheduledContinuation.status': 'cancelled',
+      'scheduledContinuation.occurrence': 'once',
+      'scheduledContinuation.executionPreference': 'auto',
+      'scheduledContinuation.confirmedRunsOn': 'unverified',
+      'scheduledContinuation.rescheduleCount': 0,
+      'scheduledContinuation.orphanRecoveryCount': 0,
+      'scheduledContinuation.version': 9,
+      'scheduledContinuation.nativeTaskIdPresent': false,
+      'scheduledContinuation.pendingDueAtPresent': false,
+    });
+    expect(entries[2]?.attributes).toMatchObject({
+      'scheduledContinuation.tool': 'claim_scheduled_continuation',
+      'scheduledContinuation.operation': 'claim',
+      'scheduledContinuation.resultOutcome': 'admission_required',
+      'scheduledContinuation.acquisition': 'orphan_recovered',
+      'scheduledContinuation.reason': 'native_task_unconfirmed',
+      'scheduledContinuation.nextRequiredAction': 'retry_goal_workspace_admission_with_current_lease',
+      'scheduledContinuation.currentWakeMayReturn': false,
+      'scheduledContinuation.handoffReady': false,
+      'scheduledContinuation.admissionRequired': true,
+      'scheduledContinuation.retryAfterSeconds': 30,
+      'scheduledContinuation.leaseGeneration': 7,
+      'scheduledContinuation.admissionGeneration': 2,
+      'scheduledContinuation.scheduleRequestPresent': true,
+      'scheduledContinuation.taskUpdateRequestPresent': true,
+      'scheduledContinuation.successorPresent': true,
+      'scheduledContinuation.successorStatus': 'prepared',
+      'scheduledContinuation.status': 'scheduled',
+      'goal.state': 'blocked',
+    });
+    expect(entries[3]?.attributes).toMatchObject({
+      'scheduledContinuation.tool': 'get_scheduled_continuation',
+      'scheduledContinuation.operation': 'get',
+      'scheduledContinuation.continuationPresent': true,
+      'scheduledContinuation.status': 'cancel_required',
+      'scheduledContinuation.occurrence': 'once',
+      'scheduledContinuation.executionPreference': 'local',
+      'scheduledContinuation.confirmedRunsOn': 'local',
+      'scheduledContinuation.rescheduleReason': 'collision',
+      'scheduledContinuation.rescheduleCount': 1,
+      'scheduledContinuation.orphanRecoveryCount': 0,
+      'scheduledContinuation.version': 3,
+      'scheduledContinuation.nativeTaskIdPresent': true,
+      'scheduledContinuation.pendingDueAtPresent': false,
+    });
+    expect(entries[4]?.attributes).toMatchObject({
+      'scheduledContinuation.tool': 'expedite_scheduled_continuation',
+      'scheduledContinuation.operation': 'expedite',
+      'scheduledContinuation.resultOutcome': 'update_required',
+      'scheduledContinuation.continuationPresent': true,
+      'scheduledContinuation.status': 'reschedule_required',
+      'scheduledContinuation.handoffDeadlinePresent': true,
+      'scheduledContinuation.taskUpdateRequestPresent': true,
+    });
+    expect(entries[5]?.attributes).toMatchObject({
+      'scheduledContinuation.tool': 'cancel_scheduled_continuation',
+      'scheduledContinuation.operation': 'cancel',
+      'scheduledContinuation.resultOutcome': 'cleanup_required',
+      'scheduledContinuation.continuationPresent': true,
+      'scheduledContinuation.cancellationPresent': true,
+      'scheduledContinuation.cancellationAction': 'make_native_task_non_runnable',
+      'scheduledContinuation.cancellationReason': 'live_task_confirmed',
+      'scheduledContinuation.cancellationReceiptRequired': true,
+      'scheduledContinuation.cancellationRequiredEffect': 'non_runnable',
+      'scheduledContinuation.cancellationNativeTaskIdPresent': true,
+    });
+
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_CONTINUATION_ID_SHOULD_NOT_LEAK',
+      'RAW_SNAPSHOT_GOAL_ID_SHOULD_NOT_LEAK',
+      'RAW_DUE_AT_SHOULD_NOT_LEAK',
+      'RAW_PENDING_DUE_AT_SHOULD_NOT_LEAK',
+      'RAW_NATIVE_TASK_ID_SHOULD_NOT_LEAK',
+      'RAW_LAST_COLLISION_SHOULD_NOT_LEAK',
+      'RAW_LAST_RESCHEDULED_SHOULD_NOT_LEAK',
+      'RAW_ORPHAN_PROBE_STARTED_SHOULD_NOT_LEAK',
+      'RAW_CREATED_AT_SHOULD_NOT_LEAK',
+      'RAW_UPDATED_AT_SHOULD_NOT_LEAK',
+      'RAW_SOURCE_SESSION_ID_SHOULD_NOT_LEAK',
+      'RAW_REQUEST_FINGERPRINT_SHOULD_NOT_LEAK',
+      'RAW_LAST_DETAIL_SHOULD_NOT_LEAK',
+      'RAW_SCHEDULE_PROMPT_SHOULD_NOT_LEAK',
+      'RAW_SCHEDULE_VEVENT_SHOULD_NOT_LEAK',
+      'RAW_SCHEDULE_NAME_SHOULD_NOT_LEAK',
+      'RAW_UPDATE_PROMPT_SHOULD_NOT_LEAK',
+      'RAW_GOAL_OBJECTIVE_SHOULD_NOT_LEAK',
+      'RAW_RECEIPT_CONTINUATION_ID_SHOULD_NOT_LEAK',
+      'RAW_RECEIPT_DETAIL_SHOULD_NOT_LEAK',
+      'RAW_ADMISSION_CODE_SHOULD_NOT_LEAK',
+      'RAW_ADMISSION_MESSAGE_SHOULD_NOT_LEAK',
+      'RAW_RUN_KEY_SHOULD_NOT_LEAK',
+      'RAW_LEASE_TOKEN_SHOULD_NOT_LEAK',
+      'RAW_CLAIM_SCHEDULE_PROMPT_SHOULD_NOT_LEAK',
+      'RAW_CLAIM_UPDATE_PROMPT_SHOULD_NOT_LEAK',
+      'RAW_SUCCESSOR_ID_SHOULD_NOT_LEAK',
+      'RAW_SUCCESSOR_NATIVE_ID_SHOULD_NOT_LEAK',
+      'RAW_CLAIM_GOAL_OBJECTIVE_SHOULD_NOT_LEAK',
+      'RAW_GET_CONTINUATION_ID_SHOULD_NOT_LEAK',
+      'RAW_GET_NATIVE_TASK_ID_SHOULD_NOT_LEAK',
+      'RAW_EXPEDITE_CONTINUATION_ID_SHOULD_NOT_LEAK',
+      'RAW_EXPEDITE_DEADLINE_SHOULD_NOT_LEAK',
+      'RAW_EXPEDITE_SCHEDULE_SHOULD_NOT_LEAK',
+      'RAW_CANCEL_CONTINUATION_ID_SHOULD_NOT_LEAK',
+      'RAW_CANCEL_NATIVE_TASK_ID_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('drops unsafe enums, wrong result shapes and error payloads', () => {
+    const traceProjection = projection(32);
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+    ): void => {
+      recordScheduledContinuationOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}-${traceProjection.size}`,
+        isError,
+        resultCode,
+        durationMs: 5,
+        result,
+      });
+    };
+
+    record('prepare_scheduled_continuation', {
+      outcome: 'RAW_PREPARE_OUTCOME_ENUM_SHOULD_NOT_LEAK',
+      watchdogAction: 'RAW_WATCHDOG_ACTION_SHOULD_NOT_LEAK',
+      nextRequiredAction: 'RAW_NEXT_ACTION_SHOULD_NOT_LEAK',
+      handoffReady: 'RAW_HANDOFF_READY_SHOULD_NOT_LEAK',
+      nativeTaskConfirmationRequired: 'RAW_NATIVE_CONFIRMATION_SHOULD_NOT_LEAK',
+      currentRunMayContinue: 'RAW_CURRENT_MAY_CONTINUE_SHOULD_NOT_LEAK',
+      handoffDeadlineAt: 123,
+      scheduleRequest: 'RAW_SCHEDULE_REQUEST_SHAPE_SHOULD_NOT_LEAK',
+      taskUpdateRequest: 42,
+      continuation: 'RAW_CONTINUATION_SHAPE_SHOULD_NOT_LEAK',
+      goal: 'RAW_GOAL_SHAPE_SHOULD_NOT_LEAK',
+    });
+    record('record_scheduled_continuation_receipt', {
+      status: 'RAW_RECEIPT_STATUS_SHOULD_NOT_LEAK',
+      occurrence: 'RAW_RECEIPT_OCCURRENCE_SHOULD_NOT_LEAK',
+      executionPreference: 'RAW_RECEIPT_PREFERENCE_SHOULD_NOT_LEAK',
+      confirmedRunsOn: 'RAW_RECEIPT_RUNS_ON_SHOULD_NOT_LEAK',
+      rescheduleReason: 'RAW_RECEIPT_REASON_SHOULD_NOT_LEAK',
+      intervalMinutes: -1,
+      rescheduleCount: -2,
+      orphanRecoveryCount: 'RAW_RECEIPT_RECOVERY_SHOULD_NOT_LEAK',
+      generation: -1,
+      version: 'RAW_RECEIPT_VERSION_SHOULD_NOT_LEAK',
+      nativeTaskId: 123,
+      pendingDueAt: {},
+      lastCollisionAt: [],
+      lastRescheduledAt: false,
+      orphanProbeStartedAt: 9,
+    });
+    record('claim_scheduled_continuation', {
+      outcome: 'RAW_CLAIM_OUTCOME_SHOULD_NOT_LEAK',
+      acquisition: 'RAW_ACQUISITION_SHOULD_NOT_LEAK',
+      reason: 'RAW_CLAIM_REASON_SHOULD_NOT_LEAK',
+      nextRequiredAction: 'RAW_CLAIM_NEXT_ACTION_SHOULD_NOT_LEAK',
+      currentWakeMayReturn: 'RAW_MAY_RETURN_SHOULD_NOT_LEAK',
+      handoffReady: 1,
+      admissionRequired: 'RAW_ADMISSION_REQUIRED_SHOULD_NOT_LEAK',
+      admissionError: 'RAW_ADMISSION_ERROR_SHOULD_NOT_LEAK',
+      retryAfterSeconds: -1,
+      leaseGeneration: 'RAW_LEASE_GENERATION_SHOULD_NOT_LEAK',
+      admissionGeneration: -1,
+      runKey: 42,
+      scheduleRequest: 'RAW_CLAIM_SCHEDULE_SHOULD_NOT_LEAK',
+      taskUpdateRequest: [],
+      successor: 'RAW_CLAIM_SUCCESSOR_SHOULD_NOT_LEAK',
+      continuation: 'RAW_CLAIM_CONTINUATION_SHOULD_NOT_LEAK',
+      goal: { status: 'RAW_GOAL_STATUS_SHOULD_NOT_LEAK', objective: 'RAW_GOAL_OBJECTIVE_SHOULD_NOT_LEAK' },
+    });
+    record('expedite_scheduled_continuation', {
+      outcome: 'RAW_EXPEDITE_OUTCOME_SHOULD_NOT_LEAK',
+      reason: 'RAW_EXPEDITE_REASON_SHOULD_NOT_LEAK',
+      handoffDeadlineAt: 12,
+      taskUpdateRequest: 'RAW_EXPEDITE_UPDATE_SHAPE_SHOULD_NOT_LEAK',
+      continuation: null,
+    });
+    record('cancel_scheduled_continuation', {
+      outcome: 'RAW_CANCEL_OUTCOME_SHOULD_NOT_LEAK',
+      continuation: 'RAW_CANCEL_CONTINUATION_SHAPE_SHOULD_NOT_LEAK',
+      cancellation: 'RAW_CANCEL_INSTRUCTION_SHAPE_SHOULD_NOT_LEAK',
+    });
+    record('cancel_scheduled_continuation', {
+      outcome: 'RAW_ERROR_RESULT_OUTCOME_SHOULD_NOT_LEAK',
+      continuation: {
+        status: 'RAW_ERROR_CONTINUATION_STATUS_SHOULD_NOT_LEAK',
+        nativeTaskId: 'RAW_ERROR_NATIVE_TASK_ID_SHOULD_NOT_LEAK',
+      },
+      cancellation: {
+        action: 'RAW_ERROR_ACTION_SHOULD_NOT_LEAK',
+        reason: 'RAW_ERROR_REASON_SHOULD_NOT_LEAK',
+        nativeTaskId: 'RAW_ERROR_CANCEL_NATIVE_TASK_ID_SHOULD_NOT_LEAK',
+      },
+    }, true, 'PROCESS_TIMEOUT');
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(6);
+    const prepare = entries.find((entry) => entry.attributes?.['scheduledContinuation.tool'] === 'prepare_scheduled_continuation')?.attributes;
+    for (const key of [
+      'scheduledContinuation.resultOutcome',
+      'scheduledContinuation.watchdogAction',
+      'scheduledContinuation.nextRequiredAction',
+      'scheduledContinuation.handoffReady',
+      'scheduledContinuation.nativeTaskConfirmationRequired',
+      'scheduledContinuation.currentRunMayContinue',
+      'goal.state',
+    ]) expect(prepare).not.toHaveProperty(key);
+    expect(prepare).toMatchObject({
+      'scheduledContinuation.handoffDeadlinePresent': false,
+      'scheduledContinuation.scheduleRequestPresent': false,
+      'scheduledContinuation.taskUpdateRequestPresent': false,
+      'scheduledContinuation.continuationPresent': false,
+    });
+    const receipt = entries.find((entry) => entry.attributes?.['scheduledContinuation.tool'] === 'record_scheduled_continuation_receipt')?.attributes;
+    for (const key of [
+      'scheduledContinuation.status',
+      'scheduledContinuation.occurrence',
+      'scheduledContinuation.executionPreference',
+      'scheduledContinuation.confirmedRunsOn',
+      'scheduledContinuation.rescheduleReason',
+      'scheduledContinuation.intervalMinutes',
+      'scheduledContinuation.rescheduleCount',
+      'scheduledContinuation.orphanRecoveryCount',
+      'scheduledContinuation.generation',
+      'scheduledContinuation.version',
+    ]) expect(receipt).not.toHaveProperty(key);
+    expect(receipt).toMatchObject({
+      'scheduledContinuation.continuationPresent': true,
+      'scheduledContinuation.nativeTaskIdPresent': false,
+      'scheduledContinuation.pendingDueAtPresent': false,
+    });
+    const claim = entries.find((entry) => entry.attributes?.['scheduledContinuation.tool'] === 'claim_scheduled_continuation')?.attributes;
+    for (const key of [
+      'scheduledContinuation.resultOutcome',
+      'scheduledContinuation.acquisition',
+      'scheduledContinuation.reason',
+      'scheduledContinuation.nextRequiredAction',
+      'scheduledContinuation.currentWakeMayReturn',
+      'scheduledContinuation.handoffReady',
+      'scheduledContinuation.admissionRequired',
+      'scheduledContinuation.retryAfterSeconds',
+      'scheduledContinuation.leaseGeneration',
+      'scheduledContinuation.admissionGeneration',
+      'goal.state',
+    ]) expect(claim).not.toHaveProperty(key);
+    expect(claim).toMatchObject({
+      'scheduledContinuation.scheduleRequestPresent': false,
+      'scheduledContinuation.taskUpdateRequestPresent': false,
+      'scheduledContinuation.successorPresent': false,
+      'scheduledContinuation.continuationPresent': false,
+    });
+    const expedite = entries.find((entry) => entry.attributes?.['scheduledContinuation.tool'] === 'expedite_scheduled_continuation')?.attributes;
+    for (const key of [
+      'scheduledContinuation.resultOutcome',
+      'scheduledContinuation.reason',
+    ]) expect(expedite).not.toHaveProperty(key);
+    expect(expedite).toMatchObject({
+      'scheduledContinuation.handoffDeadlinePresent': false,
+      'scheduledContinuation.taskUpdateRequestPresent': false,
+      'scheduledContinuation.continuationPresent': false,
+    });
+    const cancellations = entries.filter((entry) => entry.attributes?.['scheduledContinuation.tool'] === 'cancel_scheduled_continuation');
+    const unsafeCancel = cancellations.find((entry) => entry.attributes?.['scheduledContinuation.outcome'] === 'ok')?.attributes;
+    expect(unsafeCancel).not.toHaveProperty('scheduledContinuation.resultOutcome');
+    expect(unsafeCancel).toMatchObject({
+      'scheduledContinuation.continuationPresent': false,
+      'scheduledContinuation.cancellationPresent': false,
+    });
+    const failed = cancellations.find((entry) => entry.attributes?.['scheduledContinuation.outcome'] === 'error')?.attributes;
+    expect(failed).toMatchObject({
+      'scheduledContinuation.resultCode': 'PROCESS_TIMEOUT',
+    });
+    for (const key of [
+      'scheduledContinuation.resultOutcome',
+      'scheduledContinuation.continuationPresent',
+      'scheduledContinuation.cancellationPresent',
+      'scheduledContinuation.status',
+      'scheduledContinuation.cancellationAction',
+    ]) expect(failed).not.toHaveProperty(key);
+
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_PREPARE_OUTCOME_ENUM_SHOULD_NOT_LEAK',
+      'RAW_WATCHDOG_ACTION_SHOULD_NOT_LEAK',
+      'RAW_NEXT_ACTION_SHOULD_NOT_LEAK',
+      'RAW_HANDOFF_READY_SHOULD_NOT_LEAK',
+      'RAW_NATIVE_CONFIRMATION_SHOULD_NOT_LEAK',
+      'RAW_CURRENT_MAY_CONTINUE_SHOULD_NOT_LEAK',
+      'RAW_SCHEDULE_REQUEST_SHAPE_SHOULD_NOT_LEAK',
+      'RAW_CONTINUATION_SHAPE_SHOULD_NOT_LEAK',
+      'RAW_GOAL_SHAPE_SHOULD_NOT_LEAK',
+      'RAW_RECEIPT_STATUS_SHOULD_NOT_LEAK',
+      'RAW_RECEIPT_OCCURRENCE_SHOULD_NOT_LEAK',
+      'RAW_RECEIPT_PREFERENCE_SHOULD_NOT_LEAK',
+      'RAW_RECEIPT_RUNS_ON_SHOULD_NOT_LEAK',
+      'RAW_RECEIPT_REASON_SHOULD_NOT_LEAK',
+      'RAW_RECEIPT_RECOVERY_SHOULD_NOT_LEAK',
+      'RAW_RECEIPT_VERSION_SHOULD_NOT_LEAK',
+      'RAW_CLAIM_OUTCOME_SHOULD_NOT_LEAK',
+      'RAW_ACQUISITION_SHOULD_NOT_LEAK',
+      'RAW_CLAIM_REASON_SHOULD_NOT_LEAK',
+      'RAW_CLAIM_NEXT_ACTION_SHOULD_NOT_LEAK',
+      'RAW_MAY_RETURN_SHOULD_NOT_LEAK',
+      'RAW_ADMISSION_REQUIRED_SHOULD_NOT_LEAK',
+      'RAW_ADMISSION_ERROR_SHOULD_NOT_LEAK',
+      'RAW_LEASE_GENERATION_SHOULD_NOT_LEAK',
+      'RAW_CLAIM_SCHEDULE_SHOULD_NOT_LEAK',
+      'RAW_CLAIM_SUCCESSOR_SHOULD_NOT_LEAK',
+      'RAW_CLAIM_CONTINUATION_SHOULD_NOT_LEAK',
+      'RAW_GOAL_STATUS_SHOULD_NOT_LEAK',
+      'RAW_GOAL_OBJECTIVE_SHOULD_NOT_LEAK',
+      'RAW_EXPEDITE_OUTCOME_SHOULD_NOT_LEAK',
+      'RAW_EXPEDITE_REASON_SHOULD_NOT_LEAK',
+      'RAW_EXPEDITE_UPDATE_SHAPE_SHOULD_NOT_LEAK',
+      'RAW_CANCEL_OUTCOME_SHOULD_NOT_LEAK',
+      'RAW_CANCEL_CONTINUATION_SHAPE_SHOULD_NOT_LEAK',
+      'RAW_CANCEL_INSTRUCTION_SHAPE_SHOULD_NOT_LEAK',
+      'RAW_ERROR_RESULT_OUTCOME_SHOULD_NOT_LEAK',
+      'RAW_ERROR_CONTINUATION_STATUS_SHOULD_NOT_LEAK',
+      'RAW_ERROR_NATIVE_TASK_ID_SHOULD_NOT_LEAK',
+      'RAW_ERROR_ACTION_SHOULD_NOT_LEAK',
+      'RAW_ERROR_REASON_SHOULD_NOT_LEAK',
+      'RAW_ERROR_CANCEL_NATIVE_TASK_ID_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed traces, unknown scheduled tools and swallows projection failures', () => {
+    const traceProjection = projection();
+    recordScheduledContinuationOperationTrace({
+      projection: traceProjection,
+      toolName: 'prepare_scheduled_continuation',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    recordScheduledContinuationOperationTrace({
+      projection: traceProjection,
+      toolName: 'scheduled_unknown',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unknown-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    expect(traceProjection.size).toBe(0);
+    expect(() => recordScheduledContinuationOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'prepare_scheduled_continuation',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    })).not.toThrow();
+  });
+
+  it('records scheduled continuation traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'scheduled-trace-test', clientName: 'scheduled-trace-test' };
+    const snapshot = {
+      continuationId: 'continuation-1',
+      goalId: 'goal-1',
+      generation: 1,
+      sourceGoalRevision: 1,
+      status: 'scheduled' as const,
+      occurrence: 'interval' as const,
+      intervalMinutes: 60 as const,
+      destination: 'current_chat' as const,
+      executionPreference: 'cloud' as const,
+      confirmedRunsOn: 'cloud' as const,
+      dueAt: '2026-01-01T00:00:00.000Z',
+      rescheduleCount: 0,
+      orphanRecoveryCount: 0,
+      version: 2,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const baseServices = createRuntimeSuccessServices([]);
+    const services: McpApplicationServices = {
+      ...baseServices,
+      scheduledContinuations: {
+        prepareScheduledContinuation: async () => ok({
+          outcome: 'prepared' as const,
+          watchdogAction: 'create' as const,
+          goal: { status: 'active' },
+          continuation: snapshot,
+          scheduleRequest: {},
+          currentRunMayContinue: true as const,
+          handoffReady: false,
+          nativeTaskConfirmationRequired: true,
+          nextRequiredAction: 'create_native_recurring_task_and_record_receipt_before_yield' as const,
+          handoffDeadlineAt: null,
+        }),
+        recordScheduledContinuationReceipt: async () => ok(snapshot),
+        claimScheduledContinuation: async () => ok({
+          outcome: 'recurring_acquired' as const,
+          continuation: snapshot,
+          goal: {
+            status: 'active',
+            workspaceId: WORKSPACE_ID,
+            leaseExpiresAt: '2026-01-01T01:00:00.000Z',
+          },
+          leaseToken: 'lease-token',
+          leaseGeneration: 2,
+          acquisition: 'normal' as const,
+          runKey: 'run-key',
+          currentWakeMayReturn: true,
+          nextRequiredAction: 'continue_work_with_existing_recurring_watchdog' as const,
+        }),
+        getScheduledContinuation: async () => ok(snapshot),
+        expediteScheduledContinuation: async () => ok({
+          outcome: 'update_required' as const,
+          continuation: snapshot,
+          handoffDeadlineAt: '2026-01-01T00:01:00.000Z',
+          taskUpdateRequest: {},
+        }),
+        cancelScheduledContinuation: async () => ok({
+          outcome: 'already_cancelled' as const,
+          continuation: snapshot,
+          cancellation: { action: 'none' as const, reason: 'already_cancelled' as const },
+        }),
+      } as unknown as NonNullable<McpApplicationServices['scheduledContinuations']>,
+    };
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+
+    expect((await registry.invoke('prepare_scheduled_continuation', {
+      goalId: 'goal-1',
+      leaseToken: 'lease-token',
+      expectedRevision: 0,
+      currentPhase: 'phase',
+      summary: 'summary',
+      stepUpdates: [],
+      nextAction: 'next',
+      blockers: [],
+      evidence: [],
+      activeTaskIds: [],
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('record_scheduled_continuation_receipt', {
+      continuationId: 'continuation-1',
+      expectedVersion: 1,
+      outcome: 'create_failed',
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('claim_scheduled_continuation', { continuationId: 'continuation-1' }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('get_scheduled_continuation', { continuationId: 'continuation-1' }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('expedite_scheduled_continuation', {
+      goalId: 'goal-1',
+      continuationId: 'continuation-1',
+      leaseToken: 'lease-token',
+      expectedLeaseGeneration: 1,
+      expectedGoalRevision: 1,
+      expectedContinuationVersion: 1,
+      reason: 'host_deadline_warning',
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('cancel_scheduled_continuation', {
+      continuationId: 'continuation-1',
+      expectedVersion: 1,
+    }, traceContext)).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['scheduledContinuation.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(6);
+    expect(entries.find((entry) => entry.attributes?.['scheduledContinuation.tool'] === 'prepare_scheduled_continuation')?.attributes).toMatchObject({
+      'scheduledContinuation.operation': 'prepare',
+      'scheduledContinuation.outcome': 'ok',
+      'scheduledContinuation.resultOutcome': 'prepared',
+      'scheduledContinuation.watchdogAction': 'create',
+      'scheduledContinuation.continuationPresent': true,
+      'scheduledContinuation.status': 'scheduled',
+      'goal.state': 'active',
+    });
+    expect(entries.find((entry) => entry.attributes?.['scheduledContinuation.tool'] === 'record_scheduled_continuation_receipt')?.attributes).toMatchObject({
+      'scheduledContinuation.operation': 'record_receipt',
+      'scheduledContinuation.outcome': 'ok',
+      'scheduledContinuation.continuationPresent': true,
+      'scheduledContinuation.status': 'scheduled',
+      'scheduledContinuation.version': 2,
+    });
+    expect(entries.find((entry) => entry.attributes?.['scheduledContinuation.tool'] === 'claim_scheduled_continuation')?.attributes).toMatchObject({
+      'scheduledContinuation.operation': 'claim',
+      'scheduledContinuation.outcome': 'ok',
+      'scheduledContinuation.resultOutcome': 'recurring_acquired',
+      'scheduledContinuation.acquisition': 'normal',
+      'scheduledContinuation.leaseGeneration': 2,
+    });
+    expect(entries.find((entry) => entry.attributes?.['scheduledContinuation.tool'] === 'get_scheduled_continuation')?.attributes).toMatchObject({
+      'scheduledContinuation.operation': 'get',
+      'scheduledContinuation.outcome': 'ok',
+      'scheduledContinuation.continuationPresent': true,
+      'scheduledContinuation.status': 'scheduled',
+    });
+    expect(entries.find((entry) => entry.attributes?.['scheduledContinuation.tool'] === 'expedite_scheduled_continuation')?.attributes).toMatchObject({
+      'scheduledContinuation.operation': 'expedite',
+      'scheduledContinuation.outcome': 'ok',
+      'scheduledContinuation.resultOutcome': 'update_required',
+      'scheduledContinuation.handoffDeadlinePresent': true,
+      'scheduledContinuation.taskUpdateRequestPresent': true,
+    });
+    expect(entries.find((entry) => entry.attributes?.['scheduledContinuation.tool'] === 'cancel_scheduled_continuation')?.attributes).toMatchObject({
+      'scheduledContinuation.operation': 'cancel',
+      'scheduledContinuation.outcome': 'ok',
+      'scheduledContinuation.resultOutcome': 'already_cancelled',
+      'scheduledContinuation.cancellationPresent': true,
+      'scheduledContinuation.cancellationAction': 'none',
+      'scheduledContinuation.cancellationReason': 'already_cancelled',
     });
   });
 });

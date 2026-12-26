@@ -5432,3 +5432,105 @@ export function recordWorktreeOperationTrace(options: RecordWorktreeOperationTra
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const COMPOUND_CONTEXT_OPERATION_TOOLS = new Map<string, string>([
+  ['dev_context', 'dev_context'],
+  ['debug_context', 'debug_context'],
+  ['review_context', 'review_context'],
+  ['change_context', 'change_context'],
+  ['symbol_context', 'symbol_context'],
+  ['test_context', 'test_context'],
+  ['git_context', 'git_context'],
+  ['frontend_context', 'frontend_context'],
+  ['backend_context', 'backend_context'],
+  ['handoff_context', 'handoff_context'],
+]);
+
+const COMPOUND_CONTEXT_STATUSES = new Set(['ready', 'optional', 'needs_setup', 'disabled', 'unsupported']);
+
+function addCompoundContextResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'compound.status', result.status, COMPOUND_CONTEXT_STATUSES);
+  putBoolean(attributes, 'compound.available', result.available);
+  putBoolean(attributes, 'compound.ready', result.ready);
+  putBoolean(attributes, 'compound.executed', result.executed);
+  putArrayCount(attributes, 'compound.requirementCount', result.requirements);
+  putArrayCount(attributes, 'compound.internalOperationCount', result.internalOperations);
+  putBoolean(attributes, 'compound.rawToolsRemainAvailable', result.rawToolsRemainAvailable);
+  const context = isRecord(result.context) ? result.context : undefined;
+  if (context !== undefined) {
+    putArrayCount(attributes, 'compound.contextFileCount', context.files);
+    putArrayCount(attributes, 'compound.contextSymbolCount', context.symbols);
+    putArrayCount(attributes, 'compound.contextMatchCount', context.matches);
+    putNonNegativeInteger(attributes, 'compound.contextScannedFiles', context.scannedFiles);
+    putNonNegativeInteger(attributes, 'compound.contextMatchedFiles', context.matchedFiles);
+    putNonNegativeInteger(attributes, 'compound.contextTotalMatches', context.totalMatches);
+    putBoolean(attributes, 'compound.contextHasMore', context.hasMore);
+    const economy = isRecord(context.economy) ? context.economy : undefined;
+    if (economy !== undefined) {
+      attributes['compound.contextEconomyPresent'] = true;
+      putNonNegativeInteger(attributes, 'compound.contextEconomyRequests', economy.requests);
+      putNonNegativeInteger(attributes, 'compound.contextEconomyFilesDiscovered', economy.filesDiscovered);
+      putNonNegativeInteger(attributes, 'compound.contextEconomyFilesDelivered', economy.filesDelivered);
+      putNonNegativeInteger(attributes, 'compound.contextEconomyGeneratedFilesSkipped', economy.generatedFilesSkipped);
+      putNonNegativeInteger(attributes, 'compound.contextEconomyBinaryFilesSkipped', economy.binaryFilesSkipped);
+    }
+  }
+  const git = isRecord(result.git) ? result.git : undefined;
+  if (git !== undefined) {
+    const entries = Array.isArray(git.entries) ? git.entries : undefined;
+    if (entries !== undefined) {
+      attributes['compound.gitEntryCount'] = entries.length;
+      attributes['compound.gitDirty'] = entries.length > 0;
+    }
+  }
+}
+
+/**
+ * Bounded compound context tool trace observation (#136).
+ *
+ * Covers `dev_context`, `debug_context`, `review_context`, `change_context`,
+ * `symbol_context`, `test_context`, `git_context`, `frontend_context`,
+ * `backend_context` and `handoff_context`. Records only allowlisted operation
+ * names, outcomes, closed status enums, booleans and scalar counts. Queries,
+ * prompts, paths, symbols, snippets, git entry paths, requirement text and
+ * error text never enter trace attributes. Projection failures are swallowed.
+ */
+export interface RecordCompoundContextOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordCompoundContextOperationTrace(options: RecordCompoundContextOperationTraceOptions): void {
+  const operation = COMPOUND_CONTEXT_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'compound.observation': 'tool_operation',
+    'compound.tool': options.toolName,
+    'compound.operation': operation,
+    'compound.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'compound.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'compound.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addCompoundContextResultAttributes(attributes, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

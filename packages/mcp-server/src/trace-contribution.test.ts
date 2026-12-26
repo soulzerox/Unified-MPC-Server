@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -14333,5 +14333,259 @@ describe('Git worktree tool trace observations (#136)', () => {
     const serialized = JSON.stringify(entries);
     expect(serialized).not.toContain(rawPath);
     expect(serialized).not.toContain(rawRef);
+  });
+});
+
+describe('compound context tool trace observations (#136)', () => {
+  it('records bounded compound context traces and swallows malformed shapes and leaks', () => {
+    const traceProjection = projection(32);
+    const raw = {
+      query: 'RAW_COMPOUND_QUERY_SHOULD_NOT_LEAK',
+      prompt: 'RAW_COMPOUND_PROMPT_SHOULD_NOT_LEAK',
+      filePath: 'RAW_COMPOUND_FILE_PATH_SHOULD_NOT_LEAK',
+      symbol: 'RAW_COMPOUND_SYMBOL_SHOULD_NOT_LEAK',
+      snippet: 'RAW_COMPOUND_SNIPPET_SHOULD_NOT_LEAK',
+      gitPath: 'RAW_COMPOUND_GIT_PATH_SHOULD_NOT_LEAK',
+      requirement: 'RAW_COMPOUND_REQUIREMENT_SHOULD_NOT_LEAK',
+      internalOperation: 'RAW_COMPOUND_INTERNAL_OPERATION_SHOULD_NOT_LEAK',
+      status: 'RAW_COMPOUND_STATUS_SHOULD_NOT_LEAK',
+      number: 'RAW_COMPOUND_NUMBER_SHOULD_NOT_LEAK',
+      economy: 'RAW_COMPOUND_ECONOMY_FIELD_SHOULD_NOT_LEAK',
+    };
+    const tools = [
+      'dev_context',
+      'debug_context',
+      'review_context',
+      'change_context',
+      'symbol_context',
+      'test_context',
+      'git_context',
+      'frontend_context',
+      'backend_context',
+      'handoff_context',
+    ] as const;
+    const record = (overrides: Partial<Parameters<typeof recordCompoundContextOperationTrace>[0]>): void => {
+      recordCompoundContextOperationTrace({
+        projection: traceProjection,
+        toolName: 'dev_context',
+        traceContext: { traceId: TRACE_ID },
+        callId: 'compound-default',
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 1,
+        result: {},
+        ...overrides,
+      });
+    };
+
+    for (const toolName of tools) {
+      record({
+        callId: `success-${toolName}`,
+        toolName,
+        durationMs: 2,
+        result: {
+          tool: toolName,
+          query: raw.query,
+          prompt: raw.prompt,
+          context: {
+            files: [{ path: raw.filePath, snippets: [{ text: raw.snippet }] }],
+            symbols: [raw.symbol],
+            matches: [{ path: raw.filePath, text: raw.snippet }],
+            scannedFiles: 5,
+            matchedFiles: 3,
+            totalMatches: 4,
+            hasMore: true,
+            economy: {
+              requests: 2,
+              filesDiscovered: 9,
+              filesDelivered: 2,
+              generatedFilesSkipped: 1,
+              binaryFilesSkipped: 0,
+              rawField: raw.economy,
+            },
+          },
+          git: {
+            entries: [
+              { path: raw.gitPath, kind: 'modified' },
+              { path: raw.gitPath, kind: 'untracked' },
+            ],
+          },
+          internalOperations: [raw.internalOperation, 'git status'],
+          rawToolsRemainAvailable: true,
+        },
+      });
+    }
+    record({
+      callId: 'unavailable-dev-context',
+      result: {
+        tool: 'dev_context',
+        status: 'needs_setup',
+        available: false,
+        ready: false,
+        executed: false,
+        requirements: [raw.requirement, raw.requirement],
+        query: raw.query,
+      },
+    });
+    record({
+      callId: 'malformed',
+      result: {
+        status: raw.status,
+        available: 'yes',
+        ready: 'yes',
+        executed: 'yes',
+        requirements: raw.requirement,
+        internalOperations: raw.internalOperation,
+        rawToolsRemainAvailable: 'yes',
+        context: {
+          files: raw.filePath,
+          symbols: raw.symbol,
+          matches: raw.snippet,
+          scannedFiles: raw.number,
+          matchedFiles: -1,
+          totalMatches: 1.5,
+          hasMore: 'yes',
+          economy: {
+            requests: raw.number,
+            filesDiscovered: raw.number,
+            filesDelivered: raw.status,
+            generatedFilesSkipped: -1,
+            binaryFilesSkipped: raw.number,
+          },
+        },
+        git: { entries: raw.gitPath },
+      },
+    });
+    record({
+      callId: 'error',
+      toolName: 'review_context',
+      isError: true,
+      resultCode: 'INVALID_INPUT',
+      durationMs: 6,
+      result: {
+        tool: 'review_context',
+        query: raw.query,
+        context: { files: [{ path: raw.filePath }], scannedFiles: 9 },
+        git: { entries: [{ path: raw.gitPath }] },
+      },
+    });
+    record({ callId: 'unrelated-tool', toolName: 'workspace_context', result: { context: {} } });
+    record({ callId: 'invalid-context', traceContext: undefined });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(13);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+    for (const toolName of tools) {
+      expect(attributesFor(`success-${toolName}`)).toMatchObject({
+        'compound.observation': 'tool_operation',
+        'compound.tool': toolName,
+        'compound.operation': toolName,
+        'compound.outcome': 'ok',
+        'compound.durationMs': 2,
+        'compound.contextFileCount': 1,
+        'compound.contextSymbolCount': 1,
+        'compound.contextMatchCount': 1,
+        'compound.contextScannedFiles': 5,
+        'compound.contextMatchedFiles': 3,
+        'compound.contextTotalMatches': 4,
+        'compound.contextHasMore': true,
+        'compound.contextEconomyPresent': true,
+        'compound.contextEconomyRequests': 2,
+        'compound.contextEconomyFilesDiscovered': 9,
+        'compound.contextEconomyFilesDelivered': 2,
+        'compound.contextEconomyGeneratedFilesSkipped': 1,
+        'compound.contextEconomyBinaryFilesSkipped': 0,
+        'compound.gitEntryCount': 2,
+        'compound.gitDirty': true,
+        'compound.internalOperationCount': 2,
+        'compound.rawToolsRemainAvailable': true,
+      });
+    }
+    expect(attributesFor('unavailable-dev-context')).toMatchObject({
+      'compound.operation': 'dev_context',
+      'compound.status': 'needs_setup',
+      'compound.available': false,
+      'compound.ready': false,
+      'compound.executed': false,
+      'compound.requirementCount': 2,
+    });
+    expect(attributesFor('unavailable-dev-context')).not.toHaveProperty('compound.contextFileCount');
+    expect(attributesFor('unavailable-dev-context')).not.toHaveProperty('compound.gitEntryCount');
+    const malformed = attributesFor('malformed');
+    expect(malformed).toMatchObject({
+      'compound.observation': 'tool_operation',
+      'compound.tool': 'dev_context',
+      'compound.operation': 'dev_context',
+      'compound.outcome': 'ok',
+      'compound.contextEconomyPresent': true,
+    });
+    expect(Object.keys(malformed ?? {})).toHaveLength(6);
+    expect(attributesFor('error')).toMatchObject({
+      'compound.tool': 'review_context',
+      'compound.outcome': 'error',
+      'compound.resultCode': 'INVALID_INPUT',
+      'compound.durationMs': 6,
+    });
+    expect(attributesFor('error')).not.toHaveProperty('compound.contextFileCount');
+    expect(attributesFor('error')).not.toHaveProperty('compound.gitEntryCount');
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of Object.values(raw)) expect(serialized).not.toContain(sentinel);
+
+    expect(() => record({
+      callId: 'broken-projection',
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+    })).not.toThrow();
+  });
+
+  it('records bounded compound context traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'compound-trace-test', clientName: 'compound-trace-test' };
+    const services = createRuntimeSuccessServices([]) as unknown as McpApplicationServices;
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const rawQuery = 'RAW_COMPOUND_REGISTRY_QUERY_SHOULD_NOT_LEAK';
+    const unavailable = await registry.invoke('dev_context', { query: rawQuery }, traceContext);
+    const success = await registry.invoke('git_context', {
+      workspaceId: WORKSPACE_ID,
+      query: rawQuery,
+      limit: 2,
+    }, traceContext);
+    expect(unavailable.isError).not.toBe(true);
+    expect(success.isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['compound.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(2);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['compound.tool'] === tool)?.attributes;
+    expect(attributesFor('dev_context')).toMatchObject({
+      'compound.operation': 'dev_context',
+      'compound.outcome': 'ok',
+      'compound.status': 'needs_setup',
+      'compound.available': false,
+      'compound.ready': false,
+      'compound.executed': false,
+      'compound.requirementCount': 1,
+    });
+    expect(attributesFor('git_context')).toMatchObject({
+      'compound.operation': 'git_context',
+      'compound.outcome': 'ok',
+      'compound.contextEconomyPresent': true,
+      'compound.gitEntryCount': 0,
+      'compound.gitDirty': false,
+      'compound.internalOperationCount': 4,
+      'compound.rawToolsRemainAvailable': true,
+    });
+    expect(JSON.stringify(entries)).not.toContain(rawQuery);
   });
 });

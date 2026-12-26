@@ -1356,6 +1356,10 @@ const CONTEXT_BROKER_OPERATION_TOOLS = new Map<string, string>([
   ['context_broker_release_lease', 'release_lease'],
   ['context_broker_release_leases_by_owner', 'release_leases_by_owner'],
   ['context_broker_reclaim', 'reclaim'],
+  ['context_broker_snapshot', 'snapshot'],
+  ['context_broker_select_evidence', 'select_evidence'],
+  ['context_broker_fresh_evidence', 'fresh_evidence'],
+  ['context_broker_lineage', 'lineage'],
 ]);
 const CONTEXT_BROKER_AUDIENCES = new Set(['primary', 'delegated']);
 
@@ -1382,21 +1386,100 @@ export interface RecordContextBrokerOperationTraceOptions {
   readonly result: unknown;
 }
 
+function addContextBrokerCapsuleCollectionAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  prefix: string,
+  capsules: readonly unknown[],
+): void {
+  let evidenceRefs = 0;
+  let restrictedRefs = 0;
+  let delegatedCapsules = 0;
+  for (const capsule of capsules) {
+    if (!isRecord(capsule)) continue;
+    if (capsule.audience === 'delegated') delegatedCapsules += 1;
+    if (Array.isArray(capsule.evidenceRefs)) {
+      evidenceRefs += capsule.evidenceRefs.length;
+      for (const ref of capsule.evidenceRefs) {
+        if (isRecord(ref) && ref.restricted === true) restrictedRefs += 1;
+      }
+    }
+  }
+  attributes[`contextBroker.${prefix}Capsules`] = capsules.length;
+  attributes[`contextBroker.${prefix}EvidenceRefs`] = evidenceRefs;
+  attributes[`contextBroker.${prefix}RestrictedEvidenceRefs`] = restrictedRefs;
+  attributes[`contextBroker.${prefix}DelegatedCapsules`] = delegatedCapsules;
+}
+
 function addContextBrokerResultAttributes(
   attributes: Record<string, TraceAttributeValue>,
   operation: string,
-  result: Record<string, unknown>,
+  result: unknown,
 ): void {
+  if (operation === 'lineage') {
+    const lineage = Array.isArray(result)
+      ? result
+      : isRecord(result) && Array.isArray(result.value)
+        ? result.value
+        : undefined;
+    if (lineage !== undefined) {
+      addContextBrokerCapsuleCollectionAttributes(attributes, 'lineage', lineage);
+    }
+    return;
+  }
+  const resultRecord = isRecord(result) ? result : undefined;
+  if (resultRecord === undefined) return;
+  if (operation === 'snapshot') {
+    const capsules = Array.isArray(resultRecord.capsules) ? resultRecord.capsules : [];
+    const leases = Array.isArray(resultRecord.leases) ? resultRecord.leases : [];
+    addContextBrokerCapsuleCollectionAttributes(attributes, 'snapshot', capsules);
+    attributes['contextBroker.snapshotLeases'] = leases.length;
+    let capsulePins = 0;
+    let evidencePins = 0;
+    for (const lease of leases) {
+      if (!isRecord(lease)) continue;
+      if (Array.isArray(lease.capsuleIds)) capsulePins += lease.capsuleIds.length;
+      if (Array.isArray(lease.evidenceRefIds)) evidencePins += lease.evidenceRefIds.length;
+    }
+    attributes['contextBroker.snapshotLeaseCapsulePins'] = capsulePins;
+    attributes['contextBroker.snapshotLeaseEvidencePins'] = evidencePins;
+    return;
+  }
+  if (operation === 'select_evidence') {
+    putArrayCount(attributes, 'contextBroker.selectedEvidence', resultRecord.selected);
+    putArrayCount(attributes, 'contextBroker.omittedEvidence', resultRecord.omitted);
+    const omitted = Array.isArray(resultRecord.omitted) ? resultRecord.omitted : [];
+    let duplicate = 0;
+    let overBudget = 0;
+    let restricted = 0;
+    for (const item of omitted) {
+      if (!isRecord(item)) continue;
+      if (item.reason === 'duplicate') duplicate += 1;
+      else if (item.reason === 'over-budget') overBudget += 1;
+      else if (item.reason === 'restricted') restricted += 1;
+    }
+    attributes['contextBroker.omittedDuplicate'] = duplicate;
+    attributes['contextBroker.omittedOverBudget'] = overBudget;
+    attributes['contextBroker.omittedRestricted'] = restricted;
+    putNonNegativeInteger(attributes, 'contextBroker.contextUnitsUsed', resultRecord.totalTokens);
+    putNonNegativeInteger(attributes, 'contextBroker.budget', resultRecord.budget);
+    putBoolean(attributes, 'contextBroker.overBudget', resultRecord.overBudget);
+    return;
+  }
+  if (operation === 'fresh_evidence') {
+    putArrayCount(attributes, 'contextBroker.freshEvidenceRefs', resultRecord.freshEvidenceRefs);
+    putArrayCount(attributes, 'contextBroker.staleEvidenceRefs', resultRecord.staleEvidenceRefIds);
+    return;
+  }
   if (operation === 'put_capsule' || operation === 'delegate') {
-    putAllowedEnum(attributes, 'contextBroker.audience', result.audience, CONTEXT_BROKER_AUDIENCES);
-    putNonNegativeInteger(attributes, 'contextBroker.delegationDepth', result.delegationDepth);
-    putArrayCount(attributes, 'contextBroker.constraints', result.constraints);
-    putArrayCount(attributes, 'contextBroker.authorityActions', result.authorityActions);
-    putNonNegativeInteger(attributes, 'contextBroker.contextUnitsBudget', result.tokenBudget);
-    if (Array.isArray(result.evidenceRefs)) {
-      attributes['contextBroker.evidenceRefs'] = result.evidenceRefs.length;
+    putAllowedEnum(attributes, 'contextBroker.audience', resultRecord.audience, CONTEXT_BROKER_AUDIENCES);
+    putNonNegativeInteger(attributes, 'contextBroker.delegationDepth', resultRecord.delegationDepth);
+    putArrayCount(attributes, 'contextBroker.constraints', resultRecord.constraints);
+    putArrayCount(attributes, 'contextBroker.authorityActions', resultRecord.authorityActions);
+    putNonNegativeInteger(attributes, 'contextBroker.contextUnitsBudget', resultRecord.tokenBudget);
+    if (Array.isArray(resultRecord.evidenceRefs)) {
+      attributes['contextBroker.evidenceRefs'] = resultRecord.evidenceRefs.length;
       let restricted = 0;
-      for (const ref of result.evidenceRefs) {
+      for (const ref of resultRecord.evidenceRefs) {
         if (isRecord(ref) && ref.restricted === true) restricted += 1;
       }
       attributes['contextBroker.restrictedEvidenceRefs'] = restricted;
@@ -1404,34 +1487,34 @@ function addContextBrokerResultAttributes(
     return;
   }
   if (operation === 'acquire_lease' || operation === 'renew_lease') {
-    putArrayCount(attributes, 'contextBroker.capsulePins', result.capsuleIds);
-    putArrayCount(attributes, 'contextBroker.evidencePins', result.evidenceRefIds);
-    putBoolean(attributes, 'contextBroker.hasExpiry', typeof result.expiresAtMs === 'number');
+    putArrayCount(attributes, 'contextBroker.capsulePins', resultRecord.capsuleIds);
+    putArrayCount(attributes, 'contextBroker.evidencePins', resultRecord.evidenceRefIds);
+    putBoolean(attributes, 'contextBroker.hasExpiry', typeof resultRecord.expiresAtMs === 'number');
     return;
   }
   if (operation === 'complete_delegation') {
-    putArrayCount(attributes, 'contextBroker.mergedEvidenceRefs', result.mergedEvidenceRefs);
-    putNonNegativeInteger(attributes, 'contextBroker.releasedLeases', result.releasedLeaseCount);
+    putArrayCount(attributes, 'contextBroker.mergedEvidenceRefs', resultRecord.mergedEvidenceRefs);
+    putNonNegativeInteger(attributes, 'contextBroker.releasedLeases', resultRecord.releasedLeaseCount);
     return;
   }
   if (operation === 'release_lease') {
-    putBoolean(attributes, 'contextBroker.released', result.released);
+    putBoolean(attributes, 'contextBroker.released', resultRecord.released);
     return;
   }
   if (operation === 'release_leases_by_owner') {
-    putNonNegativeInteger(attributes, 'contextBroker.removedLeases', result.removed);
+    putNonNegativeInteger(attributes, 'contextBroker.removedLeases', resultRecord.removed);
     return;
   }
   if (operation === 'reclaim') {
-    const plan = isRecord(result.plan) ? result.plan : undefined;
+    const plan = isRecord(resultRecord.plan) ? resultRecord.plan : undefined;
     if (plan !== undefined) {
       putArrayCount(attributes, 'contextBroker.reclaimableCapsules', plan.reclaimableCapsuleIds);
       putArrayCount(attributes, 'contextBroker.reclaimableEvidenceRefs', plan.reclaimableEvidenceRefIds);
       putArrayCount(attributes, 'contextBroker.blockedCapsules', plan.blockedCapsules);
       putArrayCount(attributes, 'contextBroker.blockedEvidenceRefs', plan.blockedEvidenceRefs);
     }
-    putArrayCount(attributes, 'contextBroker.removedCapsules', result.removedCapsuleIds);
-    putNonNegativeInteger(attributes, 'contextBroker.removedLeases', result.removedLeaseCount);
+    putArrayCount(attributes, 'contextBroker.removedCapsules', resultRecord.removedCapsuleIds);
+    putNonNegativeInteger(attributes, 'contextBroker.removedLeases', resultRecord.removedLeaseCount);
   }
 }
 
@@ -1452,9 +1535,7 @@ export function recordContextBrokerOperationTrace(options: RecordContextBrokerOp
     ...(options.isError ? { 'contextBroker.resultCode': options.resultCode } : {}),
   };
   putNonNegativeInteger(attributes, 'contextBroker.durationMs', options.durationMs);
-  if (!options.isError && isRecord(options.result)) {
-    addContextBrokerResultAttributes(attributes, operation, options.result);
-  }
+  if (!options.isError) addContextBrokerResultAttributes(attributes, operation, options.result);
   recordSafely(options.projection, context, attributes);
 }
 

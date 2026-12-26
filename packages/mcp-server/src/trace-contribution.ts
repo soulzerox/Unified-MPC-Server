@@ -4297,3 +4297,88 @@ export function recordHarnessBootstrapOperationTrace(options: RecordHarnessBoots
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const DISPATCH_OPERATION_TOOLS = new Map<string, string>([
+  ['tool_batch', 'batch'],
+  ['mcp_call', 'call'],
+  ['web_fetch', 'web_fetch'],
+]);
+
+function addDispatchResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  if (operation === 'batch') {
+    const summary = isRecord(result.summary) ? result.summary : undefined;
+    if (summary !== undefined) {
+      putNonNegativeInteger(attributes, 'dispatch.batchTotal', summary.total);
+      putNonNegativeInteger(attributes, 'dispatch.batchSucceeded', summary.succeeded);
+      putNonNegativeInteger(attributes, 'dispatch.batchFailed', summary.failed);
+      putNonNegativeInteger(attributes, 'dispatch.batchSkipped', summary.skipped);
+      putNonNegativeInteger(attributes, 'dispatch.batchTimedOut', summary.timedOut);
+      putNonNegativeInteger(attributes, 'dispatch.batchCancelled', summary.cancelled);
+    }
+    putArrayCount(attributes, 'dispatch.batchResultCount', result.results);
+    return;
+  }
+  if (operation === 'call') {
+    putArrayCount(attributes, 'dispatch.mcpContentCount', result.content);
+    putBoolean(attributes, 'dispatch.mcpStructuredContentPresent', result.structuredContent !== undefined);
+    putBoolean(attributes, 'dispatch.mcpChildError', result.isError);
+    return;
+  }
+  putBoolean(attributes, 'dispatch.webDryRun', result.dry_run ?? result.dryRun);
+  putNonNegativeInteger(attributes, 'dispatch.webHttpStatus', result.status);
+  putBoolean(attributes, 'dispatch.webTruncated', result.truncated);
+  putNonNegativeInteger(attributes, 'dispatch.webByteLength', result.byte_length ?? result.byteLength);
+  const hasText = typeof result.text === 'string';
+  const hasBinary = typeof result.data_base64 === 'string' || typeof result.dataBase64 === 'string';
+  if (hasText || hasBinary) attributes['dispatch.webBodyKind'] = hasText ? 'text' : 'binary';
+}
+
+/**
+ * Bounded core dispatch/bridge tool trace observation (#136).
+ *
+ * Covers `tool_batch`, `mcp_call` and `web_fetch`. Records only allowlisted
+ * operation names, outcomes, counts, booleans and derived body kinds. URLs,
+ * headers, request bodies, child tool names/arguments, child content, batch
+ * inputs/values/errors, response text/base64 and error messages never enter
+ * trace attributes. Projection failures are swallowed.
+ */
+export interface RecordDispatchOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordDispatchOperationTrace(options: RecordDispatchOperationTraceOptions): void {
+  const operation = DISPATCH_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'dispatch.observation': 'tool_operation',
+    'dispatch.tool': options.toolName,
+    'dispatch.operation': operation,
+    'dispatch.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'dispatch.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'dispatch.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addDispatchResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

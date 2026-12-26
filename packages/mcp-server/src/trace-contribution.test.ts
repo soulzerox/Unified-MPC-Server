@@ -12567,3 +12567,262 @@ describe('cache tool traces (#136)', () => {
     expect(JSON.stringify(entries)).not.toContain(raw);
   });
 });
+
+describe('session lifecycle tool traces (#136)', () => {
+  it('records bounded session lifecycle counts and presence without raw fields', () => {
+    const traceProjection = projection(32);
+    const raw = {
+      sessionValue: 'RAW_SESSION_VALUE_SHOULD_NOT_LEAK',
+      checkpointId: 'RAW_CHECKPOINT_ID_SHOULD_NOT_LEAK',
+      summary: 'RAW_CHECKPOINT_SUMMARY_SHOULD_NOT_LEAK',
+      inputDigest: 'RAW_INPUT_DIGEST_SHOULD_NOT_LEAK',
+      createdAt: 'RAW_CREATED_AT_SHOULD_NOT_LEAK',
+    };
+    const results: Record<string, unknown> = {
+      session_context: {
+        session: { workspace: raw.sessionValue, nested: { raw: raw.sessionValue } },
+        checkpoints: [{ id: raw.checkpointId, summary: raw.summary }],
+      },
+      session_resume: {
+        session: { workspace: raw.sessionValue },
+        checkpoints: [],
+      },
+      session_checkpoint: {
+        id: raw.checkpointId,
+        summary: raw.summary,
+        inputDigest: raw.inputDigest,
+        createdAt: raw.createdAt,
+        raw: raw.sessionValue,
+      },
+      session_history: {
+        checkpoints: [
+          { id: raw.checkpointId, summary: raw.summary },
+          { id: raw.checkpointId, summary: raw.summary },
+        ],
+      },
+    };
+    for (const toolName of ['session_context', 'session_resume', 'session_checkpoint', 'session_history']) {
+      recordSessionOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-session',
+        executionGeneration: 3,
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 5,
+        result: results[toolName],
+      });
+    }
+    recordSessionOperationTrace({
+      projection: traceProjection,
+      toolName: 'session_checkpoint',
+      traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+      callId: 'call-session-error',
+      workspaceId: WORKSPACE_ID,
+      isError: true,
+      resultCode: 'INTERNAL_ERROR',
+      durationMs: 8,
+      result: { id: raw.checkpointId, summary: raw.summary },
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(5);
+    for (const toolName of ['session_context', 'session_resume', 'session_checkpoint', 'session_history']) {
+      expect(entries.find((entry) => entry.context.toolCallId === `call-${toolName}`)?.attributes).toMatchObject({
+        'session.observation': 'tool_operation',
+        'session.tool': toolName,
+        'session.operation': toolName,
+        'session.outcome': 'ok',
+        'session.durationMs': 5,
+      });
+    }
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-session_context')?.attributes).toMatchObject({
+      'session.sessionKeyCount': 2,
+      'session.checkpointCount': 1,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-session_resume')?.attributes).toMatchObject({
+      'session.sessionKeyCount': 1,
+      'session.checkpointCount': 0,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-session_checkpoint')?.attributes).toMatchObject({
+      'session.checkpointIdPresent': true,
+      'session.checkpointSummaryPresent': true,
+      'session.checkpointInputDigestPresent': true,
+      'session.checkpointCreatedAtPresent': true,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-session_history')?.attributes).toMatchObject({
+      'session.checkpointCount': 2,
+    });
+    const errorEntry = entries.find((entry) => entry.context.toolCallId === 'call-session-error');
+    expect(errorEntry?.attributes).toMatchObject({
+      'session.outcome': 'error',
+      'session.resultCode': 'INTERNAL_ERROR',
+      'session.durationMs': 8,
+    });
+    expect(errorEntry?.attributes).not.toHaveProperty('session.checkpointIdPresent');
+    const serialized = JSON.stringify(entries);
+    for (const value of Object.values(raw)) expect(serialized).not.toContain(value);
+  });
+
+  it('ignores malformed session results, unrelated tools and projection failures', () => {
+    const traceProjection = projection();
+    recordSessionOperationTrace({
+      projection: traceProjection,
+      toolName: 'session_context',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { session: {}, checkpoints: [] },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordSessionOperationTrace({
+      projection: traceProjection,
+      toolName: 'cache_stats',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'wrong-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { hits: 1 },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordSessionOperationTrace({
+      projection: traceProjection,
+      toolName: 'session_context',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-context',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { session: 'RAW_SESSION_SHOULD_NOT_LEAK', checkpoints: 'RAW_CHECKPOINTS_SHOULD_NOT_LEAK' },
+    });
+    recordSessionOperationTrace({
+      projection: traceProjection,
+      toolName: 'session_checkpoint',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-checkpoint',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        id: 123,
+        summary: null,
+        inputDigest: ['RAW_DIGEST_SHOULD_NOT_LEAK'],
+        createdAt: 'RAW_CREATED_SHOULD_NOT_LEAK',
+      },
+    });
+    recordSessionOperationTrace({
+      projection: traceProjection,
+      toolName: 'session_resume',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'non-record',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: 'RAW_STRING_SHOULD_NOT_LEAK',
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(3);
+    const malformedContext = entries.find((entry) => entry.context.toolCallId === 'malformed-context')?.attributes;
+    expect(malformedContext).toMatchObject({
+      'session.observation': 'tool_operation',
+      'session.tool': 'session_context',
+      'session.operation': 'session_context',
+      'session.outcome': 'ok',
+      'session.durationMs': 1,
+    });
+    expect(Object.keys(malformedContext ?? {})).toHaveLength(5);
+    const malformedCheckpoint = entries.find((entry) => entry.context.toolCallId === 'malformed-checkpoint')?.attributes;
+    expect(malformedCheckpoint).toMatchObject({
+      'session.checkpointIdPresent': false,
+      'session.checkpointSummaryPresent': false,
+      'session.checkpointInputDigestPresent': false,
+      'session.checkpointCreatedAtPresent': true,
+    });
+    const nonRecord = entries.find((entry) => entry.context.toolCallId === 'non-record')?.attributes;
+    expect(Object.keys(nonRecord ?? {})).toHaveLength(5);
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_SESSION_SHOULD_NOT_LEAK',
+      'RAW_CHECKPOINTS_SHOULD_NOT_LEAK',
+      'RAW_DIGEST_SHOULD_NOT_LEAK',
+      'RAW_CREATED_SHOULD_NOT_LEAK',
+      'RAW_STRING_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+
+    expect(() => recordSessionOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'session_history',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { checkpoints: [] },
+    })).not.toThrow();
+  });
+
+  it('records bounded session lifecycle traces through the registry', async () => {
+    const traceProjection = projection(128);
+    const actor: FileActor = { clientId: 'session-trace-test', clientName: 'session-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const raw = 'RAW_REGISTRY_SESSION_SENTINEL_SHOULD_NOT_LEAK';
+
+    for (const [tool, input] of [
+      ['session_context', {}],
+      ['session_checkpoint', { summary: raw }],
+      ['session_history', {}],
+      ['session_resume', {}],
+    ] as const) {
+      expect((await registry.invoke(tool, input, traceContext)).isError, tool).not.toBe(true);
+    }
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['session.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(4);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['session.tool'] === tool)?.attributes;
+    expect(attributesFor('session_context')).toMatchObject({
+      'session.operation': 'session_context',
+      'session.outcome': 'ok',
+      'session.checkpointCount': 0,
+    });
+    expect(attributesFor('session_checkpoint')).toMatchObject({
+      'session.operation': 'session_checkpoint',
+      'session.outcome': 'ok',
+      'session.checkpointIdPresent': true,
+      'session.checkpointSummaryPresent': true,
+      'session.checkpointInputDigestPresent': true,
+      'session.checkpointCreatedAtPresent': true,
+    });
+    expect(attributesFor('session_history')).toMatchObject({
+      'session.operation': 'session_history',
+      'session.outcome': 'ok',
+      'session.checkpointCount': 1,
+    });
+    expect(attributesFor('session_resume')).toMatchObject({
+      'session.operation': 'session_resume',
+      'session.outcome': 'ok',
+      'session.checkpointCount': 1,
+    });
+    expect(JSON.stringify(entries)).not.toContain(raw);
+  });
+});

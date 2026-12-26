@@ -1078,19 +1078,160 @@ export function recordGoalOperationTrace(options: RecordGoalOperationTraceOption
   recordSafely(options.projection, context, attributes);
 }
 
-const AGENT_SWARM_OBSERVATION_TOOLS = new Set(['agent_swarm_run']);
+const RUNTIME_TASK_OPERATION_TOOLS = new Map<string, string>([
+  ['task_create', 'create'],
+  ['task_status', 'status'],
+  ['task_cancel', 'cancel'],
+  ['task_result', 'result'],
+  ['task_list', 'list'],
+]);
+const RUNTIME_TASK_STATES = new Set([
+  'running',
+  'waiting_resource',
+  'completed',
+  'failed',
+  'timed_out',
+  'cancelled',
+  'termination_unverified',
+]);
+const RUNTIME_TASK_ADMISSION_STATES = new Set([...RUNTIME_TASK_STATES, 'queued']);
+const RUNTIME_TASK_STATUSES = new Set(['ready', 'needs_setup', 'disabled', 'unsupported']);
+const RUNTIME_TASK_ADMISSION_CLASSES = new Set(['rag_indexing', 'verification_heavy']);
+
+/**
+ * Bounded runtime task tool trace observation (#136).
+ *
+ * Records only allowlisted operations, outcomes, durations, task states,
+ * bounded booleans and counts. Executables, arguments, commands, working
+ * directories, task/workspace ids, stdout/stderr, result text, errors and raw
+ * result payloads never enter trace attributes. Projection failures are
+ * swallowed so tracing never blocks runtime task management.
+ */
+export interface RecordRuntimeTaskOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function addRuntimeTaskSnapshotAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  snapshot: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'task.state', snapshot.state, RUNTIME_TASK_STATES);
+  putBoolean(attributes, 'task.truncated', snapshot.truncated);
+  putBoolean(attributes, 'task.exitCodePresent', typeof snapshot.exit_code === 'number');
+  putBoolean(attributes, 'task.startedAtPresent', typeof snapshot.started_at === 'string');
+  putBoolean(attributes, 'task.finishedAtPresent', typeof snapshot.finished_at === 'string');
+  putBoolean(attributes, 'task.errorPresent', hasNonEmptyText(snapshot.error));
+  const admission = isRecord(snapshot.admission) ? snapshot.admission : undefined;
+  if (admission !== undefined) {
+    putAllowedEnum(attributes, 'task.admissionClass', admission.class, RUNTIME_TASK_ADMISSION_CLASSES);
+    putAllowedEnum(attributes, 'task.admissionState', admission.state, RUNTIME_TASK_ADMISSION_STATES);
+    putNonNegativeInteger(attributes, 'task.admissionPosition', admission.position);
+    putNonNegativeInteger(attributes, 'task.admissionWaitedMs', admission.waitedMs);
+  }
+}
+
+function addRuntimeTaskResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'task.status', result.status, RUNTIME_TASK_STATUSES);
+  putBoolean(attributes, 'task.available', result.available);
+  putBoolean(attributes, 'task.ready', result.ready);
+  putBoolean(attributes, 'task.executed', result.executed);
+  if (Array.isArray(result.tasks)) {
+    const stateCounts: Record<string, number> = {
+      running: 0,
+      waiting_resource: 0,
+      completed: 0,
+      failed: 0,
+      timed_out: 0,
+      cancelled: 0,
+      termination_unverified: 0,
+    };
+    let truncated = 0;
+    for (const item of result.tasks) {
+      if (!isRecord(item)) continue;
+      if (typeof item.state === 'string' && RUNTIME_TASK_STATES.has(item.state)) {
+        stateCounts[item.state] = (stateCounts[item.state] ?? 0) + 1;
+      }
+      if (item.truncated === true) truncated += 1;
+    }
+    attributes['task.count'] = result.tasks.length;
+    attributes['task.runningTasks'] = stateCounts.running ?? 0;
+    attributes['task.waitingResourceTasks'] = stateCounts.waiting_resource ?? 0;
+    attributes['task.completedTasks'] = stateCounts.completed ?? 0;
+    attributes['task.failedTasks'] = stateCounts.failed ?? 0;
+    attributes['task.timedOutTasks'] = stateCounts.timed_out ?? 0;
+    attributes['task.cancelledTasks'] = stateCounts.cancelled ?? 0;
+    attributes['task.unverifiedTasks'] = stateCounts.termination_unverified ?? 0;
+    attributes['task.truncatedTasks'] = truncated;
+    return;
+  }
+  addRuntimeTaskSnapshotAttributes(attributes, result);
+}
+
+export function recordRuntimeTaskOperationTrace(options: RecordRuntimeTaskOperationTraceOptions): void {
+  const operation = RUNTIME_TASK_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'task.observation': 'tool_operation',
+    'task.tool': options.toolName,
+    'task.operation': operation,
+    'task.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'task.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'task.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addRuntimeTaskResultAttributes(attributes, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}
+
+const AGENT_SWARM_OBSERVATION_TOOLS = new Set([
+  'agent_swarm_run',
+  'delegate',
+  'delegate_status',
+  'delegate_cancel',
+  'delegate_result',
+  'parallel_delegate',
+]);
+const DELEGATION_TOOL_OPERATIONS = new Map<string, string>([
+  ['delegate', 'start'],
+  ['parallel_delegate', 'start'],
+  ['delegate_status', 'status'],
+  ['delegate_cancel', 'cancel'],
+  ['delegate_result', 'result'],
+]);
+const AGENT_SWARM_STATUSES = new Set(['ready', 'needs_setup', 'disabled', 'unsupported']);
 const AGENT_SWARM_OPERATIONS = new Set(['start', 'status', 'result', 'cancel', 'list']);
 const AGENT_SWARM_STATES = new Set(['queued', 'running', 'completed', 'failed', 'cancelled', 'termination_unverified']);
 const AGENT_SWARM_TASK_STATES = new Set(['blocked', 'queued', 'running', 'completed', 'failed', 'cancelled', 'termination_unverified']);
 const AGENT_SWARM_TERMINAL_STATES = new Set(['completed', 'failed', 'cancelled', 'termination_unverified']);
 
 /**
- * Bounded delegated-agent swarm tool trace observation (#136).
+ * Bounded delegated-agent swarm and delegation tool trace observation (#136).
  *
  * Records only allowlisted operation names, outcomes, durations and scalar
- * swarm/task state counts. Prompts, task text, results, swarm/task ids, error
- * messages, cursors and raw result fields never enter trace attributes.
- * Projection failures are swallowed so tracing never blocks swarm work.
+ * swarm/task state counts. Prompts, task text, results, swarm/delegate/task
+ * ids, error messages, cursors and raw result fields never enter trace
+ * attributes. Projection failures are swallowed so tracing never blocks swarm
+ * or delegation work.
  */
 export interface RecordAgentSwarmOperationTraceOptions {
   readonly projection: TraceProjection;
@@ -1113,6 +1254,18 @@ function addAgentSwarmResultAttributes(
 ): void {
   const resultRecord = isRecord(result) ? result : undefined;
   if (resultRecord === undefined) return;
+  putAllowedEnum(attributes, 'swarm.status', resultRecord.status, AGENT_SWARM_STATUSES);
+  putBoolean(attributes, 'swarm.available', resultRecord.available);
+  putBoolean(attributes, 'swarm.ready', resultRecord.ready);
+  putBoolean(attributes, 'swarm.executed', resultRecord.executed);
+  if (isRecord(resultRecord.swarm)) {
+    addAgentSwarmResultAttributes(attributes, resultRecord.swarm);
+    return;
+  }
+  if (isRecord(resultRecord.result)) {
+    addAgentSwarmResultAttributes(attributes, resultRecord.result);
+    return;
+  }
   if (Array.isArray(resultRecord.tasks)) {
     putAllowedEnum(attributes, 'swarm.state', resultRecord.state, AGENT_SWARM_STATES);
     putNonNegativeInteger(attributes, 'swarm.tasks', resultRecord.tasks.length);
@@ -1181,13 +1334,14 @@ export function recordAgentSwarmOperationTrace(options: RecordAgentSwarmOperatio
     ...baseContext,
     ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
   };
+  const operation = options.operation ?? DELEGATION_TOOL_OPERATIONS.get(options.toolName);
   const attributes: Record<string, TraceAttributeValue> = {
     'swarm.observation': 'tool_operation',
     'swarm.tool': options.toolName,
     'swarm.outcome': options.isError ? 'error' : 'ok',
     ...(options.isError ? { 'swarm.resultCode': options.resultCode } : {}),
   };
-  putAllowedEnum(attributes, 'swarm.operation', options.operation, AGENT_SWARM_OPERATIONS);
+  putAllowedEnum(attributes, 'swarm.operation', operation, AGENT_SWARM_OPERATIONS);
   putNonNegativeInteger(attributes, 'swarm.durationMs', options.durationMs);
   if (!options.isError) addAgentSwarmResultAttributes(attributes, options.result);
   recordSafely(options.projection, context, attributes);

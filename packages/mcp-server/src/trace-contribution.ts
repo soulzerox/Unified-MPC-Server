@@ -19,7 +19,13 @@ import {
 
 import type { ResourceAdmissionDecision } from '@unified-mpc/workspace';
 
-export type ContributionKind = 'rag' | 'context' | 'code_evidence';
+export type ContributionKind = 'rag' | 'context' | 'code_evidence' | 'memory';
+
+const MEMORY_CONTRIBUTION_TOOLS = new Set([
+  'working_memory_search',
+  'working_memory_record',
+  'workspace_memory_record',
+]);
 
 const CONTEXT_CONTRIBUTION_TOOLS = new Set([
   'workspace_context',
@@ -70,6 +76,7 @@ const ARRAY_COUNT_KEYS = [
   'imports',
   'callees',
   'heritage',
+  'warnings',
 ] as const;
 
 const SCALAR_METRIC_KEYS = [
@@ -110,6 +117,7 @@ const MAX_CONTRIBUTION_METRICS = 16;
 
 export function contributionKindForTool(toolName: string): ContributionKind | undefined {
   if (toolName.startsWith('rag_')) return 'rag';
+  if (MEMORY_CONTRIBUTION_TOOLS.has(toolName)) return 'memory';
   if (CONTEXT_CONTRIBUTION_TOOLS.has(toolName)) return 'context';
   if (CODE_EVIDENCE_TOOLS.has(toolName)) return 'code_evidence';
   return undefined;

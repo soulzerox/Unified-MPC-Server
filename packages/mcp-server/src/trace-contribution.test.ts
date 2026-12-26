@@ -45,6 +45,9 @@ function ragRegistry(projectionValue: TraceProjection | undefined): ToolRegistry
 describe('RAG/context/code-evidence contribution trace correlation (#136)', () => {
   it('classifies contribution families', () => {
     expect(contributionKindForTool('rag_recall')).toBe('rag');
+    expect(contributionKindForTool('working_memory_search')).toBe('memory');
+    expect(contributionKindForTool('working_memory_record')).toBe('memory');
+    expect(contributionKindForTool('workspace_memory_record')).toBe('memory');
     expect(contributionKindForTool('workspace_context')).toBe('context');
     expect(contributionKindForTool('context_broker_select_evidence')).toBe('context');
     expect(contributionKindForTool('code_review_evidence')).toBe('code_evidence');
@@ -93,6 +96,91 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
     expect(serialized).not.toContain('RAW_SOURCE_SHOULD_NOT_LEAK');
     expect(serialized).not.toContain('secret-file.ts');
     expect(serialized).not.toContain('needle');
+  });
+
+  it('records bounded memory contribution traces without raw memory content or warnings', async () => {
+    const traceProjection = projection(32);
+    const calls: string[] = [];
+    const registry = new ToolRegistry({
+      thaiRag: {
+        async call(tool: string): Promise<ReturnType<typeof ok>> {
+          calls.push(tool);
+          if (tool === 'recall') {
+            return ok({
+              results: [{ id: 'memory-id-should-not-leak', content: 'RAW_MEMORY_CONTENT_SHOULD_NOT_LEAK' }],
+              truncated: false,
+            });
+          }
+          return ok({
+            status: 'degraded',
+            vector_state: 'failed_retryable',
+            warnings: ['RAW_EMBEDDING_WARNING_SHOULD_NOT_LEAK'],
+            content: 'RAW_RECORDED_CONTENT_SHOULD_NOT_LEAK',
+          });
+        },
+      },
+    } as unknown as McpApplicationServices, {
+      clientId: 'memory-trace-test',
+      clientName: 'memory-trace-test',
+    }, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: '/tmp/project' }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      traceProjection,
+    });
+
+    const search = await registry.invoke('working_memory_search', {
+      workspaceId: WORKSPACE_ID,
+      query: 'RAW_QUERY_SHOULD_NOT_LEAK',
+    }, { traceId: TRACE_ID, traceParent: TRACE_PARENT });
+    expect(search.isError).not.toBe(true);
+
+    const record = await registry.invoke('workspace_memory_record', {
+      workspaceId: WORKSPACE_ID,
+      name: 'RAW_MEMORY_NAME_SHOULD_NOT_LEAK',
+      observations: ['RAW_OBSERVATION_SHOULD_NOT_LEAK'],
+      userConfirmed: true,
+    }, { traceId: TRACE_ID, traceParent: TRACE_PARENT });
+    expect(record.isError).not.toBe(true);
+    expect(calls).toEqual(['recall', 'record_event']);
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries.find((entry) => entry.attributes?.['contribution.tool'] === 'working_memory_search')).toMatchObject({
+      context: {
+        traceId: TRACE_ID,
+        parentSpanId: PARENT_SPAN_ID,
+        workspaceId: WORKSPACE_ID,
+      },
+      attributes: {
+        'contribution.kind': 'memory',
+        'contribution.tool': 'working_memory_search',
+        'contribution.status': 'ok',
+        'contribution.results': 1,
+        'contribution.truncated': false,
+      },
+    });
+    expect(entries.find((entry) => entry.attributes?.['contribution.tool'] === 'workspace_memory_record')).toMatchObject({
+      context: {
+        traceId: TRACE_ID,
+        parentSpanId: PARENT_SPAN_ID,
+        workspaceId: WORKSPACE_ID,
+      },
+      attributes: {
+        'contribution.kind': 'memory',
+        'contribution.tool': 'workspace_memory_record',
+        'contribution.status': 'ok',
+        'contribution.warnings': 1,
+      },
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_MEMORY_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_EMBEDDING_WARNING_SHOULD_NOT_LEAK',
+      'RAW_RECORDED_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_QUERY_SHOULD_NOT_LEAK',
+      'RAW_MEMORY_NAME_SHOULD_NOT_LEAK',
+      'RAW_OBSERVATION_SHOULD_NOT_LEAK',
+      'memory-id-should-not-leak',
+    ]) expect(serialized).not.toContain(raw);
   });
 
   it('ignores malformed trace ids and never lets projection failures block the tool', async () => {

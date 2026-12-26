@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -12824,5 +12824,519 @@ describe('session lifecycle tool traces (#136)', () => {
       'session.checkpointCount': 1,
     });
     expect(JSON.stringify(entries)).not.toContain(raw);
+  });
+});
+
+describe('host diagnostics context tool traces (#136)', () => {
+  it('records bounded host diagnostics context traces without raw fields', () => {
+    const traceProjection = projection(32);
+    const raw = {
+      hostname: 'RAW_HOST_HOSTNAME_SHOULD_NOT_LEAK',
+      cwd: 'RAW_HOST_CWD_SHOULD_NOT_LEAK',
+      release: 'RAW_HOST_RELEASE_SHOULD_NOT_LEAK',
+      node: 'RAW_HOST_NODE_SHOULD_NOT_LEAK',
+      systemInfo: 'RAW_HOST_SYSTEM_INFO_SHOULD_NOT_LEAK',
+      service: 'RAW_HOST_SERVICE_SHOULD_NOT_LEAK',
+      output: 'RAW_HOST_OUTPUT_SHOULD_NOT_LEAK',
+      listening: 'RAW_HOST_LISTENER_SHOULD_NOT_LEAK',
+      key: 'RAW_HOST_REGISTRY_KEY_SHOULD_NOT_LEAK',
+      eventMessage: 'RAW_HOST_EVENT_MESSAGE_SHOULD_NOT_LEAK',
+      provider: 'RAW_HOST_EVENT_PROVIDER_SHOULD_NOT_LEAK',
+      logName: 'RAW_HOST_LOG_NAME_SHOULD_NOT_LEAK',
+      runtimeName: 'RAW_HOST_RUNTIME_NAME_SHOULD_NOT_LEAK',
+      runtimeName2: 'RAW_HOST_RUNTIME_TWO_SHOULD_NOT_LEAK',
+      runtimeName3: 'RAW_HOST_RUNTIME_THREE_SHOULD_NOT_LEAK',
+      runtimeName4: 'RAW_HOST_RUNTIME_FOUR_SHOULD_NOT_LEAK',
+      version: 'RAW_HOST_RUNTIME_VERSION_SHOULD_NOT_LEAK',
+      reason: 'RAW_HOST_REASON_SHOULD_NOT_LEAK',
+      pathEntry: 'RAW_HOST_PATH_ENTRY_SHOULD_NOT_LEAK',
+      pathEntry2: 'RAW_HOST_PATH_ENTRY_TWO_SHOULD_NOT_LEAK',
+      executable: 'RAW_HOST_EXECUTABLE_SHOULD_NOT_LEAK',
+      matchPath: 'RAW_HOST_MATCH_PATH_SHOULD_NOT_LEAK',
+    };
+    const results: Record<string, Record<string, unknown>> = {
+      windows_environment: {
+        status: 'ready',
+        available: true,
+        ready: true,
+        executed: true,
+        platform: 'win32',
+        arch: 'x64',
+        hostname: raw.hostname,
+        cwd: raw.cwd,
+        release: raw.release,
+        node: raw.node,
+        systemInfo: { raw: raw.systemInfo },
+      },
+      service_context: {
+        status: 'ready',
+        available: true,
+        ready: true,
+        executed: true,
+        service: raw.service,
+        backend: 'systemd-user',
+        services: `${raw.output}\nsecond line\n`,
+      },
+      process_context: {
+        status: 'ready',
+        available: true,
+        ready: true,
+        executed: true,
+        backend: 'posix-ps',
+        processes: `${raw.output}\nsecond line\n`,
+      },
+      port_context: {
+        status: 'ready',
+        available: true,
+        ready: true,
+        executed: true,
+        backend: 'linux-ss',
+        listening: [raw.listening, 'second listener'],
+      },
+      registry_context: {
+        status: 'ready',
+        available: true,
+        ready: true,
+        executed: true,
+        key: raw.key,
+        output: `${raw.output}\n`,
+      },
+      event_log_context: {
+        status: 'ready',
+        available: true,
+        ready: true,
+        executed: true,
+        eventLog: {
+          available: true,
+          ready: true,
+          local: true,
+          backend: 'linux-native-log',
+          mode: 'query',
+          count: 2,
+          events: [{ message: raw.eventMessage }, { message: 'second event' }],
+          provider: raw.provider,
+          logName: raw.logName,
+        },
+      },
+      installed_runtime_context: {
+        status: 'optional',
+        available: true,
+        ready: false,
+        executed: true,
+        platform: 'linux',
+        readinessReason: 'dependency_missing',
+        runtimes: [
+          { runtime: raw.runtimeName, available: true, version: raw.version },
+          { runtime: raw.runtimeName2, available: false, reason: 'not_installed' },
+          { runtime: raw.runtimeName3, available: false, reason: 'query_failed' },
+          { runtime: raw.runtimeName4, available: false, reason: raw.reason },
+        ],
+      },
+      path_context: {
+        status: 'ready',
+        available: true,
+        ready: true,
+        executed: true,
+        entries: [raw.pathEntry, raw.pathEntry2],
+        executable: raw.executable,
+        matches: [raw.matchPath],
+      },
+      startup_context: {
+        status: 'ready',
+        available: true,
+        ready: true,
+        executed: true,
+        platform: 'linux',
+        backend: 'systemd-user',
+        startup: `${raw.output}\nsecond line\n`,
+      },
+    };
+
+    for (const [toolName, result] of Object.entries(results)) {
+      recordHostDiagnosticsOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-host-diagnostics',
+        executionGeneration: 3,
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 7,
+        result,
+      });
+    }
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(9);
+    const attributesFor = (toolName: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === `call-${toolName}`)?.attributes;
+    for (const toolName of Object.keys(results)) {
+      expect(attributesFor(toolName), toolName).toMatchObject({
+        'host.observation': 'tool_operation',
+        'host.tool': toolName,
+        'host.operation': toolName,
+        'host.outcome': 'ok',
+        'host.durationMs': 7,
+      });
+    }
+    expect(attributesFor('windows_environment')).toMatchObject({
+      'host.status': 'ready',
+      'host.available': true,
+      'host.ready': true,
+      'host.executed': true,
+      'host.platform': 'win32',
+      'host.arch': 'x64',
+      'host.systemInfoPresent': true,
+    });
+    expect(attributesFor('service_context')).toMatchObject({
+      'host.backend': 'systemd-user',
+      'host.serviceSpecified': true,
+      'host.outputLineCount': 2,
+    });
+    expect(attributesFor('process_context')).toMatchObject({
+      'host.backend': 'posix-ps',
+      'host.processCount': 2,
+    });
+    expect(attributesFor('port_context')).toMatchObject({
+      'host.backend': 'linux-ss',
+      'host.listeningCount': 2,
+    });
+    expect(attributesFor('registry_context')).toMatchObject({
+      'host.outputLineCount': 1,
+    });
+    expect(attributesFor('event_log_context')).toMatchObject({
+      'host.eventLogAvailable': true,
+      'host.eventLogReady': true,
+      'host.eventLogLocal': true,
+      'host.eventLogBackend': 'linux-native-log',
+      'host.eventLogMode': 'query',
+      'host.eventCount': 2,
+    });
+    expect(attributesFor('installed_runtime_context')).toMatchObject({
+      'host.status': 'optional',
+      'host.ready': false,
+      'host.readinessReason': 'dependency_missing',
+      'host.runtimeCount': 4,
+      'host.runtimeAvailableCount': 1,
+      'host.runtimeNotInstalledCount': 1,
+      'host.runtimeQueryFailedCount': 1,
+    });
+    expect(attributesFor('path_context')).toMatchObject({
+      'host.pathEntryCount': 2,
+      'host.executableSpecified': true,
+      'host.matchCount': 1,
+    });
+    expect(attributesFor('startup_context')).toMatchObject({
+      'host.platform': 'linux',
+      'host.backend': 'systemd-user',
+      'host.outputLineCount': 2,
+    });
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of Object.values(raw)) expect(serialized).not.toContain(sentinel);
+  });
+
+  it('ignores malformed host diagnostics results, unrelated tools and projection failures', () => {
+    const traceProjection = projection(32);
+    const rawError = 'RAW_HOST_ERROR_RESULT_SHOULD_NOT_LEAK';
+    const rawStatus = 'RAW_HOST_MALFORMED_STATUS_SHOULD_NOT_LEAK';
+    const rawPlatform = 'RAW_HOST_MALFORMED_PLATFORM_SHOULD_NOT_LEAK';
+    const rawBackend = 'RAW_HOST_MALFORMED_BACKEND_SHOULD_NOT_LEAK';
+    const rawReason = 'RAW_HOST_MALFORMED_REASON_SHOULD_NOT_LEAK';
+    const rawRequirements = 'RAW_HOST_REQUIREMENTS_SHOULD_NOT_LEAK';
+    const rawRequirement = 'RAW_HOST_REQUIREMENT_SHOULD_NOT_LEAK';
+    const rawNonRecord = 'RAW_HOST_NON_RECORD_SHOULD_NOT_LEAK';
+    const rawEventLog = 'RAW_HOST_EVENT_LOG_SHOULD_NOT_LEAK';
+    const rawEvents = 'RAW_HOST_EVENTS_SHOULD_NOT_LEAK';
+    const rawPathEntries = 'RAW_HOST_PATH_ENTRIES_SHOULD_NOT_LEAK';
+    const rawMatches = 'RAW_HOST_MATCHES_SHOULD_NOT_LEAK';
+
+    recordHostDiagnosticsOperationTrace({
+      projection: traceProjection,
+      toolName: 'windows_environment',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'invalid-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { status: 'ready' },
+    });
+    recordHostDiagnosticsOperationTrace({
+      projection: traceProjection,
+      toolName: 'cache_stats',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'wrong-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { status: 'ready' },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordHostDiagnosticsOperationTrace({
+      projection: traceProjection,
+      toolName: 'event_log_context',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'error-event-log',
+      isError: true,
+      resultCode: 'PROCESS_TIMEOUT',
+      durationMs: 9,
+      result: { status: 'ready', eventLog: { message: rawError } },
+    });
+    recordHostDiagnosticsOperationTrace({
+      projection: traceProjection,
+      toolName: 'service_context',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'non-record',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: rawNonRecord,
+    });
+    recordHostDiagnosticsOperationTrace({
+      projection: traceProjection,
+      toolName: 'event_log_context',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-event-log',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        status: rawStatus,
+        available: 'yes',
+        ready: 1,
+        executed: 'true',
+        platform: rawPlatform,
+        backend: rawBackend,
+        readinessReason: rawReason,
+        requirements: rawRequirements,
+        eventLog: {
+          available: 'yes',
+          ready: 1,
+          local: 'true',
+          backend: rawBackend,
+          mode: rawReason,
+          reason: rawReason,
+          count: -1,
+          events: rawEvents,
+          message: rawEventLog,
+        },
+      },
+    });
+    recordHostDiagnosticsOperationTrace({
+      projection: traceProjection,
+      toolName: 'windows_environment',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unsupported-windows',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        tool: 'windows_environment',
+        status: 'unsupported',
+        available: false,
+        ready: false,
+        executed: false,
+        requirements: [rawRequirement, 'second requirement'],
+      },
+    });
+    recordHostDiagnosticsOperationTrace({
+      projection: traceProjection,
+      toolName: 'event_log_context',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unavailable-event-log',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        status: 'optional',
+        available: false,
+        ready: false,
+        executed: false,
+        eventLog: {
+          available: false,
+          ready: false,
+          local: true,
+          backend: 'linux-native-log',
+          mode: 'query',
+          reason: 'portable_log_provider_missing',
+        },
+      },
+    });
+    recordHostDiagnosticsOperationTrace({
+      projection: traceProjection,
+      toolName: 'path_context',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-path',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        status: 'ready',
+        available: true,
+        entries: rawPathEntries,
+        matches: rawMatches,
+        executable: 42,
+      },
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(6);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+    const errorAttributes = attributesFor('error-event-log');
+    expect(errorAttributes).toMatchObject({
+      'host.observation': 'tool_operation',
+      'host.tool': 'event_log_context',
+      'host.operation': 'event_log_context',
+      'host.outcome': 'error',
+      'host.resultCode': 'PROCESS_TIMEOUT',
+      'host.durationMs': 9,
+    });
+    expect(Object.keys(errorAttributes ?? {})).toHaveLength(6);
+    const nonRecordAttributes = attributesFor('non-record');
+    expect(nonRecordAttributes).toMatchObject({
+      'host.observation': 'tool_operation',
+      'host.tool': 'service_context',
+      'host.outcome': 'ok',
+      'host.durationMs': 1,
+    });
+    expect(Object.keys(nonRecordAttributes ?? {})).toHaveLength(5);
+    const malformedEventLogAttributes = attributesFor('malformed-event-log');
+    expect(malformedEventLogAttributes).toMatchObject({
+      'host.observation': 'tool_operation',
+      'host.tool': 'event_log_context',
+      'host.operation': 'event_log_context',
+      'host.outcome': 'ok',
+      'host.durationMs': 1,
+    });
+    expect(Object.keys(malformedEventLogAttributes ?? {})).toHaveLength(5);
+    expect(attributesFor('unsupported-windows')).toMatchObject({
+      'host.status': 'unsupported',
+      'host.available': false,
+      'host.ready': false,
+      'host.executed': false,
+      'host.requirementCount': 2,
+    });
+    expect(attributesFor('unavailable-event-log')).toMatchObject({
+      'host.status': 'optional',
+      'host.eventLogAvailable': false,
+      'host.eventLogReady': false,
+      'host.eventLogLocal': true,
+      'host.eventLogBackend': 'linux-native-log',
+      'host.eventLogMode': 'query',
+      'host.eventLogReason': 'portable_log_provider_missing',
+    });
+    expect(attributesFor('unavailable-event-log')).not.toHaveProperty('host.eventCount');
+    const malformedPathAttributes = attributesFor('malformed-path');
+    expect(malformedPathAttributes).toMatchObject({
+      'host.status': 'ready',
+      'host.available': true,
+    });
+    expect(malformedPathAttributes).not.toHaveProperty('host.pathEntryCount');
+    expect(malformedPathAttributes).not.toHaveProperty('host.matchCount');
+    expect(malformedPathAttributes).not.toHaveProperty('host.executableSpecified');
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of [
+      rawError,
+      rawStatus,
+      rawPlatform,
+      rawBackend,
+      rawReason,
+      rawRequirements,
+      rawRequirement,
+      rawNonRecord,
+      rawEventLog,
+      rawEvents,
+      rawPathEntries,
+      rawMatches,
+    ]) expect(serialized).not.toContain(sentinel);
+
+    expect(() => recordHostDiagnosticsOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'service_context',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken-projection',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { status: 'ready', available: true },
+    })).not.toThrow();
+  });
+
+  it('records bounded host diagnostics traces through the registry', async () => {
+    const traceProjection = projection(128);
+    const actor: FileActor = { clientId: 'host-diagnostics-trace-test', clientName: 'host-diagnostics-trace-test' };
+    const rawProvider = 'RAW_REGISTRY_HOST_PROVIDER_SHOULD_NOT_LEAK';
+    const rawEvent = 'RAW_REGISTRY_HOST_EVENT_SHOULD_NOT_LEAK';
+    const services = {
+      ...createRuntimeSuccessServices([]),
+      platform: 'linux',
+      eventLogRuntimeOptions: {
+        portableRunner: async () => ok(JSON.stringify({ MESSAGE: rawEvent, SYSLOG_IDENTIFIER: rawProvider })),
+      },
+    } as unknown as McpApplicationServices;
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+
+    for (const [tool, input] of [
+      ['windows_environment', {}],
+      ['registry_context', { key: 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' }],
+      ['event_log_context', { log_name: 'Application', provider: rawProvider, max_events: 1 }],
+    ] as const) {
+      expect((await registry.invoke(tool, input, traceContext)).isError, tool).not.toBe(true);
+    }
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['host.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(3);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['host.tool'] === tool)?.attributes;
+    expect(attributesFor('windows_environment')).toMatchObject({
+      'host.operation': 'windows_environment',
+      'host.outcome': 'ok',
+      'host.status': 'unsupported',
+      'host.available': false,
+      'host.ready': false,
+      'host.executed': false,
+      'host.requirementCount': 1,
+    });
+    expect(attributesFor('registry_context')).toMatchObject({
+      'host.operation': 'registry_context',
+      'host.outcome': 'ok',
+      'host.status': 'unsupported',
+      'host.available': false,
+      'host.ready': false,
+      'host.executed': false,
+      'host.requirementCount': 1,
+    });
+    expect(attributesFor('event_log_context')).toMatchObject({
+      'host.operation': 'event_log_context',
+      'host.outcome': 'ok',
+      'host.status': 'ready',
+      'host.available': true,
+      'host.ready': true,
+      'host.executed': true,
+      'host.eventLogAvailable': true,
+      'host.eventLogReady': true,
+      'host.eventLogLocal': true,
+      'host.eventLogBackend': 'linux-native-log',
+      'host.eventLogMode': 'query',
+      'host.eventCount': 1,
+    });
+    const serialized = JSON.stringify(entries);
+    expect(serialized).not.toContain(rawProvider);
+    expect(serialized).not.toContain(rawEvent);
   });
 });

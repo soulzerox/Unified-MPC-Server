@@ -4914,3 +4914,199 @@ export function recordCacheOperationTrace(options: RecordCacheOperationTraceOpti
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const HOST_DIAGNOSTICS_OPERATION_TOOLS = new Map<string, string>([
+  ['windows_environment', 'windows_environment'],
+  ['service_context', 'service_context'],
+  ['process_context', 'process_context'],
+  ['port_context', 'port_context'],
+  ['registry_context', 'registry_context'],
+  ['event_log_context', 'event_log_context'],
+  ['installed_runtime_context', 'installed_runtime_context'],
+  ['path_context', 'path_context'],
+  ['startup_context', 'startup_context'],
+]);
+
+const HOST_DIAGNOSTICS_STATUSES = new Set(['ready', 'optional', 'needs_setup', 'disabled', 'unsupported']);
+const HOST_DIAGNOSTICS_PLATFORMS = new Set(['aix', 'android', 'darwin', 'freebsd', 'haiku', 'linux', 'openbsd', 'sunos', 'win32', 'cygwin', 'netbsd']);
+const HOST_DIAGNOSTICS_ARCHES = new Set(['arm', 'arm64', 'ia32', 'loong64', 'mips', 'mipsel', 'ppc', 'ppc64', 'riscv64', 's390', 's390x', 'x64']);
+const HOST_DIAGNOSTICS_BACKENDS = new Set([
+  'windows-tasklist',
+  'posix-ps',
+  'windows-service',
+  'launchd-user',
+  'systemd-user',
+  'windows-netstat',
+  'macos-lsof',
+  'linux-ss',
+  'windows-registry',
+  'launchd',
+]);
+const HOST_DIAGNOSTICS_READINESS_REASONS = new Set(['dependency_missing', 'runtime_not_ready', 'provider_not_implemented']);
+const HOST_EVENT_LOG_BACKENDS = new Set([
+  'linux-native-log',
+  'darwin-native-log',
+  'win32-native-log',
+  'freebsd-native-log',
+  'openbsd-native-log',
+  'sunos-native-log',
+  'aix-native-log',
+  'android-native-log',
+]);
+const HOST_EVENT_LOG_REASONS = new Set(['portable_log_provider_missing']);
+const HOST_EVENT_LOG_MODES = new Set(['query', 'crashes']);
+const HOST_RUNTIME_UNAVAILABLE_REASONS = new Set(['not_installed', 'query_failed']);
+
+function nonEmptyLineCount(value: unknown): number | undefined {
+  if (typeof value !== 'string') return undefined;
+  let count = 0;
+  for (const line of value.split(/\r?\n/)) {
+    if (line.trim().length > 0) count += 1;
+  }
+  return count;
+}
+
+function addHostDiagnosticsResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'host.status', result.status, HOST_DIAGNOSTICS_STATUSES);
+  putBoolean(attributes, 'host.available', result.available);
+  putBoolean(attributes, 'host.ready', result.ready);
+  putBoolean(attributes, 'host.executed', result.executed);
+  putAllowedEnum(attributes, 'host.platform', result.platform, HOST_DIAGNOSTICS_PLATFORMS);
+  putAllowedEnum(attributes, 'host.backend', result.backend, HOST_DIAGNOSTICS_BACKENDS);
+  putAllowedEnum(attributes, 'host.readinessReason', result.readinessReason, HOST_DIAGNOSTICS_READINESS_REASONS);
+  putArrayCount(attributes, 'host.requirementCount', result.requirements);
+  if (operation === 'windows_environment') {
+    putAllowedEnum(attributes, 'host.arch', result.arch, HOST_DIAGNOSTICS_ARCHES);
+    putBoolean(attributes, 'host.systemInfoPresent', result.systemInfo !== undefined && result.systemInfo !== null);
+    return;
+  }
+  if (operation === 'service_context') {
+    putBoolean(attributes, 'host.serviceSpecified',
+      result.service === null || typeof result.service === 'string' ? hasNonEmptyText(result.service) : undefined);
+    putNonNegativeInteger(attributes, 'host.outputLineCount', nonEmptyLineCount(result.services));
+    return;
+  }
+  if (operation === 'process_context') {
+    const processCount = typeof result.processes === 'string'
+      ? nonEmptyLineCount(result.processes)
+      : Array.isArray(result.processes) ? result.processes.length : undefined;
+    putNonNegativeInteger(attributes, 'host.processCount', processCount);
+    return;
+  }
+  if (operation === 'port_context') {
+    putArrayCount(attributes, 'host.listeningCount', result.listening);
+    return;
+  }
+  if (operation === 'registry_context') {
+    putNonNegativeInteger(attributes, 'host.outputLineCount', nonEmptyLineCount(result.output));
+    return;
+  }
+  if (operation === 'event_log_context') {
+    const eventLog = isRecord(result.eventLog) ? result.eventLog : undefined;
+    if (eventLog === undefined) return;
+    putBoolean(attributes, 'host.eventLogAvailable', eventLog.available);
+    putBoolean(attributes, 'host.eventLogReady', eventLog.ready);
+    putBoolean(attributes, 'host.eventLogLocal', eventLog.local);
+    putAllowedEnum(attributes, 'host.eventLogBackend', eventLog.backend, HOST_EVENT_LOG_BACKENDS);
+    putAllowedEnum(attributes, 'host.eventLogMode', eventLog.mode, HOST_EVENT_LOG_MODES);
+    putAllowedEnum(attributes, 'host.eventLogReason', eventLog.reason, HOST_EVENT_LOG_REASONS);
+    putNonNegativeInteger(attributes, 'host.eventCount',
+      typeof eventLog.count === 'number' ? eventLog.count : Array.isArray(eventLog.events) ? eventLog.events.length : undefined);
+    return;
+  }
+  if (operation === 'installed_runtime_context') {
+    const runtimes = Array.isArray(result.runtimes) ? result.runtimes : undefined;
+    if (runtimes === undefined) return;
+    let availableCount = 0;
+    let notInstalledCount = 0;
+    let queryFailedCount = 0;
+    for (const runtime of runtimes) {
+      if (!isRecord(runtime)) continue;
+      if (runtime.available === true) {
+        availableCount += 1;
+        continue;
+      }
+      if (typeof runtime.reason === 'string' && HOST_RUNTIME_UNAVAILABLE_REASONS.has(runtime.reason)) {
+        if (runtime.reason === 'not_installed') notInstalledCount += 1;
+        else queryFailedCount += 1;
+      }
+    }
+    attributes['host.runtimeCount'] = runtimes.length;
+    attributes['host.runtimeAvailableCount'] = availableCount;
+    attributes['host.runtimeNotInstalledCount'] = notInstalledCount;
+    attributes['host.runtimeQueryFailedCount'] = queryFailedCount;
+    return;
+  }
+  if (operation === 'path_context') {
+    putArrayCount(attributes, 'host.pathEntryCount', result.entries);
+    putBoolean(attributes, 'host.executableSpecified',
+      result.executable === undefined || result.executable === null || typeof result.executable === 'string'
+        ? hasNonEmptyText(result.executable)
+        : undefined);
+    putArrayCount(attributes, 'host.matchCount', result.matches);
+    return;
+  }
+  putNonNegativeInteger(attributes, 'host.outputLineCount', nonEmptyLineCount(result.startup));
+  if ('user' in result) {
+    putBoolean(attributes, 'host.userStartupPresent',
+      result.user === null || typeof result.user === 'string' ? hasNonEmptyText(result.user) : undefined);
+  }
+  if ('machine' in result) {
+    putBoolean(attributes, 'host.machineStartupPresent',
+      result.machine === null || typeof result.machine === 'string' ? hasNonEmptyText(result.machine) : undefined);
+  }
+  putArrayCount(attributes, 'host.errorCount', result.errors);
+}
+
+/**
+ * Bounded host diagnostics context tool trace observation (#136).
+ *
+ * Covers `windows_environment`, `service_context`, `process_context`,
+ * `port_context`, `registry_context`, `event_log_context`,
+ * `installed_runtime_context`, `path_context` and `startup_context`. Records
+ * only allowlisted operation names, outcomes, results statuses, closed enums,
+ * scalar counts and presence booleans. Hostnames, paths, executable/service/
+ * registry names, process/service/event/startup output, provider payloads,
+ * environment values, error text and free-form fields never enter trace
+ * attributes. Projection failures are swallowed.
+ */
+export interface RecordHostDiagnosticsOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordHostDiagnosticsOperationTrace(options: RecordHostDiagnosticsOperationTraceOptions): void {
+  const operation = HOST_DIAGNOSTICS_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'host.observation': 'tool_operation',
+    'host.tool': options.toolName,
+    'host.operation': operation,
+    'host.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'host.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'host.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addHostDiagnosticsResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

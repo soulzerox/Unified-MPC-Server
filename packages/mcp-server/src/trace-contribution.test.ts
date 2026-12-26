@@ -1204,6 +1204,10 @@ describe('goal operation trace observations (#136)', () => {
       'goal.worktrees': 1,
       'goal.removalBlocked': 1,
     });
+    expect(entries[5]?.attributes).toMatchObject({
+      'goal.tool': 'list_goals',
+      'goal.count': 2,
+    });
     expect(entries[6]?.attributes).toMatchObject({
       'goal.tool': 'retry_goal_workspace_admission',
       'goal.admissionOutcome': 'admitted',

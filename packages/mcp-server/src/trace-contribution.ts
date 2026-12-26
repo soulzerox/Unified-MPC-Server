@@ -1188,8 +1188,11 @@ const RAG_INDEX_STATUSES = new Set([
   'running',
   'cancelling',
   'cancelled',
+  'complete',
   'completed',
+  'done',
   'failed',
+  'error',
   'interrupted',
   'dry_run',
   'indexed',
@@ -1224,16 +1227,51 @@ export interface RecordRagIndexOperationTraceOptions {
   readonly result: unknown;
 }
 
+function normalizeRagTracePayload(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  if (isRecord(value.structuredContent)) return value.structuredContent;
+  if (!Array.isArray(value.content)) return value;
+  const first = value.content[0];
+  if (!isRecord(first) || typeof first.text !== 'string') return value;
+  try {
+    const parsed: unknown = JSON.parse(first.text);
+    return isRecord(parsed) ? parsed : value;
+  } catch {
+    return value;
+  }
+}
+
+function ragNestedField(value: unknown, keys: readonly string[], depth: number): unknown {
+  if (!isRecord(value) || depth > 5) return undefined;
+  if (isRecord(value.data)) {
+    const nested = ragNestedField(value.data, keys, depth + 1);
+    if (nested !== undefined) return nested;
+  }
+  if (isRecord(value.structuredContent)) {
+    const nested = ragNestedField(value.structuredContent, keys, depth + 1);
+    if (nested !== undefined) return nested;
+  }
+  for (const key of keys) {
+    if (Object.hasOwn(value, key)) return value[key];
+  }
+  if (isRecord(value.result)) return ragNestedField(value.result, keys, depth + 1);
+  return undefined;
+}
+
+function ragResultField(result: unknown, ...keys: readonly string[]): unknown {
+  return ragNestedField(normalizeRagTracePayload(result), keys, 0);
+}
+
 function addRagIndexResultAttributes(
   attributes: Record<string, TraceAttributeValue>,
   result: unknown,
   operation: string,
 ): void {
-  const resultRecord = isRecord(result) ? result : undefined;
-  if (resultRecord === undefined) return;
-  putAllowedEnum(attributes, 'rag.status', resultRecord.status, RAG_INDEX_STATUSES);
+  if (!isRecord(normalizeRagTracePayload(result))) return;
+  putAllowedEnum(attributes, 'rag.status', ragResultField(result, 'status'), RAG_INDEX_STATUSES);
   if (operation === 'index_job_list') {
-    const jobs = Array.isArray(resultRecord.jobs) ? resultRecord.jobs : [];
+    const listedJobs = ragResultField(result, 'jobs');
+    const jobs = Array.isArray(listedJobs) ? listedJobs : [];
     const counts: Record<string, number> = {
       running: 0,
       cancelling: 0,
@@ -1253,40 +1291,44 @@ function addRagIndexResultAttributes(
     attributes['rag.completedJobs'] = counts.completed ?? 0;
     attributes['rag.failedJobs'] = counts.failed ?? 0;
     attributes['rag.interruptedJobs'] = counts.interrupted ?? 0;
-    putNonNegativeInteger(attributes, 'rag.returned', resultRecord.returned ?? jobs.length);
-    putNonNegativeInteger(attributes, 'rag.totalRowCount', resultRecord.totalRowCount);
-    putNonNegativeInteger(attributes, 'rag.matchingRowCount', resultRecord.matchingRowCount);
-    putNonNegativeInteger(attributes, 'rag.legacyRowCount', resultRecord.legacyRowCount);
+    putNonNegativeInteger(attributes, 'rag.returned', ragResultField(result, 'returned') ?? jobs.length);
+    putNonNegativeInteger(attributes, 'rag.totalRowCount', ragResultField(result, 'totalRowCount', 'total_row_count'));
+    putNonNegativeInteger(attributes, 'rag.matchingRowCount', ragResultField(result, 'matchingRowCount', 'matching_row_count'));
+    putNonNegativeInteger(attributes, 'rag.legacyRowCount', ragResultField(result, 'legacyRowCount', 'legacy_row_count'));
     return;
   }
-  putAllowedEnum(attributes, 'rag.vectorCoverage', resultRecord.vector_coverage, RAG_VECTOR_COVERAGE);
-  putNonNegativeInteger(attributes, 'rag.indexed', resultRecord.indexed);
-  putNonNegativeInteger(attributes, 'rag.skipped', resultRecord.skipped);
-  putNonNegativeInteger(attributes, 'rag.unchanged', resultRecord.unchanged);
-  putNonNegativeInteger(attributes, 'rag.policySkipped', resultRecord.policy_skipped);
-  putNonNegativeInteger(attributes, 'rag.embedFallbacks', resultRecord.embed_fallbacks);
-  putNonNegativeInteger(attributes, 'rag.indexedFiles', resultRecord.indexed_files);
-  putNonNegativeInteger(attributes, 'rag.totalFiles', resultRecord.total_files);
-  putNonNegativeInteger(attributes, 'rag.removed', resultRecord.removed);
-  putArrayCount(attributes, 'rag.wouldIndex', resultRecord.would_index);
-  putArrayCount(attributes, 'rag.wouldDelete', resultRecord.would_delete);
-  putArrayCount(attributes, 'rag.stalePaths', resultRecord.stale_paths);
-  putArrayCount(attributes, 'rag.warnings', resultRecord.warnings);
-  if (isRecord(resultRecord.errors)) attributes['rag.errorPaths'] = Object.keys(resultRecord.errors).length;
-  putBoolean(attributes, 'rag.cancelled', resultRecord.cancelled);
-  putBoolean(attributes, 'rag.cancellationRequested', resultRecord.cancellation_requested);
-  putBoolean(attributes, 'rag.cancellationCompleted', resultRecord.cancellation_completed);
-  putBoolean(attributes, 'rag.dryRun', resultRecord.dry_run);
-  putBoolean(attributes, 'rag.force', resultRecord.force);
-  putBoolean(attributes, 'rag.trialTruncated', resultRecord.trial_truncated);
-  putBoolean(attributes, 'rag.scoped', resultRecord.scoped);
-  putBoolean(attributes, 'rag.lexicalOnly', resultRecord.lexical_only);
+  putAllowedEnum(attributes, 'rag.vectorCoverage', ragResultField(result, 'vector_coverage', 'vectorCoverage'), RAG_VECTOR_COVERAGE);
+  putNonNegativeInteger(attributes, 'rag.indexed', ragResultField(result, 'indexed'));
+  putNonNegativeInteger(attributes, 'rag.skipped', ragResultField(result, 'skipped'));
+  putNonNegativeInteger(attributes, 'rag.unchanged', ragResultField(result, 'unchanged'));
+  putNonNegativeInteger(attributes, 'rag.policySkipped', ragResultField(result, 'policy_skipped', 'policySkipped'));
+  putNonNegativeInteger(attributes, 'rag.embedFallbacks', ragResultField(result, 'embed_fallbacks', 'embedFallbacks'));
+  putNonNegativeInteger(attributes, 'rag.indexedFiles', ragResultField(result, 'indexed_files', 'indexedFiles'));
+  putNonNegativeInteger(attributes, 'rag.totalFiles', ragResultField(result, 'total_files', 'totalFiles'));
+  putNonNegativeInteger(attributes, 'rag.removed', ragResultField(result, 'removed'));
+  putArrayCount(attributes, 'rag.wouldIndex', ragResultField(result, 'would_index', 'wouldIndex'));
+  putArrayCount(attributes, 'rag.wouldDelete', ragResultField(result, 'would_delete', 'wouldDelete'));
+  putArrayCount(attributes, 'rag.stalePaths', ragResultField(result, 'stale_paths', 'stalePaths'));
+  putArrayCount(attributes, 'rag.warnings', ragResultField(result, 'warnings'));
+  const errors = ragResultField(result, 'errors');
+  if (isRecord(errors)) attributes['rag.errorPaths'] = Object.keys(errors).length;
+  putBoolean(attributes, 'rag.cancelled', ragResultField(result, 'cancelled'));
+  putBoolean(attributes, 'rag.cancellationRequested', ragResultField(result, 'cancellation_requested', 'cancellationRequested'));
+  putBoolean(attributes, 'rag.cancellationCompleted', ragResultField(result, 'cancellation_completed', 'cancellationCompleted'));
+  putBoolean(attributes, 'rag.dryRun', ragResultField(result, 'dry_run', 'dryRun'));
+  putBoolean(attributes, 'rag.force', ragResultField(result, 'force'));
+  putBoolean(attributes, 'rag.trialTruncated', ragResultField(result, 'trial_truncated', 'trialTruncated'));
+  putBoolean(attributes, 'rag.scoped', ragResultField(result, 'scoped'));
+  putBoolean(attributes, 'rag.lexicalOnly', ragResultField(result, 'lexical_only', 'lexicalOnly'));
+  const reconciliation = ragResultField(result, 'reconciliation');
   putBoolean(
     attributes,
     'rag.reusedActiveGeneration',
-    isRecord(resultRecord.reconciliation) ? resultRecord.reconciliation.reused_active_generation : undefined,
+    isRecord(reconciliation)
+      ? ragResultField(reconciliation, 'reused_active_generation', 'reusedActiveGeneration')
+      : undefined,
   );
-  putFiniteNumber(attributes, 'rag.providerDurationSeconds', resultRecord.duration_s);
+  putFiniteNumber(attributes, 'rag.providerDurationSeconds', ragResultField(result, 'duration_s', 'durationS'));
 }
 
 export function recordRagIndexOperationTrace(options: RecordRagIndexOperationTraceOptions): void {

@@ -3004,12 +3004,13 @@ describe('Thai-RAG index lifecycle tool trace observations (#136)', () => {
       result: unknown,
       isError = false,
       resultCode = 'SUCCESS',
+      callId = `call-${toolName}`,
     ): void => {
       recordRagIndexOperationTrace({
         projection: traceProjection,
         toolName,
         traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
-        callId: `call-${toolName}`,
+        callId,
         workspaceId: WORKSPACE_ID,
         goalId: 'goal-rag',
         executionGeneration: 4,
@@ -3021,23 +3022,33 @@ describe('Thai-RAG index lifecycle tool trace observations (#136)', () => {
     };
 
     record('rag_code_index', {
-      status: 'indexed',
-      cancelled: false,
-      indexed: 2,
-      skipped: 1,
-      unchanged: 3,
-      policy_skipped: 1,
-      embed_fallbacks: 0,
-      duration_s: 1.5,
-      workspace: 'RAW_WORKSPACE_PATH_SHOULD_NOT_LEAK',
-      generation_id: 'RAW_GENERATION_ID_SHOULD_NOT_LEAK',
-      errors: { 'RAW_ERROR_PATH_SHOULD_NOT_LEAK': 'RAW_ERROR_TEXT_SHOULD_NOT_LEAK' },
-      warnings: ['RAW_WARNING_SHOULD_NOT_LEAK'],
-      lexical_only: false,
-      vector_coverage: 'full',
-      reconciliation: {
-        reused_active_generation: true,
-        stale_paths: ['RAW_STALE_PATH_SHOULD_NOT_LEAK'],
+      content: [{ type: 'text', text: 'RAW_PROVIDER_CONTENT_SHOULD_NOT_LEAK' }],
+      structuredContent: {
+        result: 'code_index',
+        canonical_binding: 'bound',
+        data: {
+          status: 'ok',
+          data: {
+            status: 'complete',
+            cancelled: false,
+            indexed: 2,
+            skipped: 1,
+            unchanged: 3,
+            policy_skipped: 1,
+            embed_fallbacks: 0,
+            duration_s: 1.5,
+            workspace: 'RAW_WORKSPACE_PATH_SHOULD_NOT_LEAK',
+            generation_id: 'RAW_GENERATION_ID_SHOULD_NOT_LEAK',
+            errors: { 'RAW_ERROR_PATH_SHOULD_NOT_LEAK': 'RAW_ERROR_TEXT_SHOULD_NOT_LEAK' },
+            warnings: ['RAW_WARNING_SHOULD_NOT_LEAK'],
+            lexical_only: false,
+            vector_coverage: 'full',
+            reconciliation: {
+              reused_active_generation: true,
+              stale_paths: ['RAW_STALE_PATH_SHOULD_NOT_LEAK'],
+            },
+          },
+        },
       },
     });
     record('rag_index_job_list', {
@@ -3054,26 +3065,94 @@ describe('Thai-RAG index lifecycle tool trace observations (#136)', () => {
       ],
     });
     record('rag_cancel_index', {
+      jobId: 'RAW_PROVIDER_JOB_ID_SHOULD_NOT_LEAK',
+      workspaceId: WORKSPACE_ID,
+      providerJobId: 'RAW_PROVIDER_JOB_ID_SHOULD_NOT_LEAK',
       status: 'cancelling',
-      indexed_files: 7,
-      cancellation_requested: true,
-      cancellation_completed: false,
-      job_id: 'RAW_PROVIDER_JOB_ID_SHOULD_NOT_LEAK',
+      indexedFiles: 7,
+      totalFiles: 12,
+      force: false,
+      startedAt: '2026-08-31T00:00:00.000Z',
     });
     record('rag_index_status', {
+      jobId: 'RAW_PROVIDER_JOB_ID_SHOULD_NOT_LEAK',
+      workspaceId: WORKSPACE_ID,
+      providerJobId: 'RAW_PROVIDER_JOB_ID_SHOULD_NOT_LEAK',
+      source: 'provider',
+      status: 'done',
+      indexedFiles: 4,
+      skippedFiles: 2,
+      totalFiles: 10,
+      error: 'RAW_PROVIDER_ERROR_SHOULD_NOT_LEAK',
+    });
+    record('rag_index_status', {
+      jobId: 'RAW_PROVIDER_JOB_ID_SHOULD_NOT_LEAK',
+      workspaceId: WORKSPACE_ID,
+      providerJobId: 'RAW_PROVIDER_JOB_ID_SHOULD_NOT_LEAK',
+      source: 'provider',
+      status: 'error',
+      indexedFiles: 1,
+      totalFiles: 2,
+      error: 'RAW_PROVIDER_ERROR_SHOULD_NOT_LEAK',
+    }, false, 'SUCCESS', 'call-rag_index_status_error');
+    record('rag_code_reconcile', {
+      content: [{ type: 'text', text: 'RAW_RECONCILE_CONTENT_SHOULD_NOT_LEAK' }],
+      structuredContent: {
+        result: 'code_reconcile',
+        data: {
+          status: 'ok',
+          data: {
+            status: 'dry_run',
+            dry_run: true,
+            would_index: ['RAW_WOULD_INDEX_SHOULD_NOT_LEAK'],
+            would_delete: ['RAW_WOULD_DELETE_SHOULD_NOT_LEAK'],
+            stale_paths: ['RAW_STALE_PATH_SHOULD_NOT_LEAK'],
+            reconciliation: {
+              reused_active_generation: false,
+              stale_paths: ['RAW_STALE_PATH_SHOULD_NOT_LEAK'],
+            },
+          },
+        },
+      },
+    });
+    record('rag_memory_reconcile', {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          status: 'ok',
+          data: {
+            status: 'dry_run',
+            dry_run: true,
+            would_index: ['RAW_MEMORY_PATH_SHOULD_NOT_LEAK'],
+          },
+        }),
+      }],
+    });
+    record('rag_adopt_legacy_index', {
+      content: [{ type: 'text', text: 'RAW_ADOPT_CONTENT_SHOULD_NOT_LEAK' }],
+      structuredContent: {
+        result: 'adoptable',
+        data: {
+          status: 'ok',
+          adoption_status: 'adoptable',
+          workspace_id: 'RAW_ADOPT_WORKSPACE_SHOULD_NOT_LEAK',
+        },
+      },
+    });
+    record('rag_code_reconcile', {
       status: 'failed',
       indexed_files: 3,
       error: 'RAW_PROVIDER_ERROR_SHOULD_NOT_LEAK',
-    }, true, 'PROVIDER_UNAVAILABLE');
+    }, true, 'PROVIDER_UNAVAILABLE', 'call-rag_code_reconcile_error');
 
     const entries = traceProjection.byTraceId(TRACE_ID);
-    expect(entries).toHaveLength(4);
+    expect(entries).toHaveLength(9);
     expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_code_index')?.attributes).toMatchObject({
       'rag.observation': 'tool_operation',
       'rag.tool': 'rag_code_index',
       'rag.operation': 'code_index',
       'rag.outcome': 'ok',
-      'rag.status': 'indexed',
+      'rag.status': 'complete',
       'rag.durationMs': 21,
       'rag.indexed': 2,
       'rag.skipped': 1,
@@ -3105,12 +3184,45 @@ describe('Thai-RAG index lifecycle tool trace observations (#136)', () => {
       'rag.operation': 'cancel_index',
       'rag.status': 'cancelling',
       'rag.indexedFiles': 7,
-      'rag.cancellationRequested': true,
-      'rag.cancellationCompleted': false,
+      'rag.totalFiles': 12,
     });
-    const errorEntry = entries.find((entry) => entry.context.toolCallId === 'call-rag_index_status');
-    expect(errorEntry?.attributes).toMatchObject({
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_index_status')?.attributes).toMatchObject({
       'rag.operation': 'index_status',
+      'rag.status': 'done',
+      'rag.indexedFiles': 4,
+      'rag.totalFiles': 10,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_index_status_error')?.attributes).toMatchObject({
+      'rag.operation': 'index_status',
+      'rag.status': 'error',
+      'rag.indexedFiles': 1,
+      'rag.totalFiles': 2,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_code_reconcile')?.attributes).toMatchObject({
+      'rag.operation': 'code_reconcile',
+      'rag.outcome': 'ok',
+      'rag.status': 'dry_run',
+      'rag.dryRun': true,
+      'rag.wouldIndex': 1,
+      'rag.wouldDelete': 1,
+      'rag.stalePaths': 1,
+      'rag.reusedActiveGeneration': false,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_memory_reconcile')?.attributes).toMatchObject({
+      'rag.operation': 'memory_reconcile',
+      'rag.outcome': 'ok',
+      'rag.status': 'dry_run',
+      'rag.dryRun': true,
+      'rag.wouldIndex': 1,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_adopt_legacy_index')?.attributes).toMatchObject({
+      'rag.operation': 'adopt_legacy_index',
+      'rag.outcome': 'ok',
+      'rag.status': 'ok',
+    });
+    const errorEntry = entries.find((entry) => entry.context.toolCallId === 'call-rag_code_reconcile_error');
+    expect(errorEntry?.attributes).toMatchObject({
+      'rag.operation': 'code_reconcile',
       'rag.outcome': 'error',
       'rag.resultCode': 'PROVIDER_UNAVAILABLE',
     });
@@ -3134,6 +3246,13 @@ describe('Thai-RAG index lifecycle tool trace observations (#136)', () => {
       'RAW_JOB_ERROR_SHOULD_NOT_LEAK',
       'RAW_PROVIDER_JOB_ID_SHOULD_NOT_LEAK',
       'RAW_PROVIDER_ERROR_SHOULD_NOT_LEAK',
+      'RAW_WOULD_INDEX_SHOULD_NOT_LEAK',
+      'RAW_WOULD_DELETE_SHOULD_NOT_LEAK',
+      'RAW_MEMORY_PATH_SHOULD_NOT_LEAK',
+      'RAW_ADOPT_WORKSPACE_SHOULD_NOT_LEAK',
+      'RAW_PROVIDER_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_RECONCILE_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_ADOPT_CONTENT_SHOULD_NOT_LEAK',
       'raw-job-2',
       'raw-job-3',
       'raw-job-4',
@@ -3212,12 +3331,35 @@ describe('Thai-RAG index lifecycle tool trace observations (#136)', () => {
         async call(tool: string): Promise<ReturnType<typeof ok>> {
           if (tool === 'index_status') {
             return ok({
-              job_id: 'RAW_PROVIDER_JOB_ID_SHOULD_NOT_LEAK',
+              jobId: 'RAW_PROVIDER_JOB_ID_SHOULD_NOT_LEAK',
+              workspaceId: WORKSPACE_ID,
+              providerJobId: 'RAW_PROVIDER_JOB_ID_SHOULD_NOT_LEAK',
               status: 'running',
-              indexed_files: 4,
-              cancellation_requested: false,
-              cancellation_completed: true,
+              indexedFiles: 4,
+              totalFiles: 9,
+              force: true,
+              startedAt: '2026-08-31T00:00:00.000Z',
               error: 'RAW_PROVIDER_ERROR_SHOULD_NOT_LEAK',
+            });
+          }
+          if (tool === 'code_index') {
+            return ok({
+              content: [{ type: 'text', text: 'RAW_PROVIDER_CONTENT_SHOULD_NOT_LEAK' }],
+              structuredContent: {
+                result: 'code_index',
+                data: {
+                  status: 'ok',
+                  data: {
+                    status: 'complete',
+                    indexed: 2,
+                    skipped: 1,
+                    unchanged: 3,
+                    duration_s: 0.5,
+                    workspace: 'RAW_PROVIDER_PATH_SHOULD_NOT_LEAK',
+                    generation_id: 'RAW_PROVIDER_GENERATION_SHOULD_NOT_LEAK',
+                  },
+                },
+              },
             });
           }
           return ok({});
@@ -3249,16 +3391,29 @@ describe('Thai-RAG index lifecycle tool trace observations (#136)', () => {
     expect((await registry.invoke('rag_index_job_list', {
       workspaceId: WORKSPACE_ID,
     }, { traceId: TRACE_ID, traceParent: TRACE_PARENT })).isError).not.toBe(true);
+    expect((await registry.invoke('rag_code_index', {
+      workspaceId: WORKSPACE_ID,
+      background: false,
+      userConfirmed: true,
+    }, { traceId: TRACE_ID, traceParent: TRACE_PARENT })).isError).not.toBe(true);
 
     const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['rag.observation'] === 'tool_operation');
-    expect(entries).toHaveLength(2);
+    expect(entries).toHaveLength(3);
     expect(entries.find((entry) => entry.attributes?.['rag.operation'] === 'index_status')?.attributes).toMatchObject({
       'rag.tool': 'rag_index_status',
       'rag.outcome': 'ok',
       'rag.status': 'running',
       'rag.indexedFiles': 4,
-      'rag.cancellationRequested': false,
-      'rag.cancellationCompleted': true,
+      'rag.totalFiles': 9,
+    });
+    expect(entries.find((entry) => entry.attributes?.['rag.operation'] === 'code_index')?.attributes).toMatchObject({
+      'rag.tool': 'rag_code_index',
+      'rag.outcome': 'ok',
+      'rag.status': 'complete',
+      'rag.indexed': 2,
+      'rag.skipped': 1,
+      'rag.unchanged': 3,
+      'rag.providerDurationSeconds': 0.5,
     });
     expect(entries.find((entry) => entry.attributes?.['rag.operation'] === 'index_job_list')?.attributes).toMatchObject({
       'rag.tool': 'rag_index_job_list',

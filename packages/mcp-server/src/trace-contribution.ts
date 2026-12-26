@@ -3541,6 +3541,12 @@ const EXTENSION_LIFECYCLE_OPERATION_TOOLS = new Map<string, string>([
   ['skills_remove', 'skills_remove'],
   ['mcp_install', 'mcp_install'],
   ['mcp_remove', 'mcp_remove'],
+  ['plugin_install', 'plugin_install'],
+  ['plugin_enable', 'plugin_enable'],
+  ['plugin_disable', 'plugin_disable'],
+  ['plugin_remove', 'plugin_remove'],
+  ['hook_register', 'hook_register'],
+  ['hook_remove', 'hook_remove'],
 ]);
 
 const EXTENSION_RECOVERY_STATUSES = new Set(['completed']);
@@ -3550,6 +3556,31 @@ function addExtensionLifecycleResultAttributes(
   operation: string,
   result: Record<string, unknown>,
 ): void {
+  putAllowedEnum(attributes, 'extensions.status', result.status, EXTENSION_STATUSES);
+  putBoolean(attributes, 'extensions.available', result.available);
+  putBoolean(attributes, 'extensions.ready', result.ready);
+  putBoolean(attributes, 'extensions.executed', result.executed);
+  putAllowedEnum(attributes, 'extensions.persistence', result.persistence, EXTENSION_PERSISTENCE_MODES);
+  if (operation === 'plugin_install' || operation === 'plugin_enable' || operation === 'plugin_disable') {
+    putBoolean(attributes, 'extensions.changed', result.changed);
+    putBoolean(attributes, 'extensions.enabled', result.enabled);
+    putBoolean(attributes, 'extensions.previousEnabledPresent', typeof result.previousEnabled === 'boolean');
+    putAllowedEnum(attributes, 'extensions.trustTier', result.trustTier, EXTENSION_TRUST_TIERS);
+    return;
+  }
+  if (operation === 'plugin_remove') {
+    putBoolean(attributes, 'extensions.changed', result.changed);
+    putBoolean(attributes, 'extensions.removed', result.removed);
+    return;
+  }
+  if (operation === 'hook_register') {
+    putBoolean(attributes, 'extensions.registered', result.registered);
+    return;
+  }
+  if (operation === 'hook_remove') {
+    putBoolean(attributes, 'extensions.removed', result.removed);
+    return;
+  }
   if (Array.isArray(result.targets)) {
     attributes['extensions.targetCount'] = result.targets.length;
     attributes['extensions.unifiedTargetPresent'] = result.targets.includes('unified-mpc');

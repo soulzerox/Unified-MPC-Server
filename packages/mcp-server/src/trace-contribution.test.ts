@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordExtensionCatalogOperationTrace, recordFileOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -7983,5 +7983,288 @@ describe('bounded extension catalog tool traces (#136)', () => {
       'extensions.recipeCount': 4,
       'extensions.optionalRecipeCount': 1,
     });
+  });
+});
+
+describe('bounded extension lifecycle tool traces (#136)', () => {
+  it('records bounded skill and MCP install/remove metrics without raw fields', () => {
+    const traceProjection = projection(256);
+    const raw = 'RAW_EXTENSION_LIFECYCLE_SENTINEL_SHOULD_NOT_LEAK';
+    let callCount = 0;
+    const record = (toolName: string, result: unknown): void => {
+      callCount += 1;
+      recordExtensionLifecycleOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `extension-lifecycle-call-${callCount}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-extension-lifecycle',
+        executionGeneration: 5,
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 9,
+        result,
+      });
+    };
+
+    record('skills_install', {
+      name: raw,
+      source: `https://example.invalid/${raw}.git`,
+      targets: ['unified-mpc', raw],
+      installedPaths: [raw, raw, raw],
+    });
+    record('skills_remove', {
+      name: raw,
+      removedPaths: [raw, raw],
+      legacyDuplicates: [{ name: raw, path: raw }, { name: raw }, { path: raw }, { name: raw, path: raw }],
+    });
+    record('mcp_install', {
+      name: raw,
+      transport: 'stdio',
+      command: raw,
+      args: [raw],
+      env: { [raw]: raw },
+      url: `https://example.invalid/${raw}`,
+      source: raw,
+      cwd: raw,
+      targets: ['unified-mpc'],
+      updatedConfigFiles: [raw, raw],
+      managedSourcePath: `/managed/${raw}`,
+      sourceRevision: raw,
+      sourceContentSha256: raw,
+    });
+    record('mcp_remove', {
+      name: raw,
+      targets: [raw],
+      updatedConfigFiles: [raw],
+      processTerminated: true,
+      removedPaths: [raw, raw],
+      recoveryStatus: 'completed',
+      recoveryIds: [raw],
+      legacyDuplicates: [{ source: raw, path: raw }, { source: raw, path: raw }, { path: raw }],
+      error: raw,
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['extensions.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(4);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['extensions.tool'] === tool)?.attributes;
+
+    expect(attributesFor('skills_install')).toMatchObject({
+      'extensions.operation': 'skills_install',
+      'extensions.outcome': 'ok',
+      'extensions.durationMs': 9,
+      'extensions.targetCount': 2,
+      'extensions.unifiedTargetPresent': true,
+      'extensions.installedPathCount': 3,
+    });
+    expect(attributesFor('skills_remove')).toMatchObject({
+      'extensions.operation': 'skills_remove',
+      'extensions.outcome': 'ok',
+      'extensions.removedPathCount': 2,
+      'extensions.legacyDuplicateCount': 4,
+    });
+    expect(attributesFor('skills_remove')?.['extensions.targetCount']).toBeUndefined();
+    expect(attributesFor('skills_remove')?.['extensions.unifiedTargetPresent']).toBeUndefined();
+    expect(attributesFor('mcp_install')).toMatchObject({
+      'extensions.operation': 'mcp_install',
+      'extensions.outcome': 'ok',
+      'extensions.targetCount': 1,
+      'extensions.unifiedTargetPresent': true,
+      'extensions.updatedConfigFileCount': 2,
+      'extensions.managedSourcePresent': true,
+      'extensions.sourceRevisionPresent': true,
+      'extensions.sourceDigestPresent': true,
+    });
+    expect(attributesFor('mcp_remove')).toMatchObject({
+      'extensions.operation': 'mcp_remove',
+      'extensions.outcome': 'ok',
+      'extensions.targetCount': 1,
+      'extensions.unifiedTargetPresent': false,
+      'extensions.updatedConfigFileCount': 1,
+      'extensions.processTerminated': true,
+      'extensions.removedPathCount': 2,
+      'extensions.recoveryStatus': 'completed',
+      'extensions.recoveryIdCount': 1,
+      'extensions.legacyDuplicateCount': 3,
+    });
+    expect(entries[0]?.context).toMatchObject({
+      traceId: TRACE_ID,
+      parentSpanId: PARENT_SPAN_ID,
+      workspaceId: WORKSPACE_ID,
+      goalId: 'goal-extension-lifecycle',
+      executionGeneration: 5,
+      toolCallId: 'extension-lifecycle-call-1',
+    });
+    expect(JSON.stringify(entries)).not.toContain(raw);
+  });
+
+  it('drops malformed shapes, unsafe enums, error payloads, bad traces and projection failures', () => {
+    const traceProjection = projection();
+    let callCount = 0;
+    const record = (toolName: string, result: unknown, extra: { isError?: boolean; resultCode?: string } = {}): void => {
+      callCount += 1;
+      recordExtensionLifecycleOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `extension-lifecycle-error-call-${callCount}`,
+        isError: extra.isError === true,
+        resultCode: extra.resultCode ?? 'SUCCESS',
+        durationMs: 3,
+        result,
+      });
+    };
+
+    record('skills_install', {
+      name: 'RAW_NAME_SENTINEL',
+      source: 'RAW_SOURCE_SENTINEL',
+      targets: 'RAW_TARGETS_SENTINEL',
+      installedPaths: 'RAW_INSTALLED_PATHS_SENTINEL',
+    });
+    record('mcp_install', {
+      name: 'RAW_MCP_NAME_SENTINEL',
+      targets: ['custom'],
+      updatedConfigFiles: 'RAW_CONFIG_FILES_SENTINEL',
+      managedSourcePath: '   ',
+      sourceRevision: 42,
+      sourceContentSha256: '',
+    });
+    record('mcp_remove', {
+      name: 'RAW_REMOVE_NAME_SENTINEL',
+      updatedConfigFiles: 'RAW_REMOVE_CONFIGS_SENTINEL',
+      processTerminated: 'yes',
+      removedPaths: 'RAW_REMOVED_PATHS_SENTINEL',
+      recoveryStatus: 'RAW_RECOVERY_STATUS_SENTINEL',
+      recoveryIds: 'RAW_RECOVERY_IDS_SENTINEL',
+      legacyDuplicates: 'RAW_DUPLICATES_SENTINEL',
+    });
+    record('skills_remove', {
+      name: 'RAW_ERROR_NAME_SENTINEL',
+      removedPaths: ['RAW_ERROR_PATH_SENTINEL', 'RAW_ERROR_PATH_SENTINEL'],
+      legacyDuplicates: [{ name: 'RAW_ERROR_DUPLICATE_SENTINEL' }],
+    }, { isError: true, resultCode: 'INVALID_INPUT' });
+    record('other_extension_lifecycle_tool', { targets: ['unified-mpc'] });
+    recordExtensionLifecycleOperationTrace({
+      projection: traceProjection,
+      toolName: 'mcp_remove',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { targets: ['unified-mpc'] },
+    });
+    expect(() => recordExtensionLifecycleOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'skills_install',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { targets: ['unified-mpc'] },
+    })).not.toThrow();
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['extensions.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(4);
+    expect(entries[0]?.attributes).toMatchObject({
+      'extensions.tool': 'skills_install',
+      'extensions.outcome': 'ok',
+    });
+    for (const key of [
+      'extensions.targetCount',
+      'extensions.unifiedTargetPresent',
+      'extensions.installedPathCount',
+    ]) expect(entries[0]?.attributes?.[key]).toBeUndefined();
+    expect(entries[1]?.attributes).toMatchObject({
+      'extensions.tool': 'mcp_install',
+      'extensions.targetCount': 1,
+      'extensions.unifiedTargetPresent': false,
+      'extensions.managedSourcePresent': false,
+      'extensions.sourceRevisionPresent': false,
+      'extensions.sourceDigestPresent': false,
+    });
+    expect(entries[1]?.attributes?.['extensions.updatedConfigFileCount']).toBeUndefined();
+    expect(entries[2]?.attributes).toMatchObject({
+      'extensions.tool': 'mcp_remove',
+      'extensions.outcome': 'ok',
+    });
+    for (const key of [
+      'extensions.updatedConfigFileCount',
+      'extensions.processTerminated',
+      'extensions.removedPathCount',
+      'extensions.recoveryStatus',
+      'extensions.recoveryIdCount',
+      'extensions.legacyDuplicateCount',
+    ]) expect(entries[2]?.attributes?.[key]).toBeUndefined();
+    expect(entries[3]?.attributes).toMatchObject({
+      'extensions.tool': 'skills_remove',
+      'extensions.outcome': 'error',
+      'extensions.resultCode': 'INVALID_INPUT',
+    });
+    expect(entries[3]?.attributes?.['extensions.removedPathCount']).toBeUndefined();
+    expect(entries[3]?.attributes?.['extensions.legacyDuplicateCount']).toBeUndefined();
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_NAME_SENTINEL',
+      'RAW_SOURCE_SENTINEL',
+      'RAW_TARGETS_SENTINEL',
+      'RAW_INSTALLED_PATHS_SENTINEL',
+      'RAW_MCP_NAME_SENTINEL',
+      'RAW_CONFIG_FILES_SENTINEL',
+      'RAW_REMOVE_NAME_SENTINEL',
+      'RAW_REMOVE_CONFIGS_SENTINEL',
+      'RAW_REMOVED_PATHS_SENTINEL',
+      'RAW_RECOVERY_STATUS_SENTINEL',
+      'RAW_RECOVERY_IDS_SENTINEL',
+      'RAW_DUPLICATES_SENTINEL',
+      'RAW_ERROR_NAME_SENTINEL',
+      'RAW_ERROR_PATH_SENTINEL',
+      'RAW_ERROR_DUPLICATE_SENTINEL',
+      'other_extension_lifecycle_tool',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('records extension lifecycle traces through the registry', async () => {
+    const traceProjection = projection(128);
+    const actor: FileActor = { clientId: 'extension-lifecycle-trace-test', clientName: 'extension-lifecycle-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const raw = 'RAW_REGISTRY_LIFECYCLE_SENTINEL_SHOULD_NOT_LEAK';
+
+    for (const [tool, input] of [
+      ['skills_install', { name: raw, source: `https://example.invalid/${raw}.git` }],
+      ['skills_remove', { name: raw }],
+      ['mcp_install', { name: raw, transport: 'stdio', command: raw, args: [raw], url: `https://example.invalid/${raw}` }],
+      ['mcp_remove', { name: raw }],
+    ] as const) {
+      expect((await registry.invoke(tool, input, traceContext)).isError, tool).not.toBe(true);
+    }
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['extensions.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(4);
+    for (const tool of ['skills_install', 'skills_remove', 'mcp_install', 'mcp_remove']) {
+      const attributes = entries.find((entry) => entry.attributes?.['extensions.tool'] === tool)?.attributes;
+      expect(attributes, tool).toMatchObject({
+        'extensions.operation': tool,
+        'extensions.outcome': 'ok',
+      });
+      expect(attributes?.['extensions.durationMs'], tool).toBeTypeOf('number');
+    }
+    expect(JSON.stringify(entries)).not.toContain(raw);
   });
 });

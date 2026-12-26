@@ -3513,3 +3513,90 @@ export function recordExtensionCatalogOperationTrace(options: RecordExtensionCat
   }
   recordSafely(options.projection, context, attributes);
 }
+
+/**
+ * Bounded extension lifecycle tool trace observation (#136).
+ *
+ * Records only allowlisted operation enums, booleans and scalar counts for
+ * skill/MCP install and removal. Names, sources, paths, commands, URLs,
+ * target names, config paths, source revisions/digests, duplicate details and
+ * errors never enter trace attributes. Projection failures are swallowed.
+ */
+export interface RecordExtensionLifecycleOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+const EXTENSION_LIFECYCLE_OPERATION_TOOLS = new Map<string, string>([
+  ['skills_install', 'skills_install'],
+  ['skills_remove', 'skills_remove'],
+  ['mcp_install', 'mcp_install'],
+  ['mcp_remove', 'mcp_remove'],
+]);
+
+const EXTENSION_RECOVERY_STATUSES = new Set(['completed']);
+
+function addExtensionLifecycleResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  if (Array.isArray(result.targets)) {
+    attributes['extensions.targetCount'] = result.targets.length;
+    attributes['extensions.unifiedTargetPresent'] = result.targets.includes('unified-mpc');
+  }
+  if (operation === 'skills_install') {
+    putArrayCount(attributes, 'extensions.installedPathCount', result.installedPaths);
+    return;
+  }
+  if (operation === 'skills_remove') {
+    putArrayCount(attributes, 'extensions.removedPathCount', result.removedPaths);
+    putArrayCount(attributes, 'extensions.legacyDuplicateCount', result.legacyDuplicates);
+    return;
+  }
+  if (operation === 'mcp_install') {
+    putArrayCount(attributes, 'extensions.updatedConfigFileCount', result.updatedConfigFiles);
+    putBoolean(attributes, 'extensions.managedSourcePresent', hasNonEmptyText(result.managedSourcePath));
+    putBoolean(attributes, 'extensions.sourceRevisionPresent', hasNonEmptyText(result.sourceRevision));
+    putBoolean(attributes, 'extensions.sourceDigestPresent', hasNonEmptyText(result.sourceContentSha256));
+    return;
+  }
+  putArrayCount(attributes, 'extensions.updatedConfigFileCount', result.updatedConfigFiles);
+  putBoolean(attributes, 'extensions.processTerminated', result.processTerminated);
+  putArrayCount(attributes, 'extensions.removedPathCount', result.removedPaths);
+  putAllowedEnum(attributes, 'extensions.recoveryStatus', result.recoveryStatus, EXTENSION_RECOVERY_STATUSES);
+  putArrayCount(attributes, 'extensions.recoveryIdCount', result.recoveryIds);
+  putArrayCount(attributes, 'extensions.legacyDuplicateCount', result.legacyDuplicates);
+}
+
+export function recordExtensionLifecycleOperationTrace(options: RecordExtensionLifecycleOperationTraceOptions): void {
+  const operation = EXTENSION_LIFECYCLE_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'extensions.observation': 'tool_operation',
+    'extensions.tool': options.toolName,
+    'extensions.operation': operation,
+    'extensions.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'extensions.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'extensions.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addExtensionLifecycleResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

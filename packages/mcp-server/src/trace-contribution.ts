@@ -1125,7 +1125,7 @@ function addAgentSwarmResultAttributes(
     attributes['swarm.cancelledTasks'] = stateCounts.cancelled ?? 0;
     attributes['swarm.unverifiedTasks'] = stateCounts.termination_unverified ?? 0;
     attributes['swarm.resultAvailable'] = resultAvailable;
-    attributes['swarm.outputTruncated'] = outputTruncated;
+    attributes['swarm.outputTruncatedTasks'] = outputTruncated;
     return;
   }
   if (Array.isArray(resultRecord.items)) {

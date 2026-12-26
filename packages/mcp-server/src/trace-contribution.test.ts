@@ -2812,7 +2812,7 @@ describe('agent swarm tool trace observations (#136)', () => {
       'swarm.cancelledTasks': 0,
       'swarm.unverifiedTasks': 0,
       'swarm.resultAvailable': 0,
-      'swarm.outputTruncated': 1,
+      'swarm.outputTruncatedTasks': 1,
     });
     expect(entries.find((entry) => entry.context.toolCallId === 'call-list')?.attributes).toMatchObject({
       'swarm.operation': 'list',

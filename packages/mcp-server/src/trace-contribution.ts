@@ -1285,6 +1285,240 @@ export function recordContextBrokerOperationTrace(options: RecordContextBrokerOp
   recordSafely(options.projection, context, attributes);
 }
 
+const MERGE_OPERATION_TOOLS = new Map<string, string>([
+  ['merge_policy_get', 'policy_get'],
+  ['merge_verification_run', 'verification_run'],
+  ['merge_verification_status', 'verification_status'],
+  ['guarded_pr_merge', 'guarded_merge'],
+  ['merge_reconcile', 'reconcile'],
+]);
+const MERGE_VERIFICATION_MODES = new Set(['github_ci', 'local_exact_head', 'hybrid']);
+const MERGE_METHODS = new Set(['merge', 'squash', 'rebase']);
+const MERGE_REVIEW_OUTCOMES = new Set(['github_approved', 'clean_llm_review', 'user_override', 'rejected', 'missing']);
+const MERGE_RUN_STATUSES = new Set(['completed', 'queued']);
+const MERGE_EVIDENCE_DECISION_STATUSES = new Set(['MERGE_ALLOWED', 'MERGE_BLOCKED']);
+const MERGE_ATTEMPT_STATUSES = new Set(['queued', 'running', 'completed', 'failed', 'interrupted']);
+const MERGE_GUARDED_STATUSES = new Set(['dispatched', 'blocked', 'inspect_required']);
+const MERGE_GUARDED_REASONS = new Set([
+  'invalid_receipt_ref',
+  'subject_unavailable',
+  'subject_mismatch',
+  'receipt_store_error',
+  'receipt_identity_mismatch',
+  'merge_dispatch_error',
+]);
+const MERGE_RECONCILIATION_STATUSES = new Set(['reconciled', 'policy_breach', 'inspect_required']);
+const MERGE_RECONCILIATION_DECISION_STATUSES = new Set(['RECONCILED', 'POLICY_BREACH', 'INSPECT_REQUIRED']);
+const MERGE_RECONCILIATION_ACTIONS = new Set(['none', 'surface_policy_breach', 'inspect_required']);
+const MERGE_RECONCILIATION_REASONS = new Set([
+  'merge_reconciled',
+  'merge_not_observed',
+  'verification_receipt_missing',
+  'verification_policy_breach',
+  'merge_method_missing',
+  'merge_method_mismatch',
+  'merge_sha_missing',
+  'merge_sha_invalid',
+  'observation_timestamp_invalid',
+  'receipt_store_error',
+  'receipt_identity_mismatch',
+  'reconciliation_store_error',
+  'reconciliation_ref_conflict',
+  'merge_observation_error',
+]);
+
+/**
+ * Bounded merge/review flow tool trace observation (#136).
+ *
+ * Records only allowlisted operation names, outcomes, durations and scalar
+ * policy/verification/merge/reconciliation metrics. Repository names, pull
+ * request numbers, SHAs, receipt/attempt ids, gate names/evidence, review
+ * evidence, error details and raw result payloads never enter trace
+ * attributes. Projection failures are swallowed so tracing never blocks merge
+ * workflow tools.
+ */
+export interface RecordMergeOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function addMergePolicyAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  policy: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'merge.verificationMode', policy.verificationMode, MERGE_VERIFICATION_MODES);
+  putAllowedEnum(attributes, 'merge.mergeMethod', policy.mergeMethod ?? 'merge', MERGE_METHODS);
+  putArrayCount(attributes, 'merge.requiredGates', policy.requiredGates);
+  const reviewPolicy = isRecord(policy.reviewPolicy) ? policy.reviewPolicy : undefined;
+  if (reviewPolicy !== undefined) putBoolean(attributes, 'merge.reviewRequired', reviewPolicy.required);
+}
+
+function addMergeDecisionAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  decision: unknown,
+): void {
+  if (!isRecord(decision)) return;
+  putAllowedEnum(attributes, 'merge.decisionStatus', decision.status, MERGE_EVIDENCE_DECISION_STATUSES);
+  putArrayCount(attributes, 'merge.blockers', decision.blockers);
+}
+
+function addMergeVerificationRunAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'merge.runStatus', result.status, MERGE_RUN_STATUSES);
+  if (result.status === 'queued') {
+    putBoolean(attributes, 'merge.retryable', result.retryable);
+    putFiniteNumber(attributes, 'merge.requestedCost', result.requestedCost);
+    return;
+  }
+  if (result.status !== 'completed') return;
+  putNonNegativeInteger(attributes, 'merge.sequence', result.sequence);
+  const receipt = isRecord(result.receipt) ? result.receipt : undefined;
+  putBoolean(attributes, 'merge.hasReceipt', receipt !== undefined);
+  if (receipt !== undefined) {
+    putAllowedEnum(attributes, 'merge.verificationMode', receipt.verificationMode, MERGE_VERIFICATION_MODES);
+    const gates = Array.isArray(receipt.gates) ? receipt.gates : undefined;
+    if (gates !== undefined) {
+      let passed = 0;
+      let failed = 0;
+      let unavailable = 0;
+      for (const gate of gates) {
+        if (!isRecord(gate)) continue;
+        if (gate.outcome === 'passed') passed += 1;
+        else if (gate.outcome === 'failed') failed += 1;
+        else if (gate.outcome === 'unavailable') unavailable += 1;
+      }
+      attributes['merge.gates'] = gates.length;
+      attributes['merge.passedGates'] = passed;
+      attributes['merge.failedGates'] = failed;
+      attributes['merge.unavailableGates'] = unavailable;
+    }
+    const review = isRecord(receipt.review) ? receipt.review : undefined;
+    if (review !== undefined) {
+      putAllowedEnum(attributes, 'merge.reviewOutcome', review.outcome, MERGE_REVIEW_OUTCOMES);
+    }
+  }
+  addMergeDecisionAttributes(attributes, result.decision);
+}
+
+function addMergeVerificationStatusAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  const attempts = Array.isArray(result.attempts) ? result.attempts : undefined;
+  if (attempts !== undefined) {
+    const counts: Record<string, number> = {
+      queued: 0,
+      running: 0,
+      completed: 0,
+      failed: 0,
+      interrupted: 0,
+    };
+    for (const attempt of attempts) {
+      if (!isRecord(attempt) || typeof attempt.status !== 'string' || !MERGE_ATTEMPT_STATUSES.has(attempt.status)) continue;
+      counts[attempt.status] = (counts[attempt.status] ?? 0) + 1;
+    }
+    attributes['merge.attempts'] = attempts.length;
+    attributes['merge.queuedAttempts'] = counts.queued ?? 0;
+    attributes['merge.runningAttempts'] = counts.running ?? 0;
+    attributes['merge.completedAttempts'] = counts.completed ?? 0;
+    attributes['merge.failedAttempts'] = counts.failed ?? 0;
+    attributes['merge.interruptedAttempts'] = counts.interrupted ?? 0;
+  }
+  const receipts = Array.isArray(result.receipts) ? result.receipts : undefined;
+  if (receipts !== undefined) {
+    attributes['merge.receipts'] = receipts.length;
+    attributes['merge.latestReceiptPresent'] = typeof result.latestReceiptRef === 'string' && result.latestReceiptRef.length > 0;
+  }
+  addMergeDecisionAttributes(attributes, result.decision);
+}
+
+function addMergeReconcileAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'merge.reconcileStatus', result.status, MERGE_RECONCILIATION_STATUSES);
+  if (typeof result.reason === 'string' && MERGE_RECONCILIATION_REASONS.has(result.reason)) {
+    attributes['merge.reconcileReason'] = result.reason;
+  }
+  const record = isRecord(result.record) ? result.record : undefined;
+  if (record === undefined) return;
+  putBoolean(attributes, 'merge.hasReceipt', typeof record.receiptRef === 'string' || isRecord(record.receipt));
+  const observation = isRecord(record.observation) ? record.observation : undefined;
+  if (observation !== undefined) putBoolean(attributes, 'merge.observedMerged', observation.merged);
+  const decision = isRecord(record.decision) ? record.decision : undefined;
+  if (decision === undefined) return;
+  putAllowedEnum(attributes, 'merge.decisionStatus', decision.status, MERGE_RECONCILIATION_DECISION_STATUSES);
+  putAllowedEnum(attributes, 'merge.reconcileReason', decision.reason, MERGE_RECONCILIATION_REASONS);
+  putAllowedEnum(attributes, 'merge.reconcileAction', decision.action, MERGE_RECONCILIATION_ACTIONS);
+  putArrayCount(attributes, 'merge.blockers', decision.blockers);
+  putAllowedEnum(attributes, 'merge.expectedMergeMethod', decision.expectedMergeMethod, MERGE_METHODS);
+  putAllowedEnum(attributes, 'merge.observedMergeMethod', decision.observedMergeMethod, MERGE_METHODS);
+}
+
+function addMergeResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  if (operation === 'policy_get') {
+    putBoolean(attributes, 'merge.configured', result.configured);
+    const policy = isRecord(result.policy) ? result.policy : undefined;
+    if (policy !== undefined) addMergePolicyAttributes(attributes, policy);
+    return;
+  }
+  if (operation === 'verification_run') {
+    addMergeVerificationRunAttributes(attributes, result);
+    return;
+  }
+  if (operation === 'verification_status') {
+    addMergeVerificationStatusAttributes(attributes, result);
+    return;
+  }
+  if (operation === 'guarded_merge') {
+    putAllowedEnum(attributes, 'merge.guardedStatus', result.status, MERGE_GUARDED_STATUSES);
+    putAllowedEnum(attributes, 'merge.inspectReason', result.reason, MERGE_GUARDED_REASONS);
+    addMergeDecisionAttributes(attributes, result.decision);
+    return;
+  }
+  if (operation === 'reconcile') {
+    addMergeReconcileAttributes(attributes, result);
+  }
+}
+
+export function recordMergeOperationTrace(options: RecordMergeOperationTraceOptions): void {
+  const operation = MERGE_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'merge.observation': 'tool_operation',
+    'merge.tool': options.toolName,
+    'merge.operation': operation,
+    'merge.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'merge.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'merge.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addMergeResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}
+
 const RAG_INDEX_OPERATION_TOOLS = new Map<string, string>([
   ['rag_code_index', 'code_index'],
   ['rag_index_status', 'index_status'],

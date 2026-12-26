@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordApprovalTrace, recordCodexOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCodexOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 const ENTRY_TRACE_ID = '5cf92f3577b34da6a3ce929d0e0e4737';
@@ -2716,6 +2716,275 @@ describe('LSP tool trace observations (#136)', () => {
       'RAW_OTHER_DIAGNOSTIC',
       'RAW_RENAME_SHOULD_NOT_LEAK',
       'documentChanges',
+    ]) expect(serialized).not.toContain(raw);
+  });
+});
+
+describe('agent swarm tool trace observations (#136)', () => {
+  const snapshot = {
+    swarmId: 'RAW_SWARM_ID_SHOULD_NOT_LEAK',
+    workspaceId: WORKSPACE_ID,
+    state: 'running',
+    maxConcurrency: 2,
+    createdAt: '2026-08-31T00:00:00.000Z',
+    updatedAt: '2026-08-31T00:00:01.000Z',
+    tasks: [
+      {
+        id: 'RAW_TASK_ID_SHOULD_NOT_LEAK',
+        dependsOn: ['RAW_DEPENDENCY_ID_SHOULD_NOT_LEAK'],
+        state: 'running',
+        createdAt: '2026-08-31T00:00:00.000Z',
+        resultAvailable: false,
+        outputTruncated: false,
+        error: 'RAW_TASK_ERROR_SHOULD_NOT_LEAK',
+      },
+      {
+        id: 'secret-task-2',
+        dependsOn: [],
+        state: 'queued',
+        createdAt: '2026-08-31T00:00:00.000Z',
+        resultAvailable: false,
+        outputTruncated: true,
+      },
+    ],
+  };
+
+  it('records bounded swarm snapshots, list pages, result pages and errors', () => {
+    const traceProjection = projection();
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+      operation?: string,
+    ): void => {
+      recordAgentSwarmOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${operation ?? toolName}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-swarm',
+        executionGeneration: 3,
+        ...(operation === undefined ? {} : { operation }),
+        isError,
+        resultCode,
+        durationMs: 14,
+        result,
+      });
+    };
+
+    record('agent_swarm_run', snapshot, false, 'SUCCESS', 'status');
+    record('agent_swarm_run', {
+      items: [snapshot, {
+        ...snapshot,
+        state: 'completed',
+        tasks: [{ ...snapshot.tasks[0], state: 'completed', resultAvailable: true }],
+      }],
+      nextCursor: 'RAW_CURSOR_SHOULD_NOT_LEAK',
+    }, false, 'SUCCESS', 'list');
+    record('agent_swarm_run', {
+      swarmId: 'RAW_SWARM_ID_SHOULD_NOT_LEAK',
+      taskId: 'RAW_TASK_ID_SHOULD_NOT_LEAK',
+      state: 'completed',
+      text: 'RAW_RESULT_TEXT_SHOULD_NOT_LEAK',
+      nextCursor: 'RAW_CURSOR_SHOULD_NOT_LEAK',
+      eof: false,
+      outputTruncated: true,
+    }, false, 'SUCCESS', 'result');
+    record('agent_swarm_run', { error: 'RAW_ERROR_SHOULD_NOT_LEAK' }, true, 'PROCESS_NOT_FOUND', 'cancel');
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(4);
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-status')?.attributes).toMatchObject({
+      'swarm.observation': 'tool_operation',
+      'swarm.tool': 'agent_swarm_run',
+      'swarm.operation': 'status',
+      'swarm.outcome': 'ok',
+      'swarm.durationMs': 14,
+      'swarm.state': 'running',
+      'swarm.tasks': 2,
+      'swarm.maxConcurrency': 2,
+      'swarm.queuedTasks': 1,
+      'swarm.runningTasks': 1,
+      'swarm.completedTasks': 0,
+      'swarm.failedTasks': 0,
+      'swarm.cancelledTasks': 0,
+      'swarm.unverifiedTasks': 0,
+      'swarm.resultAvailable': 0,
+      'swarm.outputTruncated': 1,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-list')?.attributes).toMatchObject({
+      'swarm.operation': 'list',
+      'swarm.swarms': 2,
+      'swarm.runningSwarms': 1,
+      'swarm.terminalSwarms': 1,
+      'swarm.tasks': 3,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-result')?.attributes).toMatchObject({
+      'swarm.operation': 'result',
+      'swarm.taskState': 'completed',
+      'swarm.eof': false,
+      'swarm.outputTruncated': true,
+      'swarm.hasNextCursor': true,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-cancel')?.attributes).toMatchObject({
+      'swarm.operation': 'cancel',
+      'swarm.outcome': 'error',
+      'swarm.resultCode': 'PROCESS_NOT_FOUND',
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-status')?.context).toMatchObject({
+      traceId: TRACE_ID,
+      parentSpanId: PARENT_SPAN_ID,
+      workspaceId: WORKSPACE_ID,
+      goalId: 'goal-swarm',
+      executionGeneration: 3,
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_SWARM_ID_SHOULD_NOT_LEAK',
+      'RAW_TASK_ID_SHOULD_NOT_LEAK',
+      'RAW_DEPENDENCY_ID_SHOULD_NOT_LEAK',
+      'RAW_TASK_ERROR_SHOULD_NOT_LEAK',
+      'RAW_CURSOR_SHOULD_NOT_LEAK',
+      'RAW_RESULT_TEXT_SHOULD_NOT_LEAK',
+      'RAW_ERROR_SHOULD_NOT_LEAK',
+      'secret-task-2',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed traces, non-swarm tools and operation/result enums outside the allowlist', () => {
+    const traceProjection = projection();
+    recordAgentSwarmOperationTrace({
+      projection: traceProjection,
+      toolName: 'agent_swarm_run',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      operation: 'status',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: snapshot,
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordAgentSwarmOperationTrace({
+      projection: traceProjection,
+      toolName: 'codex_status',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'wrong-tool',
+      operation: 'status',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: snapshot,
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordAgentSwarmOperationTrace({
+      projection: traceProjection,
+      toolName: 'agent_swarm_run',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unsafe-enums',
+      operation: 'RAW_OPERATION_SHOULD_NOT_LEAK',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { ...snapshot, state: 'RAW_STATE_SHOULD_NOT_LEAK' },
+    });
+    const [entry] = traceProjection.byTraceId(TRACE_ID);
+    expect(entry?.attributes).not.toHaveProperty('swarm.operation');
+    expect(entry?.attributes).not.toHaveProperty('swarm.state');
+    expect(JSON.stringify(entry)).not.toContain('RAW_OPERATION_SHOULD_NOT_LEAK');
+    expect(JSON.stringify(entry)).not.toContain('RAW_STATE_SHOULD_NOT_LEAK');
+
+    expect(() => recordAgentSwarmOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'agent_swarm_run',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      operation: 'status',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: snapshot,
+    })).not.toThrow();
+  });
+
+  it('records bounded swarm metrics through the registry with the invoked operation', async () => {
+    const traceProjection = projection(32);
+    const actor: FileActor = { clientId: 'swarm-trace-test', clientName: 'swarm-trace-test' };
+    const registry = new ToolRegistry({
+      agentSwarm: {
+        async status() { return ok(snapshot); },
+        async list() {
+          return ok({
+            items: [snapshot],
+            nextCursor: 'RAW_CURSOR_SHOULD_NOT_LEAK',
+          });
+        },
+        async result() {
+          return ok({
+            swarmId: 'RAW_SWARM_ID_SHOULD_NOT_LEAK',
+            taskId: 'RAW_TASK_ID_SHOULD_NOT_LEAK',
+            state: 'running',
+            text: 'RAW_RESULT_TEXT_SHOULD_NOT_LEAK',
+            eof: true,
+            outputTruncated: false,
+          });
+        },
+      },
+    } as unknown as McpApplicationServices, actor, { traceProjection, codexToolsEnabled: true });
+
+    const swarmId = '22222222-2222-4222-8222-222222222222';
+    expect((await registry.invoke('agent_swarm_run', { operation: 'status', workspaceId: WORKSPACE_ID, swarmId }, {
+      traceId: TRACE_ID,
+      traceParent: TRACE_PARENT,
+    })).isError).not.toBe(true);
+    expect((await registry.invoke('agent_swarm_run', { operation: 'list', workspaceId: WORKSPACE_ID }, {
+      traceId: TRACE_ID,
+      traceParent: TRACE_PARENT,
+    })).isError).not.toBe(true);
+    expect((await registry.invoke('agent_swarm_run', {
+      operation: 'result',
+      workspaceId: WORKSPACE_ID,
+      swarmId,
+      taskId: 'inspect',
+    }, { traceId: TRACE_ID, traceParent: TRACE_PARENT })).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries.find((entry) => entry.attributes?.['swarm.operation'] === 'status')?.attributes).toMatchObject({
+      'swarm.observation': 'tool_operation',
+      'swarm.outcome': 'ok',
+      'swarm.state': 'running',
+      'swarm.tasks': 2,
+      'swarm.runningTasks': 1,
+      'swarm.queuedTasks': 1,
+    });
+    expect(entries.find((entry) => entry.attributes?.['swarm.operation'] === 'list')?.attributes).toMatchObject({
+      'swarm.swarms': 1,
+      'swarm.runningSwarms': 1,
+      'swarm.tasks': 2,
+    });
+    expect(entries.find((entry) => entry.attributes?.['swarm.operation'] === 'result')?.attributes).toMatchObject({
+      'swarm.taskState': 'running',
+      'swarm.eof': true,
+      'swarm.outputTruncated': false,
+      'swarm.hasNextCursor': false,
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_SWARM_ID_SHOULD_NOT_LEAK',
+      'RAW_TASK_ID_SHOULD_NOT_LEAK',
+      'RAW_DEPENDENCY_ID_SHOULD_NOT_LEAK',
+      'RAW_TASK_ERROR_SHOULD_NOT_LEAK',
+      'RAW_CURSOR_SHOULD_NOT_LEAK',
+      'RAW_RESULT_TEXT_SHOULD_NOT_LEAK',
+      'secret-task-2',
+      swarmId,
     ]) expect(serialized).not.toContain(raw);
   });
 });

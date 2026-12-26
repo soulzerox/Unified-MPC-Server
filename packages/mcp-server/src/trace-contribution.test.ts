@@ -1136,10 +1136,19 @@ describe('goal operation trace observations (#136)', () => {
       removalBlockedCount: 1,
     });
     record('list_goals', { goalCount: 2, goals: [{ objective: 'RAW_OBJECTIVE_SHOULD_NOT_LEAK' }] });
+    record('retry_goal_workspace_admission', {
+      outcome: 'admitted',
+      admissionRequired: false,
+      leaseToken: 'RAW_RETRY_LEASE_SHOULD_NOT_LEAK',
+    });
+    record('rebase_goal_workspace', {
+      outcome: 'recovery_required',
+      objective: 'RAW_REBASE_OBJECTIVE_SHOULD_NOT_LEAK',
+    });
     record('checkpoint_goal', { goalId: 'goal-1', status: 'active' }, true, 'CONFLICT');
 
     const entries = traceProjection.byTraceId(TRACE_ID);
-    expect(entries).toHaveLength(7);
+    expect(entries).toHaveLength(9);
     expect(entries[0]?.context).toMatchObject({
       traceId: TRACE_ID,
       parentSpanId: PARENT_SPAN_ID,
@@ -1200,6 +1209,15 @@ describe('goal operation trace observations (#136)', () => {
       'goal.count': 2,
     });
     expect(entries[6]?.attributes).toMatchObject({
+      'goal.tool': 'retry_goal_workspace_admission',
+      'goal.admissionOutcome': 'admitted',
+      'goal.admissionRequired': false,
+    });
+    expect(entries[7]?.attributes).toMatchObject({
+      'goal.tool': 'rebase_goal_workspace',
+      'goal.rebaseOutcome': 'recovery_required',
+    });
+    expect(entries[8]?.attributes).toMatchObject({
       'goal.tool': 'checkpoint_goal',
       'goal.outcome': 'error',
       'goal.resultCode': 'CONFLICT',
@@ -1207,6 +1225,8 @@ describe('goal operation trace observations (#136)', () => {
     const serialized = JSON.stringify(entries);
     for (const raw of [
       'RAW_LEASE_TOKEN_SHOULD_NOT_LEAK',
+      'RAW_RETRY_LEASE_SHOULD_NOT_LEAK',
+      'RAW_REBASE_OBJECTIVE_SHOULD_NOT_LEAK',
       'RAW_OBJECTIVE_SHOULD_NOT_LEAK',
       'RAW_BLOCKER_SHOULD_NOT_LEAK',
       'RAW_NEXT_ACTION_SHOULD_NOT_LEAK',

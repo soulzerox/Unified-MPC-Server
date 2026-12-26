@@ -1919,6 +1919,129 @@ export function recordWorkspaceManagementOperationTrace(options: RecordWorkspace
   recordSafely(options.projection, context, attributes);
 }
 
+const WORKSPACE_QUERY_OPERATION_TOOLS = new Map<string, string>([
+  ['workspace_tree', 'tree'],
+  ['project_snapshot', 'snapshot'],
+]);
+const WORKSPACE_PROJECT_KINDS = new Set(['node', 'unknown']);
+const WORKSPACE_PACKAGE_MANAGERS = new Set(['pnpm', 'npm', 'yarn', 'bun', 'unknown']);
+
+/**
+ * Bounded workspace tree and project snapshot tool trace observation (#136).
+ *
+ * Records only allowlisted operation names, outcomes, durations, bounded entry
+ * and item counts, enums, and booleans. Paths, project scripts, config file
+ * names, framework lists, process ids, executables, error messages and raw
+ * payloads never enter trace attributes. Projection failures are swallowed so
+ * tracing never blocks workspace inspection.
+ */
+export interface RecordWorkspaceQueryOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function addWorkspaceTreeSummaryAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  tree: Record<string, unknown>,
+): void {
+  if (!Array.isArray(tree.entries)) return;
+  attributes['workspaceQuery.entries'] = tree.entries.length;
+  let files = 0;
+  let directories = 0;
+  for (const entry of tree.entries) {
+    if (!isRecord(entry)) continue;
+    if (entry.type === 'file') files += 1;
+    else if (entry.type === 'directory') directories += 1;
+  }
+  attributes['workspaceQuery.files'] = files;
+  attributes['workspaceQuery.directories'] = directories;
+}
+
+function addProjectSnapshotSummaryAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  if (isRecord(result.project)) {
+    const project = result.project;
+    putAllowedEnum(attributes, 'workspaceQuery.projectKind', project.kind, WORKSPACE_PROJECT_KINDS);
+    putAllowedEnum(attributes, 'workspaceQuery.packageManager', project.packageManager, WORKSPACE_PACKAGE_MANAGERS);
+    if (Array.isArray(project.frameworks)) {
+      putNonNegativeInteger(attributes, 'workspaceQuery.frameworks', project.frameworks.length);
+    }
+    if (isRecord(project.scripts)) {
+      putNonNegativeInteger(attributes, 'workspaceQuery.scripts', Object.keys(project.scripts).length);
+    }
+    if (Array.isArray(project.configFiles)) {
+      putNonNegativeInteger(attributes, 'workspaceQuery.configFiles', project.configFiles.length);
+    }
+  }
+  if (isRecord(result.git)) {
+    const git = result.git;
+    putBoolean(attributes, 'workspaceQuery.gitRepository', git.repository);
+    putNonNegativeInteger(attributes, 'workspaceQuery.gitChangedFiles', git.changedFiles);
+    putNonNegativeInteger(attributes, 'workspaceQuery.gitStagedFiles', git.stagedFiles);
+    putBoolean(attributes, 'workspaceQuery.gitClean', git.clean);
+  }
+  if (isRecord(result.tree)) {
+    attributes['workspaceQuery.treePresent'] = true;
+    addWorkspaceTreeSummaryAttributes(attributes, result.tree);
+    putBoolean(attributes, 'workspaceQuery.truncated', result.tree.truncated);
+  } else if (result.tree === null) {
+    attributes['workspaceQuery.treePresent'] = false;
+  }
+  if (Array.isArray(result.runningProcesses)) {
+    putNonNegativeInteger(attributes, 'workspaceQuery.runningProcesses', result.runningProcesses.length);
+  }
+  if (Array.isArray(result.recentProcessErrors)) {
+    putNonNegativeInteger(attributes, 'workspaceQuery.recentProcessErrors', result.recentProcessErrors.length);
+  }
+}
+
+function addWorkspaceQueryResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  if (operation === 'tree') {
+    addWorkspaceTreeSummaryAttributes(attributes, result);
+    putBoolean(attributes, 'workspaceQuery.truncated', result.truncated);
+    return;
+  }
+  addProjectSnapshotSummaryAttributes(attributes, result);
+}
+
+export function recordWorkspaceQueryOperationTrace(options: RecordWorkspaceQueryOperationTraceOptions): void {
+  const operation = WORKSPACE_QUERY_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'workspaceQuery.observation': 'tool_operation',
+    'workspaceQuery.tool': options.toolName,
+    'workspaceQuery.operation': operation,
+    'workspaceQuery.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'workspaceQuery.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'workspaceQuery.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addWorkspaceQueryResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}
+
 const RAG_INDEX_OPERATION_TOOLS = new Map<string, string>([
   ['rag_code_index', 'code_index'],
   ['rag_index_status', 'index_status'],

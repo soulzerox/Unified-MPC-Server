@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -5083,5 +5083,301 @@ describe('bounded workspace management tool traces (#136)', () => {
         'workspace.outcome': 'ok',
       });
     }
+  });
+});
+
+describe('bounded workspace query tool traces (#136)', () => {
+  it('records bounded tree and project snapshot metrics without raw fields or paths', () => {
+    const traceProjection = projection(32);
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+    ): void => {
+      recordWorkspaceQueryOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}-${traceProjection.size}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-workspace-query',
+        executionGeneration: 2,
+        isError,
+        resultCode,
+        durationMs: 11,
+        result,
+      });
+    };
+
+    record('workspace_tree', {
+      entries: [
+        { path: 'RAW_TREE_FILE_PATH_SHOULD_NOT_LEAK', type: 'file' },
+        { path: 'RAW_TREE_DIRECTORY_PATH_SHOULD_NOT_LEAK', type: 'directory' },
+        { path: 'RAW_TREE_SECOND_FILE_PATH_SHOULD_NOT_LEAK', type: 'file' },
+        { path: 'RAW_TREE_BAD_TYPE_PATH_SHOULD_NOT_LEAK', type: 'RAW_TREE_ENTRY_TYPE_SHOULD_NOT_LEAK' },
+      ],
+      truncated: true,
+    });
+    record('project_snapshot', {
+      project: {
+        rootPath: 'RAW_PROJECT_ROOT_SHOULD_NOT_LEAK',
+        kind: 'node',
+        packageManager: 'pnpm',
+        frameworks: ['react', 'typescript', 'RAW_FRAMEWORK_SHOULD_NOT_LEAK'],
+        scripts: {
+          RAW_SCRIPT_NAME_SHOULD_NOT_LEAK: 'RAW_SCRIPT_COMMAND_SHOULD_NOT_LEAK',
+          test: 'RAW_TEST_COMMAND_SHOULD_NOT_LEAK',
+        },
+        configFiles: ['RAW_CONFIG_FILE_SHOULD_NOT_LEAK', 'package.json'],
+      },
+      git: { repository: true, changedFiles: 3, stagedFiles: 1, clean: false },
+      tree: {
+        entries: [
+          { path: 'RAW_SNAPSHOT_FILE_PATH_SHOULD_NOT_LEAK', type: 'file' },
+          { path: 'RAW_SNAPSHOT_DIRECTORY_PATH_SHOULD_NOT_LEAK', type: 'directory' },
+        ],
+        truncated: false,
+      },
+      runningProcesses: [
+        { processId: 'RAW_PROCESS_ID_SHOULD_NOT_LEAK', executable: 'RAW_EXECUTABLE_SHOULD_NOT_LEAK', state: 'running' },
+      ],
+      recentProcessErrors: [
+        { processId: 'RAW_ERROR_PROCESS_ID_SHOULD_NOT_LEAK', message: 'RAW_PROCESS_ERROR_SHOULD_NOT_LEAK' },
+      ],
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(2);
+    expect(entries.find((entry) => entry.attributes?.['workspaceQuery.tool'] === 'workspace_tree')?.attributes).toMatchObject({
+      'workspaceQuery.observation': 'tool_operation',
+      'workspaceQuery.operation': 'tree',
+      'workspaceQuery.outcome': 'ok',
+      'workspaceQuery.durationMs': 11,
+      'workspaceQuery.entries': 4,
+      'workspaceQuery.files': 2,
+      'workspaceQuery.directories': 1,
+      'workspaceQuery.truncated': true,
+    });
+    expect(entries.find((entry) => entry.attributes?.['workspaceQuery.tool'] === 'project_snapshot')?.attributes).toMatchObject({
+      'workspaceQuery.observation': 'tool_operation',
+      'workspaceQuery.operation': 'snapshot',
+      'workspaceQuery.outcome': 'ok',
+      'workspaceQuery.durationMs': 11,
+      'workspaceQuery.projectKind': 'node',
+      'workspaceQuery.packageManager': 'pnpm',
+      'workspaceQuery.frameworks': 3,
+      'workspaceQuery.scripts': 2,
+      'workspaceQuery.configFiles': 2,
+      'workspaceQuery.gitRepository': true,
+      'workspaceQuery.gitChangedFiles': 3,
+      'workspaceQuery.gitStagedFiles': 1,
+      'workspaceQuery.gitClean': false,
+      'workspaceQuery.treePresent': true,
+      'workspaceQuery.entries': 2,
+      'workspaceQuery.files': 1,
+      'workspaceQuery.directories': 1,
+      'workspaceQuery.truncated': false,
+      'workspaceQuery.runningProcesses': 1,
+      'workspaceQuery.recentProcessErrors': 1,
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_TREE_FILE_PATH_SHOULD_NOT_LEAK',
+      'RAW_TREE_DIRECTORY_PATH_SHOULD_NOT_LEAK',
+      'RAW_TREE_SECOND_FILE_PATH_SHOULD_NOT_LEAK',
+      'RAW_TREE_BAD_TYPE_PATH_SHOULD_NOT_LEAK',
+      'RAW_TREE_ENTRY_TYPE_SHOULD_NOT_LEAK',
+      'RAW_PROJECT_ROOT_SHOULD_NOT_LEAK',
+      'RAW_FRAMEWORK_SHOULD_NOT_LEAK',
+      'RAW_SCRIPT_NAME_SHOULD_NOT_LEAK',
+      'RAW_SCRIPT_COMMAND_SHOULD_NOT_LEAK',
+      'RAW_TEST_COMMAND_SHOULD_NOT_LEAK',
+      'RAW_CONFIG_FILE_SHOULD_NOT_LEAK',
+      'RAW_SNAPSHOT_FILE_PATH_SHOULD_NOT_LEAK',
+      'RAW_SNAPSHOT_DIRECTORY_PATH_SHOULD_NOT_LEAK',
+      'RAW_PROCESS_ID_SHOULD_NOT_LEAK',
+      'RAW_EXECUTABLE_SHOULD_NOT_LEAK',
+      'RAW_ERROR_PROCESS_ID_SHOULD_NOT_LEAK',
+      'RAW_PROCESS_ERROR_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('drops unsafe query enums, wrong result shapes and error payloads', () => {
+    const traceProjection = projection(32);
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+    ): void => {
+      recordWorkspaceQueryOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}-${traceProjection.size}`,
+        isError,
+        resultCode,
+        durationMs: 5,
+        result,
+      });
+    };
+
+    record('workspace_tree', {
+      entries: 'RAW_TREE_ENTRIES_SHOULD_NOT_LEAK',
+      truncated: 'RAW_TREE_TRUNCATED_SHOULD_NOT_LEAK',
+    });
+    record('workspace_tree', {
+      entries: [
+        null,
+        'RAW_TREE_ENTRY_SHOULD_NOT_LEAK',
+        { path: 'RAW_VALID_PATH_SHOULD_NOT_LEAK', type: 'file' },
+        { type: 'RAW_ENTRY_TYPE_SHOULD_NOT_LEAK' },
+        { type: 'directory' },
+      ],
+      truncated: 1,
+    });
+    record('project_snapshot', {
+      project: {
+        kind: 'RAW_PROJECT_KIND_SHOULD_NOT_LEAK',
+        packageManager: 'RAW_PACKAGE_MANAGER_SHOULD_NOT_LEAK',
+        frameworks: 'RAW_FRAMEWORKS_SHOULD_NOT_LEAK',
+        scripts: [],
+        configFiles: 'RAW_CONFIG_FILES_SHOULD_NOT_LEAK',
+      },
+      git: {
+        repository: 'RAW_REPOSITORY_SHOULD_NOT_LEAK',
+        changedFiles: -1,
+        stagedFiles: 'RAW_STAGED_FILES_SHOULD_NOT_LEAK',
+        clean: 0,
+      },
+      tree: null,
+      runningProcesses: 'RAW_RUNNING_PROCESSES_SHOULD_NOT_LEAK',
+      recentProcessErrors: 'RAW_RECENT_ERRORS_SHOULD_NOT_LEAK',
+    });
+    record('project_snapshot', {
+      error: 'RAW_ERROR_SHOULD_NOT_LEAK',
+      project: { kind: 'node', rootPath: 'RAW_ERROR_PATH_SHOULD_NOT_LEAK' },
+    }, true, 'WORKSPACE_NOT_FOUND');
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(4);
+    const wrongTree = entries.filter((entry) => entry.attributes?.['workspaceQuery.tool'] === 'workspace_tree')[0]?.attributes;
+    expect(wrongTree).not.toHaveProperty('workspaceQuery.entries');
+    expect(wrongTree).not.toHaveProperty('workspaceQuery.files');
+    expect(wrongTree).not.toHaveProperty('workspaceQuery.directories');
+    expect(wrongTree).not.toHaveProperty('workspaceQuery.truncated');
+    const mixedTree = entries.filter((entry) => entry.attributes?.['workspaceQuery.tool'] === 'workspace_tree')[1]?.attributes;
+    expect(mixedTree).toMatchObject({
+      'workspaceQuery.entries': 5,
+      'workspaceQuery.files': 1,
+      'workspaceQuery.directories': 1,
+    });
+    expect(mixedTree).not.toHaveProperty('workspaceQuery.truncated');
+    const unsafeSnapshot = entries.find((entry) => entry.attributes?.['workspaceQuery.operation'] === 'snapshot' && entry.attributes?.['workspaceQuery.outcome'] === 'ok')?.attributes;
+    expect(unsafeSnapshot).not.toHaveProperty('workspaceQuery.projectKind');
+    expect(unsafeSnapshot).not.toHaveProperty('workspaceQuery.packageManager');
+    expect(unsafeSnapshot).not.toHaveProperty('workspaceQuery.frameworks');
+    expect(unsafeSnapshot).not.toHaveProperty('workspaceQuery.scripts');
+    expect(unsafeSnapshot).not.toHaveProperty('workspaceQuery.configFiles');
+    expect(unsafeSnapshot).not.toHaveProperty('workspaceQuery.gitRepository');
+    expect(unsafeSnapshot).not.toHaveProperty('workspaceQuery.gitChangedFiles');
+    expect(unsafeSnapshot).not.toHaveProperty('workspaceQuery.gitStagedFiles');
+    expect(unsafeSnapshot).not.toHaveProperty('workspaceQuery.gitClean');
+    expect(unsafeSnapshot).toMatchObject({ 'workspaceQuery.treePresent': false });
+    expect(unsafeSnapshot).not.toHaveProperty('workspaceQuery.runningProcesses');
+    expect(unsafeSnapshot).not.toHaveProperty('workspaceQuery.recentProcessErrors');
+    const error = entries.find((entry) => entry.attributes?.['workspaceQuery.outcome'] === 'error')?.attributes;
+    expect(error).toMatchObject({
+      'workspaceQuery.tool': 'project_snapshot',
+      'workspaceQuery.operation': 'snapshot',
+      'workspaceQuery.resultCode': 'WORKSPACE_NOT_FOUND',
+    });
+    expect(error).not.toHaveProperty('workspaceQuery.projectKind');
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_TREE_ENTRIES_SHOULD_NOT_LEAK',
+      'RAW_TREE_TRUNCATED_SHOULD_NOT_LEAK',
+      'RAW_TREE_ENTRY_SHOULD_NOT_LEAK',
+      'RAW_VALID_PATH_SHOULD_NOT_LEAK',
+      'RAW_ENTRY_TYPE_SHOULD_NOT_LEAK',
+      'RAW_PROJECT_KIND_SHOULD_NOT_LEAK',
+      'RAW_PACKAGE_MANAGER_SHOULD_NOT_LEAK',
+      'RAW_FRAMEWORKS_SHOULD_NOT_LEAK',
+      'RAW_CONFIG_FILES_SHOULD_NOT_LEAK',
+      'RAW_REPOSITORY_SHOULD_NOT_LEAK',
+      'RAW_STAGED_FILES_SHOULD_NOT_LEAK',
+      'RAW_RUNNING_PROCESSES_SHOULD_NOT_LEAK',
+      'RAW_RECENT_ERRORS_SHOULD_NOT_LEAK',
+      'RAW_ERROR_SHOULD_NOT_LEAK',
+      'RAW_ERROR_PATH_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed traces, unknown workspace query tools and swallows projection failures', () => {
+    const traceProjection = projection();
+    recordWorkspaceQueryOperationTrace({
+      projection: traceProjection,
+      toolName: 'workspace_tree',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    recordWorkspaceQueryOperationTrace({
+      projection: traceProjection,
+      toolName: 'workspace_unknown',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unknown-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    expect(traceProjection.size).toBe(0);
+    expect(() => recordWorkspaceQueryOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'workspace_tree',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    })).not.toThrow();
+  });
+
+  it('records workspace query traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'workspace-query-trace-test', clientName: 'workspace-query-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+
+    expect((await registry.invoke('workspace_tree', {}, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('project_snapshot', { workspaceId: WORKSPACE_ID }, traceContext)).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['workspaceQuery.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(2);
+    expect(entries.find((entry) => entry.attributes?.['workspaceQuery.tool'] === 'workspace_tree')?.attributes).toMatchObject({
+      'workspaceQuery.operation': 'tree',
+      'workspaceQuery.outcome': 'ok',
+      'workspaceQuery.entries': 0,
+      'workspaceQuery.files': 0,
+      'workspaceQuery.directories': 0,
+    });
+    expect(entries.find((entry) => entry.attributes?.['workspaceQuery.tool'] === 'project_snapshot')?.attributes).toMatchObject({
+      'workspaceQuery.operation': 'snapshot',
+      'workspaceQuery.outcome': 'ok',
+    });
   });
 });

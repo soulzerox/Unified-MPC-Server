@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordScheduledContinuationOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordFileOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordScheduledContinuationOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -1625,7 +1625,7 @@ describe('policy and approval trace correlation (#136)', () => {
       expect(approved.isError).not.toBe(true);
       expect(executions).toBe(1);
       const consumedEntries = traceProjection.byTraceId(TRACE_ID);
-      expect(consumedEntries).toHaveLength(3);
+      expect(consumedEntries).toHaveLength(4);
       expect(consumedEntries[1]).toMatchObject({
         attributes: {
           'approval.observation': 'spend',
@@ -6478,6 +6478,333 @@ describe('bounded scheduled continuation tool traces (#136)', () => {
       'scheduledContinuation.cancellationPresent': true,
       'scheduledContinuation.cancellationAction': 'none',
       'scheduledContinuation.cancellationReason': 'already_cancelled',
+    });
+  });
+});
+
+describe('bounded file operation tool traces (#136)', () => {
+  it('records bounded read, mutation, recovery and checkpoint metrics without raw fields', () => {
+    const traceProjection = projection(32);
+    const raw = 'RAW_FILE_SENTINEL_SHOULD_NOT_LEAK';
+    const rawPath = 'C:/secret/RAW_FILE_PATH_SENTINEL.ts';
+    let callCount = 0;
+    const record = (toolName: string, result: unknown): void => {
+      callCount += 1;
+      recordFileOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `file-call-${callCount}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-file',
+        executionGeneration: 2,
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 7,
+        result,
+      });
+    };
+
+    record('read_file', {
+      path: rawPath,
+      content: raw,
+      startLine: 2,
+      endLine: 4,
+      encoding: 'utf8',
+      byteLength: 12,
+      mimeType: raw,
+    });
+    record('read_files', { files: [{ path: rawPath, content: raw }, { path: rawPath }] });
+    record('read_file_page', {
+      path: rawPath,
+      startLine: 1,
+      endLine: 200,
+      content: raw,
+      encoding: 'utf8',
+      byteLength: 4096,
+      hasMore: true,
+      continuationToken: raw,
+    });
+    record('read_file_page_continue', {
+      path: rawPath,
+      startLine: 201,
+      endLine: 250,
+      content: raw,
+      encoding: 'utf8',
+      byteLength: 32,
+      hasMore: false,
+    });
+    record('write_file', { path: rawPath, bytesWritten: 123, checkpointId: raw });
+    record('apply_patch', { paths: [rawPath, rawPath], checkpointId: raw });
+    record('edit_file', { path: rawPath, replacements: 3, bytesWritten: 55, checkpointId: raw });
+    record('move_file', { value: raw });
+    record('copy_file', { sourcePath: rawPath, destinationPath: rawPath });
+    record('delete_file', {
+      path: rawPath,
+      recoverable: true,
+      checkpointId: raw,
+      recoveryId: raw,
+      recoveryPath: rawPath,
+    });
+    record('list_recovery_items', {
+      recoveryTrashRoot: rawPath,
+      items: [
+        { recoveryId: raw, relativePath: rawPath, kind: 'deleted', payloadAvailable: true, isDirectory: false },
+        { recoveryId: raw, relativePath: rawPath, kind: 'replacement_backup', payloadAvailable: false },
+        { recoveryId: raw, relativePath: rawPath, kind: 'other' },
+      ],
+    });
+    record('restore_deleted_file', { recoveryId: raw, path: rawPath, rollbackRecoveryId: raw });
+    record('list_checkpoints', { value: [{ id: raw, files: [rawPath] }, { id: raw, files: [] }] });
+    record('restore_checkpoint', { restoredPaths: [rawPath, rawPath, rawPath], rollbackCheckpointId: raw });
+
+    const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['file.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(14);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['file.tool'] === tool)?.attributes;
+
+    expect(attributesFor('read_file')).toMatchObject({
+      'file.operation': 'read',
+      'file.outcome': 'ok',
+      'file.encoding': 'utf8',
+      'file.byteLength': 12,
+      'file.lines': 3,
+      'file.durationMs': 7,
+    });
+    expect(attributesFor('read_files')).toMatchObject({ 'file.operation': 'read_many', 'file.count': 2 });
+    expect(attributesFor('read_file_page')).toMatchObject({
+      'file.operation': 'read_page',
+      'file.encoding': 'utf8',
+      'file.byteLength': 4096,
+      'file.lines': 200,
+      'file.hasMore': true,
+      'file.continuationPresent': true,
+    });
+    expect(attributesFor('read_file_page_continue')).toMatchObject({
+      'file.operation': 'read_page_continue',
+      'file.lines': 50,
+      'file.hasMore': false,
+      'file.continuationPresent': false,
+    });
+    expect(attributesFor('write_file')).toMatchObject({
+      'file.operation': 'write',
+      'file.bytesWritten': 123,
+      'file.checkpointPresent': true,
+    });
+    expect(attributesFor('apply_patch')).toMatchObject({
+      'file.operation': 'apply_patch',
+      'file.count': 2,
+      'file.checkpointPresent': true,
+    });
+    expect(attributesFor('edit_file')).toMatchObject({
+      'file.operation': 'edit',
+      'file.replacements': 3,
+      'file.bytesWritten': 55,
+      'file.checkpointPresent': true,
+    });
+    expect(attributesFor('move_file')).toMatchObject({ 'file.operation': 'move', 'file.outcome': 'ok' });
+    expect(attributesFor('copy_file')).toMatchObject({ 'file.operation': 'copy', 'file.outcome': 'ok' });
+    expect(attributesFor('delete_file')).toMatchObject({
+      'file.operation': 'delete',
+      'file.recoverable': true,
+      'file.checkpointPresent': true,
+      'file.recoveryPresent': true,
+    });
+    expect(attributesFor('list_recovery_items')).toMatchObject({
+      'file.operation': 'recovery_list',
+      'file.count': 3,
+      'file.deletedCount': 1,
+      'file.replacementBackupCount': 1,
+      'file.payloadAvailableCount': 1,
+      'file.trashRootPresent': true,
+    });
+    expect(attributesFor('restore_deleted_file')).toMatchObject({
+      'file.operation': 'recovery_restore',
+      'file.rollbackRecoveryPresent': true,
+    });
+    expect(attributesFor('list_checkpoints')).toMatchObject({ 'file.operation': 'checkpoint_list', 'file.count': 2 });
+    expect(attributesFor('restore_checkpoint')).toMatchObject({
+      'file.operation': 'checkpoint_restore',
+      'file.count': 3,
+      'file.rollbackCheckpointPresent': true,
+    });
+
+    const serialized = JSON.stringify(entries);
+    expect(serialized).not.toContain('RAW_FILE_SENTINEL_SHOULD_NOT_LEAK');
+    expect(serialized).not.toContain('RAW_FILE_PATH_SENTINEL');
+    expect(serialized).not.toContain('content');
+    expect(serialized).not.toContain('checkpointId');
+    expect(serialized).not.toContain('recoveryId');
+  });
+
+  it('drops unsafe enums/shapes and records bounded error outcomes', () => {
+    const traceProjection = projection();
+    let callCount = 0;
+    const record = (toolName: string, result: unknown, isError = false, resultCode = 'SUCCESS'): void => {
+      callCount += 1;
+      recordFileOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `file-error-call-${callCount}`,
+        isError,
+        resultCode,
+        durationMs: 3,
+        result,
+      });
+    };
+
+    record('read_file', {
+      encoding: 'RAW_ENCODING_SENTINEL',
+      byteLength: -1,
+      startLine: 'bad',
+      endLine: 4,
+      path: 'RAW_PATH_SENTINEL',
+    });
+    record('delete_file', {
+      path: 'RAW_PATH_SENTINEL',
+      recoverable: true,
+      recoveryId: 'RAW_RECOVERY_SENTINEL',
+    }, true, 'PERMISSION_REQUIRED');
+    record('unknown_file_tool', { path: 'RAW_PATH_SENTINEL' });
+    recordFileOperationTrace({
+      projection: traceProjection,
+      toolName: 'write_file',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    expect(() => recordFileOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'write_file',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    })).not.toThrow();
+
+    const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['file.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(2);
+    expect(entries[0]?.attributes).toMatchObject({
+      'file.tool': 'read_file',
+      'file.outcome': 'ok',
+    });
+    expect(entries[0]?.attributes?.['file.encoding']).toBeUndefined();
+    expect(entries[0]?.attributes?.['file.byteLength']).toBeUndefined();
+    expect(entries[0]?.attributes?.['file.lines']).toBeUndefined();
+    expect(entries[1]?.attributes).toMatchObject({
+      'file.tool': 'delete_file',
+      'file.outcome': 'error',
+      'file.resultCode': 'PERMISSION_REQUIRED',
+    });
+    expect(entries[1]?.attributes?.['file.recoverable']).toBeUndefined();
+    expect(entries[1]?.attributes?.['file.recoveryPresent']).toBeUndefined();
+    const serialized = JSON.stringify(entries);
+    expect(serialized).not.toContain('RAW_ENCODING_SENTINEL');
+    expect(serialized).not.toContain('RAW_PATH_SENTINEL');
+    expect(serialized).not.toContain('RAW_RECOVERY_SENTINEL');
+  });
+
+  it('records file traces through the registry', async () => {
+    const traceProjection = projection(128);
+    const actor: FileActor = { clientId: 'file-trace-test', clientName: 'file-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const recoveryId = '22222222-2222-4222-8222-222222222222';
+
+    expect((await registry.invoke('read_file', { workspaceId: WORKSPACE_ID, path: 'paged.txt' }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('read_files', { workspaceId: WORKSPACE_ID, files: [{ path: 'paged.txt' }] }, traceContext)).isError).not.toBe(true);
+    const page = await registry.invoke('read_file_page', {
+      workspaceId: WORKSPACE_ID,
+      path: 'paged.txt',
+      pageSize: 1,
+    }, traceContext);
+    expect(page.isError).not.toBe(true);
+    const continuationToken = page.structuredContent?.continuationToken;
+    expect(typeof continuationToken).toBe('string');
+    expect((await registry.invoke('read_file_page_continue', {
+      continuationToken: continuationToken as string,
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('write_file', {
+      workspaceId: WORKSPACE_ID,
+      path: 'src/new.ts',
+      content: 'export const x = 1;\n',
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('apply_patch', {
+      workspaceId: WORKSPACE_ID,
+      files: [{ path: 'src/new.ts', content: 'export const x = 2;\n' }],
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('edit_file', {
+      workspaceId: WORKSPACE_ID,
+      path: 'src/new.ts',
+      oldText: 'x = 2',
+      newText: 'x = 3',
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('move_file', {
+      workspaceId: WORKSPACE_ID,
+      sourcePath: 'src/new.ts',
+      destinationPath: 'src/moved.ts',
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('copy_file', {
+      workspaceId: WORKSPACE_ID,
+      sourcePath: 'src/moved.ts',
+      destinationPath: 'src/copied.ts',
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('delete_file', {
+      workspaceId: WORKSPACE_ID,
+      path: 'src/copied.ts',
+      userConfirmed: true,
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('list_recovery_items', { workspaceId: WORKSPACE_ID }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('restore_deleted_file', {
+      workspaceId: WORKSPACE_ID,
+      recoveryId,
+      userConfirmed: true,
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('list_checkpoints', { workspaceId: WORKSPACE_ID }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('restore_checkpoint', {
+      workspaceId: WORKSPACE_ID,
+      checkpointId: recoveryId,
+      userConfirmed: true,
+    }, traceContext)).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['file.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(14);
+    for (const tool of [
+      'read_file',
+      'read_files',
+      'read_file_page',
+      'read_file_page_continue',
+      'write_file',
+      'apply_patch',
+      'edit_file',
+      'move_file',
+      'copy_file',
+      'delete_file',
+      'list_recovery_items',
+      'restore_deleted_file',
+      'list_checkpoints',
+      'restore_checkpoint',
+    ]) {
+      expect(entries.some((entry) => entry.attributes?.['file.tool'] === tool)).toBe(true);
+    }
+    expect(entries.find((entry) => entry.attributes?.['file.tool'] === 'read_file_page_continue')?.attributes).toMatchObject({
+      'file.operation': 'read_page_continue',
+      'file.hasMore': false,
     });
   });
 });

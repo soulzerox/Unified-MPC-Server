@@ -2847,3 +2847,175 @@ export function recordResourceAdmissionTrace(options: RecordResourceAdmissionTra
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const FILE_OPERATION_TOOLS = new Map<string, string>([
+  ['read_file', 'read'],
+  ['read_files', 'read_many'],
+  ['read_file_page', 'read_page'],
+  ['read_file_page_continue', 'read_page_continue'],
+  ['write_file', 'write'],
+  ['apply_patch', 'apply_patch'],
+  ['edit_file', 'edit'],
+  ['move_file', 'move'],
+  ['copy_file', 'copy'],
+  ['delete_file', 'delete'],
+  ['list_recovery_items', 'recovery_list'],
+  ['restore_deleted_file', 'recovery_restore'],
+  ['list_checkpoints', 'checkpoint_list'],
+  ['restore_checkpoint', 'checkpoint_restore'],
+]);
+const FILE_ENCODINGS = new Set(['utf8', 'base64']);
+
+/**
+ * Bounded file read, mutation, recovery and checkpoint tool trace observation (#136).
+ *
+ * Records only allowlisted operation names, encodings, booleans and scalar
+ * counts/sizes. Paths, file contents, patches, queries, checkpoint/recovery ids,
+ * recovery trash roots and error text never enter trace attributes. Projection
+ * failures are swallowed so tracing never blocks file work.
+ */
+export interface RecordFileOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function putPositiveLineCount(
+  attributes: Record<string, TraceAttributeValue>,
+  key: string,
+  startLine: unknown,
+  endLine: unknown,
+): void {
+  if (
+    typeof startLine !== 'number'
+    || typeof endLine !== 'number'
+    || !Number.isSafeInteger(startLine)
+    || !Number.isSafeInteger(endLine)
+    || startLine < 1
+    || endLine < startLine
+  ) {
+    return;
+  }
+  attributes[key] = endLine - startLine + 1;
+}
+
+function addFilePageAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'file.encoding', result.encoding, FILE_ENCODINGS);
+  putNonNegativeInteger(attributes, 'file.byteLength', result.byteLength);
+  putPositiveLineCount(attributes, 'file.lines', result.startLine, result.endLine);
+  putBoolean(attributes, 'file.hasMore', result.hasMore);
+  attributes['file.continuationPresent'] = hasNonEmptyText(result.continuationToken);
+}
+
+function addFileResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  if (operation === 'read') {
+    putAllowedEnum(attributes, 'file.encoding', result.encoding, FILE_ENCODINGS);
+    putNonNegativeInteger(attributes, 'file.byteLength', result.byteLength);
+    putPositiveLineCount(attributes, 'file.lines', result.startLine, result.endLine);
+    return;
+  }
+  if (operation === 'read_many') {
+    if (Array.isArray(result.files)) attributes['file.count'] = result.files.length;
+    return;
+  }
+  if (operation === 'read_page' || operation === 'read_page_continue') {
+    addFilePageAttributes(attributes, result);
+    return;
+  }
+  if (operation === 'write') {
+    putNonNegativeInteger(attributes, 'file.bytesWritten', result.bytesWritten);
+    attributes['file.checkpointPresent'] = hasNonEmptyText(result.checkpointId);
+    return;
+  }
+  if (operation === 'apply_patch') {
+    if (Array.isArray(result.paths)) attributes['file.count'] = result.paths.length;
+    attributes['file.checkpointPresent'] = hasNonEmptyText(result.checkpointId);
+    return;
+  }
+  if (operation === 'edit') {
+    putNonNegativeInteger(attributes, 'file.replacements', result.replacements);
+    putNonNegativeInteger(attributes, 'file.bytesWritten', result.bytesWritten);
+    attributes['file.checkpointPresent'] = hasNonEmptyText(result.checkpointId);
+    return;
+  }
+  if (operation === 'delete') {
+    putBoolean(attributes, 'file.recoverable', result.recoverable);
+    attributes['file.checkpointPresent'] = hasNonEmptyText(result.checkpointId);
+    attributes['file.recoveryPresent'] = hasNonEmptyText(result.recoveryId) || hasNonEmptyText(result.recoveryPath);
+    return;
+  }
+  if (operation === 'recovery_list') {
+    const items = Array.isArray(result.items)
+      ? result.items
+      : Array.isArray(result.value) ? result.value : undefined;
+    if (items === undefined) return;
+    let deletedCount = 0;
+    let replacementBackupCount = 0;
+    let payloadAvailableCount = 0;
+    for (const item of items) {
+      if (!isRecord(item)) continue;
+      if (item.kind === 'deleted') deletedCount += 1;
+      else if (item.kind === 'replacement_backup') replacementBackupCount += 1;
+      if (item.payloadAvailable === true) payloadAvailableCount += 1;
+    }
+    attributes['file.count'] = items.length;
+    attributes['file.deletedCount'] = deletedCount;
+    attributes['file.replacementBackupCount'] = replacementBackupCount;
+    attributes['file.payloadAvailableCount'] = payloadAvailableCount;
+    attributes['file.trashRootPresent'] = hasNonEmptyText(result.recoveryTrashRoot);
+    return;
+  }
+  if (operation === 'recovery_restore') {
+    attributes['file.rollbackRecoveryPresent'] = hasNonEmptyText(result.rollbackRecoveryId);
+    return;
+  }
+  if (operation === 'checkpoint_list') {
+    const checkpoints = Array.isArray(result.value)
+      ? result.value
+      : Array.isArray(result.checkpoints) ? result.checkpoints : undefined;
+    if (checkpoints !== undefined) attributes['file.count'] = checkpoints.length;
+    return;
+  }
+  if (operation === 'checkpoint_restore') {
+    if (Array.isArray(result.restoredPaths)) attributes['file.count'] = result.restoredPaths.length;
+    attributes['file.rollbackCheckpointPresent'] = hasNonEmptyText(result.rollbackCheckpointId);
+  }
+}
+
+export function recordFileOperationTrace(options: RecordFileOperationTraceOptions): void {
+  const operation = FILE_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'file.observation': 'tool_operation',
+    'file.tool': options.toolName,
+    'file.operation': operation,
+    'file.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'file.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'file.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addFileResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

@@ -3019,3 +3019,73 @@ export function recordFileOperationTrace(options: RecordFileOperationTraceOption
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const SEARCH_OPERATION_TOOLS = new Map<string, string>([
+  ['search_files', 'files'],
+  ['search_text', 'text'],
+]);
+
+/**
+ * Bounded workspace search tool trace observation (#136).
+ *
+ * Records only allowlisted operation names, result counts, unique file counts
+ * and truncation. Queries, globs, paths, matched text and error messages never
+ * enter trace attributes. Projection failures are swallowed so tracing never
+ * blocks search work.
+ */
+export interface RecordSearchOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function addSearchResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  putBoolean(attributes, 'search.truncated', result.truncated);
+  if (operation === 'files') {
+    if (Array.isArray(result.paths)) attributes['search.count'] = result.paths.length;
+    return;
+  }
+  if (Array.isArray(result.matches)) {
+    attributes['search.count'] = result.matches.length;
+    const paths = new Set<string>();
+    for (const match of result.matches) {
+      if (isRecord(match) && typeof match.path === 'string') paths.add(match.path);
+    }
+    attributes['search.fileCount'] = paths.size;
+  }
+}
+
+export function recordSearchOperationTrace(options: RecordSearchOperationTraceOptions): void {
+  const operation = SEARCH_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'search.observation': 'tool_operation',
+    'search.tool': options.toolName,
+    'search.operation': operation,
+    'search.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'search.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'search.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addSearchResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

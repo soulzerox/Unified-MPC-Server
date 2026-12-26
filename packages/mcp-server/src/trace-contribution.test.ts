@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordFileOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordScheduledContinuationOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordFileOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -6806,5 +6806,175 @@ describe('bounded file operation tool traces (#136)', () => {
       'file.operation': 'read_page_continue',
       'file.hasMore': false,
     });
+  });
+});
+
+describe('bounded search tool traces (#136)', () => {
+  it('records bounded search counts without raw queries, paths or matches', () => {
+    const traceProjection = projection();
+    let callCount = 0;
+    const record = (toolName: string, result: unknown): void => {
+      callCount += 1;
+      recordSearchOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `search-call-${callCount}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-search',
+        executionGeneration: 2,
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 4,
+        result,
+      });
+    };
+
+    record('search_files', {
+      paths: ['RAW_SEARCH_PATH_SENTINEL_1.ts', 'RAW_SEARCH_PATH_SENTINEL_2.ts'],
+      truncated: true,
+    });
+    record('search_text', {
+      matches: [
+        { path: 'RAW_SEARCH_PATH_SENTINEL_1.ts', line: 1, text: 'RAW_SEARCH_TEXT_SENTINEL' },
+        { path: 'RAW_SEARCH_PATH_SENTINEL_1.ts', line: 8, text: 'RAW_SEARCH_TEXT_SENTINEL' },
+        { path: 'RAW_SEARCH_PATH_SENTINEL_2.ts', line: 3, text: 'RAW_SEARCH_TEXT_SENTINEL' },
+      ],
+      truncated: false,
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['search.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(2);
+    expect(entries[0]?.attributes).toMatchObject({
+      'search.tool': 'search_files',
+      'search.operation': 'files',
+      'search.outcome': 'ok',
+      'search.count': 2,
+      'search.truncated': true,
+      'search.durationMs': 4,
+    });
+    expect(entries[1]?.attributes).toMatchObject({
+      'search.tool': 'search_text',
+      'search.operation': 'text',
+      'search.outcome': 'ok',
+      'search.count': 3,
+      'search.fileCount': 2,
+      'search.truncated': false,
+    });
+    expect(entries[0]?.context).toMatchObject({
+      traceId: TRACE_ID,
+      parentSpanId: PARENT_SPAN_ID,
+      workspaceId: WORKSPACE_ID,
+      goalId: 'goal-search',
+      executionGeneration: 2,
+    });
+    const serialized = JSON.stringify(entries);
+    expect(serialized).not.toContain('RAW_SEARCH_PATH_SENTINEL');
+    expect(serialized).not.toContain('RAW_SEARCH_TEXT_SENTINEL');
+  });
+
+  it('drops wrong result shapes, error payloads, malformed traces and projection failures', () => {
+    const traceProjection = projection();
+    let callCount = 0;
+    const record = (toolName: string, result: unknown, isError = false, resultCode = 'SUCCESS'): void => {
+      callCount += 1;
+      recordSearchOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `search-error-call-${callCount}`,
+        isError,
+        resultCode,
+        durationMs: 2,
+        result,
+      });
+    };
+
+    record('search_files', { paths: 'RAW_SEARCH_PATH_SENTINEL', truncated: 'yes' });
+    record('search_text', {
+      matches: [{ path: 'RAW_SEARCH_PATH_SENTINEL', text: 'RAW_SEARCH_TEXT_SENTINEL' }],
+      truncated: false,
+    }, true, 'PERMISSION_DENIED');
+    record('file_search', { paths: ['RAW_SEARCH_PATH_SENTINEL'] });
+    recordSearchOperationTrace({
+      projection: traceProjection,
+      toolName: 'search_text',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    expect(() => recordSearchOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'search_text',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    })).not.toThrow();
+
+    const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['search.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(2);
+    expect(entries[0]?.attributes).toMatchObject({
+      'search.tool': 'search_files',
+      'search.operation': 'files',
+      'search.outcome': 'ok',
+    });
+    expect(entries[0]?.attributes?.['search.count']).toBeUndefined();
+    expect(entries[0]?.attributes?.['search.truncated']).toBeUndefined();
+    expect(entries[1]?.attributes).toMatchObject({
+      'search.tool': 'search_text',
+      'search.outcome': 'error',
+      'search.resultCode': 'PERMISSION_DENIED',
+    });
+    expect(entries[1]?.attributes?.['search.count']).toBeUndefined();
+    expect(entries[1]?.attributes?.['search.fileCount']).toBeUndefined();
+    const serialized = JSON.stringify(entries);
+    expect(serialized).not.toContain('RAW_SEARCH_PATH_SENTINEL');
+    expect(serialized).not.toContain('RAW_SEARCH_TEXT_SENTINEL');
+  });
+
+  it('records search traces through the registry', async () => {
+    const traceProjection = projection();
+    const actor: FileActor = { clientId: 'search-trace-test', clientName: 'search-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+
+    expect((await registry.invoke('search_files', {
+      workspaceId: WORKSPACE_ID,
+      glob: '*.ts',
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('search_text', {
+      workspaceId: WORKSPACE_ID,
+      query: 'RAW_QUERY_SENTINEL',
+    }, traceContext)).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['search.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(2);
+    expect(entries.find((entry) => entry.attributes?.['search.tool'] === 'search_files')?.attributes).toMatchObject({
+      'search.operation': 'files',
+      'search.count': 2,
+      'search.truncated': false,
+    });
+    expect(entries.find((entry) => entry.attributes?.['search.tool'] === 'search_text')?.attributes).toMatchObject({
+      'search.operation': 'text',
+      'search.count': 2,
+      'search.fileCount': 2,
+      'search.truncated': false,
+    });
+    expect(JSON.stringify(entries)).not.toContain('RAW_QUERY_SENTINEL');
+    expect(JSON.stringify(entries)).not.toContain('src/smoke.ts');
   });
 });

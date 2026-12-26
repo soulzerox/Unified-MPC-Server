@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -573,19 +573,20 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
     });
     expect(response.isError).not.toBe(true);
     const entries = traceProjection.snapshot();
-    expect(entries).toHaveLength(6);
+    expect(entries).toHaveLength(7);
     const generatedTraceId = entries[0]?.context.traceId;
     expect(generatedTraceId).toMatch(/^[0-9a-f]{32}$/);
     expect(generatedTraceId).not.toBe('0'.repeat(32));
     for (const entry of entries) {
       expect(entry.context.traceId).toBe(generatedTraceId);
     }
-    expect(entries.map((entry) => entry.attributes?.['invocation.tool'] ?? entry.attributes?.['contribution.tool'] ?? entry.attributes?.['policy.tool'])).toEqual([
+    expect(entries.map((entry) => entry.attributes?.['invocation.tool'] ?? entry.attributes?.['contribution.tool'] ?? entry.attributes?.['policy.tool'] ?? entry.attributes?.['dispatch.tool'])).toEqual([
       'tool_batch',
       'rag_code_search',
       'rag_code_search',
       undefined,
       'rag_code_search',
+      'tool_batch',
       'tool_batch',
     ]);
   });
@@ -10492,5 +10493,362 @@ describe('bounded core harness/bootstrap tool traces (#136)', () => {
         'harness.ponytailPersistence': 'session_only',
       });
     expect(JSON.stringify(entries)).not.toContain('src/smoke.ts');
+  });
+});
+
+describe('core dispatch and bridge tool trace observations (#136)', () => {
+  it('records bounded batch, MCP call and web fetch metrics without raw fields', () => {
+    const traceProjection = projection(32);
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+      callId = `call-${toolName}`,
+    ): void => {
+      recordDispatchOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-dispatch',
+        executionGeneration: 2,
+        isError,
+        resultCode,
+        durationMs: 19,
+        result,
+      });
+    };
+
+    record('tool_batch', {
+      results: [{
+        id: 'RAW_BATCH_ID_SHOULD_NOT_LEAK',
+        tool: 'RAW_BATCH_TOOL_SHOULD_NOT_LEAK',
+        status: 'succeeded',
+        durationMs: 3,
+        value: 'RAW_BATCH_VALUE_SHOULD_NOT_LEAK',
+      }],
+      summary: { total: 1, succeeded: 1, failed: 0, skipped: 0, timedOut: 0, cancelled: 0 },
+    });
+    record('mcp_call', {
+      content: [{ type: 'text', text: 'RAW_CHILD_CONTENT_SHOULD_NOT_LEAK' }],
+      structuredContent: { secret: 'RAW_CHILD_STRUCTURED_SHOULD_NOT_LEAK' },
+      isError: true,
+    });
+    record('web_fetch', {
+      status: 200,
+      status_text: 'RAW_STATUS_TEXT_SHOULD_NOT_LEAK',
+      url: 'RAW_WEB_URL_SHOULD_NOT_LEAK',
+      content_type: 'RAW_CONTENT_TYPE_SHOULD_NOT_LEAK',
+      byte_length: 12,
+      truncated: true,
+      text: 'RAW_WEB_TEXT_SHOULD_NOT_LEAK',
+    });
+    record('web_fetch', {
+      dry_run: true,
+      url: 'RAW_WEB_DRY_URL_SHOULD_NOT_LEAK',
+      method: 'RAW_METHOD_SHOULD_NOT_LEAK',
+    }, false, 'SUCCESS', 'call-web_fetch_dry');
+    record('web_fetch', {
+      status: 200,
+      byte_length: 4,
+      truncated: false,
+      data_base64: 'RAW_WEB_BASE64_SHOULD_NOT_LEAK',
+    }, false, 'SUCCESS', 'call-web_fetch_binary');
+    record('tool_batch', {
+      error: { code: 'RAW_ERROR_CODE_SHOULD_NOT_LEAK', message: 'RAW_ERROR_MESSAGE_SHOULD_NOT_LEAK' },
+    }, true, 'PROVIDER_UNAVAILABLE', 'call-tool_batch_error');
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(6);
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-tool_batch')?.attributes).toMatchObject({
+      'dispatch.observation': 'tool_operation',
+      'dispatch.tool': 'tool_batch',
+      'dispatch.operation': 'batch',
+      'dispatch.outcome': 'ok',
+      'dispatch.batchTotal': 1,
+      'dispatch.batchSucceeded': 1,
+      'dispatch.batchFailed': 0,
+      'dispatch.batchSkipped': 0,
+      'dispatch.batchTimedOut': 0,
+      'dispatch.batchCancelled': 0,
+      'dispatch.batchResultCount': 1,
+      'dispatch.durationMs': 19,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-mcp_call')?.attributes).toMatchObject({
+      'dispatch.tool': 'mcp_call',
+      'dispatch.operation': 'call',
+      'dispatch.outcome': 'ok',
+      'dispatch.mcpContentCount': 1,
+      'dispatch.mcpStructuredContentPresent': true,
+      'dispatch.mcpChildError': true,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-web_fetch')?.attributes).toMatchObject({
+      'dispatch.tool': 'web_fetch',
+      'dispatch.operation': 'web_fetch',
+      'dispatch.outcome': 'ok',
+      'dispatch.webHttpStatus': 200,
+      'dispatch.webTruncated': true,
+      'dispatch.webByteLength': 12,
+      'dispatch.webBodyKind': 'text',
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-web_fetch_dry')?.attributes).toMatchObject({
+      'dispatch.webDryRun': true,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-web_fetch_dry')?.attributes)
+      .not.toHaveProperty('dispatch.webHttpStatus');
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-web_fetch_binary')?.attributes).toMatchObject({
+      'dispatch.webBodyKind': 'binary',
+    });
+    const errorEntry = entries.find((entry) => entry.context.toolCallId === 'call-tool_batch_error');
+    expect(errorEntry?.attributes).toMatchObject({
+      'dispatch.outcome': 'error',
+      'dispatch.resultCode': 'PROVIDER_UNAVAILABLE',
+    });
+    expect(errorEntry?.attributes).not.toHaveProperty('dispatch.batchTotal');
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_BATCH_ID_SHOULD_NOT_LEAK',
+      'RAW_BATCH_TOOL_SHOULD_NOT_LEAK',
+      'RAW_BATCH_VALUE_SHOULD_NOT_LEAK',
+      'RAW_CHILD_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_CHILD_STRUCTURED_SHOULD_NOT_LEAK',
+      'RAW_STATUS_TEXT_SHOULD_NOT_LEAK',
+      'RAW_WEB_URL_SHOULD_NOT_LEAK',
+      'RAW_CONTENT_TYPE_SHOULD_NOT_LEAK',
+      'RAW_WEB_TEXT_SHOULD_NOT_LEAK',
+      'RAW_WEB_DRY_URL_SHOULD_NOT_LEAK',
+      'RAW_METHOD_SHOULD_NOT_LEAK',
+      'RAW_WEB_BASE64_SHOULD_NOT_LEAK',
+      'RAW_ERROR_CODE_SHOULD_NOT_LEAK',
+      'RAW_ERROR_MESSAGE_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed traces, unrelated tools, invalid shapes and projection failures', () => {
+    const traceProjection = projection();
+    recordDispatchOperationTrace({
+      projection: traceProjection,
+      toolName: 'tool_batch',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { summary: { total: 1 } },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordDispatchOperationTrace({
+      projection: traceProjection,
+      toolName: 'shell',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'wrong-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { status: 200 },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordDispatchOperationTrace({
+      projection: traceProjection,
+      toolName: 'tool_batch',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-batch',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        results: 'RAW_RESULTS_SHOULD_NOT_LEAK',
+        summary: {
+          total: -1,
+          succeeded: Number.NaN,
+          failed: 'RAW_FAILED_SHOULD_NOT_LEAK',
+          skipped: 2.5,
+          timedOut: Number.POSITIVE_INFINITY,
+          cancelled: null,
+        },
+      },
+    });
+    recordDispatchOperationTrace({
+      projection: traceProjection,
+      toolName: 'mcp_call',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-call',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        content: 'RAW_CONTENT_SHOULD_NOT_LEAK',
+        structuredContent: undefined,
+        isError: 'RAW_CHILD_ERROR_SHOULD_NOT_LEAK',
+      },
+    });
+    recordDispatchOperationTrace({
+      projection: traceProjection,
+      toolName: 'web_fetch',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-web',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        dry_run: 'yes',
+        status: -200,
+        truncated: 'no',
+        byte_length: 1.5,
+        text: 'RAW_TEXT_SHOULD_NOT_LEAK',
+      },
+    });
+    recordDispatchOperationTrace({
+      projection: traceProjection,
+      toolName: 'web_fetch',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'non-record',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: 'RAW_STRING_SHOULD_NOT_LEAK',
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(4);
+    const malformedBatch = entries.find((entry) => entry.context.toolCallId === 'malformed-batch')?.attributes;
+    expect(malformedBatch).not.toHaveProperty('dispatch.batchTotal');
+    expect(malformedBatch).not.toHaveProperty('dispatch.batchSucceeded');
+    expect(malformedBatch).not.toHaveProperty('dispatch.batchFailed');
+    expect(malformedBatch).not.toHaveProperty('dispatch.batchSkipped');
+    expect(malformedBatch).not.toHaveProperty('dispatch.batchTimedOut');
+    expect(malformedBatch).not.toHaveProperty('dispatch.batchCancelled');
+    expect(malformedBatch).not.toHaveProperty('dispatch.batchResultCount');
+    const malformedCall = entries.find((entry) => entry.context.toolCallId === 'malformed-call')?.attributes;
+    expect(malformedCall).not.toHaveProperty('dispatch.mcpContentCount');
+    expect(malformedCall).toMatchObject({ 'dispatch.mcpStructuredContentPresent': false });
+    expect(malformedCall).not.toHaveProperty('dispatch.mcpChildError');
+    const malformedWeb = entries.find((entry) => entry.context.toolCallId === 'malformed-web')?.attributes;
+    expect(malformedWeb).not.toHaveProperty('dispatch.webDryRun');
+    expect(malformedWeb).not.toHaveProperty('dispatch.webHttpStatus');
+    expect(malformedWeb).not.toHaveProperty('dispatch.webTruncated');
+    expect(malformedWeb).not.toHaveProperty('dispatch.webByteLength');
+    expect(malformedWeb).toMatchObject({ 'dispatch.webBodyKind': 'text' });
+    expect(entries.find((entry) => entry.context.toolCallId === 'non-record')?.attributes).not.toHaveProperty('dispatch.webBodyKind');
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_RESULTS_SHOULD_NOT_LEAK',
+      'RAW_FAILED_SHOULD_NOT_LEAK',
+      'RAW_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_CHILD_ERROR_SHOULD_NOT_LEAK',
+      'RAW_TEXT_SHOULD_NOT_LEAK',
+      'RAW_STRING_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+
+    expect(() => recordDispatchOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'web_fetch',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { status: 200 },
+    })).not.toThrow();
+  });
+
+  it('records bounded dispatch traces through the registry', async () => {
+    const traceProjection = projection(32);
+    const actor: FileActor = { clientId: 'dispatch-trace-test', clientName: 'dispatch-trace-test' };
+    const registry = new ToolRegistry({
+      extensions: {
+        async callMcpTool(): Promise<ReturnType<typeof ok>> {
+          return ok({
+            content: [{ type: 'text', text: 'RAW_CHILD_CONTENT_SHOULD_NOT_LEAK' }],
+            structuredContent: { secret: 'RAW_CHILD_STRUCTURED_SHOULD_NOT_LEAK' },
+            isError: false,
+          });
+        },
+      } as unknown as McpApplicationServices['extensions'],
+      capabilities: {
+        async execute(tool: string): Promise<ReturnType<typeof ok>> {
+          if (tool === 'web_fetch') {
+            return ok({
+              status: 201,
+              status_text: 'RAW_STATUS_TEXT_SHOULD_NOT_LEAK',
+              url: 'RAW_WEB_URL_SHOULD_NOT_LEAK',
+              content_type: 'text/plain',
+              byte_length: 9,
+              truncated: false,
+              text: 'RAW_WEB_TEXT_SHOULD_NOT_LEAK',
+            });
+          }
+          return ok({ executed: true });
+        },
+      } as unknown as McpApplicationServices['capabilities'],
+    } as unknown as McpApplicationServices, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: '/tmp/project' }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+
+    expect((await registry.invoke('web_fetch', {
+      url: 'https://example.test/RAW_REQUEST_URL_SHOULD_NOT_LEAK',
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('mcp_call', {
+      server: 'child',
+      tool: 'RAW_CHILD_TOOL_SHOULD_NOT_LEAK',
+      arguments: { secret: 'RAW_CHILD_ARGUMENT_SHOULD_NOT_LEAK' },
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('tool_batch', {
+      calls: [{
+        id: 'RAW_BATCH_CALL_ID_SHOULD_NOT_LEAK',
+        tool: 'web_fetch',
+        arguments: { url: 'https://example.test/RAW_BATCH_URL_SHOULD_NOT_LEAK' },
+      }],
+    }, traceContext)).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['dispatch.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(4);
+    expect(entries.find((entry) => entry.attributes?.['dispatch.tool'] === 'web_fetch')?.attributes).toMatchObject({
+      'dispatch.operation': 'web_fetch',
+      'dispatch.outcome': 'ok',
+      'dispatch.webHttpStatus': 201,
+      'dispatch.webByteLength': 9,
+      'dispatch.webTruncated': false,
+      'dispatch.webBodyKind': 'text',
+    });
+    expect(entries.find((entry) => entry.attributes?.['dispatch.tool'] === 'mcp_call')?.attributes).toMatchObject({
+      'dispatch.operation': 'call',
+      'dispatch.outcome': 'ok',
+      'dispatch.mcpContentCount': 1,
+      'dispatch.mcpStructuredContentPresent': true,
+      'dispatch.mcpChildError': false,
+    });
+    expect(entries.find((entry) => entry.attributes?.['dispatch.tool'] === 'tool_batch')?.attributes).toMatchObject({
+      'dispatch.operation': 'batch',
+      'dispatch.outcome': 'ok',
+      'dispatch.batchTotal': 1,
+      'dispatch.batchSucceeded': 1,
+      'dispatch.batchFailed': 0,
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_CHILD_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_CHILD_STRUCTURED_SHOULD_NOT_LEAK',
+      'RAW_STATUS_TEXT_SHOULD_NOT_LEAK',
+      'RAW_WEB_URL_SHOULD_NOT_LEAK',
+      'RAW_WEB_TEXT_SHOULD_NOT_LEAK',
+      'RAW_REQUEST_URL_SHOULD_NOT_LEAK',
+      'RAW_CHILD_TOOL_SHOULD_NOT_LEAK',
+      'RAW_CHILD_ARGUMENT_SHOULD_NOT_LEAK',
+      'RAW_BATCH_CALL_ID_SHOULD_NOT_LEAK',
+      'RAW_BATCH_URL_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
   });
 });

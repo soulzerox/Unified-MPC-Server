@@ -2576,6 +2576,149 @@ describe('managed process tool trace observations (#136)', () => {
     expect(JSON.stringify(entries)).not.toContain('proc-secret');
     expect(JSON.stringify(entries)).not.toContain('secret-binary');
   });
+  it('records bounded project command launcher traces through the registry without raw process details', async () => {
+    const traceProjection = projection(32);
+    const actor: FileActor = { clientId: 'project-trace-test', clientName: 'project-trace-test' };
+    const calls: string[] = [];
+    const registry = new ToolRegistry({
+      process: {
+        async previewProjectCommand() {
+          return ok({ executable: '/secret/path/secret-project-binary', args: ['RAW_PREVIEW_SHOULD_NOT_LEAK'] });
+        },
+        async startProjectCommand(_actor: FileActor, _workspaceId: string, kind: string) {
+          calls.push(kind);
+          if (kind === 'build') return err(appError('PERMISSION_DENIED', 'RAW_ERROR_SHOULD_NOT_LEAK'));
+          return ok({
+            processId: `proc-secret-${kind}`,
+            executable: '/secret/path/secret-project-binary',
+            args: ['RAW_PROJECT_ARG_SHOULD_NOT_LEAK'],
+            cwd: '/secret/project/path',
+            state: 'running',
+            startedAt: '2026-12-26T00:00:00.000Z',
+          });
+        },
+      },
+    } as unknown as McpApplicationServices, actor, {
+      traceProjection,
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+    });
+
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    for (const tool of ['project_dev', 'project_test', 'project_lint', 'project_typecheck', 'project_build'] as const) {
+      await registry.invoke(tool, { workspaceId: WORKSPACE_ID }, traceContext);
+    }
+    expect(calls).toEqual(['dev', 'test', 'lint', 'typecheck', 'build']);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['process.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(5);
+    for (const tool of ['project_dev', 'project_test', 'project_lint', 'project_typecheck']) {
+      expect(entries.find((entry) => entry.attributes?.['process.tool'] === tool)?.attributes).toMatchObject({
+        'process.observation': 'tool_operation',
+        'process.outcome': 'ok',
+        'process.processHandle': true,
+        'process.processState': 'running',
+      });
+    }
+    const failed = entries.find((entry) => entry.attributes?.['process.tool'] === 'project_build')?.attributes;
+    expect(failed).toMatchObject({
+      'process.observation': 'tool_operation',
+      'process.outcome': 'error',
+      'process.resultCode': 'PERMISSION_DENIED',
+    });
+    expect(failed?.['process.processHandle']).toBe(false);
+    expect(failed?.['process.processState']).toBeUndefined();
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'proc-secret',
+      '/secret/path/secret-project-binary',
+      '/secret/project/path',
+      'RAW_PROJECT_ARG_SHOULD_NOT_LEAK',
+      'RAW_PREVIEW_SHOULD_NOT_LEAK',
+      'RAW_ERROR_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('bounds project command launcher attributes to allowlisted states and swallows projection failures', () => {
+    const traceProjection = projection();
+    recordProcessOperationTrace({
+      projection: traceProjection,
+      toolName: 'project_test',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'call-project-test',
+      workspaceId: WORKSPACE_ID,
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 7,
+      result: {
+        processId: 'proc-secret',
+        state: 'running',
+        executable: '/secret/path/secret-project-binary',
+        args: ['RAW_PROJECT_ARG_SHOULD_NOT_LEAK'],
+        error: 'RAW_ERROR_SHOULD_NOT_LEAK',
+      },
+    });
+    recordProcessOperationTrace({
+      projection: traceProjection,
+      toolName: 'project_build',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'call-project-build',
+      workspaceId: WORKSPACE_ID,
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 3,
+      result: { processId: '', state: 'RAW_STATE_SHOULD_NOT_LEAK' },
+    });
+    recordProcessOperationTrace({
+      projection: traceProjection,
+      toolName: 'project_lint',
+      traceContext: { traceId: 'not-a-valid-trace' },
+      callId: 'call-invalid-project-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { processId: 'proc-secret' },
+    });
+    expect(() => recordProcessOperationTrace({
+      projection: {
+        ...traceProjection,
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'project_dev',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'call-project-projection-failure',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    })).not.toThrow();
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(2);
+    expect(entries.find((entry) => entry.attributes?.['process.tool'] === 'project_test')?.attributes).toMatchObject({
+      'process.observation': 'tool_operation',
+      'process.outcome': 'ok',
+      'process.processHandle': true,
+      'process.processState': 'running',
+      'process.durationMs': 7,
+    });
+    expect(entries.find((entry) => entry.attributes?.['process.tool'] === 'project_build')?.attributes).toMatchObject({
+      'process.observation': 'tool_operation',
+      'process.outcome': 'ok',
+      'process.processHandle': false,
+    });
+    expect(entries.find((entry) => entry.attributes?.['process.tool'] === 'project_build')?.attributes?.['process.processState']).toBeUndefined();
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'proc-secret',
+      '/secret/path/secret-project-binary',
+      'RAW_PROJECT_ARG_SHOULD_NOT_LEAK',
+      'RAW_ERROR_SHOULD_NOT_LEAK',
+      'RAW_STATE_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
 });
 
 describe('LSP tool trace observations (#136)', () => {

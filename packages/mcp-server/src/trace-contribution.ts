@@ -715,12 +715,21 @@ export function recordCodexOperationTrace(options: RecordCodexOperationTraceOpti
   recordSafely(options.projection, context, attributes);
 }
 
+const PROJECT_COMMAND_OBSERVATION_TOOLS = new Set([
+  'project_dev',
+  'project_test',
+  'project_lint',
+  'project_typecheck',
+  'project_build',
+]);
+
 const PROCESS_OBSERVATION_TOOLS = new Set([
   'process_start',
   'process_list',
   'process_status',
   'process_logs',
   'process_stop',
+  ...PROJECT_COMMAND_OBSERVATION_TOOLS,
 ]);
 
 /**
@@ -728,8 +737,9 @@ const PROCESS_OBSERVATION_TOOLS = new Set([
  *
  * Records only allowlisted tool names, outcomes, durations and scalar process
  * lifecycle metrics. Executables, arguments, working directories, process ids,
- * logs, errors and raw result fields never enter trace attributes. Projection
- * failures are swallowed so tracing never blocks process work.
+ * logs, errors and raw result fields never enter trace attributes. Project
+ * command launchers contribute only handle presence and an allowlisted state.
+ * Projection failures are swallowed so tracing never blocks process work.
  */
 export interface RecordProcessOperationTraceOptions {
   readonly projection: TraceProjection;
@@ -757,6 +767,15 @@ function addProcessResultAttributes(
       'process.processHandle',
       typeof resultRecord.processId === 'string' && resultRecord.processId.length > 0,
     );
+    return;
+  }
+  if (PROJECT_COMMAND_OBSERVATION_TOOLS.has(toolName) && resultRecord !== undefined) {
+    putBoolean(
+      attributes,
+      'process.processHandle',
+      typeof resultRecord.processId === 'string' && resultRecord.processId.length > 0,
+    );
+    putAllowedEnum(attributes, 'process.processState', resultRecord.state, PROCESS_STATES);
     return;
   }
   if (toolName === 'process_status' && resultRecord !== undefined) {

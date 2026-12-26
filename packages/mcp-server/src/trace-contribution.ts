@@ -4629,3 +4629,175 @@ export function recordToolDiscoveryOperationTrace(options: RecordToolDiscoveryOp
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const DIAGNOSTICS_OPERATION_TOOLS = new Map<string, string>([
+  ['live_logs_status', 'live_logs_status'],
+  ['live_logs_query', 'live_logs_query'],
+  ['telemetry_dashboard', 'telemetry_dashboard'],
+  ['context_economy_stats', 'context_economy_stats'],
+  ['execution_plan', 'execution_plan'],
+  ['recovery_status', 'recovery_status'],
+]);
+
+const DIAGNOSTICS_STATUSES = new Set(['ready', 'needs_setup', 'disabled', 'unsupported']);
+const DIAGNOSTICS_SOURCES = new Set(['activity-tracker', 'runtime-counters', 'mcp-activity.log']);
+const DIAGNOSTICS_SOURCE_STATES = new Set(['active', 'idle']);
+const DIAGNOSTICS_ROUTES = new Set(['workspace', 'debug', 'test', 'review', 'frontend', 'release']);
+const DIAGNOSTICS_TRACE_EXPORT_STATUSES = new Set(['delivered', 'empty', 'failed', 'unavailable']);
+const DIAGNOSTICS_RECONNECT_STATES = new Set(['enabled-at-transport-boundary']);
+const DIAGNOSTICS_STALE_CONTINUATION_STATES = new Set(['unverified']);
+const DIAGNOSTICS_INDEX_RECOVERY_STATES = new Set(['rebuildable']);
+
+function addDiagnosticsResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'diagnostics.status', result.status, DIAGNOSTICS_STATUSES);
+  putBoolean(attributes, 'diagnostics.available', result.available);
+  putBoolean(attributes, 'diagnostics.ready', result.ready);
+  putBoolean(attributes, 'diagnostics.executed', result.executed);
+  if (operation === 'live_logs_status') {
+    putAllowedEnum(attributes, 'diagnostics.sourceState', result.sourceState, DIAGNOSTICS_SOURCE_STATES);
+    putNonNegativeInteger(attributes, 'diagnostics.bytes', result.bytes);
+    putNonNegativeInteger(attributes, 'diagnostics.boundedReadBytes', result.boundedReadBytes);
+    putBoolean(attributes, 'diagnostics.updatedAtPresent',
+      result.updatedAt === null || typeof result.updatedAt === 'string' ? hasNonEmptyText(result.updatedAt) : undefined);
+    return;
+  }
+  if (operation === 'live_logs_query') {
+    putArrayCount(attributes, 'diagnostics.eventCount', result.events);
+    putNonNegativeInteger(attributes, 'diagnostics.returned', result.returned);
+    putNonNegativeInteger(attributes, 'diagnostics.limit', result.limit);
+    putNonNegativeInteger(attributes, 'diagnostics.boundedReadBytes', result.boundedReadBytes);
+    putBoolean(attributes, 'diagnostics.truncatedByTailWindow', result.truncatedByTailWindow);
+    const filters = isRecord(result.filters) ? result.filters : undefined;
+    if (filters !== undefined) {
+      const filterPresent = (value: unknown): boolean | undefined =>
+        value === null || typeof value === 'string' ? hasNonEmptyText(value) : undefined;
+      putBoolean(attributes, 'diagnostics.hasToolFilter', filterPresent(filters.toolName));
+      putBoolean(attributes, 'diagnostics.hasCorrelationFilter', filterPresent(filters.correlationId));
+      putBoolean(attributes, 'diagnostics.hasPhaseFilter', filterPresent(filters.phase));
+      putBoolean(attributes, 'diagnostics.hasResultCodeFilter', filterPresent(filters.resultCode));
+      putBoolean(attributes, 'diagnostics.hasWorkspaceFilter', filterPresent(filters.workspaceId));
+    }
+    return;
+  }
+  if (operation === 'telemetry_dashboard') {
+    putAllowedEnum(attributes, 'diagnostics.source', result.source, DIAGNOSTICS_SOURCES);
+    putNonNegativeInteger(attributes, 'diagnostics.mcpCalls', result.mcpCalls);
+    putNonNegativeInteger(attributes, 'diagnostics.completedCalls', result.completedCalls);
+    putNonNegativeInteger(attributes, 'diagnostics.errors', result.errors);
+    putNonNegativeInteger(attributes, 'diagnostics.active', result.active);
+    putFiniteNumber(attributes, 'diagnostics.averageLatencyMs', result.averageLatencyMs);
+    putFiniteNumber(attributes, 'diagnostics.p95LatencyMs', result.p95LatencyMs);
+    putFiniteNumber(attributes, 'diagnostics.cacheHitRate', result.cacheHitRate);
+    putNonNegativeInteger(attributes, 'diagnostics.contextBytes', result.contextBytes);
+    putNonNegativeInteger(attributes, 'diagnostics.filesDelivered', result.filesDelivered);
+    const memory = isRecord(result.processMemory) ? result.processMemory : undefined;
+    if (memory !== undefined) {
+      putNonNegativeInteger(attributes, 'diagnostics.processRssBytes', memory.rssBytes);
+      putNonNegativeInteger(attributes, 'diagnostics.processHeapUsedBytes', memory.heapUsedBytes);
+    }
+    const retention = isRecord(result.runtimeRetention) ? result.runtimeRetention : undefined;
+    if (retention !== undefined) {
+      putNonNegativeInteger(attributes, 'diagnostics.activityCompletedEntries', retention.activityCompletedEntries);
+      putNonNegativeInteger(attributes, 'diagnostics.traceEntries', retention.traceEntries);
+      putNonNegativeInteger(attributes, 'diagnostics.traceDroppedEntries', retention.traceDroppedEntries);
+      putNonNegativeInteger(attributes, 'diagnostics.traceExpiredEntries', retention.traceExpiredEntries);
+    }
+    const inspection = isRecord(result.traceInspection) ? result.traceInspection : undefined;
+    if (inspection !== undefined) {
+      putBoolean(attributes, 'diagnostics.traceInspectionAvailable', inspection.available);
+      putNonNegativeInteger(attributes, 'diagnostics.traceInspectionTotalMatched', inspection.totalMatched);
+      putNonNegativeInteger(attributes, 'diagnostics.traceInspectionReturned', inspection.returned);
+      putBoolean(attributes, 'diagnostics.traceInspectionTruncated', inspection.truncated);
+    }
+    const traceExport = isRecord(result.traceExport) ? result.traceExport : undefined;
+    if (traceExport !== undefined) {
+      putAllowedEnum(attributes, 'diagnostics.traceExportStatus', traceExport.status, DIAGNOSTICS_TRACE_EXPORT_STATUSES);
+      putNonNegativeInteger(attributes, 'diagnostics.traceExportSpanCount', traceExport.spanCount);
+    }
+    return;
+  }
+  if (operation === 'context_economy_stats') {
+    putNonNegativeInteger(attributes, 'diagnostics.requests', result.requests);
+    putNonNegativeInteger(attributes, 'diagnostics.filesDiscovered', result.filesDiscovered);
+    putNonNegativeInteger(attributes, 'diagnostics.filesDeliveredCount', result.filesDelivered);
+    putNonNegativeInteger(attributes, 'diagnostics.rawContextBytes', result.rawContextBytes);
+    putNonNegativeInteger(attributes, 'diagnostics.contextSentBytes', result.contextSentBytes);
+    putNonNegativeInteger(attributes, 'diagnostics.duplicateContextBytes', result.duplicateContextBytes);
+    putNonNegativeInteger(attributes, 'diagnostics.previouslySeenBytesAvoided', result.previouslySeenBytesAvoided);
+    putNonNegativeInteger(attributes, 'diagnostics.generatedFilesSkipped', result.generatedFilesSkipped);
+    putNonNegativeInteger(attributes, 'diagnostics.generatedBytesSkipped', result.generatedBytesSkipped);
+    putNonNegativeInteger(attributes, 'diagnostics.binaryFilesSkipped', result.binaryFilesSkipped);
+    putNonNegativeInteger(attributes, 'diagnostics.defaultIgnoredPaths', result.defaultIgnoredPaths);
+    putNonNegativeInteger(attributes, 'diagnostics.ledgerHits', result.ledgerHits);
+    putNonNegativeInteger(attributes, 'diagnostics.ledgerEntries', result.ledgerEntries);
+    putFiniteNumber(attributes, 'diagnostics.estimatedContextSavedRatio', result.estimatedContextSavedRatio);
+    return;
+  }
+  if (operation === 'execution_plan') {
+    putAllowedEnum(attributes, 'diagnostics.route', result.route, DIAGNOSTICS_ROUTES);
+    putArrayCount(attributes, 'diagnostics.operationCount', result.operations);
+    putArrayCount(attributes, 'diagnostics.permissionCount', result.permissions);
+    return;
+  }
+  putAllowedEnum(attributes, 'diagnostics.reconnect', result.reconnect, DIAGNOSTICS_RECONNECT_STATES);
+  putBoolean(attributes, 'diagnostics.safeReadRetry', result.safeReadRetry);
+  putBoolean(attributes, 'diagnostics.destructiveRetry', result.destructiveRetry);
+  putAllowedEnum(attributes, 'diagnostics.staleContinuation', result.staleContinuation, DIAGNOSTICS_STALE_CONTINUATION_STATES);
+  putAllowedEnum(attributes, 'diagnostics.indexRecovery', result.indexRecovery, DIAGNOSTICS_INDEX_RECOVERY_STATES);
+  putBoolean(attributes, 'diagnostics.workerIsolation', result.workerIsolation);
+  putNonNegativeInteger(attributes, 'diagnostics.liveSessions', result.liveSessions);
+  putNonNegativeInteger(attributes, 'diagnostics.reviveWindowMs', result.reviveWindowMs);
+  putBoolean(attributes, 'diagnostics.lastEvictionPresent',
+    result.lastEviction === null || typeof result.lastEviction === 'string' ? hasNonEmptyText(result.lastEviction) : undefined);
+}
+
+/**
+ * Bounded diagnostics and telemetry tool trace observation (#136).
+ *
+ * Covers `live_logs_status`, `live_logs_query`, `telemetry_dashboard`,
+ * `context_economy_stats`, `execution_plan` and `recovery_status`. Records only
+ * allowlisted operation names, outcomes, counts, bounded numeric metrics,
+ * booleans and closed enums. Log events, filters, paths, tool names, errors,
+ * prompts, plans, timestamps and free-form diagnostics never enter trace
+ * attributes. Projection failures are swallowed.
+ */
+export interface RecordDiagnosticsOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordDiagnosticsOperationTrace(options: RecordDiagnosticsOperationTraceOptions): void {
+  const operation = DIAGNOSTICS_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'diagnostics.observation': 'tool_operation',
+    'diagnostics.tool': options.toolName,
+    'diagnostics.operation': operation,
+    'diagnostics.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'diagnostics.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'diagnostics.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addDiagnosticsResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

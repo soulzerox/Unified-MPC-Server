@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -11729,5 +11729,529 @@ describe('tool discovery and schema introspection traces (#136)', () => {
     });
     expect(JSON.stringify(entries)).not.toContain(raw);
     expect(JSON.stringify(entries)).not.toContain('trace_custom_tool');
+  });
+});
+
+describe('diagnostics and telemetry tool traces (#136)', () => {
+  const diagnosticsTools = [
+    'live_logs_status',
+    'live_logs_query',
+    'telemetry_dashboard',
+    'context_economy_stats',
+    'execution_plan',
+    'recovery_status',
+  ] as const;
+
+  it('records bounded diagnostics and telemetry metrics without raw fields', () => {
+    const traceProjection = projection(32);
+    const results: Record<string, unknown> = {
+      'live_logs_status': {
+        tool: 'live_logs_status',
+        status: 'ready',
+        available: true,
+        ready: true,
+        executed: true,
+        source: 'RAW_SOURCE_SHOULD_NOT_LEAK',
+        sourceState: 'active',
+        bytes: 1024,
+        updatedAt: 'RAW_UPDATED_AT_SHOULD_NOT_LEAK',
+        boundedReadBytes: 4194304,
+      },
+      'live_logs_query': {
+        tool: 'live_logs_query',
+        status: 'ready',
+        available: true,
+        ready: true,
+        executed: true,
+        events: [{ message: 'RAW_LOG_EVENT_SHOULD_NOT_LEAK' }],
+        returned: 1,
+        limit: 50,
+        boundedReadBytes: 4194304,
+        truncatedByTailWindow: false,
+        filters: {
+          toolName: 'RAW_TOOL_FILTER_SHOULD_NOT_LEAK',
+          correlationId: 'RAW_CORRELATION_FILTER_SHOULD_NOT_LEAK',
+          phase: 'RAW_PHASE_FILTER_SHOULD_NOT_LEAK',
+          resultCode: 'RAW_RESULT_FILTER_SHOULD_NOT_LEAK',
+          workspaceId: 'RAW_WORKSPACE_FILTER_SHOULD_NOT_LEAK',
+        },
+      },
+      'telemetry_dashboard': {
+        tool: 'telemetry_dashboard',
+        status: 'ready',
+        available: true,
+        ready: true,
+        executed: true,
+        source: 'activity-tracker',
+        mcpCalls: 10,
+        completedCalls: 9,
+        successes: 8,
+        errors: 1,
+        active: 0,
+        averageLatencyMs: 12.5,
+        p95LatencyMs: 25,
+        cacheHitRate: 0.75,
+        contextBytes: 1234,
+        filesDelivered: 4,
+        perTool: { RAW_PER_TOOL_SHOULD_NOT_LEAK: { calls: 1 } },
+        recentErrorClasses: [{ code: 'RAW_ERROR_CLASS_SHOULD_NOT_LEAK', count: 1 }],
+        processMemory: {
+          rssBytes: 100000,
+          heapUsedBytes: 50000,
+          heapTotalBytes: 'RAW_HEAP_TOTAL_SHOULD_NOT_LEAK',
+        },
+        runtimeRetention: {
+          activityCompletedEntries: 2,
+          traceEntries: 5,
+          traceDroppedEntries: 1,
+          traceExpiredEntries: 2,
+          tasks: 7,
+        },
+        traceInspection: {
+          available: true,
+          totalMatched: 4,
+          returned: 2,
+          truncated: true,
+          entries: [{ attributes: { raw: 'RAW_TRACE_ENTRY_SHOULD_NOT_LEAK' } }],
+        },
+        traceExport: {
+          available: true,
+          status: 'delivered',
+          spanCount: 3,
+          skippedCount: 1,
+          truncatedCount: 2,
+        },
+      },
+      'context_economy_stats': {
+        requests: 5,
+        filesDiscovered: 20,
+        filesDelivered: 8,
+        rawContextBytes: 50000,
+        contextSentBytes: 20000,
+        duplicateContextBytes: 1000,
+        previouslySeenBytesAvoided: 4000,
+        generatedFilesSkipped: 2,
+        generatedBytesSkipped: 300,
+        binaryFilesSkipped: 1,
+        defaultIgnoredPaths: 7,
+        ledgerHits: 3,
+        ledgerEntries: 4,
+        estimatedContextSavedRatio: 0.6,
+        policy: { automaticDiscovery: 'RAW_POLICY_SHOULD_NOT_LEAK' },
+      },
+      'execution_plan': {
+        route: 'debug',
+        operations: ['RAW_OPERATION_SHOULD_NOT_LEAK', 'RAW_OPERATION_TWO_SHOULD_NOT_LEAK'],
+        permissions: ['RAW_PERMISSION_SHOULD_NOT_LEAK', 'RAW_PERMISSION_TWO_SHOULD_NOT_LEAK'],
+        reason: 'RAW_REASON_SHOULD_NOT_LEAK',
+      },
+      'recovery_status': {
+        reconnect: 'enabled-at-transport-boundary',
+        safeReadRetry: true,
+        destructiveRetry: false,
+        staleContinuation: 'unverified',
+        indexRecovery: 'rebuildable',
+        workerIsolation: true,
+        liveSessions: 2,
+        lastEviction: 'RAW_LAST_EVICTION_SHOULD_NOT_LEAK',
+        reviveWindowMs: 60000,
+      },
+    };
+    for (const toolName of diagnosticsTools) {
+      recordDiagnosticsOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-diagnostics',
+        executionGeneration: 3,
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 7,
+        result: results[toolName],
+      });
+    }
+    recordDiagnosticsOperationTrace({
+      projection: traceProjection,
+      toolName: 'telemetry_dashboard',
+      traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+      callId: 'call-telemetry_dashboard-error',
+      workspaceId: WORKSPACE_ID,
+      isError: true,
+      resultCode: 'INVALID_INPUT',
+      durationMs: 9,
+      result: {
+        status: 'ready',
+        mcpCalls: 99,
+        raw: 'RAW_ERROR_RESULT_SHOULD_NOT_LEAK',
+      },
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(diagnosticsTools.length + 1);
+    for (const toolName of diagnosticsTools) {
+      expect(entries.find((entry) => entry.context.toolCallId === `call-${toolName}`)?.attributes).toMatchObject({
+        'diagnostics.observation': 'tool_operation',
+        'diagnostics.tool': toolName,
+        'diagnostics.operation': toolName,
+        'diagnostics.outcome': 'ok',
+        'diagnostics.durationMs': 7,
+      });
+    }
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-live_logs_status')?.attributes).toMatchObject({
+      'diagnostics.status': 'ready',
+      'diagnostics.available': true,
+      'diagnostics.ready': true,
+      'diagnostics.executed': true,
+      'diagnostics.sourceState': 'active',
+      'diagnostics.bytes': 1024,
+      'diagnostics.boundedReadBytes': 4194304,
+      'diagnostics.updatedAtPresent': true,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-live_logs_query')?.attributes).toMatchObject({
+      'diagnostics.status': 'ready',
+      'diagnostics.eventCount': 1,
+      'diagnostics.returned': 1,
+      'diagnostics.limit': 50,
+      'diagnostics.boundedReadBytes': 4194304,
+      'diagnostics.truncatedByTailWindow': false,
+      'diagnostics.hasToolFilter': true,
+      'diagnostics.hasCorrelationFilter': true,
+      'diagnostics.hasPhaseFilter': true,
+      'diagnostics.hasResultCodeFilter': true,
+      'diagnostics.hasWorkspaceFilter': true,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-telemetry_dashboard')?.attributes).toMatchObject({
+      'diagnostics.status': 'ready',
+      'diagnostics.source': 'activity-tracker',
+      'diagnostics.mcpCalls': 10,
+      'diagnostics.completedCalls': 9,
+      'diagnostics.errors': 1,
+      'diagnostics.active': 0,
+      'diagnostics.averageLatencyMs': 12.5,
+      'diagnostics.p95LatencyMs': 25,
+      'diagnostics.cacheHitRate': 0.75,
+      'diagnostics.contextBytes': 1234,
+      'diagnostics.filesDelivered': 4,
+      'diagnostics.processRssBytes': 100000,
+      'diagnostics.processHeapUsedBytes': 50000,
+      'diagnostics.activityCompletedEntries': 2,
+      'diagnostics.traceEntries': 5,
+      'diagnostics.traceDroppedEntries': 1,
+      'diagnostics.traceExpiredEntries': 2,
+      'diagnostics.traceInspectionAvailable': true,
+      'diagnostics.traceInspectionTotalMatched': 4,
+      'diagnostics.traceInspectionReturned': 2,
+      'diagnostics.traceInspectionTruncated': true,
+      'diagnostics.traceExportStatus': 'delivered',
+      'diagnostics.traceExportSpanCount': 3,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-context_economy_stats')?.attributes).toMatchObject({
+      'diagnostics.requests': 5,
+      'diagnostics.filesDiscovered': 20,
+      'diagnostics.filesDeliveredCount': 8,
+      'diagnostics.rawContextBytes': 50000,
+      'diagnostics.contextSentBytes': 20000,
+      'diagnostics.duplicateContextBytes': 1000,
+      'diagnostics.previouslySeenBytesAvoided': 4000,
+      'diagnostics.generatedFilesSkipped': 2,
+      'diagnostics.generatedBytesSkipped': 300,
+      'diagnostics.binaryFilesSkipped': 1,
+      'diagnostics.defaultIgnoredPaths': 7,
+      'diagnostics.ledgerHits': 3,
+      'diagnostics.ledgerEntries': 4,
+      'diagnostics.estimatedContextSavedRatio': 0.6,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-execution_plan')?.attributes).toMatchObject({
+      'diagnostics.route': 'debug',
+      'diagnostics.operationCount': 2,
+      'diagnostics.permissionCount': 2,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-recovery_status')?.attributes).toMatchObject({
+      'diagnostics.reconnect': 'enabled-at-transport-boundary',
+      'diagnostics.safeReadRetry': true,
+      'diagnostics.destructiveRetry': false,
+      'diagnostics.staleContinuation': 'unverified',
+      'diagnostics.indexRecovery': 'rebuildable',
+      'diagnostics.workerIsolation': true,
+      'diagnostics.liveSessions': 2,
+      'diagnostics.reviveWindowMs': 60000,
+      'diagnostics.lastEvictionPresent': true,
+    });
+    const errorEntry = entries.find((entry) => entry.context.toolCallId === 'call-telemetry_dashboard-error');
+    expect(errorEntry?.attributes).toMatchObject({
+      'diagnostics.outcome': 'error',
+      'diagnostics.resultCode': 'INVALID_INPUT',
+      'diagnostics.durationMs': 9,
+    });
+    expect(errorEntry?.attributes).not.toHaveProperty('diagnostics.status');
+    expect(errorEntry?.attributes).not.toHaveProperty('diagnostics.mcpCalls');
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_SOURCE_SHOULD_NOT_LEAK',
+      'RAW_UPDATED_AT_SHOULD_NOT_LEAK',
+      'RAW_LOG_EVENT_SHOULD_NOT_LEAK',
+      'RAW_TOOL_FILTER_SHOULD_NOT_LEAK',
+      'RAW_CORRELATION_FILTER_SHOULD_NOT_LEAK',
+      'RAW_PHASE_FILTER_SHOULD_NOT_LEAK',
+      'RAW_RESULT_FILTER_SHOULD_NOT_LEAK',
+      'RAW_WORKSPACE_FILTER_SHOULD_NOT_LEAK',
+      'RAW_PER_TOOL_SHOULD_NOT_LEAK',
+      'RAW_ERROR_CLASS_SHOULD_NOT_LEAK',
+      'RAW_HEAP_TOTAL_SHOULD_NOT_LEAK',
+      'RAW_TRACE_ENTRY_SHOULD_NOT_LEAK',
+      'RAW_POLICY_SHOULD_NOT_LEAK',
+      'RAW_OPERATION_SHOULD_NOT_LEAK',
+      'RAW_OPERATION_TWO_SHOULD_NOT_LEAK',
+      'RAW_PERMISSION_SHOULD_NOT_LEAK',
+      'RAW_PERMISSION_TWO_SHOULD_NOT_LEAK',
+      'RAW_REASON_SHOULD_NOT_LEAK',
+      'RAW_LAST_EVICTION_SHOULD_NOT_LEAK',
+      'RAW_ERROR_RESULT_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed traces, unrelated tools, invalid shapes and projection failures', () => {
+    const traceProjection = projection();
+    recordDiagnosticsOperationTrace({
+      projection: traceProjection,
+      toolName: 'telemetry_dashboard',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { status: 'ready' },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordDiagnosticsOperationTrace({
+      projection: traceProjection,
+      toolName: 'shell',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'wrong-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { status: 'ready' },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordDiagnosticsOperationTrace({
+      projection: traceProjection,
+      toolName: 'live_logs_query',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-query',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        status: 'RAW_STATUS_SHOULD_NOT_LEAK',
+        available: 'yes',
+        ready: 1,
+        executed: null,
+        eventCount: 'RAW_EVENT_COUNT_SHOULD_NOT_LEAK',
+        events: 'RAW_EVENTS_SHOULD_NOT_LEAK',
+        returned: -1,
+        limit: 1.5,
+        boundedReadBytes: 'RAW_BOUNDED_BYTES_SHOULD_NOT_LEAK',
+        truncatedByTailWindow: 'false',
+        filters: {
+          toolName: 5,
+          correlationId: 5,
+          phase: 5,
+          resultCode: 5,
+          workspaceId: 5,
+        },
+      },
+    });
+    recordDiagnosticsOperationTrace({
+      projection: traceProjection,
+      toolName: 'telemetry_dashboard',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-dashboard',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        status: 'RAW_STATUS_TWO_SHOULD_NOT_LEAK',
+        available: 'yes',
+        ready: 1,
+        executed: null,
+        source: 'RAW_SOURCE_TWO_SHOULD_NOT_LEAK',
+        mcpCalls: -1,
+        completedCalls: 1.5,
+        errors: '1',
+        active: null,
+        averageLatencyMs: -1,
+        p95LatencyMs: 'RAW_P95_SHOULD_NOT_LEAK',
+        cacheHitRate: Number.NaN,
+        contextBytes: -1,
+        filesDelivered: 1.5,
+        processMemory: 'RAW_MEMORY_SHOULD_NOT_LEAK',
+        runtimeRetention: ['RAW_RETENTION_SHOULD_NOT_LEAK'],
+        traceInspection: {
+          available: 'yes',
+          totalMatched: -1,
+          returned: 1.5,
+          truncated: 'true',
+        },
+        traceExport: {
+          status: 'RAW_EXPORT_STATUS_SHOULD_NOT_LEAK',
+          spanCount: -1,
+        },
+      },
+    });
+    recordDiagnosticsOperationTrace({
+      projection: traceProjection,
+      toolName: 'recovery_status',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-recovery',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        reconnect: 'RAW_RECONNECT_SHOULD_NOT_LEAK',
+        safeReadRetry: 'yes',
+        destructiveRetry: 0,
+        staleContinuation: 'RAW_STALE_SHOULD_NOT_LEAK',
+        indexRecovery: 'RAW_INDEX_RECOVERY_SHOULD_NOT_LEAK',
+        workerIsolation: null,
+        liveSessions: -1,
+        reviveWindowMs: 1.5,
+        lastEviction: 123,
+      },
+    });
+    recordDiagnosticsOperationTrace({
+      projection: traceProjection,
+      toolName: 'execution_plan',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'non-record',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: 'RAW_STRING_SHOULD_NOT_LEAK',
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(4);
+    const malformedQuery = entries.find((entry) => entry.context.toolCallId === 'malformed-query')?.attributes;
+    expect(malformedQuery).toMatchObject({
+      'diagnostics.observation': 'tool_operation',
+      'diagnostics.tool': 'live_logs_query',
+      'diagnostics.operation': 'live_logs_query',
+      'diagnostics.outcome': 'ok',
+      'diagnostics.durationMs': 1,
+    });
+    expect(Object.keys(malformedQuery ?? {})).toHaveLength(5);
+    const malformedDashboard = entries.find((entry) => entry.context.toolCallId === 'malformed-dashboard')?.attributes;
+    expect(Object.keys(malformedDashboard ?? {})).toHaveLength(5);
+    expect(malformedDashboard).not.toHaveProperty('diagnostics.traceInspectionAvailable');
+    expect(malformedDashboard).not.toHaveProperty('diagnostics.traceExportStatus');
+    const malformedRecovery = entries.find((entry) => entry.context.toolCallId === 'malformed-recovery')?.attributes;
+    expect(Object.keys(malformedRecovery ?? {})).toHaveLength(5);
+    expect(entries.find((entry) => entry.context.toolCallId === 'non-record')?.attributes)
+      .not.toHaveProperty('diagnostics.route');
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_STATUS_SHOULD_NOT_LEAK',
+      'RAW_EVENT_COUNT_SHOULD_NOT_LEAK',
+      'RAW_EVENTS_SHOULD_NOT_LEAK',
+      'RAW_BOUNDED_BYTES_SHOULD_NOT_LEAK',
+      'RAW_STATUS_TWO_SHOULD_NOT_LEAK',
+      'RAW_SOURCE_TWO_SHOULD_NOT_LEAK',
+      'RAW_P95_SHOULD_NOT_LEAK',
+      'RAW_MEMORY_SHOULD_NOT_LEAK',
+      'RAW_RETENTION_SHOULD_NOT_LEAK',
+      'RAW_EXPORT_STATUS_SHOULD_NOT_LEAK',
+      'RAW_RECONNECT_SHOULD_NOT_LEAK',
+      'RAW_STALE_SHOULD_NOT_LEAK',
+      'RAW_INDEX_RECOVERY_SHOULD_NOT_LEAK',
+      'RAW_STRING_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+
+    expect(() => recordDiagnosticsOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'telemetry_dashboard',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { status: 'ready' },
+    })).not.toThrow();
+  });
+
+  it('records bounded diagnostics traces through the registry', async () => {
+    const traceProjection = projection(128);
+    const actor: FileActor = { clientId: 'diagnostics-trace-test', clientName: 'diagnostics-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const raw = 'RAW_REGISTRY_DIAGNOSTICS_SENTINEL_SHOULD_NOT_LEAK';
+
+    for (const [tool, input] of [
+      ['live_logs_status', {}],
+      ['live_logs_query', { toolName: raw, correlationId: raw, phase: raw, resultCode: raw, workspaceId: WORKSPACE_ID, limit: 5 }],
+      ['telemetry_dashboard', {}],
+      ['context_economy_stats', {}],
+      ['execution_plan', { prompt: raw }],
+      ['recovery_status', {}],
+    ] as const) {
+      expect((await registry.invoke(tool, input, traceContext)).isError, tool).not.toBe(true);
+    }
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['diagnostics.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(6);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['diagnostics.tool'] === tool)?.attributes;
+    expect(attributesFor('live_logs_status')).toMatchObject({
+      'diagnostics.operation': 'live_logs_status',
+      'diagnostics.outcome': 'ok',
+      'diagnostics.status': 'needs_setup',
+      'diagnostics.available': false,
+    });
+    expect(attributesFor('live_logs_query')).toMatchObject({
+      'diagnostics.operation': 'live_logs_query',
+      'diagnostics.outcome': 'ok',
+      'diagnostics.status': 'needs_setup',
+      'diagnostics.available': false,
+    });
+    expect(attributesFor('telemetry_dashboard')).toMatchObject({
+      'diagnostics.operation': 'telemetry_dashboard',
+      'diagnostics.outcome': 'ok',
+      'diagnostics.status': 'ready',
+    });
+    expect(attributesFor('context_economy_stats')).toMatchObject({
+      'diagnostics.operation': 'context_economy_stats',
+      'diagnostics.outcome': 'ok',
+      'diagnostics.requests': 0,
+    });
+    expect(attributesFor('execution_plan')).toMatchObject({
+      'diagnostics.operation': 'execution_plan',
+      'diagnostics.outcome': 'ok',
+      'diagnostics.route': 'workspace',
+      'diagnostics.operationCount': 2,
+      'diagnostics.permissionCount': 2,
+    });
+    expect(attributesFor('recovery_status')).toMatchObject({
+      'diagnostics.operation': 'recovery_status',
+      'diagnostics.outcome': 'ok',
+      'diagnostics.reconnect': 'enabled-at-transport-boundary',
+      'diagnostics.safeReadRetry': true,
+      'diagnostics.destructiveRetry': false,
+      'diagnostics.workerIsolation': true,
+    });
+    expect(JSON.stringify(entries)).not.toContain(raw);
   });
 });

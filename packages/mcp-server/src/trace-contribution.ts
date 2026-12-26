@@ -967,6 +967,18 @@ function putArrayCount(
   if (Array.isArray(value)) attributes[key] = value.length;
 }
 
+function putTagCount(
+  attributes: Record<string, TraceAttributeValue>,
+  key: string,
+  value: unknown,
+): void {
+  if (Array.isArray(value)) {
+    attributes[key] = value.length;
+  } else if (typeof value === 'string') {
+    attributes[key] = value.split(',').filter((tag) => tag.trim().length > 0).length;
+  }
+}
+
 function preferredCount(value: unknown, fallback: unknown): unknown {
   if (typeof value === 'number') return value;
   return Array.isArray(fallback) ? fallback.length : undefined;
@@ -2866,6 +2878,205 @@ export function recordRagIndexOperationTrace(options: RecordRagIndexOperationTra
   };
   putNonNegativeInteger(attributes, 'rag.durationMs', options.durationMs);
   if (!options.isError) addRagIndexResultAttributes(attributes, options.result, operation);
+  recordSafely(options.projection, context, attributes);
+}
+
+const RAG_RETRIEVAL_OPERATION_TOOLS = new Map<string, string>([
+  ['rag_recall', 'recall'],
+  ['rag_remember', 'remember'],
+  ['workspace_memory_record', 'record_event'],
+  ['rag_forget', 'forget'],
+  ['rag_pre_edit_context', 'pre_edit_context'],
+  ['rag_code_search', 'code_search'],
+  ['rag_code_context', 'code_context'],
+  ['rag_code_blast_radius', 'code_blast_radius'],
+  ['rag_resolve_constraint', 'resolve_event'],
+  ['rag_get_event', 'get_event'],
+]);
+const RAG_RETRIEVAL_STATUSES = new Set([
+  'ok',
+  'review_required',
+  'degraded',
+  'unavailable',
+  'resolved',
+  'already_resolved',
+  'not_found',
+  'not_a_constraint',
+]);
+const RAG_VECTOR_STATES = new Set([
+  'ready',
+  'pending',
+  'degraded',
+  'legacy_unverified',
+  'failed_retryable',
+]);
+const RAG_EVENT_TYPES = new Set([
+  'decision',
+  'requirement',
+  'constraint',
+  'preference',
+  'milestone',
+  'handoff',
+  'root_cause_fix',
+  'explicit_remember',
+]);
+const RAG_EVIDENCE_STATES = new Set([
+  'evidence_available',
+  'constraints_found',
+  'evidence_unavailable',
+  'evidence_stale',
+  'evidence_partial',
+  'target_identity_missing',
+  'target_identity_malformed',
+  'storage_unknown',
+  'storage_stale',
+  'storage_missing',
+  'storage_unavailable',
+  'code_index_unknown',
+  'code_index_stale',
+  'code_index_missing',
+  'code_index_unavailable',
+  'code_index_not_applicable',
+  'cpg_unknown',
+  'cpg_stale',
+  'cpg_missing',
+  'cpg_unavailable',
+  'cpg_not_applicable',
+  'semantic_unknown',
+  'semantic_stale',
+  'semantic_missing',
+  'semantic_unavailable',
+  'semantic_degraded',
+]);
+const RAG_VECTOR_RESCUE_MODES = new Set(['auto', 'off', 'always']);
+
+function addRagRetrievalResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: unknown,
+  operation: string,
+): void {
+  if (!isRecord(normalizeRagTracePayload(result))) return;
+  putAllowedEnum(attributes, 'rag.status', ragResultField(result, 'status'), RAG_RETRIEVAL_STATUSES);
+  putArrayCount(attributes, 'rag.warnings', ragResultField(result, 'warnings'));
+  if (operation === 'record_event') {
+    putAllowedEnum(attributes, 'rag.vectorState', ragResultField(result, 'vector_state', 'vectorState'), RAG_VECTOR_STATES);
+    putAllowedEnum(attributes, 'rag.eventType', ragResultField(result, 'event_type', 'eventType'), RAG_EVENT_TYPES);
+    putTagCount(attributes, 'rag.tags', ragResultField(result, 'tags'));
+  } else if (operation === 'pre_edit_context') {
+    putAllowedEnum(
+      attributes,
+      'rag.evidenceState',
+      ragResultField(result, 'evidence_state', 'evidenceState'),
+      RAG_EVIDENCE_STATES,
+    );
+    putBoolean(attributes, 'rag.canProceed', ragResultField(result, 'can_proceed', 'canProceed'));
+    putBoolean(attributes, 'rag.evidenceFresh', ragResultField(result, 'evidence_fresh', 'evidenceFresh'));
+    putArrayCount(attributes, 'rag.constraints', ragResultField(result, 'constraints'));
+    putBoolean(attributes, 'rag.codeContextPresent', isRecord(ragResultField(result, 'code_context', 'codeContext')));
+    putBoolean(attributes, 'rag.blastRadiusPresent', isRecord(ragResultField(result, 'blast_radius', 'blastRadius')));
+  } else if (operation === 'code_search') {
+    putArrayCount(attributes, 'rag.items', ragResultField(result, 'items'));
+    const rescue = ragResultField(result, 'vector_rescue', 'vectorRescue');
+    if (isRecord(rescue)) {
+      putAllowedEnum(attributes, 'rag.vectorRescueMode', rescue.mode, RAG_VECTOR_RESCUE_MODES);
+      putBoolean(attributes, 'rag.vectorRescueRequested', rescue.consult_requested ?? rescue.consultRequested);
+      putBoolean(attributes, 'rag.vectorRescueConsulted', rescue.consulted);
+      putBoolean(attributes, 'rag.vectorRescueIncompatible', rescue.incompatible);
+      putBoolean(
+        attributes,
+        'rag.vectorRescueSkipped',
+        rescue.skipped === undefined || rescue.skipped === null
+          ? undefined
+          : typeof rescue.skipped === 'string' && rescue.skipped.length > 0,
+      );
+      putNonNegativeInteger(attributes, 'rag.lexicalMatches', rescue.lexical_matches ?? rescue.lexicalMatches);
+      putNonNegativeInteger(attributes, 'rag.vectorMatches', rescue.vector_matches ?? rescue.vectorMatches);
+    }
+    const semanticError = ragResultField(result, 'semantic_error', 'semanticError');
+    putBoolean(attributes, 'rag.semanticDegraded', typeof semanticError === 'string' && semanticError.length > 0);
+  } else if (operation === 'code_context') {
+    const context = ragResultField(result, 'context');
+    putBoolean(attributes, 'rag.contextPresent', isRecord(context));
+    if (isRecord(context)) {
+      putBoolean(attributes, 'rag.contextTruncated', context.truncated);
+      putNonNegativeInteger(
+        attributes,
+        'rag.contextLines',
+        typeof context.start_line === 'number' && typeof context.end_line === 'number'
+          ? context.end_line - context.start_line + 1
+          : undefined,
+      );
+    }
+  } else if (operation === 'code_blast_radius') {
+    putArrayCount(attributes, 'rag.callers', ragResultField(result, 'callers'));
+    putArrayCount(attributes, 'rag.callees', ragResultField(result, 'callees'));
+    putArrayCount(attributes, 'rag.impactedFiles', ragResultField(result, 'impacted_files', 'impactedFiles'));
+    const identity = ragResultField(result, 'identity');
+    if (isRecord(identity)) {
+      putBoolean(attributes, 'rag.ambiguous', identity.ambiguous);
+      putArrayCount(attributes, 'rag.seeds', identity.seeds);
+      putNonNegativeInteger(attributes, 'rag.heuristicExcluded', identity.heuristic_excluded ?? identity.heuristicExcluded);
+    }
+  } else if (operation === 'resolve_event') {
+    putBoolean(attributes, 'rag.applied', ragResultField(result, 'applied'));
+  } else if (operation === 'get_event') {
+    putAllowedEnum(attributes, 'rag.eventType', ragResultField(result, 'event_type', 'eventType'), RAG_EVENT_TYPES);
+    putTagCount(attributes, 'rag.tags', ragResultField(result, 'tags'));
+    const resolvedAt = ragResultField(result, 'resolved_at', 'resolvedAt');
+    const resolution = ragResultField(result, 'resolution');
+    if (typeof resolvedAt === 'string' || resolvedAt === null || typeof resolution === 'string' || resolution === null) {
+      putBoolean(
+        attributes,
+        'rag.resolved',
+        (typeof resolvedAt === 'string' && resolvedAt.trim().length > 0)
+          || (typeof resolution === 'string' && resolution.trim().length > 0),
+      );
+    }
+  }
+}
+
+/**
+ * Bounded Thai-RAG retrieval and memory tool trace observation (#136).
+ *
+ * Records only allowlisted operation names, outcomes, provider statuses,
+ * booleans, scalar counts and allowlisted enum states. Prompts, memory
+ * content, queries, paths, ids, evidence, resolution text, warnings, semantic
+ * errors, provider payloads and raw result fields never enter trace
+ * attributes. Projection failures are swallowed so tracing never blocks RAG
+ * work.
+ */
+export interface RecordRagRetrievalOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordRagRetrievalOperationTrace(options: RecordRagRetrievalOperationTraceOptions): void {
+  const operation = RAG_RETRIEVAL_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'rag.observation': 'tool_operation',
+    'rag.tool': options.toolName,
+    'rag.operation': operation,
+    'rag.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'rag.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'rag.durationMs', options.durationMs);
+  if (!options.isError) addRagRetrievalResultAttributes(attributes, options.result, operation);
   recordSafely(options.projection, context, attributes);
 }
 

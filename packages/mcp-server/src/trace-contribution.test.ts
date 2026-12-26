@@ -8101,6 +8101,117 @@ describe('bounded extension lifecycle tool traces (#136)', () => {
     expect(JSON.stringify(entries)).not.toContain(raw);
   });
 
+  it('records bounded plugin and hook lifecycle metrics without raw fields', () => {
+    const traceProjection = projection(256);
+    const raw = 'RAW_PLUGIN_HOOK_LIFECYCLE_SENTINEL_SHOULD_NOT_LEAK';
+    let callCount = 0;
+    const record = (toolName: string, result: unknown): void => {
+      callCount += 1;
+      recordExtensionLifecycleOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `plugin-hook-lifecycle-call-${callCount}`,
+        workspaceId: WORKSPACE_ID,
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 6,
+        result,
+      });
+    };
+
+    record('plugin_install', {
+      tool: 'plugin_install',
+      status: 'ready',
+      available: true,
+      ready: true,
+      executed: true,
+      changed: true,
+      name: raw,
+      enabled: true,
+      source: `https://example.invalid/${raw}`,
+      version: '1.2.3',
+      trustTier: 'external',
+      namespace: `plugin:${raw}`,
+      persistence: 'shared_locked_state',
+    });
+    record('plugin_disable', {
+      tool: 'plugin_disable',
+      status: 'ready',
+      available: true,
+      ready: true,
+      executed: true,
+      changed: true,
+      name: raw,
+      enabled: false,
+      previousEnabled: true,
+      persistence: 'shared_locked_state',
+    });
+    record('plugin_remove', {
+      tool: 'plugin_remove',
+      status: 'ready',
+      available: true,
+      ready: true,
+      executed: true,
+      changed: true,
+      name: raw,
+      removed: true,
+      persistence: 'shared_locked_state',
+    });
+    record('hook_register', {
+      registered: true,
+      hook: { name: raw, event: raw },
+    });
+    record('hook_remove', {
+      removed: true,
+      name: raw,
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['extensions.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(5);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['extensions.tool'] === tool)?.attributes;
+
+    expect(attributesFor('plugin_install')).toMatchObject({
+      'extensions.operation': 'plugin_install',
+      'extensions.outcome': 'ok',
+      'extensions.status': 'ready',
+      'extensions.available': true,
+      'extensions.ready': true,
+      'extensions.executed': true,
+      'extensions.persistence': 'shared_locked_state',
+      'extensions.changed': true,
+      'extensions.enabled': true,
+      'extensions.previousEnabledPresent': false,
+      'extensions.trustTier': 'external',
+    });
+    expect(attributesFor('plugin_disable')).toMatchObject({
+      'extensions.operation': 'plugin_disable',
+      'extensions.status': 'ready',
+      'extensions.changed': true,
+      'extensions.enabled': false,
+      'extensions.previousEnabledPresent': true,
+    });
+    expect(attributesFor('plugin_remove')).toMatchObject({
+      'extensions.operation': 'plugin_remove',
+      'extensions.status': 'ready',
+      'extensions.changed': true,
+      'extensions.removed': true,
+    });
+    expect(attributesFor('hook_register')).toMatchObject({
+      'extensions.operation': 'hook_register',
+      'extensions.outcome': 'ok',
+      'extensions.registered': true,
+    });
+    expect(attributesFor('hook_remove')).toMatchObject({
+      'extensions.operation': 'hook_remove',
+      'extensions.outcome': 'ok',
+      'extensions.removed': true,
+    });
+    expect(JSON.stringify(entries)).not.toContain(raw);
+  });
+
   it('drops malformed shapes, unsafe enums, error payloads, bad traces and projection failures', () => {
     const traceProjection = projection();
     let callCount = 0;
@@ -8146,6 +8257,34 @@ describe('bounded extension lifecycle tool traces (#136)', () => {
       removedPaths: ['RAW_ERROR_PATH_SENTINEL', 'RAW_ERROR_PATH_SENTINEL'],
       legacyDuplicates: [{ name: 'RAW_ERROR_DUPLICATE_SENTINEL' }],
     }, { isError: true, resultCode: 'INVALID_INPUT' });
+    record('plugin_install', {
+      tool: 'plugin_install',
+      status: 'RAW_PLUGIN_STATUS_SENTINEL',
+      available: 'yes',
+      ready: 'yes',
+      executed: 'yes',
+      persistence: 'RAW_PLUGIN_PERSISTENCE_SENTINEL',
+      changed: 'yes',
+      enabled: 1,
+      previousEnabled: 'yes',
+      trustTier: 'RAW_PLUGIN_TRUST_SENTINEL',
+      name: 'RAW_PLUGIN_NAME_SENTINEL',
+      source: 'RAW_PLUGIN_SOURCE_SENTINEL',
+    });
+    record('plugin_remove', {
+      tool: 'plugin_remove',
+      changed: 'RAW_PLUGIN_REMOVE_CHANGED_SENTINEL',
+      removed: 'yes',
+      name: 'RAW_PLUGIN_REMOVE_NAME_SENTINEL',
+    });
+    record('hook_register', {
+      registered: 'yes',
+      hook: { name: 'RAW_HOOK_REGISTER_NAME_SENTINEL', event: 'RAW_HOOK_EVENT_SENTINEL' },
+    });
+    record('hook_remove', {
+      removed: 'yes',
+      name: 'RAW_HOOK_REMOVE_NAME_SENTINEL',
+    });
     record('other_extension_lifecycle_tool', { targets: ['unified-mpc'] });
     recordExtensionLifecycleOperationTrace({
       projection: traceProjection,
@@ -8173,7 +8312,7 @@ describe('bounded extension lifecycle tool traces (#136)', () => {
 
     const entries = traceProjection.byTraceId(TRACE_ID)
       .filter((entry) => entry.attributes?.['extensions.observation'] === 'tool_operation');
-    expect(entries).toHaveLength(4);
+    expect(entries).toHaveLength(8);
     expect(entries[0]?.attributes).toMatchObject({
       'extensions.tool': 'skills_install',
       'extensions.outcome': 'ok',
@@ -8211,6 +8350,37 @@ describe('bounded extension lifecycle tool traces (#136)', () => {
     });
     expect(entries[3]?.attributes?.['extensions.removedPathCount']).toBeUndefined();
     expect(entries[3]?.attributes?.['extensions.legacyDuplicateCount']).toBeUndefined();
+    expect(entries[4]?.attributes).toMatchObject({
+      'extensions.tool': 'plugin_install',
+      'extensions.outcome': 'ok',
+      'extensions.previousEnabledPresent': false,
+    });
+    for (const key of [
+      'extensions.status',
+      'extensions.available',
+      'extensions.ready',
+      'extensions.executed',
+      'extensions.persistence',
+      'extensions.changed',
+      'extensions.enabled',
+      'extensions.trustTier',
+    ]) expect(entries[4]?.attributes?.[key], key).toBeUndefined();
+    expect(entries[5]?.attributes).toMatchObject({
+      'extensions.tool': 'plugin_remove',
+      'extensions.outcome': 'ok',
+    });
+    expect(entries[5]?.attributes?.['extensions.changed']).toBeUndefined();
+    expect(entries[5]?.attributes?.['extensions.removed']).toBeUndefined();
+    expect(entries[6]?.attributes).toMatchObject({
+      'extensions.tool': 'hook_register',
+      'extensions.outcome': 'ok',
+    });
+    expect(entries[6]?.attributes?.['extensions.registered']).toBeUndefined();
+    expect(entries[7]?.attributes).toMatchObject({
+      'extensions.tool': 'hook_remove',
+      'extensions.outcome': 'ok',
+    });
+    expect(entries[7]?.attributes?.['extensions.removed']).toBeUndefined();
     const serialized = JSON.stringify(entries);
     for (const raw of [
       'RAW_NAME_SENTINEL',
@@ -8228,6 +8398,16 @@ describe('bounded extension lifecycle tool traces (#136)', () => {
       'RAW_ERROR_NAME_SENTINEL',
       'RAW_ERROR_PATH_SENTINEL',
       'RAW_ERROR_DUPLICATE_SENTINEL',
+      'RAW_PLUGIN_STATUS_SENTINEL',
+      'RAW_PLUGIN_PERSISTENCE_SENTINEL',
+      'RAW_PLUGIN_TRUST_SENTINEL',
+      'RAW_PLUGIN_NAME_SENTINEL',
+      'RAW_PLUGIN_SOURCE_SENTINEL',
+      'RAW_PLUGIN_REMOVE_CHANGED_SENTINEL',
+      'RAW_PLUGIN_REMOVE_NAME_SENTINEL',
+      'RAW_HOOK_REGISTER_NAME_SENTINEL',
+      'RAW_HOOK_EVENT_SENTINEL',
+      'RAW_HOOK_REMOVE_NAME_SENTINEL',
       'other_extension_lifecycle_tool',
     ]) expect(serialized).not.toContain(raw);
   });
@@ -8245,18 +8425,25 @@ describe('bounded extension lifecycle tool traces (#136)', () => {
     const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
     const raw = 'RAW_REGISTRY_LIFECYCLE_SENTINEL_SHOULD_NOT_LEAK';
 
+    const rawPlugin = 'RAW-PLUGIN-REGISTRY-SENTINEL-SHOULD-NOT-LEAK';
     for (const [tool, input] of [
       ['skills_install', { name: raw, source: `https://example.invalid/${raw}.git` }],
       ['skills_remove', { name: raw }],
       ['mcp_install', { name: raw, transport: 'stdio', command: raw, args: [raw], url: `https://example.invalid/${raw}` }],
       ['mcp_remove', { name: raw }],
+      ['plugin_install', { name: rawPlugin, source: `https://example.invalid/${rawPlugin}` }],
+      ['plugin_enable', { name: rawPlugin }],
+      ['plugin_disable', { name: rawPlugin }],
+      ['plugin_remove', { name: rawPlugin, userConfirmed: true }],
+      ['hook_register', { name: rawPlugin, event: 'beforeTool' }],
+      ['hook_remove', { name: rawPlugin, userConfirmed: true }],
     ] as const) {
       expect((await registry.invoke(tool, input, traceContext)).isError, tool).not.toBe(true);
     }
 
     const entries = traceProjection.byTraceId(TRACE_ID)
       .filter((entry) => entry.attributes?.['extensions.observation'] === 'tool_operation');
-    expect(entries).toHaveLength(4);
+    expect(entries).toHaveLength(10);
     for (const tool of ['skills_install', 'skills_remove', 'mcp_install', 'mcp_remove']) {
       const attributes = entries.find((entry) => entry.attributes?.['extensions.tool'] === tool)?.attributes;
       expect(attributes, tool).toMatchObject({
@@ -8265,7 +8452,31 @@ describe('bounded extension lifecycle tool traces (#136)', () => {
       });
       expect(attributes?.['extensions.durationMs'], tool).toBeTypeOf('number');
     }
+    for (const tool of ['plugin_install', 'plugin_enable', 'plugin_disable', 'plugin_remove']) {
+      const attributes = entries.find((entry) => entry.attributes?.['extensions.tool'] === tool)?.attributes;
+      expect(attributes, tool).toMatchObject({
+        'extensions.operation': tool,
+        'extensions.outcome': 'ok',
+        'extensions.status': 'needs_setup',
+        'extensions.available': false,
+        'extensions.ready': false,
+        'extensions.executed': false,
+      });
+    }
+    expect(entries.find((entry) => entry.attributes?.['extensions.tool'] === 'hook_register')?.attributes)
+      .toMatchObject({
+        'extensions.operation': 'hook_register',
+        'extensions.outcome': 'ok',
+        'extensions.registered': true,
+      });
+    expect(entries.find((entry) => entry.attributes?.['extensions.tool'] === 'hook_remove')?.attributes)
+      .toMatchObject({
+        'extensions.operation': 'hook_remove',
+        'extensions.outcome': 'ok',
+        'extensions.removed': true,
+      });
     expect(JSON.stringify(entries)).not.toContain(raw);
+    expect(JSON.stringify(entries)).not.toContain(rawPlugin);
   });
 });
 

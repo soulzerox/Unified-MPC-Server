@@ -1611,6 +1611,7 @@ export function createStdioMcpRuntime(
           workspaceId: event.workspaceId,
           ...(event.trace.goalId === undefined ? {} : { goalId: event.trace.goalId }),
           ...(event.trace.executionGeneration === undefined ? {} : { executionGeneration: event.trace.executionGeneration }),
+          queuedWaitMs: event.queuedWaitMs,
           durationMs: event.durationMs,
           decision: event.decision,
         });

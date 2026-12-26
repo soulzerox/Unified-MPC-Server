@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -12267,6 +12267,302 @@ describe('diagnostics and telemetry tool traces (#136)', () => {
       'diagnostics.safeReadRetry': true,
       'diagnostics.destructiveRetry': false,
       'diagnostics.workerIsolation': true,
+    });
+    expect(JSON.stringify(entries)).not.toContain(raw);
+  });
+});
+
+describe('cache tool traces (#136)', () => {
+  it('records bounded cache metrics and invalidation scopes without raw fields', () => {
+    const traceProjection = projection(32);
+    const results: Record<string, unknown> = {
+      cache_stats: {
+        hits: 4,
+        misses: 1,
+        bytesSaved: 2048,
+        generation: 2,
+        hitRate: 0.8,
+        entries: 5,
+        invalidation: 'mtime/content-hash/filesystem-event',
+        identity: {
+          toolCatalogKey: 'RAW_CACHE_KEY_SHOULD_NOT_LEAK',
+          workspaceIndexKey: 'RAW_WORKSPACE_KEY_SHOULD_NOT_LEAK',
+        },
+        sources: {
+          incrementalVerifier: { entries: 3, raw: 'RAW_VERIFIER_SHOULD_NOT_LEAK' },
+          contextEconomyLedgerEntries: 2,
+          workspaceIndexFreshness: { workspaceId: 'RAW_FRESHNESS_SHOULD_NOT_LEAK', entries: 7 },
+        },
+        contextEconomy: { raw: 'RAW_CONTEXT_ECONOMY_SHOULD_NOT_LEAK' },
+      },
+      cache_clear: {
+        cleared: true,
+        scope: 'all',
+        previousGeneration: 2,
+        generation: 3,
+        entriesRemoved: 5,
+        raw: 'RAW_CLEAR_SHOULD_NOT_LEAK',
+      },
+      cache_invalidate: {
+        cleared: true,
+        scope: 'RAW_SCOPE_PATH_SHOULD_NOT_LEAK',
+        previousGeneration: 3,
+        generation: 4,
+        entriesRemoved: 1,
+      },
+    };
+    for (const toolName of ['cache_stats', 'cache_clear', 'cache_invalidate']) {
+      recordCacheOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-cache',
+        executionGeneration: 3,
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 7,
+        result: results[toolName],
+      });
+    }
+    recordCacheOperationTrace({
+      projection: traceProjection,
+      toolName: 'cache_clear',
+      traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+      callId: 'call-cache-error',
+      workspaceId: WORKSPACE_ID,
+      isError: true,
+      resultCode: 'INTERNAL_ERROR',
+      durationMs: 9,
+      result: { cleared: true, raw: 'RAW_ERROR_RESULT_SHOULD_NOT_LEAK' },
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(4);
+    for (const toolName of ['cache_stats', 'cache_clear', 'cache_invalidate']) {
+      expect(entries.find((entry) => entry.context.toolCallId === `call-${toolName}`)?.attributes).toMatchObject({
+        'cache.observation': 'tool_operation',
+        'cache.tool': toolName,
+        'cache.operation': toolName,
+        'cache.outcome': 'ok',
+        'cache.durationMs': 7,
+      });
+    }
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-cache_stats')?.attributes).toMatchObject({
+      'cache.hits': 4,
+      'cache.misses': 1,
+      'cache.bytesSaved': 2048,
+      'cache.generation': 2,
+      'cache.hitRate': 0.8,
+      'cache.entries': 5,
+      'cache.invalidation': 'mtime/content-hash/filesystem-event',
+      'cache.toolCatalogKeyPresent': true,
+      'cache.workspaceIndexKeyPresent': true,
+      'cache.incrementalVerifierPresent': true,
+      'cache.workspaceIndexFreshnessPresent': true,
+      'cache.contextEconomyLedgerEntries': 2,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-cache_clear')?.attributes).toMatchObject({
+      'cache.cleared': true,
+      'cache.scope': 'all',
+      'cache.previousGeneration': 2,
+      'cache.generation': 3,
+      'cache.entriesRemoved': 5,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-cache_invalidate')?.attributes).toMatchObject({
+      'cache.cleared': true,
+      'cache.scope': 'path',
+      'cache.previousGeneration': 3,
+      'cache.generation': 4,
+      'cache.entriesRemoved': 1,
+    });
+    const errorEntry = entries.find((entry) => entry.context.toolCallId === 'call-cache-error');
+    expect(errorEntry?.attributes).toMatchObject({
+      'cache.outcome': 'error',
+      'cache.resultCode': 'INTERNAL_ERROR',
+      'cache.durationMs': 9,
+    });
+    expect(errorEntry?.attributes).not.toHaveProperty('cache.cleared');
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_CACHE_KEY_SHOULD_NOT_LEAK',
+      'RAW_WORKSPACE_KEY_SHOULD_NOT_LEAK',
+      'RAW_VERIFIER_SHOULD_NOT_LEAK',
+      'RAW_FRESHNESS_SHOULD_NOT_LEAK',
+      'RAW_CONTEXT_ECONOMY_SHOULD_NOT_LEAK',
+      'RAW_CLEAR_SHOULD_NOT_LEAK',
+      'RAW_SCOPE_PATH_SHOULD_NOT_LEAK',
+      'RAW_ERROR_RESULT_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed cache results, unrelated tools and projection failures', () => {
+    const traceProjection = projection();
+    recordCacheOperationTrace({
+      projection: traceProjection,
+      toolName: 'cache_stats',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { hits: 1 },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordCacheOperationTrace({
+      projection: traceProjection,
+      toolName: 'telemetry_dashboard',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'wrong-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { hits: 1 },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordCacheOperationTrace({
+      projection: traceProjection,
+      toolName: 'cache_stats',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-stats',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        hits: -1,
+        misses: 1.5,
+        bytesSaved: Number.NaN,
+        generation: '2',
+        hitRate: -1,
+        entries: null,
+        invalidation: 'RAW_INVALIDATION_SHOULD_NOT_LEAK',
+        identity: 'RAW_IDENTITY_SHOULD_NOT_LEAK',
+        sources: 'RAW_SOURCES_SHOULD_NOT_LEAK',
+      },
+    });
+    recordCacheOperationTrace({
+      projection: traceProjection,
+      toolName: 'cache_clear',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-clear',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        cleared: 'yes',
+        scope: 123,
+        previousGeneration: -1,
+        generation: 1.5,
+        entriesRemoved: 'RAW_REMOVED_SHOULD_NOT_LEAK',
+      },
+    });
+    recordCacheOperationTrace({
+      projection: traceProjection,
+      toolName: 'cache_invalidate',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'non-record',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: 'RAW_STRING_SHOULD_NOT_LEAK',
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(3);
+    for (const [callId, toolName] of [
+      ['malformed-stats', 'cache_stats'],
+      ['malformed-clear', 'cache_clear'],
+      ['non-record', 'cache_invalidate'],
+    ] as const) {
+      const attributes = entries.find((entry) => entry.context.toolCallId === callId)?.attributes;
+      expect(attributes).toMatchObject({
+        'cache.observation': 'tool_operation',
+        'cache.tool': toolName,
+        'cache.operation': toolName,
+        'cache.outcome': 'ok',
+        'cache.durationMs': 1,
+      });
+      expect(Object.keys(attributes ?? {})).toHaveLength(5);
+    }
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_INVALIDATION_SHOULD_NOT_LEAK',
+      'RAW_IDENTITY_SHOULD_NOT_LEAK',
+      'RAW_SOURCES_SHOULD_NOT_LEAK',
+      'RAW_REMOVED_SHOULD_NOT_LEAK',
+      'RAW_STRING_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+
+    expect(() => recordCacheOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'cache_stats',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { hits: 1 },
+    })).not.toThrow();
+  });
+
+  it('records bounded cache traces through the registry', async () => {
+    const traceProjection = projection(128);
+    const actor: FileActor = { clientId: 'cache-trace-test', clientName: 'cache-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const raw = 'RAW_REGISTRY_CACHE_SENTINEL_SHOULD_NOT_LEAK';
+
+    for (const [tool, input] of [
+      ['cache_stats', {}],
+      ['cache_clear', {}],
+      ['cache_invalidate', { path: raw }],
+    ] as const) {
+      expect((await registry.invoke(tool, input, traceContext)).isError, tool).not.toBe(true);
+    }
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['cache.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(3);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['cache.tool'] === tool)?.attributes;
+    expect(attributesFor('cache_stats')).toMatchObject({
+      'cache.operation': 'cache_stats',
+      'cache.outcome': 'ok',
+      'cache.hits': 0,
+      'cache.misses': 0,
+      'cache.bytesSaved': 0,
+      'cache.generation': 0,
+      'cache.entries': 0,
+      'cache.hitRate': 0,
+      'cache.invalidation': 'mtime/content-hash/filesystem-event',
+    });
+    expect(attributesFor('cache_clear')).toMatchObject({
+      'cache.operation': 'cache_clear',
+      'cache.outcome': 'ok',
+      'cache.cleared': true,
+      'cache.scope': 'all',
+      'cache.previousGeneration': 0,
+      'cache.generation': 1,
+    });
+    expect(attributesFor('cache_invalidate')).toMatchObject({
+      'cache.operation': 'cache_invalidate',
+      'cache.outcome': 'ok',
+      'cache.cleared': true,
+      'cache.scope': 'path',
+      'cache.previousGeneration': 1,
+      'cache.generation': 2,
     });
     expect(JSON.stringify(entries)).not.toContain(raw);
   });

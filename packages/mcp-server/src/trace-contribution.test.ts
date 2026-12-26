@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -11248,5 +11248,486 @@ describe('capability tool operation trace observations (#136)', () => {
       'RAW_WINDOW_ID_SHOULD_NOT_LEAK',
       'RAW_TASK_NAME_SHOULD_NOT_LEAK',
     ]) expect(serialized).not.toContain(raw);
+  });
+});
+
+describe('tool discovery and schema introspection traces (#136)', () => {
+  const discoveryTools = [
+    'capabilities',
+    'tool_search',
+    'tool_dynamic_filter',
+    'tool_function_find',
+    'tool_describe',
+    'tool_categories',
+    'tool_aliases',
+    'tool_schema_list',
+    'tool_schema_register',
+  ] as const;
+
+  it('records bounded tool discovery metrics without raw fields', () => {
+    const traceProjection = projection(32);
+    const results: Record<string, unknown> = {
+      'capabilities': {
+        status: 'ready',
+        available: true,
+        ready: true,
+        executed: true,
+        primitiveToolsRemainAvailable: true,
+        harnessSurface: { workspaceBootstrap: true, prepareCodeChange: false },
+        categories: [{ category: 'RAW_CATEGORY_SHOULD_NOT_LEAK', tools: 2 }],
+        totalUpgradeTools: 138,
+        authorizationUnchanged: true,
+        requirements: ['RAW_REQUIREMENT_SHOULD_NOT_LEAK'],
+      },
+      'tool_search': {
+        query: 'RAW_QUERY_SHOULD_NOT_LEAK',
+        matches: [{ name: 'RAW_MATCH_NAME_SHOULD_NOT_LEAK', description: 'RAW_DESCRIPTION_SHOULD_NOT_LEAK' }],
+        rankedCandidates: [{ name: 'RAW_CANDIDATE_SHOULD_NOT_LEAK' }],
+        totalMatches: 3,
+        limit: 20,
+        selectedModel: 'deterministic',
+        reranker: {
+          requested: 'deterministic',
+          disposition: 'deterministic',
+          localExecutionPerformed: false,
+          deterministicFallbackApplied: false,
+        },
+        route: 'workspace',
+        primitiveToolsRemainAvailable: true,
+        authorizationUnchanged: true,
+      },
+      'tool_dynamic_filter': {
+        matches: [{ name: 'RAW_DYNAMIC_MATCH_SHOULD_NOT_LEAK' }],
+        rankedCandidates: [],
+        totalMatches: 1,
+        limit: 5,
+        reranker: {
+          requested: 'local',
+          disposition: 'unavailable',
+          localExecutionPerformed: false,
+          deterministicFallbackApplied: true,
+          fallbackReason: 'RAW_FALLBACK_REASON_SHOULD_NOT_LEAK',
+        },
+        route: 'debug',
+        authorizationUnchanged: true,
+      },
+      'tool_function_find': {
+        matches: [],
+        rankedCandidates: [],
+        totalMatches: 0,
+        limit: 10,
+        reranker: {
+          requested: 'RAW_RERANKER_MODEL_SHOULD_NOT_LEAK',
+          disposition: 'unsupported',
+          localExecutionPerformed: false,
+          deterministicFallbackApplied: true,
+        },
+        route: 'test',
+      },
+      'tool_describe': {
+        found: true,
+        name: 'RAW_TARGET_TOOL_SHOULD_NOT_LEAK',
+        description: 'RAW_TARGET_DESCRIPTION_SHOULD_NOT_LEAK',
+        schema: { type: 'object', required: ['RAW_REQUIRED_SHOULD_NOT_LEAK'] },
+        inputSchema: { type: 'object' },
+        outputSchema: { type: 'object' },
+        annotations: { readOnlyHint: true },
+        execution: { taskSupport: 'optional' },
+        contractSource: 'upgrade-tool-contracts',
+        authorizationUnchanged: true,
+      },
+      'tool_categories': {
+        categories: [{ category: 'RAW_CATEGORY_SHOULD_NOT_LEAK', tools: 4 }],
+        totalUpgradeTools: 138,
+        primitiveToolsRemainAvailable: true,
+        harnessSurface: { workspaceBootstrap: false, prepareCodeChange: true },
+      },
+      'tool_aliases': {
+        aliases: { read: 'RAW_ALIAS_TARGET_SHOULD_NOT_LEAK', edit: 'RAW_ALIAS_TARGET_2' },
+        primitiveToolsRemainAvailable: true,
+        harnessSurface: { workspaceBootstrap: true, prepareCodeChange: true },
+      },
+      'tool_schema_list': {
+        schemas: [{ id: 'RAW_SCHEMA_ID_SHOULD_NOT_LEAK', inputSignature: 'RAW_SIGNATURE_SHOULD_NOT_LEAK' }],
+        total: 1,
+        detail: 'summary',
+        omittedFields: ['RAW_OMITTED_SHOULD_NOT_LEAK'],
+        hint: 'RAW_HINT_SHOULD_NOT_LEAK',
+        catalogFingerprint: 'RAW_FINGERPRINT_SHOULD_NOT_LEAK',
+        persistence: 'memory_only',
+      },
+      'tool_schema_register': {
+        status: 'ready',
+        available: true,
+        ready: true,
+        executed: true,
+        registered: true,
+        backwardCompatible: true,
+        schema: { id: 'RAW_REGISTERED_ID_SHOULD_NOT_LEAK', schema: { description: 'RAW_SCHEMA_SHOULD_NOT_LEAK' } },
+        persistence: 'session_locked_state',
+      },
+    };
+    for (const toolName of discoveryTools) {
+      recordToolDiscoveryOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-discovery',
+        executionGeneration: 3,
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 7,
+        result: results[toolName],
+      });
+    }
+    recordToolDiscoveryOperationTrace({
+      projection: traceProjection,
+      toolName: 'tool_describe',
+      traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+      callId: 'call-tool_describe-error',
+      workspaceId: WORKSPACE_ID,
+      isError: true,
+      resultCode: 'INVALID_INPUT',
+      durationMs: 9,
+      result: {
+        found: true,
+        name: 'RAW_ERROR_NAME_SHOULD_NOT_LEAK',
+      },
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(discoveryTools.length + 1);
+    for (const toolName of discoveryTools) {
+      expect(entries.find((entry) => entry.context.toolCallId === `call-${toolName}`)?.attributes).toMatchObject({
+        'discovery.observation': 'tool_operation',
+        'discovery.tool': toolName,
+        'discovery.operation': toolName,
+        'discovery.outcome': 'ok',
+        'discovery.durationMs': 7,
+      });
+    }
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-capabilities')?.attributes).toMatchObject({
+      'discovery.status': 'ready',
+      'discovery.available': true,
+      'discovery.ready': true,
+      'discovery.executed': true,
+      'discovery.categoryCount': 1,
+      'discovery.totalUpgradeTools': 138,
+      'discovery.primitiveToolsRemainAvailable': true,
+      'discovery.harnessWorkspaceBootstrap': true,
+      'discovery.harnessPrepareCodeChange': false,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-tool_search')?.attributes).toMatchObject({
+      'discovery.matchCount': 1,
+      'discovery.rankedCandidateCount': 1,
+      'discovery.totalMatches': 3,
+      'discovery.limit': 20,
+      'discovery.route': 'workspace',
+      'discovery.rerankerDisposition': 'deterministic',
+      'discovery.rerankerLocalExecutionPerformed': false,
+      'discovery.rerankerDeterministicFallbackApplied': false,
+      'discovery.policyUnchanged': true,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-tool_dynamic_filter')?.attributes).toMatchObject({
+      'discovery.matchCount': 1,
+      'discovery.rankedCandidateCount': 0,
+      'discovery.totalMatches': 1,
+      'discovery.limit': 5,
+      'discovery.route': 'debug',
+      'discovery.rerankerDisposition': 'unavailable',
+      'discovery.rerankerDeterministicFallbackApplied': true,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-tool_function_find')?.attributes).toMatchObject({
+      'discovery.matchCount': 0,
+      'discovery.totalMatches': 0,
+      'discovery.limit': 10,
+      'discovery.route': 'test',
+      'discovery.rerankerDisposition': 'unsupported',
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-tool_describe')?.attributes).toMatchObject({
+      'discovery.found': true,
+      'discovery.contractSource': 'upgrade-tool-contracts',
+      'discovery.schemaPresent': true,
+      'discovery.inputSchemaPresent': true,
+      'discovery.outputSchemaPresent': true,
+      'discovery.annotationsPresent': true,
+      'discovery.executionPresent': true,
+      'discovery.policyUnchanged': true,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-tool_categories')?.attributes).toMatchObject({
+      'discovery.categoryCount': 1,
+      'discovery.totalUpgradeTools': 138,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-tool_aliases')?.attributes).toMatchObject({
+      'discovery.aliasCount': 2,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-tool_schema_list')?.attributes).toMatchObject({
+      'discovery.schemaCount': 1,
+      'discovery.total': 1,
+      'discovery.detail': 'summary',
+      'discovery.catalogFingerprintPresent': true,
+      'discovery.persistence': 'memory_only',
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-tool_schema_register')?.attributes).toMatchObject({
+      'discovery.registered': true,
+      'discovery.backwardCompatible': true,
+      'discovery.persistence': 'session_locked_state',
+    });
+    const errorEntry = entries.find((entry) => entry.context.toolCallId === 'call-tool_describe-error');
+    expect(errorEntry?.attributes).toMatchObject({
+      'discovery.outcome': 'error',
+      'discovery.resultCode': 'INVALID_INPUT',
+      'discovery.durationMs': 9,
+    });
+    expect(errorEntry?.attributes).not.toHaveProperty('discovery.found');
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_CATEGORY_SHOULD_NOT_LEAK',
+      'RAW_REQUIREMENT_SHOULD_NOT_LEAK',
+      'RAW_QUERY_SHOULD_NOT_LEAK',
+      'RAW_MATCH_NAME_SHOULD_NOT_LEAK',
+      'RAW_DESCRIPTION_SHOULD_NOT_LEAK',
+      'RAW_CANDIDATE_SHOULD_NOT_LEAK',
+      'RAW_DYNAMIC_MATCH_SHOULD_NOT_LEAK',
+      'RAW_FALLBACK_REASON_SHOULD_NOT_LEAK',
+      'RAW_RERANKER_MODEL_SHOULD_NOT_LEAK',
+      'RAW_TARGET_TOOL_SHOULD_NOT_LEAK',
+      'RAW_TARGET_DESCRIPTION_SHOULD_NOT_LEAK',
+      'RAW_REQUIRED_SHOULD_NOT_LEAK',
+      'RAW_ALIAS_TARGET_SHOULD_NOT_LEAK',
+      'RAW_ALIAS_TARGET_2',
+      'RAW_SCHEMA_ID_SHOULD_NOT_LEAK',
+      'RAW_SIGNATURE_SHOULD_NOT_LEAK',
+      'RAW_OMITTED_SHOULD_NOT_LEAK',
+      'RAW_HINT_SHOULD_NOT_LEAK',
+      'RAW_FINGERPRINT_SHOULD_NOT_LEAK',
+      'RAW_REGISTERED_ID_SHOULD_NOT_LEAK',
+      'RAW_SCHEMA_SHOULD_NOT_LEAK',
+      'RAW_ERROR_NAME_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed traces, unrelated tools, invalid shapes and projection failures', () => {
+    const traceProjection = projection();
+    recordToolDiscoveryOperationTrace({
+      projection: traceProjection,
+      toolName: 'tool_search',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { totalMatches: 1 },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordToolDiscoveryOperationTrace({
+      projection: traceProjection,
+      toolName: 'shell',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'wrong-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { totalMatches: 1 },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordToolDiscoveryOperationTrace({
+      projection: traceProjection,
+      toolName: 'tool_search',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        status: 'RAW_STATUS_SHOULD_NOT_LEAK',
+        available: 'yes',
+        ready: 1,
+        executed: null,
+        primitiveToolsRemainAvailable: 'true',
+        harnessSurface: ['RAW_SURFACE_SHOULD_NOT_LEAK'],
+        matches: 'RAW_MATCHES_SHOULD_NOT_LEAK',
+        rankedCandidates: { length: 2 },
+        totalMatches: -1,
+        limit: 1.5,
+        route: 'RAW_ROUTE_SHOULD_NOT_LEAK',
+        reranker: {
+          requested: 'RAW_REQUESTED_SHOULD_NOT_LEAK',
+          disposition: 'RAW_DISPOSITION_SHOULD_NOT_LEAK',
+          localExecutionPerformed: 'false',
+          deterministicFallbackApplied: 0,
+        },
+      },
+    });
+    recordToolDiscoveryOperationTrace({
+      projection: traceProjection,
+      toolName: 'tool_describe',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-describe',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        found: 'yes',
+        contractSource: 'RAW_CONTRACT_SOURCE_SHOULD_NOT_LEAK',
+        schema: undefined,
+        inputSchema: 'RAW_SCHEMA_SHOULD_NOT_LEAK',
+      },
+    });
+    recordToolDiscoveryOperationTrace({
+      projection: traceProjection,
+      toolName: 'tool_schema_list',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'non-record',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: 'RAW_STRING_SHOULD_NOT_LEAK',
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(3);
+    const malformed = entries.find((entry) => entry.context.toolCallId === 'malformed')?.attributes;
+    expect(malformed).toMatchObject({
+      'discovery.observation': 'tool_operation',
+      'discovery.tool': 'tool_search',
+      'discovery.operation': 'tool_search',
+      'discovery.outcome': 'ok',
+      'discovery.durationMs': 1,
+    });
+    for (const key of [
+      'discovery.status',
+      'discovery.available',
+      'discovery.ready',
+      'discovery.executed',
+      'discovery.primitiveToolsRemainAvailable',
+      'discovery.harnessWorkspaceBootstrap',
+      'discovery.harnessPrepareCodeChange',
+      'discovery.matchCount',
+      'discovery.rankedCandidateCount',
+      'discovery.totalMatches',
+      'discovery.limit',
+      'discovery.route',
+      'discovery.rerankerDisposition',
+      'discovery.rerankerLocalExecutionPerformed',
+      'discovery.rerankerDeterministicFallbackApplied',
+    ]) expect(malformed).not.toHaveProperty(key);
+    const malformedDescribe = entries.find((entry) => entry.context.toolCallId === 'malformed-describe')?.attributes;
+    expect(malformedDescribe).not.toHaveProperty('discovery.found');
+    expect(malformedDescribe).not.toHaveProperty('discovery.contractSource');
+    expect(malformedDescribe).toMatchObject({ 'discovery.schemaPresent': false });
+    expect(malformedDescribe).toMatchObject({ 'discovery.inputSchemaPresent': true });
+    expect(entries.find((entry) => entry.context.toolCallId === 'non-record')?.attributes)
+      .not.toHaveProperty('discovery.schemaCount');
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_STATUS_SHOULD_NOT_LEAK',
+      'RAW_SURFACE_SHOULD_NOT_LEAK',
+      'RAW_MATCHES_SHOULD_NOT_LEAK',
+      'RAW_ROUTE_SHOULD_NOT_LEAK',
+      'RAW_REQUESTED_SHOULD_NOT_LEAK',
+      'RAW_DISPOSITION_SHOULD_NOT_LEAK',
+      'RAW_CONTRACT_SOURCE_SHOULD_NOT_LEAK',
+      'RAW_SCHEMA_SHOULD_NOT_LEAK',
+      'RAW_STRING_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+
+    expect(() => recordToolDiscoveryOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'tool_search',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { totalMatches: 1 },
+    })).not.toThrow();
+  });
+
+  it('records bounded tool discovery traces through the registry', async () => {
+    const traceProjection = projection(128);
+    const actor: FileActor = { clientId: 'discovery-trace-test', clientName: 'discovery-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const raw = 'RAW_REGISTRY_DISCOVERY_SENTINEL_SHOULD_NOT_LEAK';
+
+    for (const [tool, input] of [
+      ['capabilities', {}],
+      ['tool_search', { query: raw, limit: 5 }],
+      ['tool_dynamic_filter', { prompt: raw, limit: 5 }],
+      ['tool_function_find', { query: raw, limit: 5 }],
+      ['tool_describe', { name: 'tool_search' }],
+      ['tool_categories', {}],
+      ['tool_aliases', {}],
+      ['tool_schema_list', { detail: 'summary' }],
+      ['tool_schema_register', { id: 'trace_custom_tool', version: '1.0.0', schema: { type: 'object' } }],
+    ] as const) {
+      expect((await registry.invoke(tool, input, traceContext)).isError, tool).not.toBe(true);
+    }
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['discovery.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(9);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['discovery.tool'] === tool)?.attributes;
+    expect(attributesFor('capabilities')).toMatchObject({
+      'discovery.operation': 'capabilities',
+      'discovery.outcome': 'ok',
+    });
+    expect(attributesFor('tool_search')).toMatchObject({
+      'discovery.operation': 'tool_search',
+      'discovery.outcome': 'ok',
+      'discovery.limit': 5,
+    });
+    expect(attributesFor('tool_dynamic_filter')).toMatchObject({
+      'discovery.operation': 'tool_dynamic_filter',
+      'discovery.outcome': 'ok',
+      'discovery.limit': 5,
+    });
+    expect(attributesFor('tool_function_find')).toMatchObject({
+      'discovery.operation': 'tool_function_find',
+      'discovery.outcome': 'ok',
+      'discovery.limit': 5,
+    });
+    expect(attributesFor('tool_describe')).toMatchObject({
+      'discovery.operation': 'tool_describe',
+      'discovery.outcome': 'ok',
+      'discovery.found': true,
+    });
+    expect(attributesFor('tool_categories')).toMatchObject({
+      'discovery.operation': 'tool_categories',
+      'discovery.outcome': 'ok',
+    });
+    expect(attributesFor('tool_aliases')).toMatchObject({
+      'discovery.operation': 'tool_aliases',
+      'discovery.outcome': 'ok',
+      'discovery.aliasCount': 8,
+    });
+    expect(attributesFor('tool_schema_list')).toMatchObject({
+      'discovery.operation': 'tool_schema_list',
+      'discovery.outcome': 'ok',
+      'discovery.detail': 'summary',
+    });
+    expect(attributesFor('tool_schema_register')).toMatchObject({
+      'discovery.operation': 'tool_schema_register',
+      'discovery.outcome': 'ok',
+      'discovery.registered': true,
+      'discovery.backwardCompatible': true,
+    });
+    expect(JSON.stringify(entries)).not.toContain(raw);
+    expect(JSON.stringify(entries)).not.toContain('trace_custom_tool');
   });
 });

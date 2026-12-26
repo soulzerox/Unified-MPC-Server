@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -13338,5 +13338,381 @@ describe('host diagnostics context tool traces (#136)', () => {
     const serialized = JSON.stringify(entries);
     expect(serialized).not.toContain(rawProvider);
     expect(serialized).not.toContain(rawEvent);
+  });
+});
+
+describe('deterministic planning tool traces (#136)', () => {
+  it('records bounded routing recipe and dry-run traces without raw fields', () => {
+    const traceProjection = projection(32);
+    const raw = {
+      prompt: 'RAW_PLANNING_PROMPT_SHOULD_NOT_LEAK',
+      routeReason: 'RAW_PLANNING_ROUTE_REASON_SHOULD_NOT_LEAK',
+      recipeName: 'RAW_PLANNING_RECIPE_NAME_SHOULD_NOT_LEAK',
+      optionalRecipeName: 'RAW_PLANNING_OPTIONAL_RECIPE_SHOULD_NOT_LEAK',
+      describeRecipeName: 'RAW_PLANNING_DESCRIBE_RECIPE_SHOULD_NOT_LEAK',
+      recipeStep: 'RAW_PLANNING_RECIPE_STEP_SHOULD_NOT_LEAK',
+      operation: 'RAW_PLANNING_OPERATION_SHOULD_NOT_LEAK',
+      permission: 'RAW_PLANNING_PERMISSION_SHOULD_NOT_LEAK',
+      sideEffect: 'RAW_PLANNING_SIDE_EFFECT_SHOULD_NOT_LEAK',
+    };
+    const results: Record<string, Record<string, unknown>> = {
+      route_intent: {
+        route: 'debug',
+        domain: 'desktop/mcp/logging',
+        confidence: 'high',
+        selectedModel: 'deterministic',
+        reasonCodes: [raw.routeReason, 'keyword:debug'],
+        authorizationUnchanged: true,
+        prompt: raw.prompt,
+      },
+      recipe_list: {
+        recipes: [
+          { name: raw.recipeName, steps: [raw.recipeStep, 'git_context'], optional: false },
+          { name: raw.optionalRecipeName, steps: ['debug_ui'], optional: true },
+        ],
+      },
+      recipe_catalog: {
+        recipes: [
+          { name: raw.recipeName, steps: [raw.recipeStep, 'git_context'], optional: false },
+        ],
+      },
+      recipe_describe: {
+        name: raw.describeRecipeName,
+        steps: [raw.recipeStep, 'git_context'],
+        optional: false,
+      },
+      recipe_run: {
+        route: 'review',
+        operations: [raw.operation, 'git_context'],
+        permissions: [raw.permission, 'git.read'],
+        dryRun: true,
+        sideEffectsStarted: false,
+      },
+      dry_run: {
+        route: 'workspace',
+        operations: [raw.operation],
+        permissions: [raw.permission],
+        sideEffects: {
+          writes: [raw.sideEffect],
+          shell: ['shell'],
+          gitMutations: [],
+          network: ['network'],
+        },
+        sideEffectsStarted: false,
+      },
+    };
+
+    for (const [toolName, result] of Object.entries(results)) {
+      recordPlanningOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-planning',
+        executionGeneration: 3,
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 4,
+        result,
+      });
+    }
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(6);
+    const attributesFor = (toolName: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === `call-${toolName}`)?.attributes;
+    for (const toolName of Object.keys(results)) {
+      expect(attributesFor(toolName), toolName).toMatchObject({
+        'planning.observation': 'tool_operation',
+        'planning.tool': toolName,
+        'planning.operation': toolName,
+        'planning.outcome': 'ok',
+        'planning.durationMs': 4,
+      });
+    }
+    expect(attributesFor('route_intent')).toMatchObject({
+      'planning.route': 'debug',
+      'planning.domain': 'desktop/mcp/logging',
+      'planning.confidence': 'high',
+      'planning.selectedModel': 'deterministic',
+      'planning.reasonCount': 2,
+      'planning.policyUnchanged': true,
+    });
+    expect(attributesFor('recipe_list')).toMatchObject({
+      'planning.recipeCount': 2,
+      'planning.optionalRecipeCount': 1,
+      'planning.recipeStepCount': 3,
+    });
+    expect(attributesFor('recipe_catalog')).toMatchObject({
+      'planning.recipeCount': 1,
+      'planning.optionalRecipeCount': 0,
+      'planning.recipeStepCount': 2,
+    });
+    expect(attributesFor('recipe_describe')).toMatchObject({
+      'planning.recipeStepCount': 2,
+      'planning.recipeOptional': false,
+    });
+    expect(attributesFor('recipe_run')).toMatchObject({
+      'planning.route': 'review',
+      'planning.operationCount': 2,
+      'planning.permissionCount': 2,
+      'planning.dryRun': true,
+      'planning.sideEffectsStarted': false,
+    });
+    expect(attributesFor('dry_run')).toMatchObject({
+      'planning.route': 'workspace',
+      'planning.operationCount': 1,
+      'planning.permissionCount': 1,
+      'planning.sideEffectsStarted': false,
+      'planning.writeSideEffectCount': 1,
+      'planning.shellSideEffectCount': 1,
+      'planning.gitMutationSideEffectCount': 0,
+      'planning.networkSideEffectCount': 1,
+    });
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of Object.values(raw)) expect(serialized).not.toContain(sentinel);
+  });
+
+  it('ignores malformed planning results, unrelated tools and projection failures', () => {
+    const traceProjection = projection(32);
+    const raw = {
+      errorResult: 'RAW_PLANNING_ERROR_RESULT_SHOULD_NOT_LEAK',
+      route: 'RAW_PLANNING_BAD_ROUTE_SHOULD_NOT_LEAK',
+      domain: 'RAW_PLANNING_BAD_DOMAIN_SHOULD_NOT_LEAK',
+      confidence: 'RAW_PLANNING_BAD_CONFIDENCE_SHOULD_NOT_LEAK',
+      model: 'RAW_PLANNING_BAD_MODEL_SHOULD_NOT_LEAK',
+      reasonCodes: 'RAW_PLANNING_BAD_REASONS_SHOULD_NOT_LEAK',
+      recipes: 'RAW_PLANNING_BAD_RECIPES_SHOULD_NOT_LEAK',
+      recipeStep: 'RAW_PLANNING_BAD_STEP_SHOULD_NOT_LEAK',
+      operations: 'RAW_PLANNING_BAD_OPERATIONS_SHOULD_NOT_LEAK',
+      permissions: 'RAW_PLANNING_BAD_PERMISSIONS_SHOULD_NOT_LEAK',
+      sideEffects: 'RAW_PLANNING_BAD_SIDE_EFFECTS_SHOULD_NOT_LEAK',
+    };
+
+    recordPlanningOperationTrace({
+      projection: traceProjection,
+      toolName: 'route_intent',
+      traceContext: { traceId: 'invalid' },
+      callId: 'invalid-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { route: 'debug' },
+    });
+    recordPlanningOperationTrace({
+      projection: traceProjection,
+      toolName: 'cache_stats',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'wrong-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { hits: 1 },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordPlanningOperationTrace({
+      projection: traceProjection,
+      toolName: 'route_intent',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'error-route',
+      isError: true,
+      resultCode: 'INVALID_INPUT',
+      durationMs: 6,
+      result: { prompt: raw.errorResult, route: 'debug' },
+    });
+    recordPlanningOperationTrace({
+      projection: traceProjection,
+      toolName: 'route_intent',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-route',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        route: raw.route,
+        domain: raw.domain,
+        confidence: raw.confidence,
+        selectedModel: raw.model,
+        reasonCodes: raw.reasonCodes,
+        authorizationUnchanged: 'yes',
+      },
+    });
+    recordPlanningOperationTrace({
+      projection: traceProjection,
+      toolName: 'recipe_list',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-recipes',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { recipes: raw.recipes },
+    });
+    recordPlanningOperationTrace({
+      projection: traceProjection,
+      toolName: 'recipe_describe',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-describe',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { name: raw.recipeStep, steps: raw.recipeStep, optional: 'yes' },
+    });
+    recordPlanningOperationTrace({
+      projection: traceProjection,
+      toolName: 'recipe_run',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-run',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        route: raw.route,
+        operations: raw.operations,
+        permissions: raw.permissions,
+        dryRun: 'yes',
+        sideEffectsStarted: 'no',
+      },
+    });
+    recordPlanningOperationTrace({
+      projection: traceProjection,
+      toolName: 'dry_run',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-dry-run',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        route: raw.route,
+        operations: raw.operations,
+        permissions: raw.permissions,
+        sideEffects: raw.sideEffects,
+        sideEffectsStarted: 'no',
+      },
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(6);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+    expect(attributesFor('error-route')).toMatchObject({
+      'planning.observation': 'tool_operation',
+      'planning.tool': 'route_intent',
+      'planning.outcome': 'error',
+      'planning.resultCode': 'INVALID_INPUT',
+      'planning.durationMs': 6,
+    });
+    const malformedRoute = attributesFor('malformed-route');
+    expect(malformedRoute).toMatchObject({
+      'planning.observation': 'tool_operation',
+      'planning.tool': 'route_intent',
+      'planning.operation': 'route_intent',
+      'planning.outcome': 'ok',
+      'planning.durationMs': 1,
+    });
+    expect(Object.keys(malformedRoute ?? {})).toHaveLength(5);
+    const malformedRecipes = attributesFor('malformed-recipes');
+    expect(Object.keys(malformedRecipes ?? {})).toHaveLength(5);
+    expect(malformedRecipes).not.toHaveProperty('planning.recipeCount');
+    const malformedDescribe = attributesFor('malformed-describe');
+    expect(Object.keys(malformedDescribe ?? {})).toHaveLength(5);
+    expect(malformedDescribe).not.toHaveProperty('planning.recipeStepCount');
+    expect(malformedDescribe).not.toHaveProperty('planning.recipeOptional');
+    const malformedRun = attributesFor('malformed-run');
+    expect(Object.keys(malformedRun ?? {})).toHaveLength(5);
+    expect(malformedRun).not.toHaveProperty('planning.route');
+    const malformedDryRun = attributesFor('malformed-dry-run');
+    expect(Object.keys(malformedDryRun ?? {})).toHaveLength(5);
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of Object.values(raw)) expect(serialized).not.toContain(sentinel);
+
+    expect(() => recordPlanningOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'dry_run',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken-projection',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { route: 'workspace', operations: [], permissions: [] },
+    })).not.toThrow();
+  });
+
+  it('records bounded deterministic planning traces through the registry', async () => {
+    const traceProjection = projection(128);
+    const actor: FileActor = { clientId: 'planning-trace-test', clientName: 'planning-trace-test' };
+    const services = createRuntimeSuccessServices([]) as unknown as McpApplicationServices;
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const rawPrompt = 'debug the WSL task timeout and inspect live logs';
+
+    for (const [tool, input] of [
+      ['route_intent', { prompt: rawPrompt }],
+      ['recipe_list', {}],
+      ['recipe_catalog', {}],
+      ['recipe_describe', { name: 'bugfix' }],
+      ['recipe_run', { prompt: rawPrompt }],
+      ['dry_run', { prompt: rawPrompt }],
+    ] as const) {
+      expect((await registry.invoke(tool, input, traceContext)).isError, tool).not.toBe(true);
+    }
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['planning.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(6);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['planning.tool'] === tool)?.attributes;
+    expect(attributesFor('route_intent')).toMatchObject({
+      'planning.operation': 'route_intent',
+      'planning.outcome': 'ok',
+      'planning.route': 'debug',
+      'planning.domain': 'desktop/mcp/logging',
+      'planning.confidence': 'high',
+      'planning.selectedModel': 'deterministic',
+      'planning.policyUnchanged': true,
+    });
+    expect(attributesFor('recipe_list')).toMatchObject({
+      'planning.recipeCount': 4,
+      'planning.optionalRecipeCount': 1,
+      'planning.recipeStepCount': 14,
+    });
+    expect(attributesFor('recipe_catalog')).toMatchObject({
+      'planning.recipeCount': 4,
+      'planning.optionalRecipeCount': 1,
+      'planning.recipeStepCount': 14,
+    });
+    expect(attributesFor('recipe_describe')).toMatchObject({
+      'planning.recipeStepCount': 4,
+      'planning.recipeOptional': false,
+    });
+    expect(attributesFor('recipe_run')).toMatchObject({
+      'planning.route': 'debug',
+      'planning.operationCount': 4,
+      'planning.permissionCount': 2,
+      'planning.dryRun': true,
+      'planning.sideEffectsStarted': false,
+    });
+    expect(attributesFor('dry_run')).toMatchObject({
+      'planning.route': 'debug',
+      'planning.operationCount': 4,
+      'planning.permissionCount': 2,
+      'planning.sideEffectsStarted': false,
+      'planning.writeSideEffectCount': 0,
+      'planning.shellSideEffectCount': 0,
+      'planning.gitMutationSideEffectCount': 0,
+      'planning.networkSideEffectCount': 0,
+    });
+    expect(JSON.stringify(entries)).not.toContain(rawPrompt);
   });
 });

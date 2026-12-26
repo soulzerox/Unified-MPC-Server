@@ -5110,3 +5110,122 @@ export function recordHostDiagnosticsOperationTrace(options: RecordHostDiagnosti
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const PLANNING_OPERATION_TOOLS = new Map<string, string>([
+  ['route_intent', 'route_intent'],
+  ['recipe_list', 'recipe_list'],
+  ['recipe_catalog', 'recipe_catalog'],
+  ['recipe_describe', 'recipe_describe'],
+  ['recipe_run', 'recipe_run'],
+  ['dry_run', 'dry_run'],
+]);
+
+const PLANNING_ROUTES = new Set(['debug', 'test', 'review', 'frontend', 'release', 'workspace']);
+const PLANNING_DOMAINS = new Set(['desktop/mcp/logging', 'project/tests', 'git/code', 'browser/ui', 'git/release', 'workspace/code']);
+const PLANNING_CONFIDENCES = new Set(['high', 'medium']);
+const PLANNING_SELECTED_MODELS = new Set(['deterministic']);
+
+function addRecipeCatalogAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  const recipes = Array.isArray(result.recipes) ? result.recipes : undefined;
+  if (recipes === undefined) return;
+  attributes['planning.recipeCount'] = recipes.length;
+  let optionalCount = 0;
+  let stepCount = 0;
+  for (const recipe of recipes) {
+    if (!isRecord(recipe)) continue;
+    if (recipe.optional === true) optionalCount += 1;
+    if (Array.isArray(recipe.steps)) stepCount += recipe.steps.length;
+  }
+  attributes['planning.optionalRecipeCount'] = optionalCount;
+  attributes['planning.recipeStepCount'] = stepCount;
+}
+
+function addPlanningResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  if (operation === 'route_intent') {
+    putAllowedEnum(attributes, 'planning.route', result.route, PLANNING_ROUTES);
+    putAllowedEnum(attributes, 'planning.domain', result.domain, PLANNING_DOMAINS);
+    putAllowedEnum(attributes, 'planning.confidence', result.confidence, PLANNING_CONFIDENCES);
+    putAllowedEnum(attributes, 'planning.selectedModel', result.selectedModel, PLANNING_SELECTED_MODELS);
+    putArrayCount(attributes, 'planning.reasonCount', result.reasonCodes);
+    putBoolean(attributes, 'planning.policyUnchanged', result.authorizationUnchanged);
+    return;
+  }
+  if (operation === 'recipe_list' || operation === 'recipe_catalog') {
+    addRecipeCatalogAttributes(attributes, result);
+    return;
+  }
+  if (operation === 'recipe_describe') {
+    putArrayCount(attributes, 'planning.recipeStepCount', result.steps);
+    putBoolean(attributes, 'planning.recipeOptional', result.optional);
+    return;
+  }
+  putAllowedEnum(attributes, 'planning.route', result.route, PLANNING_ROUTES);
+  putArrayCount(attributes, 'planning.operationCount', result.operations);
+  putArrayCount(attributes, 'planning.permissionCount', result.permissions);
+  putBoolean(attributes, 'planning.sideEffectsStarted', result.sideEffectsStarted);
+  if (operation === 'recipe_run') {
+    putBoolean(attributes, 'planning.dryRun', result.dryRun);
+    return;
+  }
+  const sideEffects = isRecord(result.sideEffects) ? result.sideEffects : undefined;
+  if (sideEffects === undefined) return;
+  putArrayCount(attributes, 'planning.writeSideEffectCount', sideEffects.writes);
+  putArrayCount(attributes, 'planning.shellSideEffectCount', sideEffects.shell);
+  putArrayCount(attributes, 'planning.gitMutationSideEffectCount', sideEffects.gitMutations);
+  putArrayCount(attributes, 'planning.networkSideEffectCount', sideEffects.network);
+}
+
+/**
+ * Bounded deterministic routing, recipe and dry-run planning tool trace
+ * observation (#136).
+ *
+ * Covers `route_intent`, `recipe_list`, `recipe_catalog`, `recipe_describe`,
+ * `recipe_run` and `dry_run`. Records only allowlisted operation names,
+ * outcomes, closed route/domain/confidence/model enums, scalar counts and
+ * booleans. Prompts, recipe names/steps, operation names, permission strings,
+ * route reason codes, side-effect entries and errors never enter trace
+ * attributes. Projection failures are swallowed.
+ */
+export interface RecordPlanningOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordPlanningOperationTrace(options: RecordPlanningOperationTraceOptions): void {
+  const operation = PLANNING_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'planning.observation': 'tool_operation',
+    'planning.tool': options.toolName,
+    'planning.operation': operation,
+    'planning.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'planning.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'planning.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addPlanningResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

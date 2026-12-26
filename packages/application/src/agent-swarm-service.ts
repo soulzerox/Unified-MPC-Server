@@ -47,6 +47,7 @@ export interface AgentSwarmStartTrace {
 export interface AgentSwarmAdmissionTraceEvent {
   readonly trace: AgentSwarmStartTrace;
   readonly workspaceId: string;
+  readonly queuedWaitMs: number;
   readonly durationMs: number;
   readonly decision: ResourceAdmissionDecision;
 }
@@ -368,10 +369,13 @@ export class AgentSwarmService {
           live.admissionRejectionSignatures.set(task.id, signature);
         }
         if (live.trace !== undefined && shouldRecordAdmissionTrace) {
+          const createdAtMs = Date.parse(task.createdAt);
+          const queuedWaitMs = Number.isFinite(createdAtMs) ? Math.max(0, this.now().getTime() - createdAtMs) : 0;
           try {
             this.recordAdmissionTrace?.({
               trace: live.trace,
               workspaceId: launchSwarm.workspaceId,
+              queuedWaitMs,
               durationMs: Date.now() - admissionStarted,
               decision: admission,
             });

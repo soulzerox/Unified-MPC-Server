@@ -1245,6 +1245,7 @@ export interface RecordResourceAdmissionTraceOptions {
   readonly workspaceId?: string;
   readonly goalId?: string;
   readonly executionGeneration?: number;
+  readonly queuedWaitMs?: number;
   readonly durationMs: number;
   readonly decision: ResourceAdmissionDecision;
 }
@@ -1262,6 +1263,7 @@ export function recordResourceAdmissionTrace(options: RecordResourceAdmissionTra
     'resource.tool': safeToolName(options.toolName),
     'resource.outcome': decision.admitted ? 'admitted' : 'rejected',
   };
+  putNonNegativeInteger(attributes, 'resource.queuedWaitMs', options.queuedWaitMs);
   putNonNegativeInteger(attributes, 'resource.durationMs', options.durationMs);
   if (decision.admitted) {
     putAllowedEnum(attributes, 'resource.class', decision.lease.resourceClass, RESOURCE_ADMISSION_CLASSES);

@@ -1863,6 +1863,7 @@ describe('resource admission decision trace observations (#136)', () => {
       workspaceId: WORKSPACE_ID,
       goalId: 'goal-admitted',
       executionGeneration: 2,
+      queuedWaitMs: 25,
       durationMs: 12,
       decision: admittedDecision,
     });
@@ -1910,6 +1911,7 @@ describe('resource admission decision trace observations (#136)', () => {
         'resource.outcome': 'admitted',
         'resource.class': 'rag_indexing',
         'resource.cost': 8,
+        'resource.queuedWaitMs': 25,
         'resource.durationMs': 12,
         'resource.activeCost': 8,
         'resource.activeOperations': 1,

@@ -385,6 +385,8 @@ describe('AgentSwarmService', () => {
         decision: { admitted: true, lease: { resourceClass: 'delegated_agent', cost: 8, traceId } },
       });
       expect(admitted?.durationMs).toBeGreaterThanOrEqual(0);
+      expect(admitted?.queuedWaitMs).toBe(0);
+      expect(rejected?.queuedWaitMs).toBe(0);
       expect(rejected).toMatchObject({
         trace: { toolName: 'parallel_delegate', callId: 'call-delegate' },
         workspaceId: 'workspace-a',

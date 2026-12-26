@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -5378,6 +5378,378 @@ describe('bounded workspace query tool traces (#136)', () => {
     expect(entries.find((entry) => entry.attributes?.['workspaceQuery.tool'] === 'project_snapshot')?.attributes).toMatchObject({
       'workspaceQuery.operation': 'snapshot',
       'workspaceQuery.outcome': 'ok',
+    });
+  });
+});
+
+describe('bounded session recovery and verification tool traces (#136)', () => {
+  it('records allowlisted handoff, verification and resume metrics without raw content', () => {
+    const traceProjection = projection(32);
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+    ): void => {
+      recordSessionOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}-${traceProjection.size}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-id-should-not-leak',
+        executionGeneration: 4,
+        isError,
+        resultCode,
+        durationMs: 7,
+        result,
+      });
+    };
+
+    record('session_handoff', {
+      prompt: 'RAW_HANDOFF_PROMPT_SHOULD_NOT_LEAK',
+      tracker_path: 'RAW_TRACKER_PATH_SHOULD_NOT_LEAK',
+      tracker_excerpt: 'RAW_TRACKER_EXCERPT_SHOULD_NOT_LEAK',
+      changed_files: ['RAW_CHANGED_FILE_SHOULD_NOT_LEAK', 'RAW_CHANGED_FILE_TWO_SHOULD_NOT_LEAK'],
+      git_status: [{ path: 'RAW_STATUS_PATH_SHOULD_NOT_LEAK' }],
+      git_diff: {
+        unstaged: 'RAW_UNSTAGED_DIFF_SHOULD_NOT_LEAK',
+        staged: '',
+        truncated: true,
+      },
+      background_tasks: [{ task_id: 'RAW_TASK_ID_SHOULD_NOT_LEAK', state: 'running' }],
+      workspace_journal: {
+        workspaceId: 'RAW_JOURNAL_WORKSPACE_SHOULD_NOT_LEAK',
+        generatedAt: 'RAW_GENERATED_AT_SHOULD_NOT_LEAK',
+        cursor: 42,
+        truncated: true,
+        olderCursor: 7,
+        events: [
+          { sequence: 1, operationKind: 'tool', toolName: 'RAW_JOURNAL_TOOL_SHOULD_NOT_LEAK', summary: 'RAW_JOURNAL_SUMMARY_SHOULD_NOT_LEAK', open: true },
+          { sequence: 2, operationKind: 'tool', summary: 'RAW_SUPERSEDED_SUMMARY_SHOULD_NOT_LEAK', superseded: true },
+        ],
+        openReferences: { count: 3, latestSequence: 8 },
+      },
+    });
+    record('session_handoff', { workspace_journal: null });
+    record('session_handoff', {});
+    record('verify_incremental', {
+      cache: 'miss',
+      reuse: 'stale',
+      cache_key: 'RAW_CACHE_KEY_SHOULD_NOT_LEAK',
+      changed_files: ['RAW_VERIFY_CHANGED_FILE_SHOULD_NOT_LEAK'],
+      passed: true,
+      process_id: 'RAW_PROCESS_ID_SHOULD_NOT_LEAK',
+      state: 'exited',
+      command: {
+        executable: 'RAW_EXECUTABLE_SHOULD_NOT_LEAK',
+        args: ['RAW_ARGUMENT_SHOULD_NOT_LEAK'],
+        cwd: 'RAW_CWD_SHOULD_NOT_LEAK',
+      },
+      exit_code: 0,
+      logs: ['RAW_LOG_LINE_SHOULD_NOT_LEAK'],
+      logs_truncated: false,
+      verified_at: 'RAW_VERIFIED_AT_SHOULD_NOT_LEAK',
+    });
+    record('workspace_resume', {
+      workspaceId: 'RAW_RESUME_WORKSPACE_SHOULD_NOT_LEAK',
+      generatedAt: 'RAW_RESUME_GENERATED_AT_SHOULD_NOT_LEAK',
+      cursor: 9,
+      truncated: false,
+      olderCursor: null,
+      events: [
+        { sequence: 1, summary: 'RAW_RESUME_SUMMARY_SHOULD_NOT_LEAK', open: true },
+        { sequence: 2, summary: 'RAW_RESUME_SUPERSEDED_SHOULD_NOT_LEAK', superseded: true },
+      ],
+      openReferences: { count: 1, latestSequence: 2 },
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(5);
+    expect(entries[0]).toMatchObject({
+      context: {
+        traceId: TRACE_ID,
+        parentSpanId: PARENT_SPAN_ID,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-id-should-not-leak',
+        executionGeneration: 4,
+      },
+      attributes: {
+        'session.observation': 'tool_operation',
+        'session.tool': 'session_handoff',
+        'session.operation': 'handoff',
+        'session.outcome': 'ok',
+        'session.durationMs': 7,
+        'session.changedFiles': 2,
+        'session.gitStatusEntries': 1,
+        'session.gitUnstagedPresent': true,
+        'session.gitStagedPresent': false,
+        'session.gitDiffTruncated': true,
+        'session.backgroundTasks': 1,
+        'session.journalState': 'available',
+        'session.journalEvents': 2,
+        'session.journalOpenEvents': 1,
+        'session.journalSupersededEvents': 1,
+        'session.journalTruncated': true,
+        'session.journalOlderCursorPresent': true,
+        'session.journalOpenReferences': 3,
+      },
+    });
+    expect(entries[1]?.attributes).toMatchObject({
+      'session.tool': 'session_handoff',
+      'session.operation': 'handoff',
+      'session.journalState': 'unreadable',
+    });
+    expect(entries[2]?.attributes).toMatchObject({
+      'session.tool': 'session_handoff',
+      'session.operation': 'handoff',
+      'session.journalState': 'absent',
+    });
+    expect(entries[3]?.attributes).toMatchObject({
+      'session.tool': 'verify_incremental',
+      'session.operation': 'verify',
+      'session.outcome': 'ok',
+      'session.verifyCache': 'miss',
+      'session.verifyReuse': 'stale',
+      'session.verifyPassed': true,
+      'session.verifyProcessState': 'exited',
+      'session.verifyExitCode': 0,
+      'session.verifyLogEntries': 1,
+      'session.verifyLogsTruncated': false,
+      'session.changedFiles': 1,
+    });
+    expect(entries[4]?.attributes).toMatchObject({
+      'session.tool': 'workspace_resume',
+      'session.operation': 'resume',
+      'session.outcome': 'ok',
+      'session.resumeEvents': 2,
+      'session.resumeOpenEvents': 1,
+      'session.resumeSupersededEvents': 1,
+      'session.resumeTruncated': false,
+      'session.resumeOlderCursorPresent': false,
+      'session.resumeOpenReferences': 1,
+    });
+
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_HANDOFF_PROMPT_SHOULD_NOT_LEAK',
+      'RAW_TRACKER_PATH_SHOULD_NOT_LEAK',
+      'RAW_TRACKER_EXCERPT_SHOULD_NOT_LEAK',
+      'RAW_CHANGED_FILE_SHOULD_NOT_LEAK',
+      'RAW_CHANGED_FILE_TWO_SHOULD_NOT_LEAK',
+      'RAW_STATUS_PATH_SHOULD_NOT_LEAK',
+      'RAW_UNSTAGED_DIFF_SHOULD_NOT_LEAK',
+      'RAW_TASK_ID_SHOULD_NOT_LEAK',
+      'RAW_JOURNAL_WORKSPACE_SHOULD_NOT_LEAK',
+      'RAW_GENERATED_AT_SHOULD_NOT_LEAK',
+      'RAW_JOURNAL_TOOL_SHOULD_NOT_LEAK',
+      'RAW_JOURNAL_SUMMARY_SHOULD_NOT_LEAK',
+      'RAW_SUPERSEDED_SUMMARY_SHOULD_NOT_LEAK',
+      'RAW_CACHE_KEY_SHOULD_NOT_LEAK',
+      'RAW_VERIFY_CHANGED_FILE_SHOULD_NOT_LEAK',
+      'RAW_PROCESS_ID_SHOULD_NOT_LEAK',
+      'RAW_EXECUTABLE_SHOULD_NOT_LEAK',
+      'RAW_ARGUMENT_SHOULD_NOT_LEAK',
+      'RAW_CWD_SHOULD_NOT_LEAK',
+      'RAW_LOG_LINE_SHOULD_NOT_LEAK',
+      'RAW_VERIFIED_AT_SHOULD_NOT_LEAK',
+      'RAW_RESUME_WORKSPACE_SHOULD_NOT_LEAK',
+      'RAW_RESUME_GENERATED_AT_SHOULD_NOT_LEAK',
+      'RAW_RESUME_SUMMARY_SHOULD_NOT_LEAK',
+      'RAW_RESUME_SUPERSEDED_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('drops unsafe session enums, wrong result shapes and error payloads', () => {
+    const traceProjection = projection(32);
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+    ): void => {
+      recordSessionOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}-${traceProjection.size}`,
+        isError,
+        resultCode,
+        durationMs: 5,
+        result,
+      });
+    };
+
+    record('session_handoff', {
+      prompt: 'RAW_ERROR_HANDOFF_SHOULD_NOT_LEAK',
+      changed_files: 'RAW_CHANGED_FILES_SHOULD_NOT_LEAK',
+      git_status: 'RAW_GIT_STATUS_SHOULD_NOT_LEAK',
+      git_diff: { unstaged: 1, staged: 'RAW_STAGED_DIFF_SHOULD_NOT_LEAK', truncated: 'yes' },
+      background_tasks: 'RAW_BACKGROUND_TASKS_SHOULD_NOT_LEAK',
+      workspace_journal: 'RAW_JOURNAL_SHOULD_NOT_LEAK',
+    });
+    record('verify_incremental', {
+      cache: 'RAW_CACHE_ENUM_SHOULD_NOT_LEAK',
+      reuse: 'RAW_REUSE_ENUM_SHOULD_NOT_LEAK',
+      passed: 'RAW_PASSED_SHOULD_NOT_LEAK',
+      state: 'RAW_STATE_ENUM_SHOULD_NOT_LEAK',
+      exit_code: -1,
+      logs: 'RAW_LOGS_SHOULD_NOT_LEAK',
+      logs_truncated: 0,
+      changed_files: 'RAW_VERIFY_CHANGED_FILES_SHOULD_NOT_LEAK',
+      error: 'RAW_VERIFY_ERROR_SHOULD_NOT_LEAK',
+    });
+    record('workspace_resume', {
+      events: 'RAW_RESUME_EVENTS_SHOULD_NOT_LEAK',
+      truncated: 1,
+      olderCursor: 'RAW_OLDER_CURSOR_SHOULD_NOT_LEAK',
+      openReferences: 'RAW_OPEN_REFERENCES_SHOULD_NOT_LEAK',
+      error: 'RAW_RESUME_ERROR_SHOULD_NOT_LEAK',
+    });
+    record('verify_incremental', {
+      cache: 'hit',
+      passed: true,
+      error: 'RAW_ERROR_PAYLOAD_SHOULD_NOT_LEAK',
+    }, true, 'PROCESS_TIMEOUT');
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(4);
+    const unsafeHandoff = entries.find((entry) => entry.attributes?.['session.tool'] === 'session_handoff')?.attributes;
+    for (const key of [
+      'session.changedFiles',
+      'session.gitStatusEntries',
+      'session.gitUnstagedPresent',
+      'session.gitStagedPresent',
+      'session.gitDiffTruncated',
+      'session.backgroundTasks',
+      'session.journalState',
+    ]) expect(unsafeHandoff).not.toHaveProperty(key);
+    const unsafeVerify = entries.find((entry) => entry.attributes?.['session.tool'] === 'verify_incremental' && entry.attributes?.['session.outcome'] === 'ok')?.attributes;
+    for (const key of [
+      'session.verifyCache',
+      'session.verifyReuse',
+      'session.verifyPassed',
+      'session.verifyProcessState',
+      'session.verifyExitCode',
+      'session.verifyLogEntries',
+      'session.verifyLogsTruncated',
+      'session.changedFiles',
+    ]) expect(unsafeVerify).not.toHaveProperty(key);
+    const unsafeResume = entries.find((entry) => entry.attributes?.['session.tool'] === 'workspace_resume')?.attributes;
+    for (const key of [
+      'session.resumeEvents',
+      'session.resumeTruncated',
+      'session.resumeOlderCursorPresent',
+      'session.resumeOpenReferences',
+    ]) expect(unsafeResume).not.toHaveProperty(key);
+    const failed = entries.find((entry) => entry.attributes?.['session.outcome'] === 'error')?.attributes;
+    expect(failed).toMatchObject({
+      'session.tool': 'verify_incremental',
+      'session.resultCode': 'PROCESS_TIMEOUT',
+    });
+    expect(failed).not.toHaveProperty('session.verifyCache');
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_ERROR_HANDOFF_SHOULD_NOT_LEAK',
+      'RAW_CHANGED_FILES_SHOULD_NOT_LEAK',
+      'RAW_GIT_STATUS_SHOULD_NOT_LEAK',
+      'RAW_STAGED_DIFF_SHOULD_NOT_LEAK',
+      'RAW_BACKGROUND_TASKS_SHOULD_NOT_LEAK',
+      'RAW_JOURNAL_SHOULD_NOT_LEAK',
+      'RAW_CACHE_ENUM_SHOULD_NOT_LEAK',
+      'RAW_REUSE_ENUM_SHOULD_NOT_LEAK',
+      'RAW_PASSED_SHOULD_NOT_LEAK',
+      'RAW_STATE_ENUM_SHOULD_NOT_LEAK',
+      'RAW_LOGS_SHOULD_NOT_LEAK',
+      'RAW_VERIFY_CHANGED_FILES_SHOULD_NOT_LEAK',
+      'RAW_VERIFY_ERROR_SHOULD_NOT_LEAK',
+      'RAW_RESUME_EVENTS_SHOULD_NOT_LEAK',
+      'RAW_OLDER_CURSOR_SHOULD_NOT_LEAK',
+      'RAW_OPEN_REFERENCES_SHOULD_NOT_LEAK',
+      'RAW_RESUME_ERROR_SHOULD_NOT_LEAK',
+      'RAW_ERROR_PAYLOAD_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed traces, unknown session tools and swallows projection failures', () => {
+    const traceProjection = projection();
+    recordSessionOperationTrace({
+      projection: traceProjection,
+      toolName: 'session_handoff',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    recordSessionOperationTrace({
+      projection: traceProjection,
+      toolName: 'session_unknown',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unknown-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    expect(traceProjection.size).toBe(0);
+    expect(() => recordSessionOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'session_handoff',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    })).not.toThrow();
+  });
+
+  it('records session recovery traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'session-trace-test', clientName: 'session-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+
+    expect((await registry.invoke('workspace_resume', { workspaceId: WORKSPACE_ID }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('verify_incremental', { workspaceId: WORKSPACE_ID, userConfirmed: true }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('session_handoff', { workspaceId: WORKSPACE_ID }, traceContext)).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['session.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(3);
+    expect(entries.find((entry) => entry.attributes?.['session.tool'] === 'workspace_resume')?.attributes).toMatchObject({
+      'session.operation': 'resume',
+      'session.outcome': 'ok',
+      'session.resumeEvents': 0,
+      'session.resumeTruncated': false,
+      'session.resumeOpenReferences': 0,
+    });
+    expect(entries.find((entry) => entry.attributes?.['session.tool'] === 'verify_incremental')?.attributes).toMatchObject({
+      'session.operation': 'verify',
+      'session.outcome': 'ok',
+      'session.verifyCache': 'miss',
+      'session.verifyReuse': 'unknown',
+      'session.verifyPassed': true,
+      'session.verifyProcessState': 'exited',
+      'session.verifyExitCode': 0,
+    });
+    expect(entries.find((entry) => entry.attributes?.['session.tool'] === 'session_handoff')?.attributes).toMatchObject({
+      'session.operation': 'handoff',
+      'session.outcome': 'ok',
+      'session.changedFiles': 0,
+      'session.gitStatusEntries': 0,
+      'session.backgroundTasks': 0,
+      'session.journalState': 'available',
+      'session.journalEvents': 0,
     });
   });
 });

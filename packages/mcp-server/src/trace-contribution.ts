@@ -2042,6 +2042,154 @@ export function recordWorkspaceQueryOperationTrace(options: RecordWorkspaceQuery
   recordSafely(options.projection, context, attributes);
 }
 
+const SESSION_RECOVERY_OPERATION_TOOLS = new Map<string, string>([
+  ['session_handoff', 'handoff'],
+  ['verify_incremental', 'verify'],
+  ['workspace_resume', 'resume'],
+]);
+const VERIFY_CACHE_STATES = new Set(['hit', 'miss']);
+const VERIFY_REUSE_STATES = new Set(['fresh', 'stale', 'not_reusable', 'unknown']);
+
+/**
+ * Bounded session recovery and incremental verification tool trace observation (#136).
+ *
+ * Records only allowlisted operation names, outcomes, durations, scalar counts
+ * and booleans. Prompts, tracker excerpts, paths, diffs, changed-file names,
+ * cache keys, process ids/commands/errors, journal summaries, cursors and raw
+ * payloads never enter trace attributes. Projection failures are swallowed so
+ * tracing never blocks recovery or verification work.
+ */
+export interface RecordSessionOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function addSessionJournalAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  journal: unknown,
+): void {
+  if (journal === null) {
+    attributes['session.journalState'] = 'unreadable';
+    return;
+  }
+  if (!isRecord(journal)) return;
+  attributes['session.journalState'] = 'available';
+  if (Array.isArray(journal.events)) {
+    attributes['session.journalEvents'] = journal.events.length;
+    let openEvents = 0;
+    let supersededEvents = 0;
+    for (const event of journal.events) {
+      if (!isRecord(event)) continue;
+      if (event.open === true) openEvents += 1;
+      if (event.superseded === true) supersededEvents += 1;
+    }
+    attributes['session.journalOpenEvents'] = openEvents;
+    attributes['session.journalSupersededEvents'] = supersededEvents;
+  }
+  putBoolean(attributes, 'session.journalTruncated', journal.truncated);
+  if (journal.olderCursor === null) attributes['session.journalOlderCursorPresent'] = false;
+  else if (typeof journal.olderCursor === 'number' && Number.isSafeInteger(journal.olderCursor) && journal.olderCursor >= 0) {
+    attributes['session.journalOlderCursorPresent'] = true;
+  }
+  if (isRecord(journal.openReferences)) {
+    putNonNegativeInteger(attributes, 'session.journalOpenReferences', journal.openReferences.count);
+  }
+}
+
+function addSessionResumeAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  if (Array.isArray(result.events)) {
+    attributes['session.resumeEvents'] = result.events.length;
+    let openEvents = 0;
+    let supersededEvents = 0;
+    for (const event of result.events) {
+      if (!isRecord(event)) continue;
+      if (event.open === true) openEvents += 1;
+      if (event.superseded === true) supersededEvents += 1;
+    }
+    attributes['session.resumeOpenEvents'] = openEvents;
+    attributes['session.resumeSupersededEvents'] = supersededEvents;
+  }
+  putBoolean(attributes, 'session.resumeTruncated', result.truncated);
+  if (result.olderCursor === null) attributes['session.resumeOlderCursorPresent'] = false;
+  else if (typeof result.olderCursor === 'number' && Number.isSafeInteger(result.olderCursor) && result.olderCursor >= 0) {
+    attributes['session.resumeOlderCursorPresent'] = true;
+  }
+  if (isRecord(result.openReferences)) {
+    putNonNegativeInteger(attributes, 'session.resumeOpenReferences', result.openReferences.count);
+  }
+}
+
+function addSessionResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  if (operation === 'handoff') {
+    if (Array.isArray(result.changed_files)) attributes['session.changedFiles'] = result.changed_files.length;
+    if (Array.isArray(result.git_status)) attributes['session.gitStatusEntries'] = result.git_status.length;
+    if (isRecord(result.git_diff)) {
+      if (typeof result.git_diff.unstaged === 'string' && typeof result.git_diff.staged === 'string') {
+        attributes['session.gitUnstagedPresent'] = result.git_diff.unstaged.length > 0;
+        attributes['session.gitStagedPresent'] = result.git_diff.staged.length > 0;
+      }
+      putBoolean(attributes, 'session.gitDiffTruncated', result.git_diff.truncated);
+    }
+    if (Array.isArray(result.background_tasks)) {
+      attributes['session.backgroundTasks'] = result.background_tasks.length;
+    }
+    if ('workspace_journal' in result) addSessionJournalAttributes(attributes, result.workspace_journal);
+    else attributes['session.journalState'] = 'absent';
+    return;
+  }
+  if (operation === 'verify') {
+    putAllowedEnum(attributes, 'session.verifyCache', result.cache, VERIFY_CACHE_STATES);
+    putAllowedEnum(attributes, 'session.verifyReuse', result.reuse, VERIFY_REUSE_STATES);
+    putBoolean(attributes, 'session.verifyPassed', result.passed);
+    putAllowedEnum(attributes, 'session.verifyProcessState', result.state, PROCESS_STATES);
+    putNonNegativeInteger(attributes, 'session.verifyExitCode', result.exit_code);
+    if (Array.isArray(result.logs)) attributes['session.verifyLogEntries'] = result.logs.length;
+    putBoolean(attributes, 'session.verifyLogsTruncated', result.logs_truncated);
+    if (Array.isArray(result.changed_files)) attributes['session.changedFiles'] = result.changed_files.length;
+    return;
+  }
+  addSessionResumeAttributes(attributes, result);
+}
+
+export function recordSessionOperationTrace(options: RecordSessionOperationTraceOptions): void {
+  const operation = SESSION_RECOVERY_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'session.observation': 'tool_operation',
+    'session.tool': options.toolName,
+    'session.operation': operation,
+    'session.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'session.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'session.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addSessionResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}
+
 const RAG_INDEX_OPERATION_TOOLS = new Map<string, string>([
   ['rag_code_index', 'code_index'],
   ['rag_index_status', 'index_status'],

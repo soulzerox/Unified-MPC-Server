@@ -32,12 +32,16 @@ function managed(codexTaskId: string, state: ManagedProcess['state'] = 'running'
   };
 }
 
-async function fixture(codex: AgentSwarmCodexPort, options: AgentSwarmServiceOptions = {}): Promise<{ database: SqliteDatabase; repository: SqliteAgentSwarmRepository; service: AgentSwarmService }> {
+async function fixture(
+  codex: AgentSwarmCodexPort,
+  options: AgentSwarmServiceOptions = {},
+  now: () => Date = () => new Date('2026-08-31T00:00:00.000Z'),
+): Promise<{ database: SqliteDatabase; repository: SqliteAgentSwarmRepository; service: AgentSwarmService }> {
   const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-agent-swarm-service-'));
   temporaryRoots.push(root);
   const database = new SqliteDatabase(path.join(root, 'state.sqlite'));
   const repository = new SqliteAgentSwarmRepository(database);
-  const service = new AgentSwarmService(repository, codex, () => new Date('2026-08-31T00:00:00.000Z'), () => '11111111-1111-4111-8111-111111111111', options);
+  const service = new AgentSwarmService(repository, codex, now, () => '11111111-1111-4111-8111-111111111111', options);
   return { database, repository, service };
 }
 
@@ -394,6 +398,56 @@ describe('AgentSwarmService', () => {
       });
     } finally {
       // Let the abort-aware monitor observe cancellation and exit before closing SQLite.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      database.close();
+    }
+  });
+
+  it('reports queued wait until a delegated task is admitted after wait', async () => {
+    const resourceAdmissionController = new ResourceAdmissionController({
+      globalCost: 16,
+      workspaceCost: 8,
+      sessionCost: 8,
+      maxOperations: 4,
+      resourceClassCost: { delegated_agent: 16 },
+    });
+    let nowMs = Date.parse('2026-08-31T00:00:00.000Z');
+    let firstTerminal = false;
+    let sequence = 0;
+    const codex: AgentSwarmCodexPort = {
+      run: async () => {
+        sequence += 1;
+        return ok({ codexTaskId: `codex-${sequence}`, processId: `process-${sequence}` });
+      },
+      taskStatus: async (_actor, _workspaceId, codexTaskId) => ok(managed(codexTaskId, codexTaskId === 'codex-1' && firstTerminal ? 'exited' : 'running')),
+      taskLogs: async () => ok({ entries: [], truncated: false, nextSequence: 0 }),
+      stop: async () => ok(undefined),
+    };
+    const events: AgentSwarmAdmissionTraceEvent[] = [];
+    const { database, service } = await fixture(codex, {
+      resourceAdmissionController,
+      recordAdmissionTrace: (event) => events.push(event),
+    }, () => new Date(nowMs));
+    try {
+      const started = await service.start(actor, startRequest([
+        { id: 'first', prompt: 'first task' },
+        { id: 'second', prompt: 'second task' },
+      ], 2), undefined, authorization, {
+        toolName: 'parallel_delegate',
+        traceContext: { traceId: 'd'.repeat(32) },
+        callId: 'call-queued-wait',
+      });
+      expect(started.ok).toBe(true);
+      if (!started.ok) return;
+      expect(events.filter((event) => event.decision.admitted)).toHaveLength(1);
+      expect(events.find((event) => event.decision.admitted)?.queuedWaitMs).toBe(0);
+
+      nowMs += 750;
+      firstTerminal = true;
+      await vi.waitFor(() => expect(events.filter((event) => event.decision.admitted)).toHaveLength(2));
+      expect(events.filter((event) => event.decision.admitted).at(-1)?.queuedWaitMs).toBe(750);
+      await service.cancel(actor, 'workspace-a', started.value.swarmId, authorization);
+    } finally {
       await new Promise((resolve) => setTimeout(resolve, 300));
       database.close();
     }

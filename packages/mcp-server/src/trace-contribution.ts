@@ -1174,6 +1174,184 @@ export function recordAgentSwarmOperationTrace(options: RecordAgentSwarmOperatio
   recordSafely(options.projection, context, attributes);
 }
 
+const RAG_INDEX_OPERATION_TOOLS = new Map<string, string>([
+  ['rag_code_index', 'code_index'],
+  ['rag_index_status', 'index_status'],
+  ['rag_index_job_list', 'index_job_list'],
+  ['rag_cancel_index', 'cancel_index'],
+  ['rag_adopt_legacy_index', 'adopt_legacy_index'],
+  ['rag_memory_reconcile', 'memory_reconcile'],
+  ['rag_code_reconcile', 'code_reconcile'],
+]);
+const RAG_INDEX_STATUSES = new Set([
+  'queued',
+  'running',
+  'cancelling',
+  'cancelled',
+  'complete',
+  'completed',
+  'done',
+  'failed',
+  'error',
+  'interrupted',
+  'dry_run',
+  'indexed',
+  'degraded',
+  'partial',
+  'skipped',
+  'ok',
+]);
+const RAG_JOB_STATUSES = new Set(['running', 'cancelling', 'cancelled', 'completed', 'failed', 'interrupted']);
+const RAG_VECTOR_COVERAGE = new Set(['none', 'partial', 'full']);
+
+/**
+ * Bounded Thai-RAG index lifecycle tool trace observation (#136).
+ *
+ * Records only allowlisted operation names, outcomes, provider job states,
+ * booleans and scalar counters. Queries, content, paths, job/workspace ids,
+ * warnings, error text, provider payloads and raw result fields never enter
+ * trace attributes. Projection failures are swallowed so tracing never blocks
+ * RAG work.
+ */
+export interface RecordRagIndexOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function normalizeRagTracePayload(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  if (isRecord(value.structuredContent)) return value.structuredContent;
+  if (!Array.isArray(value.content)) return value;
+  const first = value.content[0];
+  if (!isRecord(first) || typeof first.text !== 'string') return value;
+  try {
+    const parsed: unknown = JSON.parse(first.text);
+    return isRecord(parsed) ? parsed : value;
+  } catch {
+    return value;
+  }
+}
+
+function ragNestedField(value: unknown, keys: readonly string[], depth: number): unknown {
+  if (!isRecord(value) || depth > 5) return undefined;
+  if (isRecord(value.data)) {
+    const nested = ragNestedField(value.data, keys, depth + 1);
+    if (nested !== undefined) return nested;
+  }
+  if (isRecord(value.structuredContent)) {
+    const nested = ragNestedField(value.structuredContent, keys, depth + 1);
+    if (nested !== undefined) return nested;
+  }
+  for (const key of keys) {
+    if (Object.hasOwn(value, key)) return value[key];
+  }
+  if (isRecord(value.result)) return ragNestedField(value.result, keys, depth + 1);
+  return undefined;
+}
+
+function ragResultField(result: unknown, ...keys: readonly string[]): unknown {
+  return ragNestedField(normalizeRagTracePayload(result), keys, 0);
+}
+
+function addRagIndexResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: unknown,
+  operation: string,
+): void {
+  if (!isRecord(normalizeRagTracePayload(result))) return;
+  putAllowedEnum(attributes, 'rag.status', ragResultField(result, 'status'), RAG_INDEX_STATUSES);
+  if (operation === 'index_job_list') {
+    const listedJobs = ragResultField(result, 'jobs');
+    const jobs = Array.isArray(listedJobs) ? listedJobs : [];
+    const counts: Record<string, number> = {
+      running: 0,
+      cancelling: 0,
+      cancelled: 0,
+      completed: 0,
+      failed: 0,
+      interrupted: 0,
+    };
+    for (const job of jobs) {
+      if (!isRecord(job) || typeof job.status !== 'string' || !RAG_JOB_STATUSES.has(job.status)) continue;
+      counts[job.status] = (counts[job.status] ?? 0) + 1;
+    }
+    attributes['rag.jobs'] = jobs.length;
+    attributes['rag.runningJobs'] = counts.running ?? 0;
+    attributes['rag.cancellingJobs'] = counts.cancelling ?? 0;
+    attributes['rag.cancelledJobs'] = counts.cancelled ?? 0;
+    attributes['rag.completedJobs'] = counts.completed ?? 0;
+    attributes['rag.failedJobs'] = counts.failed ?? 0;
+    attributes['rag.interruptedJobs'] = counts.interrupted ?? 0;
+    putNonNegativeInteger(attributes, 'rag.returned', ragResultField(result, 'returned') ?? jobs.length);
+    putNonNegativeInteger(attributes, 'rag.totalRowCount', ragResultField(result, 'totalRowCount', 'total_row_count'));
+    putNonNegativeInteger(attributes, 'rag.matchingRowCount', ragResultField(result, 'matchingRowCount', 'matching_row_count'));
+    putNonNegativeInteger(attributes, 'rag.legacyRowCount', ragResultField(result, 'legacyRowCount', 'legacy_row_count'));
+    return;
+  }
+  putAllowedEnum(attributes, 'rag.vectorCoverage', ragResultField(result, 'vector_coverage', 'vectorCoverage'), RAG_VECTOR_COVERAGE);
+  putNonNegativeInteger(attributes, 'rag.indexed', ragResultField(result, 'indexed'));
+  putNonNegativeInteger(attributes, 'rag.skipped', ragResultField(result, 'skipped'));
+  putNonNegativeInteger(attributes, 'rag.unchanged', ragResultField(result, 'unchanged'));
+  putNonNegativeInteger(attributes, 'rag.policySkipped', ragResultField(result, 'policy_skipped', 'policySkipped'));
+  putNonNegativeInteger(attributes, 'rag.embedFallbacks', ragResultField(result, 'embed_fallbacks', 'embedFallbacks'));
+  putNonNegativeInteger(attributes, 'rag.indexedFiles', ragResultField(result, 'indexed_files', 'indexedFiles'));
+  putNonNegativeInteger(attributes, 'rag.totalFiles', ragResultField(result, 'total_files', 'totalFiles'));
+  putNonNegativeInteger(attributes, 'rag.removed', ragResultField(result, 'removed'));
+  putArrayCount(attributes, 'rag.wouldIndex', ragResultField(result, 'would_index', 'wouldIndex'));
+  putArrayCount(attributes, 'rag.wouldDelete', ragResultField(result, 'would_delete', 'wouldDelete'));
+  putArrayCount(attributes, 'rag.stalePaths', ragResultField(result, 'stale_paths', 'stalePaths'));
+  putArrayCount(attributes, 'rag.warnings', ragResultField(result, 'warnings'));
+  const errors = ragResultField(result, 'errors');
+  if (isRecord(errors)) attributes['rag.errorPaths'] = Object.keys(errors).length;
+  putBoolean(attributes, 'rag.cancelled', ragResultField(result, 'cancelled'));
+  putBoolean(attributes, 'rag.cancellationRequested', ragResultField(result, 'cancellation_requested', 'cancellationRequested'));
+  putBoolean(attributes, 'rag.cancellationCompleted', ragResultField(result, 'cancellation_completed', 'cancellationCompleted'));
+  putBoolean(attributes, 'rag.dryRun', ragResultField(result, 'dry_run', 'dryRun'));
+  putBoolean(attributes, 'rag.force', ragResultField(result, 'force'));
+  putBoolean(attributes, 'rag.trialTruncated', ragResultField(result, 'trial_truncated', 'trialTruncated'));
+  putBoolean(attributes, 'rag.scoped', ragResultField(result, 'scoped'));
+  putBoolean(attributes, 'rag.lexicalOnly', ragResultField(result, 'lexical_only', 'lexicalOnly'));
+  const reconciliation = ragResultField(result, 'reconciliation');
+  putBoolean(
+    attributes,
+    'rag.reusedActiveGeneration',
+    isRecord(reconciliation)
+      ? ragResultField(reconciliation, 'reused_active_generation', 'reusedActiveGeneration')
+      : undefined,
+  );
+  putFiniteNumber(attributes, 'rag.providerDurationSeconds', ragResultField(result, 'duration_s', 'durationS'));
+}
+
+export function recordRagIndexOperationTrace(options: RecordRagIndexOperationTraceOptions): void {
+  const operation = RAG_INDEX_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'rag.observation': 'tool_operation',
+    'rag.tool': options.toolName,
+    'rag.operation': operation,
+    'rag.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'rag.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'rag.durationMs', options.durationMs);
+  if (!options.isError) addRagIndexResultAttributes(attributes, options.result, operation);
+  recordSafely(options.projection, context, attributes);
+}
+
 const SHELL_ADMISSION_CLASSES = new Set(['rag_indexing', 'verification_heavy']);
 const SHELL_ADMISSION_STATES = new Set([
   'queued',

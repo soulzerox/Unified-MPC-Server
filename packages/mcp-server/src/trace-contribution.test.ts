@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -3817,6 +3817,423 @@ describe('bounded context broker lifecycle tool traces (#136)', () => {
       'RAW_LEASE_ID_SHOULD_NOT_LEAK',
       'RAW_OWNER_ID_SHOULD_NOT_LEAK',
       'RAW_PROJECT_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+});
+
+describe('bounded merge and review flow tool traces (#136)', () => {
+  it('records bounded policy, verification, merge and reconciliation metrics without raw fields or ids', () => {
+    const traceProjection = projection(32);
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+    ): void => {
+      recordMergeOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}-${traceProjection.size}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-merge',
+        executionGeneration: 2,
+        isError,
+        resultCode,
+        durationMs: 12,
+        result,
+      });
+    };
+
+    record('merge_policy_get', {
+      configured: true,
+      policy: {
+        repository: 'RAW_REPOSITORY_SHOULD_NOT_LEAK',
+        defaultBranch: 'RAW_BRANCH_SHOULD_NOT_LEAK',
+        verificationMode: 'local_exact_head',
+        mergeMethod: 'squash',
+        requiredGates: [{ name: 'RAW_GATE_NAME_SHOULD_NOT_LEAK', source: 'local_command', command: { executable: 'RAW_COMMAND_SHOULD_NOT_LEAK' } }],
+        reviewPolicy: { required: true, acceptedOutcomes: ['clean_llm_review'] },
+      },
+    });
+    record('merge_verification_run', {
+      status: 'completed',
+      receiptRef: 'RAW_RECEIPT_REF_SHOULD_NOT_LEAK',
+      receipt: {
+        repository: 'RAW_REPOSITORY_SHOULD_NOT_LEAK',
+        pullRequest: 987654,
+        headSha: 'RAW_RECEIPT_HEAD_SHOULD_NOT_LEAK',
+        verificationMode: 'hybrid',
+        gates: [
+          { name: 'RAW_GATE_NAME_SHOULD_NOT_LEAK', source: 'local_command', outcome: 'passed', evidence: 'RAW_GATE_EVIDENCE_SHOULD_NOT_LEAK' },
+          { name: 'RAW_SECOND_GATE_SHOULD_NOT_LEAK', source: 'github_check', outcome: 'failed', evidence: 'RAW_FAILED_EVIDENCE_SHOULD_NOT_LEAK' },
+          { name: 'RAW_THIRD_GATE_SHOULD_NOT_LEAK', source: 'github_check', outcome: 'unavailable' },
+        ],
+        review: { outcome: 'clean_llm_review', headSha: 'RAW_REVIEW_HEAD_SHOULD_NOT_LEAK', evidence: 'RAW_REVIEW_EVIDENCE_SHOULD_NOT_LEAK' },
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+      decision: {
+        status: 'MERGE_BLOCKED',
+        blockers: [{ code: 'RAW_BLOCKER_CODE_SHOULD_NOT_LEAK', gate: 'RAW_BLOCKER_GATE_SHOULD_NOT_LEAK', expected: 'RAW_EXPECTED_SHOULD_NOT_LEAK' }],
+      },
+      sequence: 7,
+    });
+    record('merge_verification_run', {
+      status: 'queued',
+      attemptId: 'RAW_ATTEMPT_ID_SHOULD_NOT_LEAK',
+      repository: 'RAW_REPOSITORY_SHOULD_NOT_LEAK',
+      pullRequest: 987654,
+      headSha: 'RAW_HEAD_SHA_SHOULD_NOT_LEAK',
+      reason: 'RAW_REASON_SHOULD_NOT_LEAK',
+      retryable: true,
+      requestedCost: 12.5,
+      detail: 'RAW_DETAIL_SHOULD_NOT_LEAK',
+    });
+    record('merge_verification_status', {
+      repository: 'RAW_REPOSITORY_SHOULD_NOT_LEAK',
+      pullRequest: 987654,
+      headSha: 'RAW_HEAD_SHA_SHOULD_NOT_LEAK',
+      attempts: [
+        { attemptId: 'RAW_ATTEMPT_1_SHOULD_NOT_LEAK', headSha: 'RAW_HEAD_SHA_SHOULD_NOT_LEAK', status: 'queued', startedAt: '2026-01-01T00:00:00.000Z', heartbeatAt: '2026-01-01T00:00:00.000Z', detail: 'RAW_ATTEMPT_DETAIL_SHOULD_NOT_LEAK' },
+        { attemptId: 'RAW_ATTEMPT_2_SHOULD_NOT_LEAK', status: 'running' },
+        { attemptId: 'RAW_ATTEMPT_3_SHOULD_NOT_LEAK', status: 'completed' },
+        { attemptId: 'RAW_ATTEMPT_4_SHOULD_NOT_LEAK', status: 'failed' },
+        { attemptId: 'RAW_ATTEMPT_5_SHOULD_NOT_LEAK', status: 'interrupted' },
+        { attemptId: 'RAW_ATTEMPT_6_SHOULD_NOT_LEAK', status: 'RAW_STATUS_SHOULD_NOT_LEAK' },
+      ],
+      receipts: [{ receiptRef: 'RAW_STATUS_RECEIPT_SHOULD_NOT_LEAK', sequence: 1, headSha: 'RAW_HEAD_SHA_SHOULD_NOT_LEAK' }],
+      latestReceiptRef: 'RAW_LATEST_RECEIPT_SHOULD_NOT_LEAK',
+      decision: { status: 'MERGE_ALLOWED', blockers: [] },
+    });
+    record('guarded_pr_merge', {
+      status: 'blocked',
+      receiptRef: 'RAW_GUARDED_RECEIPT_SHOULD_NOT_LEAK',
+      decision: {
+        status: 'MERGE_BLOCKED',
+        blockers: [{ code: 'RAW_GUARDED_BLOCKER_SHOULD_NOT_LEAK', gate: 'RAW_GUARDED_GATE_SHOULD_NOT_LEAK' }],
+      },
+    });
+    record('guarded_pr_merge', {
+      status: 'inspect_required',
+      reason: 'subject_mismatch',
+      receiptRef: 'RAW_INSPECT_RECEIPT_SHOULD_NOT_LEAK',
+      detail: 'RAW_INSPECT_DETAIL_SHOULD_NOT_LEAK',
+    });
+    record('merge_reconcile', {
+      status: 'policy_breach',
+      reason: 'RAW_TOP_REASON_SHOULD_NOT_LEAK',
+      record: {
+        reconciliationRef: 'RAW_RECONCILIATION_REF_SHOULD_NOT_LEAK',
+        receiptRef: 'RAW_RECONCILE_RECEIPT_REF_SHOULD_NOT_LEAK',
+        receipt: { repository: 'RAW_REPOSITORY_SHOULD_NOT_LEAK', headSha: 'RAW_HEAD_SHA_SHOULD_NOT_LEAK' },
+        policy: { repository: 'RAW_REPOSITORY_SHOULD_NOT_LEAK' },
+        observation: {
+          repository: 'RAW_REPOSITORY_SHOULD_NOT_LEAK',
+          pullRequest: 987654,
+          headSha: 'RAW_HEAD_SHA_SHOULD_NOT_LEAK',
+          merged: true,
+          mergeSha: 'RAW_MERGE_SHA_SHOULD_NOT_LEAK',
+          observedAt: '2026-01-01T00:00:00.000Z',
+        },
+        decision: {
+          status: 'POLICY_BREACH',
+          reason: 'verification_policy_breach',
+          action: 'surface_policy_breach',
+          expectedMergeMethod: 'merge',
+          observedMergeMethod: 'squash',
+          mergeSha: 'RAW_MERGE_SHA_SHOULD_NOT_LEAK',
+          blockers: [{ code: 'RAW_RECONCILE_BLOCKER_SHOULD_NOT_LEAK', expected: 'RAW_EXPECTED_SHOULD_NOT_LEAK' }],
+        },
+      },
+    });
+    record('merge_reconcile', {
+      status: 'inspect_required',
+      reason: 'receipt_store_error',
+      receiptRef: 'RAW_TOP_INSPECT_RECEIPT_SHOULD_NOT_LEAK',
+    });
+    record('guarded_pr_merge', {
+      error: 'RAW_ERROR_SHOULD_NOT_LEAK',
+      detail: 'RAW_ERROR_DETAIL_SHOULD_NOT_LEAK',
+    }, true, 'PERMISSION_DENIED');
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(9);
+    expect(entries.find((entry) => entry.attributes?.['merge.operation'] === 'policy_get')?.attributes).toMatchObject({
+      'merge.observation': 'tool_operation',
+      'merge.tool': 'merge_policy_get',
+      'merge.outcome': 'ok',
+      'merge.durationMs': 12,
+      'merge.configured': true,
+      'merge.verificationMode': 'local_exact_head',
+      'merge.mergeMethod': 'squash',
+      'merge.requiredGates': 1,
+      'merge.reviewRequired': true,
+    });
+    expect(entries.find((entry) => entry.attributes?.['merge.operation'] === 'verification_run' && entry.attributes?.['merge.runStatus'] === 'completed')?.attributes).toMatchObject({
+      'merge.runStatus': 'completed',
+      'merge.sequence': 7,
+      'merge.hasReceipt': true,
+      'merge.verificationMode': 'hybrid',
+      'merge.gates': 3,
+      'merge.passedGates': 1,
+      'merge.failedGates': 1,
+      'merge.unavailableGates': 1,
+      'merge.reviewOutcome': 'clean_llm_review',
+      'merge.decisionStatus': 'MERGE_BLOCKED',
+      'merge.blockers': 1,
+    });
+    expect(entries.find((entry) => entry.attributes?.['merge.operation'] === 'verification_run' && entry.attributes?.['merge.runStatus'] === 'queued')?.attributes).toMatchObject({
+      'merge.runStatus': 'queued',
+      'merge.retryable': true,
+      'merge.requestedCost': 12.5,
+    });
+    expect(entries.find((entry) => entry.attributes?.['merge.operation'] === 'verification_status')?.attributes).toMatchObject({
+      'merge.attempts': 6,
+      'merge.queuedAttempts': 1,
+      'merge.runningAttempts': 1,
+      'merge.completedAttempts': 1,
+      'merge.failedAttempts': 1,
+      'merge.interruptedAttempts': 1,
+      'merge.receipts': 1,
+      'merge.latestReceiptPresent': true,
+      'merge.decisionStatus': 'MERGE_ALLOWED',
+      'merge.blockers': 0,
+    });
+    expect(entries.find((entry) => entry.attributes?.['merge.operation'] === 'guarded_merge' && entry.attributes?.['merge.guardedStatus'] === 'blocked')?.attributes).toMatchObject({
+      'merge.guardedStatus': 'blocked',
+      'merge.decisionStatus': 'MERGE_BLOCKED',
+      'merge.blockers': 1,
+    });
+    expect(entries.find((entry) => entry.attributes?.['merge.operation'] === 'guarded_merge' && entry.attributes?.['merge.guardedStatus'] === 'inspect_required')?.attributes).toMatchObject({
+      'merge.guardedStatus': 'inspect_required',
+      'merge.inspectReason': 'subject_mismatch',
+    });
+    expect(entries.find((entry) => entry.attributes?.['merge.operation'] === 'reconcile' && entry.attributes?.['merge.reconcileStatus'] === 'policy_breach')?.attributes).toMatchObject({
+      'merge.reconcileStatus': 'policy_breach',
+      'merge.hasReceipt': true,
+      'merge.observedMerged': true,
+      'merge.decisionStatus': 'POLICY_BREACH',
+      'merge.reconcileReason': 'verification_policy_breach',
+      'merge.reconcileAction': 'surface_policy_breach',
+      'merge.blockers': 1,
+      'merge.expectedMergeMethod': 'merge',
+      'merge.observedMergeMethod': 'squash',
+    });
+    expect(entries.find((entry) => entry.attributes?.['merge.operation'] === 'reconcile' && entry.attributes?.['merge.reconcileStatus'] === 'inspect_required')?.attributes).toMatchObject({
+      'merge.reconcileStatus': 'inspect_required',
+      'merge.reconcileReason': 'receipt_store_error',
+    });
+    expect(entries.find((entry) => entry.attributes?.['merge.outcome'] === 'error')?.attributes).toMatchObject({
+      'merge.tool': 'guarded_pr_merge',
+      'merge.operation': 'guarded_merge',
+      'merge.outcome': 'error',
+      'merge.resultCode': 'PERMISSION_DENIED',
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_REPOSITORY_SHOULD_NOT_LEAK',
+      'RAW_BRANCH_SHOULD_NOT_LEAK',
+      'RAW_GATE_NAME_SHOULD_NOT_LEAK',
+      'RAW_COMMAND_SHOULD_NOT_LEAK',
+      'RAW_RECEIPT_REF_SHOULD_NOT_LEAK',
+      'RAW_RECEIPT_HEAD_SHOULD_NOT_LEAK',
+      'RAW_GATE_EVIDENCE_SHOULD_NOT_LEAK',
+      'RAW_SECOND_GATE_SHOULD_NOT_LEAK',
+      'RAW_FAILED_EVIDENCE_SHOULD_NOT_LEAK',
+      'RAW_THIRD_GATE_SHOULD_NOT_LEAK',
+      'RAW_REVIEW_HEAD_SHOULD_NOT_LEAK',
+      'RAW_REVIEW_EVIDENCE_SHOULD_NOT_LEAK',
+      'RAW_BLOCKER_CODE_SHOULD_NOT_LEAK',
+      'RAW_BLOCKER_GATE_SHOULD_NOT_LEAK',
+      'RAW_EXPECTED_SHOULD_NOT_LEAK',
+      'RAW_ATTEMPT_ID_SHOULD_NOT_LEAK',
+      'RAW_HEAD_SHA_SHOULD_NOT_LEAK',
+      'RAW_REASON_SHOULD_NOT_LEAK',
+      'RAW_DETAIL_SHOULD_NOT_LEAK',
+      'RAW_ATTEMPT_1_SHOULD_NOT_LEAK',
+      'RAW_ATTEMPT_DETAIL_SHOULD_NOT_LEAK',
+      'RAW_ATTEMPT_2_SHOULD_NOT_LEAK',
+      'RAW_ATTEMPT_3_SHOULD_NOT_LEAK',
+      'RAW_ATTEMPT_4_SHOULD_NOT_LEAK',
+      'RAW_ATTEMPT_5_SHOULD_NOT_LEAK',
+      'RAW_ATTEMPT_6_SHOULD_NOT_LEAK',
+      'RAW_STATUS_SHOULD_NOT_LEAK',
+      'RAW_STATUS_RECEIPT_SHOULD_NOT_LEAK',
+      'RAW_LATEST_RECEIPT_SHOULD_NOT_LEAK',
+      'RAW_GUARDED_RECEIPT_SHOULD_NOT_LEAK',
+      'RAW_GUARDED_BLOCKER_SHOULD_NOT_LEAK',
+      'RAW_GUARDED_GATE_SHOULD_NOT_LEAK',
+      'RAW_INSPECT_RECEIPT_SHOULD_NOT_LEAK',
+      'RAW_INSPECT_DETAIL_SHOULD_NOT_LEAK',
+      'RAW_TOP_REASON_SHOULD_NOT_LEAK',
+      'RAW_RECONCILIATION_REF_SHOULD_NOT_LEAK',
+      'RAW_RECONCILE_RECEIPT_REF_SHOULD_NOT_LEAK',
+      'RAW_MERGE_SHA_SHOULD_NOT_LEAK',
+      'RAW_RECONCILE_BLOCKER_SHOULD_NOT_LEAK',
+      'RAW_TOP_INSPECT_RECEIPT_SHOULD_NOT_LEAK',
+      'RAW_ERROR_SHOULD_NOT_LEAK',
+      'RAW_ERROR_DETAIL_SHOULD_NOT_LEAK',
+      '987654',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed traces, unknown merge tools and swallows projection failures', () => {
+    const traceProjection = projection();
+    recordMergeOperationTrace({
+      projection: traceProjection,
+      toolName: 'merge_policy_get',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordMergeOperationTrace({
+      projection: traceProjection,
+      toolName: 'merge_policy_set',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unknown-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordMergeOperationTrace({
+      projection: traceProjection,
+      toolName: 'merge_policy_get',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unsafe-enums',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        configured: true,
+        policy: {
+          verificationMode: 'RAW_MODE_SHOULD_NOT_LEAK',
+          mergeMethod: 'RAW_METHOD_SHOULD_NOT_LEAK',
+          requiredGates: 'RAW_GATES_SHOULD_NOT_LEAK',
+          reviewPolicy: { required: 'RAW_REQUIRED_SHOULD_NOT_LEAK' },
+        },
+      },
+    });
+    const [entry] = traceProjection.byTraceId(TRACE_ID);
+    expect(entry?.attributes).not.toHaveProperty('merge.verificationMode');
+    expect(entry?.attributes).not.toHaveProperty('merge.mergeMethod');
+    expect(entry?.attributes).not.toHaveProperty('merge.requiredGates');
+    expect(entry?.attributes).not.toHaveProperty('merge.reviewRequired');
+    const serialized = JSON.stringify(entry);
+    expect(serialized).not.toContain('RAW_MODE_SHOULD_NOT_LEAK');
+    expect(serialized).not.toContain('RAW_METHOD_SHOULD_NOT_LEAK');
+    expect(serialized).not.toContain('RAW_GATES_SHOULD_NOT_LEAK');
+    expect(serialized).not.toContain('RAW_REQUIRED_SHOULD_NOT_LEAK');
+
+    expect(() => recordMergeOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'merge_policy_get',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    })).not.toThrow();
+  });
+
+  it('records merge and review flow traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'merge-trace-test', clientName: 'merge-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const repository = 'RAW_REPOSITORY_SHOULD_NOT_LEAK/repo';
+    const headSha = 'a'.repeat(40);
+    const pullRequest = 987654;
+
+    expect((await registry.invoke('merge_policy_get', { repository }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('merge_verification_run', {
+      repository,
+      pullRequest,
+      review: { outcome: 'missing' },
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('merge_verification_status', {
+      repository,
+      pullRequest,
+      headSha,
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('guarded_pr_merge', {
+      repository,
+      pullRequest,
+      headSha,
+      baseBranch: 'main',
+      receiptRef: 'RAW_RECEIPT_REF_SHOULD_NOT_LEAK',
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('merge_reconcile', {
+      repository,
+      pullRequest,
+      expectedMergeMethod: 'merge',
+      receiptRef: 'RAW_RECEIPT_REF_SHOULD_NOT_LEAK',
+    }, traceContext)).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['merge.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(5);
+    expect(entries.find((entry) => entry.attributes?.['merge.tool'] === 'merge_policy_get')?.attributes).toMatchObject({
+      'merge.operation': 'policy_get',
+      'merge.configured': true,
+      'merge.verificationMode': 'local_exact_head',
+      'merge.mergeMethod': 'merge',
+      'merge.requiredGates': 1,
+      'merge.reviewRequired': true,
+    });
+    expect(entries.find((entry) => entry.attributes?.['merge.tool'] === 'merge_verification_run')?.attributes).toMatchObject({
+      'merge.operation': 'verification_run',
+      'merge.runStatus': 'completed',
+      'merge.sequence': 1,
+      'merge.hasReceipt': true,
+      'merge.verificationMode': 'local_exact_head',
+      'merge.gates': 0,
+      'merge.passedGates': 0,
+      'merge.failedGates': 0,
+      'merge.unavailableGates': 0,
+      'merge.reviewOutcome': 'missing',
+      'merge.decisionStatus': 'MERGE_BLOCKED',
+      'merge.blockers': 1,
+    });
+    expect(entries.find((entry) => entry.attributes?.['merge.tool'] === 'merge_verification_status')?.attributes).toMatchObject({
+      'merge.operation': 'verification_status',
+      'merge.attempts': 0,
+      'merge.receipts': 0,
+      'merge.latestReceiptPresent': false,
+    });
+    expect(entries.find((entry) => entry.attributes?.['merge.tool'] === 'guarded_pr_merge')?.attributes).toMatchObject({
+      'merge.operation': 'guarded_merge',
+      'merge.guardedStatus': 'dispatched',
+    });
+    expect(entries.find((entry) => entry.attributes?.['merge.tool'] === 'merge_reconcile')?.attributes).toMatchObject({
+      'merge.operation': 'reconcile',
+      'merge.reconcileStatus': 'policy_breach',
+      'merge.observedMerged': true,
+      'merge.decisionStatus': 'POLICY_BREACH',
+      'merge.reconcileReason': 'verification_receipt_missing',
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_REPOSITORY_SHOULD_NOT_LEAK',
+      'RAW_RECEIPT_REF_SHOULD_NOT_LEAK',
+      headSha,
+      String(pullRequest),
+      '1'.repeat(40),
     ]) expect(serialized).not.toContain(raw);
   });
 });

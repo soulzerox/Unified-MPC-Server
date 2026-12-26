@@ -7446,6 +7446,12 @@ describe('bounded extension catalog tool traces (#136)', () => {
       connected: false,
       resources: [{ uri: raw, name: raw }, { uri: raw }],
     });
+    record('mcp_resources', {
+      servers: [
+        { server: raw, connected: true, resources: [{ uri: raw }, { uri: raw }] },
+        { server: raw, connected: false, status: 'unknown', error: raw },
+      ],
+    });
     record('mcp_discover', {
       tool: 'mcp_discover',
       status: 'ready',
@@ -7515,7 +7521,7 @@ describe('bounded extension catalog tool traces (#136)', () => {
 
     const entries = traceProjection.byTraceId(TRACE_ID)
       .filter((entry) => entry.attributes?.['extensions.observation'] === 'tool_operation');
-    expect(entries).toHaveLength(16);
+    expect(entries).toHaveLength(17);
     const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
       .find((entry) => entry.attributes?.['extensions.tool'] === tool)?.attributes;
 
@@ -7574,12 +7580,20 @@ describe('bounded extension catalog tool traces (#136)', () => {
       'extensions.driftDetected': true,
       'extensions.driftReasonCount': 2,
     });
-    expect(attributesFor('mcp_resources')).toMatchObject({
+    expect(entries.filter((entry) => entry.attributes?.['extensions.tool'] === 'mcp_resources')[0]?.attributes).toMatchObject({
       'extensions.operation': 'mcp_resources',
       'extensions.enabled': true,
       'extensions.connected': false,
       'extensions.resourceCount': 2,
     });
+    expect(entries.filter((entry) => entry.attributes?.['extensions.tool'] === 'mcp_resources')[1]?.attributes).toMatchObject({
+      'extensions.operation': 'mcp_resources',
+      'extensions.serverCount': 2,
+      'extensions.resourceCount': 2,
+      'extensions.connectedCount': 1,
+      'extensions.unknownStatusCount': 1,
+    });
+    expect(entries.filter((entry) => entry.attributes?.['extensions.tool'] === 'mcp_resources')[1]?.attributes?.['extensions.enabled']).toBeUndefined();
     expect(attributesFor('mcp_discover')).toMatchObject({
       'extensions.operation': 'mcp_discover',
       'extensions.serverCount': 1,
@@ -7611,6 +7625,12 @@ describe('bounded extension catalog tool traces (#136)', () => {
       'extensions.repoDataStored': false,
       'extensions.policyUnchanged': true,
     });
+    for (const key of [
+      'extensions.pinnedCount',
+      'extensions.requiredCount',
+      'extensions.degradedCount',
+      'extensions.offlineCount',
+    ]) expect(attributesFor('mcp_hub')?.[key]).toBeUndefined();
     expect(attributesFor('plugin_list')).toMatchObject({
       'extensions.operation': 'plugin_list',
       'extensions.pluginCount': 2,

@@ -3305,6 +3305,7 @@ const EXTENSION_DETAIL_MODES = new Set(['summary', 'full']);
 function addMcpServerInventoryAttributes(
   attributes: Record<string, TraceAttributeValue>,
   servers: unknown,
+  options: { readonly pinnedRequired: boolean; readonly state: boolean },
 ): void {
   if (!Array.isArray(servers)) return;
   let connectedCount = 0;
@@ -3319,19 +3320,27 @@ function addMcpServerInventoryAttributes(
     if (item.connected === true) connectedCount += 1;
     if (item.enabled === true) enabledCount += 1;
     if (item.excluded === true) excludedCount += 1;
-    if (item.pinned === true) pinnedCount += 1;
-    if (item.required === true) requiredCount += 1;
-    if (item.state === 'degraded') degradedCount += 1;
-    if (item.state === 'offline') offlineCount += 1;
+    if (options.pinnedRequired) {
+      if (item.pinned === true) pinnedCount += 1;
+      if (item.required === true) requiredCount += 1;
+    }
+    if (options.state) {
+      if (item.state === 'degraded') degradedCount += 1;
+      if (item.state === 'offline') offlineCount += 1;
+    }
   }
   attributes['extensions.serverCount'] = servers.length;
   attributes['extensions.connectedCount'] = connectedCount;
   attributes['extensions.enabledCount'] = enabledCount;
   attributes['extensions.excludedCount'] = excludedCount;
-  attributes['extensions.pinnedCount'] = pinnedCount;
-  attributes['extensions.requiredCount'] = requiredCount;
-  attributes['extensions.degradedCount'] = degradedCount;
-  attributes['extensions.offlineCount'] = offlineCount;
+  if (options.pinnedRequired) {
+    attributes['extensions.pinnedCount'] = pinnedCount;
+    attributes['extensions.requiredCount'] = requiredCount;
+  }
+  if (options.state) {
+    attributes['extensions.degradedCount'] = degradedCount;
+    attributes['extensions.offlineCount'] = offlineCount;
+  }
 }
 
 function addSkillContentAttributes(
@@ -3384,13 +3393,13 @@ function addExtensionCatalogResultAttributes(
     return;
   }
   if (operation === 'mcp_list' || operation === 'mcp_discover') {
-    addMcpServerInventoryAttributes(attributes, result.servers);
+    addMcpServerInventoryAttributes(attributes, result.servers, { pinnedRequired: true, state: true });
     putBoolean(attributes, 'extensions.nativeToolsRemainVisible', result.nativeToolsRemainVisible);
     putBoolean(attributes, 'extensions.flattenChildTools', result.flattenChildTools);
     return;
   }
   if (operation === 'mcp_health') {
-    addMcpServerInventoryAttributes(attributes, result.servers);
+    addMcpServerInventoryAttributes(attributes, result.servers, { pinnedRequired: true, state: true });
     if (!Array.isArray(result.servers)) {
       putNonNegativeInteger(attributes, 'extensions.connectedCount', result.connected);
       putNonNegativeInteger(attributes, 'extensions.enabledCount', result.enabled);
@@ -3398,7 +3407,7 @@ function addExtensionCatalogResultAttributes(
     return;
   }
   if (operation === 'mcp_hub') {
-    addMcpServerInventoryAttributes(attributes, result.servers);
+    addMcpServerInventoryAttributes(attributes, result.servers, { pinnedRequired: false, state: false });
     putBoolean(attributes, 'extensions.flattenChildTools', result.flattenChildTools);
     putBoolean(attributes, 'extensions.repoDataStored', result.credentialsStoredInRepository);
     putBoolean(attributes, 'extensions.policyUnchanged', result.authorizationUnchanged);
@@ -3421,6 +3430,22 @@ function addExtensionCatalogResultAttributes(
     return;
   }
   if (operation === 'mcp_resources') {
+    if (Array.isArray(result.servers)) {
+      let resourceCount = 0;
+      let connectedCount = 0;
+      let unknownStatusCount = 0;
+      for (const item of result.servers) {
+        if (!isRecord(item)) continue;
+        if (Array.isArray(item.resources)) resourceCount += item.resources.length;
+        if (item.connected === true) connectedCount += 1;
+        if (item.status === 'unknown') unknownStatusCount += 1;
+      }
+      attributes['extensions.serverCount'] = result.servers.length;
+      attributes['extensions.resourceCount'] = resourceCount;
+      attributes['extensions.connectedCount'] = connectedCount;
+      attributes['extensions.unknownStatusCount'] = unknownStatusCount;
+      return;
+    }
     putBoolean(attributes, 'extensions.enabled', result.enabled);
     putBoolean(attributes, 'extensions.connected', result.connected);
     putArrayCount(attributes, 'extensions.resourceCount', result.resources);

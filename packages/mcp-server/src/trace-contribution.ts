@@ -1816,6 +1816,109 @@ export function recordWorkspaceIndexOperationTrace(options: RecordWorkspaceIndex
   recordSafely(options.projection, context, attributes);
 }
 
+const WORKSPACE_MANAGEMENT_OPERATION_TOOLS = new Map<string, string>([
+  ['workspace_list', 'list'],
+  ['workspace_active_list', 'active_list'],
+  ['workspace_activate', 'activate'],
+  ['workspace_deactivate', 'deactivate'],
+  ['workspace_set_primary', 'set_primary'],
+  ['workspace_register', 'register'],
+  ['workspace_info', 'info'],
+]);
+const WORKSPACE_KINDS = new Set(['machine_root', 'project', 'goal', 'temporary', 'inspection']);
+const GOAL_WORKSPACE_KINDS = new Set(['git_worktree', 'snapshot']);
+
+/**
+ * Bounded workspace registry and selection tool trace observation (#136).
+ *
+ * Records only allowlisted operation names, outcomes, durations and bounded
+ * counts/presence flags. Workspace ids, paths, names, branch names, parent or
+ * checkpoint ids and raw payloads never enter trace attributes. Projection
+ * failures are swallowed so tracing never blocks workspace management.
+ */
+export interface RecordWorkspaceManagementOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function addWorkspaceInfoAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  info: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'workspace.kind', info.kind, WORKSPACE_KINDS);
+  putAllowedEnum(attributes, 'workspace.goalWorkspaceKind', info.goalWorkspaceKind, GOAL_WORKSPACE_KINDS);
+  putBoolean(attributes, 'workspace.branchPresent', typeof info.branchName === 'string' && info.branchName.length > 0);
+  putBoolean(attributes, 'workspace.parentPresent', typeof info.parentWorkspaceId === 'string' && info.parentWorkspaceId.length > 0);
+  putBoolean(attributes, 'workspace.checkpointPresent', typeof info.checkpointId === 'string' && info.checkpointId.length > 0);
+}
+
+function addWorkspaceInfoListAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  items: readonly unknown[],
+): void {
+  attributes['workspace.count'] = items.length;
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    if (!isRecord(item)) continue;
+    if (typeof item.kind === 'string' && WORKSPACE_KINDS.has(item.kind)) {
+      counts.set(item.kind, (counts.get(item.kind) ?? 0) + 1);
+    }
+  }
+  for (const kind of WORKSPACE_KINDS) {
+    const key = kind === 'machine_root' ? 'machineRoot' : kind;
+    attributes[`workspace.${key}Count`] = counts.get(kind) ?? 0;
+  }
+}
+
+function addWorkspaceManagementResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  if (operation === 'list') {
+    const items = Array.isArray(result.value) ? result.value : Array.isArray(result.items) ? result.items : undefined;
+    if (items !== undefined) addWorkspaceInfoListAttributes(attributes, items);
+    return;
+  }
+  if (Array.isArray(result.activeWorkspaceIds)) {
+    attributes['workspace.active'] = result.activeWorkspaceIds.length;
+    putBoolean(attributes, 'workspace.primaryPresent', typeof result.primaryWorkspaceId === 'string' && result.primaryWorkspaceId.length > 0);
+  }
+  addWorkspaceInfoAttributes(attributes, result);
+}
+
+export function recordWorkspaceManagementOperationTrace(options: RecordWorkspaceManagementOperationTraceOptions): void {
+  const operation = WORKSPACE_MANAGEMENT_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'workspace.observation': 'tool_operation',
+    'workspace.tool': options.toolName,
+    'workspace.operation': operation,
+    'workspace.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'workspace.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'workspace.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addWorkspaceManagementResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}
+
 const RAG_INDEX_OPERATION_TOOLS = new Map<string, string>([
   ['rag_code_index', 'code_index'],
   ['rag_index_status', 'index_status'],

@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -4784,5 +4784,304 @@ describe('bounded workspace index tool traces (#136)', () => {
       'workspaceIndex.operation': 'stop',
       'workspaceIndex.outcome': 'ok',
     });
+  });
+});
+
+describe('bounded workspace management tool traces (#136)', () => {
+  it('records bounded list, selection and info metrics without raw fields or ids', () => {
+    const traceProjection = projection(32);
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+    ): void => {
+      recordWorkspaceManagementOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}-${traceProjection.size}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-workspace-management',
+        executionGeneration: 2,
+        isError,
+        resultCode,
+        durationMs: 9,
+        result,
+      });
+    };
+
+    record('workspace_list', {
+      value: [
+        {
+          id: 'RAW_WORKSPACE_ID_SHOULD_NOT_LEAK',
+          displayName: 'RAW_DISPLAY_NAME_SHOULD_NOT_LEAK',
+          rootPath: 'RAW_ROOT_PATH_SHOULD_NOT_LEAK',
+          kind: 'project',
+          branchName: 'RAW_BRANCH_NAME_SHOULD_NOT_LEAK',
+          parentWorkspaceId: 'RAW_PARENT_WORKSPACE_ID_SHOULD_NOT_LEAK',
+          checkpointId: 'RAW_CHECKPOINT_ID_SHOULD_NOT_LEAK',
+        },
+        { kind: 'machine_root' },
+        { kind: 'goal', goalWorkspaceKind: 'git_worktree' },
+        { kind: 'bogus' },
+      ],
+    });
+    const selection = {
+      primaryWorkspaceId: 'RAW_PRIMARY_ID_SHOULD_NOT_LEAK',
+      activeWorkspaceIds: ['RAW_ACTIVE_ID_ONE_SHOULD_NOT_LEAK', 'RAW_ACTIVE_ID_TWO_SHOULD_NOT_LEAK'],
+    };
+    record('workspace_active_list', selection);
+    record('workspace_activate', selection);
+    record('workspace_deactivate', selection);
+    record('workspace_set_primary', selection);
+    const info = {
+      id: 'RAW_INFO_ID_SHOULD_NOT_LEAK',
+      kind: 'goal',
+      goalWorkspaceKind: 'git_worktree',
+      branchName: 'RAW_INFO_BRANCH_SHOULD_NOT_LEAK',
+      parentWorkspaceId: 'RAW_INFO_PARENT_SHOULD_NOT_LEAK',
+      checkpointId: 'RAW_INFO_CHECKPOINT_SHOULD_NOT_LEAK',
+    };
+    record('workspace_info', info);
+    record('workspace_register', info);
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(7);
+    expect(entries.find((entry) => entry.attributes?.['workspace.tool'] === 'workspace_list')?.attributes).toMatchObject({
+      'workspace.observation': 'tool_operation',
+      'workspace.operation': 'list',
+      'workspace.outcome': 'ok',
+      'workspace.durationMs': 9,
+      'workspace.count': 4,
+      'workspace.projectCount': 1,
+      'workspace.machineRootCount': 1,
+      'workspace.goalCount': 1,
+      'workspace.temporaryCount': 0,
+      'workspace.inspectionCount': 0,
+    });
+    for (const [tool, operation] of [
+      ['workspace_active_list', 'active_list'],
+      ['workspace_activate', 'activate'],
+      ['workspace_deactivate', 'deactivate'],
+      ['workspace_set_primary', 'set_primary'],
+    ] as const) {
+      expect(entries.find((entry) => entry.attributes?.['workspace.tool'] === tool)?.attributes).toMatchObject({
+        'workspace.observation': 'tool_operation',
+        'workspace.operation': operation,
+        'workspace.outcome': 'ok',
+        'workspace.active': 2,
+        'workspace.primaryPresent': true,
+      });
+    }
+    for (const [tool, operation] of [
+      ['workspace_info', 'info'],
+      ['workspace_register', 'register'],
+    ] as const) {
+      expect(entries.find((entry) => entry.attributes?.['workspace.tool'] === tool)?.attributes).toMatchObject({
+        'workspace.observation': 'tool_operation',
+        'workspace.operation': operation,
+        'workspace.outcome': 'ok',
+        'workspace.kind': 'goal',
+        'workspace.goalWorkspaceKind': 'git_worktree',
+        'workspace.branchPresent': true,
+        'workspace.parentPresent': true,
+        'workspace.checkpointPresent': true,
+      });
+    }
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_WORKSPACE_ID_SHOULD_NOT_LEAK',
+      'RAW_DISPLAY_NAME_SHOULD_NOT_LEAK',
+      'RAW_ROOT_PATH_SHOULD_NOT_LEAK',
+      'RAW_BRANCH_NAME_SHOULD_NOT_LEAK',
+      'RAW_PARENT_WORKSPACE_ID_SHOULD_NOT_LEAK',
+      'RAW_CHECKPOINT_ID_SHOULD_NOT_LEAK',
+      'RAW_PRIMARY_ID_SHOULD_NOT_LEAK',
+      'RAW_ACTIVE_ID_ONE_SHOULD_NOT_LEAK',
+      'RAW_ACTIVE_ID_TWO_SHOULD_NOT_LEAK',
+      'RAW_INFO_ID_SHOULD_NOT_LEAK',
+      'RAW_INFO_BRANCH_SHOULD_NOT_LEAK',
+      'RAW_INFO_PARENT_SHOULD_NOT_LEAK',
+      'RAW_INFO_CHECKPOINT_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('drops unsafe workspace enums, wrong result shapes and error payloads', () => {
+    const traceProjection = projection(32);
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+    ): void => {
+      recordWorkspaceManagementOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}-${traceProjection.size}`,
+        isError,
+        resultCode,
+        durationMs: 4,
+        result,
+      });
+    };
+
+    record('workspace_list', {
+      value: [{ kind: 'bogus' }, { kind: 7 }, 'RAW_LIST_ITEM_SHOULD_NOT_LEAK', null],
+    });
+    record('workspace_info', {
+      kind: 'RAW_KIND_SHOULD_NOT_LEAK',
+      goalWorkspaceKind: 'RAW_GOAL_KIND_SHOULD_NOT_LEAK',
+      branchName: '',
+      parentWorkspaceId: 42,
+      checkpointId: null,
+    });
+    record('workspace_active_list', {
+      primaryWorkspaceId: '',
+      activeWorkspaceIds: 'RAW_ACTIVE_IDS_SHOULD_NOT_LEAK',
+    });
+    record('workspace_activate', {
+      primaryWorkspaceId: 17,
+      activeWorkspaceIds: ['RAW_ACTIVE_ITEM_ONE_SHOULD_NOT_LEAK', 'RAW_ACTIVE_ITEM_TWO_SHOULD_NOT_LEAK', 'RAW_ACTIVE_ITEM_THREE_SHOULD_NOT_LEAK'],
+    });
+    record('workspace_register', {
+      error: 'RAW_ERROR_SHOULD_NOT_LEAK',
+      path: 'RAW_ERROR_PATH_SHOULD_NOT_LEAK',
+    }, true, 'WORKSPACE_NOT_FOUND');
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(5);
+    expect(entries.find((entry) => entry.attributes?.['workspace.tool'] === 'workspace_list')?.attributes).toMatchObject({
+      'workspace.count': 4,
+      'workspace.projectCount': 0,
+      'workspace.machineRootCount': 0,
+      'workspace.goalCount': 0,
+      'workspace.temporaryCount': 0,
+      'workspace.inspectionCount': 0,
+    });
+    const unsafeInfo = entries.find((entry) => entry.attributes?.['workspace.tool'] === 'workspace_info')?.attributes;
+    expect(unsafeInfo).not.toHaveProperty('workspace.kind');
+    expect(unsafeInfo).not.toHaveProperty('workspace.goalWorkspaceKind');
+    expect(unsafeInfo).toMatchObject({
+      'workspace.branchPresent': false,
+      'workspace.parentPresent': false,
+      'workspace.checkpointPresent': false,
+    });
+    const unsafeActiveList = entries.find((entry) => entry.attributes?.['workspace.tool'] === 'workspace_active_list')?.attributes;
+    expect(unsafeActiveList).not.toHaveProperty('workspace.active');
+    expect(unsafeActiveList).not.toHaveProperty('workspace.primaryPresent');
+    expect(entries.find((entry) => entry.attributes?.['workspace.tool'] === 'workspace_activate')?.attributes).toMatchObject({
+      'workspace.active': 3,
+      'workspace.primaryPresent': false,
+    });
+    const error = entries.find((entry) => entry.attributes?.['workspace.outcome'] === 'error')?.attributes;
+    expect(error).toMatchObject({
+      'workspace.tool': 'workspace_register',
+      'workspace.operation': 'register',
+      'workspace.resultCode': 'WORKSPACE_NOT_FOUND',
+    });
+    expect(error).not.toHaveProperty('workspace.kind');
+    expect(error).not.toHaveProperty('workspace.branchPresent');
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_LIST_ITEM_SHOULD_NOT_LEAK',
+      'RAW_KIND_SHOULD_NOT_LEAK',
+      'RAW_GOAL_KIND_SHOULD_NOT_LEAK',
+      'RAW_ACTIVE_IDS_SHOULD_NOT_LEAK',
+      'RAW_ACTIVE_ITEM_ONE_SHOULD_NOT_LEAK',
+      'RAW_ACTIVE_ITEM_TWO_SHOULD_NOT_LEAK',
+      'RAW_ACTIVE_ITEM_THREE_SHOULD_NOT_LEAK',
+      'RAW_ERROR_SHOULD_NOT_LEAK',
+      'RAW_ERROR_PATH_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed traces, unknown workspace management tools and swallows projection failures', () => {
+    const traceProjection = projection();
+    recordWorkspaceManagementOperationTrace({
+      projection: traceProjection,
+      toolName: 'workspace_list',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    recordWorkspaceManagementOperationTrace({
+      projection: traceProjection,
+      toolName: 'workspace_unknown',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unknown-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    expect(traceProjection.size).toBe(0);
+    expect(() => recordWorkspaceManagementOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'workspace_list',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    })).not.toThrow();
+  });
+
+  it('records workspace management traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'workspace-management-trace-test', clientName: 'workspace-management-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+
+    expect((await registry.invoke('workspace_list', {}, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('workspace_active_list', {}, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('workspace_activate', { workspaceId: WORKSPACE_ID }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('workspace_deactivate', { workspaceId: WORKSPACE_ID }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('workspace_set_primary', { workspaceId: WORKSPACE_ID }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('workspace_register', { path: '/tmp/unified-mpc-workspace-trace' }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('workspace_info', { workspaceId: WORKSPACE_ID }, traceContext)).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['workspace.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(7);
+    expect(entries.find((entry) => entry.attributes?.['workspace.tool'] === 'workspace_list')?.attributes).toMatchObject({
+      'workspace.operation': 'list',
+      'workspace.outcome': 'ok',
+      'workspace.count': 1,
+    });
+    for (const [tool, operation] of [
+      ['workspace_active_list', 'active_list'],
+      ['workspace_activate', 'activate'],
+      ['workspace_deactivate', 'deactivate'],
+      ['workspace_set_primary', 'set_primary'],
+    ] as const) {
+      expect(entries.find((entry) => entry.attributes?.['workspace.tool'] === tool)?.attributes).toMatchObject({
+        'workspace.operation': operation,
+        'workspace.outcome': 'ok',
+        'workspace.active': 1,
+        'workspace.primaryPresent': true,
+      });
+    }
+    for (const [tool, operation] of [
+      ['workspace_register', 'register'],
+      ['workspace_info', 'info'],
+    ] as const) {
+      expect(entries.find((entry) => entry.attributes?.['workspace.tool'] === tool)?.attributes).toMatchObject({
+        'workspace.operation': operation,
+        'workspace.outcome': 'ok',
+      });
+    }
   });
 });

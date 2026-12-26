@@ -3600,3 +3600,223 @@ export function recordExtensionLifecycleOperationTrace(options: RecordExtensionL
   }
   recordSafely(options.projection, context, attributes);
 }
+
+/**
+ * Bounded core harness/bootstrap tool trace observation (#136).
+ *
+ * Records only allowlisted operation enums, booleans and scalar counts for
+ * workspace/task bootstrap, policy snapshot, pre-edit preparation and Ponytail
+ * session control. Hashes, paths, workspace/goal ids, policy directives,
+ * skill content, check names, resume event payloads and errors never enter
+ * trace attributes. Projection failures are swallowed.
+ */
+export interface RecordHarnessBootstrapOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+const HARNESS_BOOTSTRAP_OPERATION_TOOLS = new Map<string, string>([
+  ['workspace_bootstrap', 'workspace_bootstrap'],
+  ['task_bootstrap', 'task_bootstrap'],
+  ['policy_snapshot', 'policy_snapshot'],
+  ['prepare_code_change', 'prepare_code_change'],
+  ['ponytail_session', 'ponytail_session'],
+]);
+
+const HARNESS_TRUST_TIERS = new Set(['bundled', 'workspace', 'user', 'external']);
+const HARNESS_THAI_RAG_HEALTH_STATES = new Set(['stopped', 'starting', 'ready', 'degraded', 'stopping']);
+const HARNESS_THAI_RAG_STATES = new Set(['running', 'unavailable', 'stale', 'unknown']);
+const HARNESS_AUTHORIZATION_MODES = new Set(['full_bypass']);
+const HARNESS_PERMISSION_PROFILES = new Set(['full']);
+const HARNESS_BYPASS_REASONS = new Set(['trusted-full-bypass']);
+const HARNESS_PONYTAIL_PERSISTENCE = new Set(['session_only']);
+const HARNESS_STRUCTURAL_EVIDENCE_REASONS = new Set(['no-generation', 'outside-workspace', 'unavailable', 'error']);
+
+function addHarnessSkillSummaryAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  skill: unknown,
+): void {
+  if (!isRecord(skill)) return;
+  putAllowedEnum(attributes, 'harness.sessionStartSkillTrustTier', skill.trustTier, HARNESS_TRUST_TIERS);
+  putBoolean(attributes, 'harness.sessionStartSkillContentPresent', hasNonEmptyText(skill.content));
+}
+
+function addHarnessPolicySnapshotAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  policy: unknown,
+): void {
+  if (!isRecord(policy)) return;
+  putBoolean(attributes, 'harness.policyReady', policy.ready);
+  const policies = policy.policies;
+  if (!Array.isArray(policies)) return;
+  attributes['harness.policyCount'] = policies.length;
+  let serverCount = 0;
+  let skillCount = 0;
+  let capabilityCount = 0;
+  let mandatoryCount = 0;
+  let availableCount = 0;
+  let unavailableCount = 0;
+  let configuredCount = 0;
+  let discoveredCount = 0;
+  for (const entry of policies) {
+    if (!isRecord(entry)) continue;
+    if (entry.resourceType === 'server') serverCount += 1;
+    else if (entry.resourceType === 'skill') skillCount += 1;
+    else if (entry.resourceType === 'capability') capabilityCount += 1;
+    if (entry.mandatory === true) mandatoryCount += 1;
+    if (entry.available === true) availableCount += 1;
+    else if (entry.available === false) unavailableCount += 1;
+    if (entry.source === 'configured') configuredCount += 1;
+    else if (entry.source === 'discovered') discoveredCount += 1;
+  }
+  attributes['harness.policyServerCount'] = serverCount;
+  attributes['harness.policySkillCount'] = skillCount;
+  attributes['harness.policyCapabilityCount'] = capabilityCount;
+  attributes['harness.policyMandatoryCount'] = mandatoryCount;
+  attributes['harness.policyAvailableCount'] = availableCount;
+  attributes['harness.policyUnavailableCount'] = unavailableCount;
+  attributes['harness.policyConfiguredCount'] = configuredCount;
+  attributes['harness.policyDiscoveredCount'] = discoveredCount;
+}
+
+function addHarnessBootstrapResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  if (operation === 'workspace_bootstrap') {
+    putBoolean(attributes, 'harness.ready', result.ready);
+    putBoolean(attributes, 'harness.agentsMdLoaded', result.agentsMdLoaded);
+    putBoolean(attributes, 'harness.agentsMdHashPresent', hasNonEmptyText(result.agentsMdHash));
+    putBoolean(attributes, 'harness.harnessFingerprintPresent', hasNonEmptyText(result.harnessFingerprint));
+    addHarnessSkillSummaryAttributes(attributes, result.sessionStartSkill);
+    const mandatoryMcp = isRecord(result.mandatoryMcp) ? result.mandatoryMcp : undefined;
+    if (mandatoryMcp !== undefined) {
+      putBoolean(attributes, 'harness.mandatoryMcpReady', mandatoryMcp.ready);
+      putArrayCount(attributes, 'harness.mandatoryMcpServerCount', mandatoryMcp.servers);
+      putNonNegativeInteger(attributes, 'harness.mandatoryMcpConnectedCount', countArrayTrue(mandatoryMcp.servers, 'connected'));
+      putNonNegativeInteger(attributes, 'harness.mandatoryMcpPinnedCount', countArrayTrue(mandatoryMcp.servers, 'pinned'));
+    }
+    const thaiRag = isRecord(result.thaiRag) ? result.thaiRag : undefined;
+    if (thaiRag !== undefined) {
+      putAllowedEnum(attributes, 'harness.thaiRagHealthState', thaiRag.state, HARNESS_THAI_RAG_HEALTH_STATES);
+      const components = isRecord(thaiRag.components) ? thaiRag.components : undefined;
+      if (components !== undefined) {
+        putBoolean(attributes, 'harness.thaiRagWorkerReachable', components.workerReachable);
+        putBoolean(attributes, 'harness.thaiRagSqliteAvailable', components.sqliteAvailable);
+        putBoolean(attributes, 'harness.thaiRagFtsAvailable', components.ftsAvailable);
+        putBoolean(attributes, 'harness.thaiRagLexicalRetrievalAvailable', components.lexicalRetrievalAvailable);
+        putArrayCount(attributes, 'harness.thaiRagActiveJobCount', components.activeJobs);
+      }
+    }
+    putBoolean(attributes, 'harness.thaiRagBypassed', result.thaiRagBypassed);
+    putAllowedEnum(attributes, 'harness.bypassReason', result.bypassReason, HARNESS_BYPASS_REASONS);
+    putAllowedEnum(attributes, 'harness.thaiRagState', result.thaiRagState, HARNESS_THAI_RAG_STATES);
+    putAllowedEnum(attributes, 'harness.authzMode', result.authorizationMode, HARNESS_AUTHORIZATION_MODES);
+    putAllowedEnum(attributes, 'harness.permissionProfile', result.permissionProfile, HARNESS_PERMISSION_PROFILES);
+    if (result.preferredGoal !== undefined) {
+      attributes['harness.preferredGoalPresent'] = result.preferredGoal !== null;
+    }
+    if (Object.prototype.hasOwnProperty.call(result, 'resume')) {
+      const resume = result.resume;
+      if (resume === null) {
+        attributes['harness.resumeState'] = 'unavailable';
+      } else if (isRecord(resume)) {
+        attributes['harness.resumeState'] = 'available';
+        putArrayCount(attributes, 'harness.resumeEventCount', resume.events);
+        putBoolean(attributes, 'harness.resumeTruncated', resume.truncated);
+        const openReferences = isRecord(resume.openReferences) ? resume.openReferences : undefined;
+        if (openReferences !== undefined) {
+          putNonNegativeInteger(attributes, 'harness.resumeOpenReferenceCount', openReferences.count);
+        }
+      }
+    }
+    return;
+  }
+  if (operation === 'task_bootstrap') {
+    putBoolean(attributes, 'harness.ready', result.ready);
+    addHarnessPolicySnapshotAttributes(attributes, result.policy);
+    addHarnessSkillSummaryAttributes(attributes, result.sessionStartSkill);
+    return;
+  }
+  if (operation === 'policy_snapshot') {
+    putBoolean(attributes, 'harness.ready', result.ready);
+    addHarnessPolicySnapshotAttributes(attributes, result);
+    return;
+  }
+  if (operation === 'prepare_code_change') {
+    putBoolean(attributes, 'harness.ready', result.ready);
+    putBoolean(attributes, 'harness.authorized', result.authorized);
+    putBoolean(attributes, 'harness.bypassed', result.bypassed);
+    putAllowedEnum(attributes, 'harness.bypassReason', result.bypassReason, HARNESS_BYPASS_REASONS);
+    putAllowedEnum(attributes, 'harness.authzMode', result.authorizationMode, HARNESS_AUTHORIZATION_MODES);
+    putAllowedEnum(attributes, 'harness.permissionProfile', result.permissionProfile, HARNESS_PERMISSION_PROFILES);
+    putAllowedEnum(attributes, 'harness.thaiRagState', result.thaiRagState, HARNESS_THAI_RAG_STATES);
+    const checks = Array.isArray(result.checks) ? result.checks : undefined;
+    if (checks !== undefined) {
+      attributes['harness.checkCount'] = checks.length;
+      attributes['harness.thaiRagPreEditCheck'] = checks.includes('thai-rag/pre_edit_context')
+        || checks.includes('thai-rag/pre_edit_context:bypassed');
+      attributes['harness.godkillerCheck'] = checks.includes('godkiller/gk_task');
+    }
+    if (Object.prototype.hasOwnProperty.call(result, 'preparationReceipt')) {
+      attributes['harness.preparationReceiptPresent'] = isRecord(result.preparationReceipt);
+    }
+    const structural = isRecord(result.structuralEvidence) ? result.structuralEvidence : undefined;
+    if (structural !== undefined) {
+      putBoolean(attributes, 'harness.structuralEvidenceAvailable', structural.available);
+      if (structural.available === true) {
+        const imports = isRecord(structural.imports) ? structural.imports : undefined;
+        const callees = isRecord(structural.callees) ? structural.callees : undefined;
+        const skeleton = isRecord(structural.skeleton) ? structural.skeleton : undefined;
+        putBoolean(attributes, 'harness.structuralImportsPresent', imports?.importsPresent);
+        putBoolean(attributes, 'harness.structuralCalleesPresent', callees?.calleesPresent);
+        putBoolean(attributes, 'harness.structuralSkeletonPresent', skeleton?.skeletonPresent);
+        putArrayCount(attributes, 'harness.structuralImportCount', imports?.imports);
+        putArrayCount(attributes, 'harness.structuralCalleeCount', callees?.callees);
+        putArrayCount(attributes, 'harness.structuralSymbolCount', skeleton?.symbols);
+      } else if (structural.available === false) {
+        putAllowedEnum(attributes, 'harness.structuralEvidenceReason', structural.reason, HARNESS_STRUCTURAL_EVIDENCE_REASONS);
+      }
+    }
+    return;
+  }
+  putBoolean(attributes, 'harness.ponytailApplied', result.applied);
+  putBoolean(attributes, 'harness.ponytailSuppressed', result.suppressed);
+  putAllowedEnum(attributes, 'harness.ponytailPersistence', result.persistence, HARNESS_PONYTAIL_PERSISTENCE);
+  if (Object.prototype.hasOwnProperty.call(result, 'goalId')) {
+    attributes['harness.ponytailGoalScoped'] = hasNonEmptyText(result.goalId);
+  }
+}
+
+export function recordHarnessBootstrapOperationTrace(options: RecordHarnessBootstrapOperationTraceOptions): void {
+  const operation = HARNESS_BOOTSTRAP_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'harness.observation': 'tool_operation',
+    'harness.tool': options.toolName,
+    'harness.operation': operation,
+    'harness.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'harness.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'harness.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addHarnessBootstrapResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

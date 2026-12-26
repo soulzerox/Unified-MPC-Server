@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -4529,6 +4529,260 @@ describe('bounded canonical store tool traces (#136)', () => {
       'canonical.total': 0,
       'canonical.returned': 0,
       'canonical.revisions': 0,
+    });
+  });
+});
+
+describe('bounded workspace index tool traces (#136)', () => {
+  it('records bounded index, status, watch and stop metrics without raw fields or paths', () => {
+    const traceProjection = projection(32);
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+    ): void => {
+      recordWorkspaceIndexOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `call-${toolName}-${traceProjection.size}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-workspace-index',
+        executionGeneration: 2,
+        isError,
+        resultCode,
+        durationMs: 9,
+        result,
+      });
+    };
+    const snapshot = {
+      version: 1,
+      workspaceId: 'RAW_WORKSPACE_ID_SHOULD_NOT_LEAK',
+      rootPath: 'RAW_ROOT_PATH_SHOULD_NOT_LEAK',
+      indexedAt: 'RAW_INDEXED_AT_SHOULD_NOT_LEAK',
+      lastFullScanAt: 'RAW_FULL_SCAN_AT_SHOULD_NOT_LEAK',
+      entries: [
+        { relativePath: 'RAW_RELATIVE_PATH_SHOULD_NOT_LEAK', kind: 'file', contentHash: 'RAW_CONTENT_HASH_SHOULD_NOT_LEAK', gitBlobSha: 'RAW_GIT_BLOB_SHA_SHOULD_NOT_LEAK', symbols: ['RAW_SYMBOL_SHOULD_NOT_LEAK'] },
+        { relativePath: 'RAW_SECOND_PATH_SHOULD_NOT_LEAK', kind: 'directory' },
+        { relativePath: 'RAW_THIRD_PATH_SHOULD_NOT_LEAK', kind: 'symlink' },
+      ],
+    };
+    const watcher = {
+      pendingEvents: 3,
+      activeWorkers: 2,
+      concurrency: 4,
+      debounceMs: 25,
+      enqueuedEvents: 10,
+      coalescedEvents: 2,
+      completedEvents: 8,
+      failedEvents: 1,
+      droppedEvents: 0,
+    };
+
+    record('workspace_index', snapshot);
+    record('workspace_index_status', {
+      indexed: true,
+      snapshot,
+      watcher,
+      generation: 'RAW_GENERATION_SHOULD_NOT_LEAK',
+      freshness: 'watching_clean',
+      stale: false,
+      entryCount: 3,
+      entryLimit: 200,
+      entriesTruncated: false,
+    });
+    record('workspace_index_watch', {
+      indexed: true,
+      snapshot: null,
+      watcher,
+      generation: 'RAW_GENERATION_SHOULD_NOT_LEAK',
+      freshness: 'watching_pending',
+      stale: true,
+      entryCount: 0,
+      entryLimit: 0,
+      entriesTruncated: false,
+    });
+    record('workspace_index_stop', { stopped: true });
+    record('workspace_index_status', {
+      indexed: 'RAW_INDEXED_SHOULD_NOT_LEAK',
+      freshness: 'RAW_FRESHNESS_SHOULD_NOT_LEAK',
+      stale: 'RAW_STALE_SHOULD_NOT_LEAK',
+      generation: 42,
+      entryCount: -1,
+      entryLimit: 'RAW_LIMIT_SHOULD_NOT_LEAK',
+      entriesTruncated: 'RAW_TRUNCATED_SHOULD_NOT_LEAK',
+      snapshot: { entries: 'RAW_ENTRIES_SHOULD_NOT_LEAK' },
+      watcher: { pendingEvents: -1, failedEvents: 'RAW_FAILED_SHOULD_NOT_LEAK' },
+    });
+    record('workspace_index', {
+      error: 'RAW_ERROR_SHOULD_NOT_LEAK',
+      rootPath: 'RAW_ERROR_PATH_SHOULD_NOT_LEAK',
+    }, true, 'WORKSPACE_NOT_FOUND');
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(6);
+    expect(entries.find((entry) => entry.attributes?.['workspaceIndex.operation'] === 'index')?.attributes).toMatchObject({
+      'workspaceIndex.observation': 'tool_operation',
+      'workspaceIndex.tool': 'workspace_index',
+      'workspaceIndex.outcome': 'ok',
+      'workspaceIndex.durationMs': 9,
+      'workspaceIndex.snapshotPresent': true,
+      'workspaceIndex.entries': 3,
+      'workspaceIndex.files': 1,
+      'workspaceIndex.directories': 1,
+      'workspaceIndex.symlinks': 1,
+      'workspaceIndex.hasFullScanAt': true,
+    });
+    expect(entries.find((entry) => entry.attributes?.['workspaceIndex.tool'] === 'workspace_index_status' && entry.attributes?.['workspaceIndex.freshness'] === 'watching_clean')?.attributes).toMatchObject({
+      'workspaceIndex.operation': 'status',
+      'workspaceIndex.indexed': true,
+      'workspaceIndex.freshness': 'watching_clean',
+      'workspaceIndex.stale': false,
+      'workspaceIndex.generationPresent': true,
+      'workspaceIndex.entryCount': 3,
+      'workspaceIndex.entryLimit': 200,
+      'workspaceIndex.entriesTruncated': false,
+      'workspaceIndex.snapshotPresent': true,
+      'workspaceIndex.entries': 3,
+      'workspaceIndex.watcherPresent': true,
+      'workspaceIndex.pendingEvents': 3,
+      'workspaceIndex.activeWorkers': 2,
+      'workspaceIndex.concurrency': 4,
+      'workspaceIndex.debounceMs': 25,
+      'workspaceIndex.enqueuedEvents': 10,
+      'workspaceIndex.coalescedEvents': 2,
+      'workspaceIndex.completedEvents': 8,
+      'workspaceIndex.failedEvents': 1,
+      'workspaceIndex.droppedEvents': 0,
+    });
+    expect(entries.find((entry) => entry.attributes?.['workspaceIndex.tool'] === 'workspace_index_watch')?.attributes).toMatchObject({
+      'workspaceIndex.operation': 'watch',
+      'workspaceIndex.freshness': 'watching_pending',
+      'workspaceIndex.stale': true,
+      'workspaceIndex.snapshotPresent': false,
+      'workspaceIndex.watcherPresent': true,
+    });
+    expect(entries.find((entry) => entry.attributes?.['workspaceIndex.tool'] === 'workspace_index_stop')?.attributes).toMatchObject({
+      'workspaceIndex.operation': 'stop',
+      'workspaceIndex.stopped': true,
+    });
+    const unsafe = entries.filter((entry) => entry.attributes?.['workspaceIndex.tool'] === 'workspace_index_status' && entry.attributes?.['workspaceIndex.outcome'] === 'ok' && entry.attributes?.['workspaceIndex.freshness'] === undefined)[0];
+    expect(unsafe?.attributes).not.toHaveProperty('workspaceIndex.indexed');
+    expect(unsafe?.attributes).not.toHaveProperty('workspaceIndex.freshness');
+    expect(unsafe?.attributes).not.toHaveProperty('workspaceIndex.stale');
+    expect(unsafe?.attributes?.['workspaceIndex.generationPresent']).toBe(false);
+    expect(unsafe?.attributes).not.toHaveProperty('workspaceIndex.entryCount');
+    expect(unsafe?.attributes).not.toHaveProperty('workspaceIndex.entryLimit');
+    expect(unsafe?.attributes).not.toHaveProperty('workspaceIndex.entriesTruncated');
+    expect(unsafe?.attributes).not.toHaveProperty('workspaceIndex.pendingEvents');
+    expect(unsafe?.attributes).not.toHaveProperty('workspaceIndex.failedEvents');
+    expect(entries.find((entry) => entry.attributes?.['workspaceIndex.outcome'] === 'error')?.attributes).toMatchObject({
+      'workspaceIndex.tool': 'workspace_index',
+      'workspaceIndex.operation': 'index',
+      'workspaceIndex.outcome': 'error',
+      'workspaceIndex.resultCode': 'WORKSPACE_NOT_FOUND',
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_WORKSPACE_ID_SHOULD_NOT_LEAK',
+      'RAW_ROOT_PATH_SHOULD_NOT_LEAK',
+      'RAW_INDEXED_AT_SHOULD_NOT_LEAK',
+      'RAW_FULL_SCAN_AT_SHOULD_NOT_LEAK',
+      'RAW_RELATIVE_PATH_SHOULD_NOT_LEAK',
+      'RAW_CONTENT_HASH_SHOULD_NOT_LEAK',
+      'RAW_GIT_BLOB_SHA_SHOULD_NOT_LEAK',
+      'RAW_SYMBOL_SHOULD_NOT_LEAK',
+      'RAW_SECOND_PATH_SHOULD_NOT_LEAK',
+      'RAW_THIRD_PATH_SHOULD_NOT_LEAK',
+      'RAW_GENERATION_SHOULD_NOT_LEAK',
+      'RAW_INDEXED_SHOULD_NOT_LEAK',
+      'RAW_FRESHNESS_SHOULD_NOT_LEAK',
+      'RAW_STALE_SHOULD_NOT_LEAK',
+      'RAW_LIMIT_SHOULD_NOT_LEAK',
+      'RAW_TRUNCATED_SHOULD_NOT_LEAK',
+      'RAW_ENTRIES_SHOULD_NOT_LEAK',
+      'RAW_FAILED_SHOULD_NOT_LEAK',
+      'RAW_ERROR_SHOULD_NOT_LEAK',
+      'RAW_ERROR_PATH_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed traces, unknown workspace index tools and swallows projection failures', () => {
+    const traceProjection = projection();
+    recordWorkspaceIndexOperationTrace({
+      projection: traceProjection,
+      toolName: 'workspace_index_status',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    recordWorkspaceIndexOperationTrace({
+      projection: traceProjection,
+      toolName: 'workspace_index_unknown',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unknown-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    expect(traceProjection.size).toBe(0);
+    expect(() => recordWorkspaceIndexOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'workspace_index_status',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    })).not.toThrow();
+  });
+
+  it('records workspace index traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'workspace-index-trace-test', clientName: 'workspace-index-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+
+    expect((await registry.invoke('workspace_index', { workspaceId: WORKSPACE_ID }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('workspace_index_status', { workspaceId: WORKSPACE_ID }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('workspace_index_watch', { workspaceId: WORKSPACE_ID }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('workspace_index_stop', { workspaceId: WORKSPACE_ID }, traceContext)).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['workspaceIndex.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(4);
+    expect(entries.find((entry) => entry.attributes?.['workspaceIndex.tool'] === 'workspace_index')?.attributes).toMatchObject({
+      'workspaceIndex.operation': 'index',
+      'workspaceIndex.outcome': 'ok',
+    });
+    expect(entries.find((entry) => entry.attributes?.['workspaceIndex.tool'] === 'workspace_index_status')?.attributes).toMatchObject({
+      'workspaceIndex.operation': 'status',
+      'workspaceIndex.indexed': true,
+      'workspaceIndex.freshness': 'watching_clean',
+      'workspaceIndex.stale': false,
+      'workspaceIndex.entryCount': 2,
+      'workspaceIndex.watcherPresent': false,
+    });
+    expect(entries.find((entry) => entry.attributes?.['workspaceIndex.tool'] === 'workspace_index_watch')?.attributes).toMatchObject({
+      'workspaceIndex.operation': 'watch',
+      'workspaceIndex.freshness': 'watching_clean',
+    });
+    expect(entries.find((entry) => entry.attributes?.['workspaceIndex.tool'] === 'workspace_index_stop')?.attributes).toMatchObject({
+      'workspaceIndex.operation': 'stop',
+      'workspaceIndex.outcome': 'ok',
     });
   });
 });

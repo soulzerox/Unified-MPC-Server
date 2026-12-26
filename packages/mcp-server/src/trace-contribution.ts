@@ -1696,6 +1696,126 @@ export function recordCanonicalOperationTrace(options: RecordCanonicalOperationT
   recordSafely(options.projection, context, attributes);
 }
 
+const WORKSPACE_INDEX_OPERATION_TOOLS = new Map<string, string>([
+  ['workspace_index', 'index'],
+  ['workspace_index_status', 'status'],
+  ['workspace_index_watch', 'watch'],
+  ['workspace_index_stop', 'stop'],
+]);
+const WORKSPACE_INDEX_FRESHNESS = new Set([
+  'missing',
+  'unverified',
+  'watching_clean',
+  'watching_pending',
+  'watching_degraded',
+  'watching_overdue',
+]);
+
+/**
+ * Bounded workspace file-index tool trace observation (#136).
+ *
+ * Records only allowlisted operation names, outcomes, durations and bounded
+ * status/count scalars. Workspace ids, root paths, relative paths, entry
+ * contents/hashes/symbols, generation strings, watcher paths and raw payloads
+ * never enter trace attributes. Projection failures are swallowed so tracing
+ * never blocks workspace index work.
+ */
+export interface RecordWorkspaceIndexOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function addWorkspaceIndexWatcherAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  watcher: Record<string, unknown>,
+): void {
+  attributes['workspaceIndex.watcherPresent'] = true;
+  putNonNegativeInteger(attributes, 'workspaceIndex.pendingEvents', watcher.pendingEvents);
+  putNonNegativeInteger(attributes, 'workspaceIndex.activeWorkers', watcher.activeWorkers);
+  putNonNegativeInteger(attributes, 'workspaceIndex.concurrency', watcher.concurrency);
+  putNonNegativeInteger(attributes, 'workspaceIndex.debounceMs', watcher.debounceMs);
+  putNonNegativeInteger(attributes, 'workspaceIndex.enqueuedEvents', watcher.enqueuedEvents);
+  putNonNegativeInteger(attributes, 'workspaceIndex.coalescedEvents', watcher.coalescedEvents);
+  putNonNegativeInteger(attributes, 'workspaceIndex.completedEvents', watcher.completedEvents);
+  putNonNegativeInteger(attributes, 'workspaceIndex.failedEvents', watcher.failedEvents);
+  putNonNegativeInteger(attributes, 'workspaceIndex.droppedEvents', watcher.droppedEvents);
+}
+
+function addWorkspaceIndexSnapshotAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  snapshot: Record<string, unknown>,
+): void {
+  attributes['workspaceIndex.snapshotPresent'] = true;
+  if (Array.isArray(snapshot.entries)) {
+    let files = 0;
+    let directories = 0;
+    let symlinks = 0;
+    for (const entry of snapshot.entries) {
+      if (!isRecord(entry)) continue;
+      if (entry.kind === 'file') files += 1;
+      else if (entry.kind === 'directory') directories += 1;
+      else if (entry.kind === 'symlink') symlinks += 1;
+    }
+    attributes['workspaceIndex.entries'] = snapshot.entries.length;
+    attributes['workspaceIndex.files'] = files;
+    attributes['workspaceIndex.directories'] = directories;
+    attributes['workspaceIndex.symlinks'] = symlinks;
+  }
+  putBoolean(attributes, 'workspaceIndex.hasFullScanAt', typeof snapshot.lastFullScanAt === 'string');
+}
+
+function addWorkspaceIndexResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putBoolean(attributes, 'workspaceIndex.indexed', result.indexed);
+  putAllowedEnum(attributes, 'workspaceIndex.freshness', result.freshness, WORKSPACE_INDEX_FRESHNESS);
+  putBoolean(attributes, 'workspaceIndex.stale', result.stale);
+  putBoolean(attributes, 'workspaceIndex.generationPresent', typeof result.generation === 'string');
+  putNonNegativeInteger(attributes, 'workspaceIndex.entryCount', result.entryCount);
+  putNonNegativeInteger(attributes, 'workspaceIndex.entryLimit', result.entryLimit);
+  putBoolean(attributes, 'workspaceIndex.entriesTruncated', result.entriesTruncated);
+  putBoolean(attributes, 'workspaceIndex.stopped', result.stopped);
+  if (result.snapshot === null) attributes['workspaceIndex.snapshotPresent'] = false;
+  else if (isRecord(result.snapshot)) addWorkspaceIndexSnapshotAttributes(attributes, result.snapshot);
+  if (isRecord(result.watcher)) addWorkspaceIndexWatcherAttributes(attributes, result.watcher);
+  else if (result.watcher === null) attributes['workspaceIndex.watcherPresent'] = false;
+  // `workspace_index` returns the snapshot itself rather than a status wrapper.
+  if (Array.isArray(result.entries)) addWorkspaceIndexSnapshotAttributes(attributes, result);
+}
+
+export function recordWorkspaceIndexOperationTrace(options: RecordWorkspaceIndexOperationTraceOptions): void {
+  const operation = WORKSPACE_INDEX_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'workspaceIndex.observation': 'tool_operation',
+    'workspaceIndex.tool': options.toolName,
+    'workspaceIndex.operation': operation,
+    'workspaceIndex.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'workspaceIndex.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'workspaceIndex.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addWorkspaceIndexResultAttributes(attributes, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}
+
 const RAG_INDEX_OPERATION_TOOLS = new Map<string, string>([
   ['rag_code_index', 'code_index'],
   ['rag_index_status', 'index_status'],

@@ -5307,3 +5307,128 @@ export function recordPermissionOperationTrace(options: RecordPermissionOperatio
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const WORKTREE_OPERATION_TOOLS = new Map<string, string>([
+  ['git_worktree_spawn', 'git_worktree_spawn'],
+  ['git_worktree_remove', 'git_worktree_remove'],
+]);
+
+const WORKTREE_STATUSES = new Set(['completed', 'optional', 'already_absent']);
+const WORKTREE_DEPENDENCY_STATUSES = new Set([
+  'pending_bootstrap',
+  'ready',
+  'blocked',
+  'unsupported',
+  'skipped',
+  'bootstrap_failed',
+  'grandfathered',
+]);
+const WORKTREE_INSTALL_MODES = new Set(['frozen', 'mutable']);
+const WORKTREE_BOOTSTRAP_RESULTS = new Set(['pending', 'installed', 'skipped', 'failed']);
+const WORKTREE_DISPOSITIONS = new Set(['adopt', 'grandfather']);
+const WORKTREE_MIGRATION_PHASES = new Set([
+  'legacy_detected',
+  'migration_pending',
+  'waiting_for_idle',
+  'preparing_shared_runtime',
+  'validating',
+  'activating',
+  'reclaiming_legacy_bytes',
+  'migrated',
+  'migration_blocked',
+]);
+const WORKTREE_RUNTIME_VIEWS = new Set(['global_virtual_store', 'centralized_env', 'local']);
+const WORKTREE_LINK_MODES = new Set(['symlink', 'hardlink', 'reflink', 'copy', 'local']);
+const WORKTREE_INTEGRATIONS = new Set(['bounded_runtime_v1', 'dependency_resource_manager_v1']);
+const WORKTREE_SAFETY_STATUSES = new Set(['clean', 'blocked', 'unavailable']);
+const WORKTREE_CLEANUP_REASONS = new Set(['active_runtime_reference', 'runtime_reference_unknown']);
+
+function addWorktreeResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putBoolean(attributes, 'worktree.dryRun', result.dryRun);
+  putBoolean(attributes, 'worktree.sideEffectsStarted', result.sideEffectsStarted);
+  putBoolean(attributes, 'worktree.ownershipLedger', result.ownershipLedger);
+  putBoolean(attributes, 'worktree.bootstrapDependencies', result.bootstrapDependencies);
+  putBoolean(attributes, 'worktree.dependencyEmergencyOverride', result.dependencyEmergencyOverride);
+  putBoolean(attributes, 'worktree.available', result.available);
+  putAllowedEnum(attributes, 'worktree.status', result.status, WORKTREE_STATUSES);
+  const commandResult = isRecord(result.result) ? result.result : undefined;
+  if (commandResult !== undefined) {
+    putNonNegativeInteger(attributes, 'worktree.commandExitCode', commandResult.exitCode);
+  }
+  const dependencyPolicy = isRecord(result.dependencyPolicy) ? result.dependencyPolicy : undefined;
+  if (dependencyPolicy !== undefined) {
+    putAllowedEnum(attributes, 'worktree.dependencyPolicyStatus', dependencyPolicy.status, WORKTREE_DEPENDENCY_STATUSES);
+    putAllowedEnum(attributes, 'worktree.installMode', dependencyPolicy.installMode, WORKTREE_INSTALL_MODES);
+    putAllowedEnum(attributes, 'worktree.lastBootstrapResult', dependencyPolicy.lastBootstrapResult, WORKTREE_BOOTSTRAP_RESULTS);
+    putAllowedEnum(attributes, 'worktree.dependencyDisposition', dependencyPolicy.disposition, WORKTREE_DISPOSITIONS);
+    putAllowedEnum(attributes, 'worktree.migrationPhase', dependencyPolicy.migrationPhase, WORKTREE_MIGRATION_PHASES);
+    putAllowedEnum(attributes, 'worktree.runtimeView', dependencyPolicy.runtimeView, WORKTREE_RUNTIME_VIEWS);
+    putAllowedEnum(attributes, 'worktree.linkMode', dependencyPolicy.linkMode, WORKTREE_LINK_MODES);
+    putAllowedEnum(attributes, 'worktree.dependencyIntegration', dependencyPolicy.integration, WORKTREE_INTEGRATIONS);
+    putBoolean(attributes, 'worktree.policyEmergencyOverride', dependencyPolicy.emergencyOverride);
+    putArrayCount(attributes, 'worktree.blockingReasonCount', dependencyPolicy.blockingReasons);
+  }
+  const worktreeSafety = isRecord(result.worktreeSafety) ? result.worktreeSafety : undefined;
+  if (worktreeSafety !== undefined) {
+    putAllowedEnum(attributes, 'worktree.safetyStatus', worktreeSafety.status, WORKTREE_SAFETY_STATUSES);
+    putBoolean(attributes, 'worktree.pathMissing', worktreeSafety.pathMissing);
+    putArrayCount(attributes, 'worktree.blockerCount', worktreeSafety.blockers);
+    putArrayCount(attributes, 'worktree.blockerDetailCount', worktreeSafety.blockerDetails);
+  }
+  const cleanupBlocker = isRecord(result.cleanupBlocker) ? result.cleanupBlocker : undefined;
+  if (cleanupBlocker !== undefined) {
+    putBoolean(attributes, 'worktree.cleanupBlocked', cleanupBlocker.blocked);
+    putAllowedEnum(attributes, 'worktree.cleanupReason', cleanupBlocker.reason, WORKTREE_CLEANUP_REASONS);
+    putArrayCount(attributes, 'worktree.cleanupReferenceCount', cleanupBlocker.references);
+    putArrayCount(attributes, 'worktree.cleanupUncertaintyCount', cleanupBlocker.uncertainties);
+  }
+}
+
+/**
+ * Bounded Git worktree tool trace observation (#136).
+ *
+ * Covers `git_worktree_spawn` and `git_worktree_remove`. Records only
+ * allowlisted operation names, outcomes, closed status/mode/policy enums,
+ * booleans and scalar counts. Paths, refs, owners, workspace identifiers,
+ * reasons, blocker details, command output and error text never enter trace
+ * attributes. Projection failures are swallowed.
+ */
+export interface RecordWorktreeOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordWorktreeOperationTrace(options: RecordWorktreeOperationTraceOptions): void {
+  const operation = WORKTREE_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'worktree.observation': 'tool_operation',
+    'worktree.tool': options.toolName,
+    'worktree.operation': operation,
+    'worktree.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'worktree.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'worktree.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addWorktreeResultAttributes(attributes, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

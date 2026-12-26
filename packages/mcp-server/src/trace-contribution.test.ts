@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -13950,5 +13950,388 @@ describe('permission policy tool traces (#136)', () => {
       'permission.operatingSystemAndRemotePolicyRemain': true,
     });
     expect(JSON.stringify(entries)).not.toContain(rawAction);
+  });
+});
+
+describe('Git worktree tool trace observations (#136)', () => {
+  it('records bounded worktree traces and swallows malformed shapes and leaks', () => {
+    const traceProjection = projection(32);
+    const raw = {
+      workspaceId: 'RAW_WORKTREE_WORKSPACE_SHOULD_NOT_LEAK',
+      worktreePath: 'RAW_WORKTREE_PATH_SHOULD_NOT_LEAK',
+      ref: 'RAW_WORKTREE_REF_SHOULD_NOT_LEAK',
+      owner: 'RAW_WORKTREE_OWNER_SHOULD_NOT_LEAK',
+      ownerSessionId: 'RAW_WORKTREE_SESSION_SHOULD_NOT_LEAK',
+      reason: 'RAW_WORKTREE_REASON_SHOULD_NOT_LEAK',
+      output: 'RAW_WORKTREE_OUTPUT_SHOULD_NOT_LEAK',
+      error: 'RAW_WORKTREE_ERROR_SHOULD_NOT_LEAK',
+      policyField: 'RAW_WORKTREE_POLICY_SHOULD_NOT_LEAK',
+      blocker: 'RAW_WORKTREE_BLOCKER_SHOULD_NOT_LEAK',
+      blockerDetail: 'RAW_WORKTREE_BLOCKER_DETAIL_SHOULD_NOT_LEAK',
+      uncertainty: 'RAW_WORKTREE_UNCERTAINTY_SHOULD_NOT_LEAK',
+      reference: 'RAW_WORKTREE_REFERENCE_SHOULD_NOT_LEAK',
+    };
+    const pendingPolicy = {
+      policyVersion: 1,
+      disposition: 'adopt',
+      status: 'pending_bootstrap',
+      installMode: 'frozen',
+      lastBootstrapResult: 'pending',
+      migrationPhase: 'migration_pending',
+      blockingReasons: [],
+      integration: 'dependency_resource_manager_v1',
+    };
+    const readyPolicy = {
+      disposition: 'adopt',
+      status: 'ready',
+      installMode: 'mutable',
+      lastBootstrapResult: 'installed',
+      strategyId: raw.policyField,
+      ecosystem: raw.policyField,
+      packageManager: raw.policyField,
+      migrationPhase: 'migrated',
+      runtimeView: 'global_virtual_store',
+      linkMode: 'symlink',
+      integration: 'dependency_resource_manager_v1',
+      blockingReasons: [raw.reason],
+    };
+    const record = (overrides: Partial<Parameters<typeof recordWorktreeOperationTrace>[0]>): void => {
+      recordWorktreeOperationTrace({
+        projection: traceProjection,
+        toolName: 'git_worktree_spawn',
+        traceContext: { traceId: TRACE_ID },
+        callId: 'worktree-default',
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 1,
+        result: {},
+        ...overrides,
+      });
+    };
+
+    record({
+      callId: 'spawn-dry-run',
+      result: {
+        tool: 'git_worktree_spawn',
+        workspaceId: raw.workspaceId,
+        worktreePath: raw.worktreePath,
+        ref: raw.ref,
+        owner: raw.owner,
+        ownerSessionId: raw.ownerSessionId,
+        collisionPolicy: 'one-owner-per-worktree-path',
+        mutationPolicy: 'explicit-confirmation-and-dry-run',
+        dependencyPolicy: pendingPolicy,
+        bootstrapDependencies: true,
+        dependencyEmergencyOverride: false,
+        sideEffectsStarted: false,
+        dryRun: true,
+      },
+    });
+    record({
+      callId: 'spawn-completed',
+      durationMs: 7,
+      result: {
+        workspaceId: raw.workspaceId,
+        worktreePath: raw.worktreePath,
+        ref: raw.ref,
+        dependencyPolicy: readyPolicy,
+        bootstrapDependencies: true,
+        dependencyEmergencyOverride: true,
+        sideEffectsStarted: true,
+        dryRun: false,
+        status: 'completed',
+        ownershipLedger: true,
+        result: { exitCode: 0, stdout: raw.output, stderr: raw.error },
+      },
+    });
+    record({
+      callId: 'spawn-optional',
+      result: {
+        workspaceId: raw.workspaceId,
+        worktreePath: raw.worktreePath,
+        dependencyPolicy: pendingPolicy,
+        dryRun: false,
+        status: 'optional',
+        available: false,
+        reason: raw.reason,
+      },
+    });
+    record({
+      callId: 'remove-dry-run',
+      toolName: 'git_worktree_remove',
+      result: {
+        tool: 'git_worktree_remove',
+        workspaceId: raw.workspaceId,
+        worktreePath: raw.worktreePath,
+        owner: raw.owner,
+        dependencyPolicy: readyPolicy,
+        cleanupBlocker: { blocked: false, reason: null, references: [], uncertainties: [] },
+        worktreeSafety: { status: 'clean', blockers: [], blockerDetails: [], pathMissing: false },
+        dryRun: true,
+      },
+    });
+    record({
+      callId: 'remove-completed',
+      toolName: 'git_worktree_remove',
+      durationMs: 9,
+      result: {
+        workspaceId: raw.workspaceId,
+        worktreePath: raw.worktreePath,
+        dependencyPolicy: readyPolicy,
+        worktreeSafety: { status: 'clean', blockers: [], blockerDetails: [], pathMissing: false },
+        cleanupBlocker: {
+          blocked: false,
+          reason: null,
+          references: [raw.reference],
+          uncertainties: [raw.uncertainty],
+        },
+        dryRun: false,
+        sideEffectsStarted: true,
+        status: 'completed',
+        result: { exitCode: 0, stdout: raw.output, stderr: raw.error },
+      },
+    });
+    record({
+      callId: 'remove-already-absent',
+      toolName: 'git_worktree_remove',
+      result: {
+        dependencyPolicy: readyPolicy,
+        worktreeSafety: { status: 'clean', blockers: [], blockerDetails: [], pathMissing: true },
+        cleanupBlocker: { blocked: false, reason: null, references: [], uncertainties: [] },
+        dryRun: false,
+        sideEffectsStarted: true,
+        status: 'already_absent',
+      },
+    });
+    record({
+      callId: 'spawn-malformed',
+      result: {
+        workspaceId: raw.workspaceId,
+        worktreePath: raw.worktreePath,
+        dryRun: 'yes',
+        sideEffectsStarted: 'yes',
+        ownershipLedger: 'yes',
+        bootstrapDependencies: 'yes',
+        dependencyEmergencyOverride: 'yes',
+        available: 'yes',
+        status: raw.reason,
+        reason: raw.reason,
+        dependencyPolicy: {
+          status: raw.reason,
+          installMode: raw.reason,
+          lastBootstrapResult: raw.reason,
+          disposition: raw.reason,
+          migrationPhase: raw.reason,
+          runtimeView: raw.reason,
+          linkMode: raw.reason,
+          integration: raw.reason,
+          emergencyOverride: 'yes',
+          blockingReasons: raw.reason,
+        },
+        worktreeSafety: {
+          status: raw.reason,
+          pathMissing: 'yes',
+          blockers: raw.blocker,
+          blockerDetails: raw.blockerDetail,
+        },
+        cleanupBlocker: {
+          blocked: 'yes',
+          reason: raw.reason,
+          references: raw.reference,
+          uncertainties: raw.uncertainty,
+        },
+        result: { exitCode: raw.output, stdout: raw.output },
+      },
+    });
+    record({
+      callId: 'remove-malformed',
+      toolName: 'git_worktree_remove',
+      result: {
+        status: raw.reason,
+        dryRun: 'yes',
+        dependencyPolicy: {
+          status: raw.reason,
+          installMode: raw.reason,
+          blockingReasons: raw.reason,
+        },
+        worktreeSafety: { status: raw.reason, blockers: raw.blocker, pathMissing: 'yes' },
+        cleanupBlocker: { blocked: 'yes', reason: raw.reason, references: raw.reference },
+        result: { exitCode: raw.output },
+      },
+    });
+    record({
+      callId: 'remove-error',
+      toolName: 'git_worktree_remove',
+      isError: true,
+      resultCode: 'PROCESS_NOT_FOUND',
+      durationMs: 5,
+      result: {
+        workspaceId: raw.workspaceId,
+        worktreePath: raw.worktreePath,
+        status: 'completed',
+        dryRun: false,
+        reason: raw.reason,
+      },
+    });
+    record({ callId: 'unrelated-tool', toolName: 'git_status', result: { status: 'completed' } });
+    record({ callId: 'invalid-context', traceContext: undefined });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(9);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+    expect(attributesFor('spawn-dry-run')).toMatchObject({
+      'worktree.observation': 'tool_operation',
+      'worktree.tool': 'git_worktree_spawn',
+      'worktree.operation': 'git_worktree_spawn',
+      'worktree.outcome': 'ok',
+      'worktree.dryRun': true,
+      'worktree.bootstrapDependencies': true,
+      'worktree.dependencyEmergencyOverride': false,
+      'worktree.sideEffectsStarted': false,
+      'worktree.dependencyPolicyStatus': 'pending_bootstrap',
+      'worktree.installMode': 'frozen',
+      'worktree.lastBootstrapResult': 'pending',
+      'worktree.dependencyDisposition': 'adopt',
+      'worktree.migrationPhase': 'migration_pending',
+      'worktree.dependencyIntegration': 'dependency_resource_manager_v1',
+      'worktree.blockingReasonCount': 0,
+    });
+    expect(attributesFor('spawn-dry-run')).not.toHaveProperty('worktree.status');
+    expect(attributesFor('spawn-completed')).toMatchObject({
+      'worktree.durationMs': 7,
+      'worktree.dryRun': false,
+      'worktree.sideEffectsStarted': true,
+      'worktree.ownershipLedger': true,
+      'worktree.dependencyEmergencyOverride': true,
+      'worktree.status': 'completed',
+      'worktree.commandExitCode': 0,
+      'worktree.dependencyPolicyStatus': 'ready',
+      'worktree.installMode': 'mutable',
+      'worktree.lastBootstrapResult': 'installed',
+      'worktree.migrationPhase': 'migrated',
+      'worktree.runtimeView': 'global_virtual_store',
+      'worktree.linkMode': 'symlink',
+      'worktree.blockingReasonCount': 1,
+    });
+    expect(attributesFor('spawn-optional')).toMatchObject({
+      'worktree.status': 'optional',
+      'worktree.available': false,
+      'worktree.dryRun': false,
+    });
+    expect(attributesFor('remove-dry-run')).toMatchObject({
+      'worktree.tool': 'git_worktree_remove',
+      'worktree.operation': 'git_worktree_remove',
+      'worktree.outcome': 'ok',
+      'worktree.dryRun': true,
+      'worktree.cleanupBlocked': false,
+      'worktree.cleanupReferenceCount': 0,
+      'worktree.cleanupUncertaintyCount': 0,
+      'worktree.safetyStatus': 'clean',
+      'worktree.pathMissing': false,
+      'worktree.blockerCount': 0,
+      'worktree.blockerDetailCount': 0,
+    });
+    expect(attributesFor('remove-dry-run')).not.toHaveProperty('worktree.cleanupReason');
+    expect(attributesFor('remove-completed')).toMatchObject({
+      'worktree.durationMs': 9,
+      'worktree.dryRun': false,
+      'worktree.sideEffectsStarted': true,
+      'worktree.status': 'completed',
+      'worktree.commandExitCode': 0,
+      'worktree.cleanupBlocked': false,
+      'worktree.cleanupReferenceCount': 1,
+      'worktree.cleanupUncertaintyCount': 1,
+    });
+    expect(attributesFor('remove-already-absent')).toMatchObject({
+      'worktree.status': 'already_absent',
+      'worktree.pathMissing': true,
+      'worktree.safetyStatus': 'clean',
+    });
+    const malformedSpawn = attributesFor('spawn-malformed');
+    expect(malformedSpawn).toMatchObject({
+      'worktree.observation': 'tool_operation',
+      'worktree.tool': 'git_worktree_spawn',
+      'worktree.operation': 'git_worktree_spawn',
+      'worktree.outcome': 'ok',
+    });
+    expect(Object.keys(malformedSpawn ?? {})).toHaveLength(5);
+    const malformedRemove = attributesFor('remove-malformed');
+    expect(Object.keys(malformedRemove ?? {})).toHaveLength(5);
+    expect(attributesFor('remove-error')).toMatchObject({
+      'worktree.tool': 'git_worktree_remove',
+      'worktree.outcome': 'error',
+      'worktree.resultCode': 'PROCESS_NOT_FOUND',
+      'worktree.durationMs': 5,
+    });
+    expect(attributesFor('remove-error')).not.toHaveProperty('worktree.status');
+    expect(attributesFor('remove-error')).not.toHaveProperty('worktree.dryRun');
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of Object.values(raw)) expect(serialized).not.toContain(sentinel);
+
+    expect(() => record({
+      callId: 'broken-projection',
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+    })).not.toThrow();
+  });
+
+  it('records bounded worktree tool traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'worktree-trace-test', clientName: 'worktree-trace-test' };
+    const services = createRuntimeSuccessServices([]) as unknown as McpApplicationServices;
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const rawPath = '.worktrees/RAW_WORKTREE_PATH_SHOULD_NOT_LEAK';
+    const rawRef = 'RAW_WORKTREE_REF_SHOULD_NOT_LEAK';
+    const spawn = await registry.invoke('git_worktree_spawn', {
+      workspaceId: WORKSPACE_ID,
+      worktreePath: rawPath,
+      ref: rawRef,
+      dryRun: true,
+    }, traceContext);
+    const remove = await registry.invoke('git_worktree_remove', {
+      workspaceId: WORKSPACE_ID,
+      worktreePath: rawPath,
+      dryRun: true,
+    }, traceContext);
+    expect(spawn.isError).not.toBe(true);
+    expect(remove.isError).toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['worktree.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(2);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['worktree.tool'] === tool)?.attributes;
+    expect(attributesFor('git_worktree_spawn')).toMatchObject({
+      'worktree.operation': 'git_worktree_spawn',
+      'worktree.outcome': 'ok',
+      'worktree.dryRun': true,
+      'worktree.bootstrapDependencies': true,
+      'worktree.sideEffectsStarted': false,
+      'worktree.dependencyPolicyStatus': 'pending_bootstrap',
+      'worktree.installMode': 'frozen',
+      'worktree.lastBootstrapResult': 'pending',
+      'worktree.dependencyDisposition': 'adopt',
+      'worktree.migrationPhase': 'migration_pending',
+      'worktree.dependencyIntegration': 'dependency_resource_manager_v1',
+      'worktree.blockingReasonCount': 0,
+    });
+    expect(attributesFor('git_worktree_remove')).toMatchObject({
+      'worktree.operation': 'git_worktree_remove',
+      'worktree.outcome': 'error',
+      'worktree.resultCode': 'PROCESS_NOT_FOUND',
+    });
+    const serialized = JSON.stringify(entries);
+    expect(serialized).not.toContain(rawPath);
+    expect(serialized).not.toContain(rawRef);
   });
 });

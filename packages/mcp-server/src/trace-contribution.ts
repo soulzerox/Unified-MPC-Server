@@ -1174,6 +1174,117 @@ export function recordAgentSwarmOperationTrace(options: RecordAgentSwarmOperatio
   recordSafely(options.projection, context, attributes);
 }
 
+const CONTEXT_BROKER_OPERATION_TOOLS = new Map<string, string>([
+  ['context_broker_put_capsule', 'put_capsule'],
+  ['context_broker_delegate', 'delegate'],
+  ['context_broker_complete_delegation', 'complete_delegation'],
+  ['context_broker_acquire_lease', 'acquire_lease'],
+  ['context_broker_renew_lease', 'renew_lease'],
+  ['context_broker_release_lease', 'release_lease'],
+  ['context_broker_release_leases_by_owner', 'release_leases_by_owner'],
+  ['context_broker_reclaim', 'reclaim'],
+]);
+const CONTEXT_BROKER_AUDIENCES = new Set(['primary', 'delegated']);
+
+/**
+ * Bounded context broker lifecycle tool trace observation (#136, #143).
+ *
+ * Records only allowlisted operation names, outcomes, durations and scalar
+ * capsule/lease/reclaim counts. Capsule/evidence/lease/owner ids, objectives,
+ * constraints, authority actions, fingerprints, blockers, error messages and
+ * raw result payloads never enter trace attributes. Projection failures are
+ * swallowed so tracing never blocks context broker work.
+ */
+export interface RecordContextBrokerOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+function addContextBrokerResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  if (operation === 'put_capsule' || operation === 'delegate') {
+    putAllowedEnum(attributes, 'contextBroker.audience', result.audience, CONTEXT_BROKER_AUDIENCES);
+    putNonNegativeInteger(attributes, 'contextBroker.delegationDepth', result.delegationDepth);
+    putArrayCount(attributes, 'contextBroker.constraints', result.constraints);
+    putArrayCount(attributes, 'contextBroker.authorityActions', result.authorityActions);
+    putNonNegativeInteger(attributes, 'contextBroker.contextUnitsBudget', result.tokenBudget);
+    if (Array.isArray(result.evidenceRefs)) {
+      attributes['contextBroker.evidenceRefs'] = result.evidenceRefs.length;
+      let restricted = 0;
+      for (const ref of result.evidenceRefs) {
+        if (isRecord(ref) && ref.restricted === true) restricted += 1;
+      }
+      attributes['contextBroker.restrictedEvidenceRefs'] = restricted;
+    }
+    return;
+  }
+  if (operation === 'acquire_lease' || operation === 'renew_lease') {
+    putArrayCount(attributes, 'contextBroker.capsulePins', result.capsuleIds);
+    putArrayCount(attributes, 'contextBroker.evidencePins', result.evidenceRefIds);
+    putBoolean(attributes, 'contextBroker.hasExpiry', typeof result.expiresAtMs === 'number');
+    return;
+  }
+  if (operation === 'complete_delegation') {
+    putArrayCount(attributes, 'contextBroker.mergedEvidenceRefs', result.mergedEvidenceRefs);
+    putNonNegativeInteger(attributes, 'contextBroker.releasedLeases', result.releasedLeaseCount);
+    return;
+  }
+  if (operation === 'release_lease') {
+    putBoolean(attributes, 'contextBroker.released', result.released);
+    return;
+  }
+  if (operation === 'release_leases_by_owner') {
+    putNonNegativeInteger(attributes, 'contextBroker.removedLeases', result.removed);
+    return;
+  }
+  if (operation === 'reclaim') {
+    const plan = isRecord(result.plan) ? result.plan : undefined;
+    if (plan !== undefined) {
+      putArrayCount(attributes, 'contextBroker.reclaimableCapsules', plan.reclaimableCapsuleIds);
+      putArrayCount(attributes, 'contextBroker.reclaimableEvidenceRefs', plan.reclaimableEvidenceRefIds);
+      putArrayCount(attributes, 'contextBroker.blockedCapsules', plan.blockedCapsules);
+      putArrayCount(attributes, 'contextBroker.blockedEvidenceRefs', plan.blockedEvidenceRefs);
+    }
+    putArrayCount(attributes, 'contextBroker.removedCapsules', result.removedCapsuleIds);
+    putNonNegativeInteger(attributes, 'contextBroker.removedLeases', result.removedLeaseCount);
+  }
+}
+
+export function recordContextBrokerOperationTrace(options: RecordContextBrokerOperationTraceOptions): void {
+  const operation = CONTEXT_BROKER_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'contextBroker.observation': 'tool_operation',
+    'contextBroker.tool': options.toolName,
+    'contextBroker.operation': operation,
+    'contextBroker.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'contextBroker.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'contextBroker.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addContextBrokerResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}
+
 const RAG_INDEX_OPERATION_TOOLS = new Map<string, string>([
   ['rag_code_index', 'code_index'],
   ['rag_index_status', 'index_status'],

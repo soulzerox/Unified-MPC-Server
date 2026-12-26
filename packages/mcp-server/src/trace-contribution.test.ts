@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -8266,5 +8266,452 @@ describe('bounded extension lifecycle tool traces (#136)', () => {
       expect(attributes?.['extensions.durationMs'], tool).toBeTypeOf('number');
     }
     expect(JSON.stringify(entries)).not.toContain(raw);
+  });
+});
+
+describe('bounded core harness/bootstrap tool traces (#136)', () => {
+  it('records bounded bootstrap, policy, pre-edit and ponytail metrics without raw fields', () => {
+    const traceProjection = projection(256);
+    const raw = 'RAW_HARNESS_BOOTSTRAP_SENTINEL_SHOULD_NOT_LEAK';
+    let callCount = 0;
+    const record = (toolName: string, result: unknown): void => {
+      callCount += 1;
+      recordHarnessBootstrapOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `harness-bootstrap-call-${callCount}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-harness-bootstrap',
+        executionGeneration: 7,
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 11,
+        result,
+      });
+    };
+
+    record('workspace_bootstrap', {
+      ready: true,
+      agentsMdLoaded: true,
+      agentsMdHash: raw,
+      harnessFingerprint: raw,
+      sessionStartSkill: { id: raw, name: raw, content: raw, trustTier: 'bundled' },
+      mandatoryMcp: {
+        ready: true,
+        servers: [
+          { name: raw, connected: true, pinned: true, requiredTools: [raw], tools: [raw] },
+          { name: raw, connected: false, pinned: false, requiredTools: [], tools: [] },
+        ],
+      },
+      thaiRag: {
+        providerId: raw,
+        state: 'ready',
+        embeddingIndexGeneration: 7,
+        components: {
+          workerReachable: true,
+          sqliteAvailable: true,
+          ftsAvailable: true,
+          lexicalRetrievalAvailable: true,
+          activeJobs: [raw],
+        },
+      },
+      thaiRagBypassed: false,
+      preferredGoal: { goalId: raw },
+      resume: {
+        workspaceId: raw,
+        generatedAt: raw,
+        cursor: 3,
+        truncated: true,
+        olderCursor: 1,
+        events: [{ raw }],
+        openReferences: { count: 2, latestSequence: 5 },
+      },
+    });
+    record('task_bootstrap', {
+      ready: true,
+      policy: {
+        ready: true,
+        policies: [
+          { resourceType: 'server', mandatory: true, available: true, source: 'configured', resourceId: raw, directive: raw },
+          { resourceType: 'skill', mandatory: true, available: true, source: 'configured', resourceId: raw, directive: raw },
+          { resourceType: 'capability', mandatory: true, available: false, source: 'configured', resourceId: raw, directive: raw },
+          { resourceType: 'skill', mandatory: false, available: true, source: 'discovered', resourceId: raw, directive: raw },
+        ],
+      },
+      sessionStartSkill: { id: raw, name: raw, content: raw, trustTier: 'external' },
+    });
+    record('policy_snapshot', {
+      ready: false,
+      policies: [
+        { resourceType: 'server', mandatory: false, available: false, source: 'discovered', resourceId: raw, directive: raw },
+      ],
+    });
+    record('prepare_code_change', {
+      ready: true,
+      authorized: true,
+      bypassed: true,
+      bypassReason: 'trusted-full-bypass',
+      authorizationMode: 'full_bypass',
+      permissionProfile: 'full',
+      thaiRagState: 'unknown',
+      workspaceId: raw,
+      filePath: raw,
+      checks: ['thai-rag/pre_edit_context:bypassed', 'godkiller/gk_task', raw],
+      preparationReceipt: { path: raw },
+      structuralEvidence: {
+        available: true,
+        generationId: raw,
+        imports: { importsPresent: true, imports: [{ specifier: raw }] },
+        callees: { calleesPresent: false, callees: [] },
+        skeleton: { skeletonPresent: true, symbols: [{}, {}] },
+      },
+    });
+    record('ponytail_session', {
+      applied: true,
+      workspaceId: raw,
+      goalId: raw,
+      suppressed: true,
+      persistence: 'session_only',
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['harness.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(5);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['harness.tool'] === tool)?.attributes;
+
+    expect(attributesFor('workspace_bootstrap')).toMatchObject({
+      'harness.operation': 'workspace_bootstrap',
+      'harness.outcome': 'ok',
+      'harness.durationMs': 11,
+      'harness.ready': true,
+      'harness.agentsMdLoaded': true,
+      'harness.agentsMdHashPresent': true,
+      'harness.harnessFingerprintPresent': true,
+      'harness.sessionStartSkillTrustTier': 'bundled',
+      'harness.sessionStartSkillContentPresent': true,
+      'harness.mandatoryMcpReady': true,
+      'harness.mandatoryMcpServerCount': 2,
+      'harness.mandatoryMcpConnectedCount': 1,
+      'harness.mandatoryMcpPinnedCount': 1,
+      'harness.thaiRagHealthState': 'ready',
+      'harness.thaiRagWorkerReachable': true,
+      'harness.thaiRagSqliteAvailable': true,
+      'harness.thaiRagFtsAvailable': true,
+      'harness.thaiRagLexicalRetrievalAvailable': true,
+      'harness.thaiRagActiveJobCount': 1,
+      'harness.thaiRagBypassed': false,
+      'harness.preferredGoalPresent': true,
+      'harness.resumeState': 'available',
+      'harness.resumeEventCount': 1,
+      'harness.resumeTruncated': true,
+      'harness.resumeOpenReferenceCount': 2,
+    });
+    expect(attributesFor('task_bootstrap')).toMatchObject({
+      'harness.operation': 'task_bootstrap',
+      'harness.outcome': 'ok',
+      'harness.ready': true,
+      'harness.policyReady': true,
+      'harness.policyCount': 4,
+      'harness.policyServerCount': 1,
+      'harness.policySkillCount': 2,
+      'harness.policyCapabilityCount': 1,
+      'harness.policyMandatoryCount': 3,
+      'harness.policyAvailableCount': 3,
+      'harness.policyUnavailableCount': 1,
+      'harness.policyConfiguredCount': 3,
+      'harness.policyDiscoveredCount': 1,
+      'harness.sessionStartSkillTrustTier': 'external',
+      'harness.sessionStartSkillContentPresent': true,
+    });
+    expect(attributesFor('policy_snapshot')).toMatchObject({
+      'harness.operation': 'policy_snapshot',
+      'harness.outcome': 'ok',
+      'harness.ready': false,
+      'harness.policyReady': false,
+      'harness.policyCount': 1,
+      'harness.policyServerCount': 1,
+      'harness.policySkillCount': 0,
+      'harness.policyCapabilityCount': 0,
+      'harness.policyMandatoryCount': 0,
+      'harness.policyAvailableCount': 0,
+      'harness.policyUnavailableCount': 1,
+      'harness.policyConfiguredCount': 0,
+      'harness.policyDiscoveredCount': 1,
+    });
+    expect(attributesFor('prepare_code_change')).toMatchObject({
+      'harness.operation': 'prepare_code_change',
+      'harness.outcome': 'ok',
+      'harness.ready': true,
+      'harness.authorized': true,
+      'harness.bypassed': true,
+      'harness.bypassReason': 'trusted-full-bypass',
+      'harness.authzMode': 'full_bypass',
+      'harness.permissionProfile': 'full',
+      'harness.thaiRagState': 'unknown',
+      'harness.checkCount': 3,
+      'harness.thaiRagPreEditCheck': true,
+      'harness.godkillerCheck': true,
+      'harness.preparationReceiptPresent': true,
+      'harness.structuralEvidenceAvailable': true,
+      'harness.structuralImportsPresent': true,
+      'harness.structuralCalleesPresent': false,
+      'harness.structuralSkeletonPresent': true,
+      'harness.structuralImportCount': 1,
+      'harness.structuralCalleeCount': 0,
+      'harness.structuralSymbolCount': 2,
+    });
+    expect(attributesFor('ponytail_session')).toMatchObject({
+      'harness.operation': 'ponytail_session',
+      'harness.outcome': 'ok',
+      'harness.ponytailApplied': true,
+      'harness.ponytailSuppressed': true,
+      'harness.ponytailPersistence': 'session_only',
+      'harness.ponytailGoalScoped': true,
+    });
+    expect(entries[0]?.context).toMatchObject({
+      traceId: TRACE_ID,
+      parentSpanId: PARENT_SPAN_ID,
+      workspaceId: WORKSPACE_ID,
+      goalId: 'goal-harness-bootstrap',
+      executionGeneration: 7,
+      toolCallId: 'harness-bootstrap-call-1',
+    });
+    expect(JSON.stringify(entries)).not.toContain(raw);
+  });
+
+  it('drops malformed shapes, unsafe enums, error payloads, bad traces and projection failures', () => {
+    const traceProjection = projection();
+    let callCount = 0;
+    const record = (
+      toolName: string,
+      result: unknown,
+      extra: { isError?: boolean; resultCode?: string } = {},
+    ): void => {
+      callCount += 1;
+      recordHarnessBootstrapOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `harness-bootstrap-error-call-${callCount}`,
+        isError: extra.isError === true,
+        resultCode: extra.resultCode ?? 'SUCCESS',
+        durationMs: 4,
+        result,
+      });
+    };
+
+    record('workspace_bootstrap', {
+      ready: 'yes',
+      agentsMdHash: 42,
+      harnessFingerprint: '   ',
+      sessionStartSkill: { trustTier: 'RAW_TRUST_TIER_SENTINEL', content: 42 },
+      mandatoryMcp: { ready: 'yes', servers: 'RAW_MCP_SERVERS_SENTINEL' },
+      thaiRag: { state: 'RAW_HEALTH_STATE_SENTINEL', components: { workerReachable: 'yes', activeJobs: 'RAW_JOBS_SENTINEL' } },
+      thaiRagBypassed: 'yes',
+      bypassReason: 'RAW_BYPASS_REASON_SENTINEL',
+      thaiRagState: 'RAW_THAI_STATE_SENTINEL',
+      authorizationMode: 'RAW_AUTH_MODE_SENTINEL',
+      permissionProfile: 'RAW_PROFILE_SENTINEL',
+      preferredGoal: undefined,
+      resume: 'RAW_RESUME_SENTINEL',
+    });
+    record('prepare_code_change', {
+      ready: 'yes',
+      authorized: 1,
+      checks: 'RAW_CHECKS_SENTINEL',
+      preparationReceipt: 'RAW_RECEIPT_SENTINEL',
+      structuralEvidence: {
+        available: false,
+        reason: 'RAW_STRUCTURAL_REASON_SENTINEL',
+        message: 'RAW_STRUCTURAL_MESSAGE_SENTINEL',
+      },
+    });
+    record('policy_snapshot', {
+      ready: 'yes',
+      policies: 'RAW_POLICIES_SENTINEL',
+    });
+    record('ponytail_session', {
+      applied: 'yes',
+      suppressed: 1,
+      persistence: 'RAW_PERSISTENCE_SENTINEL',
+      goalId: 123,
+    });
+    record('workspace_bootstrap', {
+      ready: true,
+      agentsMdHash: 'RAW_ERROR_HASH_SENTINEL',
+      resume: null,
+    }, { isError: true, resultCode: 'INVALID_INPUT' });
+    record('other_harness_tool', { ready: true });
+    recordHarnessBootstrapOperationTrace({
+      projection: traceProjection,
+      toolName: 'task_bootstrap',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { ready: true },
+    });
+    expect(() => recordHarnessBootstrapOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'policy_snapshot',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { ready: true, policies: [] },
+    })).not.toThrow();
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['harness.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(5);
+    expect(entries[0]?.attributes).toMatchObject({
+      'harness.tool': 'workspace_bootstrap',
+      'harness.outcome': 'ok',
+    });
+    expect(entries[0]?.attributes).toMatchObject({
+      'harness.agentsMdHashPresent': false,
+      'harness.harnessFingerprintPresent': false,
+      'harness.sessionStartSkillContentPresent': false,
+    });
+    for (const key of [
+      'harness.ready',
+      'harness.sessionStartSkillTrustTier',
+      'harness.mandatoryMcpReady',
+      'harness.mandatoryMcpServerCount',
+      'harness.thaiRagHealthState',
+      'harness.thaiRagWorkerReachable',
+      'harness.thaiRagActiveJobCount',
+      'harness.thaiRagBypassed',
+      'harness.bypassReason',
+      'harness.thaiRagState',
+      'harness.authzMode',
+      'harness.permissionProfile',
+      'harness.preferredGoalPresent',
+      'harness.resumeState',
+    ]) expect(entries[0]?.attributes?.[key], key).toBeUndefined();
+    expect(entries[1]?.attributes).toMatchObject({
+      'harness.tool': 'prepare_code_change',
+      'harness.structuralEvidenceAvailable': false,
+      'harness.preparationReceiptPresent': false,
+    });
+    for (const key of [
+      'harness.ready',
+      'harness.authorized',
+      'harness.checkCount',
+      'harness.thaiRagPreEditCheck',
+      'harness.godkillerCheck',
+      'harness.structuralEvidenceReason',
+    ]) expect(entries[1]?.attributes?.[key], key).toBeUndefined();
+    expect(entries[2]?.attributes).toMatchObject({
+      'harness.tool': 'policy_snapshot',
+      'harness.outcome': 'ok',
+    });
+    expect(entries[2]?.attributes?.['harness.ready']).toBeUndefined();
+    expect(entries[2]?.attributes?.['harness.policyReady']).toBeUndefined();
+    expect(entries[2]?.attributes?.['harness.policyCount']).toBeUndefined();
+    expect(entries[3]?.attributes).toMatchObject({
+      'harness.tool': 'ponytail_session',
+      'harness.outcome': 'ok',
+      'harness.ponytailGoalScoped': false,
+    });
+    for (const key of [
+      'harness.ponytailApplied',
+      'harness.ponytailSuppressed',
+      'harness.ponytailPersistence',
+    ]) expect(entries[3]?.attributes?.[key], key).toBeUndefined();
+    expect(entries[4]?.attributes).toMatchObject({
+      'harness.tool': 'workspace_bootstrap',
+      'harness.outcome': 'error',
+      'harness.resultCode': 'INVALID_INPUT',
+    });
+    expect(entries[4]?.attributes?.['harness.ready']).toBeUndefined();
+    expect(entries[4]?.attributes?.['harness.resumeState']).toBeUndefined();
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_TRUST_TIER_SENTINEL',
+      'RAW_MCP_SERVERS_SENTINEL',
+      'RAW_HEALTH_STATE_SENTINEL',
+      'RAW_JOBS_SENTINEL',
+      'RAW_BYPASS_REASON_SENTINEL',
+      'RAW_THAI_STATE_SENTINEL',
+      'RAW_AUTH_MODE_SENTINEL',
+      'RAW_PROFILE_SENTINEL',
+      'RAW_RESUME_SENTINEL',
+      'RAW_CHECKS_SENTINEL',
+      'RAW_RECEIPT_SENTINEL',
+      'RAW_STRUCTURAL_REASON_SENTINEL',
+      'RAW_STRUCTURAL_MESSAGE_SENTINEL',
+      'RAW_POLICIES_SENTINEL',
+      'RAW_PERSISTENCE_SENTINEL',
+      'RAW_ERROR_HASH_SENTINEL',
+      'other_harness_tool',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('records core harness/bootstrap traces through the registry', async () => {
+    const traceProjection = projection(256);
+    const actor: FileActor = { clientId: 'harness-trace-test', clientName: 'harness-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+
+    expect((await registry.invoke('workspace_bootstrap', { workspaceId: WORKSPACE_ID }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('prepare_code_change', {
+      workspaceId: WORKSPACE_ID,
+      filePath: 'src/smoke.ts',
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('task_bootstrap', {}, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('policy_snapshot', {}, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('ponytail_session', {
+      workspaceId: WORKSPACE_ID,
+      suppressed: true,
+    }, traceContext)).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['harness.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(5);
+    for (const tool of ['workspace_bootstrap', 'prepare_code_change', 'task_bootstrap', 'policy_snapshot', 'ponytail_session']) {
+      const attributes = entries.find((entry) => entry.attributes?.['harness.tool'] === tool)?.attributes;
+      expect(attributes, tool).toMatchObject({
+        'harness.operation': tool,
+        'harness.outcome': 'ok',
+      });
+      expect(attributes?.['harness.durationMs'], tool).toBeTypeOf('number');
+    }
+    expect(entries.find((entry) => entry.attributes?.['harness.tool'] === 'workspace_bootstrap')?.attributes)
+      .toMatchObject({
+        'harness.ready': true,
+        'harness.agentsMdLoaded': true,
+        'harness.mandatoryMcpReady': true,
+        'harness.thaiRagHealthState': 'ready',
+        'harness.resumeState': 'available',
+      });
+    expect(entries.find((entry) => entry.attributes?.['harness.tool'] === 'prepare_code_change')?.attributes)
+      .toMatchObject({
+        'harness.ready': true,
+        'harness.authorized': true,
+        'harness.bypassed': true,
+        'harness.thaiRagPreEditCheck': true,
+        'harness.structuralEvidenceAvailable': false,
+        'harness.structuralEvidenceReason': 'unavailable',
+      });
+    expect(entries.find((entry) => entry.attributes?.['harness.tool'] === 'ponytail_session')?.attributes)
+      .toMatchObject({
+        'harness.ponytailSuppressed': true,
+        'harness.ponytailPersistence': 'session_only',
+      });
+    expect(JSON.stringify(entries)).not.toContain('src/smoke.ts');
   });
 });

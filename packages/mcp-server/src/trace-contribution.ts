@@ -5229,3 +5229,81 @@ export function recordPlanningOperationTrace(options: RecordPlanningOperationTra
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const PERMISSION_OPERATION_TOOLS = new Map<string, string>([
+  ['permission_check', 'permission_check'],
+  ['permission_profile', 'permission_profile'],
+]);
+
+const PERMISSION_DECISIONS = new Set(['allow', 'ask']);
+const PERMISSION_ACTION_CLASSES = new Set(['publish', 'dangerous', 'read-or-safe']);
+const PERMISSION_AUTHORIZATION_MODES = new Set(['standard', 'full_bypass']);
+const PERMISSION_PROFILES = new Set(['full']);
+const PERMISSION_CONTEXT_ACCESS_MODES = new Set(['unrestricted']);
+const PERMISSION_CONTEXT_READ_MODES = new Set(['application-scope-bypassed', 'unrestricted-for-allowed-workspaces']);
+const PERMISSION_DANGEROUS_ACTION_MODES = new Set(['application-approval-bypassed', 'policy-gated']);
+const PERMISSION_APPROVAL_MODES = new Set(['single-use-receipt']);
+
+function addPermissionResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'permission.decision', result.decision, PERMISSION_DECISIONS);
+  putAllowedEnum(attributes, 'permission.standardDecision', result.standardDecision, PERMISSION_DECISIONS);
+  putAllowedEnum(attributes, 'permission.actionClass', result.class, PERMISSION_ACTION_CLASSES);
+  putAllowedEnum(attributes, 'permission.mode', result.authorizationMode, PERMISSION_AUTHORIZATION_MODES);
+  putAllowedEnum(attributes, 'permission.profile', result.profile, PERMISSION_PROFILES);
+  putAllowedEnum(attributes, 'permission.contextAccess', result.contextAccess, PERMISSION_CONTEXT_ACCESS_MODES);
+  putAllowedEnum(attributes, 'permission.contextReads', result.contextReads, PERMISSION_CONTEXT_READ_MODES);
+  putAllowedEnum(attributes, 'permission.dangerousActions', result.dangerousActions, PERMISSION_DANGEROUS_ACTION_MODES);
+  putAllowedEnum(attributes, 'permission.approval', result.approval, PERMISSION_APPROVAL_MODES);
+  putBoolean(attributes, 'permission.applicationBypass', result.bypassApplicationAuthorization);
+  putBoolean(attributes, 'permission.hardBlocksRemain', result.hardBlocksRemain);
+  putBoolean(attributes, 'permission.operatingSystemAndRemotePolicyRemain', result.operatingSystemAndRemotePolicyRemain);
+}
+
+/**
+ * Bounded permission policy tool trace observation (#136).
+ *
+ * Covers `permission_check` and `permission_profile`. Records only allowlisted
+ * operation names, outcomes, decision/action-class/authorization/profile/context
+ * enums and booleans. Requested actions, free-form classes or reasons, raw
+ * payloads and error text never enter trace attributes. Projection failures are
+ * swallowed.
+ */
+export interface RecordPermissionOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordPermissionOperationTrace(options: RecordPermissionOperationTraceOptions): void {
+  const operation = PERMISSION_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'permission.observation': 'tool_operation',
+    'permission.tool': options.toolName,
+    'permission.operation': operation,
+    'permission.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'permission.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'permission.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addPermissionResultAttributes(attributes, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

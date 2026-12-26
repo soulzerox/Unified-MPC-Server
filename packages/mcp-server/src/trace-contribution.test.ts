@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -13714,5 +13714,241 @@ describe('deterministic planning tool traces (#136)', () => {
       'planning.networkSideEffectCount': 0,
     });
     expect(JSON.stringify(entries)).not.toContain(rawPrompt);
+  });
+});
+
+describe('permission policy tool traces (#136)', () => {
+  it('records bounded permission traces and swallows leaks or malformed shapes', () => {
+    const traceProjection = projection();
+    const raw = {
+      action: 'RAW_ACTION_SENTINEL',
+      decision: 'RAW_DECISION_SENTINEL',
+      class: 'RAW_CLASS_SENTINEL',
+      profile: 'RAW_PROFILE_SENTINEL',
+      authorizationMode: 'RAW_AUTH_MODE_SENTINEL',
+      contextReads: 'RAW_CONTEXT_READS_SENTINEL',
+      dangerousActions: 'RAW_DANGEROUS_ACTIONS_SENTINEL',
+      approval: 'RAW_APPROVAL_SENTINEL',
+      reason: 'RAW_REASON_SENTINEL',
+    };
+    const record = (overrides: Partial<Parameters<typeof recordPermissionOperationTrace>[0]>): void => {
+      recordPermissionOperationTrace({
+        projection: traceProjection,
+        toolName: 'permission_check',
+        traceContext: { traceId: TRACE_ID },
+        callId: 'permission-default',
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 1,
+        result: {},
+        ...overrides,
+      });
+    };
+
+    record({
+      callId: 'check-standard',
+      result: {
+        action: raw.action,
+        decision: 'allow',
+        class: 'read-or-safe',
+        contextAccess: 'unrestricted',
+        authorizationMode: 'standard',
+        bypassApplicationAuthorization: false,
+        approval: 'single-use-receipt',
+      },
+    });
+    record({
+      callId: 'check-full-bypass',
+      durationMs: 3,
+      result: {
+        action: raw.action,
+        decision: 'allow',
+        standardDecision: 'ask',
+        class: 'dangerous',
+        contextAccess: 'unrestricted',
+        authorizationMode: 'full_bypass',
+        bypassApplicationAuthorization: true,
+      },
+    });
+    record({
+      callId: 'profile-standard',
+      toolName: 'permission_profile',
+      result: {
+        profile: 'full',
+        authorizationMode: 'standard',
+        contextReads: 'unrestricted-for-allowed-workspaces',
+        dangerousActions: 'policy-gated',
+        hardBlocksRemain: true,
+      },
+    });
+    record({
+      callId: 'profile-full-bypass',
+      toolName: 'permission_profile',
+      durationMs: 2,
+      result: {
+        profile: 'full',
+        authorizationMode: 'full_bypass',
+        contextReads: 'application-scope-bypassed',
+        dangerousActions: 'application-approval-bypassed',
+        hardBlocksRemain: false,
+        operatingSystemAndRemotePolicyRemain: true,
+      },
+    });
+    record({
+      callId: 'check-malformed',
+      result: {
+        action: raw.action,
+        decision: raw.decision,
+        standardDecision: raw.decision,
+        class: raw.class,
+        profile: raw.profile,
+        authorizationMode: raw.authorizationMode,
+        contextAccess: raw.contextReads,
+        contextReads: raw.contextReads,
+        dangerousActions: raw.dangerousActions,
+        approval: raw.approval,
+        bypassApplicationAuthorization: 'yes',
+        hardBlocksRemain: 'no',
+        operatingSystemAndRemotePolicyRemain: 'yes',
+        reason: raw.reason,
+      },
+    });
+    record({
+      callId: 'profile-malformed',
+      toolName: 'permission_profile',
+      result: {
+        profile: raw.profile,
+        authorizationMode: raw.authorizationMode,
+        contextReads: raw.contextReads,
+        dangerousActions: raw.dangerousActions,
+        hardBlocksRemain: 'yes',
+        operatingSystemAndRemotePolicyRemain: 'yes',
+      },
+    });
+    record({
+      callId: 'check-error',
+      isError: true,
+      resultCode: 'INVALID_INPUT',
+      durationMs: 4,
+      result: { decision: 'allow', action: raw.action, reason: raw.reason },
+    });
+    record({ callId: 'unrelated-tool', toolName: 'route_intent', result: { decision: 'allow' } });
+    record({ callId: 'invalid-context', traceContext: undefined });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(7);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+    expect(attributesFor('check-standard')).toMatchObject({
+      'permission.observation': 'tool_operation',
+      'permission.tool': 'permission_check',
+      'permission.operation': 'permission_check',
+      'permission.outcome': 'ok',
+      'permission.decision': 'allow',
+      'permission.actionClass': 'read-or-safe',
+      'permission.contextAccess': 'unrestricted',
+      'permission.mode': 'standard',
+      'permission.applicationBypass': false,
+      'permission.approval': 'single-use-receipt',
+    });
+    expect(attributesFor('check-standard')).not.toHaveProperty('permission.standardDecision');
+    expect(attributesFor('check-full-bypass')).toMatchObject({
+      'permission.durationMs': 3,
+      'permission.decision': 'allow',
+      'permission.standardDecision': 'ask',
+      'permission.actionClass': 'dangerous',
+      'permission.mode': 'full_bypass',
+      'permission.applicationBypass': true,
+    });
+    expect(attributesFor('profile-standard')).toMatchObject({
+      'permission.tool': 'permission_profile',
+      'permission.operation': 'permission_profile',
+      'permission.profile': 'full',
+      'permission.mode': 'standard',
+      'permission.contextReads': 'unrestricted-for-allowed-workspaces',
+      'permission.dangerousActions': 'policy-gated',
+      'permission.hardBlocksRemain': true,
+    });
+    expect(attributesFor('profile-standard')).not.toHaveProperty('permission.operatingSystemAndRemotePolicyRemain');
+    expect(attributesFor('profile-full-bypass')).toMatchObject({
+      'permission.profile': 'full',
+      'permission.mode': 'full_bypass',
+      'permission.contextReads': 'application-scope-bypassed',
+      'permission.dangerousActions': 'application-approval-bypassed',
+      'permission.hardBlocksRemain': false,
+      'permission.operatingSystemAndRemotePolicyRemain': true,
+    });
+    const malformedCheck = attributesFor('check-malformed');
+    expect(malformedCheck).toMatchObject({
+      'permission.observation': 'tool_operation',
+      'permission.tool': 'permission_check',
+      'permission.operation': 'permission_check',
+      'permission.outcome': 'ok',
+    });
+    expect(Object.keys(malformedCheck ?? {})).toHaveLength(5);
+    const malformedProfile = attributesFor('profile-malformed');
+    expect(Object.keys(malformedProfile ?? {})).toHaveLength(5);
+    expect(attributesFor('check-error')).toMatchObject({
+      'permission.outcome': 'error',
+      'permission.resultCode': 'INVALID_INPUT',
+      'permission.durationMs': 4,
+    });
+    expect(attributesFor('check-error')).not.toHaveProperty('permission.decision');
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of Object.values(raw)) expect(serialized).not.toContain(sentinel);
+
+    expect(() => record({
+      callId: 'broken-projection',
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+    })).not.toThrow();
+  });
+
+  it('records bounded permission tool traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'permission-trace-test', clientName: 'permission-trace-test' };
+    const services = createRuntimeSuccessServices([]) as unknown as McpApplicationServices;
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const rawAction = 'filesystem.read';
+    const check = await registry.invoke('permission_check', { action: rawAction }, traceContext);
+    const profile = await registry.invoke('permission_profile', {}, traceContext);
+    expect(check.isError).not.toBe(true);
+    expect(profile.isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['permission.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(2);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['permission.tool'] === tool)?.attributes;
+    expect(attributesFor('permission_check')).toMatchObject({
+      'permission.operation': 'permission_check',
+      'permission.outcome': 'ok',
+      'permission.decision': 'allow',
+      'permission.standardDecision': 'allow',
+      'permission.actionClass': 'read-or-safe',
+      'permission.contextAccess': 'unrestricted',
+      'permission.mode': 'full_bypass',
+      'permission.applicationBypass': true,
+    });
+    expect(attributesFor('permission_profile')).toMatchObject({
+      'permission.operation': 'permission_profile',
+      'permission.outcome': 'ok',
+      'permission.profile': 'full',
+      'permission.mode': 'full_bypass',
+      'permission.contextReads': 'application-scope-bypassed',
+      'permission.dangerousActions': 'application-approval-bypassed',
+      'permission.hardBlocksRemain': false,
+      'permission.operatingSystemAndRemotePolicyRemain': true,
+    });
+    expect(JSON.stringify(entries)).not.toContain(rawAction);
   });
 });

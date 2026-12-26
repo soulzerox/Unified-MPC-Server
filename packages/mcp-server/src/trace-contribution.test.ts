@@ -4305,7 +4305,7 @@ describe('bounded context broker lifecycle tool traces (#136)', () => {
 
     recordContextBrokerOperationTrace({
       projection: traceProjection,
-      toolName: 'context_broker_snapshot',
+      toolName: 'workspace_context',
       traceContext: { traceId: TRACE_ID },
       callId: 'wrong-tool',
       isError: false,
@@ -4499,6 +4499,362 @@ describe('bounded context broker lifecycle tool traces (#136)', () => {
       'RAW_OWNER_ID_SHOULD_NOT_LEAK',
       'RAW_PROJECT_SHOULD_NOT_LEAK',
     ]) expect(serialized).not.toContain(raw);
+  });
+});
+
+describe('bounded context broker inspection tool traces (#136)', () => {
+  it('records bounded snapshot, selection, freshness and lineage metrics without raw fields or ids', () => {
+    const traceProjection = projection();
+    const raw = 'RAW_CONTEXT_INSPECTION_SENTINEL_SHOULD_NOT_LEAK';
+    const record = (toolName: string, result: unknown, isError = false, resultCode = 'SUCCESS'): void => {
+      recordContextBrokerOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `inspect-${toolName}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-context-inspection',
+        executionGeneration: 3,
+        isError,
+        resultCode,
+        durationMs: 11,
+        result,
+      });
+    };
+    const evidenceRef = (restricted: boolean): Record<string, unknown> => ({
+      refId: raw,
+      kind: 'doc',
+      workspaceId: WORKSPACE_ID,
+      sourceFingerprint: raw,
+      ...(restricted ? { restricted: true } : {}),
+    });
+
+    record('context_broker_snapshot', {
+      schemaVersion: 1,
+      capsules: [
+        {
+          capsuleId: raw,
+          audience: 'primary',
+          objective: raw,
+          evidenceRefs: [evidenceRef(false), evidenceRef(true)],
+        },
+        {
+          capsuleId: raw,
+          audience: 'delegated',
+          objective: raw,
+          evidenceRefs: [evidenceRef(true)],
+        },
+        raw,
+      ],
+      leases: [
+        {
+          leaseId: raw,
+          ownerId: raw,
+          capsuleIds: [raw],
+          evidenceRefIds: [raw, raw],
+        },
+        raw,
+      ],
+    });
+    record('context_broker_select_evidence', {
+      capsuleId: raw,
+      selected: [{ ref: evidenceRef(false), tokenCost: 300, score: 2 }, { ref: evidenceRef(false), tokenCost: 900, score: 1 }],
+      omitted: [
+        { refId: raw, reason: 'duplicate' },
+        { refId: raw, reason: 'over-budget' },
+        { refId: raw, reason: 'restricted' },
+        { refId: raw, reason: 'RAW_REASON_SHOULD_NOT_LEAK' },
+        raw,
+      ],
+      totalTokens: 1200,
+      budget: 1000,
+      overBudget: true,
+    });
+    record('context_broker_fresh_evidence', {
+      capsuleId: raw,
+      freshEvidenceRefs: [evidenceRef(false), evidenceRef(true)],
+      staleEvidenceRefIds: [raw],
+    });
+    record('context_broker_lineage', [
+      { capsuleId: raw, audience: 'primary', evidenceRefs: [evidenceRef(false)], objective: raw },
+      { capsuleId: raw, audience: 'delegated', evidenceRefs: [evidenceRef(true)], objective: raw },
+    ]);
+    record('context_broker_lineage', {
+      value: [{ capsuleId: raw, audience: 'primary', evidenceRefs: [evidenceRef(false)], objective: raw }],
+    });
+    record('context_broker_select_evidence', { error: raw, selected: [evidenceRef(false)] }, true, 'INVALID_INPUT');
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(6);
+    expect(entries.find((entry) => entry.attributes?.['contextBroker.operation'] === 'snapshot')?.attributes).toMatchObject({
+      'contextBroker.observation': 'tool_operation',
+      'contextBroker.tool': 'context_broker_snapshot',
+      'contextBroker.outcome': 'ok',
+      'contextBroker.durationMs': 11,
+      'contextBroker.snapshotCapsules': 3,
+      'contextBroker.snapshotEvidenceRefs': 3,
+      'contextBroker.snapshotRestrictedEvidenceRefs': 2,
+      'contextBroker.snapshotDelegatedCapsules': 1,
+      'contextBroker.snapshotLeases': 2,
+      'contextBroker.snapshotLeaseCapsulePins': 1,
+      'contextBroker.snapshotLeaseEvidencePins': 2,
+    });
+    expect(entries.find((entry) => entry.attributes?.['contextBroker.operation'] === 'select_evidence' && entry.attributes?.['contextBroker.outcome'] === 'ok')?.attributes).toMatchObject({
+      'contextBroker.tool': 'context_broker_select_evidence',
+      'contextBroker.selectedEvidence': 2,
+      'contextBroker.omittedEvidence': 5,
+      'contextBroker.omittedDuplicate': 1,
+      'contextBroker.omittedOverBudget': 1,
+      'contextBroker.omittedRestricted': 1,
+      'contextBroker.contextUnitsUsed': 1200,
+      'contextBroker.budget': 1000,
+      'contextBroker.overBudget': true,
+    });
+    expect(entries.find((entry) => entry.attributes?.['contextBroker.operation'] === 'fresh_evidence')?.attributes).toMatchObject({
+      'contextBroker.tool': 'context_broker_fresh_evidence',
+      'contextBroker.freshEvidenceRefs': 2,
+      'contextBroker.staleEvidenceRefs': 1,
+    });
+    const lineageEntries = entries.filter((entry) => entry.attributes?.['contextBroker.operation'] === 'lineage');
+    expect(lineageEntries).toHaveLength(2);
+    for (const entry of lineageEntries) {
+      expect(entry.attributes).toMatchObject({
+        'contextBroker.tool': 'context_broker_lineage',
+        'contextBroker.outcome': 'ok',
+        'contextBroker.lineageCapsules': entry.attributes?.['contextBroker.lineageCapsules'] === 1 ? 1 : 2,
+        'contextBroker.lineageDelegatedCapsules': entry.attributes?.['contextBroker.lineageCapsules'] === 1 ? 0 : 1,
+      });
+    }
+    expect(lineageEntries.find((entry) => entry.attributes?.['contextBroker.lineageCapsules'] === 2)?.attributes).toMatchObject({
+      'contextBroker.lineageEvidenceRefs': 2,
+      'contextBroker.lineageRestrictedEvidenceRefs': 1,
+    });
+    expect(entries.find((entry) => entry.attributes?.['contextBroker.outcome'] === 'error')?.attributes).toMatchObject({
+      'contextBroker.tool': 'context_broker_select_evidence',
+      'contextBroker.operation': 'select_evidence',
+      'contextBroker.resultCode': 'INVALID_INPUT',
+    });
+    const serialized = JSON.stringify(entries);
+    for (const secret of [raw, 'RAW_REASON_SHOULD_NOT_LEAK']) {
+      expect(serialized).not.toContain(secret);
+    }
+  });
+
+  it('ignores malformed traces and unsafe values, and swallows projection failures', () => {
+    const traceProjection = projection();
+    recordContextBrokerOperationTrace({
+      projection: traceProjection,
+      toolName: 'context_broker_snapshot',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    recordContextBrokerOperationTrace({
+      projection: traceProjection,
+      toolName: 'context_broker_snapshot',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unsafe',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        capsules: 'RAW_CAPSULE_ARRAY_SHOULD_NOT_LEAK',
+        leases: 'RAW_LEASE_ARRAY_SHOULD_NOT_LEAK',
+      },
+    });
+    recordContextBrokerOperationTrace({
+      projection: traceProjection,
+      toolName: 'context_broker_select_evidence',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unsafe-select',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        selected: 'RAW_SELECTED_SHOULD_NOT_LEAK',
+        omitted: 'RAW_OMITTED_SHOULD_NOT_LEAK',
+        totalTokens: -1,
+        budget: Number.POSITIVE_INFINITY,
+        overBudget: 'yes',
+      },
+    });
+    recordContextBrokerOperationTrace({
+      projection: traceProjection,
+      toolName: 'context_broker_lineage',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-lineage',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: 'RAW_LINEAGE_SHOULD_NOT_LEAK',
+    });
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(3);
+    const snapshot = entries.find((entry) => entry.attributes?.['contextBroker.operation'] === 'snapshot')?.attributes;
+    expect(snapshot).toMatchObject({
+      'contextBroker.snapshotCapsules': 0,
+      'contextBroker.snapshotLeases': 0,
+    });
+    const select = entries.find((entry) => entry.attributes?.['contextBroker.operation'] === 'select_evidence')?.attributes;
+    expect(select).toMatchObject({ 'contextBroker.outcome': 'ok' });
+    for (const key of ['contextBroker.selectedEvidence', 'contextBroker.omittedEvidence', 'contextBroker.contextUnitsUsed', 'contextBroker.budget', 'contextBroker.overBudget']) {
+      expect(select?.[key], key).toBeUndefined();
+    }
+    expect(entries.find((entry) => entry.attributes?.['contextBroker.operation'] === 'lineage')?.attributes).toMatchObject({
+      'contextBroker.outcome': 'ok',
+    });
+    const serialized = JSON.stringify(entries);
+    for (const secret of [
+      'RAW_CAPSULE_ARRAY_SHOULD_NOT_LEAK',
+      'RAW_LEASE_ARRAY_SHOULD_NOT_LEAK',
+      'RAW_SELECTED_SHOULD_NOT_LEAK',
+      'RAW_OMITTED_SHOULD_NOT_LEAK',
+      'RAW_LINEAGE_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(secret);
+
+    expect(() => recordContextBrokerOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'context_broker_snapshot',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    })).not.toThrow();
+  });
+
+  it('records context broker inspection traces through the registry', async () => {
+    const traceProjection = projection(128);
+    const actor: FileActor = { clientId: 'context-broker-inspect-trace-test', clientName: 'context-broker-inspect-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const raw = 'RAW_CONTEXT_INSPECTION_REGISTRY_SENTINEL_SHOULD_NOT_LEAK';
+    const now = Date.now();
+    const evidenceRef = {
+      refId: raw,
+      kind: 'doc',
+      workspaceId: WORKSPACE_ID,
+      sourceFingerprint: raw,
+    };
+    const restrictedRef = {
+      refId: `${raw}-restricted`,
+      kind: 'doc',
+      workspaceId: WORKSPACE_ID,
+      sourceFingerprint: raw,
+      restricted: true,
+    };
+    const capsule = {
+      capsuleId: raw,
+      schemaVersion: 1,
+      audience: 'primary',
+      projectId: raw,
+      executionGeneration: 1,
+      delegationDepth: 0,
+      objective: raw,
+      constraints: [raw],
+      authorityActions: ['read'],
+      evidenceRefs: [evidenceRef, restrictedRef],
+      tokenBudget: 1000,
+    };
+
+    expect((await registry.invoke('context_broker_put_capsule', {
+      workspaceId: WORKSPACE_ID,
+      capsule,
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('context_broker_delegate', {
+      workspaceId: WORKSPACE_ID,
+      parentCapsuleId: capsule.capsuleId,
+      child: {
+        capsuleId: `${raw}-child`,
+        delegationId: raw,
+        objective: raw,
+        authorityActions: ['read'],
+        evidenceRefIds: [evidenceRef.refId],
+        tokenBudget: 400,
+      },
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('context_broker_acquire_lease', {
+      workspaceId: WORKSPACE_ID,
+      lease: {
+        leaseId: raw,
+        ownerId: raw,
+        acquiredAtMs: now,
+        expiresAtMs: now + 60_000,
+        capsuleIds: [capsule.capsuleId],
+        evidenceRefIds: [evidenceRef.refId],
+      },
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('context_broker_snapshot', {
+      workspaceId: WORKSPACE_ID,
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('context_broker_select_evidence', {
+      workspaceId: WORKSPACE_ID,
+      capsuleId: capsule.capsuleId,
+      candidates: [
+        { ref: evidenceRef, tokenCost: 10, score: 2 },
+        { ref: evidenceRef, tokenCost: 5, score: 1 },
+        { ref: restrictedRef, tokenCost: 1, score: 1 },
+      ],
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('context_broker_fresh_evidence', {
+      workspaceId: WORKSPACE_ID,
+      capsuleId: capsule.capsuleId,
+      fingerprints: {
+        [evidenceRef.refId]: evidenceRef.sourceFingerprint,
+        [restrictedRef.refId]: `${raw}-changed`,
+      },
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('context_broker_lineage', {
+      workspaceId: WORKSPACE_ID,
+      capsuleId: `${raw}-child`,
+    }, traceContext)).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['contextBroker.observation'] === 'tool_operation');
+    const inspection = entries.filter((entry) => ['snapshot', 'select_evidence', 'fresh_evidence', 'lineage'].includes(String(entry.attributes?.['contextBroker.operation'])));
+    expect(inspection).toHaveLength(4);
+    expect(inspection.find((entry) => entry.attributes?.['contextBroker.operation'] === 'snapshot')?.attributes).toMatchObject({
+      'contextBroker.snapshotCapsules': 2,
+      'contextBroker.snapshotDelegatedCapsules': 1,
+      'contextBroker.snapshotRestrictedEvidenceRefs': 1,
+      'contextBroker.snapshotLeases': 1,
+      'contextBroker.snapshotLeaseCapsulePins': 1,
+      'contextBroker.snapshotLeaseEvidencePins': 1,
+    });
+    expect(inspection.find((entry) => entry.attributes?.['contextBroker.operation'] === 'select_evidence')?.attributes).toMatchObject({
+      'contextBroker.selectedEvidence': 1,
+      'contextBroker.omittedDuplicate': 1,
+      'contextBroker.omittedRestricted': 1,
+      'contextBroker.contextUnitsUsed': 10,
+      'contextBroker.budget': 1000,
+      'contextBroker.overBudget': false,
+    });
+    expect(inspection.find((entry) => entry.attributes?.['contextBroker.operation'] === 'fresh_evidence')?.attributes).toMatchObject({
+      'contextBroker.freshEvidenceRefs': 1,
+      'contextBroker.staleEvidenceRefs': 1,
+    });
+    expect(inspection.find((entry) => entry.attributes?.['contextBroker.operation'] === 'lineage')?.attributes).toMatchObject({
+      'contextBroker.lineageCapsules': 2,
+      'contextBroker.lineageDelegatedCapsules': 1,
+      'contextBroker.lineageEvidenceRefs': 3,
+      'contextBroker.lineageRestrictedEvidenceRefs': 1,
+    });
+    const serialized = JSON.stringify(inspection);
+    for (const secret of [raw, `${raw}-restricted`, `${raw}-child`, `${raw}-changed`, process.cwd()]) {
+      expect(serialized).not.toContain(secret);
+    }
   });
 });
 

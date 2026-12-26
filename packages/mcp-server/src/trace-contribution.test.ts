@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordFileOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordFileOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -6976,5 +6976,377 @@ describe('bounded search tool traces (#136)', () => {
     });
     expect(JSON.stringify(entries)).not.toContain('RAW_QUERY_SENTINEL');
     expect(JSON.stringify(entries)).not.toContain('src/smoke.ts');
+  });
+});
+
+describe('bounded code intelligence tool traces (#136)', () => {
+  it('records bounded structural query, impact, index and review metrics without raw fields', () => {
+    const traceProjection = projection(128);
+    const raw = 'RAW_CODE_INTELLIGENCE_SENTINEL_SHOULD_NOT_LEAK';
+    let callCount = 0;
+    const record = (toolName: string, result: unknown): void => {
+      callCount += 1;
+      recordCodeIntelligenceOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `code-intelligence-call-${callCount}`,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-code-intelligence',
+        executionGeneration: 3,
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 9,
+        result,
+      });
+    };
+
+    const queryFixtures: Array<{ query: string; items?: unknown[] }> = [
+      { query: 'symbols', items: [{ path: raw, name: raw }] },
+      { query: 'summary' },
+      { query: 'callers', items: [{ path: raw, startLine: 1 }] },
+      { query: 'references', items: [{ path: raw }] },
+      { query: 'heritage', items: [{ path: raw, relation: raw }] },
+      { query: 'dependents', items: [{ path: raw, specifier: raw }] },
+      { query: 'imports', items: [{ specifier: raw }] },
+      { query: 'callees', items: [{ callee: raw }] },
+      { query: 'skeleton', items: [{ name: raw, kind: raw }] },
+    ];
+    for (const { query, items = [] } of queryFixtures) {
+      record('code_query', {
+        query,
+        generationId: raw,
+        symbols: query === 'symbols' || query === 'skeleton' ? items : [],
+        ...(query === 'callers' ? { calls: items } : {}),
+        ...(query === 'references' ? { references: items } : {}),
+        ...(query === 'heritage' ? { heritage: items } : {}),
+        ...(query === 'dependents' ? { dependents: items } : {}),
+        ...(query === 'imports' ? { imports: items, importsPresent: true } : {}),
+        ...(query === 'callees' ? { callees: items, callsRecorded: false, calleesPresent: true } : {}),
+        ...(query === 'skeleton' ? { skeletonPresent: false, language: raw } : {}),
+        truncated: query === 'symbols',
+        unparsedPaths: [raw],
+        unparsedTruncated: query === 'symbols',
+        unparsedCount: 1,
+        fileCount: query === 'summary' ? 3 : 0,
+        symbolCount: query === 'summary' ? 5 : 0,
+        languages: query === 'summary' ? [{ language: raw, fileCount: 3 }, { language: raw, fileCount: 1 }] : [],
+        ...(query === 'callers' ? { unrecordedPaths: [raw], unrecordedTruncated: true } : {}),
+        ...(query === 'heritage' ? { unresolvedPaths: [raw], unresolvedTruncated: true } : {}),
+      });
+    }
+    record('code_index', {
+      generationId: raw,
+      ref: raw,
+      commitSha: raw,
+      repositoryId: raw,
+      fileCount: 7,
+      skippedPaths: [raw, raw, raw],
+      skippedTruncated: true,
+    });
+    record('code_impact', {
+      baseRef: raw,
+      headRef: raw,
+      changeSet: { changes: [{ path: raw }, { path: raw }], truncated: true },
+      impact: {
+        basis: 'imports-only',
+        targets: [{ path: raw }, { path: raw }, { path: raw }],
+        missingPaths: [raw],
+        truncated: true,
+        unparsedPaths: [raw, raw],
+        unparsedTruncated: true,
+      },
+    });
+    record('code_review_evidence', {
+      baseRef: raw,
+      headRef: raw,
+      changeSet: { changes: [{ path: raw }], truncated: false },
+      evidence: {
+        targets: [{ path: raw }, { path: raw }],
+        truncated: true,
+        missingPaths: [raw],
+        missingTruncated: true,
+        unparsedPaths: [raw, raw, raw],
+        unparsedTruncated: false,
+        callsUnrecordedPaths: [raw],
+        callsUnrecordedTruncated: true,
+      },
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['codeIntelligence.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(12);
+    const queryEntry = (query: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['codeIntelligence.operation'] === 'query'
+        && entry.attributes?.['codeIntelligence.queryKind'] === query)?.attributes;
+    expect(queryEntry('symbols')).toMatchObject({
+      'codeIntelligence.tool': 'code_query',
+      'codeIntelligence.operation': 'query',
+      'codeIntelligence.queryKind': 'symbols',
+      'codeIntelligence.outcome': 'ok',
+      'codeIntelligence.durationMs': 9,
+      'codeIntelligence.truncated': true,
+      'codeIntelligence.unparsedCount': 1,
+      'codeIntelligence.unparsedTruncated': true,
+      'codeIntelligence.itemCount': 1,
+    });
+    expect(queryEntry('summary')).toMatchObject({
+      'codeIntelligence.queryKind': 'summary',
+      'codeIntelligence.fileCount': 3,
+      'codeIntelligence.symbolCount': 5,
+      'codeIntelligence.languageCount': 2,
+    });
+    expect(queryEntry('callers')).toMatchObject({
+      'codeIntelligence.itemCount': 1,
+      'codeIntelligence.unrecordedCount': 1,
+      'codeIntelligence.unrecordedTruncated': true,
+    });
+    expect(queryEntry('imports')).toMatchObject({
+      'codeIntelligence.itemCount': 1,
+      'codeIntelligence.importsPresent': true,
+    });
+    expect(queryEntry('skeleton')).toMatchObject({
+      'codeIntelligence.itemCount': 1,
+      'codeIntelligence.skeletonPresent': false,
+    });
+    expect(queryEntry('callees')).toMatchObject({
+      'codeIntelligence.itemCount': 1,
+      'codeIntelligence.callsRecorded': false,
+      'codeIntelligence.calleesPresent': true,
+    });
+    expect(queryEntry('heritage')).toMatchObject({
+      'codeIntelligence.itemCount': 1,
+      'codeIntelligence.unresolvedCount': 1,
+      'codeIntelligence.unresolvedTruncated': true,
+    });
+
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['codeIntelligence.tool'] === tool)?.attributes;
+    expect(attributesFor('code_index')).toMatchObject({
+      'codeIntelligence.operation': 'index',
+      'codeIntelligence.generationPresent': true,
+      'codeIntelligence.fileCount': 7,
+      'codeIntelligence.skippedCount': 3,
+      'codeIntelligence.skippedTruncated': true,
+    });
+    expect(attributesFor('code_impact')).toMatchObject({
+      'codeIntelligence.operation': 'impact',
+      'codeIntelligence.changedPaths': 2,
+      'codeIntelligence.changeSetTruncated': true,
+      'codeIntelligence.impactBasis': 'imports-only',
+      'codeIntelligence.targetCount': 3,
+      'codeIntelligence.missingCount': 1,
+      'codeIntelligence.impactTruncated': true,
+      'codeIntelligence.unparsedCount': 2,
+      'codeIntelligence.unparsedTruncated': true,
+    });
+    expect(attributesFor('code_review_evidence')).toMatchObject({
+      'codeIntelligence.operation': 'review_evidence',
+      'codeIntelligence.changedPaths': 1,
+      'codeIntelligence.changeSetTruncated': false,
+      'codeIntelligence.targetCount': 2,
+      'codeIntelligence.evidenceTruncated': true,
+      'codeIntelligence.missingCount': 1,
+      'codeIntelligence.missingTruncated': true,
+      'codeIntelligence.unparsedCount': 3,
+      'codeIntelligence.unparsedTruncated': false,
+      'codeIntelligence.callsUnrecordedCount': 1,
+      'codeIntelligence.callsUnrecordedTruncated': true,
+    });
+    expect(entries[0]?.context).toMatchObject({
+      traceId: TRACE_ID,
+      parentSpanId: PARENT_SPAN_ID,
+      workspaceId: WORKSPACE_ID,
+      goalId: 'goal-code-intelligence',
+      executionGeneration: 3,
+    });
+    expect(JSON.stringify(entries)).not.toContain(raw);
+  });
+
+  it('drops unsafe enums, wrong shapes, error payloads, malformed traces and projection failures', () => {
+    const traceProjection = projection();
+    let callCount = 0;
+    const record = (toolName: string, result: unknown, isError = false, resultCode = 'SUCCESS'): void => {
+      callCount += 1;
+      recordCodeIntelligenceOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId: `code-intelligence-error-call-${callCount}`,
+        isError,
+        resultCode,
+        durationMs: 2,
+        result,
+      });
+    };
+
+    record('code_query', {
+      query: 'RAW_QUERY_KIND_SENTINEL',
+      truncated: 'yes',
+      fileCount: -1,
+      unparsedPaths: 'RAW_PATH_SENTINEL',
+      languages: 'RAW_LANGUAGE_SENTINEL',
+      calls: [{ name: 'RAW_NAME_SENTINEL' }],
+    });
+    record('code_query', {
+      query: 'symbols',
+      symbols: [{ path: 'RAW_PATH_SENTINEL' }],
+      unparsedPaths: ['RAW_PATH_SENTINEL'],
+      unparsedTruncated: true,
+    }, true, 'INVALID_INPUT');
+    record('code_impact', {
+      changeSet: { changes: 'RAW_CHANGES_SENTINEL', truncated: 'yes' },
+      impact: {
+        basis: 'RAW_BASIS_SENTINEL',
+        targets: 'RAW_TARGETS_SENTINEL',
+        missingPaths: 'RAW_MISSING_SENTINEL',
+        truncated: 'yes',
+      },
+    });
+    record('code_index', {
+      generationId: '',
+      fileCount: 1.5,
+      skippedPaths: 'RAW_SKIPPED_SENTINEL',
+      skippedTruncated: 'yes',
+    });
+    record('code_review_evidence', {
+      evidence: {
+        targets: [{ path: 'RAW_PATH_SENTINEL' }],
+        missingPaths: ['RAW_PATH_SENTINEL'],
+        unparsedPaths: ['RAW_PATH_SENTINEL'],
+        callsUnrecordedPaths: 'RAW_CALLS_SENTINEL',
+      },
+    });
+    record('other_code_tool', { query: 'summary' });
+    recordCodeIntelligenceOperationTrace({
+      projection: traceProjection,
+      toolName: 'code_query',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    });
+    expect(() => recordCodeIntelligenceOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'code_query',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {},
+    })).not.toThrow();
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['codeIntelligence.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(5);
+    expect(entries[0]?.attributes).toMatchObject({
+      'codeIntelligence.tool': 'code_query',
+      'codeIntelligence.operation': 'query',
+      'codeIntelligence.outcome': 'ok',
+    });
+    expect(entries[0]?.attributes?.['codeIntelligence.queryKind']).toBeUndefined();
+    expect(entries[0]?.attributes?.['codeIntelligence.truncated']).toBeUndefined();
+    expect(entries[0]?.attributes?.['codeIntelligence.fileCount']).toBeUndefined();
+    expect(entries[0]?.attributes?.['codeIntelligence.itemCount']).toBeUndefined();
+    expect(entries[0]?.attributes?.['codeIntelligence.languageCount']).toBeUndefined();
+    expect(entries[1]?.attributes).toMatchObject({
+      'codeIntelligence.tool': 'code_query',
+      'codeIntelligence.outcome': 'error',
+      'codeIntelligence.resultCode': 'INVALID_INPUT',
+    });
+    expect(entries[1]?.attributes?.['codeIntelligence.itemCount']).toBeUndefined();
+    expect(entries[2]?.attributes?.['codeIntelligence.changedPaths']).toBeUndefined();
+    expect(entries[2]?.attributes?.['codeIntelligence.changeSetTruncated']).toBeUndefined();
+    expect(entries[2]?.attributes?.['codeIntelligence.impactBasis']).toBeUndefined();
+    expect(entries[2]?.attributes?.['codeIntelligence.targetCount']).toBeUndefined();
+    expect(entries[3]?.attributes?.['codeIntelligence.generationPresent']).toBe(false);
+    expect(entries[3]?.attributes?.['codeIntelligence.fileCount']).toBeUndefined();
+    expect(entries[3]?.attributes?.['codeIntelligence.skippedCount']).toBeUndefined();
+    expect(entries[4]?.attributes).toMatchObject({
+      'codeIntelligence.tool': 'code_review_evidence',
+      'codeIntelligence.targetCount': 1,
+      'codeIntelligence.missingCount': 1,
+      'codeIntelligence.unparsedCount': 1,
+    });
+    expect(entries[4]?.attributes?.['codeIntelligence.callsUnrecordedCount']).toBeUndefined();
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_QUERY_KIND_SENTINEL',
+      'RAW_PATH_SENTINEL',
+      'RAW_LANGUAGE_SENTINEL',
+      'RAW_NAME_SENTINEL',
+      'RAW_CHANGES_SENTINEL',
+      'RAW_BASIS_SENTINEL',
+      'RAW_TARGETS_SENTINEL',
+      'RAW_MISSING_SENTINEL',
+      'RAW_SKIPPED_SENTINEL',
+      'RAW_CALLS_SENTINEL',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('records code intelligence traces through the registry', async () => {
+    const traceProjection = projection(128);
+    const actor: FileActor = { clientId: 'code-intelligence-trace-test', clientName: 'code-intelligence-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+
+    expect((await registry.invoke('code_query', {
+      workspaceId: WORKSPACE_ID,
+      query: 'summary',
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('code_impact', {
+      workspaceId: WORKSPACE_ID,
+      baseRef: 'refs/heads/main',
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('code_index', {
+      workspaceId: WORKSPACE_ID,
+    }, traceContext)).isError).not.toBe(true);
+    expect((await registry.invoke('code_review_evidence', {
+      workspaceId: WORKSPACE_ID,
+      baseRef: 'refs/heads/main',
+    }, traceContext)).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['codeIntelligence.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(4);
+    for (const tool of ['code_query', 'code_impact', 'code_index', 'code_review_evidence']) {
+      expect(entries.some((entry) => entry.attributes?.['codeIntelligence.tool'] === tool)).toBe(true);
+    }
+    expect(entries.find((entry) => entry.attributes?.['codeIntelligence.tool'] === 'code_query')?.attributes).toMatchObject({
+      'codeIntelligence.operation': 'query',
+      'codeIntelligence.queryKind': 'summary',
+      'codeIntelligence.outcome': 'ok',
+      'codeIntelligence.truncated': false,
+      'codeIntelligence.fileCount': 0,
+      'codeIntelligence.symbolCount': 0,
+    });
+    expect(entries.find((entry) => entry.attributes?.['codeIntelligence.tool'] === 'code_impact')?.attributes).toMatchObject({
+      'codeIntelligence.operation': 'impact',
+      'codeIntelligence.changedPaths': 0,
+      'codeIntelligence.impactBasis': 'imports-only',
+      'codeIntelligence.targetCount': 0,
+    });
+    expect(entries.find((entry) => entry.attributes?.['codeIntelligence.tool'] === 'code_index')?.attributes).toMatchObject({
+      'codeIntelligence.operation': 'index',
+      'codeIntelligence.generationPresent': true,
+      'codeIntelligence.fileCount': 0,
+    });
+    expect(entries.find((entry) => entry.attributes?.['codeIntelligence.tool'] === 'code_review_evidence')?.attributes).toMatchObject({
+      'codeIntelligence.operation': 'review_evidence',
+      'codeIntelligence.changedPaths': 0,
+      'codeIntelligence.targetCount': 0,
+    });
   });
 });

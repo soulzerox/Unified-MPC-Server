@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -64,7 +64,7 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
     expect(response.isError).not.toBe(true);
 
     const entries = traceProjection.byTraceId(TRACE_ID);
-    expect(entries).toHaveLength(3);
+    expect(entries).toHaveLength(4);
     expect(entries[1]).toMatchObject({
       context: {
         traceId: TRACE_ID,
@@ -87,12 +87,25 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
         workspaceId: WORKSPACE_ID,
       },
       attributes: {
+        'rag.observation': 'tool_operation',
+        'rag.tool': 'rag_code_search',
+        'rag.operation': 'code_search',
+        'rag.outcome': 'ok',
+      },
+    });
+    expect(entries[3]).toMatchObject({
+      context: {
+        traceId: TRACE_ID,
+        parentSpanId: PARENT_SPAN_ID,
+        workspaceId: WORKSPACE_ID,
+      },
+      attributes: {
         'invocation.observation': 'tool_call',
         'invocation.tool': 'rag_code_search',
         'invocation.status': 'success',
       },
     });
-    expect(entries[1]?.context.toolCallId).toEqual(entries[2]?.context.toolCallId);
+    expect(entries[1]?.context.toolCallId).toEqual(entries[3]?.context.toolCallId);
     const serialized = JSON.stringify(entries);
     expect(serialized).not.toContain('RAW_SOURCE_SHOULD_NOT_LEAK');
     expect(serialized).not.toContain('secret-file.ts');
@@ -411,7 +424,7 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
       await server.close().catch(() => undefined);
     }
     const entries = traceProjection.byTraceId(TRACE_ID);
-    expect(entries).toHaveLength(3);
+    expect(entries).toHaveLength(4);
     expect(entries[1]).toMatchObject({
       context: { traceId: TRACE_ID, parentSpanId: PARENT_SPAN_ID, workspaceId: WORKSPACE_ID },
       attributes: {
@@ -423,6 +436,14 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
       },
     });
     expect(entries[2]).toMatchObject({
+      context: { traceId: TRACE_ID, parentSpanId: PARENT_SPAN_ID, workspaceId: WORKSPACE_ID },
+      attributes: {
+        'rag.observation': 'tool_operation',
+        'rag.tool': 'rag_code_search',
+        'rag.operation': 'code_search',
+      },
+    });
+    expect(entries[3]).toMatchObject({
       context: { traceId: TRACE_ID, parentSpanId: PARENT_SPAN_ID, workspaceId: WORKSPACE_ID },
       attributes: {
         'invocation.observation': 'tool_call',
@@ -490,7 +511,7 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
       await server.close().catch(() => undefined);
     }
     const entries = traceProjection.snapshot();
-    expect(entries).toHaveLength(3);
+    expect(entries).toHaveLength(4);
     const generatedTraceId = entries[0]?.context.traceId;
     expect(generatedTraceId).toMatch(/^[0-9a-f]{32}$/);
     expect(generatedTraceId).not.toBe('0'.repeat(32));
@@ -508,6 +529,14 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
           'contribution.kind': 'rag',
           'contribution.tool': 'rag_code_search',
           'contribution.matches': 1,
+        }),
+      }),
+      expect.objectContaining({
+        context: expect.objectContaining({ traceId: generatedTraceId, workspaceId: WORKSPACE_ID }),
+        attributes: expect.objectContaining({
+          'rag.observation': 'tool_operation',
+          'rag.tool': 'rag_code_search',
+          'rag.operation': 'code_search',
         }),
       }),
       expect.objectContaining({
@@ -544,7 +573,7 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
     });
     expect(response.isError).not.toBe(true);
     const entries = traceProjection.snapshot();
-    expect(entries).toHaveLength(5);
+    expect(entries).toHaveLength(6);
     const generatedTraceId = entries[0]?.context.traceId;
     expect(generatedTraceId).toMatch(/^[0-9a-f]{32}$/);
     expect(generatedTraceId).not.toBe('0'.repeat(32));
@@ -555,6 +584,7 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
       'tool_batch',
       'rag_code_search',
       'rag_code_search',
+      undefined,
       'rag_code_search',
       'tool_batch',
     ]);
@@ -4113,6 +4143,650 @@ describe('Thai-RAG index lifecycle tool trace observations (#136)', () => {
       'RAW_JOB_ID_SHOULD_NOT_LEAK',
       'RAW_JOB_ERROR_SHOULD_NOT_LEAK',
       'RAW_REQUEST_JOB_ID_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+});
+
+describe('Thai-RAG retrieval and memory tool trace observations (#136)', () => {
+  it('records bounded retrieval and memory metrics without raw provider fields or errors', () => {
+    const traceProjection = projection(32);
+    const record = (
+      toolName: string,
+      result: unknown,
+      isError = false,
+      resultCode = 'SUCCESS',
+      callId = `call-${toolName}`,
+    ): void => {
+      recordRagRetrievalOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-rag-retrieval',
+        executionGeneration: 3,
+        isError,
+        resultCode,
+        durationMs: 17,
+        result,
+      });
+    };
+
+    record('rag_recall', {
+      status: 'ok',
+      data: 'RAW_RECALL_TEXT_SHOULD_NOT_LEAK',
+      warnings: ['RAW_WARNING_SHOULD_NOT_LEAK'],
+    });
+    record('rag_remember', {
+      status: 'degraded',
+      data: 'RAW_REMEMBER_TEXT_SHOULD_NOT_LEAK',
+      warnings: ['RAW_REMEMBER_WARNING_SHOULD_NOT_LEAK'],
+    });
+    record('workspace_memory_record', {
+      content: [{ type: 'text', text: 'RAW_MEMORY_CONTENT_SHOULD_NOT_LEAK' }],
+      structuredContent: {
+        status: 'degraded',
+        data: {
+          status: 'degraded',
+          event_type: 'decision',
+          workspace_id: 'RAW_MEMORY_WORKSPACE_SHOULD_NOT_LEAK',
+          content: 'RAW_MEMORY_BODY_SHOULD_NOT_LEAK',
+          summary: 'RAW_MEMORY_SUMMARY_SHOULD_NOT_LEAK',
+          tags: ['RAW_TAG_SHOULD_NOT_LEAK', 'decision'],
+          vector_state: 'failed_retryable',
+          warnings: ['RAW_MEMORY_WARNING_SHOULD_NOT_LEAK'],
+        },
+      },
+    });
+    record('rag_forget', {
+      status: 'ok',
+      data: 'RAW_FORGET_TEXT_SHOULD_NOT_LEAK',
+      warnings: [],
+    });
+    record('rag_pre_edit_context', {
+      content: [{ type: 'text', text: 'RAW_PRE_EDIT_CONTENT_SHOULD_NOT_LEAK' }],
+      structuredContent: {
+        status: 'review_required',
+        data: {
+          status: 'review_required',
+          file_path: 'RAW_PRE_EDIT_PATH_SHOULD_NOT_LEAK',
+          workspace: 'RAW_PRE_EDIT_WORKSPACE_SHOULD_NOT_LEAK',
+          evidence: {
+            storage: 'ready',
+            code_index: 'available',
+            cpg: 'available',
+            semantic: 'available',
+            channels: { raw: 'RAW_EVIDENCE_SHOULD_NOT_LEAK' },
+          },
+          can_proceed: false,
+          evidence_state: 'constraints_found',
+          evidence_fresh: false,
+          constraints: [
+            { content: 'RAW_CONSTRAINT_1_SHOULD_NOT_LEAK', turn_id: 'RAW_ID_1_SHOULD_NOT_LEAK' },
+            { content: 'RAW_CONSTRAINT_2_SHOULD_NOT_LEAK', turn_id: 'RAW_ID_2_SHOULD_NOT_LEAK' },
+          ],
+          code_context: { file_path: 'RAW_CONTEXT_PATH_SHOULD_NOT_LEAK', content: 'RAW_CONTEXT_SHOULD_NOT_LEAK' },
+          blast_radius: { callers: ['RAW_CALLER_SHOULD_NOT_LEAK'] },
+          target_sha256: 'RAW_TARGET_SHA_SHOULD_NOT_LEAK',
+        },
+      },
+    });
+    record('rag_code_search', {
+      content: [{ type: 'text', text: 'RAW_SEARCH_CONTENT_SHOULD_NOT_LEAK' }],
+      structuredContent: {
+        status: 'degraded',
+        data: {
+          query: 'RAW_QUERY_SHOULD_NOT_LEAK',
+          workspace_id: 'RAW_SEARCH_WORKSPACE_SHOULD_NOT_LEAK',
+          items: [
+            { parent_id: 'RAW_DOC_1_SHOULD_NOT_LEAK', file_path: 'RAW_PATH_1_SHOULD_NOT_LEAK', content: 'RAW_ITEM_1_SHOULD_NOT_LEAK' },
+            { parent_id: 'RAW_DOC_2_SHOULD_NOT_LEAK', file_path: 'RAW_PATH_2_SHOULD_NOT_LEAK', content: 'RAW_ITEM_2_SHOULD_NOT_LEAK' },
+          ],
+          vector_rescue: {
+            mode: 'always',
+            reason: 'RAW_REASON_SHOULD_NOT_LEAK',
+            consult_requested: true,
+            incompatible: true,
+            consulted: false,
+            skipped: 'RAW_SKIPPED_SHOULD_NOT_LEAK',
+            lexical_matches: 3,
+            vector_matches: 0,
+            semantic_error: 'RAW_RESCUE_SEMANTIC_ERROR_SHOULD_NOT_LEAK',
+          },
+          warnings: ['RAW_SEARCH_WARNING_SHOULD_NOT_LEAK'],
+          semantic_error: 'RAW_SEMANTIC_ERROR_SHOULD_NOT_LEAK',
+        },
+      },
+    });
+    record('rag_code_context', {
+      content: [{ type: 'text', text: 'RAW_CODE_CONTEXT_CONTENT_SHOULD_NOT_LEAK' }],
+      structuredContent: {
+        status: 'ok',
+        data: {
+          file_path: 'RAW_CODE_CONTEXT_PATH_SHOULD_NOT_LEAK',
+          line_number: 10,
+          workspace_id: 'RAW_CODE_CONTEXT_WORKSPACE_SHOULD_NOT_LEAK',
+          context: {
+            file_path: 'RAW_CODE_CONTEXT_PATH_SHOULD_NOT_LEAK',
+            start_line: 10,
+            end_line: 14,
+            symbol_name: 'RAW_SYMBOL_SHOULD_NOT_LEAK',
+            content: 'RAW_CODE_CONTEXT_BODY_SHOULD_NOT_LEAK',
+            truncated: true,
+          },
+        },
+      },
+    });
+    record('rag_code_blast_radius', {
+      content: [{ type: 'text', text: 'RAW_BLAST_CONTENT_SHOULD_NOT_LEAK' }],
+      structuredContent: {
+        status: 'ok',
+        data: {
+          symbol_name: 'RAW_BLAST_SYMBOL_SHOULD_NOT_LEAK',
+          workspace_id: 'RAW_BLAST_WORKSPACE_SHOULD_NOT_LEAK',
+          callers: [
+            { source_symbol: 'RAW_CALLER_1_SHOULD_NOT_LEAK', source_file: 'RAW_CALLER_PATH_SHOULD_NOT_LEAK' },
+            { source_symbol: 'RAW_CALLER_2_SHOULD_NOT_LEAK', source_file: 'RAW_CALLER_PATH_SHOULD_NOT_LEAK' },
+          ],
+          callees: [{ target_symbol: 'RAW_CALLEE_SHOULD_NOT_LEAK' }],
+          impacted_files: ['RAW_IMPACTED_PATH_SHOULD_NOT_LEAK'],
+          identity: {
+            ambiguous: true,
+            seeds: ['RAW_SEED_1_SHOULD_NOT_LEAK', 'RAW_SEED_2_SHOULD_NOT_LEAK'],
+            heuristic_excluded: 4,
+            raw: 'RAW_IDENTITY_SHOULD_NOT_LEAK',
+          },
+        },
+      },
+    });
+    record('rag_resolve_constraint', {
+      content: [{ type: 'text', text: 'RAW_RESOLVE_CONTENT_SHOULD_NOT_LEAK' }],
+      structuredContent: {
+        status: 'ok',
+        data: {
+          status: 'already_resolved',
+          turn_id: 'RAW_TURN_ID_SHOULD_NOT_LEAK',
+          workspace_id: 'RAW_RESOLVE_WORKSPACE_SHOULD_NOT_LEAK',
+          event_type: 'constraint',
+          resolved_at: 'RAW_RESOLVED_AT_SHOULD_NOT_LEAK',
+          resolved_by: 'RAW_RESOLVER_SHOULD_NOT_LEAK',
+          resolution: 'RAW_RESOLUTION_SHOULD_NOT_LEAK',
+          evidence: 'RAW_EVIDENCE_SHOULD_NOT_LEAK',
+          applied: false,
+        },
+      },
+    });
+    record('rag_get_event', {
+      content: [{ type: 'text', text: 'RAW_EVENT_CONTENT_SHOULD_NOT_LEAK' }],
+      structuredContent: {
+        status: 'ok',
+        turn_id: 'RAW_TURN_ID_SHOULD_NOT_LEAK',
+        workspace_id: 'RAW_EVENT_WORKSPACE_SHOULD_NOT_LEAK',
+        role: 'event',
+        event_type: 'constraint',
+        content: 'RAW_EVENT_BODY_SHOULD_NOT_LEAK',
+        summary: 'RAW_EVENT_SUMMARY_SHOULD_NOT_LEAK',
+        tags: ['RAW_EVENT_TAG_SHOULD_NOT_LEAK', 'constraint'],
+        created_at: 'RAW_CREATED_AT_SHOULD_NOT_LEAK',
+        resolved_at: '2026-08-31T00:00:00.000Z',
+        resolved_by: 'RAW_RESOLVER_SHOULD_NOT_LEAK',
+        resolution: 'RAW_RESOLUTION_SHOULD_NOT_LEAK',
+        evidence: 'RAW_EVIDENCE_SHOULD_NOT_LEAK',
+      },
+    });
+    record('rag_get_event', {
+      status: 'not_found',
+      code: 'event_not_found',
+      turn_id: 'RAW_TURN_ID_SHOULD_NOT_LEAK',
+      workspace_id: 'RAW_EVENT_WORKSPACE_SHOULD_NOT_LEAK',
+    }, false, 'SUCCESS', 'call-rag_get_event_not_found');
+    record('rag_code_search', {
+      status: 'degraded',
+      data: {
+        query: 'RAW_ERROR_QUERY_SHOULD_NOT_LEAK',
+        items: [{ file_path: 'RAW_ERROR_PATH_SHOULD_NOT_LEAK', content: 'RAW_ERROR_ITEM_SHOULD_NOT_LEAK' }],
+      },
+    }, true, 'PROVIDER_UNAVAILABLE', 'call-rag_code_search_error');
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(12);
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_recall')?.attributes).toMatchObject({
+      'rag.observation': 'tool_operation',
+      'rag.tool': 'rag_recall',
+      'rag.operation': 'recall',
+      'rag.outcome': 'ok',
+      'rag.status': 'ok',
+      'rag.durationMs': 17,
+      'rag.warnings': 1,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_remember')?.attributes).toMatchObject({
+      'rag.operation': 'remember',
+      'rag.status': 'degraded',
+      'rag.warnings': 1,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-workspace_memory_record')?.attributes).toMatchObject({
+      'rag.tool': 'workspace_memory_record',
+      'rag.operation': 'record_event',
+      'rag.status': 'degraded',
+      'rag.vectorState': 'failed_retryable',
+      'rag.eventType': 'decision',
+      'rag.tags': 2,
+      'rag.warnings': 1,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_forget')?.attributes).toMatchObject({
+      'rag.operation': 'forget',
+      'rag.status': 'ok',
+      'rag.warnings': 0,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_pre_edit_context')?.attributes).toMatchObject({
+      'rag.operation': 'pre_edit_context',
+      'rag.status': 'review_required',
+      'rag.evidenceState': 'constraints_found',
+      'rag.canProceed': false,
+      'rag.evidenceFresh': false,
+      'rag.constraints': 2,
+      'rag.codeContextPresent': true,
+      'rag.blastRadiusPresent': true,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_code_search')?.attributes).toMatchObject({
+      'rag.operation': 'code_search',
+      'rag.status': 'degraded',
+      'rag.items': 2,
+      'rag.vectorRescueMode': 'always',
+      'rag.vectorRescueRequested': true,
+      'rag.vectorRescueConsulted': false,
+      'rag.vectorRescueIncompatible': true,
+      'rag.vectorRescueSkipped': true,
+      'rag.lexicalMatches': 3,
+      'rag.vectorMatches': 0,
+      'rag.semanticDegraded': true,
+      'rag.warnings': 1,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_code_context')?.attributes).toMatchObject({
+      'rag.operation': 'code_context',
+      'rag.status': 'ok',
+      'rag.contextPresent': true,
+      'rag.contextTruncated': true,
+      'rag.contextLines': 5,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_code_blast_radius')?.attributes).toMatchObject({
+      'rag.operation': 'code_blast_radius',
+      'rag.status': 'ok',
+      'rag.callers': 2,
+      'rag.callees': 1,
+      'rag.impactedFiles': 1,
+      'rag.ambiguous': true,
+      'rag.seeds': 2,
+      'rag.heuristicExcluded': 4,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_resolve_constraint')?.attributes).toMatchObject({
+      'rag.operation': 'resolve_event',
+      'rag.status': 'already_resolved',
+      'rag.applied': false,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_get_event')?.attributes).toMatchObject({
+      'rag.operation': 'get_event',
+      'rag.status': 'ok',
+      'rag.eventType': 'constraint',
+      'rag.tags': 2,
+      'rag.resolved': true,
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_get_event_not_found')?.attributes).toMatchObject({
+      'rag.operation': 'get_event',
+      'rag.status': 'not_found',
+    });
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_get_event_not_found')?.attributes).not.toHaveProperty('rag.resolved');
+    const errorEntry = entries.find((entry) => entry.context.toolCallId === 'call-rag_code_search_error');
+    expect(errorEntry?.attributes).toMatchObject({
+      'rag.operation': 'code_search',
+      'rag.outcome': 'error',
+      'rag.resultCode': 'PROVIDER_UNAVAILABLE',
+    });
+    expect(errorEntry?.attributes).not.toHaveProperty('rag.status');
+    expect(errorEntry?.attributes).not.toHaveProperty('rag.items');
+    expect(entries.find((entry) => entry.context.toolCallId === 'call-rag_code_search')?.context).toMatchObject({
+      traceId: TRACE_ID,
+      parentSpanId: PARENT_SPAN_ID,
+      workspaceId: WORKSPACE_ID,
+      goalId: 'goal-rag-retrieval',
+      executionGeneration: 3,
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_RECALL_TEXT_SHOULD_NOT_LEAK',
+      'RAW_WARNING_SHOULD_NOT_LEAK',
+      'RAW_REMEMBER_TEXT_SHOULD_NOT_LEAK',
+      'RAW_REMEMBER_WARNING_SHOULD_NOT_LEAK',
+      'RAW_MEMORY_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_MEMORY_WORKSPACE_SHOULD_NOT_LEAK',
+      'RAW_MEMORY_BODY_SHOULD_NOT_LEAK',
+      'RAW_MEMORY_SUMMARY_SHOULD_NOT_LEAK',
+      'RAW_TAG_SHOULD_NOT_LEAK',
+      'RAW_MEMORY_WARNING_SHOULD_NOT_LEAK',
+      'RAW_FORGET_TEXT_SHOULD_NOT_LEAK',
+      'RAW_PRE_EDIT_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_PRE_EDIT_PATH_SHOULD_NOT_LEAK',
+      'RAW_PRE_EDIT_WORKSPACE_SHOULD_NOT_LEAK',
+      'RAW_EVIDENCE_SHOULD_NOT_LEAK',
+      'RAW_CONSTRAINT_1_SHOULD_NOT_LEAK',
+      'RAW_CONSTRAINT_2_SHOULD_NOT_LEAK',
+      'RAW_ID_1_SHOULD_NOT_LEAK',
+      'RAW_ID_2_SHOULD_NOT_LEAK',
+      'RAW_CONTEXT_PATH_SHOULD_NOT_LEAK',
+      'RAW_CONTEXT_SHOULD_NOT_LEAK',
+      'RAW_CALLER_SHOULD_NOT_LEAK',
+      'RAW_TARGET_SHA_SHOULD_NOT_LEAK',
+      'RAW_SEARCH_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_QUERY_SHOULD_NOT_LEAK',
+      'RAW_SEARCH_WORKSPACE_SHOULD_NOT_LEAK',
+      'RAW_DOC_1_SHOULD_NOT_LEAK',
+      'RAW_DOC_2_SHOULD_NOT_LEAK',
+      'RAW_PATH_1_SHOULD_NOT_LEAK',
+      'RAW_PATH_2_SHOULD_NOT_LEAK',
+      'RAW_ITEM_1_SHOULD_NOT_LEAK',
+      'RAW_ITEM_2_SHOULD_NOT_LEAK',
+      'RAW_REASON_SHOULD_NOT_LEAK',
+      'RAW_SKIPPED_SHOULD_NOT_LEAK',
+      'RAW_RESCUE_SEMANTIC_ERROR_SHOULD_NOT_LEAK',
+      'RAW_SEARCH_WARNING_SHOULD_NOT_LEAK',
+      'RAW_SEMANTIC_ERROR_SHOULD_NOT_LEAK',
+      'RAW_CODE_CONTEXT_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_CODE_CONTEXT_PATH_SHOULD_NOT_LEAK',
+      'RAW_CODE_CONTEXT_WORKSPACE_SHOULD_NOT_LEAK',
+      'RAW_SYMBOL_SHOULD_NOT_LEAK',
+      'RAW_CODE_CONTEXT_BODY_SHOULD_NOT_LEAK',
+      'RAW_BLAST_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_BLAST_SYMBOL_SHOULD_NOT_LEAK',
+      'RAW_BLAST_WORKSPACE_SHOULD_NOT_LEAK',
+      'RAW_CALLER_1_SHOULD_NOT_LEAK',
+      'RAW_CALLER_2_SHOULD_NOT_LEAK',
+      'RAW_CALLER_PATH_SHOULD_NOT_LEAK',
+      'RAW_CALLEE_SHOULD_NOT_LEAK',
+      'RAW_IMPACTED_PATH_SHOULD_NOT_LEAK',
+      'RAW_SEED_1_SHOULD_NOT_LEAK',
+      'RAW_SEED_2_SHOULD_NOT_LEAK',
+      'RAW_IDENTITY_SHOULD_NOT_LEAK',
+      'RAW_RESOLVE_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_TURN_ID_SHOULD_NOT_LEAK',
+      'RAW_RESOLVE_WORKSPACE_SHOULD_NOT_LEAK',
+      'RAW_RESOLVED_AT_SHOULD_NOT_LEAK',
+      'RAW_RESOLVER_SHOULD_NOT_LEAK',
+      'RAW_RESOLUTION_SHOULD_NOT_LEAK',
+      'RAW_EVENT_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_EVENT_WORKSPACE_SHOULD_NOT_LEAK',
+      'RAW_EVENT_BODY_SHOULD_NOT_LEAK',
+      'RAW_EVENT_SUMMARY_SHOULD_NOT_LEAK',
+      'RAW_EVENT_TAG_SHOULD_NOT_LEAK',
+      'RAW_CREATED_AT_SHOULD_NOT_LEAK',
+      'RAW_ERROR_QUERY_SHOULD_NOT_LEAK',
+      'RAW_ERROR_PATH_SHOULD_NOT_LEAK',
+      'RAW_ERROR_ITEM_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('ignores malformed traces, non-retrieval tools and values outside allowlists', () => {
+    const traceProjection = projection();
+    recordRagRetrievalOperationTrace({
+      projection: traceProjection,
+      toolName: 'rag_recall',
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { status: 'ok' },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordRagRetrievalOperationTrace({
+      projection: traceProjection,
+      toolName: 'rag_code_index',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'wrong-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { status: 'ok' },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordRagRetrievalOperationTrace({
+      projection: traceProjection,
+      toolName: 'rag_pre_edit_context',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unsafe-pre-edit',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        status: 'RAW_STATUS_SHOULD_NOT_LEAK',
+        evidence_state: 'RAW_STATE_SHOULD_NOT_LEAK',
+        can_proceed: 'yes',
+        evidence_fresh: 1,
+        constraints: 'RAW_CONSTRAINTS_SHOULD_NOT_LEAK',
+        code_context: 'RAW_CONTEXT_SHOULD_NOT_LEAK',
+        blast_radius: [],
+      },
+    });
+    recordRagRetrievalOperationTrace({
+      projection: traceProjection,
+      toolName: 'rag_code_search',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unsafe-search',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: {
+        items: 'RAW_ITEMS_SHOULD_NOT_LEAK',
+        vector_rescue: {
+          mode: 'RAW_MODE_SHOULD_NOT_LEAK',
+          consult_requested: 'yes',
+          consulted: 'no',
+          incompatible: 1,
+          skipped: 5,
+          lexical_matches: -1,
+          vector_matches: Number.NaN,
+        },
+      },
+    });
+    recordRagRetrievalOperationTrace({
+      projection: traceProjection,
+      toolName: 'rag_recall',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'malformed-result',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: 'RAW_STRING_SHOULD_NOT_LEAK',
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(3);
+    const preEdit = entries.find((entry) => entry.context.toolCallId === 'unsafe-pre-edit');
+    expect(preEdit?.attributes).not.toHaveProperty('rag.status');
+    expect(preEdit?.attributes).not.toHaveProperty('rag.evidenceState');
+    expect(preEdit?.attributes).not.toHaveProperty('rag.canProceed');
+    expect(preEdit?.attributes).not.toHaveProperty('rag.evidenceFresh');
+    expect(preEdit?.attributes).not.toHaveProperty('rag.constraints');
+    expect(preEdit?.attributes).toMatchObject({
+      'rag.codeContextPresent': false,
+      'rag.blastRadiusPresent': false,
+    });
+    const search = entries.find((entry) => entry.context.toolCallId === 'unsafe-search');
+    expect(search?.attributes).not.toHaveProperty('rag.items');
+    expect(search?.attributes).not.toHaveProperty('rag.vectorRescueMode');
+    expect(search?.attributes).not.toHaveProperty('rag.vectorRescueRequested');
+    expect(search?.attributes).not.toHaveProperty('rag.vectorRescueConsulted');
+    expect(search?.attributes).not.toHaveProperty('rag.vectorRescueIncompatible');
+    expect(search?.attributes).not.toHaveProperty('rag.lexicalMatches');
+    expect(search?.attributes).not.toHaveProperty('rag.vectorMatches');
+    expect(entries.find((entry) => entry.context.toolCallId === 'malformed-result')?.attributes).not.toHaveProperty('rag.status');
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_STATUS_SHOULD_NOT_LEAK',
+      'RAW_STATE_SHOULD_NOT_LEAK',
+      'RAW_CONSTRAINTS_SHOULD_NOT_LEAK',
+      'RAW_CONTEXT_SHOULD_NOT_LEAK',
+      'RAW_ITEMS_SHOULD_NOT_LEAK',
+      'RAW_MODE_SHOULD_NOT_LEAK',
+      'RAW_STRING_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(raw);
+
+    expect(() => recordRagRetrievalOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'rag_recall',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { status: 'ok' },
+    })).not.toThrow();
+  });
+
+  it('records bounded RAG retrieval traces through the registry', async () => {
+    const traceProjection = projection(32);
+    const actor: FileActor = { clientId: 'rag-retrieval-trace-test', clientName: 'rag-retrieval-trace-test' };
+    const registry = new ToolRegistry({
+      thaiRag: {
+        async call(tool: string): Promise<ReturnType<typeof ok>> {
+          if (tool === 'code_search') {
+            return ok({
+              content: [{ type: 'text', text: 'RAW_PROVIDER_CONTENT_SHOULD_NOT_LEAK' }],
+              structuredContent: {
+                status: 'ok',
+                data: {
+                  query: 'RAW_QUERY_SHOULD_NOT_LEAK',
+                  workspace_id: 'RAW_PROVIDER_WORKSPACE_SHOULD_NOT_LEAK',
+                  items: [{
+                    parent_id: 'RAW_DOC_ID_SHOULD_NOT_LEAK',
+                    file_path: 'RAW_FILE_PATH_SHOULD_NOT_LEAK',
+                    content: 'RAW_ITEM_CONTENT_SHOULD_NOT_LEAK',
+                  }],
+                  vector_rescue: {
+                    mode: 'auto',
+                    reason: 'RAW_REASON_SHOULD_NOT_LEAK',
+                    consult_requested: false,
+                    incompatible: false,
+                    consulted: false,
+                    skipped: null,
+                    lexical_matches: 1,
+                    vector_matches: 0,
+                    semantic_error: null,
+                  },
+                  warnings: [],
+                  semantic_error: null,
+                },
+              },
+            });
+          }
+          if (tool === 'record_event') {
+            return ok({
+              content: [{ type: 'text', text: 'RAW_RECORDED_CONTENT_SHOULD_NOT_LEAK' }],
+              structuredContent: {
+                status: 'ok',
+                data: {
+                  event_type: 'decision',
+                  workspace_id: 'RAW_PROVIDER_WORKSPACE_SHOULD_NOT_LEAK',
+                  content: 'RAW_RECORDED_BODY_SHOULD_NOT_LEAK',
+                  summary: 'RAW_RECORDED_SUMMARY_SHOULD_NOT_LEAK',
+                  tags: ['decision'],
+                  vector_state: 'ok',
+                },
+              },
+            });
+          }
+          if (tool === 'get_event') {
+            return ok({
+              status: 'ok',
+              turn_id: 'RAW_TURN_ID_SHOULD_NOT_LEAK',
+              workspace_id: 'RAW_PROVIDER_WORKSPACE_SHOULD_NOT_LEAK',
+              role: 'event',
+              event_type: 'constraint',
+              content: 'RAW_EVENT_BODY_SHOULD_NOT_LEAK',
+              tags: ['constraint'],
+              resolved_at: null,
+              resolved_by: null,
+              resolution: null,
+              evidence: null,
+            });
+          }
+          return ok({});
+        },
+      },
+    } as unknown as McpApplicationServices, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: '/tmp/project' }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      traceProjection,
+    });
+
+    expect((await registry.invoke('rag_code_search', {
+      workspaceId: WORKSPACE_ID,
+      query: 'RAW_REQUEST_QUERY_SHOULD_NOT_LEAK',
+      topK: 3,
+    }, { traceId: TRACE_ID, traceParent: TRACE_PARENT })).isError).not.toBe(true);
+    expect((await registry.invoke('workspace_memory_record', {
+      workspaceId: WORKSPACE_ID,
+      name: 'RAW_MEMORY_NAME_SHOULD_NOT_LEAK',
+      observations: ['RAW_OBSERVATION_SHOULD_NOT_LEAK'],
+      userConfirmed: true,
+    }, { traceId: TRACE_ID, traceParent: TRACE_PARENT })).isError).not.toBe(true);
+    expect((await registry.invoke('rag_get_event', {
+      workspaceId: WORKSPACE_ID,
+      turnId: 'RAW_REQUEST_TURN_ID_SHOULD_NOT_LEAK',
+    }, { traceId: TRACE_ID, traceParent: TRACE_PARENT })).isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID).filter((entry) => entry.attributes?.['rag.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(3);
+    expect(entries.find((entry) => entry.attributes?.['rag.tool'] === 'rag_code_search')?.attributes).toMatchObject({
+      'rag.operation': 'code_search',
+      'rag.outcome': 'ok',
+      'rag.status': 'ok',
+      'rag.items': 1,
+      'rag.vectorRescueMode': 'auto',
+      'rag.vectorRescueRequested': false,
+      'rag.vectorRescueConsulted': false,
+      'rag.vectorRescueIncompatible': false,
+      'rag.lexicalMatches': 1,
+      'rag.vectorMatches': 0,
+      'rag.semanticDegraded': false,
+      'rag.warnings': 0,
+    });
+    expect(entries.find((entry) => entry.attributes?.['rag.tool'] === 'workspace_memory_record')?.attributes).toMatchObject({
+      'rag.operation': 'record_event',
+      'rag.status': 'ok',
+      'rag.vectorState': 'ok',
+      'rag.eventType': 'decision',
+      'rag.tags': 1,
+    });
+    expect(entries.find((entry) => entry.attributes?.['rag.tool'] === 'rag_get_event')?.attributes).toMatchObject({
+      'rag.operation': 'get_event',
+      'rag.status': 'ok',
+      'rag.eventType': 'constraint',
+      'rag.tags': 1,
+      'rag.resolved': false,
+    });
+    const serialized = JSON.stringify(entries);
+    for (const raw of [
+      'RAW_PROVIDER_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_QUERY_SHOULD_NOT_LEAK',
+      'RAW_PROVIDER_WORKSPACE_SHOULD_NOT_LEAK',
+      'RAW_DOC_ID_SHOULD_NOT_LEAK',
+      'RAW_FILE_PATH_SHOULD_NOT_LEAK',
+      'RAW_ITEM_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_REASON_SHOULD_NOT_LEAK',
+      'RAW_RECORDED_CONTENT_SHOULD_NOT_LEAK',
+      'RAW_RECORDED_BODY_SHOULD_NOT_LEAK',
+      'RAW_RECORDED_SUMMARY_SHOULD_NOT_LEAK',
+      'RAW_TURN_ID_SHOULD_NOT_LEAK',
+      'RAW_EVENT_BODY_SHOULD_NOT_LEAK',
+      'RAW_REQUEST_QUERY_SHOULD_NOT_LEAK',
+      'RAW_MEMORY_NAME_SHOULD_NOT_LEAK',
+      'RAW_OBSERVATION_SHOULD_NOT_LEAK',
+      'RAW_REQUEST_TURN_ID_SHOULD_NOT_LEAK',
     ]) expect(serialized).not.toContain(raw);
   });
 });

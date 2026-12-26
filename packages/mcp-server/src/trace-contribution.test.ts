@@ -11767,7 +11767,6 @@ describe('diagnostics and telemetry tool traces (#136)', () => {
         returned: 1,
         limit: 50,
         boundedReadBytes: 4194304,
-        truncatedByTailWindow: false,
         filters: {
           toolName: 'RAW_TOOL_FILTER_SHOULD_NOT_LEAK',
           correlationId: 'RAW_CORRELATION_FILTER_SHOULD_NOT_LEAK',
@@ -11853,7 +11852,11 @@ describe('diagnostics and telemetry tool traces (#136)', () => {
         indexRecovery: 'rebuildable',
         workerIsolation: true,
         liveSessions: 2,
-        lastEviction: 'RAW_LAST_EVICTION_SHOULD_NOT_LEAK',
+        lastEviction: {
+          sessionId: 'RAW_LAST_EVICTION_SHOULD_NOT_LEAK',
+          reason: 'RAW_EVICTION_REASON_SHOULD_NOT_LEAK',
+          at: 'RAW_EVICTION_AT_SHOULD_NOT_LEAK',
+        },
         reviveWindowMs: 60000,
       },
     };
@@ -11915,7 +11918,6 @@ describe('diagnostics and telemetry tool traces (#136)', () => {
       'diagnostics.returned': 1,
       'diagnostics.limit': 50,
       'diagnostics.boundedReadBytes': 4194304,
-      'diagnostics.truncatedByTailWindow': false,
       'diagnostics.hasToolFilter': true,
       'diagnostics.hasCorrelationFilter': true,
       'diagnostics.hasPhaseFilter': true,
@@ -12008,6 +12010,8 @@ describe('diagnostics and telemetry tool traces (#136)', () => {
       'RAW_PERMISSION_TWO_SHOULD_NOT_LEAK',
       'RAW_REASON_SHOULD_NOT_LEAK',
       'RAW_LAST_EVICTION_SHOULD_NOT_LEAK',
+      'RAW_EVICTION_REASON_SHOULD_NOT_LEAK',
+      'RAW_EVICTION_AT_SHOULD_NOT_LEAK',
       'RAW_ERROR_RESULT_SHOULD_NOT_LEAK',
     ]) expect(serialized).not.toContain(raw);
   });
@@ -12125,6 +12129,16 @@ describe('diagnostics and telemetry tool traces (#136)', () => {
     });
     recordDiagnosticsOperationTrace({
       projection: traceProjection,
+      toolName: 'recovery_status',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'null-eviction',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { lastEviction: null },
+    });
+    recordDiagnosticsOperationTrace({
+      projection: traceProjection,
       toolName: 'execution_plan',
       traceContext: { traceId: TRACE_ID },
       callId: 'non-record',
@@ -12135,7 +12149,9 @@ describe('diagnostics and telemetry tool traces (#136)', () => {
     });
 
     const entries = traceProjection.byTraceId(TRACE_ID);
-    expect(entries).toHaveLength(4);
+    expect(entries).toHaveLength(5);
+    expect(entries.find((entry) => entry.context.toolCallId === 'null-eviction')?.attributes)
+      .toMatchObject({ 'diagnostics.lastEvictionPresent': false });
     const malformedQuery = entries.find((entry) => entry.context.toolCallId === 'malformed-query')?.attributes;
     expect(malformedQuery).toMatchObject({
       'diagnostics.observation': 'tool_operation',

@@ -4670,7 +4670,6 @@ function addDiagnosticsResultAttributes(
     putNonNegativeInteger(attributes, 'diagnostics.returned', result.returned);
     putNonNegativeInteger(attributes, 'diagnostics.limit', result.limit);
     putNonNegativeInteger(attributes, 'diagnostics.boundedReadBytes', result.boundedReadBytes);
-    putBoolean(attributes, 'diagnostics.truncatedByTailWindow', result.truncatedByTailWindow);
     const filters = isRecord(result.filters) ? result.filters : undefined;
     if (filters !== undefined) {
       const filterPresent = (value: unknown): boolean | undefined =>
@@ -4752,7 +4751,11 @@ function addDiagnosticsResultAttributes(
   putNonNegativeInteger(attributes, 'diagnostics.liveSessions', result.liveSessions);
   putNonNegativeInteger(attributes, 'diagnostics.reviveWindowMs', result.reviveWindowMs);
   putBoolean(attributes, 'diagnostics.lastEvictionPresent',
-    result.lastEviction === null || typeof result.lastEviction === 'string' ? hasNonEmptyText(result.lastEviction) : undefined);
+    result.lastEviction === null
+      ? false
+      : isRecord(result.lastEviction)
+        ? true
+        : typeof result.lastEviction === 'string' ? hasNonEmptyText(result.lastEviction) : undefined);
 }
 
 /**

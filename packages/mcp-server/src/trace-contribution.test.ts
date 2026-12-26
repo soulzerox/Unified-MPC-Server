@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCanonicalOperationTrace, recordCodeIntelligenceOperationTrace, recordCodexOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -3137,6 +3137,544 @@ describe('agent swarm tool trace observations (#136)', () => {
       'secret-task-2',
       swarmId,
     ]) expect(serialized).not.toContain(raw);
+  });
+
+  it('records bounded delegation wrapper traces and derives operations from tool names', () => {
+    const traceProjection = projection();
+    const raw = 'RAW_DELEGATION_SENTINEL_SHOULD_NOT_LEAK';
+    const record = (toolName: string, callId: string, result: unknown): void => {
+      recordAgentSwarmOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-delegation',
+        executionGeneration: 4,
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 14,
+        result,
+      });
+    };
+    const wrapper = (tool: string, payload: Record<string, unknown>): Record<string, unknown> => ({
+      tool,
+      status: 'ready',
+      available: true,
+      ready: true,
+      executed: true,
+      delegateId: raw,
+      ...payload,
+    });
+
+    record('delegate', 'delegate-start', wrapper('delegate', {
+      swarm: { ...snapshot, swarmId: raw, workspaceId: raw },
+    }));
+    record('parallel_delegate', 'parallel-start', wrapper('parallel_delegate', {
+      swarm: {
+        ...snapshot,
+        state: 'completed',
+        maxConcurrency: 4,
+        tasks: [{ ...snapshot.tasks[0], state: 'completed', resultAvailable: true, outputTruncated: false }],
+      },
+    }));
+    record('delegate_status', 'delegate-status', wrapper('delegate_status', { swarm: snapshot }));
+    record('delegate_cancel', 'delegate-cancel', wrapper('delegate_cancel', {
+      swarm: { ...snapshot, state: 'cancelled' },
+    }));
+    record('delegate_result', 'delegate-result', wrapper('delegate_result', {
+      result: {
+        swarmId: raw,
+        taskId: raw,
+        state: 'completed',
+        text: raw,
+        nextCursor: raw,
+        eof: false,
+        outputTruncated: true,
+      },
+    }));
+    record('delegate_status', 'delegate-unavailable', {
+      tool: 'delegate_status',
+      status: 'needs_setup',
+      available: false,
+      ready: false,
+      executed: false,
+      requirements: [raw],
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(6);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+
+    expect(attributesFor('delegate-start')).toMatchObject({
+      'swarm.observation': 'tool_operation',
+      'swarm.tool': 'delegate',
+      'swarm.operation': 'start',
+      'swarm.outcome': 'ok',
+      'swarm.durationMs': 14,
+      'swarm.status': 'ready',
+      'swarm.available': true,
+      'swarm.ready': true,
+      'swarm.executed': true,
+      'swarm.state': 'running',
+      'swarm.tasks': 2,
+      'swarm.maxConcurrency': 2,
+      'swarm.queuedTasks': 1,
+      'swarm.runningTasks': 1,
+      'swarm.completedTasks': 0,
+      'swarm.failedTasks': 0,
+      'swarm.cancelledTasks': 0,
+      'swarm.unverifiedTasks': 0,
+      'swarm.resultAvailable': 0,
+      'swarm.outputTruncatedTasks': 1,
+    });
+    expect(attributesFor('parallel-start')).toMatchObject({
+      'swarm.tool': 'parallel_delegate',
+      'swarm.operation': 'start',
+      'swarm.available': true,
+      'swarm.state': 'completed',
+      'swarm.tasks': 1,
+      'swarm.maxConcurrency': 4,
+      'swarm.completedTasks': 1,
+      'swarm.resultAvailable': 1,
+      'swarm.outputTruncatedTasks': 0,
+    });
+    expect(attributesFor('delegate-status')).toMatchObject({
+      'swarm.tool': 'delegate_status',
+      'swarm.operation': 'status',
+      'swarm.state': 'running',
+      'swarm.tasks': 2,
+    });
+    expect(attributesFor('delegate-cancel')).toMatchObject({
+      'swarm.tool': 'delegate_cancel',
+      'swarm.operation': 'cancel',
+      'swarm.state': 'cancelled',
+    });
+    expect(attributesFor('delegate-result')).toMatchObject({
+      'swarm.tool': 'delegate_result',
+      'swarm.operation': 'result',
+      'swarm.taskState': 'completed',
+      'swarm.eof': false,
+      'swarm.outputTruncated': true,
+      'swarm.hasNextCursor': true,
+    });
+    expect(attributesFor('delegate-result')?.['swarm.state']).toBeUndefined();
+    expect(attributesFor('delegate-unavailable')).toMatchObject({
+      'swarm.tool': 'delegate_status',
+      'swarm.operation': 'status',
+      'swarm.outcome': 'ok',
+      'swarm.status': 'needs_setup',
+      'swarm.available': false,
+      'swarm.ready': false,
+      'swarm.executed': false,
+    });
+    expect(attributesFor('delegate-unavailable')?.['swarm.state']).toBeUndefined();
+    expect(attributesFor('delegate-unavailable')?.['swarm.tasks']).toBeUndefined();
+    const serialized = JSON.stringify(entries);
+    for (const secret of [
+      raw,
+      'RAW_SWARM_ID_SHOULD_NOT_LEAK',
+      'RAW_TASK_ID_SHOULD_NOT_LEAK',
+      'RAW_DEPENDENCY_ID_SHOULD_NOT_LEAK',
+      'RAW_TASK_ERROR_SHOULD_NOT_LEAK',
+      'RAW_CURSOR_SHOULD_NOT_LEAK',
+      'RAW_RESULT_TEXT_SHOULD_NOT_LEAK',
+      'secret-task-2',
+    ]) expect(serialized).not.toContain(secret);
+  });
+});
+
+describe('bounded runtime task tool traces (#136)', () => {
+  it('records bounded runtime task snapshots, lists, unavailable wrappers and errors without raw fields', () => {
+    const traceProjection = projection(256);
+    const raw = 'RAW_RUNTIME_TASK_SENTINEL_SHOULD_NOT_LEAK';
+    let callCount = 0;
+    const record = (toolName: string, result: unknown, isError = false, resultCode = 'SUCCESS'): string => {
+      callCount += 1;
+      const callId = `runtime-task-call-${callCount}`;
+      recordRuntimeTaskOperationTrace({
+        projection: traceProjection,
+        toolName,
+        traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+        callId,
+        workspaceId: WORKSPACE_ID,
+        goalId: 'goal-runtime-task',
+        executionGeneration: 2,
+        isError,
+        resultCode,
+        durationMs: 12,
+        result,
+      });
+      return callId;
+    };
+
+    const createCall = record('task_create', {
+      task_id: raw,
+      state: 'running',
+      workspace_id: raw,
+      cwd: raw,
+      exit_code: 0,
+      stdout: raw,
+      stderr: raw,
+      error: raw,
+      started_at: raw,
+      finished_at: raw,
+      truncated: true,
+      admission: { class: 'verification_heavy', state: 'queued', position: 2, waitedMs: 40, cost: 3 },
+    });
+    const statusCall = record('task_status', {
+      task_id: raw,
+      state: 'waiting_resource',
+      workspace_id: raw,
+      cwd: raw,
+      started_at: raw,
+      truncated: false,
+      admission: { class: 'rag_indexing', state: 'queued', position: 1 },
+    });
+    const resultCall = record('task_result', {
+      task_id: raw,
+      state: 'completed',
+      workspace_id: raw,
+      cwd: raw,
+      exit_code: 0,
+      stdout: raw,
+      stderr: raw,
+      started_at: raw,
+      finished_at: raw,
+      truncated: false,
+    });
+    const cancelCall = record('task_cancel', {
+      task_id: raw,
+      state: 'cancelled',
+      workspace_id: raw,
+      cwd: raw,
+      error: raw,
+      started_at: raw,
+      finished_at: raw,
+      truncated: false,
+    });
+    const listCall = record('task_list', {
+      tasks: [
+        { task_id: raw, state: 'running', truncated: true },
+        { task_id: raw, state: 'waiting_resource' },
+        { task_id: raw, state: 'completed' },
+        { task_id: raw, state: 'failed' },
+        { task_id: raw, state: 'timed_out' },
+        { task_id: raw, state: 'cancelled' },
+        { task_id: raw, state: 'termination_unverified' },
+        { task_id: raw, state: 'RAW_RUNTIME_TASK_STATE_SENTINEL' },
+        { task_id: raw, state: 'running', truncated: true },
+        'RAW_RUNTIME_TASK_ITEM_SENTINEL',
+      ],
+    });
+    const unavailableCall = record('task_status', {
+      tool: 'task_status',
+      status: 'needs_setup',
+      available: false,
+      ready: false,
+      executed: false,
+      requirements: [raw],
+    });
+    const errorCall = record('task_cancel', {
+      error: raw,
+      state: 'RAW_RUNTIME_TASK_ERROR_STATE',
+    }, true, 'INVALID_INPUT');
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['task.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(7);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+
+    expect(attributesFor(createCall)).toMatchObject({
+      'task.observation': 'tool_operation',
+      'task.tool': 'task_create',
+      'task.operation': 'create',
+      'task.outcome': 'ok',
+      'task.durationMs': 12,
+      'task.state': 'running',
+      'task.truncated': true,
+      'task.exitCodePresent': true,
+      'task.startedAtPresent': true,
+      'task.finishedAtPresent': true,
+      'task.errorPresent': true,
+      'task.admissionClass': 'verification_heavy',
+      'task.admissionState': 'queued',
+      'task.admissionPosition': 2,
+      'task.admissionWaitedMs': 40,
+    });
+    expect(attributesFor(statusCall)).toMatchObject({
+      'task.tool': 'task_status',
+      'task.operation': 'status',
+      'task.state': 'waiting_resource',
+      'task.truncated': false,
+      'task.exitCodePresent': false,
+      'task.startedAtPresent': true,
+      'task.finishedAtPresent': false,
+      'task.errorPresent': false,
+      'task.admissionClass': 'rag_indexing',
+      'task.admissionState': 'queued',
+      'task.admissionPosition': 1,
+    });
+    expect(attributesFor(statusCall)?.['task.admissionWaitedMs']).toBeUndefined();
+    expect(attributesFor(resultCall)).toMatchObject({
+      'task.tool': 'task_result',
+      'task.operation': 'result',
+      'task.state': 'completed',
+      'task.exitCodePresent': true,
+      'task.finishedAtPresent': true,
+      'task.truncated': false,
+      'task.errorPresent': false,
+    });
+    expect(attributesFor(cancelCall)).toMatchObject({
+      'task.tool': 'task_cancel',
+      'task.operation': 'cancel',
+      'task.state': 'cancelled',
+      'task.errorPresent': true,
+    });
+    expect(attributesFor(listCall)).toMatchObject({
+      'task.tool': 'task_list',
+      'task.operation': 'list',
+      'task.count': 10,
+      'task.runningTasks': 2,
+      'task.waitingResourceTasks': 1,
+      'task.completedTasks': 1,
+      'task.failedTasks': 1,
+      'task.timedOutTasks': 1,
+      'task.cancelledTasks': 1,
+      'task.unverifiedTasks': 1,
+      'task.truncatedTasks': 2,
+    });
+    expect(attributesFor(unavailableCall)).toMatchObject({
+      'task.tool': 'task_status',
+      'task.operation': 'status',
+      'task.outcome': 'ok',
+      'task.status': 'needs_setup',
+      'task.available': false,
+      'task.ready': false,
+      'task.executed': false,
+    });
+    expect(attributesFor(unavailableCall)?.['task.state']).toBeUndefined();
+    expect(attributesFor(errorCall)).toMatchObject({
+      'task.tool': 'task_cancel',
+      'task.operation': 'cancel',
+      'task.outcome': 'error',
+      'task.resultCode': 'INVALID_INPUT',
+    });
+    expect(attributesFor(errorCall)?.['task.state']).toBeUndefined();
+    expect(entries.find((entry) => entry.context.toolCallId === createCall)?.context).toMatchObject({
+      traceId: TRACE_ID,
+      parentSpanId: PARENT_SPAN_ID,
+      workspaceId: WORKSPACE_ID,
+      goalId: 'goal-runtime-task',
+      executionGeneration: 2,
+      toolCallId: createCall,
+    });
+    const serialized = JSON.stringify(entries);
+    for (const secret of [
+      raw,
+      'RAW_RUNTIME_TASK_STATE_SENTINEL',
+      'RAW_RUNTIME_TASK_ITEM_SENTINEL',
+      'RAW_RUNTIME_TASK_ERROR_STATE',
+    ]) expect(serialized).not.toContain(secret);
+  });
+
+  it('ignores malformed traces, unknown tools and unsafe enums, and swallows projection failures', () => {
+    const traceProjection = projection();
+    const base = {
+      projection: traceProjection,
+      toolName: 'task_create',
+      traceContext: { traceId: TRACE_ID, traceParent: TRACE_PARENT },
+      callId: 'base',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: undefined as unknown,
+    };
+
+    recordRuntimeTaskOperationTrace({
+      ...base,
+      traceContext: { traceId: 'not-a-trace-id' },
+      callId: 'bad-trace',
+      result: { state: 'running' },
+    });
+    recordRuntimeTaskOperationTrace({
+      ...base,
+      toolName: 'agent_swarm_run',
+      callId: 'wrong-tool',
+      result: { state: 'running' },
+    });
+    expect(traceProjection.size).toBe(0);
+
+    recordRuntimeTaskOperationTrace({
+      ...base,
+      callId: 'unsafe-enums',
+      result: {
+        state: 'RAW_TASK_STATE_SHOULD_NOT_LEAK',
+        status: 'RAW_TASK_STATUS_SHOULD_NOT_LEAK',
+        available: 'yes',
+        ready: 1,
+        executed: 'yes',
+        exit_code: 'zero',
+        truncated: 'yes',
+        started_at: 1,
+        finished_at: 1,
+        error: '',
+        admission: {
+          class: 'RAW_TASK_ADMISSION_CLASS_SHOULD_NOT_LEAK',
+          state: 'RAW_TASK_ADMISSION_STATE_SHOULD_NOT_LEAK',
+          position: 'RAW_TASK_POSITION_SHOULD_NOT_LEAK',
+          waitedMs: -5,
+        },
+      },
+    });
+    recordRuntimeTaskOperationTrace({
+      ...base,
+      toolName: 'task_list',
+      callId: 'malformed-result',
+      result: 'RAW_TASK_MALFORMED_SHOULD_NOT_LEAK',
+    });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(2);
+    const unsafe = entries.find((entry) => entry.context.toolCallId === 'unsafe-enums')?.attributes;
+    expect(unsafe).toMatchObject({ 'task.tool': 'task_create', 'task.outcome': 'ok' });
+    expect(unsafe).toMatchObject({
+      'task.tool': 'task_create',
+      'task.outcome': 'ok',
+      'task.exitCodePresent': false,
+      'task.startedAtPresent': false,
+      'task.finishedAtPresent': false,
+      'task.errorPresent': false,
+    });
+    for (const key of [
+      'task.state',
+      'task.status',
+      'task.available',
+      'task.ready',
+      'task.executed',
+      'task.truncated',
+      'task.admissionClass',
+      'task.admissionState',
+      'task.admissionPosition',
+      'task.admissionWaitedMs',
+    ]) expect(unsafe?.[key], key).toBeUndefined();
+    const malformed = entries.find((entry) => entry.context.toolCallId === 'malformed-result')?.attributes;
+    expect(malformed).toMatchObject({ 'task.tool': 'task_list', 'task.outcome': 'ok' });
+    expect(malformed?.['task.count']).toBeUndefined();
+    const serialized = JSON.stringify(entries);
+    for (const secret of [
+      'RAW_TASK_STATE_SHOULD_NOT_LEAK',
+      'RAW_TASK_STATUS_SHOULD_NOT_LEAK',
+      'RAW_TASK_ADMISSION_CLASS_SHOULD_NOT_LEAK',
+      'RAW_TASK_ADMISSION_STATE_SHOULD_NOT_LEAK',
+      'RAW_TASK_POSITION_SHOULD_NOT_LEAK',
+      'RAW_TASK_MALFORMED_SHOULD_NOT_LEAK',
+    ]) expect(serialized).not.toContain(secret);
+
+    expect(() => recordRuntimeTaskOperationTrace({
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+      toolName: 'task_create',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'broken',
+      isError: false,
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+      result: { state: 'running' },
+    })).not.toThrow();
+  });
+
+  it('records bounded runtime task and delegation traces through the registry', async () => {
+    const traceProjection = projection(256);
+    const actor: FileActor = { clientId: 'runtime-task-delegation-trace-test', clientName: 'runtime-task-delegation-trace-test' };
+    const services = createRuntimeSuccessServices([]);
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const raw = 'RAW_RUNTIME_REGISTRY_SENTINEL_SHOULD_NOT_LEAK';
+
+    for (const [tool, input] of [
+      ['task_create', { workspaceId: WORKSPACE_ID, executable: 'node', arguments: ['--version'], cwd: raw }],
+      ['task_status', { workspaceId: WORKSPACE_ID, taskId: raw }],
+      ['task_cancel', { workspaceId: WORKSPACE_ID, taskId: raw }],
+      ['task_result', { workspaceId: WORKSPACE_ID, taskId: raw }],
+      ['task_list', { workspaceId: WORKSPACE_ID }],
+      ['delegate', { workspaceId: WORKSPACE_ID, instruction: raw }],
+      ['delegate_status', { workspaceId: WORKSPACE_ID, delegateId: raw }],
+      ['delegate_cancel', { workspaceId: WORKSPACE_ID, delegateId: raw }],
+      ['delegate_result', { workspaceId: WORKSPACE_ID, delegateId: raw, taskId: 'inspect' }],
+      ['parallel_delegate', { workspaceId: WORKSPACE_ID, tasks: [{ id: 'inspect', instruction: raw }] }],
+    ] as const) {
+      expect((await registry.invoke(tool, input, traceContext)).isError, tool).not.toBe(true);
+    }
+
+    const taskEntries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['task.observation'] === 'tool_operation');
+    expect(taskEntries).toHaveLength(5);
+    for (const tool of ['task_create', 'task_status', 'task_cancel', 'task_result']) {
+      const attributes = taskEntries.find((entry) => entry.attributes?.['task.tool'] === tool)?.attributes;
+      expect(attributes, tool).toMatchObject({
+        'task.operation': tool.replace('task_', ''),
+        'task.outcome': 'ok',
+        'task.executed': true,
+      });
+      expect(attributes?.['task.durationMs'], tool).toBeTypeOf('number');
+    }
+    expect(taskEntries.find((entry) => entry.attributes?.['task.tool'] === 'task_list')?.attributes).toMatchObject({
+      'task.operation': 'list',
+      'task.outcome': 'ok',
+      'task.count': 0,
+      'task.runningTasks': 0,
+      'task.completedTasks': 0,
+    });
+
+    const swarmEntries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['swarm.observation'] === 'tool_operation');
+    expect(swarmEntries).toHaveLength(5);
+    for (const [tool, operation] of [
+      ['delegate', 'start'],
+      ['delegate_status', 'status'],
+      ['delegate_cancel', 'cancel'],
+      ['delegate_result', 'result'],
+      ['parallel_delegate', 'start'],
+    ] as const) {
+      const attributes = swarmEntries.find((entry) => entry.attributes?.['swarm.tool'] === tool)?.attributes;
+      expect(attributes, tool).toMatchObject({
+        'swarm.operation': operation,
+        'swarm.outcome': 'ok',
+        'swarm.status': 'ready',
+        'swarm.available': true,
+        'swarm.ready': true,
+        'swarm.executed': true,
+      });
+      expect(attributes?.['swarm.durationMs'], tool).toBeTypeOf('number');
+    }
+    expect(swarmEntries.find((entry) => entry.attributes?.['swarm.tool'] === 'delegate')?.attributes).toMatchObject({
+      'swarm.state': 'running',
+      'swarm.tasks': 0,
+    });
+    expect(swarmEntries.find((entry) => entry.attributes?.['swarm.tool'] === 'delegate_cancel')?.attributes).toMatchObject({
+      'swarm.state': 'cancelled',
+      'swarm.tasks': 0,
+    });
+    expect(swarmEntries.find((entry) => entry.attributes?.['swarm.tool'] === 'delegate_result')?.attributes).toMatchObject({
+      'swarm.taskState': 'completed',
+      'swarm.eof': true,
+      'swarm.outputTruncated': false,
+      'swarm.hasNextCursor': false,
+    });
+    const serialized = JSON.stringify([...taskEntries, ...swarmEntries]);
+    for (const secret of [raw, '00000000-0000-4000-8000-000000000001', process.cwd(), '--version']) {
+      expect(serialized).not.toContain(secret);
+    }
   });
 });
 

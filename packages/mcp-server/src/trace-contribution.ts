@@ -4804,3 +4804,92 @@ export function recordDiagnosticsOperationTrace(options: RecordDiagnosticsOperat
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const CACHE_OPERATION_TOOLS = new Map<string, string>([
+  ['cache_stats', 'cache_stats'],
+  ['cache_clear', 'cache_clear'],
+  ['cache_invalidate', 'cache_invalidate'],
+]);
+
+const CACHE_INVALIDATION_MODES = new Set(['mtime/content-hash/filesystem-event']);
+
+function addCacheResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  operation: string,
+  result: Record<string, unknown>,
+): void {
+  if (operation === 'cache_stats') {
+    putNonNegativeInteger(attributes, 'cache.hits', result.hits);
+    putNonNegativeInteger(attributes, 'cache.misses', result.misses);
+    putNonNegativeInteger(attributes, 'cache.bytesSaved', result.bytesSaved);
+    putNonNegativeInteger(attributes, 'cache.generation', result.generation);
+    putNonNegativeInteger(attributes, 'cache.entries', result.entries);
+    putFiniteNumber(attributes, 'cache.hitRate', result.hitRate);
+    putAllowedEnum(attributes, 'cache.invalidation', result.invalidation, CACHE_INVALIDATION_MODES);
+    const identity = isRecord(result.identity) ? result.identity : undefined;
+    if (identity !== undefined) {
+      putBoolean(attributes, 'cache.toolCatalogKeyPresent', hasNonEmptyText(identity.toolCatalogKey));
+      putBoolean(attributes, 'cache.workspaceIndexKeyPresent', hasNonEmptyText(identity.workspaceIndexKey));
+    }
+    const sources = isRecord(result.sources) ? result.sources : undefined;
+    if (sources !== undefined) {
+      putBoolean(attributes, 'cache.incrementalVerifierPresent', isRecord(sources.incrementalVerifier));
+      putBoolean(attributes, 'cache.workspaceIndexFreshnessPresent', isRecord(sources.workspaceIndexFreshness));
+      putNonNegativeInteger(attributes, 'cache.contextEconomyLedgerEntries', sources.contextEconomyLedgerEntries);
+    }
+    return;
+  }
+  putBoolean(attributes, 'cache.cleared', result.cleared);
+  if (typeof result.scope === 'string' && result.scope.length > 0) {
+    attributes['cache.scope'] = result.scope === 'all' || result.scope === 'workspace' ? result.scope : 'path';
+  }
+  putNonNegativeInteger(attributes, 'cache.previousGeneration', result.previousGeneration);
+  putNonNegativeInteger(attributes, 'cache.generation', result.generation);
+  putNonNegativeInteger(attributes, 'cache.entriesRemoved', result.entriesRemoved);
+}
+
+/**
+ * Bounded cache tool operation trace observation (#136).
+ *
+ * Covers `cache_stats`, `cache_clear` and `cache_invalidate`. Records only
+ * allowlisted operation names, outcomes, counts, bounded numeric metrics,
+ * booleans and closed enums. Cache keys, path scopes, workspace identities,
+ * freshness records and errors never enter trace attributes. Projection
+ * failures are swallowed.
+ */
+export interface RecordCacheOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordCacheOperationTrace(options: RecordCacheOperationTraceOptions): void {
+  const operation = CACHE_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'cache.observation': 'tool_operation',
+    'cache.tool': options.toolName,
+    'cache.operation': operation,
+    'cache.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'cache.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'cache.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addCacheResultAttributes(attributes, operation, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

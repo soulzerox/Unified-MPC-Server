@@ -99,4 +99,18 @@ describe('MCP runtime diagnostics snapshot', () => {
       }],
     })).toBe(false);
   });
+
+  it('accepts max-bounded attribute keys and rejects empty, over-long, secret, or raw-content keys', () => {
+    const withAttributes = (attributes: Record<string, string | number | boolean>): Record<string, unknown> => ({
+      ...validSnapshot,
+      recentTraces: [{ ...validTrace, attributes }],
+    });
+    expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ ['k'.repeat(128)]: 'ok' }))).toBe(true);
+    expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ ['k'.repeat(129)]: 'ok' }))).toBe(false);
+    expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ '': 'ok' }))).toBe(false);
+    expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ api_key: 'hidden' }))).toBe(false);
+    expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ 'Auth.Token': 'hidden' }))).toBe(false);
+    expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ content: 'raw payload' }))).toBe(false);
+    expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ Output: 'raw payload' }))).toBe(false);
+  });
 });

@@ -122,7 +122,11 @@ describe('OTLP HTTP transport (#136 phase 5)', () => {
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Bad': 'a\u0085b' } })).toThrow(TypeError);
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Bad\nName': 'v' } })).toThrow(TypeError);
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Bad\u009bName': 'v' } })).toThrow(TypeError);
+    for (const badName of ['Bad Header', 'Bad:Header', 'Bad(Header)', 'Bad/Header', 'Bad@Header', 'Bad,Header']) {
+      expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { [badName]: 'v' } })).toThrow(TypeError);
+    }
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { '': 'v' } })).toThrow(TypeError);
+    expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X_Unified-Exporter.1': 'ok' } })).not.toThrow();
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: [] as never })).toThrow(TypeError);
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Num': 7 as never } })).toThrow(TypeError);
     expect(() => createOtlpHttpTransport(ENDPOINT, { fetchFn: 'fetch' as never })).toThrow(TypeError);

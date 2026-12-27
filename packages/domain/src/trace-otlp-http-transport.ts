@@ -21,10 +21,10 @@ import {
  *   in a URL we log or echo; URL parsing would otherwise silently
  *   strip tabs/newlines); timeout is a safe integer in [1, 60000] ms,
  *   default 5000;
- * - caller headers must be a plain string map with no control
- *   characters in names or values, and a caller `Content-Type` (any
- *   case) is refused so the JSON content type cannot be silently
- *   overridden;
+ * - caller headers must be a plain string map with HTTP token names (RFC
+ *   9110 field-name) and no control characters in values, and a caller
+ *   `Content-Type` (any case) is refused so the JSON content type cannot
+ *   be silently overridden;
  * - composition-time misconfiguration throws immediately (fail fast
  *   at wiring time, fail closed at export time).
  *
@@ -80,6 +80,8 @@ function validatedEndpoint(endpoint: string): string {
   return url.toString();
 }
 
+const HTTP_HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
 function validatedHeaders(
   headers: OtlpHttpTransportOptions['headers'],
 ): Readonly<Record<string, string>> {
@@ -89,8 +91,8 @@ function validatedHeaders(
   }
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(headers)) {
-    if (key.length === 0 || key.trim() !== key || containsControlCharacters(key)) {
-      throw new TypeError('OTLP header names must be non-empty, unpadded, without control characters');
+    if (!HTTP_HEADER_NAME_PATTERN.test(key)) {
+      throw new TypeError('OTLP header names must be HTTP tokens');
     }
     if (key.toLowerCase() === 'content-type') {
       throw new TypeError('OTLP Content-Type is fixed to application/json');

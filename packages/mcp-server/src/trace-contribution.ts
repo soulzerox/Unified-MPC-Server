@@ -215,7 +215,7 @@ export function recordContributionTrace(options: RecordContributionTraceOptions)
     'contribution.kind': kind,
     'contribution.tool': options.toolName,
     'contribution.status': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'contribution.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'contribution.resultCode': boundedTraceCode(options.resultCode) } : {}),
     ...contributionMetrics(options.result),
   };
   try {
@@ -328,7 +328,7 @@ function queueObservationAttributes(
     'runtime.tool': options.toolName,
     'runtime.status': options.isError ? 'error' : 'ok',
   };
-  if (options.isError) attributes['runtime.resultCode'] = options.resultCode;
+  if (options.isError) attributes['runtime.resultCode'] = boundedTraceCode(options.resultCode);
   if (result !== undefined) {
     putNonNegativeInteger(attributes, 'runtime.queueDepth', result.queueDepth);
     putNonNegativeInteger(attributes, 'runtime.live', result.live);
@@ -450,9 +450,15 @@ export interface RecordInvocationTraceOptions {
 }
 
 const SAFE_TOOL_NAME_PATTERN = /^[a-z0-9][a-z0-9_.:-]{0,127}$/i;
+const SAFE_TRACE_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/;
 
 function safeToolName(toolName: string): string {
   return SAFE_TOOL_NAME_PATTERN.test(toolName) ? toolName : 'unknown';
+}
+
+function boundedTraceCode(resultCode: string): string {
+  const trimmed = resultCode.trim();
+  return SAFE_TRACE_CODE_PATTERN.test(trimmed) ? trimmed : 'unknown';
 }
 
 function observationTraceContext(
@@ -493,7 +499,7 @@ export function recordInvocationTrace(options: RecordInvocationTraceOptions): vo
     'invocation.observation': 'tool_call',
     'invocation.tool': safeToolName(options.toolName),
     'invocation.status': options.outcome,
-    ...(options.outcome === 'error' ? { 'invocation.resultCode': options.resultCode } : {}),
+    ...(options.outcome === 'error' ? { 'invocation.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'invocation.durationMs', options.durationMs);
   recordSafely(options.projection, context, attributes);
@@ -584,7 +590,7 @@ export function recordGitOperationTrace(options: RecordGitOperationTraceOptions)
     'git.observation': 'tool_operation',
     'git.tool': options.toolName,
     'git.status': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'git.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'git.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'git.durationMs', options.durationMs);
   if (isRecord(options.result)) addGitResultAttributes(attributes, options.toolName, options.result);
@@ -708,7 +714,7 @@ export function recordCodexOperationTrace(options: RecordCodexOperationTraceOpti
     'codex.observation': 'tool_operation',
     'codex.tool': options.toolName,
     'codex.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'codex.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'codex.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'codex.durationMs', options.durationMs);
   addCodexResultAttributes(attributes, options.toolName, options.result);
@@ -826,7 +832,7 @@ export function recordProcessOperationTrace(options: RecordProcessOperationTrace
     'process.observation': 'tool_operation',
     'process.tool': options.toolName,
     'process.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'process.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'process.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'process.durationMs', options.durationMs);
   addProcessResultAttributes(attributes, options.toolName, options.result);
@@ -902,7 +908,7 @@ export function recordLspOperationTrace(options: RecordLspOperationTraceOptions)
     'lsp.observation': 'tool_operation',
     'lsp.tool': options.toolName,
     'lsp.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'lsp.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'lsp.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'lsp.durationMs', options.durationMs);
   addLspResultAttributes(attributes, options.result);
@@ -1083,7 +1089,7 @@ export function recordGoalOperationTrace(options: RecordGoalOperationTraceOption
     'goal.observation': 'tool_operation',
     'goal.tool': options.toolName,
     'goal.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'goal.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'goal.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'goal.durationMs', options.durationMs);
   if (resultRecord !== undefined) addGoalResultAttributes(attributes, options.toolName, resultRecord);
@@ -1206,7 +1212,7 @@ export function recordRuntimeTaskOperationTrace(options: RecordRuntimeTaskOperat
     'task.tool': options.toolName,
     'task.operation': operation,
     'task.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'task.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'task.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'task.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -1351,7 +1357,7 @@ export function recordAgentSwarmOperationTrace(options: RecordAgentSwarmOperatio
     'swarm.observation': 'tool_operation',
     'swarm.tool': options.toolName,
     'swarm.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'swarm.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'swarm.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putAllowedEnum(attributes, 'swarm.operation', operation, AGENT_SWARM_OPERATIONS);
   putNonNegativeInteger(attributes, 'swarm.durationMs', options.durationMs);
@@ -1544,7 +1550,7 @@ export function recordContextBrokerOperationTrace(options: RecordContextBrokerOp
     'contextBroker.tool': options.toolName,
     'contextBroker.operation': operation,
     'contextBroker.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'contextBroker.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'contextBroker.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'contextBroker.durationMs', options.durationMs);
   if (!options.isError) addContextBrokerResultAttributes(attributes, operation, options.result);
@@ -1777,7 +1783,7 @@ export function recordMergeOperationTrace(options: RecordMergeOperationTraceOpti
     'merge.tool': options.toolName,
     'merge.operation': operation,
     'merge.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'merge.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'merge.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'merge.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -1954,7 +1960,7 @@ export function recordCanonicalOperationTrace(options: RecordCanonicalOperationT
     'canonical.tool': options.toolName,
     'canonical.operation': operation,
     'canonical.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'canonical.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'canonical.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'canonical.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -2074,7 +2080,7 @@ export function recordWorkspaceIndexOperationTrace(options: RecordWorkspaceIndex
     'workspaceIndex.tool': options.toolName,
     'workspaceIndex.operation': operation,
     'workspaceIndex.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'workspaceIndex.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'workspaceIndex.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'workspaceIndex.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -2177,7 +2183,7 @@ export function recordWorkspaceManagementOperationTrace(options: RecordWorkspace
     'workspace.tool': options.toolName,
     'workspace.operation': operation,
     'workspace.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'workspace.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'workspace.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'workspace.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -2300,7 +2306,7 @@ export function recordWorkspaceQueryOperationTrace(options: RecordWorkspaceQuery
     'workspaceQuery.tool': options.toolName,
     'workspaceQuery.operation': operation,
     'workspaceQuery.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'workspaceQuery.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'workspaceQuery.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'workspaceQuery.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -2469,7 +2475,7 @@ export function recordSessionOperationTrace(options: RecordSessionOperationTrace
     'session.tool': options.toolName,
     'session.operation': operation,
     'session.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'session.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'session.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'session.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -2716,7 +2722,7 @@ export function recordScheduledContinuationOperationTrace(options: RecordSchedul
     'scheduledContinuation.tool': options.toolName,
     'scheduledContinuation.operation': operation,
     'scheduledContinuation.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'scheduledContinuation.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'scheduledContinuation.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'scheduledContinuation.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -2896,7 +2902,7 @@ export function recordRagIndexOperationTrace(options: RecordRagIndexOperationTra
     'rag.tool': options.toolName,
     'rag.operation': operation,
     'rag.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'rag.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'rag.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'rag.durationMs', options.durationMs);
   if (!options.isError) addRagIndexResultAttributes(attributes, options.result, operation);
@@ -3095,7 +3101,7 @@ export function recordRagRetrievalOperationTrace(options: RecordRagRetrievalOper
     'rag.tool': options.toolName,
     'rag.operation': operation,
     'rag.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'rag.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'rag.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'rag.durationMs', options.durationMs);
   if (!options.isError) addRagRetrievalResultAttributes(attributes, options.result, operation);
@@ -3143,7 +3149,7 @@ export function recordShellAdmissionTrace(options: RecordShellAdmissionTraceOpti
     'shell.observation': 'heavy_admission',
     'shell.tool': options.toolName,
     'shell.status': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'shell.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'shell.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'shell.durationMs', options.durationMs);
   putAllowedEnum(attributes, 'shell.admissionClass', admission.class, SHELL_ADMISSION_CLASSES);
@@ -3498,7 +3504,7 @@ export function recordFileOperationTrace(options: RecordFileOperationTraceOption
     'file.tool': options.toolName,
     'file.operation': operation,
     'file.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'file.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'file.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'file.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -3568,7 +3574,7 @@ export function recordSearchOperationTrace(options: RecordSearchOperationTraceOp
     'search.tool': options.toolName,
     'search.operation': operation,
     'search.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'search.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'search.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'search.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -3734,7 +3740,7 @@ export function recordCodeIntelligenceOperationTrace(options: RecordCodeIntellig
     'codeIntelligence.tool': options.toolName,
     'codeIntelligence.operation': operation,
     'codeIntelligence.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'codeIntelligence.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'codeIntelligence.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'codeIntelligence.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -3962,7 +3968,7 @@ export function recordExtensionCatalogOperationTrace(options: RecordExtensionCat
     'extensions.tool': options.toolName,
     'extensions.operation': operation,
     'extensions.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'extensions.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'extensions.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'extensions.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -4080,7 +4086,7 @@ export function recordExtensionLifecycleOperationTrace(options: RecordExtensionL
     'extensions.tool': options.toolName,
     'extensions.operation': operation,
     'extensions.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'extensions.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'extensions.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'extensions.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -4300,7 +4306,7 @@ export function recordHarnessBootstrapOperationTrace(options: RecordHarnessBoots
     'harness.tool': options.toolName,
     'harness.operation': operation,
     'harness.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'harness.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'harness.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'harness.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -4385,7 +4391,7 @@ export function recordDispatchOperationTrace(options: RecordDispatchOperationTra
     'dispatch.tool': options.toolName,
     'dispatch.operation': operation,
     'dispatch.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'dispatch.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'dispatch.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'dispatch.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -4503,7 +4509,7 @@ export function recordCapabilityOperationTrace(options: RecordCapabilityOperatio
     'capability.tool': options.toolName,
     'capability.operation': operation,
     'capability.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'capability.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'capability.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'capability.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -4632,7 +4638,7 @@ export function recordToolDiscoveryOperationTrace(options: RecordToolDiscoveryOp
     'discovery.tool': options.toolName,
     'discovery.operation': operation,
     'discovery.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'discovery.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'discovery.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'discovery.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -4807,7 +4813,7 @@ export function recordDiagnosticsOperationTrace(options: RecordDiagnosticsOperat
     'diagnostics.tool': options.toolName,
     'diagnostics.operation': operation,
     'diagnostics.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'diagnostics.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'diagnostics.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'diagnostics.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -4896,7 +4902,7 @@ export function recordCacheOperationTrace(options: RecordCacheOperationTraceOpti
     'cache.tool': options.toolName,
     'cache.operation': operation,
     'cache.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'cache.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'cache.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'cache.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -5092,7 +5098,7 @@ export function recordHostDiagnosticsOperationTrace(options: RecordHostDiagnosti
     'host.tool': options.toolName,
     'host.operation': operation,
     'host.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'host.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'host.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'host.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -5211,7 +5217,7 @@ export function recordPlanningOperationTrace(options: RecordPlanningOperationTra
     'planning.tool': options.toolName,
     'planning.operation': operation,
     'planning.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'planning.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'planning.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'planning.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -5289,7 +5295,7 @@ export function recordPermissionOperationTrace(options: RecordPermissionOperatio
     'permission.tool': options.toolName,
     'permission.operation': operation,
     'permission.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'permission.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'permission.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'permission.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -5414,7 +5420,7 @@ export function recordWorktreeOperationTrace(options: RecordWorktreeOperationTra
     'worktree.tool': options.toolName,
     'worktree.operation': operation,
     'worktree.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'worktree.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'worktree.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'worktree.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -5516,7 +5522,7 @@ export function recordCompoundContextOperationTrace(options: RecordCompoundConte
     'compound.tool': options.toolName,
     'compound.operation': operation,
     'compound.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'compound.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'compound.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'compound.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -5595,7 +5601,7 @@ export function recordCodeNavigationOperationTrace(options: RecordCodeNavigation
     'codeNavigation.tool': options.toolName,
     'codeNavigation.operation': operation,
     'codeNavigation.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'codeNavigation.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'codeNavigation.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'codeNavigation.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -5672,7 +5678,7 @@ export function recordRepositoryContextOperationTrace(options: RecordRepositoryC
     'repositoryContext.tool': options.toolName,
     'repositoryContext.operation': operation,
     'repositoryContext.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'repositoryContext.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'repositoryContext.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'repositoryContext.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -5764,7 +5770,7 @@ export function recordGitTestInsightOperationTrace(options: RecordGitTestInsight
     'gitTestInsight.tool': options.toolName,
     'gitTestInsight.operation': operation,
     'gitTestInsight.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'gitTestInsight.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'gitTestInsight.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'gitTestInsight.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -5845,7 +5851,7 @@ export function recordBrowserContextOperationTrace(options: RecordBrowserContext
     'browserContext.tool': options.toolName,
     'browserContext.operation': operation,
     'browserContext.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'browserContext.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'browserContext.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'browserContext.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -5926,7 +5932,7 @@ export function recordVisualInsightOperationTrace(options: RecordVisualInsightOp
     'visualInsight.tool': options.toolName,
     'visualInsight.operation': operation,
     'visualInsight.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'visualInsight.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'visualInsight.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'visualInsight.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -6021,7 +6027,7 @@ export function recordDocumentInsightOperationTrace(options: RecordDocumentInsig
     'documentInsight.tool': options.toolName,
     'documentInsight.operation': operation,
     'documentInsight.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'documentInsight.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'documentInsight.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'documentInsight.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -6092,7 +6098,7 @@ export function recordDatabaseOperationTrace(options: RecordDatabaseOperationTra
     'database.tool': options.toolName,
     'database.operation': operation,
     'database.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'database.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'database.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'database.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -6170,7 +6176,7 @@ export function recordProjectOperationTrace(options: RecordProjectOperationTrace
     'project.tool': options.toolName,
     'project.operation': operation,
     'project.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'project.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'project.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'project.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -6249,7 +6255,7 @@ export function recordOpsOperationTrace(options: RecordOpsOperationTraceOptions)
     'ops.tool': options.toolName,
     'ops.operation': operation,
     'ops.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'ops.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'ops.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'ops.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {
@@ -6325,7 +6331,7 @@ export function recordSupportOperationTrace(options: RecordSupportOperationTrace
     'support.tool': options.toolName,
     'support.operation': operation,
     'support.outcome': options.isError ? 'error' : 'ok',
-    ...(options.isError ? { 'support.resultCode': options.resultCode } : {}),
+    ...(options.isError ? { 'support.resultCode': boundedTraceCode(options.resultCode) } : {}),
   };
   putNonNegativeInteger(attributes, 'support.durationMs', options.durationMs);
   if (!options.isError && isRecord(options.result)) {

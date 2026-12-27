@@ -722,6 +722,55 @@ describe('heavy-job queue runtime observation trace correlation (#136)', () => {
     expect(JSON.stringify(entries)).not.toContain('Unknown MCP tool');
   });
 
+  it('bounds result codes to safe enum-like tokens in trace attributes', () => {
+    const traceProjection = projection();
+    const rawCode = '/home/person/secret token=abc\n';
+    recordInvocationTrace({
+      projection: traceProjection,
+      toolName: 'rag_code_search',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'raw-code-invocation',
+      outcome: 'error',
+      resultCode: rawCode,
+      durationMs: 1,
+    });
+    recordContributionTrace({
+      projection: traceProjection,
+      toolName: 'rag_code_search',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'raw-code-contribution',
+      isError: true,
+      resultCode: rawCode,
+      result: {},
+    });
+    recordRuntimeObservation({
+      projection: traceProjection,
+      toolName: 'heavy_job_queue_status',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'raw-code-runtime',
+      isError: true,
+      resultCode: rawCode,
+      result: { queueDepth: 1 },
+    });
+    recordInvocationTrace({
+      projection: traceProjection,
+      toolName: 'rag_code_search',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'trimmed-code-invocation',
+      outcome: 'error',
+      resultCode: '  CONFLICT  ',
+      durationMs: 1,
+    });
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(4);
+    expect(entries[0]?.attributes?.['invocation.resultCode']).toBe('unknown');
+    expect(entries[1]?.attributes?.['contribution.resultCode']).toBe('unknown');
+    expect(entries[2]?.attributes?.['runtime.resultCode']).toBe('unknown');
+    expect(entries[3]?.attributes?.['invocation.resultCode']).toBe('CONFLICT');
+    expect(JSON.stringify(entries)).not.toContain('home/person');
+    expect(JSON.stringify(entries)).not.toContain('token=abc');
+  });
+
   it('records unsafe tool names as unknown in invocation traces', () => {
     const traceProjection = projection();
     recordInvocationTrace({

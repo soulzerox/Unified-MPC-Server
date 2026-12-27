@@ -5782,3 +5782,84 @@ export function recordGitTestInsightOperationTrace(options: RecordGitTestInsight
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const BROWSER_CONTEXT_OPERATION_TOOLS = new Map<string, string>([
+  ['inspect_web_app', 'inspect_web_app'],
+  ['debug_ui', 'debug_ui'],
+  ['capture_ui_state', 'capture_ui_state'],
+  ['form_context', 'form_context'],
+  ['network_context', 'network_context'],
+  ['console_context', 'console_context'],
+  ['browser_debug_context', 'browser_debug_context'],
+]);
+
+const BROWSER_CONTEXT_STATUSES = new Set(['ready', 'optional', 'needs_setup', 'disabled', 'unsupported']);
+const BROWSER_CONTEXT_READINESS_REASONS = new Set(['runtime_not_ready', 'dependency_missing']);
+
+function addBrowserContextResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'browserContext.status', result.status, BROWSER_CONTEXT_STATUSES);
+  putBoolean(attributes, 'browserContext.available', result.available);
+  putBoolean(attributes, 'browserContext.ready', result.ready);
+  putBoolean(attributes, 'browserContext.executed', result.executed);
+  putArrayCount(attributes, 'browserContext.requirementCount', result.requirements);
+  putAllowedEnum(attributes, 'browserContext.readinessReason', result.readinessReason, BROWSER_CONTEXT_READINESS_REASONS);
+  if (result.backendStatus !== undefined) attributes['browserContext.backendStatusPresent'] = result.backendStatus !== null;
+  if (result.tabs !== undefined) attributes['browserContext.tabsPresent'] = result.tabs !== null;
+  putArrayCount(attributes, 'browserContext.tabCount', result.tabs);
+  if (result.body !== undefined) attributes['browserContext.bodyPresent'] = result.body !== null;
+  if (result.form !== undefined) attributes['browserContext.formPresent'] = result.form !== null;
+  putArrayCount(attributes, 'browserContext.diagnosticCount', result.diagnostics);
+  if (result.screenshot !== undefined) attributes['browserContext.screenshotPresent'] = result.screenshot !== null;
+  putArrayCount(attributes, 'browserContext.unavailableStreamCount', result.unavailableStreams);
+}
+
+/**
+ * Bounded browser context tool trace observation (#136).
+ *
+ * Covers `inspect_web_app`, `debug_ui`, `capture_ui_state`, `form_context`,
+ * `network_context`, `console_context` and `browser_debug_context`. Records
+ * only allowlisted operation names, outcomes, closed status/readiness enums,
+ * booleans and scalar counts. Selectors, tab ids, DOM payloads, forms,
+ * screenshots, diagnostics, stream names, requirement text, workspace
+ * identifiers and error text never enter trace attributes. Projection
+ * failures are swallowed so tracing never blocks browser context work.
+ */
+export interface RecordBrowserContextOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordBrowserContextOperationTrace(options: RecordBrowserContextOperationTraceOptions): void {
+  const operation = BROWSER_CONTEXT_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'browserContext.observation': 'tool_operation',
+    'browserContext.tool': options.toolName,
+    'browserContext.operation': operation,
+    'browserContext.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'browserContext.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'browserContext.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addBrowserContextResultAttributes(attributes, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

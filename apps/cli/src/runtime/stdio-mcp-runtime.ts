@@ -388,11 +388,17 @@ export function createStdioMcpRuntime(
   // explicit endpoint and only runs on demand via `flush()`; without one the
   // exporter reports failure instead of silently claiming delivery.
   const traceOtlpEndpoint = process.env.UNIFIED_MPC_TRACE_OTLP_ENDPOINT?.trim();
+  let traceExporter = createAsyncOtlpExporter(() => false);
+  if (traceOtlpEndpoint) {
+    try {
+      traceExporter = createOtlpHttpExporter(traceOtlpEndpoint);
+    } catch {
+      // Optional OTLP misconfiguration must not block local runtime startup.
+    }
+  }
   const traceProjection = createTraceProjection({
     buffer: { capacity: 1_000, maxAgeMs: TRACE_BUFFER_MAX_AGE_MS },
-    exporter: traceOtlpEndpoint
-      ? createOtlpHttpExporter(traceOtlpEndpoint)
-      : createAsyncOtlpExporter(() => false),
+    exporter: traceExporter,
   });
   const databaseFilename = path.join(dataPath, 'unified-mpc.sqlite');
   const database = new SqliteDatabase(databaseFilename, { backupDirectory: path.join(dataPath, 'backups') });

@@ -56,6 +56,7 @@ export interface ParsedTraceparent {
 }
 
 export const MAX_TRACE_ATTRIBUTES = 32;
+export const MAX_TRACE_ATTRIBUTE_KEY_LENGTH = 128;
 export const MAX_TRACE_ATTRIBUTE_VALUE_LENGTH = 256;
 export const MAX_TRACE_CONTEXT_FIELD_LENGTH = 256;
 
@@ -213,9 +214,10 @@ export type TraceAttributeValue = string | number | boolean;
 
 /**
  * Bounds attributes for baggage/logs/traces: secret-shaped and raw-content
- * keys are dropped outright, only finite scalars survive, strings are
- * truncated, and at most `MAX_TRACE_ATTRIBUTES` entries (in sorted-key
- * order, so the result is deterministic) are kept.
+ * keys are dropped outright, empty or over-long keys are dropped (so a huge
+ * key cannot blow the ring's memory bound), only finite scalars survive,
+ * strings are truncated, and at most `MAX_TRACE_ATTRIBUTES` entries (in
+ * sorted-key order, so the result is deterministic) are kept.
  */
 export function sanitizeTraceAttributes(
   attributes: Readonly<Record<string, unknown>>,
@@ -223,6 +225,7 @@ export function sanitizeTraceAttributes(
   const clean: Record<string, TraceAttributeValue> = {};
   for (const key of Object.keys(attributes).sort()) {
     if (Object.keys(clean).length >= MAX_TRACE_ATTRIBUTES) break;
+    if (key.length === 0 || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH) continue;
     if (SECRET_KEY_PATTERN.test(key)) continue;
     if (RAW_CONTENT_KEYS.has(key.toLowerCase())) continue;
     const value = attributes[key];

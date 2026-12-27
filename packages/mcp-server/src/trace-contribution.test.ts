@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordGitTestInsightOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -15021,6 +15021,267 @@ describe('repository context tool trace observations (#136)', () => {
       'repositoryContext.outcome': 'ok',
       'repositoryContext.signalCount': 8,
       'repositoryContext.lowerRankedResultsRemainAvailable': true,
+    });
+  });
+});
+
+describe('git and test insight tool trace observations (#136)', () => {
+  it('records bounded git and test insight traces and swallows malformed shapes and leaks', () => {
+    const traceProjection = projection(32);
+    const raw = {
+      workspaceId: 'RAW_INSIGHT_WORKSPACE_SHOULD_NOT_LEAK',
+      path: 'RAW_INSIGHT_PATH_SHOULD_NOT_LEAK',
+      module: 'RAW_INSIGHT_MODULE_SHOULD_NOT_LEAK',
+      commit: 'RAW_INSIGHT_COMMIT_SHOULD_NOT_LEAK',
+      diff: 'RAW_INSIGHT_DIFF_SHOULD_NOT_LEAK',
+      blame: 'RAW_INSIGHT_BLAME_SHOULD_NOT_LEAK',
+      test: 'RAW_INSIGHT_TEST_SHOULD_NOT_LEAK',
+      artifact: 'RAW_INSIGHT_ARTIFACT_SHOULD_NOT_LEAK',
+      process: 'RAW_INSIGHT_PROCESS_SHOULD_NOT_LEAK',
+      requirement: 'RAW_INSIGHT_REQUIREMENT_SHOULD_NOT_LEAK',
+      status: 'RAW_INSIGHT_STATUS_SHOULD_NOT_LEAK',
+      boolean: 'RAW_INSIGHT_BOOLEAN_SHOULD_NOT_LEAK',
+      source: 'RAW_INSIGHT_SOURCE_SHOULD_NOT_LEAK',
+      command: 'RAW_INSIGHT_COMMAND_SHOULD_NOT_LEAK',
+      selection: 'RAW_INSIGHT_SELECTION_SHOULD_NOT_LEAK',
+    };
+    const tools = [
+      'review_changes',
+      'affected_modules',
+      'git_history_context',
+      'git_blame_context',
+      'discover_tests',
+      'run_affected_tests',
+      'test_failures',
+      'coverage_context',
+      'test_history',
+    ] as const;
+    const record = (overrides: Partial<Parameters<typeof recordGitTestInsightOperationTrace>[0]>): void => {
+      recordGitTestInsightOperationTrace({
+        projection: traceProjection,
+        toolName: 'review_changes',
+        traceContext: { traceId: TRACE_ID },
+        callId: 'insight-default',
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 1,
+        result: {},
+        ...overrides,
+      });
+    };
+
+    for (const toolName of tools) {
+      record({
+        callId: `success-${toolName}`,
+        toolName,
+        durationMs: 2,
+        result: {
+          tool: toolName,
+          workspaceId: raw.workspaceId,
+          status: 'ready',
+          available: true,
+          ready: true,
+          executed: true,
+          requirements: [],
+          history: [{ commit: raw.commit }],
+          blame: raw.blame,
+          changedPaths: [raw.path],
+          modules: [raw.module],
+          index: { workspaceId: raw.workspaceId },
+          diff: { patch: raw.diff },
+          gitStatus: { entries: [raw.path] },
+          source: 'workspace-index',
+          tests: [{ path: raw.test }],
+          artifacts: [{ path: raw.artifact }],
+          processHistory: [raw.process, raw.process],
+          process: { processId: raw.process },
+          started: true,
+          dryRun: false,
+          command: raw.command,
+          selection: raw.selection,
+        },
+      });
+    }
+    record({
+      callId: 'unavailable-test-failures',
+      toolName: 'test_failures',
+      result: {
+        tool: 'test_failures',
+        status: 'needs_setup',
+        available: false,
+        ready: false,
+        executed: false,
+        requirements: [raw.requirement, raw.process],
+      },
+    });
+    record({
+      callId: 'malformed',
+      result: {
+        status: raw.status,
+        available: raw.boolean,
+        ready: raw.boolean,
+        executed: raw.boolean,
+        requirements: raw.requirement,
+        history: raw.commit,
+        blame: raw.blame,
+        changedPaths: raw.path,
+        modules: raw.module,
+        index: raw.workspaceId,
+        diff: raw.diff,
+        gitStatus: raw.status,
+        source: raw.source,
+        tests: raw.test,
+        artifacts: raw.artifact,
+        processHistory: raw.process,
+        process: raw.process,
+        started: raw.boolean,
+        dryRun: raw.boolean,
+        command: raw.command,
+        selection: raw.selection,
+      },
+    });
+    record({
+      callId: 'error',
+      toolName: 'git_blame_context',
+      isError: true,
+      resultCode: 'INVALID_INPUT',
+      durationMs: 6,
+      result: {
+        tool: 'git_blame_context',
+        path: raw.path,
+        blame: raw.blame,
+      },
+    });
+    record({ callId: 'unrelated-tool', toolName: 'workspace_context', result: { tests: [] } });
+    record({ callId: 'invalid-context', traceContext: undefined });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(12);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+    for (const toolName of tools) {
+      expect(attributesFor(`success-${toolName}`)).toMatchObject({
+        'gitTestInsight.observation': 'tool_operation',
+        'gitTestInsight.tool': toolName,
+        'gitTestInsight.operation': toolName,
+        'gitTestInsight.outcome': 'ok',
+        'gitTestInsight.durationMs': 2,
+        'gitTestInsight.status': 'ready',
+        'gitTestInsight.available': true,
+        'gitTestInsight.ready': true,
+        'gitTestInsight.executed': true,
+        'gitTestInsight.historyCount': 1,
+        'gitTestInsight.historyPresent': true,
+        'gitTestInsight.blamePresent': true,
+        'gitTestInsight.changedPathCount': 1,
+        'gitTestInsight.moduleCount': 1,
+        'gitTestInsight.indexPresent': true,
+        'gitTestInsight.diffPresent': true,
+        'gitTestInsight.gitStatusPresent': true,
+        'gitTestInsight.testSource': 'workspace-index',
+        'gitTestInsight.testCount': 1,
+        'gitTestInsight.artifactCount': 1,
+        'gitTestInsight.processHistoryCount': 2,
+        'gitTestInsight.processPresent': true,
+        'gitTestInsight.started': true,
+        'gitTestInsight.dryRun': false,
+        'gitTestInsight.commandPresent': true,
+        'gitTestInsight.selectionPresent': true,
+      });
+    }
+    expect(attributesFor('unavailable-test-failures')).toMatchObject({
+      'gitTestInsight.operation': 'test_failures',
+      'gitTestInsight.status': 'needs_setup',
+      'gitTestInsight.available': false,
+      'gitTestInsight.ready': false,
+      'gitTestInsight.executed': false,
+      'gitTestInsight.requirementCount': 2,
+    });
+    expect(attributesFor('unavailable-test-failures')).not.toHaveProperty('gitTestInsight.testCount');
+    const malformed = attributesFor('malformed');
+    expect(malformed).toMatchObject({
+      'gitTestInsight.observation': 'tool_operation',
+      'gitTestInsight.tool': 'review_changes',
+      'gitTestInsight.operation': 'review_changes',
+      'gitTestInsight.outcome': 'ok',
+    });
+    expect(malformed).not.toHaveProperty('gitTestInsight.status');
+    expect(malformed).not.toHaveProperty('gitTestInsight.testSource');
+    expect(malformed).not.toHaveProperty('gitTestInsight.changedPathCount');
+    expect(attributesFor('error')).toMatchObject({
+      'gitTestInsight.tool': 'git_blame_context',
+      'gitTestInsight.outcome': 'error',
+      'gitTestInsight.resultCode': 'INVALID_INPUT',
+      'gitTestInsight.durationMs': 6,
+    });
+    expect(attributesFor('error')).not.toHaveProperty('gitTestInsight.blamePresent');
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of Object.values(raw)) expect(serialized).not.toContain(sentinel);
+
+    expect(() => record({
+      callId: 'broken-projection',
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+    })).not.toThrow();
+  });
+
+  it('records bounded git and test insight traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'insight-trace-test', clientName: 'insight-trace-test' };
+    const services = createRuntimeSuccessServices([]) as unknown as McpApplicationServices;
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const affected = await registry.invoke('affected_modules', { workspaceId: WORKSPACE_ID }, traceContext);
+    const discovered = await registry.invoke('discover_tests', { workspaceId: WORKSPACE_ID }, traceContext);
+    const runTests = await registry.invoke('run_affected_tests', { workspaceId: WORKSPACE_ID, dryRun: true }, traceContext);
+    const failures = await registry.invoke('test_failures', { workspaceId: WORKSPACE_ID }, traceContext);
+    expect(affected.isError).not.toBe(true);
+    expect(discovered.isError).not.toBe(true);
+    expect(runTests.isError).not.toBe(true);
+    expect(failures.isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['gitTestInsight.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(4);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['gitTestInsight.tool'] === tool)?.attributes;
+    expect(attributesFor('affected_modules')).toMatchObject({
+      'gitTestInsight.operation': 'affected_modules',
+      'gitTestInsight.outcome': 'ok',
+      'gitTestInsight.status': 'ready',
+      'gitTestInsight.changedPathCount': 0,
+      'gitTestInsight.moduleCount': 0,
+      'gitTestInsight.indexPresent': true,
+    });
+    expect(attributesFor('discover_tests')).toMatchObject({
+      'gitTestInsight.operation': 'discover_tests',
+      'gitTestInsight.outcome': 'ok',
+      'gitTestInsight.status': 'ready',
+      'gitTestInsight.testSource': 'workspace-index',
+      'gitTestInsight.testCount': 1,
+    });
+    expect(attributesFor('run_affected_tests')).toMatchObject({
+      'gitTestInsight.operation': 'run_affected_tests',
+      'gitTestInsight.outcome': 'ok',
+      'gitTestInsight.status': 'ready',
+      'gitTestInsight.started': false,
+      'gitTestInsight.dryRun': true,
+      'gitTestInsight.commandPresent': true,
+      'gitTestInsight.selectionPresent': true,
+    });
+    expect(attributesFor('test_failures')).toMatchObject({
+      'gitTestInsight.operation': 'test_failures',
+      'gitTestInsight.outcome': 'ok',
+      'gitTestInsight.status': 'ready',
+      'gitTestInsight.processHistoryCount': 0,
     });
   });
 });

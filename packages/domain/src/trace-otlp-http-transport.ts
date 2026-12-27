@@ -1,4 +1,5 @@
 import type { OtlpBatchPayload } from './trace-otlp-batch.js';
+import { containsControlCharacters } from './trace-context.js';
 import {
   createAsyncOtlpExporter,
   type OtlpAsyncExportFn,
@@ -15,12 +16,15 @@ import {
  *   transport throws, timeout aborts, unserializable payloads, and a
  *   missing global fetch all report `false` — this fn never throws
  *   and never leaks error text (which may embed endpoint/credentials);
- * - the endpoint must be http(s) with no embedded credentials
- *   (credentials belong in caller headers, never in a URL we log or
- *   echo); timeout is a safe integer in [1, 60000] ms, default 5000;
- * - caller headers must be a plain string map without CR/LF, and a
- *   caller `Content-Type` (any case) is refused so the JSON content
- *   type cannot be silently overridden;
+ * - the endpoint must be http(s) with no embedded credentials and no
+ *   control characters (credentials belong in caller headers, never
+ *   in a URL we log or echo; URL parsing would otherwise silently
+ *   strip tabs/newlines); timeout is a safe integer in [1, 60000] ms,
+ *   default 5000;
+ * - caller headers must be a plain string map with no control
+ *   characters in names or values, and a caller `Content-Type` (any
+ *   case) is refused so the JSON content type cannot be silently
+ *   overridden;
  * - composition-time misconfiguration throws immediately (fail fast
  *   at wiring time, fail closed at export time).
  *
@@ -58,6 +62,9 @@ function validatedEndpoint(endpoint: string): string {
   if (typeof endpoint !== 'string' || endpoint.length === 0) {
     throw new TypeError('OTLP endpoint must be a non-empty string');
   }
+  if (containsControlCharacters(endpoint)) {
+    throw new TypeError('OTLP endpoint must not contain control characters');
+  }
   let url: URL;
   try {
     url = new URL(endpoint);
@@ -82,14 +89,14 @@ function validatedHeaders(
   }
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(headers)) {
-    if (key.length === 0 || key.trim() !== key || /[\r\n]/.test(key)) {
-      throw new TypeError('OTLP header names must be non-empty, unpadded, without CR/LF');
+    if (key.length === 0 || key.trim() !== key || containsControlCharacters(key)) {
+      throw new TypeError('OTLP header names must be non-empty, unpadded, without control characters');
     }
     if (key.toLowerCase() === 'content-type') {
       throw new TypeError('OTLP Content-Type is fixed to application/json');
     }
-    if (typeof value !== 'string' || /[\r\n]/.test(value)) {
-      throw new TypeError('OTLP header values must be strings without CR/LF');
+    if (typeof value !== 'string' || containsControlCharacters(value)) {
+      throw new TypeError('OTLP header values must be strings without control characters');
     }
     out[key] = value;
   }

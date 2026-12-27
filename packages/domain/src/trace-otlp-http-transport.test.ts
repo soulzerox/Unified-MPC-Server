@@ -100,7 +100,16 @@ describe('OTLP HTTP transport (#136 phase 5)', () => {
   });
 
   it('refuses malformed endpoint, timeout, headers, and fetchFn at composition time', () => {
-    for (const bad of ['', 'not a url', 'ftp://collector.test/v1/traces', 'http://user:pass@collector.test/v1/traces']) {
+    for (const bad of [
+      '',
+      'not a url',
+      'ftp://collector.test/v1/traces',
+      'http://user:pass@collector.test/v1/traces',
+      'http://collector.test/v1/\ttraces',
+      'http://collector.test/v1/traces\n',
+      'http://collector.test/v1/\u0000traces',
+      'http://collector.test/v1/\u0085traces',
+    ]) {
       expect(() => createOtlpHttpTransport(bad)).toThrow(TypeError);
     }
     expect(() => createOtlpHttpTransport(42 as never)).toThrow(TypeError);
@@ -108,6 +117,11 @@ describe('OTLP HTTP transport (#136 phase 5)', () => {
       expect(() => createOtlpHttpTransport(ENDPOINT, { timeoutMs })).toThrow(RangeError);
     }
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Bad': 'a\r\nInjected: 1' } })).toThrow(TypeError);
+    expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Bad': 'a\u0000b' } })).toThrow(TypeError);
+    expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Bad': 'a\tb' } })).toThrow(TypeError);
+    expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Bad': 'a\u0085b' } })).toThrow(TypeError);
+    expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Bad\nName': 'v' } })).toThrow(TypeError);
+    expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Bad\u009bName': 'v' } })).toThrow(TypeError);
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { '': 'v' } })).toThrow(TypeError);
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: [] as never })).toThrow(TypeError);
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Num': 7 as never } })).toThrow(TypeError);

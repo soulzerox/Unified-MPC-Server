@@ -215,6 +215,26 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
     }, { traceId: TRACE_ID })).resolves.not.toMatchObject({ isError: true });
   });
 
+  it('bounds contribution tool names to safe tokens', () => {
+    const traceProjection = projection();
+    recordContributionTrace({
+      projection: traceProjection,
+      toolName: 'rag_secret/path\nwith text',
+      traceContext: { traceId: TRACE_ID },
+      callId: 'unsafe-contribution-tool',
+      isError: false,
+      resultCode: 'SUCCESS',
+      result: {},
+    });
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.attributes).toMatchObject({
+      'contribution.kind': 'rag',
+      'contribution.tool': 'unknown',
+    });
+    expect(JSON.stringify(entries)).not.toContain('rag_secret/path');
+  });
+
   it('extracts nested code-evidence and context-broker contribution metrics', () => {
     const traceProjection = projection();
     const record = (toolName: string, result: unknown): void => {

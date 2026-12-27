@@ -182,6 +182,7 @@ describe('MCP runtime diagnostics snapshot', () => {
       'api.version': 'v1',
       'private.note': 'kept',
       'resource.observation': 'admission_decision',
+      'resource.code': 'RESOURCE_PRESSURE',
       resource_tool: 'rag_code_index',
       contextUnitsUsed: 15,
       'swarm.outputTruncated': true,

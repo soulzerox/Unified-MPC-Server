@@ -209,6 +209,7 @@ describe('TraceContext (#136 phase 1)', () => {
       sourcecode: 'function body',
       's.o.u.r.c.e.c.o.d.e': 'obscured source code',
       'resource.observation': 'admission_decision',
+      'resource.code': 'RESOURCE_PRESSURE',
       resource_tool: 'rag_code_index',
       contextUnitsUsed: 15,
       'swarm.outputTruncated': true,
@@ -223,6 +224,7 @@ describe('TraceContext (#136 phase 1)', () => {
     });
     expect(clean).toEqual({
       'resource.observation': 'admission_decision',
+      'resource.code': 'RESOURCE_PRESSURE',
       resource_tool: 'rag_code_index',
       contextUnitsUsed: 15,
       'swarm.outputTruncated': true,

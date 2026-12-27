@@ -226,8 +226,9 @@ export type TraceAttributeValue = string | number | boolean;
 
 /**
  * Bounds attributes for baggage/logs/traces: secret-shaped and raw-content
- * keys are dropped outright, empty or over-long keys are dropped (so a huge
- * key cannot blow the ring's memory bound), only finite scalars survive,
+ * keys are dropped outright, empty, whitespace-padded or over-long keys are
+ * dropped (so a huge key cannot blow the ring's memory bound and padded keys
+ * cannot bypass key filters), only finite scalars survive,
  * strings are truncated, and at most `MAX_TRACE_ATTRIBUTES` entries (in
  * sorted-key order, so the result is deterministic) are kept. Non-record
  * inputs (arrays, primitives, null) are rejected instead of being coerced
@@ -242,7 +243,8 @@ export function sanitizeTraceAttributes(
   const clean: Record<string, TraceAttributeValue> = {};
   for (const key of Object.keys(attributes).sort()) {
     if (Object.keys(clean).length >= MAX_TRACE_ATTRIBUTES) break;
-    if (key.length === 0 || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH || containsControlCharacters(key)) continue;
+    if (key.length === 0 || key !== key.trim()
+      || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH || containsControlCharacters(key)) continue;
     if (SECRET_KEY_PATTERN.test(key)) continue;
     if (RAW_CONTENT_KEYS.has(key.toLowerCase())) continue;
     const value = attributes[key];

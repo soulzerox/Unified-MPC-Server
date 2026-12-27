@@ -175,4 +175,17 @@ describe('TraceContext (#136 phase 1)', () => {
     });
     expect(clean).toEqual({ [maxKey]: 'fits', ok: true });
   });
+
+  it('drops whitespace-padded and whitespace-only attribute keys', () => {
+    const clean = sanitizeTraceAttributes({
+      ' prompt ': 'hidden chain text',
+      'content ': 'raw file body',
+      ' unified.traceId ': 'forged',
+      ' goal.id ': 'padded',
+      '   ': 'blank',
+      '\u00a0prompt\u00a0': 'nbsp padded',
+      'goal.id': 'kept',
+    });
+    expect(clean).toEqual({ 'goal.id': 'kept' });
+  });
 });

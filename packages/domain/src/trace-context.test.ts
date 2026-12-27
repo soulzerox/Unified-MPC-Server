@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  boundTraceContextFields,
   createTraceId,
   createTraceSpanId,
   deriveChildTraceContext,
@@ -7,6 +8,7 @@ import {
   validateTraceContext,
   MAX_TRACE_ATTRIBUTES,
   MAX_TRACE_ATTRIBUTE_VALUE_LENGTH,
+  MAX_TRACE_CONTEXT_FIELD_LENGTH,
   type TraceContext,
 } from './trace-context.js';
 
@@ -49,6 +51,19 @@ describe('TraceContext (#136 phase 1)', () => {
     expect(() => validateTraceContext({ ...root, goalId: ' ' })).toThrow();
     expect(() => validateTraceContext({ ...root, executionGeneration: -1 })).toThrow();
     expect(() => validateTraceContext({ ...root, executionGeneration: 1.5 })).toThrow();
+  });
+
+  it('bounds context identity refs without relaxing validation', () => {
+    const long = boundTraceContextFields({
+      ...root,
+      workspaceId: 'w'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH + 200),
+      taskId: 't'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH + 1),
+    });
+    expect(long.workspaceId).toBe('w'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH));
+    expect(long.taskId).toBe('t'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH));
+    expect(long.goalId).toBe(root.goalId);
+    expect(long.traceId).toBe(root.traceId);
+    expect(() => boundTraceContextFields({ ...root, goalId: ' ' })).toThrow();
   });
 
   it('derives a child span that inherits trace/project/workspace/goal identity unchanged', () => {

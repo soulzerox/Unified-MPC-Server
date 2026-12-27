@@ -76,6 +76,20 @@ describe('BoundedTraceBuffer (#136 trace buffer)', () => {
     expect(buffer.snapshot()[0]?.attributes).toEqual({ durationMs: 5, note: 'ok' });
   });
 
+  it('bounds long context identity refs before storing', () => {
+    const buffer = new BoundedTraceBuffer({ capacity: 2 });
+    const longWorkspace = 'w'.repeat(500);
+    buffer.append({
+      context: { traceId: TRACE_ID, workspaceId: longWorkspace, capabilityId: 'c'.repeat(300) },
+      timestampMs: 1,
+    });
+    const stored = buffer.snapshot()[0] as TraceBufferEntry;
+    expect(stored.context.workspaceId).toHaveLength(256);
+    expect(stored.context.workspaceId).toBe('w'.repeat(256));
+    expect(stored.context.capabilityId).toBe('c'.repeat(256));
+    expect(buffer.byTraceId(TRACE_ID)[0]?.context.workspaceId).toBe('w'.repeat(256));
+  });
+
   it('rejects malformed options, contexts and timestamps', () => {
     expect(() => new BoundedTraceBuffer({ capacity: 0 })).toThrow();
     expect(() => new BoundedTraceBuffer({ capacity: 1.5 })).toThrow();

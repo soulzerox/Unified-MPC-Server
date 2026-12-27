@@ -57,11 +57,24 @@ export interface ParsedTraceparent {
 
 export const MAX_TRACE_ATTRIBUTES = 32;
 export const MAX_TRACE_ATTRIBUTE_VALUE_LENGTH = 256;
+export const MAX_TRACE_CONTEXT_FIELD_LENGTH = 256;
 
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
 const TRACEPARENT_HEX_BYTE_PATTERN = /^[0-9a-f]{2}$/;
 const SECRET_KEY_PATTERN = /secret|token|password|passwd|authorization|api[-_]?key|credential|private[-_]?key/i;
+const TRACE_CONTEXT_ID_FIELDS = [
+  'projectId',
+  'workspaceId',
+  'goalId',
+  'executionId',
+  'taskId',
+  'toolCallId',
+  'capabilityId',
+  'workerId',
+  'sourceSnapshotId',
+  'evidenceId',
+] as const;
 const RAW_CONTENT_KEYS: ReadonlySet<string> = new Set([
   'content', 'text', 'prompt', 'transcript', 'body', 'raw', 'source', 'message', 'output',
 ]);
@@ -128,18 +141,8 @@ export function validateTraceContext(context: TraceContext): TraceContext {
       throw new TypeError(`${name} must be 16 lowercase hex chars and non-zero`);
     }
   }
-  for (const [name, value] of [
-    ['projectId', context.projectId],
-    ['workspaceId', context.workspaceId],
-    ['goalId', context.goalId],
-    ['executionId', context.executionId],
-    ['taskId', context.taskId],
-    ['toolCallId', context.toolCallId],
-    ['capabilityId', context.capabilityId],
-    ['workerId', context.workerId],
-    ['sourceSnapshotId', context.sourceSnapshotId],
-    ['evidenceId', context.evidenceId],
-  ] as const) {
+  for (const name of TRACE_CONTEXT_ID_FIELDS) {
+    const value = context[name];
     if (value !== undefined && value.trim().length === 0) {
       throw new TypeError(`${name} must be non-empty when present`);
     }
@@ -149,6 +152,35 @@ export function validateTraceContext(context: TraceContext): TraceContext {
     throw new RangeError('executionGeneration must be a non-negative integer');
   }
   return context;
+}
+
+/**
+ * Validate then bound identifier refs to `MAX_TRACE_CONTEXT_FIELD_LENGTH`
+ * before they enter the local buffer. Shared diagnostics validation and OTLP
+ * export already bound at 256; this keeps the in-memory ring bounded too.
+ */
+export function boundTraceContextFields(context: TraceContext): TraceContext {
+  const validated = validateTraceContext(context);
+  return {
+    traceId: validated.traceId,
+    ...(validated.spanId !== undefined ? { spanId: validated.spanId } : {}),
+    ...(validated.parentSpanId !== undefined ? { parentSpanId: validated.parentSpanId } : {}),
+    ...(validated.projectId !== undefined ? { projectId: boundedField(validated.projectId) } : {}),
+    ...(validated.workspaceId !== undefined ? { workspaceId: boundedField(validated.workspaceId) } : {}),
+    ...(validated.goalId !== undefined ? { goalId: boundedField(validated.goalId) } : {}),
+    ...(validated.executionId !== undefined ? { executionId: boundedField(validated.executionId) } : {}),
+    ...(validated.executionGeneration !== undefined ? { executionGeneration: validated.executionGeneration } : {}),
+    ...(validated.taskId !== undefined ? { taskId: boundedField(validated.taskId) } : {}),
+    ...(validated.toolCallId !== undefined ? { toolCallId: boundedField(validated.toolCallId) } : {}),
+    ...(validated.capabilityId !== undefined ? { capabilityId: boundedField(validated.capabilityId) } : {}),
+    ...(validated.workerId !== undefined ? { workerId: boundedField(validated.workerId) } : {}),
+    ...(validated.sourceSnapshotId !== undefined ? { sourceSnapshotId: boundedField(validated.sourceSnapshotId) } : {}),
+    ...(validated.evidenceId !== undefined ? { evidenceId: boundedField(validated.evidenceId) } : {}),
+  };
+}
+
+function boundedField(value: string): string {
+  return value.slice(0, MAX_TRACE_CONTEXT_FIELD_LENGTH);
 }
 
 export function deriveChildTraceContext(parent: TraceContext, overrides: ChildTraceOverrides): TraceContext {

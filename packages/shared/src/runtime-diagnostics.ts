@@ -68,9 +68,26 @@ const RAW_CONTENT_TRACE_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   'content', 'text', 'prompt', 'transcript', 'body', 'raw', 'source', 'message', 'output',
 ]);
 const RAW_CONTENT_TRACE_ATTRIBUTE_KEY_ALLOWLIST: ReadonlySet<string> = new Set([
+  'browsercontextbodypresent',
+  'compoundrawtoolsremainavailable',
+  'diagnosticsrawcontextbytes',
   'diagnosticssource',
+  'diagnosticsourcestate',
   'discoverycontractsource',
+  'discoveryoutputschemapresent',
+  'dispatchmcpcontentcount',
+  'dispatchmcpstructuredcontentpresent',
+  'dispatchwebbodykind',
+  'documentinsightpreviewtextequal',
+  'extensionscontentpresent',
+  'extensionsmanagedsourcepresent',
+  'extensionssourcedigestpresent',
+  'extensionssourcerevisionpresent',
   'gittestinsighttestsource',
+  'harnesssessionstartskillcontentpresent',
+  'hostoutputlinecount',
+  'swarmoutputtruncated',
+  'swarmoutputtruncatedtasks',
 ]);
 const RAW_CONTENT_TRACE_ATTRIBUTE_SUFFIX_LOOKALIKES: ReadonlySet<string> = new Set([
   'context', 'pretext', 'subtext', 'discontent',
@@ -171,11 +188,9 @@ function isRawContentTraceAttributeKey(key: string, normalizedKey: string): bool
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter((token) => token.length > 0);
-  const lastToken = tokens[tokens.length - 1];
-  if (lastToken !== undefined && RAW_CONTENT_TRACE_ATTRIBUTE_KEYS.has(lastToken)) {
+  if (tokens.some((token) => RAW_CONTENT_TRACE_ATTRIBUTE_KEYS.has(token))) {
     return true;
   }
-  if (tokens.some((token, index) => token === 'source' && tokens[index + 1] === 'code')) return true;
   // Reject `sourcecode` with obscured separators unless it is `resource.code`
   // (`resourcecode` contains `sourcecode` starting at its third character).
   if (normalizedKey.includes('sourcecode') && normalizedKey !== 'resourcecode') return true;

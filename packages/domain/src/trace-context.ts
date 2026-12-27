@@ -79,11 +79,28 @@ const TRACE_CONTEXT_ID_FIELDS = [
 const RAW_CONTENT_KEYS: ReadonlySet<string> = new Set([
   'content', 'text', 'prompt', 'transcript', 'body', 'raw', 'source', 'message', 'output',
 ]);
-// Finite metadata keys that legitimately end in a raw-content word.
+// Finite metadata keys that legitimately contain a raw-content word.
 const RAW_CONTENT_KEY_ALLOWLIST: ReadonlySet<string> = new Set([
+  'browsercontextbodypresent',
+  'compoundrawtoolsremainavailable',
+  'diagnosticsrawcontextbytes',
   'diagnosticssource',
+  'diagnosticsourcestate',
   'discoverycontractsource',
+  'discoveryoutputschemapresent',
+  'dispatchmcpcontentcount',
+  'dispatchmcpstructuredcontentpresent',
+  'dispatchwebbodykind',
+  'documentinsightpreviewtextequal',
+  'extensionscontentpresent',
+  'extensionsmanagedsourcepresent',
+  'extensionssourcedigestpresent',
+  'extensionssourcerevisionpresent',
   'gittestinsighttestsource',
+  'harnesssessionstartskillcontentpresent',
+  'hostoutputlinecount',
+  'swarmoutputtruncated',
+  'swarmoutputtruncatedtasks',
 ]);
 const RAW_CONTENT_SUFFIX_LOOKALIKES: ReadonlySet<string> = new Set([
   'context', 'pretext', 'subtext', 'discontent',
@@ -99,9 +116,7 @@ function isRawContentKey(key: string, normalizedKey: string): boolean {
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter((token) => token.length > 0);
-  const lastToken = tokens[tokens.length - 1];
-  if (lastToken !== undefined && RAW_CONTENT_KEYS.has(lastToken)) return true;
-  if (tokens.some((token, index) => token === 'source' && tokens[index + 1] === 'code')) return true;
+  if (tokens.some((token) => RAW_CONTENT_KEYS.has(token))) return true;
   // Reject `sourcecode` with obscured separators unless it is `resource.code`
   // (`resourcecode` contains `sourcecode` starting at its third character).
   if (normalizedKey.includes('sourcecode') && normalizedKey !== 'resourcecode') return true;

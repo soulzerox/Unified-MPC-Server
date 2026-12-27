@@ -184,6 +184,11 @@ describe('MCP runtime diagnostics snapshot', () => {
       'input_source',
       'mySource',
       'foosource',
+      'prompt_history',
+      'raw_payload',
+      'raw_content_note',
+      'message_history',
+      'source_files',
     ]) {
       expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
     }
@@ -195,11 +200,15 @@ describe('MCP runtime diagnostics snapshot', () => {
       resource_tool: 'rag_code_index',
       contextUnitsUsed: 15,
       'swarm.outputTruncated': true,
+      'swarm.outputTruncatedTasks': 1,
       'extensions.contentPresent': true,
       'extensions.sourceDigestPresent': true,
+      'extensions.sourceRevisionPresent': true,
       'discovery.contractSource': 'upgrade-tool-contracts',
       'diagnostics.source': 'activity-tracker',
       'gitTestInsight.testSource': 'workspace-index',
+      'browserContext.bodyPresent': true,
+      'dispatch.mcpContentCount': 3,
       'diagnostics.rawContextBytes': 4,
       'compound.rawToolsRemainAvailable': true,
       context: 'span context',

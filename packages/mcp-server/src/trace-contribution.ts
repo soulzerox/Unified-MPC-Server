@@ -213,7 +213,7 @@ export function recordContributionTrace(options: RecordContributionTraceOptions)
   };
   const attributes: Record<string, TraceAttributeValue> = {
     'contribution.kind': kind,
-    'contribution.tool': options.toolName,
+    'contribution.tool': safeToolName(options.toolName),
     'contribution.status': options.isError ? 'error' : 'ok',
     ...(options.isError ? { 'contribution.resultCode': boundedTraceCode(options.resultCode) } : {}),
     ...contributionMetrics(options.result),

@@ -5613,3 +5613,80 @@ export function recordCodeNavigationOperationTrace(options: RecordCodeNavigation
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const REPOSITORY_CONTEXT_OPERATION_TOOLS = new Map<string, string>([
+  ['repo_map', 'repo_map'],
+  ['context_expand', 'context_expand'],
+  ['dependency_context', 'dependency_context'],
+  ['context_ranking', 'context_ranking'],
+]);
+
+const REPOSITORY_CONTEXT_STATUSES = new Set(['ready', 'optional', 'needs_setup', 'disabled', 'unsupported']);
+
+function addRepositoryContextResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'repositoryContext.status', result.status, REPOSITORY_CONTEXT_STATUSES);
+  putBoolean(attributes, 'repositoryContext.available', result.available);
+  putBoolean(attributes, 'repositoryContext.ready', result.ready);
+  putBoolean(attributes, 'repositoryContext.executed', result.executed);
+  putArrayCount(attributes, 'repositoryContext.requirementCount', result.requirements);
+  putBoolean(attributes, 'repositoryContext.indexed', result.indexed);
+  putBoolean(attributes, 'repositoryContext.traversable', result.traversable);
+  putArrayCount(attributes, 'repositoryContext.entryCount', result.entries);
+  putArrayCount(attributes, 'repositoryContext.referenceCount', result.references);
+  putBoolean(attributes, 'repositoryContext.optional', result.optional);
+  putBoolean(attributes, 'repositoryContext.continuationAvailable', result.continuationAvailable);
+  if (isRecord(result.signals)) {
+    putNonNegativeInteger(attributes, 'repositoryContext.signalCount', Object.keys(result.signals).length);
+  }
+  putBoolean(attributes, 'repositoryContext.lowerRankedResultsRemainAvailable', result.lowerRankedResultsRemainAvailable);
+}
+
+/**
+ * Bounded repository context and ranking tool trace observation (#136).
+ *
+ * Covers `repo_map`, `context_expand`, `dependency_context` and
+ * `context_ranking`. Records only allowlisted operation names, outcomes,
+ * closed status enums, booleans and scalar counts. Queries, symbols, paths,
+ * entries, counts maps, signal names and error text never enter trace
+ * attributes. Projection failures are swallowed so tracing never blocks
+ * repository context work.
+ */
+export interface RecordRepositoryContextOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordRepositoryContextOperationTrace(options: RecordRepositoryContextOperationTraceOptions): void {
+  const operation = REPOSITORY_CONTEXT_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'repositoryContext.observation': 'tool_operation',
+    'repositoryContext.tool': options.toolName,
+    'repositoryContext.operation': operation,
+    'repositoryContext.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'repositoryContext.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'repositoryContext.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addRepositoryContextResultAttributes(attributes, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

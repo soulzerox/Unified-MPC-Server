@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -14805,6 +14805,222 @@ describe('code navigation tool trace observations (#136)', () => {
       'codeNavigation.indexed': true,
       'codeNavigation.matchCount': 1,
       'codeNavigation.lowerRankedResultsRemainAvailable': true,
+    });
+  });
+});
+
+describe('repository context tool trace observations (#136)', () => {
+  it('records bounded repository context traces and swallows malformed shapes and leaks', () => {
+    const traceProjection = projection(32);
+    const raw = {
+      query: 'RAW_REPOSITORY_QUERY_SHOULD_NOT_LEAK',
+      workspaceId: 'RAW_REPOSITORY_WORKSPACE_SHOULD_NOT_LEAK',
+      path: 'RAW_REPOSITORY_PATH_SHOULD_NOT_LEAK',
+      symbol: 'RAW_REPOSITORY_SYMBOL_SHOULD_NOT_LEAK',
+      requirement: 'RAW_REPOSITORY_REQUIREMENT_SHOULD_NOT_LEAK',
+      status: 'RAW_REPOSITORY_STATUS_SHOULD_NOT_LEAK',
+      boolean: 'RAW_REPOSITORY_BOOLEAN_SHOULD_NOT_LEAK',
+      number: 'RAW_REPOSITORY_NUMBER_SHOULD_NOT_LEAK',
+      signalName: 'RAW_REPOSITORY_SIGNAL_SHOULD_NOT_LEAK',
+    };
+    const tools = ['repo_map', 'context_expand', 'dependency_context', 'context_ranking'] as const;
+    const record = (overrides: Partial<Parameters<typeof recordRepositoryContextOperationTrace>[0]>): void => {
+      recordRepositoryContextOperationTrace({
+        projection: traceProjection,
+        toolName: 'repo_map',
+        traceContext: { traceId: TRACE_ID },
+        callId: 'repository-default',
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 1,
+        result: {},
+        ...overrides,
+      });
+    };
+
+    for (const toolName of tools) {
+      record({
+        callId: `success-${toolName}`,
+        toolName,
+        durationMs: 2,
+        result: {
+          tool: toolName,
+          workspaceId: raw.workspaceId,
+          query: raw.query,
+          indexed: true,
+          traversable: true,
+          optional: true,
+          continuationAvailable: false,
+          entries: [
+            { path: raw.path, kind: 'file', symbols: [raw.symbol], isTest: false },
+            { path: raw.path, kind: 'file', symbols: [raw.symbol], isTest: true },
+          ],
+          references: [{ path: raw.path, matches: [raw.symbol] }],
+          signals: {
+            [raw.signalName]: 100,
+            exactFilename: 80,
+            recentChange: 60,
+          },
+          lowerRankedResultsRemainAvailable: true,
+        },
+      });
+    }
+    record({
+      callId: 'unavailable-dependency-context',
+      toolName: 'dependency_context',
+      result: {
+        tool: 'dependency_context',
+        status: 'needs_setup',
+        available: false,
+        ready: false,
+        executed: false,
+        requirements: [raw.requirement],
+        query: raw.query,
+        workspaceId: raw.workspaceId,
+      },
+    });
+    record({
+      callId: 'malformed',
+      result: {
+        status: raw.status,
+        available: raw.boolean,
+        ready: raw.boolean,
+        executed: raw.boolean,
+        requirements: raw.requirement,
+        indexed: raw.boolean,
+        traversable: raw.boolean,
+        entries: raw.path,
+        references: raw.symbol,
+        optional: raw.boolean,
+        continuationAvailable: raw.boolean,
+        signals: raw.number,
+        lowerRankedResultsRemainAvailable: raw.boolean,
+      },
+    });
+    record({
+      callId: 'error',
+      toolName: 'repo_map',
+      isError: true,
+      resultCode: 'WORKSPACE_ERROR',
+      durationMs: 6,
+      result: {
+        tool: 'repo_map',
+        workspaceId: raw.workspaceId,
+        indexed: true,
+        entries: [{ path: raw.path }],
+      },
+    });
+    record({ callId: 'unrelated-tool', toolName: 'workspace_context', result: { entries: [] } });
+    record({ callId: 'invalid-context', traceContext: undefined });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(7);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+    for (const toolName of tools) {
+      expect(attributesFor(`success-${toolName}`)).toMatchObject({
+        'repositoryContext.observation': 'tool_operation',
+        'repositoryContext.tool': toolName,
+        'repositoryContext.operation': toolName,
+        'repositoryContext.outcome': 'ok',
+        'repositoryContext.durationMs': 2,
+        'repositoryContext.indexed': true,
+        'repositoryContext.traversable': true,
+        'repositoryContext.entryCount': 2,
+        'repositoryContext.referenceCount': 1,
+        'repositoryContext.optional': true,
+        'repositoryContext.continuationAvailable': false,
+        'repositoryContext.signalCount': 3,
+        'repositoryContext.lowerRankedResultsRemainAvailable': true,
+      });
+    }
+    expect(attributesFor('unavailable-dependency-context')).toMatchObject({
+      'repositoryContext.operation': 'dependency_context',
+      'repositoryContext.status': 'needs_setup',
+      'repositoryContext.available': false,
+      'repositoryContext.ready': false,
+      'repositoryContext.executed': false,
+      'repositoryContext.requirementCount': 1,
+    });
+    expect(attributesFor('unavailable-dependency-context')).not.toHaveProperty('repositoryContext.entryCount');
+    const malformed = attributesFor('malformed');
+    expect(malformed).toMatchObject({
+      'repositoryContext.observation': 'tool_operation',
+      'repositoryContext.tool': 'repo_map',
+      'repositoryContext.operation': 'repo_map',
+      'repositoryContext.outcome': 'ok',
+    });
+    expect(Object.keys(malformed ?? {})).toHaveLength(5);
+    expect(attributesFor('error')).toMatchObject({
+      'repositoryContext.tool': 'repo_map',
+      'repositoryContext.outcome': 'error',
+      'repositoryContext.resultCode': 'WORKSPACE_ERROR',
+      'repositoryContext.durationMs': 6,
+    });
+    expect(attributesFor('error')).not.toHaveProperty('repositoryContext.entryCount');
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of Object.values(raw)) expect(serialized).not.toContain(sentinel);
+
+    expect(() => record({
+      callId: 'broken-projection',
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+    })).not.toThrow();
+  });
+
+  it('records bounded repository context traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'repository-trace-test', clientName: 'repository-trace-test' };
+    const services = createRuntimeSuccessServices([]) as unknown as McpApplicationServices;
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const unavailable = await registry.invoke('dependency_context', {}, traceContext);
+    const mapped = await registry.invoke('repo_map', { workspaceId: WORKSPACE_ID }, traceContext);
+    const expanded = await registry.invoke('context_expand', { workspaceId: WORKSPACE_ID, path: 'smoke' }, traceContext);
+    const ranked = await registry.invoke('context_ranking', {}, traceContext);
+    expect(unavailable.isError).not.toBe(true);
+    expect(mapped.isError).not.toBe(true);
+    expect(expanded.isError).not.toBe(true);
+    expect(ranked.isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['repositoryContext.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(4);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['repositoryContext.tool'] === tool)?.attributes;
+    expect(attributesFor('dependency_context')).toMatchObject({
+      'repositoryContext.operation': 'dependency_context',
+      'repositoryContext.outcome': 'ok',
+      'repositoryContext.status': 'needs_setup',
+      'repositoryContext.requirementCount': 1,
+    });
+    expect(attributesFor('repo_map')).toMatchObject({
+      'repositoryContext.operation': 'repo_map',
+      'repositoryContext.outcome': 'ok',
+      'repositoryContext.indexed': true,
+      'repositoryContext.traversable': true,
+      'repositoryContext.entryCount': 2,
+    });
+    expect(attributesFor('context_expand')).toMatchObject({
+      'repositoryContext.operation': 'context_expand',
+      'repositoryContext.outcome': 'ok',
+      'repositoryContext.referenceCount': 1,
+      'repositoryContext.optional': true,
+      'repositoryContext.continuationAvailable': false,
+    });
+    expect(attributesFor('context_ranking')).toMatchObject({
+      'repositoryContext.operation': 'context_ranking',
+      'repositoryContext.outcome': 'ok',
+      'repositoryContext.signalCount': 8,
+      'repositoryContext.lowerRankedResultsRemainAvailable': true,
     });
   });
 });

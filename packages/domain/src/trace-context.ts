@@ -181,7 +181,7 @@ export function boundTraceContextFields(context: TraceContext): TraceContext {
 }
 
 function boundedField(value: string): string {
-  return value.slice(0, MAX_TRACE_CONTEXT_FIELD_LENGTH);
+  return value.trim().slice(0, MAX_TRACE_CONTEXT_FIELD_LENGTH);
 }
 
 export function deriveChildTraceContext(parent: TraceContext, overrides: ChildTraceOverrides): TraceContext {

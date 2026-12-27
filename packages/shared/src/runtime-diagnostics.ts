@@ -139,15 +139,24 @@ function isRuntimeTraceEntry(value: unknown): value is McpRuntimeTraceEntry {
   if (entries.length > MAX_TRACE_ATTRIBUTE_ENTRIES) return false;
   return entries.every(([key, attribute]) => isTraceAttributeKey(key)
     && (typeof attribute === 'string'
-      ? attribute.length <= MAX_TRACE_ATTRIBUTE_VALUE_LENGTH
+      ? attribute.length <= MAX_TRACE_ATTRIBUTE_VALUE_LENGTH && !containsControlCharacters(attribute)
       : typeof attribute === 'boolean' || (typeof attribute === 'number' && Number.isFinite(attribute))));
 }
 
 function isTraceAttributeKey(key: string): boolean {
   return key.length > 0
     && key.length <= MAX_TRACE_ATTRIBUTE_KEY_LENGTH
+    && !containsControlCharacters(key)
     && !SECRET_TRACE_ATTRIBUTE_KEY_PATTERN.test(key)
     && !RAW_CONTENT_TRACE_ATTRIBUTE_KEYS.has(key.toLowerCase());
+}
+
+function containsControlCharacters(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
 }
 
 function isTraceIdValue(value: unknown): value is string {
@@ -159,7 +168,10 @@ function isSpanIdValue(value: unknown): value is string {
 }
 
 function isBoundedContextValue(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_TRACE_CONTEXT_FIELD_LENGTH;
+  return typeof value === 'string'
+    && value.trim().length > 0
+    && value.length <= MAX_TRACE_CONTEXT_FIELD_LENGTH
+    && !containsControlCharacters(value);
 }
 
 function isNonNegativeNumber(value: unknown): value is number {

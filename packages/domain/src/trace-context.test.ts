@@ -128,6 +128,31 @@ describe('TraceContext (#136 phase 1)', () => {
     expect(clean).toEqual({ 'goal.id': 'goal-1', count: 3, ok: true });
   });
 
+  it('rejects context refs containing control characters', () => {
+    expect(() => validateTraceContext({ ...root, workspaceId: 'ws\n1' })).toThrow();
+    expect(() => validateTraceContext({ ...root, goalId: 'goal\u0000' })).toThrow();
+    expect(() => validateTraceContext({ ...root, taskId: 'task\u007f' })).toThrow();
+    expect(() => validateTraceContext({ ...root, workspaceId: 'ws\u00851' })).toThrow();
+    expect(() => validateTraceContext({ ...root, goalId: 'goal\u009b' })).toThrow();
+    expect(() => boundTraceContextFields({ ...root, executionId: 'exec\u0007' })).toThrow();
+    expect(validateTraceContext({ ...root, workspaceId: 'ws 1' })).toBeDefined();
+  });
+
+  it('drops attribute keys and string values containing control characters', () => {
+    const clean = sanitizeTraceAttributes({
+      'bad\nkey': 'dropped',
+      'good.key': 'kept',
+      'bad.value': 'line\u0000break',
+      'tab.value': 'a\tb',
+      'nel.value': 'a\u0085b',
+      'csi.value': 'a\u009bb',
+      'c1.key\u0085': 'dropped',
+      'bool.value': true,
+      'number.value': 2,
+    });
+    expect(clean).toEqual({ 'good.key': 'kept', 'bool.value': true, 'number.value': 2 });
+  });
+
   it('bounds attribute count deterministically and truncates long values', () => {
     const many: Record<string, string> = {};
     for (let i = 0; i < MAX_TRACE_ATTRIBUTES + 10; i += 1) {

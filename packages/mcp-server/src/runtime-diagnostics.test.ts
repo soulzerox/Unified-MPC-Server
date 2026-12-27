@@ -128,6 +128,42 @@ describe('MCP runtime diagnostics provider', () => {
     expect(diagnostics.recentTraces?.[1]?.context.executionGeneration).toBe(Number.MAX_SAFE_INTEGER);
   });
 
+  it('drops control-character context refs and attributes from raw projection snapshots', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const projection = createTraceProjection({
+      buffer: { capacity: 10 },
+      exporter: async () => ({ status: 'delivered', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+    });
+    const raw = {
+      ...projection,
+      snapshot: (): never => [
+        {
+          context: {
+            traceId,
+            workspaceId: 'ws\n1',
+            goalId: 'goal-ok',
+          },
+          timestampMs: 1,
+          attributes: {
+            'bad\nkey': 'dropped',
+            'tool.name': 'read_file',
+            'bad.value': 'line\u0000break',
+            'tool.count': 2,
+          },
+        },
+      ] as never,
+    };
+    const provider = createMcpRuntimeDiagnosticsProvider({
+      services: { traceProjection: raw },
+      actor: { clientId: 'diagnostics-provider-test', clientName: 'diagnostics-provider-test' },
+    });
+
+    const diagnostics = await provider();
+    expect(diagnostics.recentTraces).toHaveLength(1);
+    expect(diagnostics.recentTraces?.[0]?.context).toEqual({ traceId, goalId: 'goal-ok' });
+    expect(diagnostics.recentTraces?.[0]?.attributes).toEqual({ 'tool.name': 'read_file', 'tool.count': 2 });
+  });
+
   it('reports recent traces unavailable when the trace projection snapshot fails', async () => {
     const projection = createTraceProjection({
       buffer: { capacity: 10 },

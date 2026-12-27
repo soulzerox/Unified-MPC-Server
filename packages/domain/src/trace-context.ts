@@ -90,6 +90,13 @@ function isRawContentKey(key: string, normalizedKey: string): boolean {
   const lastToken = tokens[tokens.length - 1];
   if (lastToken !== undefined && lastToken !== 'source' && RAW_CONTENT_KEYS.has(lastToken)) return true;
   if (tokens.some((token, index) => token === 'source' && tokens[index + 1] === 'code')) return true;
+  if (normalizedKey.includes('sourcecode')) return true;
+  if (normalizedKey.length === 0) return false;
+  // Reject affixed raw-content words with obscured or missing separators
+  // (`r.e.s.p.o.n.s.e.b.o.d.y`, `responsebody`) while preserving `*Source`.
+  for (const rawKey of RAW_CONTENT_KEYS) {
+    if (rawKey !== 'source' && normalizedKey.length > rawKey.length && normalizedKey.endsWith(rawKey)) return true;
+  }
   // Reject raw-content words concatenated without separators (rawcontent).
   const reachable = new Array<boolean>(normalizedKey.length + 1).fill(false);
   reachable[0] = true;
@@ -251,9 +258,9 @@ export type TraceAttributeValue = string | number | boolean;
  * keys are dropped outright (secret-shaped keys are matched after lowercasing
  * and stripping non-alphanumerics so dotted/spaced variants like `api.key`
  * cannot bypass; raw-content keys are matched by normalized key, a trailing
- * raw-content word after camelCase/separator split, `source`+`code`, or
- * concatenation of raw-content words, so metadata keys like `contentPresent`
- * and `sourceState` survive),
+ * raw-content word after camelCase/separator split or obscured separators,
+ * `source`+`code`, or concatenation of raw-content words, so metadata keys
+ * like `contentPresent` and `sourceState` survive),
  * empty, whitespace-padded or over-long keys are dropped (so a huge key
  * cannot blow the ring's memory bound and padded keys cannot bypass key
  * filters), only finite scalars survive,

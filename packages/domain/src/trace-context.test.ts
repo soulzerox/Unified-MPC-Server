@@ -202,6 +202,12 @@ describe('TraceContext (#136 phase 1)', () => {
       RAWContent: 'raw content',
       rawcontent: 'concatenated raw content',
       source_code: 'function body',
+      responsebody: 'raw response',
+      usermessage: 'chat message',
+      'r.e.s.p.o.n.s.e.b.o.d.y': 'obscured response body',
+      'u.s.e.r.m.e.s.s.a.g.e': 'obscured user message',
+      sourcecode: 'function body',
+      's.o.u.r.c.e.c.o.d.e': 'obscured source code',
       'resource.observation': 'admission_decision',
       resource_tool: 'rag_code_index',
       contextUnitsUsed: 15,
@@ -212,6 +218,8 @@ describe('TraceContext (#136 phase 1)', () => {
       'diagnostics.rawContextBytes': 4,
       'compound.rawToolsRemainAvailable': true,
       'goal.id': 'goal-1',
+      '---': 'punctuation-only',
+      'ภาษาไทย': 'thai-only',
     });
     expect(clean).toEqual({
       'resource.observation': 'admission_decision',
@@ -224,6 +232,8 @@ describe('TraceContext (#136 phase 1)', () => {
       'diagnostics.rawContextBytes': 4,
       'compound.rawToolsRemainAvailable': true,
       'goal.id': 'goal-1',
+      '---': 'punctuation-only',
+      'ภาษาไทย': 'thai-only',
     });
   });
 

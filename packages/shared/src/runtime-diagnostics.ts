@@ -165,6 +165,13 @@ function isRawContentTraceAttributeKey(key: string, normalizedKey: string): bool
     return true;
   }
   if (tokens.some((token, index) => token === 'source' && tokens[index + 1] === 'code')) return true;
+  if (normalizedKey.includes('sourcecode')) return true;
+  if (normalizedKey.length === 0) return false;
+  // Reject affixed raw-content words with obscured or missing separators
+  // (`r.e.s.p.o.n.s.e.b.o.d.y`, `responsebody`) while preserving `*Source`.
+  for (const rawKey of RAW_CONTENT_TRACE_ATTRIBUTE_KEYS) {
+    if (rawKey !== 'source' && normalizedKey.length > rawKey.length && normalizedKey.endsWith(rawKey)) return true;
+  }
   const reachable = new Array<boolean>(normalizedKey.length + 1).fill(false);
   reachable[0] = true;
   for (let i = 0; i < normalizedKey.length; i += 1) {

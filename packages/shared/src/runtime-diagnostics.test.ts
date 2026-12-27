@@ -169,6 +169,12 @@ describe('MCP runtime diagnostics snapshot', () => {
       'RAWContent',
       'rawcontent',
       'source_code',
+      'responsebody',
+      'usermessage',
+      'r.e.s.p.o.n.s.e.b.o.d.y',
+      'u.s.e.r.m.e.s.s.a.g.e',
+      'sourcecode',
+      's.o.u.r.c.e.c.o.d.e',
     ]) {
       expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
     }
@@ -184,6 +190,8 @@ describe('MCP runtime diagnostics snapshot', () => {
       'discovery.contractSource': 'upgrade-tool-contracts',
       'diagnostics.rawContextBytes': 4,
       'compound.rawToolsRemainAvailable': true,
+      '---': 'punctuation-only',
+      'ภาษาไทย': 'thai-only',
     }))).toBe(true);
   });
 });

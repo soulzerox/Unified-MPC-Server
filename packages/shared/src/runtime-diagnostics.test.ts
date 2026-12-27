@@ -173,6 +173,23 @@ describe('MCP runtime diagnostics snapshot', () => {
     for (const key of ['api.key', 'api key', 'private.key', 'private key', 'p.r.o.m.p.t', 'm.e.s.s.a.g.e']) {
       expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
     }
+    for (const key of [
+      'passphrase',
+      'db.passphrase',
+      'passcode',
+      'device.passcode',
+      'pass.code',
+      'access_key',
+      'accessKey',
+      'access.key',
+      'access key',
+      'AWS_ACCESS_KEY_ID',
+      'ｐａｓｓｃｏｄｅ',
+      'a.c.c.e.s.s.k.e.y',
+      'passphrase.note',
+    ]) {
+      expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
+    }
     for (const key of [' prompt ', 'content ', ' unified.traceId ', '   ']) {
       expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
     }

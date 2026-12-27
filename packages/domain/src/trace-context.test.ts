@@ -203,6 +203,32 @@ describe('TraceContext (#136 phase 1)', () => {
     });
   });
 
+  it('drops passphrase, passcode, and access key attribute keys in separator and case variants', () => {
+    const clean = sanitizeTraceAttributes({
+      passphrase: 'secret-1',
+      'db.passphrase': 'secret-2',
+      passcode: 'secret-3',
+      'device.passcode': 'secret-4',
+      'pass.code': 'secret-5',
+      access_key: 'secret-6',
+      accessKey: 'secret-7',
+      'access.key': 'secret-8',
+      'access key': 'secret-9',
+      AWS_ACCESS_KEY_ID: 'secret-10',
+      'ｐａｓｓｃｏｄｅ': 'secret-11',
+      'a.c.c.e.s.s.k.e.y': 'secret-12',
+      'passphrase.note': 'secret-13',
+      'permission.mode': 'full_bypass',
+      'merge.passedGates': 2,
+      'session.verifyPassed': true,
+    });
+    expect(clean).toEqual({
+      'permission.mode': 'full_bypass',
+      'merge.passedGates': 2,
+      'session.verifyPassed': true,
+    });
+  });
+
   it('drops secret-shaped and raw-content keys with punctuation separators', () => {
     const clean = sanitizeTraceAttributes({
       'api.key': 'secret-1',

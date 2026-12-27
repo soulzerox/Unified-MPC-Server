@@ -89,7 +89,9 @@ function validatedHeaders(
   if (headers === null || typeof headers !== 'object' || Array.isArray(headers)) {
     throw new TypeError('OTLP headers must be a string record');
   }
-  const out: Record<string, string> = {};
+  // Null prototype so a caller header literally named `__proto__` becomes an
+  // own data property instead of invoking the inherited setter and vanishing.
+  const out: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const [key, value] of Object.entries(headers)) {
     if (!HTTP_HEADER_NAME_PATTERN.test(key)) {
       throw new TypeError('OTLP header names must be HTTP tokens');

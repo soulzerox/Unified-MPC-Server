@@ -70,6 +70,12 @@ const SECRET_TRACE_ATTRIBUTE_KEY_ALLOWLIST: ReadonlySet<string> = new Set([
   'harnessauthorized',
   'harnessauthzmode',
 ]);
+// Prototype-polluting keys are rejected after the same normalization as secrets.
+const PROTOTYPE_TRACE_ATTRIBUTE_KEY_NAMES: ReadonlySet<string> = new Set([
+  'constructor',
+  'proto',
+  'prototype',
+]);
 const RAW_CONTENT_TRACE_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   'content', 'text', 'prompt', 'transcript', 'body', 'raw', 'source', 'message', 'output',
 ]);
@@ -184,7 +190,8 @@ function isTraceAttributeKey(key: string): boolean {
     || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH
     || containsControlCharacters(key)) return false;
   const normalizedKey = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
-  return !(SECRET_TRACE_ATTRIBUTE_KEY_PATTERN.test(normalizedKey) && !SECRET_TRACE_ATTRIBUTE_KEY_ALLOWLIST.has(normalizedKey))
+  return !PROTOTYPE_TRACE_ATTRIBUTE_KEY_NAMES.has(normalizedKey)
+    && !(SECRET_TRACE_ATTRIBUTE_KEY_PATTERN.test(normalizedKey) && !SECRET_TRACE_ATTRIBUTE_KEY_ALLOWLIST.has(normalizedKey))
     && !isRawContentTraceAttributeKey(key, normalizedKey);
 }
 

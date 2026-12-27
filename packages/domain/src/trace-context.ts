@@ -63,7 +63,7 @@ export const MAX_TRACE_CONTEXT_FIELD_LENGTH = 256;
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
 const TRACEPARENT_HEX_BYTE_PATTERN = /^[0-9a-f]{2}$/;
-const SECRET_KEY_PATTERN = /secret|token|password|passwd|authorization|api[-_]?key|credential|private[-_]?key/i;
+const SECRET_KEY_PATTERN = /secret|token|password|passwd|authorization|cookie|bearer|jwt|auth(?!z|ority|orized)|api[-_]?key|credential|private[-_]?key/i;
 const TRACE_CONTEXT_ID_FIELDS = [
   'projectId',
   'workspaceId',

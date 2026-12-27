@@ -63,7 +63,7 @@ const MAX_TRACE_CONTEXT_FIELD_LENGTH = 256;
 const MAX_TRACE_ATTRIBUTE_ENTRIES = 32;
 const MAX_TRACE_ATTRIBUTE_KEY_LENGTH = 128;
 const MAX_TRACE_ATTRIBUTE_VALUE_LENGTH = 256;
-const SECRET_TRACE_ATTRIBUTE_KEY_PATTERN = /secret|token|password|passwd|authorization|api[-_]?key|credential|private[-_]?key/i;
+const SECRET_TRACE_ATTRIBUTE_KEY_PATTERN = /secret|token|password|passwd|authorization|cookie|bearer|jwt|auth(?!z|ority|orized)|api[-_]?key|credential|private[-_]?key/i;
 const RAW_CONTENT_TRACE_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   'content', 'text', 'prompt', 'transcript', 'body', 'raw', 'source', 'message', 'output',
 ]);

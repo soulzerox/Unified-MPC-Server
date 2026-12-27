@@ -176,6 +176,29 @@ describe('TraceContext (#136 phase 1)', () => {
     expect(clean).toEqual({ [maxKey]: 'fits', ok: true });
   });
 
+  it('drops auth, cookie, bearer, and jwt keys while preserving benign authz metadata', () => {
+    const clean = sanitizeTraceAttributes({
+      auth: 'secret-1',
+      'auth.header': 'secret-2',
+      AuthHeader: 'secret-3',
+      cookie: 'session=secret-4',
+      'set-cookie': 'session=secret-5',
+      bearer: 'secret-6',
+      jwt: 'secret-7',
+      'oauth.client': 'secret-8',
+      'harness.authzMode': 'standard',
+      'harness.authorized': true,
+      'contextBroker.authorityActions': 2,
+      'permission.mode': 'full_bypass',
+    });
+    expect(clean).toEqual({
+      'harness.authzMode': 'standard',
+      'harness.authorized': true,
+      'contextBroker.authorityActions': 2,
+      'permission.mode': 'full_bypass',
+    });
+  });
+
   it('drops secret-shaped and raw-content keys with punctuation separators', () => {
     const clean = sanitizeTraceAttributes({
       'api.key': 'secret-1',

@@ -288,6 +288,24 @@ describe('TraceContext (#136 phase 1)', () => {
     });
   });
 
+  it('drops Unicode compatibility-form disguised secret and raw-content keys', () => {
+    const clean = sanitizeTraceAttributes({
+      'ｐｒｏｍｐｔ': 'hidden chain text',
+      'ｒａｗｃｏｎｔｅｎｔ': 'raw content',
+      'ｓｏｕｒｃｅｃｏｄｅ': 'function body',
+      'ａｐｉ.ｋｅｙ': 'secret',
+      'ｐ．ｒ．ｏ．ｍ．ｐ．ｔ': 'hidden chain text',
+      'ｃｏｎｔｅｘｔ': 'span context',
+      'ｒｅｓｏｕｒｃｅ.ｃｏｄｅ': 'RESOURCE_PRESSURE',
+      'ภาษาไทย': 'thai-only',
+    });
+    expect(clean).toEqual({
+      'ｃｏｎｔｅｘｔ': 'span context',
+      'ｒｅｓｏｕｒｃｅ.ｃｏｄｅ': 'RESOURCE_PRESSURE',
+      'ภาษาไทย': 'thai-only',
+    });
+  });
+
   it('drops whitespace-padded and whitespace-only attribute keys', () => {
     const clean = sanitizeTraceAttributes({
       ' prompt ': 'hidden chain text',

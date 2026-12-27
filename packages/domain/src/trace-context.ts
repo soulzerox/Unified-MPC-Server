@@ -114,6 +114,7 @@ function isRawContentKey(key: string, normalizedKey: string): boolean {
   if (RAW_CONTENT_KEY_ALLOWLIST.has(normalizedKey)) return false;
   if (RAW_CONTENT_KEYS.has(normalizedKey)) return true;
   const tokens = key
+    .normalize('NFKC')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .toLowerCase()
     .split(/[^a-z0-9]+/)
@@ -279,7 +280,9 @@ export type TraceAttributeValue = string | number | boolean;
  * Bounds attributes for baggage/logs/traces: secret-shaped and raw-content
  * keys are dropped outright (secret-shaped keys are matched after lowercasing
  * and stripping non-alphanumerics so dotted/spaced variants like `api.key`
- * cannot bypass; raw-content keys are matched by normalized key, any
+ * cannot bypass; Unicode compatibility forms are NFKC-normalized first so
+ * fullwidth variants like `ｐｒｏｍｐｔ` cannot bypass either; raw-content
+ * keys are matched by normalized key, any
  * raw-content word after camelCase/separator split or obscured separators
  * (`r.a.w.p.a.y.l.o.a.d`, `rawpayload`), `source`+`code`, or concatenation of
  * raw-content words, while finite metadata keys and benign words like
@@ -303,7 +306,7 @@ export function sanitizeTraceAttributes(
     if (Object.keys(clean).length >= MAX_TRACE_ATTRIBUTES) break;
     if (key.length === 0 || key !== key.trim()
       || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH || containsControlCharacters(key)) continue;
-    const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normalizedKey = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
     if (SECRET_KEY_PATTERN.test(normalizedKey)) continue;
     if (isRawContentKey(key, normalizedKey)) continue;
     const value = attributes[key];

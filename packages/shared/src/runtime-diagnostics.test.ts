@@ -160,6 +160,9 @@ describe('MCP runtime diagnostics snapshot', () => {
     for (const key of [' prompt ', 'content ', ' unified.traceId ', '   ']) {
       expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
     }
+    for (const key of ['ｐｒｏｍｐｔ', 'ｒａｗｃｏｎｔｅｎｔ', 'ｓｏｕｒｃｅｃｏｄｅ', 'ａｐｉ.ｋｅｙ', 'ｐ．ｒ．ｏ．ｍ．ｐ．ｔ']) {
+      expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
+    }
     for (const key of [
       'prompt_text',
       'raw_content',
@@ -227,6 +230,8 @@ describe('MCP runtime diagnostics snapshot', () => {
       pretext: 'metadata prefix',
       '---': 'punctuation-only',
       'ภาษาไทย': 'thai-only',
+      'ｃｏｎｔｅｘｔ': 'span context',
+      'ｒｅｓｏｕｒｃｅ.ｃｏｄｅ': 'RESOURCE_PRESSURE',
     }))).toBe(true);
   });
 });

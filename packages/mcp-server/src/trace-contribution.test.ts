@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordGitTestInsightOperationTrace, recordBrowserContextOperationTrace, recordVisualInsightOperationTrace, recordDocumentInsightOperationTrace, recordDatabaseOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordGitTestInsightOperationTrace, recordBrowserContextOperationTrace, recordVisualInsightOperationTrace, recordDocumentInsightOperationTrace, recordDatabaseOperationTrace, recordProjectOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -16202,5 +16202,247 @@ describe('local database tool trace observations (#136)', () => {
         'database.requirementCount': 2,
       });
     }
+  });
+});
+
+describe('project profile, benchmark and regression tool trace observations (#136)', () => {
+  it('records bounded project traces and swallows malformed shapes and leaks', () => {
+    const traceProjection = projection(32);
+    const raw = {
+      workspaceId: 'RAW_PROJECT_WORKSPACE_SHOULD_NOT_LEAK',
+      sourcePath: 'RAW_PROJECT_SOURCE_PATH_SHOULD_NOT_LEAK',
+      profileName: 'RAW_PROJECT_PROFILE_SHOULD_NOT_LEAK',
+      profile: 'RAW_PROJECT_PROFILE_STRING_SHOULD_NOT_LEAK',
+      scenario: 'RAW_PROJECT_SCENARIO_SHOULD_NOT_LEAK',
+      command: 'RAW_PROJECT_COMMAND_SHOULD_NOT_LEAK',
+      script: 'RAW_PROJECT_SCRIPT_SHOULD_NOT_LEAK',
+      policy: 'RAW_PROJECT_POLICY_SHOULD_NOT_LEAK',
+      runId: 'RAW_PROJECT_RUN_ID_SHOULD_NOT_LEAK',
+      processId: 'RAW_PROJECT_PROCESS_ID_SHOULD_NOT_LEAK',
+      process: 'RAW_PROJECT_PROCESS_SHOULD_NOT_LEAK',
+      log: 'RAW_PROJECT_LOG_SHOULD_NOT_LEAK',
+      requirement: 'RAW_PROJECT_REQUIREMENT_SHOULD_NOT_LEAK',
+      status: 'RAW_PROJECT_STATUS_SHOULD_NOT_LEAK',
+      persistence: 'RAW_PROJECT_PERSISTENCE_SHOULD_NOT_LEAK',
+      write: 'RAW_PROJECT_WRITE_SHOULD_NOT_LEAK',
+      run: 'RAW_PROJECT_RUN_SHOULD_NOT_LEAK',
+      regression: 'RAW_PROJECT_REGRESSION_SHOULD_NOT_LEAK',
+    };
+    const record = (overrides: Partial<Parameters<typeof recordProjectOperationTrace>[0]>): void => {
+      recordProjectOperationTrace({
+        projection: traceProjection,
+        toolName: 'project_profile_get',
+        traceContext: { traceId: TRACE_ID },
+        callId: 'project-default',
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 1,
+        result: {},
+        ...overrides,
+      });
+    };
+
+    record({
+      callId: 'profile-get-success',
+      toolName: 'project_profile_get',
+      durationMs: 2,
+      result: {
+        tool: 'project_profile_get', status: 'ready', available: true, ready: true, executed: true,
+        workspaceId: raw.workspaceId, source: raw.sourcePath, profile: { name: raw.profileName },
+      },
+    });
+    record({
+      callId: 'profile-set-success',
+      toolName: 'project_profile_set',
+      durationMs: 3,
+      result: {
+        tool: 'project_profile_set', status: 'ready', available: true, ready: true, executed: true, dryRun: false,
+        workspaceId: raw.workspaceId, source: raw.sourcePath, profile: { name: raw.profileName },
+        write: { path: raw.sourcePath },
+      },
+    });
+    record({
+      callId: 'benchmark-dry',
+      toolName: 'benchmark_run',
+      durationMs: 4,
+      result: {
+        tool: 'benchmark_run', status: 'ready', available: true, ready: true, workspaceId: raw.workspaceId,
+        scenario: raw.scenario, command: { executable: raw.command, args: [raw.command], script: raw.script },
+        mutationPolicy: raw.policy, dryRun: true, executed: false, started: false,
+      },
+    });
+    record({
+      callId: 'benchmark-started',
+      toolName: 'benchmark_run',
+      durationMs: 5,
+      result: {
+        tool: 'benchmark_run', status: 'ready', available: true, ready: true, workspaceId: raw.workspaceId,
+        scenario: raw.scenario, command: { executable: raw.command, args: [raw.command], script: raw.script },
+        dryRun: false, executed: true, started: true, benchmarkRunId: raw.runId,
+        process: { processId: raw.processId, executable: raw.command },
+      },
+    });
+    record({
+      callId: 'regression-report',
+      toolName: 'regression_report',
+      durationMs: 6,
+      result: {
+        tool: 'regression_report', status: 'ready', available: true, ready: true, executed: true,
+        workspaceId: raw.workspaceId, runs: [{ id: raw.runId, output: raw.log }], retainedRuns: 3, terminalRuns: 2,
+        regressions: [{ benchmarkRunId: raw.runId, exitCode: 1 }], persistence: 'session_locked_state',
+      },
+    });
+    record({
+      callId: 'unavailable-profile',
+      toolName: 'project_profile_get',
+      result: {
+        tool: 'project_profile_get', status: 'needs_setup', available: false, ready: false, executed: false,
+        requirements: [raw.requirement, raw.requirement],
+      },
+    });
+    record({
+      callId: 'malformed',
+      toolName: 'project_profile_get',
+      result: {
+        status: raw.status, persistence: raw.persistence, available: raw.status, ready: raw.status,
+        executed: raw.status, dryRun: raw.status, started: raw.status, profile: raw.profile,
+        process: raw.process, write: raw.write, runs: raw.run, regressions: raw.regression,
+        requirements: raw.requirement, retainedRuns: raw.status, terminalRuns: raw.status,
+      },
+    });
+    record({
+      callId: 'error',
+      toolName: 'benchmark_run',
+      isError: true,
+      resultCode: 'INVALID_INPUT',
+      durationMs: 7,
+      result: { tool: 'benchmark_run', workspaceId: raw.workspaceId, scenario: raw.scenario, process: { processId: raw.processId } },
+    });
+    record({ callId: 'unrelated-tool', toolName: 'workspace_context', result: { source: raw.sourcePath } });
+    record({ callId: 'invalid-context', traceContext: undefined });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(8);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+    expect(attributesFor('profile-get-success')).toMatchObject({
+      'project.observation': 'tool_operation',
+      'project.tool': 'project_profile_get',
+      'project.operation': 'project_profile_get',
+      'project.outcome': 'ok',
+      'project.durationMs': 2,
+      'project.status': 'ready',
+      'project.available': true,
+      'project.ready': true,
+      'project.executed': true,
+      'project.profilePresent': true,
+    });
+    expect(attributesFor('profile-set-success')).toMatchObject({
+      'project.operation': 'project_profile_set',
+      'project.dryRun': false,
+      'project.profilePresent': true,
+      'project.writePresent': true,
+    });
+    expect(attributesFor('benchmark-dry')).toMatchObject({
+      'project.operation': 'benchmark_run',
+      'project.dryRun': true,
+      'project.executed': false,
+      'project.started': false,
+    });
+    expect(attributesFor('benchmark-dry')).not.toHaveProperty('project.processPresent');
+    expect(attributesFor('benchmark-started')).toMatchObject({
+      'project.dryRun': false,
+      'project.executed': true,
+      'project.started': true,
+      'project.processPresent': true,
+    });
+    expect(attributesFor('regression-report')).toMatchObject({
+      'project.operation': 'regression_report',
+      'project.status': 'ready',
+      'project.persistence': 'session_locked_state',
+      'project.runCount': 1,
+      'project.regressionCount': 1,
+      'project.retainedRunCount': 3,
+      'project.terminalRunCount': 2,
+    });
+    expect(attributesFor('unavailable-profile')).toMatchObject({
+      'project.operation': 'project_profile_get',
+      'project.status': 'needs_setup',
+      'project.available': false,
+      'project.ready': false,
+      'project.executed': false,
+      'project.requirementCount': 2,
+    });
+    const malformed = attributesFor('malformed');
+    expect(malformed).toMatchObject({
+      'project.observation': 'tool_operation',
+      'project.outcome': 'ok',
+    });
+    for (const key of [
+      'project.status', 'project.persistence', 'project.available', 'project.ready',
+      'project.executed', 'project.dryRun', 'project.started', 'project.runCount',
+      'project.regressionCount', 'project.requirementCount', 'project.retainedRunCount',
+      'project.terminalRunCount',
+    ]) {
+      expect(malformed).not.toHaveProperty(key);
+    }
+    expect(attributesFor('error')).toMatchObject({
+      'project.tool': 'benchmark_run',
+      'project.outcome': 'error',
+      'project.resultCode': 'INVALID_INPUT',
+      'project.durationMs': 7,
+    });
+    expect(attributesFor('error')).not.toHaveProperty('project.processPresent');
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of Object.values(raw)) expect(serialized).not.toContain(sentinel);
+
+    expect(() => record({
+      callId: 'broken-projection',
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+    })).not.toThrow();
+  });
+
+  it('records bounded project traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'project-trace-test', clientName: 'project-trace-test' };
+    const services = createRuntimeSuccessServices([]) as unknown as McpApplicationServices;
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const report = await registry.invoke('regression_report', {}, traceContext);
+    const missingWorkspace = await registry.invoke('project_profile_get', {}, traceContext);
+    expect(report.isError).not.toBe(true);
+    expect(missingWorkspace.isError).toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['project.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(2);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['project.tool'] === tool)?.attributes;
+    expect(attributesFor('regression_report')).toMatchObject({
+      'project.operation': 'regression_report',
+      'project.outcome': 'ok',
+      'project.status': 'ready',
+      'project.available': true,
+      'project.ready': true,
+      'project.executed': true,
+      'project.runCount': 0,
+      'project.regressionCount': 0,
+      'project.retainedRunCount': 0,
+      'project.terminalRunCount': 0,
+      'project.persistence': 'memory_only',
+    });
+    expect(attributesFor('project_profile_get')).toMatchObject({
+      'project.operation': 'project_profile_get',
+      'project.outcome': 'error',
+    });
   });
 });

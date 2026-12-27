@@ -2066,6 +2066,37 @@ describe('stdio MCP runtime', () => {
     }
   });
 
+  it('keeps local tracing available when the configured OTLP endpoint is invalid', async () => {
+    const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-trace-invalid-data-'));
+    const rootPath = await mkdtemp(path.join(os.tmpdir(), 'unified-trace-invalid-root-'));
+    temporaryRoots.push(dataPath, rootPath);
+    const project = { id: 'trace-invalid-project', displayName: 'Trace invalid', rootPath, realRootPath: rootPath, createdAt: '2026-11-01T00:00:00.000Z' };
+    const db = new SqliteDatabase(path.join(dataPath, 'unified-mpc.sqlite'));
+    await new SqliteWorkspaceRepository(db).insert(project);
+    const entry = {
+      context: { traceId: 'a'.repeat(32), spanId: 'b'.repeat(16) },
+      timestampMs: Date.now(),
+    };
+    const previous = process.env.UNIFIED_MPC_TRACE_OTLP_ENDPOINT;
+    try {
+      process.env.UNIFIED_MPC_TRACE_OTLP_ENDPOINT = 'not a url';
+      const runtime = createStdioMcpRuntime(dataPath, project);
+      try {
+        runtime.traceProjection.record(entry);
+        await expect(runtime.traceProjection.flush()).resolves.toMatchObject({
+          status: 'failed',
+          spanCount: 1,
+        });
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      if (previous === undefined) delete process.env.UNIFIED_MPC_TRACE_OTLP_ENDPOINT;
+      else process.env.UNIFIED_MPC_TRACE_OTLP_ENDPOINT = previous;
+      db.close();
+    }
+  });
+
   it('wires optional OTLP trace export only when an endpoint is configured', async () => {
     const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-trace-export-data-'));
     const rootPath = await mkdtemp(path.join(os.tmpdir(), 'unified-trace-export-root-'));

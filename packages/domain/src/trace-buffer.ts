@@ -1,6 +1,6 @@
 import {
+  boundTraceContextFields,
   sanitizeTraceAttributes,
-  validateTraceContext,
   type TraceAttributeValue,
   type TraceContext,
 } from './trace-context.js';
@@ -62,7 +62,7 @@ export class BoundedTraceBuffer {
   public append(entry: TraceBufferEntry): void {
     requireValidTimestamp(entry.timestampMs, 'timestampMs');
     const stored: TraceBufferEntry = {
-      context: { ...validateTraceContext(entry.context) },
+      context: { ...boundTraceContextFields(entry.context) },
       timestampMs: entry.timestampMs,
       ...(entry.attributes !== undefined
         ? { attributes: sanitizeTraceAttributes(entry.attributes) }

@@ -105,6 +105,20 @@ describe('OTLP HTTP transport (#136 phase 5)', () => {
       .toThrow(TypeError);
   });
 
+  it('preserves prototype-named headers as own fields without prototype pollution', async (): Promise<void> => {
+    const { fetchFn, calls } = stubFetch(async (): Promise<OtlpHttpResponseLike> => ({ ok: true, status: 200 }));
+    const transport = createOtlpHttpTransport(ENDPOINT, {
+      fetchFn,
+      headers: { ['__proto__']: 'preserved', 'X-Unified-Exporter': 'test' },
+    });
+    await expect(transport(payload())).resolves.toBe(true);
+    const sent = calls[0]!.init.headers;
+    expect(Object.hasOwn(sent, '__proto__')).toBe(true);
+    expect(sent['__proto__']).toBe('preserved');
+    expect(Object.getPrototypeOf(sent)).toBe(Object.prototype);
+    expect(({} as Record<string, unknown>).preserved).toBeUndefined();
+  });
+
   it('refuses malformed endpoint, timeout, headers, and fetchFn at composition time', () => {
     for (const bad of [
       '',

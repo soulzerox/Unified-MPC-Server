@@ -190,6 +190,21 @@ describe('MCP runtime diagnostics snapshot', () => {
     ]) {
       expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
     }
+    for (const key of [
+      '__proto__',
+      'constructor',
+      'prototype',
+      '__PROTO__',
+      'p.r.o.t.o',
+      '_prototype_',
+      'C.o.n.s.t.r.u.c.t.o.r',
+    ]) {
+      const attributes = Object.defineProperty({}, key, { value: 'hidden', enumerable: true });
+      expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes(attributes as Record<string, string>))).toBe(false);
+    }
+    for (const key of ['protocol', 'prototypeVersion', 'constructorCount']) {
+      expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'ok' }))).toBe(true);
+    }
     for (const key of [' prompt ', 'content ', ' unified.traceId ', '   ']) {
       expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
     }

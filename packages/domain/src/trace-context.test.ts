@@ -203,6 +203,31 @@ describe('TraceContext (#136 phase 1)', () => {
     });
   });
 
+  it('drops prototype-polluting attribute keys without polluting object prototypes', () => {
+    const clean = sanitizeTraceAttributes({
+      ['__proto__']: 'polluted-1',
+      constructor: 'polluted-2',
+      prototype: 'polluted-3',
+      __PROTO__: 'polluted-4',
+      'p.r.o.t.o': 'polluted-5',
+      '_prototype_': 'polluted-6',
+      'C.o.n.s.t.r.u.c.t.o.r': 'polluted-7',
+      protocol: 'https',
+      prototypeVersion: 'v1',
+      constructorCount: 1,
+      'permission.mode': 'full_bypass',
+    });
+    expect(clean).toEqual({
+      protocol: 'https',
+      prototypeVersion: 'v1',
+      constructorCount: 1,
+      'permission.mode': 'full_bypass',
+    });
+    expect(Object.getPrototypeOf(clean)).toBe(Object.prototype);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(Object.hasOwn(clean, '__proto__')).toBe(false);
+  });
+
   it('drops passphrase, passcode, and access key attribute keys in separator and case variants', () => {
     const clean = sanitizeTraceAttributes({
       passphrase: 'secret-1',

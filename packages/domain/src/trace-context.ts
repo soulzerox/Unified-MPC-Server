@@ -70,6 +70,12 @@ const SECRET_KEY_ALLOWLIST: ReadonlySet<string> = new Set([
   'harnessauthorized',
   'harnessauthzmode',
 ]);
+// Prototype-polluting keys are rejected after the same normalization as secrets.
+const PROTOTYPE_ATTRIBUTE_KEY_NAMES: ReadonlySet<string> = new Set([
+  'constructor',
+  'proto',
+  'prototype',
+]);
 const TRACE_CONTEXT_ID_FIELDS = [
   'projectId',
   'workspaceId',
@@ -293,6 +299,8 @@ export type TraceAttributeValue = string | number | boolean;
  * (`r.a.w.p.a.y.l.o.a.d`, `rawpayload`), `source`+`code`, or concatenation of
  * raw-content words, while finite metadata keys and benign words like
  * `contentPresent`, `sourceState`, `context` and `resource` survive),
+ * prototype-polluting keys (`__proto__`, `constructor`, `prototype`) are
+ * dropped before they can reach a plain-object assignment,
  * empty, whitespace-padded or over-long keys are dropped (so a huge key
  * cannot blow the ring's memory bound and padded keys cannot bypass key
  * filters), only finite scalars survive,
@@ -313,6 +321,7 @@ export function sanitizeTraceAttributes(
     if (key.length === 0 || key !== key.trim()
       || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH || containsControlCharacters(key)) continue;
     const normalizedKey = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (PROTOTYPE_ATTRIBUTE_KEY_NAMES.has(normalizedKey)) continue;
     if (SECRET_KEY_PATTERN.test(normalizedKey) && !SECRET_KEY_ALLOWLIST.has(normalizedKey)) continue;
     if (isRawContentKey(key, normalizedKey)) continue;
     const value = attributes[key];

@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordGitTestInsightOperationTrace, recordBrowserContextOperationTrace, recordVisualInsightOperationTrace, recordDocumentInsightOperationTrace, recordDatabaseOperationTrace, recordProjectOperationTrace, recordOpsOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordGitTestInsightOperationTrace, recordBrowserContextOperationTrace, recordVisualInsightOperationTrace, recordDocumentInsightOperationTrace, recordDatabaseOperationTrace, recordProjectOperationTrace, recordOpsOperationTrace, recordSupportOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -16686,6 +16686,238 @@ describe('recovery and host-event operation tool traces (#136)', () => {
       'ops.operation': 'event_watch',
       'ops.outcome': 'error',
       'ops.resultCode': 'INVALID_INPUT',
+    });
+  });
+});
+
+describe('response, skill-import and debug-session operation tool traces (#136)', () => {
+  it('records bounded support traces and swallows malformed shapes and leaks', () => {
+    const traceProjection = projection(32);
+    const raw = {
+      workspaceId: 'RAW_SUPPORT_WORKSPACE_SHOULD_NOT_LEAK',
+      sourcePath: 'RAW_SUPPORT_SOURCE_PATH_SHOULD_NOT_LEAK',
+      skillName: 'RAW_SUPPORT_SKILL_NAME_SHOULD_NOT_LEAK',
+      skillContent: 'RAW_SUPPORT_SKILL_CONTENT_SHOULD_NOT_LEAK',
+      canonicalSkillId: 'RAW_SUPPORT_CANONICAL_ID_SHOULD_NOT_LEAK',
+      installTarget: 'RAW_SUPPORT_INSTALL_TARGET_SHOULD_NOT_LEAK',
+      endpoint: 'RAW_SUPPORT_ENDPOINT_SHOULD_NOT_LEAK',
+      reason: 'RAW_SUPPORT_REASON_SHOULD_NOT_LEAK',
+      requirement: 'RAW_SUPPORT_REQUIREMENT_SHOULD_NOT_LEAK',
+      status: 'RAW_SUPPORT_STATUS_SHOULD_NOT_LEAK',
+      mode: 'RAW_SUPPORT_MODE_SHOULD_NOT_LEAK',
+    };
+    const record = (overrides: Partial<Parameters<typeof recordSupportOperationTrace>[0]>): void => {
+      recordSupportOperationTrace({
+        projection: traceProjection,
+        toolName: 'response_mode',
+        traceContext: { traceId: TRACE_ID },
+        callId: 'support-default',
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 1,
+        result: {},
+        ...overrides,
+      });
+    };
+
+    record({
+      callId: 'response-verbose',
+      toolName: 'response_mode',
+      durationMs: 2,
+      result: {
+        mode: 'verbose', omittedDetailsRemainFetchable: true, continuationSupported: true,
+        rawMode: raw.mode,
+      },
+    });
+    record({
+      callId: 'response-malformed',
+      toolName: 'response_mode',
+      result: {
+        mode: raw.mode, omittedDetailsRemainFetchable: raw.mode, continuationSupported: raw.mode,
+      },
+    });
+    record({
+      callId: 'import-preview',
+      toolName: 'skills_import',
+      durationMs: 3,
+      result: {
+        tool: 'skills_import', status: 'ready', available: true, ready: true,
+        workspaceId: raw.workspaceId, sourcePath: raw.sourcePath,
+        target: 'unified-mpc', canonicalSkillId: raw.canonicalSkillId,
+        replacedExisting: false, skill: { name: raw.skillName, content: raw.skillContent },
+        dryRun: true, executed: false, imported: false,
+      },
+    });
+    record({
+      callId: 'import-applied',
+      toolName: 'skills_import',
+      durationMs: 4,
+      result: {
+        tool: 'skills_import', status: 'ready', available: true, ready: true,
+        workspaceId: raw.workspaceId, sourcePath: raw.sourcePath,
+        target: 'unified-mpc', canonicalSkillId: raw.canonicalSkillId,
+        replacedExisting: true, dryRun: false, executed: true, imported: true,
+        install: { target: raw.installTarget, path: raw.sourcePath },
+      },
+    });
+    record({
+      callId: 'debug-attach-unavailable',
+      toolName: 'debug_attach',
+      durationMs: 5,
+      result: {
+        tool: 'debug_attach', status: 'needs_setup', available: false, ready: false, executed: false,
+        requirements: [raw.requirement, 'raw requirement two'], endpoint: raw.endpoint,
+      },
+    });
+    record({
+      callId: 'debug-step-error',
+      toolName: 'debug_step',
+      isError: true,
+      resultCode: 'INVALID_INPUT',
+      durationMs: 6,
+      result: { tool: 'debug_step', endpoint: raw.endpoint, reason: raw.reason },
+    });
+    record({
+      callId: 'malformed',
+      toolName: 'debug_step',
+      result: {
+        status: raw.status, mode: raw.mode, available: raw.status, ready: raw.status,
+        executed: raw.status, imported: raw.status, dryRun: raw.status,
+        replacedExisting: raw.status, omittedDetailsRemainFetchable: raw.status,
+        continuationSupported: raw.status, requirements: raw.requirement,
+      },
+    });
+    record({ callId: 'unrelated-tool', toolName: 'workspace_context', result: { mode: 'verbose' } });
+    record({ callId: 'invalid-context', traceContext: undefined });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(7);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+    expect(attributesFor('response-verbose')).toMatchObject({
+      'support.observation': 'tool_operation',
+      'support.tool': 'response_mode',
+      'support.operation': 'response_mode',
+      'support.outcome': 'ok',
+      'support.durationMs': 2,
+      'support.mode': 'verbose',
+      'support.omittedDetailsRemainFetchable': true,
+      'support.continuationSupported': true,
+    });
+    expect(attributesFor('response-malformed')).toMatchObject({
+      'support.observation': 'tool_operation',
+      'support.outcome': 'ok',
+    });
+    for (const key of ['support.mode', 'support.omittedDetailsRemainFetchable', 'support.continuationSupported']) {
+      expect(attributesFor('response-malformed')).not.toHaveProperty(key);
+    }
+    expect(attributesFor('import-preview')).toMatchObject({
+      'support.operation': 'skills_import',
+      'support.status': 'ready',
+      'support.available': true,
+      'support.ready': true,
+      'support.dryRun': true,
+      'support.executed': false,
+      'support.imported': false,
+      'support.replacedExisting': false,
+    });
+    expect(attributesFor('import-applied')).toMatchObject({
+      'support.dryRun': false,
+      'support.executed': true,
+      'support.imported': true,
+      'support.replacedExisting': true,
+    });
+    expect(attributesFor('debug-attach-unavailable')).toMatchObject({
+      'support.operation': 'debug_attach',
+      'support.status': 'needs_setup',
+      'support.available': false,
+      'support.ready': false,
+      'support.executed': false,
+      'support.requirementCount': 2,
+    });
+    expect(attributesFor('debug-step-error')).toMatchObject({
+      'support.operation': 'debug_step',
+      'support.outcome': 'error',
+      'support.resultCode': 'INVALID_INPUT',
+      'support.durationMs': 6,
+    });
+    expect(attributesFor('debug-step-error')).not.toHaveProperty('support.requirementCount');
+
+    const malformed = attributesFor('malformed');
+    expect(malformed).toMatchObject({
+      'support.observation': 'tool_operation',
+      'support.outcome': 'ok',
+    });
+    for (const key of [
+      'support.status', 'support.mode', 'support.available', 'support.ready',
+      'support.executed', 'support.imported', 'support.dryRun', 'support.replacedExisting',
+      'support.omittedDetailsRemainFetchable', 'support.continuationSupported',
+      'support.requirementCount',
+    ]) {
+      expect(malformed).not.toHaveProperty(key);
+    }
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of Object.values(raw)) expect(serialized).not.toContain(sentinel);
+
+    expect(() => record({
+      callId: 'broken-projection',
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+    })).not.toThrow();
+  });
+
+  it('records bounded support traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'support-trace-test', clientName: 'support-trace-test' };
+    const services = createRuntimeSuccessServices([]) as unknown as McpApplicationServices;
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const mode = await registry.invoke('response_mode', {}, traceContext);
+    const attach = await registry.invoke('debug_attach', {}, traceContext);
+    const step = await registry.invoke('debug_step', {}, traceContext);
+    const importError = await registry.invoke('skills_import', {}, traceContext);
+    expect(mode.isError).not.toBe(true);
+    expect(attach.isError).not.toBe(true);
+    expect(step.isError).not.toBe(true);
+    expect(importError.isError).toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['support.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(4);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['support.tool'] === tool)?.attributes;
+    expect(attributesFor('response_mode')).toMatchObject({
+      'support.operation': 'response_mode',
+      'support.outcome': 'ok',
+      'support.mode': 'normal',
+      'support.omittedDetailsRemainFetchable': true,
+      'support.continuationSupported': true,
+    });
+    expect(attributesFor('debug_attach')).toMatchObject({
+      'support.operation': 'debug_attach',
+      'support.outcome': 'ok',
+      'support.status': 'needs_setup',
+      'support.available': false,
+      'support.ready': false,
+      'support.executed': false,
+    });
+    expect(attributesFor('debug_step')).toMatchObject({
+      'support.operation': 'debug_step',
+      'support.outcome': 'ok',
+      'support.status': 'needs_setup',
+    });
+    expect(attributesFor('skills_import')).toMatchObject({
+      'support.operation': 'skills_import',
+      'support.outcome': 'error',
+      'support.resultCode': 'INVALID_INPUT',
     });
   });
 });

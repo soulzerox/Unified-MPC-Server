@@ -104,7 +104,7 @@ describe('MCP runtime diagnostics provider', () => {
     expect(diagnostics.recentTraces?.[0]?.attributes).not.toHaveProperty('content');
   });
 
-  it('keeps diagnostics readable when the trace projection snapshot fails', async () => {
+  it('reports recent traces unavailable when the trace projection snapshot fails', async () => {
     const projection = createTraceProjection({
       buffer: { capacity: 10 },
       exporter: async () => ({ status: 'delivered', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
@@ -120,7 +120,7 @@ describe('MCP runtime diagnostics provider', () => {
       actor: { clientId: 'diagnostics-provider-test', clientName: 'diagnostics-provider-test' },
     });
 
-    await expect(provider()).resolves.toMatchObject({ recentTraces: [] });
+    await expect(provider()).resolves.toMatchObject({ recentTraces: null });
   });
 
   it('hydrates process-shared plugin and worktree retention without exposing another session as zero', async () => {

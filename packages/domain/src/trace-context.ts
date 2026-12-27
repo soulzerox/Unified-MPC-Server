@@ -79,6 +79,14 @@ const TRACE_CONTEXT_ID_FIELDS = [
 const RAW_CONTENT_KEYS: ReadonlySet<string> = new Set([
   'content', 'text', 'prompt', 'transcript', 'body', 'raw', 'source', 'message', 'output',
 ]);
+// Flattened suffix checks intentionally reject obscured affixes like
+// `r.e.s.p.o.n.s.e.b.o.d.y`; keep common English words that merely end with a
+// raw-content word (`context`, `somebody`, `draw`) as benign metadata.
+const RAW_CONTENT_SUFFIX_LOOKALIKES: ReadonlySet<string> = new Set([
+  'context', 'pretext', 'subtext', 'discontent',
+  'somebody', 'anybody', 'everybody', 'nobody',
+  'draw', 'withdraw', 'redraw', 'overdraw', 'straw',
+]);
 
 function isRawContentKey(key: string, normalizedKey: string): boolean {
   if (RAW_CONTENT_KEYS.has(normalizedKey)) return true;
@@ -94,10 +102,14 @@ function isRawContentKey(key: string, normalizedKey: string): boolean {
   // (`resourcecode` contains `sourcecode` starting at its third character).
   if (normalizedKey.includes('sourcecode') && normalizedKey !== 'resourcecode') return true;
   if (normalizedKey.length === 0) return false;
+  const isSuffixLookalike = RAW_CONTENT_SUFFIX_LOOKALIKES.has(normalizedKey)
+    || normalizedKey.endsWith('context');
   // Reject affixed raw-content words with obscured or missing separators
   // (`r.e.s.p.o.n.s.e.b.o.d.y`, `responsebody`) while preserving `*Source`.
-  for (const rawKey of RAW_CONTENT_KEYS) {
-    if (rawKey !== 'source' && normalizedKey.length > rawKey.length && normalizedKey.endsWith(rawKey)) return true;
+  if (!isSuffixLookalike) {
+    for (const rawKey of RAW_CONTENT_KEYS) {
+      if (rawKey !== 'source' && normalizedKey.length > rawKey.length && normalizedKey.endsWith(rawKey)) return true;
+    }
   }
   // Reject raw-content words concatenated without separators (rawcontent).
   const reachable = new Array<boolean>(normalizedKey.length + 1).fill(false);

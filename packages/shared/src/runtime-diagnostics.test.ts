@@ -195,6 +195,12 @@ describe('MCP runtime diagnostics snapshot', () => {
       'discovery.contractSource': 'upgrade-tool-contracts',
       'diagnostics.rawContextBytes': 4,
       'compound.rawToolsRemainAvailable': true,
+      context: 'span context',
+      traceContext: 'trace context',
+      requestContext: 'request context',
+      somebody: 'metadata label',
+      draw: 'metadata action',
+      pretext: 'metadata prefix',
       '---': 'punctuation-only',
       'ภาษาไทย': 'thai-only',
     }))).toBe(true);

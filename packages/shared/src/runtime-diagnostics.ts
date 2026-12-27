@@ -67,6 +67,11 @@ const SECRET_TRACE_ATTRIBUTE_KEY_PATTERN = /secret|token|password|passwd|authori
 const RAW_CONTENT_TRACE_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   'content', 'text', 'prompt', 'transcript', 'body', 'raw', 'source', 'message', 'output',
 ]);
+const RAW_CONTENT_TRACE_ATTRIBUTE_SUFFIX_LOOKALIKES: ReadonlySet<string> = new Set([
+  'context', 'pretext', 'subtext', 'discontent',
+  'somebody', 'anybody', 'everybody', 'nobody',
+  'draw', 'withdraw', 'redraw', 'overdraw', 'straw',
+]);
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
 const TRACE_CONTEXT_ID_FIELDS = [
@@ -169,10 +174,14 @@ function isRawContentTraceAttributeKey(key: string, normalizedKey: string): bool
   // (`resourcecode` contains `sourcecode` starting at its third character).
   if (normalizedKey.includes('sourcecode') && normalizedKey !== 'resourcecode') return true;
   if (normalizedKey.length === 0) return false;
+  const isSuffixLookalike = RAW_CONTENT_TRACE_ATTRIBUTE_SUFFIX_LOOKALIKES.has(normalizedKey)
+    || normalizedKey.endsWith('context');
   // Reject affixed raw-content words with obscured or missing separators
   // (`r.e.s.p.o.n.s.e.b.o.d.y`, `responsebody`) while preserving `*Source`.
-  for (const rawKey of RAW_CONTENT_TRACE_ATTRIBUTE_KEYS) {
-    if (rawKey !== 'source' && normalizedKey.length > rawKey.length && normalizedKey.endsWith(rawKey)) return true;
+  if (!isSuffixLookalike) {
+    for (const rawKey of RAW_CONTENT_TRACE_ATTRIBUTE_KEYS) {
+      if (rawKey !== 'source' && normalizedKey.length > rawKey.length && normalizedKey.endsWith(rawKey)) return true;
+    }
   }
   const reachable = new Array<boolean>(normalizedKey.length + 1).fill(false);
   reachable[0] = true;

@@ -100,6 +100,36 @@ describe('MCP runtime diagnostics snapshot', () => {
     })).toBe(false);
   });
 
+  it('rejects trace context refs, attribute keys, and string values with control characters', () => {
+    const withTrace = (overrides: {
+      context?: Record<string, unknown>;
+      attributes?: Record<string, unknown>;
+    }): Record<string, unknown> => ({
+      ...validSnapshot,
+      recentTraces: [{ ...validTrace, ...overrides }],
+    });
+    for (const field of ['workspaceId', 'goalId', 'executionId'] as const) {
+      expect(isMcpRuntimeDiagnosticsSnapshot(withTrace({
+        context: { ...validTrace.context, [field]: 'ref\nvalue' },
+      }))).toBe(false);
+    }
+    expect(isMcpRuntimeDiagnosticsSnapshot(withTrace({
+      context: { ...validTrace.context, workspaceId: 'ref\u007fvalue' },
+    }))).toBe(false);
+    expect(isMcpRuntimeDiagnosticsSnapshot(withTrace({
+      attributes: { 'tool.\nname': 'read_file' },
+    }))).toBe(false);
+    expect(isMcpRuntimeDiagnosticsSnapshot(withTrace({
+      attributes: { 'tool.name': 'read\nfile' },
+    }))).toBe(false);
+    expect(isMcpRuntimeDiagnosticsSnapshot(withTrace({
+      attributes: { 'tool.name': 'read\tfile' },
+    }))).toBe(false);
+    expect(isMcpRuntimeDiagnosticsSnapshot(withTrace({
+      attributes: { 'tool.name': 'read_file', 'tool.durationMs': 12, 'tool.truncated': false },
+    }))).toBe(true);
+  });
+
   it('accepts max-bounded attribute keys and rejects empty, over-long, secret, or raw-content keys', () => {
     const withAttributes = (attributes: Record<string, string | number | boolean>): Record<string, unknown> => ({
       ...validSnapshot,

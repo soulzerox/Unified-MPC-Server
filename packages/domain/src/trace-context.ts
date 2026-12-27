@@ -80,6 +80,14 @@ const RAW_CONTENT_KEYS: ReadonlySet<string> = new Set([
   'content', 'text', 'prompt', 'transcript', 'body', 'raw', 'source', 'message', 'output',
 ]);
 
+export function containsControlCharacters(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 export function isTraceId(value: unknown): value is string {
   return typeof value === 'string' && TRACE_ID_PATTERN.test(value) && value !== '0'.repeat(32);
 }
@@ -144,8 +152,12 @@ export function validateTraceContext(context: TraceContext): TraceContext {
   }
   for (const name of TRACE_CONTEXT_ID_FIELDS) {
     const value = context[name];
-    if (value !== undefined && value.trim().length === 0) {
+    if (value === undefined) continue;
+    if (value.trim().length === 0) {
       throw new TypeError(`${name} must be non-empty when present`);
+    }
+    if (containsControlCharacters(value)) {
+      throw new TypeError(`${name} must not contain control characters`);
     }
   }
   if (context.executionGeneration !== undefined
@@ -225,12 +237,12 @@ export function sanitizeTraceAttributes(
   const clean: Record<string, TraceAttributeValue> = {};
   for (const key of Object.keys(attributes).sort()) {
     if (Object.keys(clean).length >= MAX_TRACE_ATTRIBUTES) break;
-    if (key.length === 0 || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH) continue;
+    if (key.length === 0 || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH || containsControlCharacters(key)) continue;
     if (SECRET_KEY_PATTERN.test(key)) continue;
     if (RAW_CONTENT_KEYS.has(key.toLowerCase())) continue;
     const value = attributes[key];
     if (typeof value === 'string') {
-      clean[key] = value.slice(0, MAX_TRACE_ATTRIBUTE_VALUE_LENGTH);
+      if (!containsControlCharacters(value)) clean[key] = value.slice(0, MAX_TRACE_ATTRIBUTE_VALUE_LENGTH);
     } else if (typeof value === 'number') {
       if (Number.isFinite(value)) clean[key] = value;
     } else if (typeof value === 'boolean') {

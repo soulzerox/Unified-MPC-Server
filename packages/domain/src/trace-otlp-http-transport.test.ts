@@ -59,6 +59,12 @@ describe('OTLP HTTP transport (#136 phase 5)', () => {
     expect(calls[0]!.init.signal).toBeInstanceOf(AbortSignal);
   });
 
+  it('refuses non-record attributes instead of exporting coerced index keys', () => {
+    for (const bad of [[], ['x'], 'raw', 42, null]) {
+      expect(() => formatOtlpBatch([entry({ attributes: bad as never })])).toThrow(TypeError);
+    }
+  });
+
   it('returns false on non-2xx, fetch throw, and timeout-abort — never throws', async (): Promise<void> => {
     const serverError = stubFetch(async (): Promise<OtlpHttpResponseLike> => ({ ok: false, status: 500 }));
     await expect(createOtlpHttpTransport(ENDPOINT, { fetchFn: serverError.fetchFn })(payload())).resolves.toBe(false);

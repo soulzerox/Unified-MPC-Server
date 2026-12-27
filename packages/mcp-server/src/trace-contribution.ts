@@ -6110,3 +6110,81 @@ export function recordDatabaseOperationTrace(options: RecordDatabaseOperationTra
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const PROJECT_OPERATION_TOOLS = new Map<string, string>([
+  ['project_profile_get', 'project_profile_get'],
+  ['project_profile_set', 'project_profile_set'],
+  ['benchmark_run', 'benchmark_run'],
+  ['regression_report', 'regression_report'],
+]);
+
+const PROJECT_STATUSES = new Set(['ready', 'optional', 'needs_setup', 'disabled', 'unsupported']);
+const PROJECT_PERSISTENCE = new Set(['memory_only', 'session_locked_state']);
+
+function addProjectResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'project.status', result.status, PROJECT_STATUSES);
+  putAllowedEnum(attributes, 'project.persistence', result.persistence, PROJECT_PERSISTENCE);
+  putBoolean(attributes, 'project.available', result.available);
+  putBoolean(attributes, 'project.ready', result.ready);
+  putBoolean(attributes, 'project.executed', result.executed);
+  putBoolean(attributes, 'project.dryRun', result.dryRun);
+  putBoolean(attributes, 'project.started', result.started);
+  if (result.profile !== undefined) attributes['project.profilePresent'] = isRecord(result.profile);
+  if (result.process !== undefined) attributes['project.processPresent'] = isRecord(result.process);
+  if (result.write !== undefined) attributes['project.writePresent'] = isRecord(result.write);
+  putArrayCount(attributes, 'project.runCount', result.runs);
+  putArrayCount(attributes, 'project.regressionCount', result.regressions);
+  putArrayCount(attributes, 'project.requirementCount', result.requirements);
+  putNonNegativeInteger(attributes, 'project.retainedRunCount', result.retainedRuns);
+  putNonNegativeInteger(attributes, 'project.terminalRunCount', result.terminalRuns);
+}
+
+/**
+ * Bounded project profile, benchmark and regression tool trace observation (#136).
+ *
+ * Covers `project_profile_get`, `project_profile_set`, `benchmark_run` and
+ * `regression_report`. Records only allowlisted operation names, outcomes,
+ * closed status/persistence enums, booleans and scalar counts. Profile payloads,
+ * source paths, benchmark commands/scenarios, process details, run logs,
+ * workspace identifiers and error text never enter trace attributes. Projection
+ * failures are swallowed so tracing never blocks project work.
+ */
+export interface RecordProjectOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordProjectOperationTrace(options: RecordProjectOperationTraceOptions): void {
+  const operation = PROJECT_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'project.observation': 'tool_operation',
+    'project.tool': options.toolName,
+    'project.operation': operation,
+    'project.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'project.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'project.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addProjectResultAttributes(attributes, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

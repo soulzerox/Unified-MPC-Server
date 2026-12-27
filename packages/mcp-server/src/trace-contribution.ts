@@ -5690,3 +5690,95 @@ export function recordRepositoryContextOperationTrace(options: RecordRepositoryC
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const GIT_TEST_INSIGHT_OPERATION_TOOLS = new Map<string, string>([
+  ['review_changes', 'review_changes'],
+  ['affected_modules', 'affected_modules'],
+  ['git_history_context', 'git_history_context'],
+  ['git_blame_context', 'git_blame_context'],
+  ['discover_tests', 'discover_tests'],
+  ['run_affected_tests', 'run_affected_tests'],
+  ['test_failures', 'test_failures'],
+  ['coverage_context', 'coverage_context'],
+  ['test_history', 'test_history'],
+]);
+
+const GIT_TEST_INSIGHT_STATUSES = new Set(['ready', 'optional', 'needs_setup', 'disabled', 'unsupported']);
+const GIT_TEST_INSIGHT_TEST_SOURCES = new Set(['workspace-index', 'search-files']);
+
+function addGitTestInsightResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'gitTestInsight.status', result.status, GIT_TEST_INSIGHT_STATUSES);
+  putBoolean(attributes, 'gitTestInsight.available', result.available);
+  putBoolean(attributes, 'gitTestInsight.ready', result.ready);
+  putBoolean(attributes, 'gitTestInsight.executed', result.executed);
+  putArrayCount(attributes, 'gitTestInsight.requirementCount', result.requirements);
+  putArrayCount(attributes, 'gitTestInsight.historyCount', result.history);
+  if (result.history !== undefined) attributes['gitTestInsight.historyPresent'] = result.history !== null;
+  if (result.blame !== undefined) attributes['gitTestInsight.blamePresent'] = result.blame !== null;
+  putArrayCount(attributes, 'gitTestInsight.changedPathCount', result.changedPaths);
+  putArrayCount(attributes, 'gitTestInsight.moduleCount', result.modules);
+  if (result.index !== undefined) attributes['gitTestInsight.indexPresent'] = result.index !== null;
+  if (result.diff !== undefined) attributes['gitTestInsight.diffPresent'] = result.diff !== null;
+  if (result.gitStatus !== undefined) attributes['gitTestInsight.gitStatusPresent'] = result.gitStatus !== null;
+  putAllowedEnum(attributes, 'gitTestInsight.testSource', result.source, GIT_TEST_INSIGHT_TEST_SOURCES);
+  putArrayCount(attributes, 'gitTestInsight.testCount', result.tests);
+  putArrayCount(attributes, 'gitTestInsight.artifactCount', result.artifacts);
+  putArrayCount(attributes, 'gitTestInsight.processHistoryCount', result.processHistory);
+  if (result.process !== undefined) attributes['gitTestInsight.processPresent'] = result.process !== null;
+  putBoolean(attributes, 'gitTestInsight.started', result.started);
+  putBoolean(attributes, 'gitTestInsight.dryRun', result.dryRun);
+  if (result.command !== undefined) attributes['gitTestInsight.commandPresent'] = result.command !== null;
+  if (result.selection !== undefined) attributes['gitTestInsight.selectionPresent'] = result.selection !== null;
+}
+
+/**
+ * Bounded Git and test insight tool trace observation (#136).
+ *
+ * Covers `review_changes`, `affected_modules`, `git_history_context`,
+ * `git_blame_context`, `discover_tests`, `run_affected_tests`,
+ * `test_failures`, `coverage_context` and `test_history`. Records only
+ * allowlisted operation names, outcomes, closed status enums, booleans and
+ * scalar counts. Paths, modules, commits, blame content, test paths, commands,
+ * interpretation text, workspace identifiers and error text never enter trace
+ * attributes. Projection failures are swallowed so tracing never blocks
+ * insight work.
+ */
+export interface RecordGitTestInsightOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordGitTestInsightOperationTrace(options: RecordGitTestInsightOperationTraceOptions): void {
+  const operation = GIT_TEST_INSIGHT_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'gitTestInsight.observation': 'tool_operation',
+    'gitTestInsight.tool': options.toolName,
+    'gitTestInsight.operation': operation,
+    'gitTestInsight.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'gitTestInsight.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'gitTestInsight.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addGitTestInsightResultAttributes(attributes, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

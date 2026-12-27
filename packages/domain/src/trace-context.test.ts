@@ -207,6 +207,8 @@ describe('TraceContext (#136 phase 1)', () => {
       'r.e.s.p.o.n.s.e.b.o.d.y': 'obscured response body',
       'u.s.e.r.m.e.s.s.a.g.e': 'obscured user message',
       sourcecode: 'function body',
+      'my.sourcecode': 'prefixed source code',
+      foosourcecode: 'affixed source code',
       's.o.u.r.c.e.c.o.d.e': 'obscured source code',
       'resource.observation': 'admission_decision',
       'resource.code': 'RESOURCE_PRESSURE',

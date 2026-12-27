@@ -67,6 +67,35 @@ const SECRET_TRACE_ATTRIBUTE_KEY_PATTERN = /secret|token|password|passwd|authori
 const RAW_CONTENT_TRACE_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   'content', 'text', 'prompt', 'transcript', 'body', 'raw', 'source', 'message', 'output',
 ]);
+const RAW_CONTENT_TRACE_ATTRIBUTE_KEY_ALLOWLIST: ReadonlySet<string> = new Set([
+  'browsercontextbodypresent',
+  'compoundrawtoolsremainavailable',
+  'diagnosticsrawcontextbytes',
+  'diagnosticssource',
+  'diagnosticssourcestate',
+  'discoverycontractsource',
+  'discoveryoutputschemapresent',
+  'dispatchmcpcontentcount',
+  'dispatchmcpstructuredcontentpresent',
+  'dispatchwebbodykind',
+  'documentinsightpreviewtextequal',
+  'extensionscontentpresent',
+  'extensionsmanagedsourcepresent',
+  'extensionssourcedigestpresent',
+  'extensionssourcerevisionpresent',
+  'gittestinsighttestsource',
+  'harnesssessionstartskillcontentpresent',
+  'hostoutputlinecount',
+  'swarmoutputtruncated',
+  'swarmoutputtruncatedtasks',
+]);
+// Benign English words that contain a raw-content word. Mask them before the
+// substring scan so `context` and `resource` survive while `rawcontext`,
+// `sourcecontext` and `rawpayload` still expose their raw-content word.
+const RAW_CONTENT_TRACE_ATTRIBUTE_BENIGN_WORDS: readonly string[] = [
+  'discontent', 'everybody', 'overdraw', 'resource', 'somebody', 'withdraw',
+  'anybody', 'context', 'pretext', 'subtext', 'nobody', 'redraw', 'straw', 'draw',
+];
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
 const TRACE_CONTEXT_ID_FIELDS = [
@@ -150,7 +179,30 @@ function isTraceAttributeKey(key: string): boolean {
     || containsControlCharacters(key)) return false;
   const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '');
   return !SECRET_TRACE_ATTRIBUTE_KEY_PATTERN.test(normalizedKey)
-    && !RAW_CONTENT_TRACE_ATTRIBUTE_KEYS.has(normalizedKey);
+    && !isRawContentTraceAttributeKey(key, normalizedKey);
+}
+
+function isRawContentTraceAttributeKey(key: string, normalizedKey: string): boolean {
+  if (RAW_CONTENT_TRACE_ATTRIBUTE_KEY_ALLOWLIST.has(normalizedKey)) return false;
+  if (RAW_CONTENT_TRACE_ATTRIBUTE_KEYS.has(normalizedKey)) return true;
+  const tokens = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length > 0);
+  if (tokens.some((token) => RAW_CONTENT_TRACE_ATTRIBUTE_KEYS.has(token))) {
+    return true;
+  }
+  // Reject `sourcecode` with obscured separators unless it is `resource.code`
+  // (`resourcecode` contains `sourcecode` starting at its third character).
+  if (normalizedKey.includes('sourcecode') && normalizedKey !== 'resourcecode') return true;
+  let remaining = normalizedKey;
+  for (const benign of RAW_CONTENT_TRACE_ATTRIBUTE_BENIGN_WORDS) {
+    remaining = remaining.split(benign).join('');
+  }
+  // Reject affixed/concatenated/obscured raw-content words anywhere
+  // (`r.e.s.p.o.n.s.e.b.o.d.y`, `r.a.w.p.a.y.l.o.a.d`, `foosource`).
+  return [...RAW_CONTENT_TRACE_ATTRIBUTE_KEYS].some((rawKey) => remaining.includes(rawKey));
 }
 
 function containsControlCharacters(value: string): boolean {

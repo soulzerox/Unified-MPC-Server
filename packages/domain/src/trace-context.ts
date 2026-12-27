@@ -79,6 +79,57 @@ const TRACE_CONTEXT_ID_FIELDS = [
 const RAW_CONTENT_KEYS: ReadonlySet<string> = new Set([
   'content', 'text', 'prompt', 'transcript', 'body', 'raw', 'source', 'message', 'output',
 ]);
+// Finite metadata keys that legitimately contain a raw-content word.
+const RAW_CONTENT_KEY_ALLOWLIST: ReadonlySet<string> = new Set([
+  'browsercontextbodypresent',
+  'compoundrawtoolsremainavailable',
+  'diagnosticsrawcontextbytes',
+  'diagnosticssource',
+  'diagnosticssourcestate',
+  'discoverycontractsource',
+  'discoveryoutputschemapresent',
+  'dispatchmcpcontentcount',
+  'dispatchmcpstructuredcontentpresent',
+  'dispatchwebbodykind',
+  'documentinsightpreviewtextequal',
+  'extensionscontentpresent',
+  'extensionsmanagedsourcepresent',
+  'extensionssourcedigestpresent',
+  'extensionssourcerevisionpresent',
+  'gittestinsighttestsource',
+  'harnesssessionstartskillcontentpresent',
+  'hostoutputlinecount',
+  'swarmoutputtruncated',
+  'swarmoutputtruncatedtasks',
+]);
+// Benign English words that contain a raw-content word. Mask them before the
+// substring scan so `context` and `resource` survive while `rawcontext`,
+// `sourcecontext` and `rawpayload` still expose their raw-content word.
+const RAW_CONTENT_BENIGN_WORDS: readonly string[] = [
+  'discontent', 'everybody', 'overdraw', 'resource', 'somebody', 'withdraw',
+  'anybody', 'context', 'pretext', 'subtext', 'nobody', 'redraw', 'straw', 'draw',
+];
+
+function isRawContentKey(key: string, normalizedKey: string): boolean {
+  if (RAW_CONTENT_KEY_ALLOWLIST.has(normalizedKey)) return false;
+  if (RAW_CONTENT_KEYS.has(normalizedKey)) return true;
+  const tokens = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length > 0);
+  if (tokens.some((token) => RAW_CONTENT_KEYS.has(token))) return true;
+  // Reject `sourcecode` with obscured separators unless it is `resource.code`
+  // (`resourcecode` contains `sourcecode` starting at its third character).
+  if (normalizedKey.includes('sourcecode') && normalizedKey !== 'resourcecode') return true;
+  let remaining = normalizedKey;
+  for (const benign of RAW_CONTENT_BENIGN_WORDS) {
+    remaining = remaining.split(benign).join('');
+  }
+  // Reject affixed/concatenated/obscured raw-content words anywhere
+  // (`r.e.s.p.o.n.s.e.b.o.d.y`, `r.a.w.p.a.y.l.o.a.d`, `foosource`).
+  return [...RAW_CONTENT_KEYS].some((rawKey) => remaining.includes(rawKey));
+}
 
 export function containsControlCharacters(value: string): boolean {
   for (const char of value) {
@@ -226,8 +277,13 @@ export type TraceAttributeValue = string | number | boolean;
 
 /**
  * Bounds attributes for baggage/logs/traces: secret-shaped and raw-content
- * keys are dropped outright (matched after lowercasing and stripping
- * non-alphanumerics so dotted/spaced variants like `api.key` cannot bypass),
+ * keys are dropped outright (secret-shaped keys are matched after lowercasing
+ * and stripping non-alphanumerics so dotted/spaced variants like `api.key`
+ * cannot bypass; raw-content keys are matched by normalized key, any
+ * raw-content word after camelCase/separator split or obscured separators
+ * (`r.a.w.p.a.y.l.o.a.d`, `rawpayload`), `source`+`code`, or concatenation of
+ * raw-content words, while finite metadata keys and benign words like
+ * `contentPresent`, `sourceState`, `context` and `resource` survive),
  * empty, whitespace-padded or over-long keys are dropped (so a huge key
  * cannot blow the ring's memory bound and padded keys cannot bypass key
  * filters), only finite scalars survive,
@@ -249,7 +305,7 @@ export function sanitizeTraceAttributes(
       || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH || containsControlCharacters(key)) continue;
     const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '');
     if (SECRET_KEY_PATTERN.test(normalizedKey)) continue;
-    if (RAW_CONTENT_KEYS.has(normalizedKey)) continue;
+    if (isRawContentKey(key, normalizedKey)) continue;
     const value = attributes[key];
     if (typeof value === 'string') {
       if (!containsControlCharacters(value)) clean[key] = value.slice(0, MAX_TRACE_ATTRIBUTE_VALUE_LENGTH);

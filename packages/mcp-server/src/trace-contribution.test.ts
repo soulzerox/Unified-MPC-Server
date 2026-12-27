@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordGitTestInsightOperationTrace, recordBrowserContextOperationTrace, recordVisualInsightOperationTrace, recordDocumentInsightOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordGitTestInsightOperationTrace, recordBrowserContextOperationTrace, recordVisualInsightOperationTrace, recordDocumentInsightOperationTrace, recordDatabaseOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -16019,5 +16019,188 @@ describe('document and office tool trace observations (#136)', () => {
       'documentInsight.requirementCount': 2,
       'documentInsight.primitiveFallbackCount': 2,
     });
+  });
+});
+
+describe('local database tool trace observations (#136)', () => {
+  it('records bounded database traces and swallows malformed shapes and leaks', () => {
+    const traceProjection = projection(32);
+    const raw = {
+      workspaceId: 'RAW_DATABASE_WORKSPACE_SHOULD_NOT_LEAK',
+      target: 'RAW_DATABASE_TARGET_SHOULD_NOT_LEAK',
+      sql: 'RAW_DATABASE_SQL_SHOULD_NOT_LEAK',
+      table: 'RAW_DATABASE_TABLE_SHOULD_NOT_LEAK',
+      column: 'RAW_DATABASE_COLUMN_SHOULD_NOT_LEAK',
+      view: 'RAW_DATABASE_VIEW_SHOULD_NOT_LEAK',
+      index: 'RAW_DATABASE_INDEX_SHOULD_NOT_LEAK',
+      rowValue: 'RAW_DATABASE_ROW_SHOULD_NOT_LEAK',
+      version: 'RAW_DATABASE_VERSION_SHOULD_NOT_LEAK',
+      requirement: 'RAW_DATABASE_REQUIREMENT_SHOULD_NOT_LEAK',
+      status: 'RAW_DATABASE_STATUS_SHOULD_NOT_LEAK',
+    };
+    const record = (overrides: Partial<Parameters<typeof recordDatabaseOperationTrace>[0]>): void => {
+      recordDatabaseOperationTrace({
+        projection: traceProjection,
+        toolName: 'db_inspect',
+        traceContext: { traceId: TRACE_ID },
+        callId: 'database-default',
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 1,
+        result: {},
+        ...overrides,
+      });
+    };
+
+    record({
+      callId: 'inspect-success',
+      toolName: 'db_inspect',
+      durationMs: 2,
+      result: {
+        tool: 'db_inspect', status: 'ready', available: true,
+        workspaceId: raw.workspaceId, target: raw.target, sqliteVersion: raw.version,
+        tables: [{ name: raw.table, rowCount: 2, columns: [{ name: raw.column }] }],
+        views: [raw.view],
+        indexes: [{ name: raw.index, table: raw.table }],
+      },
+    });
+    record({
+      callId: 'query-success',
+      toolName: 'db_query',
+      durationMs: 4,
+      result: {
+        tool: 'db_query', status: 'ready', available: true, target: raw.target,
+        columns: [raw.column, raw.column],
+        rows: 2,
+        truncated: true,
+        result: [{ id: raw.rowValue }],
+      },
+    });
+    record({
+      callId: 'unavailable-query',
+      toolName: 'db_query',
+      result: {
+        tool: 'db_query', status: 'needs_setup', available: false, ready: false, executed: false,
+        requirements: [raw.requirement, raw.requirement],
+      },
+    });
+    record({
+      callId: 'malformed',
+      toolName: 'db_inspect',
+      result: {
+        status: raw.status, available: raw.status, ready: raw.status, executed: raw.status,
+        truncated: raw.status, tables: raw.table, views: raw.view, indexes: raw.index,
+        columns: raw.column, requirements: raw.requirement, rows: raw.status,
+      },
+    });
+    record({
+      callId: 'error',
+      toolName: 'db_query',
+      isError: true,
+      resultCode: 'INVALID_INPUT',
+      durationMs: 6,
+      result: { tool: 'db_query', target: raw.target, columns: [raw.column], rows: 1 },
+    });
+    record({ callId: 'unrelated-tool', toolName: 'workspace_context', result: { target: raw.target } });
+    record({ callId: 'invalid-context', traceContext: undefined });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(5);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+    expect(attributesFor('inspect-success')).toMatchObject({
+      'database.observation': 'tool_operation',
+      'database.tool': 'db_inspect',
+      'database.operation': 'db_inspect',
+      'database.outcome': 'ok',
+      'database.durationMs': 2,
+      'database.status': 'ready',
+      'database.available': true,
+      'database.tableCount': 1,
+      'database.viewCount': 1,
+      'database.indexCount': 1,
+    });
+    expect(attributesFor('query-success')).toMatchObject({
+      'database.tool': 'db_query',
+      'database.operation': 'db_query',
+      'database.durationMs': 4,
+      'database.status': 'ready',
+      'database.available': true,
+      'database.truncated': true,
+      'database.rowCount': 2,
+      'database.columnCount': 2,
+    });
+    expect(attributesFor('unavailable-query')).toMatchObject({
+      'database.tool': 'db_query',
+      'database.status': 'needs_setup',
+      'database.available': false,
+      'database.ready': false,
+      'database.executed': false,
+      'database.requirementCount': 2,
+    });
+    const malformed = attributesFor('malformed');
+    expect(malformed).toMatchObject({
+      'database.observation': 'tool_operation',
+      'database.outcome': 'ok',
+    });
+    for (const key of [
+      'database.status', 'database.available', 'database.ready', 'database.executed',
+      'database.truncated', 'database.tableCount', 'database.viewCount', 'database.indexCount',
+      'database.columnCount', 'database.requirementCount', 'database.rowCount',
+    ]) {
+      expect(malformed).not.toHaveProperty(key);
+    }
+    expect(attributesFor('error')).toMatchObject({
+      'database.tool': 'db_query',
+      'database.outcome': 'error',
+      'database.resultCode': 'INVALID_INPUT',
+      'database.durationMs': 6,
+    });
+    expect(attributesFor('error')).not.toHaveProperty('database.rowCount');
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of Object.values(raw)) expect(serialized).not.toContain(sentinel);
+
+    expect(() => record({
+      callId: 'broken-projection',
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+    })).not.toThrow();
+  });
+
+  it('records bounded database traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'database-trace-test', clientName: 'database-trace-test' };
+    const services = createRuntimeSuccessServices([]) as unknown as McpApplicationServices;
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const inspect = await registry.invoke('db_inspect', {}, traceContext);
+    const query = await registry.invoke('db_query', {}, traceContext);
+    expect(inspect.isError).not.toBe(true);
+    expect(query.isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['database.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(2);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['database.tool'] === tool)?.attributes;
+    for (const tool of ['db_inspect', 'db_query']) {
+      expect(attributesFor(tool)).toMatchObject({
+        'database.operation': tool,
+        'database.outcome': 'ok',
+        'database.status': 'needs_setup',
+        'database.available': false,
+        'database.ready': false,
+        'database.executed': false,
+        'database.requirementCount': 2,
+      });
+    }
   });
 });

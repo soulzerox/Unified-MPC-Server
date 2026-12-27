@@ -63,7 +63,13 @@ export const MAX_TRACE_CONTEXT_FIELD_LENGTH = 256;
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
 const TRACEPARENT_HEX_BYTE_PATTERN = /^[0-9a-f]{2}$/;
-const SECRET_KEY_PATTERN = /secret|token|password|passwd|authorization|cookie|bearer|jwt|auth(?!z|ority|orized)|api[-_]?key|credential|private[-_]?key/i;
+const SECRET_KEY_PATTERN = /secret|token|password|passwd|authorization|cookie|bearer|jwt|auth|api[-_]?key|credential|private[-_]?key/i;
+// Finite metadata keys that legitimately contain `auth`.
+const SECRET_KEY_ALLOWLIST: ReadonlySet<string> = new Set([
+  'contextbrokerauthorityactions',
+  'harnessauthorized',
+  'harnessauthzmode',
+]);
 const TRACE_CONTEXT_ID_FIELDS = [
   'projectId',
   'workspaceId',
@@ -307,7 +313,7 @@ export function sanitizeTraceAttributes(
     if (key.length === 0 || key !== key.trim()
       || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH || containsControlCharacters(key)) continue;
     const normalizedKey = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (SECRET_KEY_PATTERN.test(normalizedKey)) continue;
+    if (SECRET_KEY_PATTERN.test(normalizedKey) && !SECRET_KEY_ALLOWLIST.has(normalizedKey)) continue;
     if (isRawContentKey(key, normalizedKey)) continue;
     const value = attributes[key];
     if (typeof value === 'string') {

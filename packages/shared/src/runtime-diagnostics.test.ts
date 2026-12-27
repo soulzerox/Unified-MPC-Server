@@ -147,7 +147,7 @@ describe('MCP runtime diagnostics snapshot', () => {
       ...validSnapshot,
       recentTraces: [{ ...validTrace, attributes }],
     });
-    for (const key of ['auth', 'auth.header', 'AuthHeader', 'cookie', 'set-cookie', 'bearer', 'jwt', 'oauth.client']) {
+    for (const key of ['auth', 'auth.header', 'AuthHeader', 'authz', 'authz.header', 'authz.value', 'x-authz', 'cookie', 'set-cookie', 'bearer', 'jwt', 'oauth.client']) {
       expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
     }
     expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({

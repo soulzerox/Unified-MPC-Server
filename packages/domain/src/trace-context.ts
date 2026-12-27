@@ -79,9 +79,12 @@ const TRACE_CONTEXT_ID_FIELDS = [
 const RAW_CONTENT_KEYS: ReadonlySet<string> = new Set([
   'content', 'text', 'prompt', 'transcript', 'body', 'raw', 'source', 'message', 'output',
 ]);
-// Flattened suffix checks intentionally reject obscured affixes like
-// `r.e.s.p.o.n.s.e.b.o.d.y`; keep common English words that merely end with a
-// raw-content word (`context`, `somebody`, `draw`) as benign metadata.
+// Finite metadata keys that legitimately end in a raw-content word.
+const RAW_CONTENT_KEY_ALLOWLIST: ReadonlySet<string> = new Set([
+  'diagnosticssource',
+  'discoverycontractsource',
+  'gittestinsighttestsource',
+]);
 const RAW_CONTENT_SUFFIX_LOOKALIKES: ReadonlySet<string> = new Set([
   'context', 'pretext', 'subtext', 'discontent',
   'somebody', 'anybody', 'everybody', 'nobody',
@@ -89,6 +92,7 @@ const RAW_CONTENT_SUFFIX_LOOKALIKES: ReadonlySet<string> = new Set([
 ]);
 
 function isRawContentKey(key: string, normalizedKey: string): boolean {
+  if (RAW_CONTENT_KEY_ALLOWLIST.has(normalizedKey)) return false;
   if (RAW_CONTENT_KEYS.has(normalizedKey)) return true;
   const tokens = key
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
@@ -96,7 +100,7 @@ function isRawContentKey(key: string, normalizedKey: string): boolean {
     .split(/[^a-z0-9]+/)
     .filter((token) => token.length > 0);
   const lastToken = tokens[tokens.length - 1];
-  if (lastToken !== undefined && lastToken !== 'source' && RAW_CONTENT_KEYS.has(lastToken)) return true;
+  if (lastToken !== undefined && RAW_CONTENT_KEYS.has(lastToken)) return true;
   if (tokens.some((token, index) => token === 'source' && tokens[index + 1] === 'code')) return true;
   // Reject `sourcecode` with obscured separators unless it is `resource.code`
   // (`resourcecode` contains `sourcecode` starting at its third character).
@@ -105,10 +109,10 @@ function isRawContentKey(key: string, normalizedKey: string): boolean {
   const isSuffixLookalike = RAW_CONTENT_SUFFIX_LOOKALIKES.has(normalizedKey)
     || normalizedKey.endsWith('context');
   // Reject affixed raw-content words with obscured or missing separators
-  // (`r.e.s.p.o.n.s.e.b.o.d.y`, `responsebody`) while preserving `*Source`.
+  // (`r.e.s.p.o.n.s.e.b.o.d.y`, `responsebody`, `foosource`).
   if (!isSuffixLookalike) {
     for (const rawKey of RAW_CONTENT_KEYS) {
-      if (rawKey !== 'source' && normalizedKey.length > rawKey.length && normalizedKey.endsWith(rawKey)) return true;
+      if (normalizedKey.length > rawKey.length && normalizedKey.endsWith(rawKey)) return true;
     }
   }
   // Reject raw-content words concatenated without separators (rawcontent).

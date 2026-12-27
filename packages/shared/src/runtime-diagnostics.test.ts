@@ -179,6 +179,11 @@ describe('MCP runtime diagnostics snapshot', () => {
       'store.sourcecode',
       'resourcecode.extra',
       's.o.u.r.c.e.c.o.d.e',
+      'source',
+      'my.source',
+      'input_source',
+      'mySource',
+      'foosource',
     ]) {
       expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
     }
@@ -193,6 +198,8 @@ describe('MCP runtime diagnostics snapshot', () => {
       'extensions.contentPresent': true,
       'extensions.sourceDigestPresent': true,
       'discovery.contractSource': 'upgrade-tool-contracts',
+      'diagnostics.source': 'activity-tracker',
+      'gitTestInsight.testSource': 'workspace-index',
       'diagnostics.rawContextBytes': 4,
       'compound.rawToolsRemainAvailable': true,
       context: 'span context',

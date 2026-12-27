@@ -6188,3 +6188,82 @@ export function recordProjectOperationTrace(options: RecordProjectOperationTrace
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const OPS_OPERATION_TOOLS = new Map<string, string>([
+  ['self_heal_plan', 'self_heal_plan'],
+  ['self_heal_apply', 'self_heal_apply'],
+  ['event_watch', 'event_watch'],
+  ['crash_trace', 'crash_trace'],
+  ['sandbox_exec', 'sandbox_exec'],
+]);
+
+const OPS_STATUSES = new Set(['ready', 'optional', 'needs_setup', 'disabled', 'unsupported']);
+const OPS_EVENT_MODES = new Set(['query', 'crashes']);
+
+function addOpsResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'ops.status', result.status, OPS_STATUSES);
+  putAllowedEnum(attributes, 'ops.mode', result.mode, OPS_EVENT_MODES);
+  putBoolean(attributes, 'ops.available', result.available);
+  putBoolean(attributes, 'ops.ready', result.ready);
+  putBoolean(attributes, 'ops.executed', result.executed);
+  putBoolean(attributes, 'ops.applied', result.applied);
+  putBoolean(attributes, 'ops.dryRun', result.dryRun);
+  putBoolean(attributes, 'ops.local', result.local);
+  putBoolean(attributes, 'ops.mutationRequired', result.mutationRequired);
+  putBoolean(attributes, 'ops.automaticDestructiveRetry', result.automaticDestructiveRetry);
+  putArrayCount(attributes, 'ops.fixCount', result.safeReversibleFixes);
+  putArrayCount(attributes, 'ops.selectedFixCount', result.selected);
+  putArrayCount(attributes, 'ops.appliedCount', result.applied);
+  putArrayCount(attributes, 'ops.eventCount', result.events);
+  putArrayCount(attributes, 'ops.requirementCount', result.requirements);
+}
+
+/**
+ * Bounded recovery and host-event operation trace observation (#136).
+ *
+ * Covers `self_heal_plan`, `self_heal_apply`, `event_watch`, `crash_trace`
+ * and `sandbox_exec`. Records only allowlisted operation names, outcomes,
+ * closed status/mode enums, booleans and scalar counts. Plan ids, fix args and
+ * descriptions, log/provider names, event messages, backend commands, reasons,
+ * workspace identifiers and error text never enter trace attributes. Projection
+ * failures are swallowed so tracing never blocks recovery or diagnostics.
+ */
+export interface RecordOpsOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordOpsOperationTrace(options: RecordOpsOperationTraceOptions): void {
+  const operation = OPS_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'ops.observation': 'tool_operation',
+    'ops.tool': options.toolName,
+    'ops.operation': operation,
+    'ops.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'ops.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'ops.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addOpsResultAttributes(attributes, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

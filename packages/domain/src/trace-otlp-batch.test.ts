@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BoundedTraceBuffer, type TraceBufferEntry } from './trace-buffer.js';
 import { formatOtlpBatch } from './trace-otlp-batch.js';
-import type { TraceContext } from './trace-context.js';
+import { MAX_TRACE_ATTRIBUTES, type TraceContext } from './trace-context.js';
 
 const TRACE_ID = 'a'.repeat(32);
 const SPAN_ID = 'b'.repeat(16);
@@ -107,6 +107,35 @@ describe('formatOtlpBatch (#136 OTLP batch)', () => {
     expect(forged.payload.resourceSpans[0]!.scopeSpans[0]!.spans[0]!.attributes).toEqual([
       { key: 'keep', value: { stringValue: 'yes' } },
     ]);
+  });
+
+  it('caps total span attributes while always keeping identity attributes', () => {
+    const attributes: Record<string, string> = {};
+    for (let i = 0; i < MAX_TRACE_ATTRIBUTES + 10; i += 1) {
+      attributes[`k${String(i).padStart(3, '0')}`] = 'v';
+    }
+    const result = formatOtlpBatch([{
+      context: {
+        traceId: TRACE_ID,
+        spanId: SPAN_ID,
+        workspaceId: 'ws-1',
+        goalId: 'goal-1',
+        capabilityId: 'cap-1',
+      },
+      timestampMs: 0,
+      attributes,
+    }]);
+    const attrs = result.payload.resourceSpans[0]!.scopeSpans[0]!.spans[0]!.attributes;
+    expect(attrs).toHaveLength(MAX_TRACE_ATTRIBUTES);
+    expect(attrs.filter((a) => a.key.startsWith('unified.')).map((a) => a.key)).toEqual([
+      'unified.capability_id',
+      'unified.goal_id',
+      'unified.workspace_id',
+    ]);
+    const userKeys = attrs.filter((a) => !a.key.startsWith('unified.')).map((a) => a.key);
+    expect(userKeys).toHaveLength(MAX_TRACE_ATTRIBUTES - 3);
+    expect(userKeys[0]).toBe('k000');
+    expect(userKeys.at(-1)).toBe(`k${String(MAX_TRACE_ATTRIBUTES - 4).padStart(3, '0')}`);
   });
 
   it('bounds long identity refs to the attribute value cap', () => {

@@ -1,9 +1,10 @@
 import type { TraceBufferEntry } from './trace-buffer.js';
 import {
   MAX_TRACE_ATTRIBUTE_VALUE_LENGTH,
+  boundTraceContextFields,
   sanitizeTraceAttributes,
-  validateTraceContext,
   type TraceAttributeValue,
+  type TraceContext,
 } from './trace-context.js';
 
 /**
@@ -29,7 +30,7 @@ import {
  *   identity refs ride as `unified.*` span attributes and own that
  *   namespace (user `unified.*` attributes are dropped outright, so
  *   they cannot shadow, duplicate, or forge identity refs),
- *   truncated to the same 256-char bound. Safe integers
+ *   trimmed and bounded to the same 256-char cap before export. Safe integers
  *   render as OTLP `intValue` strings; other finite numbers as
  *   `doubleValue`. Timestamps convert ms→ns exactly (fractional ms
  *   preserved) and refuse values beyond the OTLP fixed64 range.
@@ -104,7 +105,7 @@ export function formatOtlpBatch(
       || (entry.context.parentSpanId !== undefined && typeof entry.context.parentSpanId !== 'string')) {
       throw new TypeError('traceId/spanId/parentSpanId must be strings');
     }
-    const context = validateTraceContext(entry.context);
+    const context = boundTraceContextFields(entry.context);
     if (typeof entry.timestampMs !== 'number' || !Number.isFinite(entry.timestampMs) || entry.timestampMs < 0) {
       throw new RangeError('timestampMs must be a finite non-negative number');
     }
@@ -164,7 +165,7 @@ function toOtlpValue(value: TraceAttributeValue): OtlpAttributeValue {
   return Number.isSafeInteger(value) ? { intValue: String(value) } : { doubleValue: value };
 }
 
-function identityAttributes(context: ReturnType<typeof validateTraceContext>): Array<readonly [string, OtlpAttributeValue]> {
+function identityAttributes(context: TraceContext): Array<readonly [string, OtlpAttributeValue]> {
   const out: Array<readonly [string, OtlpAttributeValue]> = [];
   const add = (key: string, value: string | undefined): void => {
     if (value !== undefined) out.push([key, { stringValue: value.slice(0, MAX_TRACE_ATTRIBUTE_VALUE_LENGTH) }]);

@@ -116,6 +116,18 @@ describe('formatOtlpBatch (#136 OTLP batch)', () => {
     expect(attr).toEqual({ key: 'unified.workspace_id', value: { stringValue: 'w'.repeat(256) } });
   });
 
+  it('trims padded identity refs before bounding so export keeps the real value', () => {
+    const result = formatOtlpBatch([entry({
+      workspaceId: `${' '.repeat(300)}ws-1${' '.repeat(300)}`,
+      goalId: `${'g'.repeat(300)}  `,
+    })]);
+    const attrs = result.payload.resourceSpans[0]!.scopeSpans[0]!.spans[0]!.attributes;
+    expect(attrs.find((a) => a.key === 'unified.workspace_id'))
+      .toEqual({ key: 'unified.workspace_id', value: { stringValue: 'ws-1' } });
+    expect(attrs.find((a) => a.key === 'unified.goal_id'))
+      .toEqual({ key: 'unified.goal_id', value: { stringValue: 'g'.repeat(256) } });
+  });
+
   it('refuses malformed batches at the runtime boundary', () => {
     expect(() => formatOtlpBatch('nope' as never)).toThrow();
     expect(() => formatOtlpBatch([entry()], { maxSpans: 0 })).toThrow();

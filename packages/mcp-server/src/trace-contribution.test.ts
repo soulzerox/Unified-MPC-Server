@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordGitTestInsightOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordGitTestInsightOperationTrace, recordBrowserContextOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -15283,5 +15283,233 @@ describe('git and test insight tool trace observations (#136)', () => {
       'gitTestInsight.status': 'ready',
       'gitTestInsight.processHistoryCount': 0,
     });
+  });
+});
+
+describe('browser context tool trace observations (#136)', () => {
+  it('records bounded browser context traces and swallows malformed shapes and leaks', () => {
+    const traceProjection = projection(32);
+    const raw = {
+      selector: 'RAW_BROWSER_SELECTOR_SHOULD_NOT_LEAK',
+      tabId: 'RAW_BROWSER_TAB_SHOULD_NOT_LEAK',
+      body: 'RAW_BROWSER_BODY_SHOULD_NOT_LEAK',
+      form: 'RAW_BROWSER_FORM_SHOULD_NOT_LEAK',
+      screenshot: 'RAW_BROWSER_SCREENSHOT_SHOULD_NOT_LEAK',
+      diagnostic: 'RAW_BROWSER_DIAGNOSTIC_SHOULD_NOT_LEAK',
+      stream: 'RAW_BROWSER_STREAM_SHOULD_NOT_LEAK',
+      requirement: 'RAW_BROWSER_REQUIREMENT_SHOULD_NOT_LEAK',
+      status: 'RAW_BROWSER_STATUS_SHOULD_NOT_LEAK',
+      boolean: 'RAW_BROWSER_BOOLEAN_SHOULD_NOT_LEAK',
+      readiness: 'RAW_BROWSER_READINESS_SHOULD_NOT_LEAK',
+    };
+    const tools = [
+      'inspect_web_app',
+      'debug_ui',
+      'capture_ui_state',
+      'form_context',
+      'network_context',
+      'console_context',
+      'browser_debug_context',
+    ] as const;
+    const record = (overrides: Partial<Parameters<typeof recordBrowserContextOperationTrace>[0]>): void => {
+      recordBrowserContextOperationTrace({
+        projection: traceProjection,
+        toolName: 'inspect_web_app',
+        traceContext: { traceId: TRACE_ID },
+        callId: 'browser-default',
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 1,
+        result: {},
+        ...overrides,
+      });
+    };
+
+    for (const toolName of tools) {
+      record({
+        callId: `success-${toolName}`,
+        toolName,
+        durationMs: 2,
+        result: {
+          tool: toolName,
+          selector: raw.selector,
+          status: 'ready',
+          available: true,
+          ready: true,
+          executed: true,
+          requirements: [],
+          backendStatus: { ready: true },
+          tabs: [{ tabId: raw.tabId, url: raw.selector }],
+          body: raw.body,
+          form: { selector: raw.form },
+          diagnostics: [raw.diagnostic],
+          screenshot: { path: raw.screenshot },
+          unavailableStreams: [raw.stream, raw.stream],
+        },
+      });
+    }
+    record({
+      callId: 'unavailable-network-context',
+      toolName: 'network_context',
+      result: {
+        tool: 'network_context',
+        status: 'needs_setup',
+        available: false,
+        ready: false,
+        executed: false,
+        requirements: [raw.requirement],
+      },
+    });
+    record({
+      callId: 'runtime-not-ready',
+      toolName: 'form_context',
+      result: {
+        tool: 'form_context',
+        status: 'needs_setup',
+        readinessReason: 'runtime_not_ready',
+        available: true,
+        ready: false,
+        executed: false,
+        requirements: [raw.requirement],
+        runtimeStatus: { ready: false, tabId: raw.tabId },
+      },
+    });
+    record({
+      callId: 'malformed',
+      result: {
+        status: raw.status,
+        available: raw.boolean,
+        ready: raw.boolean,
+        executed: raw.boolean,
+        requirements: raw.requirement,
+        readinessReason: raw.readiness,
+        backendStatus: raw.body,
+        tabs: raw.tabId,
+        body: raw.body,
+        form: raw.form,
+        diagnostics: raw.diagnostic,
+        screenshot: raw.screenshot,
+        unavailableStreams: raw.stream,
+      },
+    });
+    record({
+      callId: 'error',
+      toolName: 'capture_ui_state',
+      isError: true,
+      resultCode: 'CDP_ERROR',
+      durationMs: 6,
+      result: {
+        tool: 'capture_ui_state',
+        screenshot: raw.screenshot,
+        body: raw.body,
+      },
+    });
+    record({ callId: 'unrelated-tool', toolName: 'workspace_context', result: { body: raw.body } });
+    record({ callId: 'invalid-context', traceContext: undefined });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(11);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+    for (const toolName of tools) {
+      expect(attributesFor(`success-${toolName}`)).toMatchObject({
+        'browserContext.observation': 'tool_operation',
+        'browserContext.tool': toolName,
+        'browserContext.operation': toolName,
+        'browserContext.outcome': 'ok',
+        'browserContext.durationMs': 2,
+        'browserContext.status': 'ready',
+        'browserContext.available': true,
+        'browserContext.ready': true,
+        'browserContext.executed': true,
+        'browserContext.backendStatusPresent': true,
+        'browserContext.tabsPresent': true,
+        'browserContext.tabCount': 1,
+        'browserContext.bodyPresent': true,
+        'browserContext.formPresent': true,
+        'browserContext.diagnosticCount': 1,
+        'browserContext.screenshotPresent': true,
+        'browserContext.unavailableStreamCount': 2,
+      });
+    }
+    expect(attributesFor('unavailable-network-context')).toMatchObject({
+      'browserContext.operation': 'network_context',
+      'browserContext.status': 'needs_setup',
+      'browserContext.available': false,
+      'browserContext.ready': false,
+      'browserContext.executed': false,
+      'browserContext.requirementCount': 1,
+    });
+    expect(attributesFor('runtime-not-ready')).toMatchObject({
+      'browserContext.operation': 'form_context',
+      'browserContext.status': 'needs_setup',
+      'browserContext.readinessReason': 'runtime_not_ready',
+      'browserContext.available': true,
+      'browserContext.ready': false,
+      'browserContext.executed': false,
+      'browserContext.requirementCount': 1,
+    });
+    const malformed = attributesFor('malformed');
+    expect(malformed).toMatchObject({
+      'browserContext.observation': 'tool_operation',
+      'browserContext.tool': 'inspect_web_app',
+      'browserContext.operation': 'inspect_web_app',
+      'browserContext.outcome': 'ok',
+    });
+    expect(malformed).not.toHaveProperty('browserContext.status');
+    expect(malformed).not.toHaveProperty('browserContext.readinessReason');
+    expect(malformed).not.toHaveProperty('browserContext.tabCount');
+    expect(attributesFor('error')).toMatchObject({
+      'browserContext.tool': 'capture_ui_state',
+      'browserContext.outcome': 'error',
+      'browserContext.resultCode': 'CDP_ERROR',
+      'browserContext.durationMs': 6,
+    });
+    expect(attributesFor('error')).not.toHaveProperty('browserContext.screenshotPresent');
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of Object.values(raw)) expect(serialized).not.toContain(sentinel);
+
+    expect(() => record({
+      callId: 'broken-projection',
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+    })).not.toThrow();
+  });
+
+  it('records bounded browser context traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'browser-trace-test', clientName: 'browser-trace-test' };
+    const services = createRuntimeSuccessServices([]) as unknown as McpApplicationServices;
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const network = await registry.invoke('network_context', {}, traceContext);
+    const consoleContext = await registry.invoke('console_context', {}, traceContext);
+    expect(network.isError).not.toBe(true);
+    expect(consoleContext.isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['browserContext.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(2);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['browserContext.tool'] === tool)?.attributes;
+    for (const tool of ['network_context', 'console_context']) {
+      expect(attributesFor(tool)).toMatchObject({
+        'browserContext.operation': tool,
+        'browserContext.outcome': 'ok',
+        'browserContext.status': 'needs_setup',
+        'browserContext.available': false,
+        'browserContext.ready': false,
+        'browserContext.executed': false,
+        'browserContext.requirementCount': 1,
+      });
+    }
   });
 });

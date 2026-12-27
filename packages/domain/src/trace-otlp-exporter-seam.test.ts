@@ -96,6 +96,7 @@ describe('OTLP exporter seam (#136 phase 4)', () => {
     expect(exportBatch(asEntries(null)).status).toBe('failed');
     expect(exportBatch(asEntries([null])).status).toBe('failed');
     expect(exportBatch([entry({ timestampMs: -5 })]).status).toBe('failed');
+    expect(exportBatch([entry({ attributes: ['x'] as never })]).status).toBe('failed');
     expect(exportBatch([entry()], { maxSpans: 0 }).status).toBe('failed');
     expect(exportBatch([entry()], { maxSpans: 1e21 }).status).toBe('failed');
     expect(calls).toHaveLength(0);

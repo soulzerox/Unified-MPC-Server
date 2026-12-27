@@ -229,11 +229,16 @@ export type TraceAttributeValue = string | number | boolean;
  * keys are dropped outright, empty or over-long keys are dropped (so a huge
  * key cannot blow the ring's memory bound), only finite scalars survive,
  * strings are truncated, and at most `MAX_TRACE_ATTRIBUTES` entries (in
- * sorted-key order, so the result is deterministic) are kept.
+ * sorted-key order, so the result is deterministic) are kept. Non-record
+ * inputs (arrays, primitives, null) are rejected instead of being coerced
+ * into numeric/index keys.
  */
 export function sanitizeTraceAttributes(
   attributes: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, TraceAttributeValue>> {
+  if (attributes === null || typeof attributes !== 'object' || Array.isArray(attributes)) {
+    throw new TypeError('trace attributes must be an object record');
+  }
   const clean: Record<string, TraceAttributeValue> = {};
   for (const key of Object.keys(attributes).sort()) {
     if (Object.keys(clean).length >= MAX_TRACE_ATTRIBUTES) break;

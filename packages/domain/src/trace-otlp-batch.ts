@@ -119,7 +119,7 @@ export function formatOtlpBatch(
     }
     const nano = toUnixNano(entry.timestampMs);
     const byKey = new Map<string, OtlpAttribute>();
-    for (const [key, value] of Object.entries(sanitizeTraceAttributes(entry.attributes ?? {}))) {
+    for (const [key, value] of Object.entries(sanitizeTraceAttributes(entry.attributes === undefined ? {} : entry.attributes))) {
       // unified.* is reserved for context identity: forged user keys drop
       // even when the matching context field is undefined.
       if (key.toLowerCase().startsWith('unified.')) continue;

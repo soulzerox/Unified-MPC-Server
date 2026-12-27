@@ -4,7 +4,7 @@ import {
   MAX_TRACE_BUFFER_CAPACITY,
   type TraceBufferEntry,
 } from './trace-buffer.js';
-import { formatTraceparent, parseTraceparent, type TraceContext } from './trace-context.js';
+import { formatTraceparent, parseTraceparent, sanitizeTraceAttributes, type TraceContext } from './trace-context.js';
 
 const TRACE_ID = 'a'.repeat(32);
 const TRACE_ID_2 = 'b'.repeat(32);
@@ -100,6 +100,19 @@ describe('BoundedTraceBuffer (#136 trace buffer)', () => {
     expect(() => buffer.append(entry(TRACE_ID, -1))).toThrow();
     expect(() => buffer.append(entry(TRACE_ID, Number.NaN))).toThrow();
     expect(() => buffer.prune(-1)).toThrow();
+    expect(buffer.size).toBe(0);
+  });
+
+  it('rejects non-record attributes instead of coercing index keys', () => {
+    const buffer = new BoundedTraceBuffer({ capacity: 2 });
+    for (const bad of [[], ['x'], 'raw', 42, null]) {
+      expect(() => sanitizeTraceAttributes(bad as never)).toThrow(TypeError);
+      expect(() => buffer.append({
+        context: { traceId: TRACE_ID },
+        timestampMs: 1,
+        attributes: bad as never,
+      })).toThrow(TypeError);
+    }
     expect(buffer.size).toBe(0);
   });
 

@@ -61,7 +61,12 @@ export interface McpRuntimeDiagnosticsSnapshot {
 export const MAX_RUNTIME_DIAGNOSTICS_TRACE_ENTRIES = 50;
 const MAX_TRACE_CONTEXT_FIELD_LENGTH = 256;
 const MAX_TRACE_ATTRIBUTE_ENTRIES = 32;
+const MAX_TRACE_ATTRIBUTE_KEY_LENGTH = 128;
 const MAX_TRACE_ATTRIBUTE_VALUE_LENGTH = 256;
+const SECRET_TRACE_ATTRIBUTE_KEY_PATTERN = /secret|token|password|passwd|authorization|api[-_]?key|credential|private[-_]?key/i;
+const RAW_CONTENT_TRACE_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
+  'content', 'text', 'prompt', 'transcript', 'body', 'raw', 'source', 'message', 'output',
+]);
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
 const TRACE_CONTEXT_ID_FIELDS = [
@@ -132,11 +137,17 @@ function isRuntimeTraceEntry(value: unknown): value is McpRuntimeTraceEntry {
   if (!isRecord(value.attributes)) return false;
   const entries = Object.entries(value.attributes);
   if (entries.length > MAX_TRACE_ATTRIBUTE_ENTRIES) return false;
-  return entries.every(([key, attribute]) => key.length > 0
-    && key.length <= MAX_TRACE_ATTRIBUTE_VALUE_LENGTH
+  return entries.every(([key, attribute]) => isTraceAttributeKey(key)
     && (typeof attribute === 'string'
       ? attribute.length <= MAX_TRACE_ATTRIBUTE_VALUE_LENGTH
       : typeof attribute === 'boolean' || (typeof attribute === 'number' && Number.isFinite(attribute))));
+}
+
+function isTraceAttributeKey(key: string): boolean {
+  return key.length > 0
+    && key.length <= MAX_TRACE_ATTRIBUTE_KEY_LENGTH
+    && !SECRET_TRACE_ATTRIBUTE_KEY_PATTERN.test(key)
+    && !RAW_CONTENT_TRACE_ATTRIBUTE_KEYS.has(key.toLowerCase());
 }
 
 function isTraceIdValue(value: unknown): value is string {

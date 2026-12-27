@@ -579,11 +579,12 @@ export function renderDashboardViewsHtml(): string {
               <th>Time</th>
               <th>Trace ID</th>
               <th>Span ID</th>
+              <th>Context</th>
               <th>Attributes</th>
             </tr>
           </thead>
           <tbody id="runtime-traces-body">
-            <tr><td colspan="4" style="color: var(--text-muted); text-align: center;">Loading local trace projection...</td></tr>
+            <tr><td colspan="5" style="color: var(--text-muted); text-align: center;">Loading local trace projection...</td></tr>
           </tbody>
         </table>
       </div>

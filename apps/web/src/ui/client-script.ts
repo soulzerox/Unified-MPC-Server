@@ -42,7 +42,39 @@ export interface RuntimeTraceRow {
   readonly time: string;
   readonly traceId: string;
   readonly spanId: string;
+  readonly context: string;
   readonly attributes: string;
+}
+
+export function formatRuntimeTraceContext(context: unknown): string {
+  if (!context || typeof context !== 'object' || Array.isArray(context)) return '—';
+  const record = context as Record<string, unknown>;
+  const parts: string[] = [];
+  for (const key of [
+    'parentSpanId',
+    'projectId',
+    'workspaceId',
+    'goalId',
+    'executionId',
+    'taskId',
+    'toolCallId',
+    'capabilityId',
+    'workerId',
+    'sourceSnapshotId',
+    'evidenceId',
+  ]) {
+    const value = record[key];
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (trimmed.length === 0) continue;
+    parts.push(key + '=' + trimmed.slice(0, 256));
+  }
+  const generation = record.executionGeneration;
+  if (typeof generation === 'number' && Number.isSafeInteger(generation) && generation >= 0) {
+    parts.push('executionGeneration=' + String(generation));
+  }
+  const summary = parts.join(' · ');
+  return summary.length > 300 ? summary.slice(0, 300) + '…' : (summary || '—');
 }
 
 export function formatRuntimeTraceRows(traces: unknown): readonly RuntimeTraceRow[] | null {
@@ -67,6 +99,7 @@ export function formatRuntimeTraceRows(traces: unknown): readonly RuntimeTraceRo
       time: timestamp,
       traceId: typeof context.traceId === 'string' ? context.traceId : '—',
       spanId: typeof context.spanId === 'string' ? context.spanId : '—',
+      context: formatRuntimeTraceContext(context),
       attributes: attributeSummary.length > 300 ? attributeSummary.slice(0, 300) + '…' : (attributeSummary || '—'),
     });
   }
@@ -77,6 +110,7 @@ export function getClientScriptJs(): string {
   return `
     const transitionBackendConnectionState = ${transitionBackendConnectionState.toString()};
     const formatStructuralSkippedSuffix = ${formatStructuralSkippedSuffix.toString()};
+    const formatRuntimeTraceContext = ${formatRuntimeTraceContext.toString()};
     const formatRuntimeTraceRows = ${formatRuntimeTraceRows.toString()};
     (function () {
       let activeTab = 'dashboard';
@@ -179,11 +213,11 @@ export function getClientScriptJs(): string {
         if (!body) return;
         const rows = formatRuntimeTraceRows(traces);
         if (rows === null) {
-          body.replaceChildren(emptyRow(4, 'Local trace projection unavailable'));
+          body.replaceChildren(emptyRow(5, 'Local trace projection unavailable'));
           return;
         }
         if (rows.length === 0) {
-          body.replaceChildren(emptyRow(4, 'No trace entries buffered'));
+          body.replaceChildren(emptyRow(5, 'No trace entries buffered'));
           return;
         }
         const fragment = document.createDocumentFragment();
@@ -192,6 +226,7 @@ export function getClientScriptJs(): string {
           addCell(row, item.time, 'mono');
           addCell(row, item.traceId, 'mono');
           addCell(row, item.spanId, 'mono');
+          addCell(row, item.context, 'mono');
           addCell(row, item.attributes, 'mono');
           fragment.appendChild(row);
         }
@@ -822,7 +857,7 @@ export function getClientScriptJs(): string {
           const body = document.getElementById('runtime-retention-body');
           if (body) body.replaceChildren(emptyRow(3, 'MCP runtime diagnostics unavailable'));
           const traceBody = document.getElementById('runtime-traces-body');
-          if (traceBody) traceBody.replaceChildren(emptyRow(4, 'MCP runtime diagnostics unavailable'));
+          if (traceBody) traceBody.replaceChildren(emptyRow(5, 'MCP runtime diagnostics unavailable'));
         }
       }
 

@@ -1714,9 +1714,10 @@ function addMergeReconcileAttributes(
   result: Record<string, unknown>,
 ): void {
   putAllowedEnum(attributes, 'merge.reconcileStatus', result.status, MERGE_RECONCILIATION_STATUSES);
-  if (typeof result.reason === 'string' && MERGE_RECONCILIATION_REASONS.has(result.reason)) {
-    attributes['merge.reconcileReason'] = result.reason;
-  }
+  const resultReason = typeof result.reason === 'string' && MERGE_RECONCILIATION_REASONS.has(result.reason)
+    ? result.reason
+    : undefined;
+  if (resultReason !== undefined) attributes['merge.reconcileReason'] = resultReason;
   const record = isRecord(result.record) ? result.record : undefined;
   if (record === undefined) return;
   putBoolean(attributes, 'merge.hasReceipt', typeof record.receiptRef === 'string' || isRecord(record.receipt));
@@ -1725,7 +1726,7 @@ function addMergeReconcileAttributes(
   const decision = isRecord(record.decision) ? record.decision : undefined;
   if (decision === undefined) return;
   putAllowedEnum(attributes, 'merge.decisionStatus', decision.status, MERGE_RECONCILIATION_DECISION_STATUSES);
-  putAllowedEnum(attributes, 'merge.reconcileReason', decision.reason, MERGE_RECONCILIATION_REASONS);
+  if (resultReason === undefined) putAllowedEnum(attributes, 'merge.reconcileReason', decision.reason, MERGE_RECONCILIATION_REASONS);
   putAllowedEnum(attributes, 'merge.reconcileAction', decision.action, MERGE_RECONCILIATION_ACTIONS);
   putArrayCount(attributes, 'merge.blockers', decision.blockers);
   putAllowedEnum(attributes, 'merge.expectedMergeMethod', decision.expectedMergeMethod, MERGE_METHODS);
@@ -2159,7 +2160,7 @@ function addWorkspaceManagementResultAttributes(
     attributes['workspace.active'] = result.activeWorkspaceIds.length;
     putBoolean(attributes, 'workspace.primaryPresent', typeof result.primaryWorkspaceId === 'string' && result.primaryWorkspaceId.length > 0);
   }
-  addWorkspaceInfoAttributes(attributes, result);
+  if (operation === 'info' || operation === 'register') addWorkspaceInfoAttributes(attributes, result);
 }
 
 export function recordWorkspaceManagementOperationTrace(options: RecordWorkspaceManagementOperationTraceOptions): void {

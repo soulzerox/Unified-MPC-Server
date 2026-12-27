@@ -5663,13 +5663,24 @@ describe('bounded merge and review flow tool traces (#136)', () => {
       reason: 'receipt_store_error',
       receiptRef: 'RAW_TOP_INSPECT_RECEIPT_SHOULD_NOT_LEAK',
     });
+    record('merge_reconcile', {
+      status: 'inspect_required',
+      reason: 'reconciliation_ref_conflict',
+      record: {
+        decision: {
+          status: 'INSPECT_REQUIRED',
+          reason: 'receipt_identity_mismatch',
+          action: 'inspect_required',
+        },
+      },
+    });
     record('guarded_pr_merge', {
       error: 'RAW_ERROR_SHOULD_NOT_LEAK',
       detail: 'RAW_ERROR_DETAIL_SHOULD_NOT_LEAK',
     }, true, 'PERMISSION_DENIED');
 
     const entries = traceProjection.byTraceId(TRACE_ID);
-    expect(entries).toHaveLength(9);
+    expect(entries).toHaveLength(10);
     expect(entries.find((entry) => entry.attributes?.['merge.operation'] === 'policy_get')?.attributes).toMatchObject({
       'merge.observation': 'tool_operation',
       'merge.tool': 'merge_policy_get',
@@ -5734,6 +5745,12 @@ describe('bounded merge and review flow tool traces (#136)', () => {
     expect(entries.find((entry) => entry.attributes?.['merge.operation'] === 'reconcile' && entry.attributes?.['merge.reconcileStatus'] === 'inspect_required')?.attributes).toMatchObject({
       'merge.reconcileStatus': 'inspect_required',
       'merge.reconcileReason': 'receipt_store_error',
+    });
+    expect(entries.find((entry) => entry.attributes?.['merge.reconcileReason'] === 'reconciliation_ref_conflict')?.attributes).toMatchObject({
+      'merge.reconcileStatus': 'inspect_required',
+      'merge.reconcileReason': 'reconciliation_ref_conflict',
+      'merge.decisionStatus': 'INSPECT_REQUIRED',
+      'merge.reconcileAction': 'inspect_required',
     });
     expect(entries.find((entry) => entry.attributes?.['merge.outcome'] === 'error')?.attributes).toMatchObject({
       'merge.tool': 'guarded_pr_merge',
@@ -6578,13 +6595,19 @@ describe('bounded workspace management tool traces (#136)', () => {
       ['workspace_deactivate', 'deactivate'],
       ['workspace_set_primary', 'set_primary'],
     ] as const) {
-      expect(entries.find((entry) => entry.attributes?.['workspace.tool'] === tool)?.attributes).toMatchObject({
+      const attributes = entries.find((entry) => entry.attributes?.['workspace.tool'] === tool)?.attributes;
+      expect(attributes).toMatchObject({
         'workspace.observation': 'tool_operation',
         'workspace.operation': operation,
         'workspace.outcome': 'ok',
         'workspace.active': 2,
         'workspace.primaryPresent': true,
       });
+      expect(attributes).not.toHaveProperty('workspace.kind');
+      expect(attributes).not.toHaveProperty('workspace.goalWorkspaceKind');
+      expect(attributes).not.toHaveProperty('workspace.branchPresent');
+      expect(attributes).not.toHaveProperty('workspace.parentPresent');
+      expect(attributes).not.toHaveProperty('workspace.checkpointPresent');
     }
     for (const [tool, operation] of [
       ['workspace_info', 'info'],

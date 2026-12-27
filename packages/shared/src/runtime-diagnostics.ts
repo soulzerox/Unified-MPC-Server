@@ -177,7 +177,7 @@ function isTraceAttributeKey(key: string): boolean {
     || key !== key.trim()
     || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH
     || containsControlCharacters(key)) return false;
-  const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const normalizedKey = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
   return !SECRET_TRACE_ATTRIBUTE_KEY_PATTERN.test(normalizedKey)
     && !isRawContentTraceAttributeKey(key, normalizedKey);
 }
@@ -186,6 +186,7 @@ function isRawContentTraceAttributeKey(key: string, normalizedKey: string): bool
   if (RAW_CONTENT_TRACE_ATTRIBUTE_KEY_ALLOWLIST.has(normalizedKey)) return false;
   if (RAW_CONTENT_TRACE_ATTRIBUTE_KEYS.has(normalizedKey)) return true;
   const tokens = key
+    .normalize('NFKC')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .toLowerCase()
     .split(/[^a-z0-9]+/)

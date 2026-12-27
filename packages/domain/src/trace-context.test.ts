@@ -67,6 +67,17 @@ describe('TraceContext (#136 phase 1)', () => {
     expect(() => boundTraceContextFields({ ...root, goalId: ' ' })).toThrow();
   });
 
+  it('trims padded refs before bounding so truncation keeps non-empty invariants', () => {
+    const bounded = boundTraceContextFields({
+      ...root,
+      goalId: `${' '.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH + 10)}goal-2`,
+      taskId: `  ${'t'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH + 5)}  `,
+    });
+    expect(bounded.goalId).toBe('goal-2');
+    expect(bounded.taskId).toBe('t'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH));
+    expect(() => validateTraceContext(bounded)).not.toThrow();
+  });
+
   it('derives a child span that inherits trace/project/workspace/goal identity unchanged', () => {
     const child = deriveChildTraceContext(root, {
       spanId: 'c'.repeat(16),

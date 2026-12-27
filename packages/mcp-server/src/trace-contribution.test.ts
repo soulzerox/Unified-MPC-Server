@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordGitTestInsightOperationTrace, recordBrowserContextOperationTrace, recordVisualInsightOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordGitTestInsightOperationTrace, recordBrowserContextOperationTrace, recordVisualInsightOperationTrace, recordDocumentInsightOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -15740,6 +15740,284 @@ describe('visual insight tool trace observations (#136)', () => {
     expect(attributesFor('visual_context')).toMatchObject({
       'visualInsight.domPresent': true,
       'visualInsight.screenshotPresent': true,
+    });
+  });
+});
+
+describe('document and office tool trace observations (#136)', () => {
+  it('records bounded document insight traces and swallows malformed shapes and leaks', () => {
+    const traceProjection = projection(48);
+    const raw = {
+      workspaceId: 'RAW_DOCUMENT_WORKSPACE_SHOULD_NOT_LEAK',
+      filePath: 'RAW_DOCUMENT_PATH_SHOULD_NOT_LEAK',
+      sheet: 'RAW_DOCUMENT_SHEET_SHOULD_NOT_LEAK',
+      sample: 'RAW_DOCUMENT_SAMPLE_SHOULD_NOT_LEAK',
+      text: 'RAW_DOCUMENT_TEXT_SHOULD_NOT_LEAK',
+      preview: 'RAW_DOCUMENT_PREVIEW_SHOULD_NOT_LEAK',
+      baseline: 'RAW_DOCUMENT_BASELINE_SHOULD_NOT_LEAK',
+      actual: 'RAW_DOCUMENT_ACTUAL_SHOULD_NOT_LEAK',
+      primary: 'RAW_DOCUMENT_PRIMARY_SHOULD_NOT_LEAK',
+      mergePath: 'RAW_DOCUMENT_MERGE_SHOULD_NOT_LEAK',
+      target: 'RAW_DOCUMENT_TARGET_SHOULD_NOT_LEAK',
+      reason: 'RAW_DOCUMENT_REASON_SHOULD_NOT_LEAK',
+      requirement: 'RAW_DOCUMENT_REQUIREMENT_SHOULD_NOT_LEAK',
+      status: 'RAW_DOCUMENT_STATUS_SHOULD_NOT_LEAK',
+      boolean: 'RAW_DOCUMENT_BOOLEAN_SHOULD_NOT_LEAK',
+      provider: 'RAW_DOCUMENT_PROVIDER_SHOULD_NOT_LEAK',
+    };
+    const record = (overrides: Partial<Parameters<typeof recordDocumentInsightOperationTrace>[0]>): void => {
+      recordDocumentInsightOperationTrace({
+        projection: traceProjection,
+        toolName: 'inspect_pdf',
+        traceContext: { traceId: TRACE_ID },
+        callId: 'document-default',
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 1,
+        result: {},
+        ...overrides,
+      });
+    };
+
+    record({
+      callId: 'inspect_workbook',
+      toolName: 'inspect_workbook',
+      durationMs: 2,
+      result: { tool: 'inspect_workbook', status: 'ready', available: true, workspaceId: raw.workspaceId, file: raw.filePath, sheets: [raw.sheet, raw.sheet], sampleRange: 'A1:C8', sample: raw.sample },
+    });
+    record({
+      callId: 'compare_workbook_layout',
+      toolName: 'compare_workbook_layout',
+      durationMs: 2,
+      result: {
+        tool: 'compare_workbook_layout', status: 'ready', available: true, ready: true, executed: true,
+        workspaceId: raw.workspaceId, baseline: raw.baseline, actual: raw.actual, equal: true, sheetNamesEqual: true,
+        baselineSheets: [raw.sheet], actualSheets: [raw.sheet], sampledRange: 'A1:C8', sampledValuesEqual: true, bounded: true,
+      },
+    });
+    record({
+      callId: 'render_excel_preview',
+      toolName: 'render_excel_preview',
+      durationMs: 2,
+      result: {
+        tool: 'render_excel_preview', status: 'ready', available: true, ready: true, executed: true,
+        workspaceId: raw.workspaceId, file: raw.filePath, sheets: [raw.sheet], preview: { range: 'A1:C8', values: raw.sample }, format: 'structured_cell_preview', bounded: true,
+      },
+    });
+    record({
+      callId: 'inspect_pdf',
+      toolName: 'inspect_pdf',
+      durationMs: 2,
+      result: { tool: 'inspect_pdf', status: 'ready', available: true, workspaceId: raw.workspaceId, file: raw.filePath, pages: 3, characters: 456, preview: raw.preview },
+    });
+    record({
+      callId: 'compare_pdf_pages',
+      toolName: 'compare_pdf_pages',
+      durationMs: 2,
+      result: {
+        tool: 'compare_pdf_pages', status: 'ready', available: true, ready: true, executed: true, workspaceId: raw.workspaceId,
+        baseline: raw.baseline, actual: raw.actual, baselinePages: 3, actualPages: 4, pageCountEqual: false, previewTextEqual: false, equal: false, boundedPreviewCharacters: 4000,
+      },
+    });
+    record({
+      callId: 'office_ppt',
+      toolName: 'office_ppt',
+      durationMs: 2,
+      result: { tool: 'office_ppt', status: 'ready', available: true, app: 'powerpoint', action: 'read', file_path: raw.filePath, dryRun: false, executed: true, result: { provider: raw.provider } },
+    });
+    record({
+      callId: 'office_outlook',
+      toolName: 'office_outlook',
+      durationMs: 2,
+      result: { tool: 'office_outlook', status: 'ready', available: true, action: 'list_messages', result: { provider: raw.provider } },
+    });
+    record({
+      callId: 'pdf_extract_tables',
+      toolName: 'pdf_extract_tables',
+      durationMs: 2,
+      result: { tool: 'pdf_extract_tables', status: 'ready', available: true, workspaceId: raw.workspaceId, file: raw.filePath, mode: 'layout-text', note: raw.reason, text: raw.text, truncated: true },
+    });
+    record({
+      callId: 'docx_merge',
+      toolName: 'docx_merge',
+      durationMs: 2,
+      result: {
+        tool: 'docx_merge', status: 'ready', available: true, workspaceId: raw.workspaceId, primary: raw.primary,
+        mergePaths: [raw.mergePath, raw.mergePath], target: raw.target, mutationPolicy: raw.reason, provider: raw.provider,
+        dryRun: true, applied: false, replacementBackup: { recoveryId: raw.reason, recoveryPath: raw.target },
+      },
+    });
+    record({
+      callId: 'unavailable-pdf',
+      toolName: 'inspect_pdf',
+      result: {
+        tool: 'inspect_pdf', status: 'needs_setup', available: false, ready: false, executed: false,
+        reason: raw.reason, requirements: [raw.requirement, raw.requirement], primitiveFallbacks: ['read_file', 'search_text'],
+      },
+    });
+    record({
+      callId: 'malformed',
+      toolName: 'inspect_pdf',
+      result: {
+        status: raw.status, available: raw.boolean, ready: raw.boolean, executed: raw.boolean,
+        dryRun: raw.boolean, applied: raw.boolean, bounded: raw.boolean, truncated: raw.boolean,
+        equal: raw.boolean, requirements: raw.requirement, primitiveFallbacks: raw.requirement,
+        sheets: raw.sheet, pages: raw.status, characters: raw.status, baselinePages: raw.status, actualPages: raw.status,
+        baseline: raw.baseline, actual: raw.actual, primary: raw.primary, target: raw.target, result: raw.provider,
+      },
+    });
+    record({
+      callId: 'error',
+      toolName: 'office_ppt',
+      isError: true,
+      resultCode: 'PERMISSION_REQUIRED',
+      durationMs: 6,
+      result: { tool: 'office_ppt', file_path: raw.filePath, primary: raw.primary, mergePaths: [raw.mergePath] },
+    });
+    record({ callId: 'unrelated-tool', toolName: 'workspace_context', result: { file: raw.filePath } });
+    record({ callId: 'invalid-context', traceContext: undefined });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(12);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+    for (const callId of [
+      'inspect_workbook', 'compare_workbook_layout', 'render_excel_preview', 'inspect_pdf',
+      'compare_pdf_pages', 'office_ppt', 'office_outlook', 'pdf_extract_tables', 'docx_merge',
+    ]) {
+      expect(attributesFor(callId)).toMatchObject({
+        'documentInsight.observation': 'tool_operation',
+        'documentInsight.tool': callId,
+        'documentInsight.operation': callId,
+        'documentInsight.outcome': 'ok',
+        'documentInsight.durationMs': 2,
+        'documentInsight.status': 'ready',
+        'documentInsight.available': true,
+      });
+    }
+    expect(attributesFor('inspect_workbook')).toMatchObject({ 'documentInsight.sheetCount': 2 });
+    expect(attributesFor('compare_workbook_layout')).toMatchObject({
+      'documentInsight.ready': true,
+      'documentInsight.executed': true,
+      'documentInsight.equal': true,
+      'documentInsight.sheetNamesEqual': true,
+      'documentInsight.bounded': true,
+      'documentInsight.baselinePresent': true,
+      'documentInsight.actualPresent': true,
+    });
+    expect(attributesFor('render_excel_preview')).toMatchObject({
+      'documentInsight.ready': true,
+      'documentInsight.executed': true,
+      'documentInsight.bounded': true,
+      'documentInsight.sheetCount': 1,
+    });
+    expect(attributesFor('inspect_pdf')).toMatchObject({
+      'documentInsight.pageCount': 3,
+      'documentInsight.characterCount': 456,
+    });
+    expect(attributesFor('compare_pdf_pages')).toMatchObject({
+      'documentInsight.baselinePageCount': 3,
+      'documentInsight.actualPageCount': 4,
+      'documentInsight.pageCountEqual': false,
+      'documentInsight.previewTextEqual': false,
+      'documentInsight.equal': false,
+    });
+    expect(attributesFor('office_ppt')).toMatchObject({
+      'documentInsight.executed': true,
+      'documentInsight.dryRun': false,
+      'documentInsight.resultPresent': true,
+    });
+    expect(attributesFor('office_outlook')).toMatchObject({ 'documentInsight.resultPresent': true });
+    expect(attributesFor('pdf_extract_tables')).toMatchObject({ 'documentInsight.truncated': true });
+    expect(attributesFor('docx_merge')).toMatchObject({
+      'documentInsight.dryRun': true,
+      'documentInsight.applied': false,
+      'documentInsight.mergePathCount': 2,
+      'documentInsight.primaryPresent': true,
+      'documentInsight.targetPresent': true,
+      'documentInsight.replacementBackupPresent': true,
+    });
+    expect(attributesFor('unavailable-pdf')).toMatchObject({
+      'documentInsight.operation': 'inspect_pdf',
+      'documentInsight.status': 'needs_setup',
+      'documentInsight.available': false,
+      'documentInsight.ready': false,
+      'documentInsight.executed': false,
+      'documentInsight.requirementCount': 2,
+      'documentInsight.primitiveFallbackCount': 2,
+    });
+    const malformed = attributesFor('malformed');
+    expect(malformed).toMatchObject({
+      'documentInsight.observation': 'tool_operation',
+      'documentInsight.tool': 'inspect_pdf',
+      'documentInsight.operation': 'inspect_pdf',
+      'documentInsight.outcome': 'ok',
+    });
+    expect(malformed).not.toHaveProperty('documentInsight.status');
+    expect(malformed).not.toHaveProperty('documentInsight.available');
+    expect(malformed).not.toHaveProperty('documentInsight.equal');
+    expect(malformed).not.toHaveProperty('documentInsight.sheetCount');
+    expect(malformed).not.toHaveProperty('documentInsight.pageCount');
+    expect(malformed).not.toHaveProperty('documentInsight.requirementCount');
+    expect(attributesFor('error')).toMatchObject({
+      'documentInsight.tool': 'office_ppt',
+      'documentInsight.outcome': 'error',
+      'documentInsight.resultCode': 'PERMISSION_REQUIRED',
+      'documentInsight.durationMs': 6,
+    });
+    expect(attributesFor('error')).not.toHaveProperty('documentInsight.primaryPresent');
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of Object.values(raw)) expect(serialized).not.toContain(sentinel);
+
+    expect(() => record({
+      callId: 'broken-projection',
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+    })).not.toThrow();
+  });
+
+  it('records bounded document insight traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'document-trace-test', clientName: 'document-trace-test' };
+    const services = createRuntimeSuccessServices([]) as unknown as McpApplicationServices;
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const outlook = await registry.invoke('office_outlook', {}, traceContext);
+    const pdf = await registry.invoke('inspect_pdf', { workspaceId: WORKSPACE_ID, file_path: 'README.md' }, traceContext);
+    expect(outlook.isError).not.toBe(true);
+    expect(pdf.isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['documentInsight.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(2);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['documentInsight.tool'] === tool)?.attributes;
+    expect(attributesFor('office_outlook')).toMatchObject({
+      'documentInsight.operation': 'office_outlook',
+      'documentInsight.outcome': 'ok',
+      'documentInsight.status': 'unsupported',
+      'documentInsight.available': false,
+      'documentInsight.ready': false,
+      'documentInsight.executed': false,
+      'documentInsight.requirementCount': 2,
+    });
+    expect(attributesFor('inspect_pdf')).toMatchObject({
+      'documentInsight.operation': 'inspect_pdf',
+      'documentInsight.outcome': 'ok',
+      'documentInsight.status': 'needs_setup',
+      'documentInsight.available': false,
+      'documentInsight.ready': false,
+      'documentInsight.executed': false,
+      'documentInsight.requirementCount': 2,
+      'documentInsight.primitiveFallbackCount': 2,
     });
   });
 });

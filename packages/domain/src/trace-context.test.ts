@@ -176,6 +176,22 @@ describe('TraceContext (#136 phase 1)', () => {
     expect(clean).toEqual({ [maxKey]: 'fits', ok: true });
   });
 
+  it('drops secret-shaped and raw-content keys with punctuation separators', () => {
+    const clean = sanitizeTraceAttributes({
+      'api.key': 'secret-1',
+      'api key': 'secret-2',
+      'api/key': 'secret-3',
+      'private.key': 'secret-4',
+      'private key': 'secret-5',
+      'private:key': 'secret-6',
+      'p.r.o.m.p.t': 'hidden chain text',
+      'm.e.s.s.a.g.e': 'raw message',
+      'api.version': 'v1',
+      'private.note': 'kept',
+    });
+    expect(clean).toEqual({ 'api.version': 'v1', 'private.note': 'kept' });
+  });
+
   it('drops whitespace-padded and whitespace-only attribute keys', () => {
     const clean = sanitizeTraceAttributes({
       ' prompt ': 'hidden chain text',

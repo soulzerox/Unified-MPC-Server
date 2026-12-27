@@ -52,6 +52,9 @@ describe('TraceContext (#136 phase 1)', () => {
     expect(() => validateTraceContext({ ...root, goalId: ' ' })).toThrow();
     expect(() => validateTraceContext({ ...root, executionGeneration: -1 })).toThrow();
     expect(() => validateTraceContext({ ...root, executionGeneration: 1.5 })).toThrow();
+    expect(() => validateTraceContext({ ...root, executionGeneration: Number.MAX_SAFE_INTEGER + 1 })).toThrow();
+    expect(validateTraceContext({ ...root, executionGeneration: Number.MAX_SAFE_INTEGER }).executionGeneration)
+      .toBe(Number.MAX_SAFE_INTEGER);
   });
 
   it('bounds context identity refs without relaxing validation', () => {

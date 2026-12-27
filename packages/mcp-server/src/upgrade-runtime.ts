@@ -3497,7 +3497,7 @@ export function inspectTraceProjectionEntry(entry: unknown): McpRuntimeTraceEntr
     if (value !== undefined) projectedContext[key] = value;
   }
   const generation = context.executionGeneration;
-  if (typeof generation === 'number' && Number.isInteger(generation) && generation >= 0) {
+  if (typeof generation === 'number' && Number.isSafeInteger(generation) && generation >= 0) {
     projectedContext.executionGeneration = generation;
   }
   const attributes = isRecord(entry.attributes) ? sanitizeTraceAttributes(entry.attributes) : undefined;

@@ -104,6 +104,30 @@ describe('MCP runtime diagnostics provider', () => {
     expect(diagnostics.recentTraces?.[0]?.attributes).not.toHaveProperty('content');
   });
 
+  it('omits unsafe execution generations from recent trace projection entries', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const projection = createTraceProjection({
+      buffer: { capacity: 10 },
+      exporter: async () => ({ status: 'delivered', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+    });
+    const raw = {
+      ...projection,
+      snapshot: (): never => [
+        { context: { traceId, executionGeneration: Number.MAX_SAFE_INTEGER + 1 }, timestampMs: 1 },
+        { context: { traceId, executionGeneration: Number.MAX_SAFE_INTEGER }, timestampMs: 2 },
+      ] as never,
+    };
+    const provider = createMcpRuntimeDiagnosticsProvider({
+      services: { traceProjection: raw },
+      actor: { clientId: 'diagnostics-provider-test', clientName: 'diagnostics-provider-test' },
+    });
+
+    const diagnostics = await provider();
+    expect(diagnostics.recentTraces).toHaveLength(2);
+    expect(diagnostics.recentTraces?.[0]?.context).not.toHaveProperty('executionGeneration');
+    expect(diagnostics.recentTraces?.[1]?.context.executionGeneration).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
   it('reports recent traces unavailable when the trace projection snapshot fails', async () => {
     const projection = createTraceProjection({
       buffer: { capacity: 10 },

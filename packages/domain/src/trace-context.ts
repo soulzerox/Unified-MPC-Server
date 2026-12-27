@@ -149,8 +149,8 @@ export function validateTraceContext(context: TraceContext): TraceContext {
     }
   }
   if (context.executionGeneration !== undefined
-    && (!Number.isInteger(context.executionGeneration) || context.executionGeneration < 0)) {
-    throw new RangeError('executionGeneration must be a non-negative integer');
+    && (!Number.isSafeInteger(context.executionGeneration) || context.executionGeneration < 0)) {
+    throw new RangeError('executionGeneration must be a non-negative safe integer');
   }
   return context;
 }

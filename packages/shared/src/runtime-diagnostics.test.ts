@@ -176,6 +176,8 @@ describe('MCP runtime diagnostics snapshot', () => {
       'sourcecode',
       'my.sourcecode',
       'foosourcecode',
+      'store.sourcecode',
+      'resourcecode.extra',
       's.o.u.r.c.e.c.o.d.e',
     ]) {
       expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);

@@ -209,6 +209,8 @@ describe('TraceContext (#136 phase 1)', () => {
       sourcecode: 'function body',
       'my.sourcecode': 'prefixed source code',
       foosourcecode: 'affixed source code',
+      'store.sourcecode': 'raw source code under store',
+      'resourcecode.extra': 'affixed source code token',
       's.o.u.r.c.e.c.o.d.e': 'obscured source code',
       'resource.observation': 'admission_decision',
       'resource.code': 'RESOURCE_PRESSURE',

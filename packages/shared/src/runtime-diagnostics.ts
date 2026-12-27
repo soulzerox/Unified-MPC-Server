@@ -167,7 +167,7 @@ function isRawContentTraceAttributeKey(key: string, normalizedKey: string): bool
   if (tokens.some((token, index) => token === 'source' && tokens[index + 1] === 'code')) return true;
   // Reject `sourcecode` with obscured separators unless it is `resource.code`
   // (`resourcecode` contains `sourcecode` starting at its third character).
-  if (normalizedKey.split('sourcecode').length > normalizedKey.split('resourcecode').length) return true;
+  if (normalizedKey.includes('sourcecode') && normalizedKey !== 'resourcecode') return true;
   if (normalizedKey.length === 0) return false;
   // Reject affixed raw-content words with obscured or missing separators
   // (`r.e.s.p.o.n.s.e.b.o.d.y`, `responsebody`) while preserving `*Source`.

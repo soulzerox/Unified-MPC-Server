@@ -9064,7 +9064,7 @@ describe('bounded code intelligence tool traces (#136)', () => {
 });
 
 describe('bounded extension catalog tool traces (#136)', () => {
-  it('records bounded skill, MCP, plugin, hook and recipe catalog metrics without raw fields', () => {
+  it('records bounded skill, MCP, plugin and hook catalog metrics without raw fields', () => {
     const traceProjection = projection(256);
     const raw = 'RAW_EXTENSION_CATALOG_SENTINEL_SHOULD_NOT_LEAK';
     let callCount = 0;
@@ -9212,16 +9212,6 @@ describe('bounded extension catalog tool traces (#136)', () => {
       hooks: [{ name: raw, event: raw }, { name: raw, event: raw }],
       lifecycleEvents: [raw, raw, raw],
     });
-    record('recipe_list', {
-      recipes: [
-        { name: raw, steps: [raw], optional: false },
-        { name: raw, steps: [raw, raw], optional: true },
-      ],
-    });
-    record('recipe_catalog', {
-      recipes: [{ name: raw, steps: [raw], optional: true }],
-    });
-    record('recipe_describe', { name: raw, steps: [raw, raw, raw], optional: true });
     record('mcp_health', {
       tool: 'mcp_health',
       status: 'needs_setup',
@@ -9233,7 +9223,7 @@ describe('bounded extension catalog tool traces (#136)', () => {
 
     const entries = traceProjection.byTraceId(TRACE_ID)
       .filter((entry) => entry.attributes?.['extensions.observation'] === 'tool_operation');
-    expect(entries).toHaveLength(17);
+    expect(entries).toHaveLength(14);
     const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
       .find((entry) => entry.attributes?.['extensions.tool'] === tool)?.attributes;
 
@@ -9354,19 +9344,6 @@ describe('bounded extension catalog tool traces (#136)', () => {
       'extensions.hookCount': 2,
       'extensions.lifecycleEventCount': 3,
     });
-    expect(entries.find((entry) => entry.attributes?.['extensions.operation'] === 'recipe_list')?.attributes).toMatchObject({
-      'extensions.recipeCount': 2,
-      'extensions.optionalRecipeCount': 1,
-    });
-    expect(entries.find((entry) => entry.attributes?.['extensions.operation'] === 'recipe_catalog')?.attributes).toMatchObject({
-      'extensions.recipeCount': 1,
-      'extensions.optionalRecipeCount': 1,
-    });
-    expect(attributesFor('recipe_describe')).toMatchObject({
-      'extensions.operation': 'recipe_describe',
-      'extensions.stepCount': 3,
-      'extensions.optional': true,
-    });
     expect(entries[0]?.context).toMatchObject({
       traceId: TRACE_ID,
       parentSpanId: PARENT_SPAN_ID,
@@ -9409,6 +9386,7 @@ describe('bounded extension catalog tool traces (#136)', () => {
       canonicalPath: 'RAW_CANONICAL_PATH_SENTINEL',
     });
     record('mcp_list', { servers: 'RAW_SERVERS_SENTINEL' });
+    record('hook_list', { hooks: 'RAW_HOOKS_SENTINEL', lifecycleEvents: 'RAW_EVENTS_SENTINEL' });
     record('recipe_describe', { steps: 'RAW_STEPS_SENTINEL', optional: 'yes' });
     record('other_extension_tool', { status: 'ready' });
     record('skills_list', {
@@ -9463,8 +9441,8 @@ describe('bounded extension catalog tool traces (#136)', () => {
     });
     expect(entries[1]?.attributes?.['extensions.trustTier']).toBeUndefined();
     expect(entries[2]?.attributes?.['extensions.serverCount']).toBeUndefined();
-    expect(entries[3]?.attributes?.['extensions.stepCount']).toBeUndefined();
-    expect(entries[3]?.attributes?.['extensions.optional']).toBeUndefined();
+    expect(entries[3]?.attributes?.['extensions.hookCount']).toBeUndefined();
+    expect(entries[3]?.attributes?.['extensions.lifecycleEventCount']).toBeUndefined();
     expect(entries[4]?.attributes).toMatchObject({
       'extensions.tool': 'skills_list',
       'extensions.outcome': 'error',
@@ -9506,14 +9484,13 @@ describe('bounded extension catalog tool traces (#136)', () => {
       ['mcp_resources', { server: 'server-1' }],
       ['plugin_list', {}],
       ['hook_list', {}],
-      ['recipe_list', {}],
     ] as const) {
       expect((await registry.invoke(tool, input, traceContext)).isError, tool).not.toBe(true);
     }
 
     const entries = traceProjection.byTraceId(TRACE_ID)
       .filter((entry) => entry.attributes?.['extensions.observation'] === 'tool_operation');
-    expect(entries).toHaveLength(7);
+    expect(entries).toHaveLength(6);
     const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
       .find((entry) => entry.attributes?.['extensions.tool'] === tool)?.attributes;
     expect(attributesFor('skills_list')).toMatchObject({
@@ -9547,11 +9524,6 @@ describe('bounded extension catalog tool traces (#136)', () => {
       'extensions.enabledPluginCount': 0,
     });
     expect(attributesFor('hook_list')?.['extensions.hookCount']).toBeTypeOf('number');
-    expect(attributesFor('recipe_list')).toMatchObject({
-      'extensions.operation': 'recipe_list',
-      'extensions.recipeCount': 4,
-      'extensions.optionalRecipeCount': 1,
-    });
   });
 });
 
@@ -13714,6 +13686,10 @@ describe('deterministic planning tool traces (#136)', () => {
       'planning.networkSideEffectCount': 0,
     });
     expect(JSON.stringify(entries)).not.toContain(rawPrompt);
+    const extensionRecipeSpans = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['extensions.observation'] === 'tool_operation'
+        && ['recipe_list', 'recipe_catalog', 'recipe_describe'].includes(String(entry.attributes?.['extensions.tool'])));
+    expect(extensionRecipeSpans).toHaveLength(0);
   });
 });
 

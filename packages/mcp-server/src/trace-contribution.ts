@@ -3745,11 +3745,13 @@ export function recordCodeIntelligenceOperationTrace(options: RecordCodeIntellig
 /**
  * Bounded extension catalog discovery tool trace observation (#136).
  *
+ * Covers skills, MCP, plugin and hook catalogs. Recipe tools are owned by the
+ * planning recorder so one invocation produces one tool-operation span.
  * Records only allowlisted operation enums, booleans and scalar counts.
  * Skill names, paths, contents, server names/commands/URLs, provenance
- * fingerprints, plugin names, hook names, recipe names, queries and error text
- * never enter trace attributes. Projection failures are swallowed so tracing
- * never blocks extension work.
+ * fingerprints, plugin names, hook names, queries and error text never enter
+ * trace attributes. Projection failures are swallowed so tracing never blocks
+ * extension work.
  */
 export interface RecordExtensionCatalogOperationTraceOptions {
   readonly projection: TraceProjection;
@@ -3778,9 +3780,6 @@ const EXTENSION_CATALOG_OPERATION_TOOLS = new Map<string, string>([
   ['mcp_hub', 'mcp_hub'],
   ['plugin_list', 'plugin_list'],
   ['hook_list', 'hook_list'],
-  ['recipe_list', 'recipe_list'],
-  ['recipe_catalog', 'recipe_catalog'],
-  ['recipe_describe', 'recipe_describe'],
 ]);
 
 const EXTENSION_STATUSES = new Set(['ready', 'needs_setup', 'disabled', 'unsupported']);
@@ -3945,16 +3944,6 @@ function addExtensionCatalogResultAttributes(
   if (operation === 'hook_list') {
     putArrayCount(attributes, 'extensions.hookCount', result.hooks);
     putArrayCount(attributes, 'extensions.lifecycleEventCount', result.lifecycleEvents);
-    return;
-  }
-  if (operation === 'recipe_list' || operation === 'recipe_catalog') {
-    putArrayCount(attributes, 'extensions.recipeCount', result.recipes);
-    putNonNegativeInteger(attributes, 'extensions.optionalRecipeCount', countArrayTrue(result.recipes, 'optional'));
-    return;
-  }
-  if (operation === 'recipe_describe') {
-    putArrayCount(attributes, 'extensions.stepCount', result.steps);
-    putBoolean(attributes, 'extensions.optional', result.optional);
   }
 }
 

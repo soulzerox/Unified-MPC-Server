@@ -100,6 +100,10 @@ describe('BoundedTraceBuffer (#136 trace buffer)', () => {
     expect(() => buffer.append(entry(TRACE_ID, -1))).toThrow();
     expect(() => buffer.append(entry(TRACE_ID, Number.NaN))).toThrow();
     expect(() => buffer.prune(-1)).toThrow();
+    expect(() => buffer.append({
+      context: { traceId: TRACE_ID, spanId: 1234567890123456 as never },
+      timestampMs: 1,
+    })).toThrow(TypeError);
     expect(buffer.size).toBe(0);
   });
 
@@ -159,6 +163,9 @@ describe('W3C traceparent (#136 trace context)', () => {
       `01-${TRACE_ID}-${PARENT_ID}-01-`,
     ];
     for (const value of invalid) expect(parseTraceparent(value)).toBeUndefined();
+    for (const bad of [123, null, undefined, {}, ['00', TRACE_ID, PARENT_ID, '01']]) {
+      expect(parseTraceparent(bad as never)).toBeUndefined();
+    }
   });
 
   it('formats valid traceparent values and rejects malformed ids/flags', () => {
@@ -167,6 +174,8 @@ describe('W3C traceparent (#136 trace context)', () => {
     expect(() => formatTraceparent('short', PARENT_ID)).toThrow(TypeError);
     expect(() => formatTraceparent('0'.repeat(32), PARENT_ID)).toThrow(TypeError);
     expect(() => formatTraceparent(TRACE_ID, 'short')).toThrow(TypeError);
+    expect(() => formatTraceparent(TRACE_ID, 1234567890123456 as never)).toThrow(TypeError);
+    expect(() => formatTraceparent(TRACE_ID, PARENT_ID, 1 as never)).toThrow(TypeError);
     expect(() => formatTraceparent(TRACE_ID, PARENT_ID, 'zz')).toThrow(TypeError);
   });
 });

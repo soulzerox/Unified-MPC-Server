@@ -49,6 +49,16 @@ describe('TraceContext (#136 phase 1)', () => {
     expect(() => validateTraceContext({ ...root, traceId: 'A'.repeat(32) })).toThrow();
     expect(() => validateTraceContext({ ...root, spanId: 'b'.repeat(15) })).toThrow();
     expect(() => validateTraceContext({ ...root, spanId: '0'.repeat(16) })).toThrow();
+    for (const bad of [
+      1234567890123456,
+      0x1234567890123456n,
+      ['b'.repeat(16)],
+      { toString: (): string => 'b'.repeat(16) },
+    ]) {
+      expect(() => validateTraceContext({ ...root, spanId: bad as never })).toThrow(TypeError);
+      expect(() => validateTraceContext({ ...root, parentSpanId: bad as never })).toThrow(TypeError);
+      expect(() => boundTraceContextFields({ ...root, spanId: bad as never })).toThrow(TypeError);
+    }
     expect(() => validateTraceContext({ ...root, goalId: ' ' })).toThrow();
     expect(() => validateTraceContext({ ...root, executionGeneration: -1 })).toThrow();
     expect(() => validateTraceContext({ ...root, executionGeneration: 1.5 })).toThrow();

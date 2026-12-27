@@ -206,6 +206,7 @@ describe('MCP runtime diagnostics snapshot', () => {
       'extensions.sourceRevisionPresent': true,
       'discovery.contractSource': 'upgrade-tool-contracts',
       'diagnostics.source': 'activity-tracker',
+      'diagnostics.sourceState': 'active',
       'gitTestInsight.testSource': 'workspace-index',
       'browserContext.bodyPresent': true,
       'dispatch.mcpContentCount': 3,

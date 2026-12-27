@@ -72,7 +72,7 @@ const RAW_CONTENT_TRACE_ATTRIBUTE_KEY_ALLOWLIST: ReadonlySet<string> = new Set([
   'compoundrawtoolsremainavailable',
   'diagnosticsrawcontextbytes',
   'diagnosticssource',
-  'diagnosticsourcestate',
+  'diagnosticssourcestate',
   'discoverycontractsource',
   'discoveryoutputschemapresent',
   'dispatchmcpcontentcount',

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderDashboardHtml } from './dashboard-html.js';
-import { formatRuntimeTraceRows, transitionBackendConnectionState } from './ui/client-script.js';
+import { formatRuntimeTraceContext, formatRuntimeTraceRows, transitionBackendConnectionState } from './ui/client-script.js';
 
 describe('Dashboard HTML Reactive SPA', () => {
   it('renders complete HTML shell with Obsidian styling', () => {
@@ -315,10 +315,35 @@ describe('Dashboard HTML Reactive SPA', () => {
     expect(rows?.[0]?.attributes).toContain('tool.sequence=25');
     expect(rows?.[0]?.attributes.endsWith('…')).toBe(true);
     expect(rows?.[0]?.attributes.length).toBe(301);
+    expect(rows?.[0]?.context).toBe('—');
 
     const html = renderDashboardHtml();
+    expect(html).toContain('const formatRuntimeTraceContext =');
     expect(html).toContain('const formatRuntimeTraceRows =');
     expect(html).toContain('formatRuntimeTraceRows(traces)');
+    expect(html).toContain('<th>Context</th>');
+  });
+
+  it('formats bounded trace context references without raw payloads', () => {
+    expect(formatRuntimeTraceContext(null)).toBe('—');
+    expect(formatRuntimeTraceContext({})).toBe('—');
+    expect(formatRuntimeTraceContext({
+      traceId: 'a'.repeat(32),
+      parentSpanId: 'b'.repeat(16),
+      workspaceId: 'ws-1',
+      goalId: 'goal-1',
+      executionGeneration: 3,
+      capabilityId: 'cap-1',
+      workerId: 'worker-1',
+      rawPrompt: 'SHOULD_NOT_APPEAR',
+    })).toBe('parentSpanId=' + 'b'.repeat(16) + ' · workspaceId=ws-1 · goalId=goal-1 · capabilityId=cap-1 · workerId=worker-1 · executionGeneration=3');
+
+    const long = formatRuntimeTraceContext({
+      projectId: 'p'.repeat(300),
+      workspaceId: 'w'.repeat(300),
+    });
+    expect(long.length).toBe(301);
+    expect(long.endsWith('…')).toBe(true);
   });
 
   it('renders authoritative MCP process memory and retention diagnostics without project-health inference', () => {

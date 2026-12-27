@@ -144,11 +144,13 @@ function isRuntimeTraceEntry(value: unknown): value is McpRuntimeTraceEntry {
 }
 
 function isTraceAttributeKey(key: string): boolean {
-  return key.length > 0
-    && key.length <= MAX_TRACE_ATTRIBUTE_KEY_LENGTH
-    && !containsControlCharacters(key)
-    && !SECRET_TRACE_ATTRIBUTE_KEY_PATTERN.test(key)
-    && !RAW_CONTENT_TRACE_ATTRIBUTE_KEYS.has(key.toLowerCase());
+  if (key.length === 0
+    || key !== key.trim()
+    || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH
+    || containsControlCharacters(key)) return false;
+  const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return !SECRET_TRACE_ATTRIBUTE_KEY_PATTERN.test(normalizedKey)
+    && !RAW_CONTENT_TRACE_ATTRIBUTE_KEYS.has(normalizedKey);
 }
 
 function containsControlCharacters(value: string): boolean {

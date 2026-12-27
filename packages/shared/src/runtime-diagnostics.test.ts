@@ -154,5 +154,15 @@ describe('MCP runtime diagnostics snapshot', () => {
     expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ 'Auth.Token': 'hidden' }))).toBe(false);
     expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ content: 'raw payload' }))).toBe(false);
     expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ Output: 'raw payload' }))).toBe(false);
+    for (const key of ['api.key', 'api key', 'private.key', 'private key', 'p.r.o.m.p.t', 'm.e.s.s.a.g.e']) {
+      expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
+    }
+    for (const key of [' prompt ', 'content ', ' unified.traceId ', '   ']) {
+      expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
+    }
+    expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({
+      'api.version': 'v1',
+      'private.note': 'kept',
+    }))).toBe(true);
   });
 });

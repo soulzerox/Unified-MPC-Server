@@ -5944,3 +5944,98 @@ export function recordVisualInsightOperationTrace(options: RecordVisualInsightOp
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const DOCUMENT_INSIGHT_OPERATION_TOOLS = new Map<string, string>([
+  ['inspect_workbook', 'inspect_workbook'],
+  ['compare_workbook_layout', 'compare_workbook_layout'],
+  ['render_excel_preview', 'render_excel_preview'],
+  ['inspect_pdf', 'inspect_pdf'],
+  ['compare_pdf_pages', 'compare_pdf_pages'],
+  ['office_ppt', 'office_ppt'],
+  ['office_outlook', 'office_outlook'],
+  ['pdf_extract_tables', 'pdf_extract_tables'],
+  ['docx_merge', 'docx_merge'],
+]);
+
+const DOCUMENT_INSIGHT_STATUSES = new Set(['ready', 'optional', 'needs_setup', 'disabled', 'unsupported']);
+
+function addDocumentInsightResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'documentInsight.status', result.status, DOCUMENT_INSIGHT_STATUSES);
+  putBoolean(attributes, 'documentInsight.available', result.available);
+  putBoolean(attributes, 'documentInsight.ready', result.ready);
+  putBoolean(attributes, 'documentInsight.executed', result.executed);
+  putBoolean(attributes, 'documentInsight.dryRun', result.dryRun);
+  putBoolean(attributes, 'documentInsight.applied', result.applied);
+  putBoolean(attributes, 'documentInsight.bounded', result.bounded);
+  putBoolean(attributes, 'documentInsight.truncated', result.truncated);
+  putBoolean(attributes, 'documentInsight.equal', result.equal);
+  putBoolean(attributes, 'documentInsight.sheetNamesEqual', result.sheetNamesEqual);
+  putBoolean(attributes, 'documentInsight.pageCountEqual', result.pageCountEqual);
+  putBoolean(attributes, 'documentInsight.previewTextEqual', result.previewTextEqual);
+  putArrayCount(attributes, 'documentInsight.requirementCount', result.requirements);
+  putArrayCount(attributes, 'documentInsight.primitiveFallbackCount', result.primitiveFallbacks);
+  putArrayCount(attributes, 'documentInsight.sheetCount', result.sheets);
+  putArrayCount(attributes, 'documentInsight.mergePathCount', result.mergePaths);
+  putNonNegativeInteger(attributes, 'documentInsight.pageCount', result.pages);
+  putNonNegativeInteger(attributes, 'documentInsight.characterCount', result.characters);
+  putNonNegativeInteger(attributes, 'documentInsight.baselinePageCount', result.baselinePages);
+  putNonNegativeInteger(attributes, 'documentInsight.actualPageCount', result.actualPages);
+  if (result.baseline !== undefined) attributes['documentInsight.baselinePresent'] = result.baseline !== null;
+  if (result.actual !== undefined) attributes['documentInsight.actualPresent'] = result.actual !== null;
+  if (result.primary !== undefined) attributes['documentInsight.primaryPresent'] = result.primary !== null;
+  if (result.target !== undefined) attributes['documentInsight.targetPresent'] = result.target !== null;
+  if (result.result !== undefined) attributes['documentInsight.resultPresent'] = result.result !== null;
+  if (result.replacementBackup !== undefined) attributes['documentInsight.replacementBackupPresent'] = result.replacementBackup !== null;
+}
+
+/**
+ * Bounded document and office tool trace observation (#136).
+ *
+ * Covers `inspect_workbook`, `compare_workbook_layout`,
+ * `render_excel_preview`, `inspect_pdf`, `compare_pdf_pages`, `office_ppt`,
+ * `office_outlook`, `pdf_extract_tables` and `docx_merge`. Records only
+ * allowlisted operation names, outcomes, closed status enums, booleans and
+ * scalar counts. Workbook sheets/samples, PDF text/previews, document/job
+ * paths, provider plans, reasons, workspace identifiers and error text never
+ * enter trace attributes. Projection failures are swallowed so tracing never
+ * blocks document work.
+ */
+export interface RecordDocumentInsightOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordDocumentInsightOperationTrace(options: RecordDocumentInsightOperationTraceOptions): void {
+  const operation = DOCUMENT_INSIGHT_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'documentInsight.observation': 'tool_operation',
+    'documentInsight.tool': options.toolName,
+    'documentInsight.operation': operation,
+    'documentInsight.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'documentInsight.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'documentInsight.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addDocumentInsightResultAttributes(attributes, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

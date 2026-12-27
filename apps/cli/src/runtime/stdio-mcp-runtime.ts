@@ -394,6 +394,8 @@ export function createStdioMcpRuntime(
       traceExporter = createOtlpHttpExporter(traceOtlpEndpoint);
     } catch {
       // Optional OTLP misconfiguration must not block local runtime startup.
+      // Never echo the endpoint: it may embed credentials.
+      process.stderr.write('Unified-MPC ignored invalid UNIFIED_MPC_TRACE_OTLP_ENDPOINT; OTLP trace export disabled.\n');
     }
   }
   const traceProjection = createTraceProjection({

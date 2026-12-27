@@ -2078,8 +2078,13 @@ describe('stdio MCP runtime', () => {
       timestampMs: Date.now(),
     };
     const previous = process.env.UNIFIED_MPC_TRACE_OTLP_ENDPOINT;
+    const stderr: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+      stderr.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    }) as typeof process.stderr.write);
     try {
-      process.env.UNIFIED_MPC_TRACE_OTLP_ENDPOINT = 'not a url';
+      process.env.UNIFIED_MPC_TRACE_OTLP_ENDPOINT = 'http://user:secret@collector.invalid/v1/traces';
       const runtime = createStdioMcpRuntime(dataPath, project);
       try {
         runtime.traceProjection.record(entry);
@@ -2087,10 +2092,13 @@ describe('stdio MCP runtime', () => {
           status: 'failed',
           spanCount: 1,
         });
+        expect(stderr.join('')).toContain('Unified-MPC ignored invalid UNIFIED_MPC_TRACE_OTLP_ENDPOINT');
+        expect(stderr.join('')).not.toContain('secret');
       } finally {
         await runtime.close();
       }
     } finally {
+      stderrSpy.mockRestore();
       if (previous === undefined) delete process.env.UNIFIED_MPC_TRACE_OTLP_ENDPOINT;
       else process.env.UNIFIED_MPC_TRACE_OTLP_ENDPOINT = previous;
       db.close();

@@ -6267,3 +6267,79 @@ export function recordOpsOperationTrace(options: RecordOpsOperationTraceOptions)
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const SUPPORT_OPERATION_TOOLS = new Map<string, string>([
+  ['response_mode', 'response_mode'],
+  ['skills_import', 'skills_import'],
+  ['debug_attach', 'debug_attach'],
+  ['debug_step', 'debug_step'],
+]);
+
+const SUPPORT_STATUSES = new Set(['ready', 'optional', 'needs_setup', 'disabled', 'unsupported']);
+const SUPPORT_RESPONSE_MODES = new Set(['compact', 'normal', 'verbose', 'stream']);
+
+function addSupportResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'support.status', result.status, SUPPORT_STATUSES);
+  putAllowedEnum(attributes, 'support.mode', result.mode, SUPPORT_RESPONSE_MODES);
+  putBoolean(attributes, 'support.available', result.available);
+  putBoolean(attributes, 'support.ready', result.ready);
+  putBoolean(attributes, 'support.executed', result.executed);
+  putBoolean(attributes, 'support.imported', result.imported);
+  putBoolean(attributes, 'support.dryRun', result.dryRun);
+  putBoolean(attributes, 'support.replacedExisting', result.replacedExisting);
+  putBoolean(attributes, 'support.omittedDetailsRemainFetchable', result.omittedDetailsRemainFetchable);
+  putBoolean(attributes, 'support.continuationSupported', result.continuationSupported);
+  putArrayCount(attributes, 'support.requirementCount', result.requirements);
+}
+
+/**
+ * Bounded response, skill-import and debug-session operation trace observation
+ * (#136).
+ *
+ * Covers `response_mode`, `skills_import`, `debug_attach` and `debug_step`.
+ * Records only allowlisted operation names, outcomes, closed status/mode enums,
+ * booleans and requirement counts. Workspace identifiers, source paths, skill
+ * names/content, canonical skill ids, install target details, workspace
+ * metadata, debug adapter endpoints/connection details, reasons and error text
+ * never enter trace attributes. Projection failures are swallowed so tracing
+ * never blocks response formatting, skill imports or debug-session setup.
+ */
+export interface RecordSupportOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordSupportOperationTrace(options: RecordSupportOperationTraceOptions): void {
+  const operation = SUPPORT_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'support.observation': 'tool_operation',
+    'support.tool': options.toolName,
+    'support.operation': operation,
+    'support.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'support.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'support.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addSupportResultAttributes(attributes, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

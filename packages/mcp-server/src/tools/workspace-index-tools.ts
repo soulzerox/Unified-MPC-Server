@@ -101,6 +101,7 @@ function boundedIndexStatus(status: WorkspaceIndexStatus, requestedEntryLimit: n
       workspaceId: snapshot.workspaceId,
       rootPath: snapshot.rootPath,
       indexedAt: snapshot.indexedAt,
+      ...(snapshot.lastFullScanAt === undefined ? {} : { lastFullScanAt: snapshot.lastFullScanAt }),
       entries: snapshot.entries.slice(0, entryLimit),
     },
   };

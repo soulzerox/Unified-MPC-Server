@@ -36,6 +36,7 @@ function status(entryCount: number): WorkspaceIndexStatus {
       workspaceId: WORKSPACE,
       rootPath: '/repos/example',
       indexedAt: '2026-10-09T08:00:00.000Z',
+      lastFullScanAt: '2026-10-09T08:01:00.000Z',
       entries: Array.from({ length: entryCount }, (_, index) => entry(index)),
     },
     watcher: {
@@ -100,6 +101,7 @@ describe('workspace_index_status payload bounds', () => {
       entryCount: 950,
       entryLimit: 200,
       entriesTruncated: true,
+      snapshot: { lastFullScanAt: '2026-10-09T08:01:00.000Z' },
     });
     const snapshot = (result.value as { snapshot: { entries: unknown[] } }).snapshot;
     expect(snapshot.entries).toHaveLength(200);
@@ -178,6 +180,7 @@ describe('workspace_index_watch payload bounds', () => {
       entryLimit: 0,
       entriesTruncated: true,
       watcher: { concurrency: 4, debounceMs: 25, completedEvents: 8 },
+      snapshot: { lastFullScanAt: '2026-10-09T08:01:00.000Z' },
     });
     expect((result.value as { snapshot: { entries: unknown[] } }).snapshot.entries).toHaveLength(0);
   });

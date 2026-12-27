@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordGitTestInsightOperationTrace, recordBrowserContextOperationTrace, recordVisualInsightOperationTrace, recordDocumentInsightOperationTrace, recordDatabaseOperationTrace, recordProjectOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordGitTestInsightOperationTrace, recordBrowserContextOperationTrace, recordVisualInsightOperationTrace, recordDocumentInsightOperationTrace, recordDatabaseOperationTrace, recordProjectOperationTrace, recordOpsOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -16443,6 +16443,249 @@ describe('project profile, benchmark and regression tool trace observations (#13
     expect(attributesFor('project_profile_get')).toMatchObject({
       'project.operation': 'project_profile_get',
       'project.outcome': 'error',
+    });
+  });
+});
+
+describe('recovery and host-event operation tool traces (#136)', () => {
+  it('records bounded ops traces and swallows malformed shapes and leaks', () => {
+    const traceProjection = projection(32);
+    const raw = {
+      workspaceId: 'RAW_OPS_WORKSPACE_SHOULD_NOT_LEAK',
+      planId: 'RAW_OPS_PLAN_ID_SHOULD_NOT_LEAK',
+      fixId: 'RAW_OPS_FIX_ID_SHOULD_NOT_LEAK',
+      fixDescription: 'RAW_OPS_FIX_DESCRIPTION_SHOULD_NOT_LEAK',
+      argValue: 'RAW_OPS_ARG_SHOULD_NOT_LEAK',
+      logName: 'RAW_OPS_LOG_NAME_SHOULD_NOT_LEAK',
+      provider: 'RAW_OPS_PROVIDER_SHOULD_NOT_LEAK',
+      eventMessage: 'RAW_OPS_EVENT_MESSAGE_SHOULD_NOT_LEAK',
+      backend: 'RAW_OPS_BACKEND_SHOULD_NOT_LEAK',
+      reason: 'RAW_OPS_REASON_SHOULD_NOT_LEAK',
+      requirement: 'RAW_OPS_REQUIREMENT_SHOULD_NOT_LEAK',
+      status: 'RAW_OPS_STATUS_SHOULD_NOT_LEAK',
+      mode: 'RAW_OPS_MODE_SHOULD_NOT_LEAK',
+    };
+    const record = (overrides: Partial<Parameters<typeof recordOpsOperationTrace>[0]>): void => {
+      recordOpsOperationTrace({
+        projection: traceProjection,
+        toolName: 'self_heal_plan',
+        traceContext: { traceId: TRACE_ID },
+        callId: 'ops-default',
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 1,
+        result: {},
+        ...overrides,
+      });
+    };
+
+    record({
+      callId: 'plan-success',
+      toolName: 'self_heal_plan',
+      durationMs: 2,
+      result: {
+        tool: 'self_heal_plan', status: 'ready', available: true, applied: false,
+        planId: raw.planId, mutationRequired: true, automaticDestructiveRetry: false,
+        safeReversibleFixes: [{
+          id: raw.fixId, kind: 'reindex_workspace', tool: 'workspace_index',
+          args: { workspaceId: raw.workspaceId }, description: raw.fixDescription,
+          reversible: true, requiresConfirmation: false,
+        }],
+        auditTarget: 'recovery-plan', evidence: { index: { indexed: false } },
+      },
+    });
+    record({
+      callId: 'apply-preview',
+      toolName: 'self_heal_apply',
+      durationMs: 3,
+      result: {
+        tool: 'self_heal_apply', planId: raw.planId,
+        selected: [{ id: raw.fixId, kind: 'reindex_workspace', description: raw.fixDescription, requiresConfirmation: false }],
+        automaticDestructiveRetry: false, auditTarget: 'recovery-mutation', dryRun: true, applied: [],
+      },
+    });
+    record({
+      callId: 'apply-applied',
+      toolName: 'self_heal_apply',
+      durationMs: 4,
+      result: {
+        tool: 'self_heal_apply', planId: raw.planId,
+        selected: [{ id: raw.fixId, kind: 'reindex_workspace', description: raw.fixDescription, requiresConfirmation: false }],
+        automaticDestructiveRetry: false, auditTarget: 'recovery-mutation', dryRun: false,
+        applied: [{ id: raw.fixId, kind: 'reindex_workspace', ok: true }],
+      },
+    });
+    record({
+      callId: 'crash-success',
+      toolName: 'crash_trace',
+      durationMs: 5,
+      result: {
+        tool: 'crash_trace', status: 'ready', available: true, ready: true, local: true,
+        backend: raw.backend, mode: 'crashes', count: 1,
+        events: [{ time: '2026-01-01T00:00:00.000Z', provider: raw.provider, id: raw.argValue, level: 'Error', message: raw.eventMessage }],
+      },
+    });
+    record({
+      callId: 'event-success',
+      toolName: 'event_watch',
+      durationMs: 6,
+      result: {
+        tool: 'event_watch', status: 'ready', available: true, ready: true, local: true,
+        backend: raw.backend, mode: 'query', count: 2,
+        events: [{ message: raw.eventMessage }, { message: raw.eventMessage }],
+        provider: raw.provider, logName: raw.logName,
+      },
+    });
+    record({
+      callId: 'sandbox-unavailable',
+      toolName: 'sandbox_exec',
+      result: {
+        tool: 'sandbox_exec', status: 'unsupported', available: false, ready: false, executed: false,
+        requirements: [raw.requirement],
+      },
+    });
+    record({
+      callId: 'malformed',
+      toolName: 'event_watch',
+      result: {
+        status: raw.status, mode: raw.mode, available: raw.status, ready: raw.status,
+        executed: raw.status, applied: raw.status, dryRun: raw.status, local: raw.status,
+        mutationRequired: raw.status, automaticDestructiveRetry: raw.status,
+        safeReversibleFixes: raw.fixId, selected: raw.fixId, events: raw.eventMessage,
+        requirements: raw.requirement,
+      },
+    });
+    record({
+      callId: 'error',
+      toolName: 'event_watch',
+      isError: true,
+      resultCode: 'INVALID_INPUT',
+      durationMs: 8,
+      result: { tool: 'event_watch', logName: raw.logName, provider: raw.provider, reason: raw.reason },
+    });
+    record({ callId: 'unrelated-tool', toolName: 'workspace_context', result: { planId: raw.planId } });
+    record({ callId: 'invalid-context', traceContext: undefined });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(8);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+    expect(attributesFor('plan-success')).toMatchObject({
+      'ops.observation': 'tool_operation',
+      'ops.tool': 'self_heal_plan',
+      'ops.operation': 'self_heal_plan',
+      'ops.outcome': 'ok',
+      'ops.durationMs': 2,
+      'ops.status': 'ready',
+      'ops.available': true,
+      'ops.applied': false,
+      'ops.mutationRequired': true,
+      'ops.automaticDestructiveRetry': false,
+      'ops.fixCount': 1,
+    });
+    expect(attributesFor('apply-preview')).toMatchObject({
+      'ops.operation': 'self_heal_apply',
+      'ops.dryRun': true,
+      'ops.selectedFixCount': 1,
+      'ops.appliedCount': 0,
+      'ops.automaticDestructiveRetry': false,
+    });
+    expect(attributesFor('apply-preview')).not.toHaveProperty('ops.applied');
+    expect(attributesFor('apply-applied')).toMatchObject({
+      'ops.dryRun': false,
+      'ops.selectedFixCount': 1,
+      'ops.appliedCount': 1,
+    });
+    expect(attributesFor('crash-success')).toMatchObject({
+      'ops.operation': 'crash_trace',
+      'ops.status': 'ready',
+      'ops.available': true,
+      'ops.ready': true,
+      'ops.local': true,
+      'ops.mode': 'crashes',
+      'ops.eventCount': 1,
+    });
+    expect(attributesFor('event-success')).toMatchObject({
+      'ops.operation': 'event_watch',
+      'ops.mode': 'query',
+      'ops.eventCount': 2,
+    });
+    expect(attributesFor('sandbox-unavailable')).toMatchObject({
+      'ops.operation': 'sandbox_exec',
+      'ops.status': 'unsupported',
+      'ops.available': false,
+      'ops.ready': false,
+      'ops.executed': false,
+      'ops.requirementCount': 1,
+    });
+    const malformed = attributesFor('malformed');
+    expect(malformed).toMatchObject({
+      'ops.observation': 'tool_operation',
+      'ops.outcome': 'ok',
+    });
+    for (const key of [
+      'ops.status', 'ops.mode', 'ops.available', 'ops.ready', 'ops.executed',
+      'ops.applied', 'ops.dryRun', 'ops.local', 'ops.mutationRequired',
+      'ops.automaticDestructiveRetry', 'ops.fixCount', 'ops.selectedFixCount',
+      'ops.appliedCount', 'ops.eventCount', 'ops.requirementCount',
+    ]) {
+      expect(malformed).not.toHaveProperty(key);
+    }
+    expect(attributesFor('error')).toMatchObject({
+      'ops.tool': 'event_watch',
+      'ops.outcome': 'error',
+      'ops.resultCode': 'INVALID_INPUT',
+      'ops.durationMs': 8,
+    });
+    expect(attributesFor('error')).not.toHaveProperty('ops.eventCount');
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of Object.values(raw)) expect(serialized).not.toContain(sentinel);
+
+    expect(() => record({
+      callId: 'broken-projection',
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+    })).not.toThrow();
+  });
+
+  it('records bounded ops traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'ops-trace-test', clientName: 'ops-trace-test' };
+    const services = createRuntimeSuccessServices([]) as unknown as McpApplicationServices;
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const crash = await registry.invoke('crash_trace', {}, traceContext);
+    const missingFilter = await registry.invoke('event_watch', {}, traceContext);
+    expect(crash.isError).not.toBe(true);
+    expect(missingFilter.isError).toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['ops.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(2);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['ops.tool'] === tool)?.attributes;
+    expect(attributesFor('crash_trace')).toMatchObject({
+      'ops.operation': 'crash_trace',
+      'ops.outcome': 'ok',
+      'ops.status': 'ready',
+      'ops.available': true,
+      'ops.ready': true,
+      'ops.local': true,
+      'ops.mode': 'crashes',
+    });
+    expect(attributesFor('crash_trace')?.['ops.eventCount']).toBeGreaterThan(0);
+    expect(attributesFor('event_watch')).toMatchObject({
+      'ops.operation': 'event_watch',
+      'ops.outcome': 'error',
+      'ops.resultCode': 'INVALID_INPUT',
     });
   });
 });

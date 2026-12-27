@@ -189,12 +189,19 @@ describe('MCP runtime diagnostics snapshot', () => {
       'raw_content_note',
       'message_history',
       'source_files',
+      'r.a.w.p.a.y.l.o.a.d',
+      'p.r.o.m.p.t.h.i.s.t.o.r.y',
+      'r.a.w.c.o.n.t.e.n.t.n.o.t.e',
+      'sourcecontext',
+      'rawcontext',
     ]) {
       expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
     }
     expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({
       'api.version': 'v1',
       'private.note': 'kept',
+      resource: 'benign resource label',
+      myResource: 'benign resource label',
       'resource.observation': 'admission_decision',
       'resource.code': 'RESOURCE_PRESSURE',
       resource_tool: 'rag_code_index',

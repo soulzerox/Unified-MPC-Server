@@ -102,11 +102,13 @@ const RAW_CONTENT_KEY_ALLOWLIST: ReadonlySet<string> = new Set([
   'swarmoutputtruncated',
   'swarmoutputtruncatedtasks',
 ]);
-const RAW_CONTENT_SUFFIX_LOOKALIKES: ReadonlySet<string> = new Set([
-  'context', 'pretext', 'subtext', 'discontent',
-  'somebody', 'anybody', 'everybody', 'nobody',
-  'draw', 'withdraw', 'redraw', 'overdraw', 'straw',
-]);
+// Benign English words that contain a raw-content word. Mask them before the
+// substring scan so `context` and `resource` survive while `rawcontext`,
+// `sourcecontext` and `rawpayload` still expose their raw-content word.
+const RAW_CONTENT_BENIGN_WORDS: readonly string[] = [
+  'discontent', 'everybody', 'overdraw', 'resource', 'somebody', 'withdraw',
+  'anybody', 'context', 'pretext', 'subtext', 'nobody', 'redraw', 'straw', 'draw',
+];
 
 function isRawContentKey(key: string, normalizedKey: string): boolean {
   if (RAW_CONTENT_KEY_ALLOWLIST.has(normalizedKey)) return false;
@@ -120,26 +122,13 @@ function isRawContentKey(key: string, normalizedKey: string): boolean {
   // Reject `sourcecode` with obscured separators unless it is `resource.code`
   // (`resourcecode` contains `sourcecode` starting at its third character).
   if (normalizedKey.includes('sourcecode') && normalizedKey !== 'resourcecode') return true;
-  if (normalizedKey.length === 0) return false;
-  const isSuffixLookalike = RAW_CONTENT_SUFFIX_LOOKALIKES.has(normalizedKey)
-    || normalizedKey.endsWith('context');
-  // Reject affixed raw-content words with obscured or missing separators
-  // (`r.e.s.p.o.n.s.e.b.o.d.y`, `responsebody`, `foosource`).
-  if (!isSuffixLookalike) {
-    for (const rawKey of RAW_CONTENT_KEYS) {
-      if (normalizedKey.length > rawKey.length && normalizedKey.endsWith(rawKey)) return true;
-    }
+  let remaining = normalizedKey;
+  for (const benign of RAW_CONTENT_BENIGN_WORDS) {
+    remaining = remaining.split(benign).join('');
   }
-  // Reject raw-content words concatenated without separators (rawcontent).
-  const reachable = new Array<boolean>(normalizedKey.length + 1).fill(false);
-  reachable[0] = true;
-  for (let i = 0; i < normalizedKey.length; i += 1) {
-    if (!reachable[i]) continue;
-    for (const rawKey of RAW_CONTENT_KEYS) {
-      if (normalizedKey.startsWith(rawKey, i)) reachable[i + rawKey.length] = true;
-    }
-  }
-  return reachable[normalizedKey.length] === true;
+  // Reject affixed/concatenated/obscured raw-content words anywhere
+  // (`r.e.s.p.o.n.s.e.b.o.d.y`, `r.a.w.p.a.y.l.o.a.d`, `foosource`).
+  return [...RAW_CONTENT_KEYS].some((rawKey) => remaining.includes(rawKey));
 }
 
 export function containsControlCharacters(value: string): boolean {
@@ -290,10 +279,11 @@ export type TraceAttributeValue = string | number | boolean;
  * Bounds attributes for baggage/logs/traces: secret-shaped and raw-content
  * keys are dropped outright (secret-shaped keys are matched after lowercasing
  * and stripping non-alphanumerics so dotted/spaced variants like `api.key`
- * cannot bypass; raw-content keys are matched by normalized key, a trailing
- * raw-content word after camelCase/separator split or obscured separators,
- * `source`+`code`, or concatenation of raw-content words, so metadata keys
- * like `contentPresent` and `sourceState` survive),
+ * cannot bypass; raw-content keys are matched by normalized key, any
+ * raw-content word after camelCase/separator split or obscured separators
+ * (`r.a.w.p.a.y.l.o.a.d`, `rawpayload`), `source`+`code`, or concatenation of
+ * raw-content words, while finite metadata keys and benign words like
+ * `contentPresent`, `sourceState`, `context` and `resource` survive),
  * empty, whitespace-padded or over-long keys are dropped (so a huge key
  * cannot blow the ring's memory bound and padded keys cannot bypass key
  * filters), only finite scalars survive,

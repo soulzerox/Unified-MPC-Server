@@ -222,6 +222,13 @@ describe('TraceContext (#136 phase 1)', () => {
       raw_content_note: 'raw content note',
       message_history: 'raw message history',
       source_files: 'raw source files',
+      'r.a.w.p.a.y.l.o.a.d': 'obscured raw payload',
+      'p.r.o.m.p.t.h.i.s.t.o.r.y': 'obscured prompt history',
+      'r.a.w.c.o.n.t.e.n.t.n.o.t.e': 'obscured raw content note',
+      sourcecontext: 'raw source context',
+      rawcontext: 'raw context',
+      resource: 'benign resource label',
+      myResource: 'benign resource label',
       'resource.observation': 'admission_decision',
       'resource.code': 'RESOURCE_PRESSURE',
       resource_tool: 'rag_code_index',
@@ -250,6 +257,8 @@ describe('TraceContext (#136 phase 1)', () => {
       'ภาษาไทย': 'thai-only',
     });
     expect(clean).toEqual({
+      resource: 'benign resource label',
+      myResource: 'benign resource label',
       'resource.observation': 'admission_decision',
       'resource.code': 'RESOURCE_PRESSURE',
       resource_tool: 'rag_code_index',

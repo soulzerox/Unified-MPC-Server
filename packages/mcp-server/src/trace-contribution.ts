@@ -6039,3 +6039,74 @@ export function recordDocumentInsightOperationTrace(options: RecordDocumentInsig
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const DATABASE_OPERATION_TOOLS = new Map<string, string>([
+  ['db_inspect', 'db_inspect'],
+  ['db_query', 'db_query'],
+]);
+
+const DATABASE_STATUSES = new Set(['ready', 'optional', 'needs_setup', 'disabled', 'unsupported']);
+
+function addDatabaseResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'database.status', result.status, DATABASE_STATUSES);
+  putBoolean(attributes, 'database.available', result.available);
+  putBoolean(attributes, 'database.ready', result.ready);
+  putBoolean(attributes, 'database.executed', result.executed);
+  putBoolean(attributes, 'database.truncated', result.truncated);
+  putArrayCount(attributes, 'database.tableCount', result.tables);
+  putArrayCount(attributes, 'database.viewCount', result.views);
+  putArrayCount(attributes, 'database.indexCount', result.indexes);
+  putArrayCount(attributes, 'database.columnCount', result.columns);
+  putArrayCount(attributes, 'database.requirementCount', result.requirements);
+  putNonNegativeInteger(attributes, 'database.rowCount', result.rows);
+}
+
+/**
+ * Bounded local database tool trace observation (#136).
+ *
+ * Covers `db_inspect` and `db_query`. Records only allowlisted operation
+ * names, outcomes, closed status enums, booleans and scalar counts. SQL
+ * statements, bound parameters, target paths, object/column names, row data,
+ * SQLite versions, workspace identifiers and error text never enter trace
+ * attributes. Projection failures are swallowed so tracing never blocks
+ * database work.
+ */
+export interface RecordDatabaseOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordDatabaseOperationTrace(options: RecordDatabaseOperationTraceOptions): void {
+  const operation = DATABASE_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'database.observation': 'tool_operation',
+    'database.tool': options.toolName,
+    'database.operation': operation,
+    'database.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'database.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'database.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addDatabaseResultAttributes(attributes, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

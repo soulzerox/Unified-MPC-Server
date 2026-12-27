@@ -22,7 +22,7 @@ import {
 import { capabilityDescriptors, EventLogCapabilityBackend, isCredentialEnvironmentKey, type CapabilityDescriptor } from '@unified-mpc/capabilities';
 import { skillQueryIsRanked } from '@unified-mpc/extensions';
 import { createProcessTreeTerminator } from '@unified-mpc/process';
-import { normalizeProjectProfile } from '@unified-mpc/shared';
+import { normalizeProjectProfile, type McpRuntimeTraceContext, type McpRuntimeTraceEntry } from '@unified-mpc/shared';
 import {
   WORKTREE_DEPENDENCY_POLICY_VERSION,
   comparableHostPath,
@@ -1085,14 +1085,14 @@ export class UpgradeRuntimeService {
           totalMatched: 0, returned: 0, truncated: false, entries: [],
         };
       } else {
-        let matched: readonly Record<string, unknown>[] = [];
+        let matched: readonly McpRuntimeTraceEntry[] = [];
         let available = true;
         try {
           const rawEntries: unknown = traceId === undefined ? projection.snapshot() : projection.byTraceId(traceId);
           if (!Array.isArray(rawEntries)) throw new TypeError('Trace projection returned a non-array snapshot');
           matched = rawEntries
             .map(inspectTraceProjectionEntry)
-            .filter((entry): entry is Record<string, unknown> => entry !== undefined);
+            .filter((entry): entry is McpRuntimeTraceEntry => entry !== undefined);
         } catch {
           available = false;
         }
@@ -3482,12 +3482,12 @@ function boundedTraceSpanId(value: unknown): string | undefined {
     : undefined;
 }
 
-function inspectTraceProjectionEntry(entry: unknown): Record<string, unknown> | undefined {
+export function inspectTraceProjectionEntry(entry: unknown): McpRuntimeTraceEntry | undefined {
   if (!isRecord(entry) || !isRecord(entry.context)) return undefined;
   const { context, timestampMs } = entry;
   if (!isTraceId(context.traceId)) return undefined;
   if (typeof timestampMs !== 'number' || !Number.isFinite(timestampMs) || timestampMs < 0) return undefined;
-  const projectedContext: Record<string, unknown> = { traceId: context.traceId };
+  const projectedContext: { -readonly [K in keyof McpRuntimeTraceContext]: McpRuntimeTraceContext[K] } = { traceId: context.traceId };
   for (const key of ['spanId', 'parentSpanId'] as const) {
     const value = boundedTraceSpanId(context[key]);
     if (value !== undefined) projectedContext[key] = value;

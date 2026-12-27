@@ -1,11 +1,29 @@
 import type { FileActor } from '@unified-mpc/application';
-import { isMcpRuntimeDiagnosticsSnapshot, type McpRuntimeDiagnosticsSnapshot } from '@unified-mpc/shared';
+import { isMcpRuntimeDiagnosticsSnapshot, type McpRuntimeDiagnosticsSnapshot, type McpRuntimeTraceEntry } from '@unified-mpc/shared';
 import type { ActivityTracker } from './activity-tracker.js';
 import type { IncrementalVerifier } from './incremental-verifier.js';
 import type { McpApplicationServices } from './tools/tool-types.js';
-import { UpgradeRuntimeService } from './upgrade-runtime.js';
+import { inspectTraceProjectionEntry, UpgradeRuntimeService } from './upgrade-runtime.js';
 
 export type McpRuntimeDiagnosticsProvider = () => Promise<McpRuntimeDiagnosticsSnapshot>;
+
+const MAX_DIAGNOSTICS_RECENT_TRACE_ENTRIES = 20;
+
+function recentTraceEntries(services: McpApplicationServices): readonly McpRuntimeTraceEntry[] | null {
+  const projection = services.traceProjection;
+  if (projection === undefined) return null;
+  try {
+    const rawEntries: unknown = projection.snapshot();
+    if (!Array.isArray(rawEntries)) return [];
+    return rawEntries
+      .slice(-MAX_DIAGNOSTICS_RECENT_TRACE_ENTRIES)
+      .map(inspectTraceProjectionEntry)
+      .filter((entry): entry is McpRuntimeTraceEntry => entry !== undefined);
+  } catch {
+    // Diagnostics must stay readable when the projection sink is unhealthy.
+    return [];
+  }
+}
 
 export function createMcpRuntimeDiagnosticsProvider(options: {
   readonly services: McpApplicationServices;
@@ -54,6 +72,7 @@ export function createMcpRuntimeDiagnosticsProvider(options: {
         traceDroppedEntries: options.services.runtimeDiagnostics === undefined ? null : retention.traceDroppedEntries,
         traceExpiredEntries: options.services.runtimeDiagnostics === undefined ? null : retention.traceExpiredEntries,
       },
+      recentTraces: recentTraceEntries(options.services),
     };
   };
 }

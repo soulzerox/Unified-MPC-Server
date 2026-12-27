@@ -138,6 +138,34 @@ export function getClientScriptJs(): string {
         }
       }
 
+      function renderRuntimeTraces(traces) {
+        const body = document.getElementById('runtime-traces-body');
+        if (!body) return;
+        if (!Array.isArray(traces)) {
+          body.replaceChildren(emptyRow(4, 'Local trace projection unavailable'));
+          return;
+        }
+        const fragment = document.createDocumentFragment();
+        for (const entry of traces.slice(-20).reverse()) {
+          if (!entry || typeof entry !== 'object') continue;
+          const context = entry.context && typeof entry.context === 'object' ? entry.context : {};
+          const attributes = entry.attributes && typeof entry.attributes === 'object' && !Array.isArray(entry.attributes) ? entry.attributes : {};
+          const timestamp = typeof entry.timestampMs === 'number' && Number.isFinite(entry.timestampMs) ? new Date(entry.timestampMs).toLocaleTimeString() : '—';
+          const attributeSummary = Object.entries(attributes).map(([key, value]) => key + '=' + String(value)).join(' · ');
+          const row = document.createElement('tr');
+          addCell(row, timestamp, 'mono');
+          addCell(row, typeof context.traceId === 'string' ? context.traceId : '—', 'mono');
+          addCell(row, typeof context.spanId === 'string' ? context.spanId : '—', 'mono');
+          addCell(row, attributeSummary.length > 300 ? attributeSummary.slice(0, 300) + '…' : (attributeSummary || '—'), 'mono');
+          fragment.appendChild(row);
+        }
+        if (fragment.childNodes.length === 0) {
+          body.replaceChildren(emptyRow(4, 'No trace entries buffered'));
+          return;
+        }
+        body.replaceChildren(fragment);
+      }
+
       const REQUEST_TIMEOUT_MS = 8000;
 
       function isRequestTimeout(err) {
@@ -751,6 +779,7 @@ export function getClientScriptJs(): string {
           setText('runtime-external', formatBytes(memory.externalBytes) + ' / ' + formatBytes(memory.arrayBuffersBytes));
           setText('runtime-diagnostics-source', diagnostics.source || 'runtime-counters');
           renderRuntimeRetention(diagnostics.runtimeRetention || {});
+          renderRuntimeTraces(diagnostics.recentTraces ?? null);
         } catch {
           setText('stat-runtime-rss', 'unavailable');
           setText('runtime-rss', 'unavailable');
@@ -760,6 +789,8 @@ export function getClientScriptJs(): string {
           setText('runtime-diagnostics-source', 'unavailable');
           const body = document.getElementById('runtime-retention-body');
           if (body) body.replaceChildren(emptyRow(3, 'MCP runtime diagnostics unavailable'));
+          const traceBody = document.getElementById('runtime-traces-body');
+          if (traceBody) traceBody.replaceChildren(emptyRow(4, 'MCP runtime diagnostics unavailable'));
         }
       }
 

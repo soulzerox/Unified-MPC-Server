@@ -5863,3 +5863,84 @@ export function recordBrowserContextOperationTrace(options: RecordBrowserContext
   }
   recordSafely(options.projection, context, attributes);
 }
+
+const VISUAL_INSIGHT_OPERATION_TOOLS = new Map<string, string>([
+  ['capture_screenshot', 'capture_screenshot'],
+  ['compare_screenshot', 'compare_screenshot'],
+  ['dom_snapshot', 'dom_snapshot'],
+  ['layout_metadata', 'layout_metadata'],
+  ['visual_context', 'visual_context'],
+]);
+
+const VISUAL_INSIGHT_STATUSES = new Set(['ready', 'optional', 'needs_setup', 'disabled', 'unsupported']);
+
+function addVisualInsightResultAttributes(
+  attributes: Record<string, TraceAttributeValue>,
+  result: Record<string, unknown>,
+): void {
+  putAllowedEnum(attributes, 'visualInsight.status', result.status, VISUAL_INSIGHT_STATUSES);
+  putBoolean(attributes, 'visualInsight.available', result.available);
+  putBoolean(attributes, 'visualInsight.ready', result.ready);
+  putBoolean(attributes, 'visualInsight.executed', result.executed);
+  putArrayCount(attributes, 'visualInsight.requirementCount', result.requirements);
+  putBoolean(attributes, 'visualInsight.equal', result.equal);
+  putBoolean(attributes, 'visualInsight.bounded', result.bounded);
+  if (result.baseline !== undefined) attributes['visualInsight.baselinePresent'] = result.baseline !== null;
+  if (result.actual !== undefined) attributes['visualInsight.actualPresent'] = result.actual !== null;
+  const baseline = isRecord(result.baseline) ? result.baseline : undefined;
+  if (baseline !== undefined) putNonNegativeInteger(attributes, 'visualInsight.baselineByteCount', baseline.bytes);
+  const actual = isRecord(result.actual) ? result.actual : undefined;
+  if (actual !== undefined) putNonNegativeInteger(attributes, 'visualInsight.actualByteCount', actual.bytes);
+  if (result.screenshot !== undefined) attributes['visualInsight.screenshotPresent'] = result.screenshot !== null;
+  if (result.dom !== undefined) attributes['visualInsight.domPresent'] = result.dom !== null;
+  if (result.snapshot !== undefined) attributes['visualInsight.snapshotPresent'] = result.snapshot !== null;
+  if (result.layout !== undefined) attributes['visualInsight.layoutPresent'] = result.layout !== null;
+}
+
+/**
+ * Bounded visual insight tool trace observation (#136).
+ *
+ * Covers `capture_screenshot`, `compare_screenshot`, `dom_snapshot`,
+ * `layout_metadata` and `visual_context`. Records only allowlisted operation
+ * names, outcomes, closed status enums, booleans and scalar counts.
+ * Screenshots, DOM/snapshot payloads, layouts, artifact hashes, selectors, tab
+ * ids, comparison text, requirement text, workspace identifiers and error text
+ * never enter trace attributes. Projection failures are swallowed so tracing
+ * never blocks visual insight work.
+ */
+export interface RecordVisualInsightOperationTraceOptions {
+  readonly projection: TraceProjection;
+  readonly toolName: string;
+  readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
+  readonly callId: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
+  readonly isError: boolean;
+  readonly resultCode: string;
+  readonly durationMs: number;
+  readonly result: unknown;
+}
+
+export function recordVisualInsightOperationTrace(options: RecordVisualInsightOperationTraceOptions): void {
+  const operation = VISUAL_INSIGHT_OPERATION_TOOLS.get(options.toolName);
+  if (operation === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
+  const attributes: Record<string, TraceAttributeValue> = {
+    'visualInsight.observation': 'tool_operation',
+    'visualInsight.tool': options.toolName,
+    'visualInsight.operation': operation,
+    'visualInsight.outcome': options.isError ? 'error' : 'ok',
+    ...(options.isError ? { 'visualInsight.resultCode': options.resultCode } : {}),
+  };
+  putNonNegativeInteger(attributes, 'visualInsight.durationMs', options.durationMs);
+  if (!options.isError && isRecord(options.result)) {
+    addVisualInsightResultAttributes(attributes, options.result);
+  }
+  recordSafely(options.projection, context, attributes);
+}

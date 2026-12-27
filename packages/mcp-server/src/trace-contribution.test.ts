@@ -10,7 +10,7 @@ import { ResourceAdmissionController, type ResourceAdmissionDecision } from '@un
 import { createMcpServer } from './server.js';
 import { ToolRegistry, type ApprovalExecutionPort, type ApprovalRequestCreationPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
-import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordGitTestInsightOperationTrace, recordBrowserContextOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
+import { contributionKindForTool, recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordRepositoryContextOperationTrace, recordGitTestInsightOperationTrace, recordBrowserContextOperationTrace, recordVisualInsightOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordInvocationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, recordWorktreeOperationTrace } from './trace-contribution.js';
 import { createRuntimeSuccessServices } from './tool-runtime-test-harness.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -15511,5 +15511,235 @@ describe('browser context tool trace observations (#136)', () => {
         'browserContext.requirementCount': 1,
       });
     }
+  });
+});
+
+describe('visual insight tool trace observations (#136)', () => {
+  it('records bounded visual insight traces and swallows malformed shapes and leaks', () => {
+    const traceProjection = projection(40);
+    const raw = {
+      selector: 'RAW_VISUAL_SELECTOR_SHOULD_NOT_LEAK',
+      tabId: 'RAW_VISUAL_TAB_SHOULD_NOT_LEAK',
+      screenshot: 'RAW_VISUAL_SCREENSHOT_SHOULD_NOT_LEAK',
+      snapshot: 'RAW_VISUAL_SNAPSHOT_SHOULD_NOT_LEAK',
+      layout: 'RAW_VISUAL_LAYOUT_SHOULD_NOT_LEAK',
+      dom: 'RAW_VISUAL_DOM_SHOULD_NOT_LEAK',
+      baseline: 'RAW_VISUAL_BASELINE_SHOULD_NOT_LEAK',
+      actual: 'RAW_VISUAL_ACTUAL_SHOULD_NOT_LEAK',
+      comparison: 'RAW_VISUAL_COMPARISON_SHOULD_NOT_LEAK',
+      requirement: 'RAW_VISUAL_REQUIREMENT_SHOULD_NOT_LEAK',
+      status: 'RAW_VISUAL_STATUS_SHOULD_NOT_LEAK',
+      boolean: 'RAW_VISUAL_BOOLEAN_SHOULD_NOT_LEAK',
+    };
+    const record = (overrides: Partial<Parameters<typeof recordVisualInsightOperationTrace>[0]>): void => {
+      recordVisualInsightOperationTrace({
+        projection: traceProjection,
+        toolName: 'visual_context',
+        traceContext: { traceId: TRACE_ID },
+        callId: 'visual-default',
+        isError: false,
+        resultCode: 'SUCCESS',
+        durationMs: 1,
+        result: {},
+        ...overrides,
+      });
+    };
+
+    record({
+      callId: 'capture_screenshot',
+      toolName: 'capture_screenshot',
+      durationMs: 2,
+      result: { tool: 'capture_screenshot', status: 'ready', available: true, ready: true, executed: true, screenshot: { data: raw.screenshot } },
+    });
+    record({
+      callId: 'compare_screenshot',
+      toolName: 'compare_screenshot',
+      durationMs: 2,
+      result: {
+        tool: 'compare_screenshot',
+        status: 'ready',
+        available: true,
+        ready: true,
+        executed: true,
+        equal: true,
+        baseline: { sha256: raw.baseline, bytes: 12 },
+        actual: { sha256: raw.actual, bytes: 34 },
+        comparison: raw.comparison,
+      },
+    });
+    record({
+      callId: 'dom_snapshot',
+      toolName: 'dom_snapshot',
+      durationMs: 2,
+      result: { tool: 'dom_snapshot', status: 'ready', available: true, ready: true, executed: true, snapshot: raw.snapshot, bounded: true },
+    });
+    record({
+      callId: 'layout_metadata',
+      toolName: 'layout_metadata',
+      durationMs: 2,
+      result: { tool: 'layout_metadata', status: 'ready', available: true, ready: true, executed: true, layout: raw.layout },
+    });
+    record({
+      callId: 'visual_context',
+      toolName: 'visual_context',
+      durationMs: 2,
+      result: { tool: 'visual_context', status: 'ready', available: true, ready: true, executed: true, dom: raw.dom, screenshot: raw.screenshot },
+    });
+    record({
+      callId: 'unavailable',
+      toolName: 'visual_context',
+      result: {
+        tool: 'visual_context',
+        status: 'optional',
+        available: false,
+        ready: false,
+        executed: false,
+        requirements: [raw.requirement],
+      },
+    });
+    record({
+      callId: 'malformed',
+      result: {
+        status: raw.status,
+        available: raw.boolean,
+        ready: raw.boolean,
+        executed: raw.boolean,
+        requirements: raw.requirement,
+        equal: raw.boolean,
+        bounded: raw.boolean,
+        baseline: raw.baseline,
+        actual: raw.actual,
+        screenshot: raw.screenshot,
+        dom: raw.dom,
+        snapshot: raw.snapshot,
+        layout: raw.layout,
+      },
+    });
+    record({
+      callId: 'error',
+      toolName: 'compare_screenshot',
+      isError: true,
+      resultCode: 'INVALID_INPUT',
+      durationMs: 6,
+      result: {
+        tool: 'compare_screenshot',
+        baseline: { sha256: raw.baseline, bytes: 12 },
+        actual: { sha256: raw.actual, bytes: 34 },
+      },
+    });
+    record({ callId: 'unrelated-tool', toolName: 'workspace_context', result: { dom: raw.dom } });
+    record({ callId: 'invalid-context', traceContext: undefined });
+
+    const entries = traceProjection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(8);
+    const attributesFor = (callId: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.context.toolCallId === callId)?.attributes;
+    for (const callId of ['capture_screenshot', 'compare_screenshot', 'dom_snapshot', 'layout_metadata', 'visual_context']) {
+      expect(attributesFor(callId)).toMatchObject({
+        'visualInsight.observation': 'tool_operation',
+        'visualInsight.tool': callId,
+        'visualInsight.operation': callId,
+        'visualInsight.outcome': 'ok',
+        'visualInsight.durationMs': 2,
+        'visualInsight.status': 'ready',
+        'visualInsight.available': true,
+        'visualInsight.ready': true,
+        'visualInsight.executed': true,
+      });
+    }
+    expect(attributesFor('capture_screenshot')).toMatchObject({ 'visualInsight.screenshotPresent': true });
+    expect(attributesFor('compare_screenshot')).toMatchObject({
+      'visualInsight.equal': true,
+      'visualInsight.baselinePresent': true,
+      'visualInsight.actualPresent': true,
+      'visualInsight.baselineByteCount': 12,
+      'visualInsight.actualByteCount': 34,
+    });
+    expect(attributesFor('dom_snapshot')).toMatchObject({
+      'visualInsight.snapshotPresent': true,
+      'visualInsight.bounded': true,
+    });
+    expect(attributesFor('layout_metadata')).toMatchObject({ 'visualInsight.layoutPresent': true });
+    expect(attributesFor('visual_context')).toMatchObject({
+      'visualInsight.domPresent': true,
+      'visualInsight.screenshotPresent': true,
+    });
+    expect(attributesFor('unavailable')).toMatchObject({
+      'visualInsight.operation': 'visual_context',
+      'visualInsight.status': 'optional',
+      'visualInsight.available': false,
+      'visualInsight.ready': false,
+      'visualInsight.executed': false,
+      'visualInsight.requirementCount': 1,
+    });
+    const malformed = attributesFor('malformed');
+    expect(malformed).toMatchObject({
+      'visualInsight.observation': 'tool_operation',
+      'visualInsight.tool': 'visual_context',
+      'visualInsight.operation': 'visual_context',
+      'visualInsight.outcome': 'ok',
+    });
+    expect(malformed).not.toHaveProperty('visualInsight.status');
+    expect(malformed).not.toHaveProperty('visualInsight.available');
+    expect(malformed).not.toHaveProperty('visualInsight.equal');
+    expect(malformed).not.toHaveProperty('visualInsight.bounded');
+    expect(malformed).not.toHaveProperty('visualInsight.baselineByteCount');
+    expect(malformed).not.toHaveProperty('visualInsight.actualByteCount');
+    expect(attributesFor('error')).toMatchObject({
+      'visualInsight.tool': 'compare_screenshot',
+      'visualInsight.outcome': 'error',
+      'visualInsight.resultCode': 'INVALID_INPUT',
+      'visualInsight.durationMs': 6,
+    });
+    expect(attributesFor('error')).not.toHaveProperty('visualInsight.baselinePresent');
+
+    const serialized = JSON.stringify(entries);
+    for (const sentinel of Object.values(raw)) expect(serialized).not.toContain(sentinel);
+
+    expect(() => record({
+      callId: 'broken-projection',
+      projection: {
+        ...projection(),
+        record: () => { throw new Error('projection failed'); },
+      },
+    })).not.toThrow();
+  });
+
+  it('records bounded visual insight traces through the registry', async () => {
+    const traceProjection = projection(64);
+    const actor: FileActor = { clientId: 'visual-trace-test', clientName: 'visual-trace-test' };
+    const services = createRuntimeSuccessServices([]) as unknown as McpApplicationServices;
+    const registry = new ToolRegistry(services, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: WORKSPACE_ID, rootPath: process.cwd() }),
+      profileProvider: (): PermissionProfile => permissionProfiles.full,
+      authorizationModeProvider: (): 'full_bypass' => 'full_bypass',
+      traceProjection,
+    });
+    const traceContext = { traceId: TRACE_ID, traceParent: TRACE_PARENT };
+    const dom = await registry.invoke('dom_snapshot', { tab_id: 'tab-test' }, traceContext);
+    const visual = await registry.invoke('visual_context', { tab_id: 'tab-test' }, traceContext);
+    expect(dom.isError).not.toBe(true);
+    expect(visual.isError).not.toBe(true);
+
+    const entries = traceProjection.byTraceId(TRACE_ID)
+      .filter((entry) => entry.attributes?.['visualInsight.observation'] === 'tool_operation');
+    expect(entries).toHaveLength(2);
+    const attributesFor = (tool: string): Record<string, unknown> | undefined => entries
+      .find((entry) => entry.attributes?.['visualInsight.tool'] === tool)?.attributes;
+    for (const tool of ['dom_snapshot', 'visual_context']) {
+      expect(attributesFor(tool)).toMatchObject({
+        'visualInsight.operation': tool,
+        'visualInsight.outcome': 'ok',
+        'visualInsight.status': 'ready',
+        'visualInsight.available': true,
+        'visualInsight.ready': true,
+        'visualInsight.executed': true,
+      });
+    }
+    expect(attributesFor('dom_snapshot')).toMatchObject({ 'visualInsight.snapshotPresent': true });
+    expect(attributesFor('visual_context')).toMatchObject({
+      'visualInsight.domPresent': true,
+      'visualInsight.screenshotPresent': true,
+    });
   });
 });

@@ -14,14 +14,15 @@ function recentTraceEntries(services: McpApplicationServices): readonly McpRunti
   if (projection === undefined) return null;
   try {
     const rawEntries: unknown = projection.snapshot();
-    if (!Array.isArray(rawEntries)) return [];
+    if (!Array.isArray(rawEntries)) return null;
     return rawEntries
       .slice(-MAX_DIAGNOSTICS_RECENT_TRACE_ENTRIES)
       .map(inspectTraceProjectionEntry)
       .filter((entry): entry is McpRuntimeTraceEntry => entry !== undefined);
   } catch {
-    // Diagnostics must stay readable when the projection sink is unhealthy.
-    return [];
+    // Diagnostics must stay readable when the projection sink is unhealthy,
+    // but a broken sink is unavailable rather than an empty buffer.
+    return null;
   }
 }
 

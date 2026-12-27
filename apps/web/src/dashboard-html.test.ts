@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderDashboardHtml } from './dashboard-html.js';
-import { transitionBackendConnectionState } from './ui/client-script.js';
+import { formatRuntimeTraceRows, transitionBackendConnectionState } from './ui/client-script.js';
 
 describe('Dashboard HTML Reactive SPA', () => {
   it('renders complete HTML shell with Obsidian styling', () => {
@@ -287,6 +287,38 @@ describe('Dashboard HTML Reactive SPA', () => {
     expect(html).toContain('UNIFIED CONTROL');
     expect(html).not.toContain('Obsidian Control Plane Topology');
     expect(html).not.toContain('Subsystem Status & Downstream Servers');
+  });
+
+  it('formats recent trace rows newest-first with bounded attributes and explicit unavailable state', () => {
+    expect(formatRuntimeTraceRows(null)).toBeNull();
+    expect(formatRuntimeTraceRows('not-an-array')).toBeNull();
+    expect(formatRuntimeTraceRows([])).toEqual([]);
+
+    const traces = Array.from({ length: 25 }, (_, index) => ({
+      context: {
+        traceId: 'trace-' + String(index + 1),
+        spanId: 'span-' + String(index + 1),
+      },
+      timestampMs: 1_000 + index,
+      attributes: {
+        'tool.name': 'read_file',
+        'tool.sequence': index + 1,
+        'tool.long': index === 24 ? 'x'.repeat(400) : 'x',
+      },
+    }));
+    const rows = formatRuntimeTraceRows(traces);
+    expect(rows).toHaveLength(20);
+    expect(rows?.[0]?.traceId).toBe('trace-25');
+    expect(rows?.[19]?.traceId).toBe('trace-6');
+    expect(rows?.[0]?.time).not.toBe('—');
+    expect(rows?.[0]?.attributes).toContain('tool.name=read_file');
+    expect(rows?.[0]?.attributes).toContain('tool.sequence=25');
+    expect(rows?.[0]?.attributes.endsWith('…')).toBe(true);
+    expect(rows?.[0]?.attributes.length).toBe(301);
+
+    const html = renderDashboardHtml();
+    expect(html).toContain('const formatRuntimeTraceRows =');
+    expect(html).toContain('formatRuntimeTraceRows(traces)');
   });
 
   it('renders authoritative MCP process memory and retention diagnostics without project-health inference', () => {

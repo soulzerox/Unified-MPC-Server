@@ -38,10 +38,46 @@ export function transitionBackendConnectionState(
     : { state: 'available', event: null };
 }
 
+export interface RuntimeTraceRow {
+  readonly time: string;
+  readonly traceId: string;
+  readonly spanId: string;
+  readonly attributes: string;
+}
+
+export function formatRuntimeTraceRows(traces: unknown): readonly RuntimeTraceRow[] | null {
+  if (!Array.isArray(traces)) return null;
+  const rows: RuntimeTraceRow[] = [];
+  for (const entry of traces.slice(-20).reverse()) {
+    if (!entry || typeof entry !== 'object') continue;
+    const record = entry as Record<string, unknown>;
+    const rawContext = record.context;
+    const context = rawContext !== null && typeof rawContext === 'object' && !Array.isArray(rawContext)
+      ? rawContext as Record<string, unknown>
+      : {};
+    const rawAttributes = record.attributes;
+    const attributes = rawAttributes !== null && typeof rawAttributes === 'object' && !Array.isArray(rawAttributes)
+      ? rawAttributes as Record<string, unknown>
+      : {};
+    const timestamp = typeof record.timestampMs === 'number' && Number.isFinite(record.timestampMs)
+      ? new Date(record.timestampMs).toLocaleTimeString()
+      : '—';
+    const attributeSummary = Object.entries(attributes).map(([key, value]) => key + '=' + String(value)).join(' · ');
+    rows.push({
+      time: timestamp,
+      traceId: typeof context.traceId === 'string' ? context.traceId : '—',
+      spanId: typeof context.spanId === 'string' ? context.spanId : '—',
+      attributes: attributeSummary.length > 300 ? attributeSummary.slice(0, 300) + '…' : (attributeSummary || '—'),
+    });
+  }
+  return rows;
+}
+
 export function getClientScriptJs(): string {
   return `
     const transitionBackendConnectionState = ${transitionBackendConnectionState.toString()};
     const formatStructuralSkippedSuffix = ${formatStructuralSkippedSuffix.toString()};
+    const formatRuntimeTraceRows = ${formatRuntimeTraceRows.toString()};
     (function () {
       let activeTab = 'dashboard';
       let currentLogs = [];
@@ -141,27 +177,23 @@ export function getClientScriptJs(): string {
       function renderRuntimeTraces(traces) {
         const body = document.getElementById('runtime-traces-body');
         if (!body) return;
-        if (!Array.isArray(traces)) {
+        const rows = formatRuntimeTraceRows(traces);
+        if (rows === null) {
           body.replaceChildren(emptyRow(4, 'Local trace projection unavailable'));
           return;
         }
-        const fragment = document.createDocumentFragment();
-        for (const entry of traces.slice(-20).reverse()) {
-          if (!entry || typeof entry !== 'object') continue;
-          const context = entry.context && typeof entry.context === 'object' ? entry.context : {};
-          const attributes = entry.attributes && typeof entry.attributes === 'object' && !Array.isArray(entry.attributes) ? entry.attributes : {};
-          const timestamp = typeof entry.timestampMs === 'number' && Number.isFinite(entry.timestampMs) ? new Date(entry.timestampMs).toLocaleTimeString() : '—';
-          const attributeSummary = Object.entries(attributes).map(([key, value]) => key + '=' + String(value)).join(' · ');
-          const row = document.createElement('tr');
-          addCell(row, timestamp, 'mono');
-          addCell(row, typeof context.traceId === 'string' ? context.traceId : '—', 'mono');
-          addCell(row, typeof context.spanId === 'string' ? context.spanId : '—', 'mono');
-          addCell(row, attributeSummary.length > 300 ? attributeSummary.slice(0, 300) + '…' : (attributeSummary || '—'), 'mono');
-          fragment.appendChild(row);
-        }
-        if (fragment.childNodes.length === 0) {
+        if (rows.length === 0) {
           body.replaceChildren(emptyRow(4, 'No trace entries buffered'));
           return;
+        }
+        const fragment = document.createDocumentFragment();
+        for (const item of rows) {
+          const row = document.createElement('tr');
+          addCell(row, item.time, 'mono');
+          addCell(row, item.traceId, 'mono');
+          addCell(row, item.spanId, 'mono');
+          addCell(row, item.attributes, 'mono');
+          fragment.appendChild(row);
         }
         body.replaceChildren(fragment);
       }

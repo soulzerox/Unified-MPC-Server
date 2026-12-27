@@ -25,11 +25,57 @@ export interface McpRuntimeRetentionSnapshot {
   readonly traceExpiredEntries: number | null;
 }
 
+export type McpRuntimeTraceAttributeValue = string | number | boolean;
+
+export interface McpRuntimeTraceContext {
+  readonly traceId: string;
+  readonly spanId?: string;
+  readonly parentSpanId?: string;
+  readonly projectId?: string;
+  readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionId?: string;
+  readonly executionGeneration?: number;
+  readonly taskId?: string;
+  readonly toolCallId?: string;
+  readonly capabilityId?: string;
+  readonly workerId?: string;
+  readonly sourceSnapshotId?: string;
+  readonly evidenceId?: string;
+}
+
+export interface McpRuntimeTraceEntry {
+  readonly context: McpRuntimeTraceContext;
+  readonly timestampMs: number;
+  readonly attributes?: Readonly<Record<string, McpRuntimeTraceAttributeValue>>;
+}
+
 export interface McpRuntimeDiagnosticsSnapshot {
   readonly source: string;
   readonly processMemory: McpProcessMemorySnapshot;
   readonly runtimeRetention: McpRuntimeRetentionSnapshot;
+  /** Bounded, sanitized local trace projection entries (#136); null when no projection owner is exposed. */
+  readonly recentTraces?: readonly McpRuntimeTraceEntry[] | null;
 }
+
+export const MAX_RUNTIME_DIAGNOSTICS_TRACE_ENTRIES = 50;
+const MAX_TRACE_CONTEXT_FIELD_LENGTH = 256;
+const MAX_TRACE_ATTRIBUTE_ENTRIES = 32;
+const MAX_TRACE_ATTRIBUTE_VALUE_LENGTH = 256;
+const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
+const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
+const TRACE_CONTEXT_ID_FIELDS = [
+  'projectId',
+  'workspaceId',
+  'goalId',
+  'executionId',
+  'taskId',
+  'toolCallId',
+  'capabilityId',
+  'workerId',
+  'sourceSnapshotId',
+  'evidenceId',
+] as const;
 
 export function isMcpRuntimeDiagnosticsSnapshot(value: unknown): value is McpRuntimeDiagnosticsSnapshot {
   if (!isRecord(value) || typeof value.source !== 'string') return false;
@@ -59,7 +105,54 @@ export function isMcpRuntimeDiagnosticsSnapshot(value: unknown): value is McpRun
     if (!isCounterOrUnavailable(value.runtimeRetention[key])) return false;
   }
 
+  if (value.recentTraces !== undefined && value.recentTraces !== null) {
+    if (!Array.isArray(value.recentTraces)) return false;
+    if (value.recentTraces.length > MAX_RUNTIME_DIAGNOSTICS_TRACE_ENTRIES) return false;
+    if (!value.recentTraces.every(isRuntimeTraceEntry)) return false;
+  }
+
   return true;
+}
+
+function isRuntimeTraceEntry(value: unknown): value is McpRuntimeTraceEntry {
+  if (!isRecord(value) || !isRecord(value.context)) return false;
+  if (!isTraceIdValue(value.context.traceId)) return false;
+  if (!isNonNegativeNumber(value.timestampMs)) return false;
+  for (const key of ['spanId', 'parentSpanId'] as const) {
+    const id = value.context[key];
+    if (id !== undefined && !isSpanIdValue(id)) return false;
+  }
+  for (const key of TRACE_CONTEXT_ID_FIELDS) {
+    const id = value.context[key];
+    if (id !== undefined && !isBoundedContextValue(id)) return false;
+  }
+  const generation = value.context.executionGeneration;
+  if (generation !== undefined && (!Number.isSafeInteger(generation) || (generation as number) < 0)) return false;
+  if (value.attributes === undefined) return true;
+  if (!isRecord(value.attributes)) return false;
+  const entries = Object.entries(value.attributes);
+  if (entries.length > MAX_TRACE_ATTRIBUTE_ENTRIES) return false;
+  return entries.every(([key, attribute]) => key.length > 0
+    && key.length <= MAX_TRACE_ATTRIBUTE_VALUE_LENGTH
+    && (typeof attribute === 'string'
+      ? attribute.length <= MAX_TRACE_ATTRIBUTE_VALUE_LENGTH
+      : typeof attribute === 'boolean' || (typeof attribute === 'number' && Number.isFinite(attribute))));
+}
+
+function isTraceIdValue(value: unknown): value is string {
+  return typeof value === 'string' && TRACE_ID_PATTERN.test(value) && value !== '0'.repeat(32);
+}
+
+function isSpanIdValue(value: unknown): value is string {
+  return typeof value === 'string' && SPAN_ID_PATTERN.test(value) && value !== '0'.repeat(16);
+}
+
+function isBoundedContextValue(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_TRACE_CONTEXT_FIELD_LENGTH;
+}
+
+function isNonNegativeNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

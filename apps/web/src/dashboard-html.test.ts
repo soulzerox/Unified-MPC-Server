@@ -297,6 +297,9 @@ describe('Dashboard HTML Reactive SPA', () => {
     expect(html).toContain('id="runtime-rss"');
     expect(html).toContain('id="runtime-heap-used"');
     expect(html).toContain('id="runtime-retention-body"');
+    expect(html).toContain('id="runtime-traces-body"');
+    expect(html).toContain('Recent local trace projection');
+    expect(html).toContain('renderRuntimeTraces');
     expect(html).toContain('Local MCP process');
     expect(html).toContain('/api/runtime-diagnostics');
     expect(html).toContain('activityCompletedEntryLimit');

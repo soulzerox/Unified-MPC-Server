@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isMcpRuntimeDiagnosticsSnapshot } from './runtime-diagnostics.js';
+import { isMcpRuntimeDiagnosticsSnapshot, MAX_RUNTIME_DIAGNOSTICS_TRACE_ENTRIES } from './runtime-diagnostics.js';
 
 const validSnapshot = {
   source: 'activity-tracker',
@@ -29,6 +29,22 @@ const validSnapshot = {
   },
 };
 
+const validTrace = {
+  context: {
+    traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+    spanId: '00f067aa0ba902b7',
+    workspaceId: 'workspace-1',
+    executionGeneration: 2,
+  },
+  timestampMs: 1_700_000_000_000,
+  attributes: {
+    'tool.name': 'read_file',
+    'tool.outcome': 'success',
+    'tool.durationMs': 12,
+    'tool.truncated': false,
+  },
+};
+
 describe('MCP runtime diagnostics snapshot', () => {
   it('accepts reported counters and unavailable trace retention as null', () => {
     expect(isMcpRuntimeDiagnosticsSnapshot(validSnapshot)).toBe(true);
@@ -40,6 +56,15 @@ describe('MCP runtime diagnostics snapshot', () => {
         traceDroppedEntries: null,
         traceExpiredEntries: null,
       },
+    })).toBe(true);
+  });
+
+  it('accepts bounded sanitized recent trace entries and null trace availability', () => {
+    expect(isMcpRuntimeDiagnosticsSnapshot({ ...validSnapshot, recentTraces: [validTrace] })).toBe(true);
+    expect(isMcpRuntimeDiagnosticsSnapshot({ ...validSnapshot, recentTraces: null })).toBe(true);
+    expect(isMcpRuntimeDiagnosticsSnapshot({
+      ...validSnapshot,
+      recentTraces: Array.from({ length: MAX_RUNTIME_DIAGNOSTICS_TRACE_ENTRIES }, () => validTrace),
     })).toBe(true);
   });
 
@@ -55,5 +80,23 @@ describe('MCP runtime diagnostics snapshot', () => {
         runtimeRetention: { ...validSnapshot.runtimeRetention, [key]: -1 },
       })).toBe(false);
     }
+  });
+
+  it('rejects oversized or malformed recent trace projections', () => {
+    expect(isMcpRuntimeDiagnosticsSnapshot({
+      ...validSnapshot,
+      recentTraces: Array.from({ length: MAX_RUNTIME_DIAGNOSTICS_TRACE_ENTRIES + 1 }, () => validTrace),
+    })).toBe(false);
+    expect(isMcpRuntimeDiagnosticsSnapshot({
+      ...validSnapshot,
+      recentTraces: [{ ...validTrace, context: { ...validTrace.context, traceId: 'not-a-trace-id' } }],
+    })).toBe(false);
+    expect(isMcpRuntimeDiagnosticsSnapshot({
+      ...validSnapshot,
+      recentTraces: [{
+        ...validTrace,
+        attributes: { 'tool.name': { nested: 'not-a-scalar' } },
+      }],
+    })).toBe(false);
   });
 });

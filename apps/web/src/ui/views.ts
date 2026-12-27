@@ -571,6 +571,22 @@ export function renderDashboardViewsHtml(): string {
           </tbody>
         </table>
       </div>
+      <div style="margin-top: 16px; margin-bottom: 8px; color: var(--text-muted); font-size: 12px;">Recent bounded local trace entries · sanitized references and allowlisted attributes only · newest first.</div>
+      <div class="table-responsive">
+        <table aria-label="Recent local trace projection">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Trace ID</th>
+              <th>Span ID</th>
+              <th>Attributes</th>
+            </tr>
+          </thead>
+          <tbody id="runtime-traces-body">
+            <tr><td colspan="4" style="color: var(--text-muted); text-align: center;">Loading local trace projection...</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <div class="card" style="padding: 0; overflow: hidden;">

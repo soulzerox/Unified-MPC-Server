@@ -30,6 +30,15 @@ describe('WebUI runtime diagnostics proxy', () => {
         traceDroppedEntries: 1,
         traceExpiredEntries: 0,
       },
+      recentTraces: [{
+        context: {
+          traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+          spanId: '00f067aa0ba902b7',
+          workspaceId: 'workspace-1',
+        },
+        timestampMs: 1_700_000_000_000,
+        attributes: { 'tool.name': 'read_file', 'tool.outcome': 'success' },
+      }],
     };
     const gateway = new GatewayService({
       localPort: 18765,

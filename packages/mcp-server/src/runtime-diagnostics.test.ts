@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createTraceProjection, type TraceProjection } from '@unified-mpc/domain';
 import { describe, expect, it } from 'vitest';
 import type { IncrementalVerifierCacheStats } from './incremental-verifier.js';
 import { IncrementalVerifier } from './incremental-verifier.js';
@@ -39,6 +40,7 @@ describe('MCP runtime diagnostics provider', () => {
       traceDroppedEntries: null,
       traceExpiredEntries: null,
     });
+    expect(diagnostics.recentTraces).toBeNull();
   });
 
   it('reports trace projection retention when the runtime owns one', async () => {
@@ -61,6 +63,64 @@ describe('MCP runtime diagnostics provider', () => {
       traceDroppedEntries: 2,
       traceExpiredEntries: 4,
     });
+  });
+
+  it('exposes bounded sanitized recent trace projection entries', async () => {
+    const projection = createTraceProjection({
+      buffer: { capacity: 30 },
+      exporter: async () => ({ status: 'delivered', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+    });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    for (let index = 1; index <= 25; index += 1) {
+      projection.record({
+        context: {
+          traceId,
+          spanId: index.toString(16).padStart(16, '0'),
+          workspaceId: 'workspace-1',
+        },
+        timestampMs: 1_000 + index,
+        attributes: {
+          'tool.name': 'read_file',
+          'tool.count': index,
+          secret: 'must-not-leak',
+          content: 'raw-content',
+        },
+      });
+    }
+    const provider = createMcpRuntimeDiagnosticsProvider({
+      services: { traceProjection: projection },
+      actor: { clientId: 'diagnostics-provider-test', clientName: 'diagnostics-provider-test' },
+    });
+
+    const diagnostics = await provider();
+    expect(diagnostics.recentTraces).toHaveLength(20);
+    expect(diagnostics.recentTraces?.[0]).toMatchObject({
+      context: { traceId, workspaceId: 'workspace-1' },
+      timestampMs: 1_006,
+      attributes: { 'tool.name': 'read_file', 'tool.count': 6 },
+    });
+    expect(diagnostics.recentTraces?.[19]?.timestampMs).toBe(1_025);
+    expect(diagnostics.recentTraces?.[0]?.attributes).not.toHaveProperty('secret');
+    expect(diagnostics.recentTraces?.[0]?.attributes).not.toHaveProperty('content');
+  });
+
+  it('keeps diagnostics readable when the trace projection snapshot fails', async () => {
+    const projection = createTraceProjection({
+      buffer: { capacity: 10 },
+      exporter: async () => ({ status: 'delivered', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+    });
+    const broken: TraceProjection = {
+      ...projection,
+      snapshot(): never {
+        throw new Error('projection unavailable');
+      },
+    };
+    const provider = createMcpRuntimeDiagnosticsProvider({
+      services: { traceProjection: broken },
+      actor: { clientId: 'diagnostics-provider-test', clientName: 'diagnostics-provider-test' },
+    });
+
+    await expect(provider()).resolves.toMatchObject({ recentTraces: [] });
   });
 
   it('hydrates process-shared plugin and worktree retention without exposing another session as zero', async () => {

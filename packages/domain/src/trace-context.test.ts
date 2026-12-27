@@ -132,6 +132,8 @@ describe('TraceContext (#136 phase 1)', () => {
     expect(() => validateTraceContext({ ...root, workspaceId: 'ws\n1' })).toThrow();
     expect(() => validateTraceContext({ ...root, goalId: 'goal\u0000' })).toThrow();
     expect(() => validateTraceContext({ ...root, taskId: 'task\u007f' })).toThrow();
+    expect(() => validateTraceContext({ ...root, workspaceId: 'ws\u00851' })).toThrow();
+    expect(() => validateTraceContext({ ...root, goalId: 'goal\u009b' })).toThrow();
     expect(() => boundTraceContextFields({ ...root, executionId: 'exec\u0007' })).toThrow();
     expect(validateTraceContext({ ...root, workspaceId: 'ws 1' })).toBeDefined();
   });
@@ -142,6 +144,9 @@ describe('TraceContext (#136 phase 1)', () => {
       'good.key': 'kept',
       'bad.value': 'line\u0000break',
       'tab.value': 'a\tb',
+      'nel.value': 'a\u0085b',
+      'csi.value': 'a\u009bb',
+      'c1.key\u0085': 'dropped',
       'bool.value': true,
       'number.value': 2,
     });

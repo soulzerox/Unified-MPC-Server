@@ -126,8 +126,20 @@ describe('MCP runtime diagnostics snapshot', () => {
       attributes: { 'tool.name': 'read\tfile' },
     }))).toBe(false);
     expect(isMcpRuntimeDiagnosticsSnapshot(withTrace({
-      attributes: { 'tool.name': 'read_file', 'tool.durationMs': 12, 'tool.truncated': false },
+      context: { ...validTrace.context, workspaceId: 'ref\u007fvalue' },
+    }))).toBe(false);
+    expect(isMcpRuntimeDiagnosticsSnapshot(withTrace({
+      context: { ...validTrace.context, workspaceId: 'ref\u0085value' },
+    }))).toBe(false);
+    expect(isMcpRuntimeDiagnosticsSnapshot(withTrace({
+      attributes: { 'tool.name': 'read_file' },
     }))).toBe(true);
+    expect(isMcpRuntimeDiagnosticsSnapshot(withTrace({
+      attributes: { 'tool.\u009bname': 'read_file' },
+    }))).toBe(false);
+    expect(isMcpRuntimeDiagnosticsSnapshot(withTrace({
+      attributes: { 'tool.name': 'read\u0085file' },
+    }))).toBe(false);
   });
 
   it('accepts max-bounded attribute keys and rejects empty, over-long, secret, or raw-content keys', () => {

@@ -1,5 +1,6 @@
 import type { TraceBufferEntry } from './trace-buffer.js';
 import {
+  MAX_TRACE_ATTRIBUTES,
   MAX_TRACE_ATTRIBUTE_VALUE_LENGTH,
   boundTraceContextFields,
   sanitizeTraceAttributes,
@@ -30,7 +31,9 @@ import {
  *   identity refs ride as `unified.*` span attributes and own that
  *   namespace (user `unified.*` attributes are dropped outright, so
  *   they cannot shadow, duplicate, or forge identity refs),
- *   trimmed and bounded to the same 256-char cap before export. Safe integers
+ *   trimmed and bounded to the same 256-char cap before export. Identity
+ *   attributes are reserved first so a span never exceeds
+ *   `MAX_TRACE_ATTRIBUTES` total attributes. Safe integers
  *   render as OTLP `intValue` strings; other finite numbers as
  *   `doubleValue`. Timestamps convert ms→ns exactly (fractional ms
  *   preserved) and refuse values beyond the OTLP fixed64 range.
@@ -118,14 +121,19 @@ export function formatOtlpBatch(
       continue;
     }
     const nano = toUnixNano(entry.timestampMs);
+    const identity = identityAttributes(context);
+    const userBudget = MAX_TRACE_ATTRIBUTES - identity.length;
     const byKey = new Map<string, OtlpAttribute>();
+    let userCount = 0;
     for (const [key, value] of Object.entries(sanitizeTraceAttributes(entry.attributes === undefined ? {} : entry.attributes))) {
       // unified.* is reserved for context identity: forged user keys drop
       // even when the matching context field is undefined.
       if (key.toLowerCase().startsWith('unified.')) continue;
+      if (userCount >= userBudget) break;
       byKey.set(key, { key, value: toOtlpValue(value) });
+      userCount += 1;
     }
-    for (const [key, value] of identityAttributes(context)) byKey.set(key, { key, value });
+    for (const [key, value] of identity) byKey.set(key, { key, value });
     const attributes = [...byKey.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     spans.push({
       traceId: context.traceId,

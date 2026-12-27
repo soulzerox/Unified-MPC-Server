@@ -142,6 +142,22 @@ describe('MCP runtime diagnostics snapshot', () => {
     }))).toBe(false);
   });
 
+  it('rejects auth, cookie, bearer, and jwt keys while preserving benign authz metadata', () => {
+    const withAttributes = (attributes: Record<string, string | number | boolean>): Record<string, unknown> => ({
+      ...validSnapshot,
+      recentTraces: [{ ...validTrace, attributes }],
+    });
+    for (const key of ['auth', 'auth.header', 'AuthHeader', 'authz', 'authz.header', 'authz.value', 'x-authz', 'cookie', 'set-cookie', 'bearer', 'jwt', 'oauth.client']) {
+      expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
+    }
+    expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({
+      'harness.authzMode': 'standard',
+      'harness.authorized': true,
+      'contextBroker.authorityActions': 2,
+      'permission.mode': 'full_bypass',
+    }))).toBe(true);
+  });
+
   it('accepts max-bounded attribute keys and rejects empty, over-long, secret, or raw-content keys', () => {
     const withAttributes = (attributes: Record<string, string | number | boolean>): Record<string, unknown> => ({
       ...validSnapshot,

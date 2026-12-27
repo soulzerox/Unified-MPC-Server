@@ -7,6 +7,7 @@ import {
   sanitizeTraceAttributes,
   validateTraceContext,
   MAX_TRACE_ATTRIBUTES,
+  MAX_TRACE_ATTRIBUTE_KEY_LENGTH,
   MAX_TRACE_ATTRIBUTE_VALUE_LENGTH,
   MAX_TRACE_CONTEXT_FIELD_LENGTH,
   type TraceContext,
@@ -122,5 +123,17 @@ describe('TraceContext (#136 phase 1)', () => {
     expect(Object.keys(clean)).toHaveLength(MAX_TRACE_ATTRIBUTES);
     expect(Object.keys(clean)[0]).toBe('k000');
     expect(clean.k000).toHaveLength(MAX_TRACE_ATTRIBUTE_VALUE_LENGTH);
+  });
+
+  it('drops empty and over-long attribute keys without truncation collisions', () => {
+    const longKey = 'k'.repeat(MAX_TRACE_ATTRIBUTE_KEY_LENGTH + 1);
+    const maxKey = 'm'.repeat(MAX_TRACE_ATTRIBUTE_KEY_LENGTH);
+    const clean = sanitizeTraceAttributes({
+      '': 'empty',
+      [longKey]: 'huge',
+      [maxKey]: 'fits',
+      ok: true,
+    });
+    expect(clean).toEqual({ [maxKey]: 'fits', ok: true });
   });
 });

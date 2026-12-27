@@ -80,6 +80,28 @@ const RAW_CONTENT_KEYS: ReadonlySet<string> = new Set([
   'content', 'text', 'prompt', 'transcript', 'body', 'raw', 'source', 'message', 'output',
 ]);
 
+function isRawContentKey(key: string, normalizedKey: string): boolean {
+  if (RAW_CONTENT_KEYS.has(normalizedKey)) return true;
+  const tokens = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length > 0);
+  const lastToken = tokens[tokens.length - 1];
+  if (lastToken !== undefined && lastToken !== 'source' && RAW_CONTENT_KEYS.has(lastToken)) return true;
+  if (tokens.some((token, index) => token === 'source' && tokens[index + 1] === 'code')) return true;
+  // Reject raw-content words concatenated without separators (rawcontent).
+  const reachable = new Array<boolean>(normalizedKey.length + 1).fill(false);
+  reachable[0] = true;
+  for (let i = 0; i < normalizedKey.length; i += 1) {
+    if (!reachable[i]) continue;
+    for (const rawKey of RAW_CONTENT_KEYS) {
+      if (normalizedKey.startsWith(rawKey, i)) reachable[i + rawKey.length] = true;
+    }
+  }
+  return reachable[normalizedKey.length] === true;
+}
+
 export function containsControlCharacters(value: string): boolean {
   for (const char of value) {
     const code = char.codePointAt(0) ?? 0;
@@ -226,8 +248,12 @@ export type TraceAttributeValue = string | number | boolean;
 
 /**
  * Bounds attributes for baggage/logs/traces: secret-shaped and raw-content
- * keys are dropped outright (matched after lowercasing and stripping
- * non-alphanumerics so dotted/spaced variants like `api.key` cannot bypass),
+ * keys are dropped outright (secret-shaped keys are matched after lowercasing
+ * and stripping non-alphanumerics so dotted/spaced variants like `api.key`
+ * cannot bypass; raw-content keys are matched by normalized key, a trailing
+ * raw-content word after camelCase/separator split, `source`+`code`, or
+ * concatenation of raw-content words, so metadata keys like `contentPresent`
+ * and `sourceState` survive),
  * empty, whitespace-padded or over-long keys are dropped (so a huge key
  * cannot blow the ring's memory bound and padded keys cannot bypass key
  * filters), only finite scalars survive,
@@ -249,7 +275,7 @@ export function sanitizeTraceAttributes(
       || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH || containsControlCharacters(key)) continue;
     const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '');
     if (SECRET_KEY_PATTERN.test(normalizedKey)) continue;
-    if (RAW_CONTENT_KEYS.has(normalizedKey)) continue;
+    if (isRawContentKey(key, normalizedKey)) continue;
     const value = attributes[key];
     if (typeof value === 'string') {
       if (!containsControlCharacters(value)) clean[key] = value.slice(0, MAX_TRACE_ATTRIBUTE_VALUE_LENGTH);

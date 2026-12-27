@@ -160,9 +160,30 @@ describe('MCP runtime diagnostics snapshot', () => {
     for (const key of [' prompt ', 'content ', ' unified.traceId ', '   ']) {
       expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
     }
+    for (const key of [
+      'prompt_text',
+      'raw_content',
+      'user_message',
+      'output_text',
+      'responseBody',
+      'RAWContent',
+      'rawcontent',
+      'source_code',
+    ]) {
+      expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
+    }
     expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({
       'api.version': 'v1',
       'private.note': 'kept',
+      'resource.observation': 'admission_decision',
+      resource_tool: 'rag_code_index',
+      contextUnitsUsed: 15,
+      'swarm.outputTruncated': true,
+      'extensions.contentPresent': true,
+      'extensions.sourceDigestPresent': true,
+      'discovery.contractSource': 'upgrade-tool-contracts',
+      'diagnostics.rawContextBytes': 4,
+      'compound.rawToolsRemainAvailable': true,
     }))).toBe(true);
   });
 });

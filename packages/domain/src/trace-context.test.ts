@@ -192,6 +192,41 @@ describe('TraceContext (#136 phase 1)', () => {
     expect(clean).toEqual({ 'api.version': 'v1', 'private.note': 'kept' });
   });
 
+  it('drops raw-content keys with affixes, camelCase, or concatenated words without dropping resource keys', () => {
+    const clean = sanitizeTraceAttributes({
+      prompt_text: 'hidden chain text',
+      raw_content: 'raw file body',
+      user_message: 'chat message',
+      output_text: 'model output',
+      responseBody: 'raw response',
+      RAWContent: 'raw content',
+      rawcontent: 'concatenated raw content',
+      source_code: 'function body',
+      'resource.observation': 'admission_decision',
+      resource_tool: 'rag_code_index',
+      contextUnitsUsed: 15,
+      'swarm.outputTruncated': true,
+      'extensions.contentPresent': true,
+      'extensions.sourceDigestPresent': true,
+      'discovery.contractSource': 'upgrade-tool-contracts',
+      'diagnostics.rawContextBytes': 4,
+      'compound.rawToolsRemainAvailable': true,
+      'goal.id': 'goal-1',
+    });
+    expect(clean).toEqual({
+      'resource.observation': 'admission_decision',
+      resource_tool: 'rag_code_index',
+      contextUnitsUsed: 15,
+      'swarm.outputTruncated': true,
+      'extensions.contentPresent': true,
+      'extensions.sourceDigestPresent': true,
+      'discovery.contractSource': 'upgrade-tool-contracts',
+      'diagnostics.rawContextBytes': 4,
+      'compound.rawToolsRemainAvailable': true,
+      'goal.id': 'goal-1',
+    });
+  });
+
   it('drops whitespace-padded and whitespace-only attribute keys', () => {
     const clean = sanitizeTraceAttributes({
       ' prompt ': 'hidden chain text',

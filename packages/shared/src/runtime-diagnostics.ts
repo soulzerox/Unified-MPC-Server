@@ -150,7 +150,30 @@ function isTraceAttributeKey(key: string): boolean {
     || containsControlCharacters(key)) return false;
   const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '');
   return !SECRET_TRACE_ATTRIBUTE_KEY_PATTERN.test(normalizedKey)
-    && !RAW_CONTENT_TRACE_ATTRIBUTE_KEYS.has(normalizedKey);
+    && !isRawContentTraceAttributeKey(key, normalizedKey);
+}
+
+function isRawContentTraceAttributeKey(key: string, normalizedKey: string): boolean {
+  if (RAW_CONTENT_TRACE_ATTRIBUTE_KEYS.has(normalizedKey)) return true;
+  const tokens = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length > 0);
+  const lastToken = tokens[tokens.length - 1];
+  if (lastToken !== undefined && lastToken !== 'source' && RAW_CONTENT_TRACE_ATTRIBUTE_KEYS.has(lastToken)) {
+    return true;
+  }
+  if (tokens.some((token, index) => token === 'source' && tokens[index + 1] === 'code')) return true;
+  const reachable = new Array<boolean>(normalizedKey.length + 1).fill(false);
+  reachable[0] = true;
+  for (let i = 0; i < normalizedKey.length; i += 1) {
+    if (!reachable[i]) continue;
+    for (const rawKey of RAW_CONTENT_TRACE_ATTRIBUTE_KEYS) {
+      if (normalizedKey.startsWith(rawKey, i)) reachable[i + rawKey.length] = true;
+    }
+  }
+  return reachable[normalizedKey.length] === true;
 }
 
 function containsControlCharacters(value: string): boolean {

@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ActivityTracker, type ActivitySinkEvent } from './activity-tracker.js';
+import { ActivityTracker, summarizeToolTarget, type ActivitySinkEvent } from './activity-tracker.js';
+import { createHttpRequestScope } from './request-scope.js';
 import {
   ACTIVITY_LOG_MAX_BYTES_ENV,
   DEFAULT_ACTIVITY_LOG_MAX_BYTES,
@@ -118,6 +119,34 @@ describe('mcp activity log file', () => {
     expect(parsed).not.toHaveProperty('detail');
     expect(raw).not.toContain('super-secret');
     expect(raw).not.toContain('(+');
+  });
+
+  it('redacts entire authorization schemes in baggage and log summaries without double redaction', async () => {
+    const baggages = ['Bearer alpha-secret', 'Basic beta-secret', 'Digest gamma-secret']
+      .map((value) => `note=Authorization: ${value}`);
+    const baggage = [...baggages, 'tenant=acme'].join(',');
+    const expected = [...baggages.map(() => 'note=Authorization=[redacted]'), 'tenant=acme'].join(',');
+
+    const request = new Request('http://127.0.0.1/mcp', { headers: { baggage } });
+    const scope = createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' });
+    expect(scope.baggage).toBe(expected);
+    expect(scope.baggage).not.toMatch(/\[redacted\]\s+\[redacted\]/);
+
+    const events: ActivitySinkEvent[] = [];
+    const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
+    const callId = await tracker.begin('tool_batch', { metadata: { baggage } });
+    await tracker.end(callId, 'SUCCESS', 1);
+    expect(events[0]?.baggage).toBe(expected);
+    expect(JSON.stringify(events)).not.toContain('secret');
+    expect(JSON.stringify(events)).not.toMatch(/\[redacted\]\s+\[redacted\]/);
+
+    const summary = summarizeToolTarget('shell', {
+      executable: 'curl',
+      arguments: ['-H', 'Authorization: Bearer alpha-secret'],
+    });
+    expect(summary).toContain('Authorization=[redacted]');
+    expect(summary).not.toContain('alpha-secret');
+    expect(summary).not.toMatch(/\[redacted\]\s+\[redacted\]/);
   });
 });
 

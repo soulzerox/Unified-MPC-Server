@@ -113,11 +113,17 @@ function boundedBaggageHeader(value: string | null | undefined): string | undefi
     if (key.length === 0) return undefined;
     if (isSensitiveBaggageKey(key)) return `${key}=[redacted]`;
     const rawValue = rest.join('=').trim();
-    const normalizedValue = rawValue.normalize('NFKC');
-    const redactedValue = normalizedValue.replace(/(token|secret[._ -]?key|secret|password|passwd|passphrase|passcode|pass[._ -]?(?:word|phrase|code|wd)|api[._ -]?key|access[._ -]?key|private[._ -]?key|authorization|auth[._ -]?key|credential|cookie|bearer|jwt|auth)\s*[:=]\s*[^\s,]+/gi, '$1=[redacted]');
-    return `${key}=${redactedValue === normalizedValue ? rawValue : redactedValue}`;
+    return `${key}=${redactSensitiveText(rawValue)}`;
   }).filter((member): member is string => member !== undefined).join(',');
   return members.length === 0 ? undefined : members.slice(0, 1024);
+}
+
+export function redactSensitiveText(value: string): string {
+  const normalized = value.normalize('NFKC');
+  const redacted = normalized
+    .replace(/(\bauthorization)\s*[:=]\s*[^\r\n]*/gi, '$1=[redacted]')
+    .replace(/\b(token|secret[._ -]?key|secret|password|passwd|passphrase|passcode|pass[._ -]?(?:word|phrase|code|wd)|api[._ -]?key|access[._ -]?key|private[._ -]?key|auth[._ -]?key|credential|cookie|bearer|jwt|auth)\s*[:=]\s*(?!\[redacted\])[^\s,]+/gi, '$1=[redacted]');
+  return redacted === normalized ? value : redacted;
 }
 
 function isSensitiveBaggageKey(key: string): boolean {

@@ -7,6 +7,7 @@ import {
   type ActivityTargetDetail,
   type ActivityTargetReference,
 } from '@unified-mpc/audit';
+import { redactSensitiveText } from './request-scope.js';
 import { recordInvocationTrace } from './trace-contribution.js';
 
 export interface ActivitySinkEvent {
@@ -695,15 +696,7 @@ function defaultToolSummary(toolName: string): string | undefined {
 function summarizeForLog(value: string): string {
   // Activity summaries are diagnostic evidence. Redact secrets, but never shorten
   // ordinary identifiers/arguments here; the renderer can wrap long values.
-  return redactSensitiveLogText(value);
-}
-
-function redactSensitiveLogText(value: string): string {
-  const normalized = value.normalize('NFKC');
-  const redacted = normalized
-    .replace(/(\bauthorization\s*:\s*bearer\s+)[^\s]+/gi, '$1[redacted]')
-    .replace(/\b(token|secret[._ -]?key|secret|password|passwd|passphrase|passcode|pass[._ -]?(?:word|phrase|code|wd)|api[._ -]?key|access[._ -]?key|private[._ -]?key|authorization|auth[._ -]?key|credential|cookie|bearer|jwt|auth)\s*[:=]\s*[^\s]+/gi, '$1=[redacted]');
-  return redacted === normalized ? value : redacted;
+  return redactSensitiveText(value);
 }
 
 function truncate(value: string, max: number): string {
@@ -726,7 +719,7 @@ function boundedBaggage(value: unknown): string | undefined {
       const key = rawKey.trim();
       if (key.length === 0) return undefined;
       if (isSensitiveKey(key)) return `${key}=[redacted]`;
-      return `${key}=${redactSensitiveLogText(rest.join('=').trim())}`;
+      return `${key}=${redactSensitiveText(rest.join('=').trim())}`;
     })
     .filter((member): member is string => member !== undefined)
     .join(',');

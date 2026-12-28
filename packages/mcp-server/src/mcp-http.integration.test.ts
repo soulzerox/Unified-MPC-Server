@@ -4,7 +4,7 @@ import { ok } from '@unified-mpc/domain';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ActivityTracker, readTraceContext } from './activity-tracker.js';
 import { hashHarnessText } from './harness-runtime.js';
-import { createHttpRequestScope } from './request-scope.js';
+import { createHttpRequestScope, createStdioRequestScope } from './request-scope.js';
 import { inspectTraceProjectionEntry } from './upgrade-runtime.js';
 import { ToolRegistry, type McpApplicationServices } from './tool-registry.js';
 import { BUNDLED_PONYTAIL_SKILL_ID } from './ponytail-runtime.js';
@@ -931,6 +931,51 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     const valid = readTraceContext({ metadata: { tracestate: 'ok😀', baggage: 'tenant=ok😀' } });
     expect(valid.traceState).toBe('ok😀');
     expect(valid.baggage).toBe('tenant=ok😀');
+  });
+
+  it('drops trace metadata containing control characters', () => {
+    const requestWithHeader = (name: string, value: string): Request => ({
+      headers: { get: (key: string): string | null => (key.toLowerCase() === name ? value : null) },
+    }) as unknown as Request;
+
+    const traceParent = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    const httpScope = createHttpRequestScope({
+      request: requestWithHeader('traceparent', `${traceParent}\u0001`),
+      fallbackSessionId: 'endpoint-a',
+    });
+    expect(httpScope.traceParent).toBeUndefined();
+    expect(httpScope.traceId).toBeUndefined();
+    for (const [name, value] of [
+      ['tracestate', 'bad\u0007state'],
+      ['baggage', 'tenant=bad\u007fvalue'],
+      ['mcp-session-id', 'session\u0000id'],
+    ] as const) {
+      const scope = createHttpRequestScope({
+        request: requestWithHeader(name, value),
+        fallbackSessionId: 'endpoint-a',
+      });
+      expect(scope.traceState).toBeUndefined();
+      expect(scope.baggage).toBeUndefined();
+      expect(scope.protocolSessionId).toBeUndefined();
+    }
+    expect(createStdioRequestScope('session\u0001id').sessionId).toMatch(/^session-[0-9a-f]{32}$/);
+
+    const trace = readTraceContext({
+      metadata: {
+        traceparent: traceParent,
+        trace_id: 'a'.repeat(32),
+        tracestate: 'bad\u0001state',
+        baggage: 'tenant=bad\u0085value',
+      },
+    });
+    expect(trace.traceId).toBe('a'.repeat(32));
+    expect(trace.traceParent).toBe(traceParent);
+    expect(trace.traceState).toBeUndefined();
+    expect(trace.baggage).toBeUndefined();
+
+    const valid = readTraceContext({ metadata: { tracestate: 'ok', baggage: 'tenant=ok' } });
+    expect(valid.traceState).toBe('ok');
+    expect(valid.baggage).toBe('tenant=ok');
   });
 
   it('drops unpaired UTF-16 surrogates from raw trace projection entries', () => {

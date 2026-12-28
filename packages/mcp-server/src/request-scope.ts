@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { FileActor } from '@unified-mpc/application';
 import { CAPABILITY_TASK_OWNER_METADATA_KEY } from '@unified-mpc/capabilities';
-import { containsUnpairedSurrogate, parseTraceparent, truncateTraceString } from '@unified-mpc/domain';
+import { containsControlCharacters, containsUnpairedSurrogate, parseTraceparent, truncateTraceString } from '@unified-mpc/domain';
 
 export type McpTransportKind = 'http' | 'stdio';
 
@@ -86,7 +86,10 @@ export function withCapabilityOwnerMetadata(input: unknown, actor: FileActor): u
 
 function normalizeInternalSessionId(value: string): string {
   const trimmed = value.trim();
-  return trimmed.length > 0 && trimmed.length <= 128 && !containsUnpairedSurrogate(trimmed)
+  return trimmed.length > 0
+    && trimmed.length <= 128
+    && !containsControlCharacters(trimmed)
+    && !containsUnpairedSurrogate(trimmed)
     ? trimmed
     : `session-${fingerprint(trimmed || randomUUID())}`;
 }
@@ -94,14 +97,14 @@ function normalizeInternalSessionId(value: string): string {
 function boundedProtocolSessionId(value: string | null | undefined): string | undefined {
   if (value === undefined || value === null) return undefined;
   const trimmed = value.trim();
-  if (trimmed.length === 0 || containsUnpairedSurrogate(trimmed)) return undefined;
+  if (trimmed.length === 0 || containsControlCharacters(trimmed) || containsUnpairedSurrogate(trimmed)) return undefined;
   return truncateTraceString(trimmed, 256);
 }
 
 function boundedHeader(value: string | null | undefined, maxLength: number): string | undefined {
   if (value === undefined || value === null) return undefined;
   const trimmed = value.trim();
-  if (trimmed.length === 0 || containsUnpairedSurrogate(trimmed)) return undefined;
+  if (trimmed.length === 0 || containsControlCharacters(trimmed) || containsUnpairedSurrogate(trimmed)) return undefined;
   return truncateTraceString(trimmed, maxLength);
 }
 

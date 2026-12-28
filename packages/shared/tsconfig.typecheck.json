@@ -5,5 +5,10 @@
     "emitDeclarationOnly": true,
     "outDir": "../../.typecheck/packages/shared",
     "tsBuildInfoFile": "../../.typecheck/packages/shared/tsconfig.tsbuildinfo"
-  }
+  },
+  "references": [
+    {
+      "path": "../domain/tsconfig.typecheck.json"
+    }
+  ]
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { containsControlCharacters, containsUnpairedSurrogate, isTraceId, parseTraceparent, truncateTraceString, type TraceProjection } from '@unified-mpc/domain';
+import { boundedTraceContextRef, containsControlCharacters, containsUnpairedSurrogate, isTraceId, parseTraceparent, truncateTraceString, type TraceProjection } from '@unified-mpc/domain';
 import {
   activityTargetReference,
   redactActivityTargetDetail,
@@ -566,8 +566,8 @@ export function readTraceContext(input: unknown): TraceContext {
 }
 
 function readWorkspaceId(input: unknown): string | undefined {
-  if (!isRecord(input) || typeof input.workspaceId !== 'string' || input.workspaceId.trim().length === 0) return undefined;
-  return input.workspaceId;
+  if (!isRecord(input)) return undefined;
+  return boundedTraceContextRef(input.workspaceId);
 }
 
 function firstString(input: Readonly<Record<string, unknown>>, keys: readonly string[]): string | undefined {

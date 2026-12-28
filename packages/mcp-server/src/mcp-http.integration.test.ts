@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ResourceAdmissionController } from '@unified-mpc/workspace';
 import { ActivityTracker, readTraceContext, type ActivitySinkEvent } from './activity-tracker.js';
 import { hashHarnessText } from './harness-runtime.js';
-import { createHttpRequestScope, createStdioRequestScope } from './request-scope.js';
+import { createHttpRequestScope, createStdioRequestScope, redactSensitiveText } from './request-scope.js';
 import { inspectTraceProjectionEntry } from './upgrade-runtime.js';
 import { recordContributionTrace, recordInvocationTrace, recordRuntimeObservation } from './trace-contribution.js';
 import { ToolRegistry, type ApprovalExecutionPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
@@ -897,6 +897,14 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       'oauth%2Eclient=epsilon-secret',
       '％６１ｐｉ＿ｋｅｙ=zeta-secret',
       '%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93%EF%BD%97%EF%BD%8F%EF%BD%92%EF%BD%84=eta-secret',
+      'note=api%5Fkey=inline-alpha-secret',
+      'note=oauth%2Eclient=inline-beta-secret',
+      'note=pass%77ord=inline-gamma-secret',
+      'note=%61pi_key=inline-delta-secret',
+      'note=api%20key=inline-eta-secret',
+      'note=％６１ｐｉ＿ｋｅｙ=inline-epsilon-secret',
+      'note=%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93%EF%BD%97%EF%BD%8F%EF%BD%92%EF%BD%84=inline-zeta-secret',
+      'note=%61uthor=alice',
       'malformed%ZZ=keep-raw',
       'malformed%E0%A4%A=keep-other',
       '%61uthor=alice',
@@ -916,6 +924,8 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       expect(output).toContain('malformed%ZZ=keep-raw');
       expect(output).toContain('malformed%E0%A4%A=keep-other');
       expect(output).toContain('%61uthor=alice');
+      expect(output).toContain('note=%61uthor=alice');
+      expect(output).toContain('note=api%5Fkey=[redacted]');
       for (const secret of [
         'alpha-secret',
         'beta-secret',
@@ -924,10 +934,42 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
         'epsilon-secret',
         'zeta-secret',
         'eta-secret',
+        'inline-alpha-secret',
+        'inline-beta-secret',
+        'inline-gamma-secret',
+        'inline-delta-secret',
+        'inline-eta-secret',
+        'inline-epsilon-secret',
+        'inline-zeta-secret',
       ]) {
         expect(output).not.toContain(secret);
       }
     }
+  });
+
+  it('redacts percent-encoded inline credentials across URL, colon, and JSON delimiters in linear time', () => {
+    for (const [input, secret] of [
+      ['url=https://h/?api%5Fkey=url-secret', 'url-secret'],
+      ['url=https://h/?x=1&api%5Fkey=query-secret', 'query-secret'],
+      ['note:api%5Fkey=colon-secret', 'colon-secret'],
+      ['{"api%5Fkey":"json-secret"}', 'json-secret'],
+      ['(api%5Fkey=paren-secret)', 'paren-secret'],
+      ['pipe|api%5Fkey=pipe-secret', 'pipe-secret'],
+      ['note="api%5Fkey=double-quoted-secret"', 'double-quoted-secret'],
+      ["note='api%5Fkey=single-quoted-secret'", 'single-quoted-secret'],
+      ['{"note":"api%5Fkey=json-value-secret"}', 'json-value-secret'],
+      ['%70assword="unclosed-double-secret', 'unclosed-double-secret'],
+      ["%70assword='unclosed-single-secret", 'unclosed-single-secret'],
+    ] as const) {
+      const output = redactSensitiveText(input);
+      expect(output).not.toContain(secret);
+      expect(output).toContain('[redacted]');
+      expect(redactSensitiveText(output)).toBe(output);
+    }
+    const hostile = ` ${'a%a'.repeat(40_000)}`;
+    const startedAt = performance.now();
+    expect(redactSensitiveText(hostile)).toBe(hostile);
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
   });
 
   it('bounds trace metadata without splitting UTF-16 surrogate pairs', () => {

@@ -862,6 +862,32 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     }
   });
 
+  it('redacts authz and oauth baggage keys and inline credential forms', async () => {
+    const baggage = [
+      'authz=alpha-secret',
+      'authz.header=beta-secret',
+      'oauth.client=gamma-secret',
+      'oauthClientId=delta-secret',
+      'note=authz=eps-secret',
+      'note=oauth.client=zeta-secret',
+      'note=oauthClientId=eta-secret',
+      'tenant=acme',
+    ].join(',');
+    const request = new Request('http://127.0.0.1/mcp', { headers: { baggage } });
+    const scope = createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' });
+    const events: ActivitySinkEvent[] = [];
+    const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
+    const callId = await tracker.begin('tool_batch', { metadata: { baggage } });
+    await tracker.end(callId, 'SUCCESS', 1);
+    const trace = readTraceContext({ metadata: { baggage } });
+    for (const output of [scope.baggage ?? '', events[0]?.baggage ?? '', trace.baggage ?? '']) {
+      expect(output).toContain('tenant=acme');
+      for (const secret of ['alpha-secret', 'beta-secret', 'gamma-secret', 'delta-secret', 'eps-secret', 'zeta-secret', 'eta-secret']) {
+        expect(output).not.toContain(secret);
+      }
+    }
+  });
+
   it('bounds trace metadata without splitting UTF-16 surrogate pairs', () => {
     const hasLoneSurrogate = (value: string): boolean => {
       for (let index = 0; index < value.length; index += 1) {

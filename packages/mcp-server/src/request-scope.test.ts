@@ -87,9 +87,13 @@ describe('MCP request scope', () => {
   });
 
   it('redacts quoted JSON secrets, quoted values, CLI credential flags, and preserves benign author keys', () => {
-    expect(redactSensitiveText('{"password":"json-secret"}')).not.toContain('json-secret');
-    expect(redactSensitiveText('{"client_secret":"json-secret2"}')).not.toContain('json-secret2');
-    expect(redactSensitiveText('PASSWORD="alpha secret"')).toBe('PASSWORD=[redacted]');
+    const redactedPassword = redactSensitiveText('{"password":"json-secret"}');
+    expect(redactedPassword).toBe('{"password":"[redacted]"}');
+    expect(redactSensitiveText(redactedPassword)).toBe(redactedPassword);
+    const redactedFields = redactSensitiveText('{"client_secret":"json-secret2","name":"keep"}');
+    expect(redactedFields).toBe('{"client_secret":"[redacted]","name":"keep"}');
+    expect(redactSensitiveText(redactedFields)).toBe(redactedFields);
+    expect(redactSensitiveText('PASSWORD="alpha secret"')).toBe('PASSWORD="[redacted]"');
     for (const command of [
       'curl --password cli-password-secret',
       'curl --password alpha cli-password-secret',

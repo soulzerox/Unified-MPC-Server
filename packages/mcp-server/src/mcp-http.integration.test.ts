@@ -897,4 +897,38 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     expect(trace.traceState?.length).toBeLessThanOrEqual(256);
     expect(hasLoneSurrogate(trace.traceState ?? '')).toBe(false);
   });
+
+  it('drops trace metadata containing unpaired UTF-16 surrogates', () => {
+    const requestWithHeader = (name: string, value: string): Request => ({
+      headers: { get: (key: string): string | null => (key.toLowerCase() === name ? value : null) },
+    }) as unknown as Request;
+
+    const httpScope = createHttpRequestScope({
+      request: requestWithHeader('tracestate', 'bad\ud800'),
+      fallbackSessionId: 'endpoint-a',
+    });
+    expect(httpScope.traceState).toBeUndefined();
+    const protocolScope = createHttpRequestScope({
+      request: requestWithHeader('mcp-session-id', 'session\udc00'),
+      fallbackSessionId: 'endpoint-a',
+    });
+    expect(protocolScope.protocolSessionId).toBeUndefined();
+
+    const traceParent = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    const trace = readTraceContext({
+      metadata: {
+        traceparent: traceParent,
+        tracestate: 'bad\ud800',
+        baggage: 'tenant=bad\udc00',
+      },
+    });
+    expect(trace.traceId).toBe('a'.repeat(32));
+    expect(trace.traceParent).toBe(traceParent);
+    expect(trace.traceState).toBeUndefined();
+    expect(trace.baggage).toBeUndefined();
+
+    const valid = readTraceContext({ metadata: { tracestate: 'ok😀', baggage: 'tenant=ok😀' } });
+    expect(valid.traceState).toBe('ok😀');
+    expect(valid.baggage).toBe('tenant=ok😀');
+  });
 });

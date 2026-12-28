@@ -74,6 +74,21 @@ export function truncateTraceString(value: string, maxLength: number): string {
   return value.slice(0, splitPair ? maxLength - 1 : maxLength);
 }
 
+/** True when a string contains a UTF-16 surrogate not paired with its neighbor. */
+export function containsUnpairedSurrogate(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      index += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
 const TRACEPARENT_HEX_BYTE_PATTERN = /^[0-9a-f]{2}$/;
@@ -241,6 +256,9 @@ export function validateTraceContext(context: TraceContext): TraceContext {
     if (containsControlCharacters(value)) {
       throw new TypeError(`${name} must not contain control characters`);
     }
+    if (containsUnpairedSurrogate(value)) {
+      throw new TypeError(`${name} must not contain unpaired UTF-16 surrogates`);
+    }
   }
   if (context.executionGeneration !== undefined
     && (!Number.isSafeInteger(context.executionGeneration) || context.executionGeneration < 0)) {
@@ -337,14 +355,18 @@ export function sanitizeTraceAttributes(
   for (const key of Object.keys(attributes).sort()) {
     if (Object.keys(clean).length >= MAX_TRACE_ATTRIBUTES) break;
     if (key.length === 0 || key !== key.trim()
-      || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH || containsControlCharacters(key)) continue;
+      || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH
+      || containsControlCharacters(key)
+      || containsUnpairedSurrogate(key)) continue;
     const normalizedKey = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
     if (PROTOTYPE_ATTRIBUTE_KEY_NAMES.has(normalizedKey)) continue;
     if (SECRET_KEY_PATTERN.test(normalizedKey) && !SECRET_KEY_ALLOWLIST.has(normalizedKey)) continue;
     if (isRawContentKey(key, normalizedKey)) continue;
     const value = attributes[key];
     if (typeof value === 'string') {
-      if (!containsControlCharacters(value)) clean[key] = truncateTraceString(value, MAX_TRACE_ATTRIBUTE_VALUE_LENGTH);
+      if (!containsControlCharacters(value) && !containsUnpairedSurrogate(value)) {
+        clean[key] = truncateTraceString(value, MAX_TRACE_ATTRIBUTE_VALUE_LENGTH);
+      }
     } else if (typeof value === 'number') {
       if (Number.isFinite(value)) clean[key] = value;
     } else if (typeof value === 'boolean') {

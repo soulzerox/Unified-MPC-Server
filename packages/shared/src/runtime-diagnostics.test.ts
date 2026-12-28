@@ -142,6 +142,31 @@ describe('MCP runtime diagnostics snapshot', () => {
     }))).toBe(false);
   });
 
+  it('rejects unpaired UTF-16 surrogates in trace context refs, keys, and string values', () => {
+    const withTrace = (overrides: {
+      context?: Record<string, unknown>;
+      attributes?: Record<string, unknown>;
+    }): Record<string, unknown> => ({
+      ...validSnapshot,
+      recentTraces: [{ ...validTrace, ...overrides }],
+    });
+    for (const value of ['bad\ud800', '\udc00bad']) {
+      expect(isMcpRuntimeDiagnosticsSnapshot(withTrace({
+        context: { ...validTrace.context, workspaceId: value },
+      }))).toBe(false);
+      expect(isMcpRuntimeDiagnosticsSnapshot(withTrace({
+        attributes: { [`tool.${value}name`]: 'read_file' },
+      }))).toBe(false);
+      expect(isMcpRuntimeDiagnosticsSnapshot(withTrace({
+        attributes: { 'tool.name': value },
+      }))).toBe(false);
+    }
+    expect(isMcpRuntimeDiagnosticsSnapshot(withTrace({
+      context: { ...validTrace.context, workspaceId: 'workspace😀' },
+      attributes: { ['tool😀']: '😀' },
+    }))).toBe(true);
+  });
+
   it('rejects whitespace-padded trace context refs', () => {
     const withContext = (context: Record<string, unknown>): Record<string, unknown> => ({
       ...validSnapshot,

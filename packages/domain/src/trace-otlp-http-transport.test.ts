@@ -65,6 +65,22 @@ describe('OTLP HTTP transport (#136 phase 5)', () => {
     }
   });
 
+  it('drops Unicode compatibility forms of the reserved unified.* identity namespace', () => {
+    const result = formatOtlpBatch([{
+      context: { traceId: TRACE_ID, spanId: SPAN_ID, workspaceId: 'real-ws' },
+      timestampMs: 0,
+      attributes: {
+        'ｕｎｉｆｉｅｄ.workspace_id': 'spoofed',
+        'unified．goal_id': 'spoofed-goal',
+        keep: 'yes',
+      },
+    }]);
+    expect(result.payload.resourceSpans[0]!.scopeSpans[0]!.spans[0]!.attributes).toEqual([
+      { key: 'keep', value: { stringValue: 'yes' } },
+      { key: 'unified.workspace_id', value: { stringValue: 'real-ws' } },
+    ]);
+  });
+
   it('returns false on non-2xx, fetch throw, and timeout-abort — never throws', async (): Promise<void> => {
     const serverError = stubFetch(async (): Promise<OtlpHttpResponseLike> => ({ ok: false, status: 500 }));
     await expect(createOtlpHttpTransport(ENDPOINT, { fetchFn: serverError.fetchFn })(payload())).resolves.toBe(false);

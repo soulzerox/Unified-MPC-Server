@@ -89,6 +89,16 @@ export interface OtlpBatchOptions {
   readonly maxSpans?: number;
 }
 
+function isReservedUnifiedAttributeKey(key: string): boolean {
+  let current = key.normalize('NFKC');
+  for (let pass = 0; pass <= key.length; pass += 1) {
+    const next = decodePercentEncodedKey(current).normalize('NFKC');
+    if (next === current) break;
+    current = next;
+  }
+  return current.toLowerCase().startsWith('unified.');
+}
+
 export function formatOtlpBatch(
   entries: readonly TraceBufferEntry[],
   options: OtlpBatchOptions = {},
@@ -131,7 +141,7 @@ export function formatOtlpBatch(
       // unified.* is reserved for context identity: forged user keys drop
       // even when the matching context field is undefined. NFKC plus
       // percent-decoding closes compatibility and encoded-key disguises.
-      if (decodePercentEncodedKey(key.normalize('NFKC')).normalize('NFKC').toLowerCase().startsWith('unified.')) continue;
+      if (isReservedUnifiedAttributeKey(key)) continue;
       if (userCount >= userBudget) break;
       byKey.set(key, { key, value: toOtlpValue(value) });
       userCount += 1;

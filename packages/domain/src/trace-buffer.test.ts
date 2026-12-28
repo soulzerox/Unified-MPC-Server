@@ -193,6 +193,7 @@ describe('BoundedTraceBuffer (#136 trace buffer)', () => {
         '%75nified.workspace_id': 'spoofed',
         'unified%2Egoal_id': 'spoofed-goal',
         '%EF%BD%95%EF%BD%8E%EF%BD%89%EF%BD%86%EF%BD%89%EF%BD%85%EF%BD%84%EF%BC%8Eworkspace_id': 'encoded-fullwidth',
+        '%EF%BC%85%EF%BC%97%EF%BC%95nified.workspace_id': 'encoded-fullwidth-percent',
         keep: 'yes',
       },
     }]);

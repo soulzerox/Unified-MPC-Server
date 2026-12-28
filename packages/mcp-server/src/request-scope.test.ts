@@ -89,12 +89,21 @@ describe('MCP request scope', () => {
     expect(redactSensitiveText('PASSWORD="alpha secret"')).toBe('PASSWORD=[redacted]');
     for (const command of [
       'curl --password cli-password-secret',
-      'curl --token cli-token-secret',
-      'curl --cookie session=cli-cookie-secret',
-      'curl -u admin:cli-user-secret',
-      'curl -uadmin:cli-attached-secret',
+      'curl --password alpha cli-password-secret',
+      "curl --password 'alpha cli-password-secret'",
+      'curl --token cli-token-secret extra token-tail',
+      'curl --cookie session=cli-cookie-secret extra cookie-tail',
+      'curl -u admin:cli-user-secret extra user-tail',
+      'curl -uadmin:cli-attached-secret extra attached-tail',
     ]) {
-      expect(redactSensitiveText(command)).not.toMatch(/cli-(?:password|token|cookie|user|attached)-secret/);
+      expect(redactSensitiveText(command)).not.toMatch(/cli-(?:password|token|cookie|user|attached)-secret|(?:password|token|cookie|user|attached)-tail/);
+    }
+    for (const command of [
+      'note=password_hash=hash-secret',
+      'note=tokenValue=value-secret',
+      'note=authorizationHeader: Basic header-secret',
+    ]) {
+      expect(redactSensitiveText(command)).not.toMatch(/(?:hash|value|header)-secret/);
     }
     expect(redactSensitiveText('author=alice authority=acme')).toBe('author=alice authority=acme');
     const request = new Request('http://127.0.0.1/mcp', { headers: { baggage: 'author=alice,authority=acme' } });

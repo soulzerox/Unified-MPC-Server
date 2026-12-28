@@ -165,6 +165,9 @@ describe('mcp activity log file', () => {
       'note={"client_secret":"json-secret2"}',
       'note=PASSWORD="alpha secret"',
       'note=password=[redacted] actual-secret',
+      'note=password_hash=hash-alpha',
+      'note=tokenValue=value-beta',
+      'note=authorizationHeader: Basic header-gamma',
     ].join(',');
     const request = new Request('http://127.0.0.1/mcp', { headers: { baggage } });
     const scope = createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' });
@@ -178,7 +181,7 @@ describe('mcp activity log file', () => {
     });
 
     for (const output of [scope.baggage ?? '', events[0]?.baggage ?? '', summary ?? '']) {
-      for (const leaked of ['client-alpha', 'access-beta', 'api-gamma', 'password-delta', 'basic-epsilon', 'json-zeta', 'actual-secret', 'secret1', 'secret2', 'alpha-secret', 'beta-secret', 'json-secret', 'alpha secret', 'cli-json-secret', 'cli-alpha', 'cli-password-secret', 'cli-token-secret', 'cli-cookie-secret', 'cli-user-secret']) {
+      for (const leaked of ['client-alpha', 'access-beta', 'api-gamma', 'password-delta', 'basic-epsilon', 'json-zeta', 'actual-secret', 'secret1', 'secret2', 'alpha-secret', 'beta-secret', 'json-secret', 'alpha secret', 'cli-json-secret', 'cli-alpha', 'cli-password-secret', 'cli-token-secret', 'cli-cookie-secret', 'cli-user-secret', 'hash-alpha', 'value-beta', 'header-gamma']) {
         expect(output).not.toContain(leaked);
       }
       expect(output).not.toMatch(/\[redacted\]\s+\[redacted\]/);
@@ -193,8 +196,22 @@ describe('mcp activity log file', () => {
     expect(scope.baggage).toContain('note=Cookie=[redacted]');
     expect(scope.baggage).toContain('note=Bearer [redacted]');
     expect(scope.baggage).toContain('note=--oauth2-bearer [redacted]');
+    expect(scope.baggage).toContain('note=password_hash=[redacted]');
+    expect(scope.baggage).toContain('note=tokenValue=[redacted]');
+    expect(scope.baggage).toContain('note=authorizationHeader: [redacted]');
     expect(summary).toContain('-HAuthorization=[redacted]');
     expect(summary).not.toContain('access-beta');
+
+    const joinedArgv = summarizeToolTarget('shell', {
+      executable: 'curl',
+      arguments: ['--password', 'alpha cli-joined-secret', '-u', 'admin:cli-joined-user secret'],
+    });
+    expect(joinedArgv).not.toContain('cli-joined-secret');
+    expect(joinedArgv).not.toContain('cli-joined-user');
+    expect(summarizeToolTarget('shell', {
+      executable: 'curl',
+      arguments: ['-u', 'admin:cli user secret'],
+    })).not.toContain('user secret');
   });
 });
 

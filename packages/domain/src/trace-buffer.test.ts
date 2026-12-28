@@ -151,6 +151,29 @@ describe('BoundedTraceBuffer (#136 trace buffer)', () => {
     expect(buffer.size).toBe(0);
   });
 
+  it('drops percent-encoded secret and raw-content attribute keys', () => {
+    const clean = sanitizeTraceAttributes({
+      'api%5Fkey': 'secret-1',
+      '%61pi_key': 'secret-2',
+      'pass%77ord': 'secret-3',
+      'api%2Dkey': 'secret-4',
+      'api%20key': 'secret-5',
+      'oauth%2Eclient': 'secret-6',
+      '%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93%EF%BD%97%EF%BD%8F%EF%BD%92%EF%BD%84': 'secret-7',
+      '%70rompt': 'hidden chain text',
+      'raw%5Fcontent': 'raw file body',
+      '%5F%5Fproto%5F%5F': 'polluted',
+      'malformed%ZZ': 'keep-1',
+      '%74enant': 'keep-2',
+      '%6Eote%5Fvalue': 'keep-3',
+    });
+    expect(clean).toEqual({
+      'malformed%ZZ': 'keep-1',
+      '%74enant': 'keep-2',
+      '%6Eote%5Fvalue': 'keep-3',
+    });
+  });
+
   it('clears entries but keeps lifetime counters', () => {
     const buffer = new BoundedTraceBuffer({ capacity: 2 });
     buffer.append(entry(TRACE_ID, 1));

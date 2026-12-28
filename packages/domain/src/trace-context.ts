@@ -357,7 +357,7 @@ export type TraceAttributeValue = string | number | boolean;
  * and stripping non-alphanumerics so dotted/spaced variants like `api.key`
  * cannot bypass; Unicode compatibility forms are NFKC-normalized first so
  * fullwidth variants like `ｐｒｏｍｐｔ` cannot bypass either; raw-content
- * keys are matched by normalized key, any
+ * keys are matched by normalized key after percent-decoding escapes, any
  * raw-content word after camelCase/separator split or obscured separators
  * (`r.a.w.p.a.y.l.o.a.d`, `rawpayload`), `source`+`code`, or concatenation of
  * raw-content words, while finite metadata keys and benign words like
@@ -385,10 +385,11 @@ export function sanitizeTraceAttributes(
       || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH
       || containsControlCharacters(key)
       || containsUnpairedSurrogate(key)) continue;
-    const normalizedKey = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const decodedKey = decodePercentEncodedKey(key.normalize('NFKC'));
+    const normalizedKey = decodedKey.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
     if (PROTOTYPE_ATTRIBUTE_KEY_NAMES.has(normalizedKey)) continue;
     if (SECRET_KEY_PATTERN.test(normalizedKey) && !SECRET_KEY_ALLOWLIST.has(normalizedKey)) continue;
-    if (isRawContentKey(key, normalizedKey)) continue;
+    if (isRawContentKey(decodedKey, normalizedKey)) continue;
     const value = attributes[key];
     if (typeof value === 'string') {
       if (!containsControlCharacters(value) && !containsUnpairedSurrogate(value)) {
@@ -401,4 +402,15 @@ export function sanitizeTraceAttributes(
     }
   }
   return clean;
+}
+
+// Decode only valid escape runs; malformed sequences stay literal and never throw.
+function decodePercentEncodedKey(value: string): string {
+  return value.replace(/(?:%[0-9a-f]{2})+/gi, (encoded) => {
+    try {
+      return decodeURIComponent(encoded);
+    } catch {
+      return encoded.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+    }
+  });
 }

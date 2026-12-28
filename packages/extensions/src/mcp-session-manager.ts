@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { Client, SSEClientTransport, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { captureChildStderr, withChildStderr } from './child-stderr-capture.js';
-import { appError, err, MAX_TIMER_DELAY_MS, ok, parseTraceparent, type Result, type ResultBudget } from '@unified-mpc/domain';
+import { appError, boundedTraceparent, err, MAX_TIMER_DELAY_MS, ok, type Result, type ResultBudget } from '@unified-mpc/domain';
 import type { ExternalMcpContractDrift, McpResourceSummary, McpServerLaunchConfig, McpToolSummary, McpTraceMetadata } from './types.js';
 
 export interface McpClientSession {
@@ -49,9 +49,8 @@ const MAX_EXTERNAL_MCP_ARGUMENT_BYTES = 1 * 1024 * 1024;
 const MAX_EXTERNAL_MCP_RESULT_BYTES = 8 * 1024 * 1024;
 
 export function boundedTraceMetadata(trace?: McpTraceMetadata): McpTraceMetadata | undefined {
-  const traceparent = trace?.traceparent.trim();
-  if (traceparent === undefined || traceparent.length === 0 || traceparent.length > 256) return undefined;
-  return parseTraceparent(traceparent) === undefined ? undefined : { traceparent };
+  const traceparent = boundedTraceparent(trace?.traceparent);
+  return traceparent === undefined ? undefined : { traceparent };
 }
 
 /**

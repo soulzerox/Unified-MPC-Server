@@ -111,11 +111,28 @@ function boundedBaggageHeader(value: string | null | undefined): string | undefi
     if (rawKey === undefined || rest.length === 0) return undefined;
     const key = rawKey.trim();
     if (key.length === 0) return undefined;
-    if (/(token|secret|password|api[_-]?key|private[_-]?key|authorization|credential)/i.test(key)) return `${key}=[redacted]`;
-    const rawValue = rest.join('=').trim().replace(/(token|secret|password|api[_-]?key|private[_-]?key)\s*[:=]\s*[^\s,]+/gi, '$1=[redacted]');
-    return `${key}=${rawValue}`;
+    if (isSensitiveBaggageKey(key)) return `${key}=[redacted]`;
+    const rawValue = rest.join('=').trim();
+    return `${key}=${redactSensitiveText(rawValue)}`;
   }).filter((member): member is string => member !== undefined).join(',');
   return members.length === 0 ? undefined : members.slice(0, 1024);
+}
+
+export function redactSensitiveText(value: string): string {
+  const normalized = value.normalize('NFKC');
+  const redacted = normalized
+    .replace(/(["']?(?:authorization|cookie)["']?)\s*[:=]\s*[^\r\n]*/gi, '$1=[redacted]')
+    .replace(/(^|[\s"',;[\]])(--?[A-Za-z0-9_-]*(?:token|secret|password|passwd|passphrase|passcode|api[._-]?key|access[._-]?key|private[._-]?key|authorization|cookie|auth(?:[._ -]?(?:key|header)|(?![a-z]))|credential|bearer|jwt)[A-Za-z0-9_-]*)((?:[ \t]+|[ \t]*[:=][ \t]*))[^\r\n]*/gi, '$1$2$3[redacted]')
+    .replace(/(^|[\s"',;[\]])((?:-u|-U|--user|--proxy-user))((?:[ \t]+|[ \t]*[:=][ \t]*))[^\r\n]*/gi, '$1$2$3[redacted]')
+    .replace(/(^|[\s"',;[\]])(-u|-U)(?=[^\s"',;[\]]+)(?=[^\s"',;[\]]*:)[^\r\n]+/gi, '$1$2[redacted]')
+    .replace(/\b(bearer)[ \t]+(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\r\n]+)/gi, '$1 [redacted]')
+    .replace(/(["']?(?:(?:token|secret[._ -]?key|secret|password|passwd|passphrase|passcode|pass[._ -]?(?:word|phrase|code|wd)|api[._ -]?key|access[._ -]?key|private[._ -]?key|auth[._ -]?key|auth[._ -]?header|authorization|credential|cookie|bearer|jwt|auth(?![a-z]))[A-Za-z0-9_-]*)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\r\n]+)/gi, '$1[redacted]');
+  return redacted === normalized ? value : redacted;
+}
+
+function isSensitiveBaggageKey(key: string): boolean {
+  const normalized = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return /(secret|token|password|passwd|passphrase|passcode|authorization|cookie|bearer|jwt|auth(?![a-z])|authkey|authheader|apikey|accesskey|credential|privatekey)/.test(normalized);
 }
 
 function fingerprint(value: string): string {

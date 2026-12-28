@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { ok } from '@unified-mpc/domain';
 import type { ApprovalExecutionResult } from '@unified-mpc/permissions';
 import { CAPABILITY_TASK_OWNER_METADATA_KEY } from '@unified-mpc/capabilities';
-import type { ActivitySinkEvent } from './activity-tracker.js';
-import { actorForRequestScope, createHttpRequestScope, createProtocolHttpRequestScope, createStdioRequestScope, withCapabilityOwnerMetadata } from './request-scope.js';
+import { ActivityTracker, type ActivitySinkEvent } from './activity-tracker.js';
+import { actorForRequestScope, createHttpRequestScope, createProtocolHttpRequestScope, createStdioRequestScope, redactSensitiveText, withCapabilityOwnerMetadata } from './request-scope.js';
 import { ToolRegistry, type ApprovalExecutionPort, type WorkspaceScope } from './tool-registry.js';
 
 describe('MCP request scope', () => {
@@ -36,6 +36,94 @@ describe('MCP request scope', () => {
       traceState: 'vendor=opaque',
       baggage: 'tenant=acme,api_key=[redacted],region=apac',
     });
+  });
+
+  it('redacts disguised and expanded sensitive baggage keys for HTTP and activity traces', async () => {
+    const sensitiveKeys = [
+      'passphrase', 'pass.code', 'Passcode', 'access key', 'Auth.Token', 'cookie', 'bearer', 'jwt', 'api.key',
+    ];
+    const asciiBaggage = [
+      ...sensitiveKeys.map((key) => `${key}=secret-value`),
+      'note=api.key=secret-value',
+      'note=pass.code=secret-value',
+      'note=pass phrase=secret-value',
+      'note=pass word=secret-value',
+      'note=auth.key=secret-value',
+      'note=secret.key=secret-value',
+      'auth.header=secret-value',
+      'authHeader=secret-value',
+      'auth_header=secret-value',
+      'tenant=acme',
+    ].join(',');
+    const unicodeBaggage = 'note=ｐａｓｓｗｏｒｄ=secret-value,note=ｐａｓｓ．ｃｏｄｅ=secret-value';
+    const fullwidthBaggage = `ｐａｓｓｗｏｒｄ=secret-value,${asciiBaggage},${unicodeBaggage}`;
+    const request = new Request('http://127.0.0.1/mcp', { headers: { baggage: asciiBaggage } });
+    const scope = createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' });
+    expect(scope.baggage).not.toContain('secret-value');
+    expect(scope.baggage).toContain('tenant=acme');
+
+    const unicodeRequest = {
+      headers: { get: (name: string): string | null => (name.toLowerCase() === 'baggage' ? unicodeBaggage : null) },
+    } as unknown as Request;
+    const unicodeScope = createHttpRequestScope({ request: unicodeRequest, fallbackSessionId: 'endpoint-a' });
+    expect(unicodeScope.baggage).toBe('note=password=[redacted],note=pass.code=[redacted]');
+
+    const events: ActivitySinkEvent[] = [];
+    const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
+    const callId = await tracker.begin('tool_batch', { metadata: { baggage: fullwidthBaggage } });
+    await tracker.end(callId, 'SUCCESS', 1);
+    expect(events[0]?.baggage).toBe(`ｐａｓｓｗｏｒｄ=[redacted],${scope.baggage},${unicodeScope.baggage}`);
+    expect(JSON.stringify(events)).not.toContain('secret-value');
+  });
+
+  it('redacts prefixed placeholders, cookie lists, and bare bearer forms idempotently', () => {
+    expect(redactSensitiveText('password=[redacted]actual-secret')).toBe('password=[redacted]');
+    expect(redactSensitiveText('password=[redacted] actual-secret')).toBe('password=[redacted]');
+    expect(redactSensitiveText('Cookie: a=secret1; b=secret2')).toBe('Cookie=[redacted]');
+    expect(redactSensitiveText('note=Bearer alpha-secret')).not.toContain('alpha-secret');
+    expect(redactSensitiveText('--oauth2-bearer beta-secret')).not.toContain('beta-secret');
+    expect(redactSensitiveText('Authorization=[redacted]')).toBe('Authorization=[redacted]');
+    expect(redactSensitiveText('Bearer [redacted]')).toBe('Bearer [redacted]');
+  });
+
+  it('redacts quoted JSON secrets, quoted values, CLI credential flags, and preserves benign author keys', () => {
+    expect(redactSensitiveText('{"password":"json-secret"}')).not.toContain('json-secret');
+    expect(redactSensitiveText('{"client_secret":"json-secret2"}')).not.toContain('json-secret2');
+    expect(redactSensitiveText('PASSWORD="alpha secret"')).toBe('PASSWORD=[redacted]');
+    for (const command of [
+      'curl --password cli-password-secret',
+      'curl --password alpha cli-password-secret',
+      "curl --password 'alpha cli-password-secret'",
+      'curl --token cli-token-secret extra token-tail',
+      'curl --cookie session=cli-cookie-secret extra cookie-tail',
+      'curl -u admin:cli-user-secret extra user-tail',
+      'curl -uadmin:cli-attached-secret extra attached-tail',
+    ]) {
+      expect(redactSensitiveText(command)).not.toMatch(/cli-(?:password|token|cookie|user|attached)-secret|(?:password|token|cookie|user|attached)-tail/);
+    }
+    for (const command of [
+      'note=password_hash=hash-secret',
+      'note=tokenValue=value-secret',
+      'note=authorizationHeader: Basic header-secret',
+      'auth.header=Basic dot-secret',
+      'authHeader=Basic camel-secret',
+      'auth_header=Basic under-secret',
+    ]) {
+      expect(redactSensitiveText(command)).not.toMatch(/(?:hash|value|header|dot|camel|under)-secret/);
+    }
+    for (const text of [
+      "curl --password 'alpha,comma-secret'",
+      'curl --token tok1,comma-secret',
+      'curl -u admin:pass,comma-secret',
+      'password=alpha,comma-secret',
+      'password=alpha;comma-secret',
+      'Bearer alpha,comma-secret',
+    ]) {
+      expect(redactSensitiveText(text)).not.toContain('comma-secret');
+    }
+    expect(redactSensitiveText('author=alice authority=acme')).toBe('author=alice authority=acme');
+    const request = new Request('http://127.0.0.1/mcp', { headers: { baggage: 'author=alice,authority=acme' } });
+    expect(createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' }).baggage).toBe('author=alice,authority=acme');
   });
 
   it('keeps raw traceparent but omits traceId for malformed W3C headers', () => {

@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   appError,
   containsControlCharacters,
+  containsUnpairedSurrogate,
   err,
   isApplicationAuthorized,
   isFullBypassAuthorization,
@@ -3474,7 +3475,7 @@ const TRACE_CONTEXT_ID_FIELDS = [
 function boundedTraceContextValue(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
-  if (trimmed.length === 0 || containsControlCharacters(trimmed)) return undefined;
+  if (trimmed.length === 0 || containsControlCharacters(trimmed) || containsUnpairedSurrogate(trimmed)) return undefined;
   return truncateTraceString(trimmed, MAX_TRACE_CONTEXT_FIELD_LENGTH);
 }
 

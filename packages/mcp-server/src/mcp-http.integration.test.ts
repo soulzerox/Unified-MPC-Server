@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ActivityTracker, readTraceContext } from './activity-tracker.js';
 import { hashHarnessText } from './harness-runtime.js';
 import { createHttpRequestScope } from './request-scope.js';
+import { inspectTraceProjectionEntry } from './upgrade-runtime.js';
 import { ToolRegistry, type McpApplicationServices } from './tool-registry.js';
 import { BUNDLED_PONYTAIL_SKILL_ID } from './ponytail-runtime.js';
 import { DEFAULT_LEGACY_SESSION_TTL_MS, LEGACY_SESSION_EVICTION_REASONS, UNIFIED_MPC_MCP_IDENTITY_PATH, isRevivableEviction, startMcpHttp, type McpHttpServerHandle } from './http.js';
@@ -930,5 +931,28 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     const valid = readTraceContext({ metadata: { tracestate: 'ok😀', baggage: 'tenant=ok😀' } });
     expect(valid.traceState).toBe('ok😀');
     expect(valid.baggage).toBe('tenant=ok😀');
+  });
+
+  it('drops unpaired UTF-16 surrogates from raw trace projection entries', () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const inspected = inspectTraceProjectionEntry({
+      context: {
+        traceId,
+        workspaceId: 'bad\ud800',
+        goalId: 'goal😀',
+        taskId: 'task\udc00',
+      },
+      timestampMs: 1,
+      attributes: {
+        'key\ud800': 'drop',
+        badValue: 'value\udc00',
+        keep: 'ok😀',
+      },
+    });
+    expect(inspected).toEqual({
+      context: { traceId, goalId: 'goal😀' },
+      timestampMs: 1,
+      attributes: { keep: 'ok😀' },
+    });
   });
 });

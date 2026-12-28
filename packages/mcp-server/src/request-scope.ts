@@ -163,10 +163,7 @@ function redactPercentEncodedKeyValues(value: string): string {
       ? value[keyStart - 1]
       : '';
     let afterKey = keyEnd;
-    if (openingQuote !== '') {
-      if (value[afterKey] !== openingQuote) continue;
-      afterKey += 1;
-    }
+    if (openingQuote !== '' && value[afterKey] === openingQuote) afterKey += 1;
     let separatorCursor = afterKey;
     while (separatorCursor < value.length && /\s/.test(value[separatorCursor]!)) separatorCursor += 1;
     if (value[separatorCursor] !== ':' && value[separatorCursor] !== '=') continue;
@@ -175,19 +172,27 @@ function redactPercentEncodedKeyValues(value: string): string {
     if (valueStart >= value.length) continue;
     let valueEnd: number;
     let replacement: string;
-    if (value[valueStart] === '"') {
-      let index = valueStart + 1;
-      while (index < value.length && value[index] !== '"') {
-        index += value[index] === '\\' ? 2 : 1;
+    if (value[valueStart] === '"' || value[valueStart] === "'") {
+      const quote = value[valueStart];
+      let closing: number;
+      if (quote === '"') {
+        closing = valueStart + 1;
+        while (closing < value.length && value[closing] !== '"') {
+          closing += value[closing] === '\\' ? 2 : 1;
+        }
+        if (closing >= value.length) closing = -1;
+      } else {
+        closing = value.indexOf("'", valueStart + 1);
       }
-      if (value[index] !== '"') continue;
-      valueEnd = index + 1;
-      replacement = '"[redacted]"';
-    } else if (value[valueStart] === "'") {
-      const closing = value.indexOf("'", valueStart + 1);
-      if (closing === -1) continue;
-      valueEnd = closing + 1;
-      replacement = '[redacted]';
+      if (closing !== -1) {
+        valueEnd = closing + 1;
+        replacement = quote === '"' ? '"[redacted]"' : '[redacted]';
+      } else {
+        let index = valueStart;
+        while (index < value.length && value[index] !== '\r' && value[index] !== '\n') index += 1;
+        valueEnd = index;
+        replacement = '[redacted]';
+      }
     } else if (value[valueStart] === '\r' || value[valueStart] === '\n') {
       continue;
     } else {

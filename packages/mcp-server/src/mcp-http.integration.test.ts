@@ -955,6 +955,11 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       ['{"api%5Fkey":"json-secret"}', 'json-secret'],
       ['(api%5Fkey=paren-secret)', 'paren-secret'],
       ['pipe|api%5Fkey=pipe-secret', 'pipe-secret'],
+      ['note="api%5Fkey=double-quoted-secret"', 'double-quoted-secret'],
+      ["note='api%5Fkey=single-quoted-secret'", 'single-quoted-secret'],
+      ['{"note":"api%5Fkey=json-value-secret"}', 'json-value-secret'],
+      ['%70assword="unclosed-double-secret', 'unclosed-double-secret'],
+      ["%70assword='unclosed-single-secret", 'unclosed-single-secret'],
     ] as const) {
       const output = redactSensitiveText(input);
       expect(output).not.toContain(secret);

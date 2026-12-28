@@ -142,6 +142,25 @@ describe('MCP runtime diagnostics snapshot', () => {
     }))).toBe(false);
   });
 
+  it('rejects whitespace-padded trace context refs', () => {
+    const withContext = (context: Record<string, unknown>): Record<string, unknown> => ({
+      ...validSnapshot,
+      recentTraces: [{ ...validTrace, context: { ...validTrace.context, ...context } }],
+    });
+    for (const field of [
+      'projectId', 'workspaceId', 'goalId', 'executionId', 'taskId', 'toolCallId',
+      'capabilityId', 'workerId', 'sourceSnapshotId', 'evidenceId',
+    ] as const) {
+      for (const value of [' ref', 'ref ', ' ref ', '\u00a0ref', '\tref']) {
+        expect(isMcpRuntimeDiagnosticsSnapshot(withContext({ [field]: value }))).toBe(false);
+      }
+    }
+    expect(isMcpRuntimeDiagnosticsSnapshot(withContext({
+      workspaceId: 'workspace-1',
+      goalId: 'goal-1',
+    }))).toBe(true);
+  });
+
   it('rejects auth, cookie, bearer, and jwt keys while preserving benign authz metadata', () => {
     const withAttributes = (attributes: Record<string, string | number | boolean>): Record<string, unknown> => ({
       ...validSnapshot,

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { FileActor } from '@unified-mpc/application';
 import { CAPABILITY_TASK_OWNER_METADATA_KEY } from '@unified-mpc/capabilities';
-import { containsControlCharacters, containsUnpairedSurrogate, MAX_TRACE_CONTEXT_FIELD_LENGTH, parseTraceparent, truncateTraceString } from '@unified-mpc/domain';
+import { containsControlCharacters, containsUnpairedSurrogate, decodePercentEncodedKey, MAX_TRACE_CONTEXT_FIELD_LENGTH, parseTraceparent, truncateTraceString } from '@unified-mpc/domain';
 
 export type McpTransportKind = 'http' | 'stdio';
 
@@ -214,17 +214,6 @@ export function isSensitiveKey(key: string): boolean {
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '');
   return /(secret|token|password|passwd|passphrase|passcode|authorization|cookie|bearer|jwt|auth(?![a-z])|authz|authkey|authheader|oauth|apikey|accesskey|credential|privatekey)/.test(normalized);
-}
-
-// Decode only valid escape runs; malformed sequences stay literal and never throw.
-function decodePercentEncodedKey(value: string): string {
-  return value.replace(/(?:%[0-9a-f]{2})+/gi, (encoded) => {
-    try {
-      return decodeURIComponent(encoded);
-    } catch {
-      return encoded.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
-    }
-  });
 }
 
 function fingerprint(value: string): string {

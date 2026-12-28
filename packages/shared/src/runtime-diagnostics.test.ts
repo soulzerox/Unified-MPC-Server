@@ -292,6 +292,25 @@ describe('MCP runtime diagnostics snapshot', () => {
     ]) {
       expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
     }
+    for (const key of [
+      'api%5Fkey',
+      '%61pi_key',
+      'raw%255Fcontent',
+      '%5F%5Fproto%5F%5F',
+      '%EF%BC%85%EF%BC%96%EF%BC%91pi_key',
+      '%EF%BC%85%EF%BC%97%EF%BC%90rompt',
+      'unified.traceId',
+      'unified.workspace_id',
+      '%75nified.workspace_id',
+      'unified%2Egoal_id',
+      '%EF%BD%95%EF%BD%8E%EF%BD%89%EF%BD%86%EF%BD%89%EF%BD%85%EF%BD%84%EF%BC%8Eworkspace_id',
+      '%EF%BC%85%EF%BC%97%EF%BC%95nified.workspace_id',
+    ]) {
+      expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'hidden' }))).toBe(false);
+    }
+    for (const key of ['malformed%ZZ', '%74enant', '%6Eote%5Fvalue', 'unifiedness', 'my.unified.note']) {
+      expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({ [key]: 'ok' }))).toBe(true);
+    }
     expect(isMcpRuntimeDiagnosticsSnapshot(withAttributes({
       'api.version': 'v1',
       'private.note': 'kept',

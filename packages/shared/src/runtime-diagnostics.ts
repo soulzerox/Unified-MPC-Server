@@ -192,10 +192,32 @@ function isTraceAttributeKey(key: string): boolean {
     || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH
     || containsControlCharacters(key)
     || containsUnpairedSurrogate(key)) return false;
-  const normalizedKey = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const decodedKey = normalizeTraceAttributeKey(key);
+  const normalizedKey = decodedKey.toLowerCase().replace(/[^a-z0-9]/g, '');
   return !PROTOTYPE_TRACE_ATTRIBUTE_KEY_NAMES.has(normalizedKey)
     && !(SECRET_TRACE_ATTRIBUTE_KEY_PATTERN.test(normalizedKey) && !SECRET_TRACE_ATTRIBUTE_KEY_ALLOWLIST.has(normalizedKey))
-    && !isRawContentTraceAttributeKey(key, normalizedKey);
+    && !decodedKey.toLowerCase().startsWith('unified.')
+    && !isRawContentTraceAttributeKey(decodedKey, normalizedKey);
+}
+
+// Match packages/domain/src/trace-context.ts key normalization: repeated NFKC
+// and percent-decoding reach a fixed point so encoded fullwidth percents and
+// nested escapes cannot disguise filtered keys. Malformed escapes stay literal.
+function normalizeTraceAttributeKey(value: string): string {
+  let current = value.normalize('NFKC');
+  for (let pass = 0; pass <= value.length; pass += 1) {
+    const decoded = current.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+      try {
+        return decodeURIComponent(run);
+      } catch {
+        return run.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+      }
+    });
+    const next = decoded.normalize('NFKC');
+    if (next === current) break;
+    current = next;
+  }
+  return current;
 }
 
 function isRawContentTraceAttributeKey(key: string, normalizedKey: string): boolean {

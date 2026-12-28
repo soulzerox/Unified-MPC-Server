@@ -1,6 +1,6 @@
 import { McpServer, type CallToolResult, type RegisteredTool } from '@modelcontextprotocol/server';
 import type { DiagnosticLogger, FileActor } from '@unified-mpc/application';
-import type { TraceProjection } from '@unified-mpc/domain';
+import { isTraceId, type TraceProjection } from '@unified-mpc/domain';
 import type { PermissionProfile } from '@unified-mpc/permissions';
 import { APP_NAME, APP_VERSION, DEFAULT_PONYTAIL_MODE, parsePonytailMode, type DestructiveAutoApprovalPolicy, type PonytailMode, type ToolAvailabilitySnapshot } from '@unified-mpc/shared';
 import { readTraceContext, type ActivitySink, type ActivityTracker } from './activity-tracker.js';
@@ -190,12 +190,15 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     }, async (input: unknown, context): Promise<CallToolResult> => {
       const dispatchContext = context as ProgressNotifyContext & RunBudgetContext;
       runBudgetGuard.begin(dispatchContext);
-      const sdkTrace = readTraceContext(context);
+      const { traceId: rawSdkTraceId, ...sdkTrace } = readTraceContext(context);
       const requestScope = options.requestScope;
+      const traceId = isTraceId(rawSdkTraceId)
+        ? rawSdkTraceId
+        : isTraceId(requestScope?.traceId) ? requestScope.traceId : undefined;
       const traceContext = {
         ...sdkTrace,
         ...(requestScope?.sessionId === undefined ? {} : { sessionId: requestScope.sessionId }),
-        ...(sdkTrace.traceId !== undefined || requestScope?.traceId === undefined ? {} : { traceId: requestScope.traceId }),
+        ...(traceId === undefined ? {} : { traceId }),
         ...(sdkTrace.traceParent !== undefined || requestScope?.traceParent === undefined ? {} : { traceParent: requestScope.traceParent }),
         ...(sdkTrace.traceState !== undefined || requestScope?.traceState === undefined ? {} : { traceState: requestScope.traceState }),
         ...(sdkTrace.baggage !== undefined || requestScope?.baggage === undefined ? {} : { baggage: requestScope.baggage }),

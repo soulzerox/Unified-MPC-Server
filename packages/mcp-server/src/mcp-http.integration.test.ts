@@ -1,13 +1,15 @@
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { Client, InMemoryTransport, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { DEFAULT_NEGOTIATED_PROTOCOL_VERSION } from '@modelcontextprotocol/server';
 import { boundTraceContextFields, createTraceProjection, ok } from '@unified-mpc/domain';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ActivityTracker, readTraceContext } from './activity-tracker.js';
+import { ResourceAdmissionController } from '@unified-mpc/workspace';
+import { ActivityTracker, readTraceContext, type ActivitySinkEvent } from './activity-tracker.js';
 import { hashHarnessText } from './harness-runtime.js';
 import { createHttpRequestScope, createStdioRequestScope } from './request-scope.js';
 import { inspectTraceProjectionEntry } from './upgrade-runtime.js';
 import { recordContributionTrace, recordInvocationTrace, recordRuntimeObservation } from './trace-contribution.js';
-import { ToolRegistry, type McpApplicationServices } from './tool-registry.js';
+import { ToolRegistry, type ApprovalExecutionPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
+import { createMcpServer } from './server.js';
 import { BUNDLED_PONYTAIL_SKILL_ID } from './ponytail-runtime.js';
 import { DEFAULT_LEGACY_SESSION_TTL_MS, LEGACY_SESSION_EVICTION_REASONS, UNIFIED_MPC_MCP_IDENTITY_PATH, isRevivableEviction, startMcpHttp, type McpHttpServerHandle } from './http.js';
 
@@ -977,6 +979,65 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     const valid = readTraceContext({ metadata: { tracestate: 'ok', baggage: 'tenant=ok' } });
     expect(valid.traceState).toBe('ok');
     expect(valid.baggage).toBe('tenant=ok');
+  });
+
+  it('replaces malformed invocation trace ids before admission and activity recording', async () => {
+    const workspaceId = '11111111-1111-4111-8111-111111111111';
+    const controller = new ResourceAdmissionController({
+      globalCost: 8,
+      workspaceCost: 8,
+      sessionCost: 8,
+      maxOperations: 1,
+      resourceClassCost: { rag_indexing: 8 },
+    });
+    const events: ActivitySinkEvent[] = [];
+    let providerCalls = 0;
+    const server = createMcpServer({
+      services: {
+        thaiRag: {
+          async call(): Promise<ReturnType<typeof ok>> {
+            providerCalls += 1;
+            return ok({ indexed: true });
+          },
+        },
+      } as unknown as McpApplicationServices,
+      actor: { clientId: 'client-1', clientName: 'test' },
+      requestScope: { sessionId: 'session-a', transport: 'stdio' },
+      activity: { async record(event): Promise<void> { events.push(event); } },
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: '/tmp/project-directory' }),
+      approvalExecutionPort: {
+        async executeApproved(): Promise<{ readonly ok: true }> { return { ok: true }; },
+      } satisfies ApprovalExecutionPort,
+      resourceAdmissionController: controller,
+      ragIndexAdmissionCost: 8,
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'trace-id-test-client', version: '1.0.0' });
+    const malformed = 'not-a-trace-id';
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const response = await client.callTool({
+        name: 'rag_code_index',
+        arguments: { workspaceId, background: false, userConfirmed: true },
+        _meta: { traceId: malformed },
+      });
+      expect(response.isError).not.toBe(true);
+    } finally {
+      await client.close().catch(() => undefined);
+      await server.close().catch(() => undefined);
+    }
+
+    expect(providerCalls).toBe(1);
+    expect(controller.snapshot()).toMatchObject({ activeCost: 0, activeOperations: 0 });
+    const traceIds = events.map((event) => event.traceId);
+    expect(traceIds).toHaveLength(2);
+    for (const traceId of traceIds) {
+      expect(traceId).toMatch(/^[0-9a-f]{32}$/);
+      expect(traceId).not.toBe('0'.repeat(32));
+      expect(traceId).not.toBe(malformed);
+    }
+    expect(JSON.stringify(events)).not.toContain(malformed);
   });
 
   it('drops unpaired UTF-16 surrogates from raw trace projection entries', () => {

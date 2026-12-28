@@ -19,6 +19,9 @@
       }
     }
   },
+  "dependencies": {
+    "@unified-mpc/domain": "workspace:*"
+  },
   "scripts": {
     "test": "vitest run --passWithNoTests",
     "typecheck": "tsc --noEmit",

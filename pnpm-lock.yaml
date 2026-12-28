@@ -319,7 +319,11 @@ importers:
         specifier: workspace:*
         version: link:../process
 
-  packages/shared: {}
+  packages/shared:
+    dependencies:
+      '@unified-mpc/domain':
+        specifier: workspace:*
+        version: link:../domain
 
   packages/storage:
     dependencies:

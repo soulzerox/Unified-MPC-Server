@@ -701,7 +701,7 @@ function summarizeForLog(value: string): string {
 function redactSensitiveLogText(value: string): string {
   return value
     .replace(/(\bauthorization\s*:\s*bearer\s+)[^\s]+/gi, '$1[redacted]')
-    .replace(/\b(token|secret|password|api[_-]?key|private[_-]?key)\s*[:=]\s*[^\s]+/gi, '$1=[redacted]');
+    .replace(/\b(token|secret|password|passwd|passphrase|passcode|api[._ -]?key|access[._ -]?key|private[._ -]?key|authorization|credential|cookie|bearer|jwt|auth)\s*[:=]\s*[^\s]+/gi, '$1=[redacted]');
 }
 
 function truncate(value: string, max: number): string {
@@ -762,7 +762,8 @@ function humanizeToolName(toolName: string): string {
 }
 
 function isSensitiveKey(key: string): boolean {
-  return /(token|secret|password|api[_-]?key|private[_-]?key|authorization|credential)/i.test(key);
+  const normalized = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return /(secret|token|password|passwd|passphrase|passcode|authorization|cookie|bearer|jwt|auth|apikey|accesskey|credential|privatekey)/.test(normalized);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

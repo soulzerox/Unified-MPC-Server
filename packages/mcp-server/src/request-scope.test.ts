@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ok } from '@unified-mpc/domain';
 import type { ApprovalExecutionResult } from '@unified-mpc/permissions';
 import { CAPABILITY_TASK_OWNER_METADATA_KEY } from '@unified-mpc/capabilities';
-import type { ActivitySinkEvent } from './activity-tracker.js';
+import { ActivityTracker, type ActivitySinkEvent } from './activity-tracker.js';
 import { actorForRequestScope, createHttpRequestScope, createProtocolHttpRequestScope, createStdioRequestScope, withCapabilityOwnerMetadata } from './request-scope.js';
 import { ToolRegistry, type ApprovalExecutionPort, type WorkspaceScope } from './tool-registry.js';
 
@@ -36,6 +36,29 @@ describe('MCP request scope', () => {
       traceState: 'vendor=opaque',
       baggage: 'tenant=acme,api_key=[redacted],region=apac',
     });
+  });
+
+  it('redacts disguised and expanded sensitive baggage keys for HTTP and activity traces', async () => {
+    const sensitiveKeys = [
+      'passphrase', 'pass.code', 'Passcode', 'access key', 'Auth.Token', 'cookie', 'bearer', 'jwt', 'api.key',
+    ];
+    const asciiBaggage = [
+      ...sensitiveKeys.map((key) => `${key}=secret-value`),
+      'note=api.key=secret-value',
+      'tenant=acme',
+    ].join(',');
+    const fullwidthBaggage = `ｐａｓｓｗｏｒｄ=secret-value,${asciiBaggage}`;
+    const request = new Request('http://127.0.0.1/mcp', { headers: { baggage: asciiBaggage } });
+    const scope = createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' });
+    expect(scope.baggage).not.toContain('secret-value');
+    expect(scope.baggage).toContain('tenant=acme');
+
+    const events: ActivitySinkEvent[] = [];
+    const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
+    const callId = await tracker.begin('tool_batch', { metadata: { baggage: fullwidthBaggage } });
+    await tracker.end(callId, 'SUCCESS', 1);
+    expect(events[0]?.baggage).toBe(`ｐａｓｓｗｏｒｄ=[redacted],${scope.baggage}`);
+    expect(JSON.stringify(events)).not.toContain('secret-value');
   });
 
   it('keeps raw traceparent but omits traceId for malformed W3C headers', () => {

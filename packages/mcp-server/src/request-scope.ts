@@ -111,11 +111,16 @@ function boundedBaggageHeader(value: string | null | undefined): string | undefi
     if (rawKey === undefined || rest.length === 0) return undefined;
     const key = rawKey.trim();
     if (key.length === 0) return undefined;
-    if (/(token|secret|password|api[_-]?key|private[_-]?key|authorization|credential)/i.test(key)) return `${key}=[redacted]`;
-    const rawValue = rest.join('=').trim().replace(/(token|secret|password|api[_-]?key|private[_-]?key)\s*[:=]\s*[^\s,]+/gi, '$1=[redacted]');
+    if (isSensitiveBaggageKey(key)) return `${key}=[redacted]`;
+    const rawValue = rest.join('=').trim().replace(/(token|secret|password|passwd|passphrase|passcode|api[._ -]?key|access[._ -]?key|private[._ -]?key|authorization|credential|cookie|bearer|jwt|auth)\s*[:=]\s*[^\s,]+/gi, '$1=[redacted]');
     return `${key}=${rawValue}`;
   }).filter((member): member is string => member !== undefined).join(',');
   return members.length === 0 ? undefined : members.slice(0, 1024);
+}
+
+function isSensitiveBaggageKey(key: string): boolean {
+  const normalized = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return /(secret|token|password|passwd|passphrase|passcode|authorization|cookie|bearer|jwt|auth|apikey|accesskey|credential|privatekey)/.test(normalized);
 }
 
 function fingerprint(value: string): string {

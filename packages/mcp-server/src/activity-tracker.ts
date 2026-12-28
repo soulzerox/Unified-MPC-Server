@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { containsControlCharacters, containsUnpairedSurrogate, parseTraceparent, truncateTraceString, type TraceProjection } from '@unified-mpc/domain';
+import { containsControlCharacters, containsUnpairedSurrogate, isTraceId, parseTraceparent, truncateTraceString, type TraceProjection } from '@unified-mpc/domain';
 import {
   activityTargetReference,
   redactActivityTargetDetail,
@@ -546,8 +546,12 @@ export function readTraceContext(input: unknown): TraceContext {
     ?? rpcMeta?.traceId,
   );
   // W3C traceparent carries the trace id; keep server handlers correlated when a
-  // caller supplies only MCP `_meta.traceparent` (SEP-414).
-  const traceId = explicitTraceId ?? (traceParent === undefined ? undefined : parseTraceparent(traceParent)?.traceId);
+  // caller supplies only MCP `_meta.traceparent` (SEP-414). A malformed explicit
+  // trace id must not shadow a valid traceparent id.
+  const parsedTraceParent = traceParent === undefined ? undefined : parseTraceparent(traceParent);
+  const traceId = explicitTraceId !== undefined && (isTraceId(explicitTraceId) || parsedTraceParent === undefined)
+    ? explicitTraceId
+    : parsedTraceParent?.traceId;
   const traceState = boundedTraceValue(
     input.tracestate ?? input.traceState ?? metadata?.tracestate ?? metadata?.traceState
     ?? requestMeta?.tracestate ?? rpcMeta?.tracestate,

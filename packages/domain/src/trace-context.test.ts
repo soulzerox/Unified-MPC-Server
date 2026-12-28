@@ -5,6 +5,7 @@ import {
   createTraceSpanId,
   deriveChildTraceContext,
   sanitizeTraceAttributes,
+  truncateTraceString,
   validateTraceContext,
   MAX_TRACE_ATTRIBUTES,
   MAX_TRACE_ATTRIBUTE_KEY_LENGTH,
@@ -78,6 +79,15 @@ describe('TraceContext (#136 phase 1)', () => {
     expect(long.goalId).toBe(root.goalId);
     expect(long.traceId).toBe(root.traceId);
     expect(() => boundTraceContextFields({ ...root, goalId: ' ' })).toThrow();
+  });
+
+  it('truncates bounded strings without splitting a UTF-16 surrogate pair', () => {
+    const prefix = 'a'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH - 1);
+    expect(truncateTraceString(`${prefix}😀tail`, MAX_TRACE_CONTEXT_FIELD_LENGTH)).toBe(prefix);
+    const goal = boundTraceContextFields({ ...root, goalId: `${prefix}😀tail` });
+    expect(goal.goalId).toBe(prefix);
+    const clean = sanitizeTraceAttributes({ label: `${prefix}😀tail` });
+    expect(clean.label).toBe(prefix);
   });
 
   it('trims padded refs before bounding so truncation keeps non-empty invariants', () => {

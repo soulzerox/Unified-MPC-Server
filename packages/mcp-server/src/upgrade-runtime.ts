@@ -12,6 +12,7 @@ import {
   isTraceId,
   ok,
   sanitizeTraceAttributes,
+  truncateTraceString,
   type InvocationAuthorization,
   type Result,
 } from '@unified-mpc/domain';
@@ -3474,7 +3475,7 @@ function boundedTraceContextValue(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   if (trimmed.length === 0 || containsControlCharacters(trimmed)) return undefined;
-  return trimmed.slice(0, MAX_TRACE_CONTEXT_FIELD_LENGTH);
+  return truncateTraceString(trimmed, MAX_TRACE_CONTEXT_FIELD_LENGTH);
 }
 
 function boundedTraceSpanId(value: unknown): string | undefined {

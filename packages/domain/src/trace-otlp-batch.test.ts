@@ -109,6 +109,19 @@ describe('formatOtlpBatch (#136 OTLP batch)', () => {
     ]);
   });
 
+  it('truncates identity attribute values without splitting surrogate pairs', () => {
+    const prefix = 'w'.repeat(255);
+    const result = formatOtlpBatch([{
+      context: { traceId: TRACE_ID, spanId: SPAN_ID, workspaceId: `${prefix}😀tail` },
+      timestampMs: 0,
+      attributes: {},
+    }]);
+    const attrs = result.payload.resourceSpans[0]!.scopeSpans[0]!.spans[0]!.attributes;
+    expect(attrs).toEqual([
+      { key: 'unified.workspace_id', value: { stringValue: prefix } },
+    ]);
+  });
+
   it('caps total span attributes while always keeping identity attributes', () => {
     const attributes: Record<string, string> = {};
     for (let i = 0; i < MAX_TRACE_ATTRIBUTES + 10; i += 1) {

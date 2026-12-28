@@ -1,4 +1,4 @@
-import { appError, createTraceProjection, err, ok, type Result, type TraceProjection } from '@unified-mpc/domain';
+import { appError, createTraceProjection, err, MAX_TRACE_CONTEXT_FIELD_LENGTH, ok, type Result, type TraceProjection } from '@unified-mpc/domain';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -772,6 +772,41 @@ describe('capability lifecycle trace correlation (#136)', () => {
       expect(spanId).not.toBe('0'.repeat(16));
     }
     expect(new Set(spanIds).size).toBe(entries.length);
+  });
+
+  it('drops malformed capability ids from observations while still recording them', async () => {
+    const traceProjection = projection();
+    const registry = new CapabilityRegistry({ traceProjection });
+    const malformedIds = ['bad\ncapability', 'bad\ud800capability'];
+    for (const id of malformedIds) {
+      await registry.register({ id, provides: ['t'] });
+      const lease = await registry.acquire(id, { traceId });
+      if (!lease.ok) throw new Error('expected a lease');
+      expect(lease.value.release().ok).toBe(true);
+    }
+
+    const entries = traceProjection.byTraceId(traceId);
+    expect(entries.length).toBeGreaterThan(0);
+    for (const entry of entries) {
+      expect(entry.context.traceId).toBe(traceId);
+      expect(entry.context).not.toHaveProperty('capabilityId');
+    }
+  });
+
+  it('bounds padded and overlong capability ids in observations', async () => {
+    const traceProjection = projection();
+    const registry = new CapabilityRegistry({ traceProjection });
+    const id = `  ${'c'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH + 10)}  `;
+    await registry.register({ id, provides: ['t'] });
+    const lease = await registry.acquire(id, { traceId });
+    if (!lease.ok) throw new Error('expected a lease');
+    expect(lease.value.release().ok).toBe(true);
+
+    const entries = traceProjection.byTraceId(traceId);
+    expect(entries.length).toBeGreaterThan(0);
+    for (const entry of entries) {
+      expect(entry.context.capabilityId).toBe('c'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH));
+    }
   });
 
   it('never copies raw hook error text into lifecycle observations', async () => {

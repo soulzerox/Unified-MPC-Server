@@ -1,14 +1,15 @@
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
-import { appError, createTraceSpanId, err, isTraceId, ok, sanitizeTraceAttributes, truncateTraceString, type Result, type TraceAttributeValue, type TraceContext, type TraceProjection } from '@unified-mpc/domain';
+import { appError, createTraceSpanId, err, isTraceId, ok, sanitizeTraceAttributes, type Result, type TraceAttributeValue, type TraceContext, type TraceProjection } from '@unified-mpc/domain';
 import { ProcessManager } from '@unified-mpc/process';
 
-import type {
-  CapabilityHealth,
-  CapabilityLifecycleOptions,
-  CapabilityManifest,
-  CapabilityState,
+import {
+  boundedTraceContextRef,
+  type CapabilityHealth,
+  type CapabilityLifecycleOptions,
+  type CapabilityManifest,
+  type CapabilityState,
 } from './capability-registry.js';
 
 /**
@@ -732,12 +733,13 @@ export class CapabilitySupervisor {
     if (sample === undefined
       || !Number.isSafeInteger(sample.rssBytes) || sample.rssBytes < 0
       || !Number.isSafeInteger(sample.peakRssBytes) || sample.peakRssBytes < 0) return;
-    const boundedWorkerId = processId.trim();
+    const capabilityId = boundedTraceContextRef(record.manifest.id);
+    const workerId = boundedTraceContextRef(processId);
     const context: TraceContext = {
       traceId,
       spanId: createTraceSpanId(),
-      capabilityId: record.manifest.id,
-      ...(boundedWorkerId.length === 0 ? {} : { workerId: truncateTraceString(boundedWorkerId, 256) }),
+      ...(capabilityId === undefined ? {} : { capabilityId }),
+      ...(workerId === undefined ? {} : { workerId }),
     };
     const attributes: Record<string, TraceAttributeValue> = {
       'worker.observation': 'memory',

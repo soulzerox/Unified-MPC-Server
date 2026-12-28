@@ -4,6 +4,7 @@ import {
   MAX_TRACE_ATTRIBUTE_VALUE_LENGTH,
   boundTraceContextFields,
   sanitizeTraceAttributes,
+  truncateTraceString,
   type TraceAttributeValue,
   type TraceContext,
 } from './trace-context.js';
@@ -176,7 +177,7 @@ function toOtlpValue(value: TraceAttributeValue): OtlpAttributeValue {
 function identityAttributes(context: TraceContext): Array<readonly [string, OtlpAttributeValue]> {
   const out: Array<readonly [string, OtlpAttributeValue]> = [];
   const add = (key: string, value: string | undefined): void => {
-    if (value !== undefined) out.push([key, { stringValue: value.slice(0, MAX_TRACE_ATTRIBUTE_VALUE_LENGTH) }]);
+    if (value !== undefined) out.push([key, { stringValue: truncateTraceString(value, MAX_TRACE_ATTRIBUTE_VALUE_LENGTH) }]);
   };
   add('unified.project_id', context.projectId);
   add('unified.workspace_id', context.workspaceId);

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
-import { appError, createTraceSpanId, err, isTraceId, ok, sanitizeTraceAttributes, type Result, type TraceAttributeValue, type TraceContext, type TraceProjection } from '@unified-mpc/domain';
+import { appError, createTraceSpanId, err, isTraceId, ok, sanitizeTraceAttributes, truncateTraceString, type Result, type TraceAttributeValue, type TraceContext, type TraceProjection } from '@unified-mpc/domain';
 import { ProcessManager } from '@unified-mpc/process';
 
 import type {
@@ -737,7 +737,7 @@ export class CapabilitySupervisor {
       traceId,
       spanId: createTraceSpanId(),
       capabilityId: record.manifest.id,
-      ...(boundedWorkerId.length === 0 ? {} : { workerId: boundedWorkerId.slice(0, 256) }),
+      ...(boundedWorkerId.length === 0 ? {} : { workerId: truncateTraceString(boundedWorkerId, 256) }),
     };
     const attributes: Record<string, TraceAttributeValue> = {
       'worker.observation': 'memory',

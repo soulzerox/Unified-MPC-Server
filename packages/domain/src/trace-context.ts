@@ -60,6 +60,20 @@ export const MAX_TRACE_ATTRIBUTE_KEY_LENGTH = 128;
 export const MAX_TRACE_ATTRIBUTE_VALUE_LENGTH = 256;
 export const MAX_TRACE_CONTEXT_FIELD_LENGTH = 256;
 
+/**
+ * Truncate a string without splitting a UTF-16 surrogate pair at the cut.
+ * A cut between a high and low surrogate would emit a lone surrogate that
+ * JSON/OTLP consumers must escape or reject.
+ */
+export function truncateTraceString(value: string, maxLength: number): string {
+  if (value.length <= maxLength) return value;
+  if (maxLength <= 0) return '';
+  const last = value.charCodeAt(maxLength - 1);
+  const next = value.charCodeAt(maxLength);
+  const splitPair = last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+  return value.slice(0, splitPair ? maxLength - 1 : maxLength);
+}
+
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
 const TRACEPARENT_HEX_BYTE_PATTERN = /^[0-9a-f]{2}$/;
@@ -261,7 +275,7 @@ export function boundTraceContextFields(context: TraceContext): TraceContext {
 }
 
 function boundedField(value: string): string {
-  return value.trim().slice(0, MAX_TRACE_CONTEXT_FIELD_LENGTH);
+  return truncateTraceString(value.trim(), MAX_TRACE_CONTEXT_FIELD_LENGTH);
 }
 
 export function deriveChildTraceContext(parent: TraceContext, overrides: ChildTraceOverrides): TraceContext {
@@ -330,7 +344,7 @@ export function sanitizeTraceAttributes(
     if (isRawContentKey(key, normalizedKey)) continue;
     const value = attributes[key];
     if (typeof value === 'string') {
-      if (!containsControlCharacters(value)) clean[key] = value.slice(0, MAX_TRACE_ATTRIBUTE_VALUE_LENGTH);
+      if (!containsControlCharacters(value)) clean[key] = truncateTraceString(value, MAX_TRACE_ATTRIBUTE_VALUE_LENGTH);
     } else if (typeof value === 'number') {
       if (Number.isFinite(value)) clean[key] = value;
     } else if (typeof value === 'boolean') {

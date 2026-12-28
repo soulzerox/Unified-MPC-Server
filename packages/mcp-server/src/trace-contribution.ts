@@ -3,6 +3,7 @@ import {
   isTraceId,
   parseTraceparent,
   sanitizeTraceAttributes,
+  truncateTraceString,
   type TraceAttributeValue,
   type TraceContext,
   type TraceProjection,
@@ -313,7 +314,7 @@ function boundedGoalTraceContext(
     ? executionGeneration
     : undefined;
   return {
-    ...(boundedGoalId === undefined || boundedGoalId.length === 0 ? {} : { goalId: boundedGoalId.slice(0, 256) }),
+    ...(boundedGoalId === undefined || boundedGoalId.length === 0 ? {} : { goalId: truncateTraceString(boundedGoalId, 256) }),
     ...(boundedGeneration === undefined ? {} : { executionGeneration: boundedGeneration }),
   };
 }
@@ -1065,7 +1066,7 @@ function addGoalResultAttributes(
 function boundedResultReference(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
-  return trimmed.length === 0 ? undefined : trimmed.slice(0, 256);
+  return trimmed.length === 0 ? undefined : truncateTraceString(trimmed, 256);
 }
 
 function boundedResultGeneration(value: unknown): number | undefined {

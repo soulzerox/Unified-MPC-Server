@@ -89,6 +89,20 @@ export function containsUnpairedSurrogate(value: string): boolean {
   return false;
 }
 
+/**
+ * Trim and bound one optional trace context ref before projection. Malformed
+ * refs (non-string, blank, control chars, unpaired surrogates) are dropped so
+ * a single bad id cannot make validation reject and discard the observation.
+ */
+export function boundedTraceContextRef(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0
+    || containsControlCharacters(trimmed)
+    || containsUnpairedSurrogate(trimmed)) return undefined;
+  return truncateTraceString(trimmed, MAX_TRACE_CONTEXT_FIELD_LENGTH).trim();
+}
+
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
 const TRACEPARENT_HEX_BYTE_PATTERN = /^[0-9a-f]{2}$/;

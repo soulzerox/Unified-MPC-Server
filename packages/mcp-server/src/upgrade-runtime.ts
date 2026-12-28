@@ -5,15 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   appError,
-  containsControlCharacters,
-  containsUnpairedSurrogate,
+  boundedTraceContextRef,
   err,
   isApplicationAuthorized,
   isFullBypassAuthorization,
   isTraceId,
   ok,
   sanitizeTraceAttributes,
-  truncateTraceString,
   type InvocationAuthorization,
   type Result,
 } from '@unified-mpc/domain';
@@ -3456,7 +3454,6 @@ function diagnosticProcessResult(
   });
 }
 
-const MAX_TRACE_CONTEXT_FIELD_LENGTH = 256;
 const MAX_TRACE_INSPECTION_LIMIT = 200;
 const DEFAULT_TRACE_INSPECTION_LIMIT = 50;
 const TRACE_CONTEXT_ID_FIELDS = [
@@ -3471,13 +3468,6 @@ const TRACE_CONTEXT_ID_FIELDS = [
   'sourceSnapshotId',
   'evidenceId',
 ] as const;
-
-function boundedTraceContextValue(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  if (trimmed.length === 0 || containsControlCharacters(trimmed) || containsUnpairedSurrogate(trimmed)) return undefined;
-  return truncateTraceString(trimmed, MAX_TRACE_CONTEXT_FIELD_LENGTH).trim();
-}
 
 function boundedTraceSpanId(value: unknown): string | undefined {
   return typeof value === 'string' && /^[0-9a-f]{16}$/.test(value) && value !== '0'.repeat(16)
@@ -3496,7 +3486,7 @@ export function inspectTraceProjectionEntry(entry: unknown): McpRuntimeTraceEntr
     if (value !== undefined) projectedContext[key] = value;
   }
   for (const key of TRACE_CONTEXT_ID_FIELDS) {
-    const value = boundedTraceContextValue(context[key]);
+    const value = boundedTraceContextRef(context[key]);
     if (value !== undefined) projectedContext[key] = value;
   }
   const generation = context.executionGeneration;

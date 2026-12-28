@@ -778,15 +778,18 @@ describe('capability lifecycle trace correlation (#136)', () => {
     const traceProjection = projection();
     const registry = new CapabilityRegistry({ traceProjection });
     const malformedIds = ['bad\ncapability', 'bad\ud800capability'];
+    let recorded = 0;
     for (const id of malformedIds) {
       await registry.register({ id, provides: ['t'] });
       const lease = await registry.acquire(id, { traceId });
       if (!lease.ok) throw new Error('expected a lease');
       expect(lease.value.release().ok).toBe(true);
+      const entries = traceProjection.byTraceId(traceId);
+      expect(entries.length).toBeGreaterThan(recorded);
+      recorded = entries.length;
     }
 
     const entries = traceProjection.byTraceId(traceId);
-    expect(entries.length).toBeGreaterThan(0);
     for (const entry of entries) {
       expect(entry.context.traceId).toBe(traceId);
       expect(entry.context).not.toHaveProperty('capabilityId');

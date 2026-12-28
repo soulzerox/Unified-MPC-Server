@@ -1,12 +1,9 @@
 import {
-  containsControlCharacters,
-  containsUnpairedSurrogate,
+  boundedTraceContextRef,
   createTraceSpanId,
   isTraceId,
-  MAX_TRACE_CONTEXT_FIELD_LENGTH,
   parseTraceparent,
   sanitizeTraceAttributes,
-  truncateTraceString,
   type TraceAttributeValue,
   type TraceContext,
   type TraceProjection,
@@ -305,20 +302,6 @@ function recordSafely(
   } catch {
     // Trace observation is best-effort and never blocks core work.
   }
-}
-
-/**
- * Bounds a context ref before it enters a validated trace context. Invalid
- * control/surrogate values are dropped so one bad ref cannot make the
- * projection reject and silently lose the whole observation.
- */
-function boundedTraceContextRef(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined;
-  const trimmed = value.trim();
-  if (trimmed.length === 0
-    || containsControlCharacters(trimmed)
-    || containsUnpairedSurrogate(trimmed)) return undefined;
-  return truncateTraceString(trimmed, MAX_TRACE_CONTEXT_FIELD_LENGTH).trim();
 }
 
 /** Bounds fence-admitted goal identity before it enters a validated trace context. */

@@ -293,7 +293,9 @@ export function boundTraceContextFields(context: TraceContext): TraceContext {
 }
 
 function boundedField(value: string): string {
-  return truncateTraceString(value.trim(), MAX_TRACE_CONTEXT_FIELD_LENGTH);
+  // Trim after truncation too: a cut can land on trailing whitespace, which
+  // would violate the trimmed bounded-context invariant in diagnostics.
+  return truncateTraceString(value.trim(), MAX_TRACE_CONTEXT_FIELD_LENGTH).trim();
 }
 
 export function deriveChildTraceContext(parent: TraceContext, overrides: ChildTraceOverrides): TraceContext {

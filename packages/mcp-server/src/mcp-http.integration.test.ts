@@ -1,6 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { DEFAULT_NEGOTIATED_PROTOCOL_VERSION } from '@modelcontextprotocol/server';
-import { ok } from '@unified-mpc/domain';
+import { boundTraceContextFields, ok } from '@unified-mpc/domain';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ActivityTracker, readTraceContext } from './activity-tracker.js';
 import { hashHarnessText } from './harness-runtime.js';
@@ -999,5 +999,21 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       timestampMs: 1,
       attributes: { keep: 'ok😀' },
     });
+  });
+
+  it('keeps truncated trace context refs trimmed at the length boundary', () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const prefix = 'w'.repeat(255);
+    const workspaceId = `${prefix} tail`;
+    const bounded = boundTraceContextFields({ traceId, workspaceId });
+    expect(bounded.workspaceId).toBe(prefix);
+    expect(bounded.workspaceId).toBe(bounded.workspaceId?.trim());
+
+    const inspected = inspectTraceProjectionEntry({
+      context: { traceId, workspaceId },
+      timestampMs: 1,
+    });
+    expect(inspected?.context.workspaceId).toBe(prefix);
+    expect(inspected?.context.workspaceId).toBe(inspected?.context.workspaceId?.trim());
   });
 });

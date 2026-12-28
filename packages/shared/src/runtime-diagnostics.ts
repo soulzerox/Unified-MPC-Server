@@ -237,7 +237,8 @@ function isSpanIdValue(value: unknown): value is string {
 
 function isBoundedContextValue(value: unknown): value is string {
   return typeof value === 'string'
-    && value.trim().length > 0
+    && value.length > 0
+    && value === value.trim()
     && value.length <= MAX_TRACE_CONTEXT_FIELD_LENGTH
     && !containsControlCharacters(value);
 }

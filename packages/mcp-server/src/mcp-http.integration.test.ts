@@ -975,6 +975,10 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     const startedAt = performance.now();
     expect(redactSensitiveText(hostile)).toBe(hostile);
     expect(performance.now() - startedAt).toBeLessThan(1_000);
+    const nestedHostile = `note=${'%25' + '25'.repeat(40_000)}`;
+    const nestedStartedAt = performance.now();
+    expect(redactSensitiveText(nestedHostile)).toBe(nestedHostile);
+    expect(performance.now() - nestedStartedAt).toBeLessThan(1_000);
   });
 
   it('bounds trace metadata without splitting UTF-16 surrogate pairs', () => {

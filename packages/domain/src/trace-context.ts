@@ -405,18 +405,55 @@ export function sanitizeTraceAttributes(
 }
 
 // Decode only valid escape runs; malformed sequences stay literal and never throw.
-// Repeat until stable so nested encodings like %2561 cannot bypass redaction.
+// Decoded output is pushed back into the input stream so nested encodings like
+// %2561 reach a fixed point in one linear pass instead of rescanning per layer.
 export function decodePercentEncodedKey(value: string): string {
-  let decoded = value;
+  let rawPos = 0;
+  const pending: string[] = [];
+  const read = (): string | undefined => pending.length > 0
+    ? pending.pop()
+    : rawPos < value.length ? value[rawPos++] : undefined;
+  const unread = (chars: readonly string[]): void => {
+    for (let index = chars.length - 1; index >= 0; index -= 1) pending.push(chars[index]!);
+  };
+  const isHex = (char: string | undefined): char is string => char !== undefined && /^[0-9a-f]$/i.test(char);
+  const decodeRun = (run: string): string => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+    }
+  };
+  let decoded = '';
   for (;;) {
-    const next = decoded.replace(/(?:%[0-9a-f]{2})+/gi, (encoded) => {
-      try {
-        return decodeURIComponent(encoded);
-      } catch {
-        return encoded.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+    const char = read();
+    if (char === undefined) return decoded;
+    if (char !== '%') {
+      decoded += char;
+      continue;
+    }
+    const high = read();
+    const low = read();
+    if (!isHex(high) || !isHex(low)) {
+      decoded += char;
+      unread([...(high !== undefined ? [high] : []), ...(low !== undefined ? [low] : [])]);
+      continue;
+    }
+    let run = `%${high}${low}`;
+    for (;;) {
+      const nextPercent = read();
+      if (nextPercent !== '%') {
+        if (nextPercent !== undefined) unread([nextPercent]);
+        break;
       }
-    });
-    if (next === decoded) return decoded;
-    decoded = next;
+      const nextHigh = read();
+      const nextLow = read();
+      if (!isHex(nextHigh) || !isHex(nextLow)) {
+        unread([nextPercent, ...(nextHigh !== undefined ? [nextHigh] : []), ...(nextLow !== undefined ? [nextLow] : [])]);
+        break;
+      }
+      run += `%${nextHigh}${nextLow}`;
+    }
+    unread([...decodeRun(run)]);
   }
 }

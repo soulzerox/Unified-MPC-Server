@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  boundedTraceparent,
   boundTraceContextFields,
   createTraceId,
   createTraceSpanId,
@@ -41,6 +42,15 @@ describe('TraceContext (#136 phase 1)', () => {
       expect(id).not.toBe('0'.repeat(16));
     }
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('keeps only trimmed bounded W3C traceparent values', () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    expect(boundedTraceparent(`  ${traceparent}  `)).toBe(traceparent);
+    expect(boundedTraceparent(` ${'0'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH)}`)).toBeUndefined();
+    expect(boundedTraceparent(`${traceparent}tail`)).toBeUndefined();
+    expect(boundedTraceparent('not-a-traceparent')).toBeUndefined();
+    expect(boundedTraceparent(undefined)).toBeUndefined();
   });
 
   it('validates OTel-shaped ids and rejects malformed contexts', () => {

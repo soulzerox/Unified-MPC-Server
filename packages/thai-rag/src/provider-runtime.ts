@@ -2,6 +2,7 @@ import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promis
 import path from 'node:path';
 import {
   appError,
+  boundedTraceparent,
   createTraceSpanId,
   err,
   isAppErrorCode,
@@ -46,9 +47,8 @@ export interface ThaiRagTraceMetadata {
 
 /** Keep only a bounded, valid W3C traceparent; invalid or oversized metadata is dropped. */
 export function boundedThaiRagTraceMetadata(trace: ThaiRagTraceMetadata | undefined): ThaiRagTraceMetadata | undefined {
-  const traceparent = trace?.traceparent.trim();
-  if (traceparent === undefined || traceparent.length === 0 || traceparent.length > 256) return undefined;
-  return parseTraceparent(traceparent) === undefined ? undefined : { traceparent };
+  const traceparent = boundedTraceparent(trace?.traceparent);
+  return traceparent === undefined ? undefined : { traceparent };
 }
 
 export interface ThaiRagProviderDriver {

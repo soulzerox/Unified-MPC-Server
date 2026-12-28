@@ -128,8 +128,9 @@ export function formatOtlpBatch(
     let userCount = 0;
     for (const [key, value] of Object.entries(sanitizeTraceAttributes(entry.attributes === undefined ? {} : entry.attributes))) {
       // unified.* is reserved for context identity: forged user keys drop
-      // even when the matching context field is undefined.
-      if (key.toLowerCase().startsWith('unified.')) continue;
+      // even when the matching context field is undefined. NFKC closes
+      // fullwidth/compatibility-key disguises of the reserved prefix.
+      if (key.normalize('NFKC').toLowerCase().startsWith('unified.')) continue;
       if (userCount >= userBudget) break;
       byKey.set(key, { key, value: toOtlpValue(value) });
       userCount += 1;

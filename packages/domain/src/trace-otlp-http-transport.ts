@@ -1,5 +1,5 @@
 import type { OtlpBatchPayload } from './trace-otlp-batch.js';
-import { containsControlCharacters } from './trace-context.js';
+import { containsControlCharacters, containsUnpairedSurrogate } from './trace-context.js';
 import {
   createAsyncOtlpExporter,
   type OtlpAsyncExportFn,
@@ -17,14 +17,14 @@ import {
  *   missing global fetch all report `false` — this fn never throws
  *   and never leaks error text (which may embed endpoint/credentials);
  * - the endpoint must be http(s) with no embedded credentials and no
- *   control characters (credentials belong in caller headers, never
- *   in a URL we log or echo; URL parsing would otherwise silently
- *   strip tabs/newlines); timeout is a safe integer in [1, 60000] ms,
- *   default 5000;
+ *   control characters or unpaired UTF-16 surrogates (credentials belong
+ *   in caller headers, never in a URL we log or echo; URL parsing would
+ *   otherwise silently strip tabs/newlines or replace lone surrogates);
+ *   timeout is a safe integer in [1, 60000] ms, default 5000;
  * - caller headers must be a plain string map with HTTP token names (RFC
- *   9110 field-name) and no control characters in values, and a caller
- *   `Content-Type` (any case) is refused so the JSON content type cannot
- *   be silently overridden;
+ *   9110 field-name) and no control characters or unpaired UTF-16
+ *   surrogates in values, and a caller `Content-Type` (any case) is
+ *   refused so the JSON content type cannot be silently overridden;
  * - composition-time misconfiguration throws immediately (fail fast
  *   at wiring time, fail closed at export time).
  *
@@ -65,6 +65,9 @@ function validatedEndpoint(endpoint: string): string {
   if (containsControlCharacters(endpoint)) {
     throw new TypeError('OTLP endpoint must not contain control characters');
   }
+  if (containsUnpairedSurrogate(endpoint)) {
+    throw new TypeError('OTLP endpoint must not contain unpaired UTF-16 surrogates');
+  }
   let url: URL;
   try {
     url = new URL(endpoint);
@@ -101,6 +104,9 @@ function validatedHeaders(
     }
     if (typeof value !== 'string' || containsControlCharacters(value)) {
       throw new TypeError('OTLP header values must be strings without control characters');
+    }
+    if (containsUnpairedSurrogate(value)) {
+      throw new TypeError('OTLP header values must not contain unpaired UTF-16 surrogates');
     }
     out[key] = value;
   }

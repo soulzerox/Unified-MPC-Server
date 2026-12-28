@@ -151,6 +151,8 @@ describe('OTLP HTTP transport (#136 phase 5)', () => {
       'http://collector.test/v1/traces\n',
       'http://collector.test/v1/\u0000traces',
       'http://collector.test/v1/\u0085traces',
+      'http://collector.test/v1/\ud800traces',
+      'http://collector.test/v1/\udc00traces',
     ]) {
       expect(() => createOtlpHttpTransport(bad)).toThrow(TypeError);
     }
@@ -162,6 +164,9 @@ describe('OTLP HTTP transport (#136 phase 5)', () => {
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Bad': 'a\u0000b' } })).toThrow(TypeError);
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Bad': 'a\tb' } })).toThrow(TypeError);
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Bad': 'a\u0085b' } })).toThrow(TypeError);
+    expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Bad': 'a\ud800b' } })).toThrow(TypeError);
+    expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Bad': 'a\udc00b' } })).toThrow(TypeError);
+    expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Pair': 'a\u{1f600}b' } })).not.toThrow();
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Bad\nName': 'v' } })).toThrow(TypeError);
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Bad\u009bName': 'v' } })).toThrow(TypeError);
     for (const badName of ['Bad Header', 'Bad:Header', 'Bad(Header)', 'Bad/Header', 'Bad@Header', 'Bad,Header']) {

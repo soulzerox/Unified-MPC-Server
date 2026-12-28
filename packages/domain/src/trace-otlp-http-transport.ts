@@ -134,19 +134,28 @@ export function createOtlpHttpTransport(
       return false;
     }
     const controller = new AbortController();
-    const timer = setTimeout((): void => controller.abort(), timeoutMs);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout((): void => {
+        controller.abort();
+        reject(new Error('OTLP HTTP timeout'));
+      }, timeoutMs);
+    });
     try {
-      const response = await fetchFn(url, {
+      const request = Promise.resolve().then(() => fetchFn(url, {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
         body,
         signal: controller.signal,
-      });
+      }));
+      // Race the deadline so a transport that ignores AbortSignal still
+      // cannot hold the export past its configured timeout.
+      const response = await Promise.race([request, deadline]);
       return response !== null && typeof response === 'object' && response.ok === true;
     } catch {
       return false;
     } finally {
-      clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
     }
   };
 }

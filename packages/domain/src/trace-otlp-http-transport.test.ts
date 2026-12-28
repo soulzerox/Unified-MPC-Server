@@ -89,6 +89,12 @@ describe('OTLP HTTP transport (#136 phase 5)', () => {
       createOtlpHttpTransport(ENDPOINT, { fetchFn: hanging.fetchFn, timeoutMs: 10 })(payload()),
     ).resolves.toBe(false);
     expect(Date.now() - started).toBeLessThan(2000);
+
+    const ignoresSignal = stubFetch((): Promise<OtlpHttpResponseLike> => new Promise<OtlpHttpResponseLike>(() => {}));
+    await expect(
+      createOtlpHttpTransport(ENDPOINT, { fetchFn: ignoresSignal.fetchFn, timeoutMs: 10 })(payload()),
+    ).resolves.toBe(false);
+    expect(ignoresSignal.calls[0]!.init.signal.aborted).toBe(true);
   });
 
   it('sends caller headers but refuses a caller Content-Type override', async (): Promise<void> => {

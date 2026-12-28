@@ -126,9 +126,8 @@ export function redactSensitiveText(value: string): string {
     .replace(/(^|[\s"',;[\]])((?:-u|-U|--user|--proxy-user))((?:[ \t]+|[ \t]*[:=][ \t]*))[^\r\n]*/gi, '$1$2$3[redacted]')
     .replace(/(^|[\s"',;[\]])(-u|-U)(?=[^\s"',;[\]]+)(?=[^\s"',;[\]]*:)[^\r\n]+/gi, '$1$2[redacted]')
     .replace(/\b(bearer)[ \t]+(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\r\n]+)/gi, '$1 [redacted]')
-    .replace(/(["']?(?:(?:token|secret[._ -]?key|secret|password|passwd|passphrase|passcode|pass[._ -]?(?:word|phrase|code|wd)|api[._ -]?key|access[._ -]?key|private[._ -]?key|auth[._ -]?key|auth[._ -]?header|authorization|credential|cookie|bearer|jwt|auth(?![a-z]))[A-Za-z0-9_-]*)["']?\s*[:=]\s*)(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^\r\n]+))/gi, (_whole, prefix: string, doubleQuoted: string | undefined, singleQuoted: string | undefined) => {
+    .replace(/(["']?(?:(?:token|secret[._ -]?key|secret|password|passwd|passphrase|passcode|pass[._ -]?(?:word|phrase|code|wd)|api[._ -]?key|access[._ -]?key|private[._ -]?key|auth[._ -]?key|auth[._ -]?header|authorization|credential|cookie|bearer|jwt|auth(?![a-z]))[A-Za-z0-9_-]*)["']?\s*[:=]\s*)(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^\r\n]+))/gi, (_whole, prefix: string, doubleQuoted: string | undefined) => {
       if (doubleQuoted !== undefined) return `${prefix}"[redacted]"`;
-      if (singleQuoted !== undefined) return `${prefix}'[redacted]'`;
       return `${prefix}[redacted]`;
     });
   return redacted === normalized ? value : redacted;

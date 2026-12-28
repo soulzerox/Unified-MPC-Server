@@ -94,6 +94,7 @@ describe('MCP request scope', () => {
     expect(redactedFields).toBe('{"client_secret":"[redacted]","name":"keep"}');
     expect(redactSensitiveText(redactedFields)).toBe(redactedFields);
     expect(redactSensitiveText('PASSWORD="alpha secret"')).toBe('PASSWORD="[redacted]"');
+    expect(redactSensitiveText("PASSWORD='alpha secret'")).toBe('PASSWORD=[redacted]');
     for (const command of [
       'curl --password cli-password-secret',
       'curl --password alpha cli-password-secret',

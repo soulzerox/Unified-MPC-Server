@@ -3,7 +3,7 @@ import { ok } from '@unified-mpc/domain';
 import type { ApprovalExecutionResult } from '@unified-mpc/permissions';
 import { CAPABILITY_TASK_OWNER_METADATA_KEY } from '@unified-mpc/capabilities';
 import { ActivityTracker, type ActivitySinkEvent } from './activity-tracker.js';
-import { actorForRequestScope, createHttpRequestScope, createProtocolHttpRequestScope, createStdioRequestScope, withCapabilityOwnerMetadata } from './request-scope.js';
+import { actorForRequestScope, createHttpRequestScope, createProtocolHttpRequestScope, createStdioRequestScope, redactSensitiveText, withCapabilityOwnerMetadata } from './request-scope.js';
 import { ToolRegistry, type ApprovalExecutionPort, type WorkspaceScope } from './tool-registry.js';
 
 describe('MCP request scope', () => {
@@ -71,6 +71,15 @@ describe('MCP request scope', () => {
     await tracker.end(callId, 'SUCCESS', 1);
     expect(events[0]?.baggage).toBe(`ｐａｓｓｗｏｒｄ=[redacted],${scope.baggage},${unicodeScope.baggage}`);
     expect(JSON.stringify(events)).not.toContain('secret-value');
+  });
+
+  it('redacts prefixed placeholders, cookie lists, and bare bearer forms idempotently', () => {
+    expect(redactSensitiveText('password=[redacted]actual-secret')).toBe('password=[redacted]');
+    expect(redactSensitiveText('Cookie: a=secret1; b=secret2')).toBe('Cookie=[redacted]');
+    expect(redactSensitiveText('note=Bearer alpha-secret')).not.toContain('alpha-secret');
+    expect(redactSensitiveText('--oauth2-bearer beta-secret')).not.toContain('beta-secret');
+    expect(redactSensitiveText('Authorization=[redacted]')).toBe('Authorization=[redacted]');
+    expect(redactSensitiveText('Bearer [redacted]')).toBe('Bearer [redacted]');
   });
 
   it('keeps raw traceparent but omits traceId for malformed W3C headers', () => {

@@ -157,6 +157,10 @@ describe('mcp activity log file', () => {
       'note=dbPassword=password-delta',
       'note=-HAuthorization: Basic basic-epsilon',
       'note={"Authorization": "Bearer json-zeta"}',
+      'note=password=[redacted]actual-secret',
+      'note=Cookie: a=secret1; b=secret2',
+      'note=Bearer alpha-secret',
+      'note=--oauth2-bearer beta-secret',
     ].join(',');
     const request = new Request('http://127.0.0.1/mcp', { headers: { baggage } });
     const scope = createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' });
@@ -166,11 +170,11 @@ describe('mcp activity log file', () => {
     await tracker.end(callId, 'SUCCESS', 1);
     const summary = summarizeToolTarget('shell', {
       executable: 'curl',
-      arguments: ['-HAuthorization: Basic basic-epsilon', '{"Authorization": "Bearer json-zeta"}', 'client_secret=client-alpha', 'MY_API_KEY=api-gamma'],
+      arguments: ['-HAuthorization: Basic basic-epsilon', '{"Authorization": "Bearer json-zeta"}', 'client_secret=client-alpha', 'MY_API_KEY=api-gamma', 'password=[redacted]actual-secret', 'Cookie: a=secret1; b=secret2', 'Bearer alpha-secret', '--oauth2-bearer beta-secret'],
     });
 
     for (const output of [scope.baggage ?? '', events[0]?.baggage ?? '', summary ?? '']) {
-      for (const leaked of ['client-alpha', 'access-beta', 'api-gamma', 'password-delta', 'basic-epsilon', 'json-zeta']) {
+      for (const leaked of ['client-alpha', 'access-beta', 'api-gamma', 'password-delta', 'basic-epsilon', 'json-zeta', 'actual-secret', 'secret1', 'secret2', 'alpha-secret', 'beta-secret']) {
         expect(output).not.toContain(leaked);
       }
       expect(output).not.toMatch(/\[redacted\]\s+\[redacted\]/);
@@ -181,6 +185,10 @@ describe('mcp activity log file', () => {
     expect(scope.baggage).toContain('note=dbPassword=[redacted]');
     expect(scope.baggage).toContain('note=-HAuthorization=[redacted]');
     expect(scope.baggage).toContain('note={"Authorization"=[redacted]');
+    expect(scope.baggage).toContain('note=password=[redacted]');
+    expect(scope.baggage).toContain('note=Cookie=[redacted]');
+    expect(scope.baggage).toContain('note=Bearer [redacted]');
+    expect(scope.baggage).toContain('note=--oauth2-bearer [redacted]');
     expect(summary).toContain('-HAuthorization=[redacted]');
     expect(summary).not.toContain('access-beta');
   });

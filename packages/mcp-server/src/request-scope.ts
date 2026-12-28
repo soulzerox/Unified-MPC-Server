@@ -121,8 +121,9 @@ function boundedBaggageHeader(value: string | null | undefined): string | undefi
 export function redactSensitiveText(value: string): string {
   const normalized = value.normalize('NFKC');
   const redacted = normalized
-    .replace(/(["']?authorization["']?)\s*[:=]\s*[^\r\n]*/gi, '$1=[redacted]')
-    .replace(/(token|secret[._ -]?key|secret|password|passwd|passphrase|passcode|pass[._ -]?(?:word|phrase|code|wd)|api[._ -]?key|access[._ -]?key|private[._ -]?key|auth[._ -]?key|credential|cookie|bearer|jwt|auth)\s*[:=]\s*(?!\[redacted\])[^\s,]+/gi, '$1=[redacted]');
+    .replace(/(["']?(?:authorization|cookie)["']?)\s*[:=]\s*[^\r\n]*/gi, '$1=[redacted]')
+    .replace(/\b(bearer)[ \t]+[^\s,;]+/gi, '$1 [redacted]')
+    .replace(/(token|secret[._ -]?key|secret|password|passwd|passphrase|passcode|pass[._ -]?(?:word|phrase|code|wd)|api[._ -]?key|access[._ -]?key|private[._ -]?key|auth[._ -]?key|credential|cookie|bearer|jwt|auth)\s*[:=]\s*[^\s,]+/gi, '$1=[redacted]');
   return redacted === normalized ? value : redacted;
 }
 

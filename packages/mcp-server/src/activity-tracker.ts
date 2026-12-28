@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { parseTraceparent, truncateTraceString, type TraceProjection } from '@unified-mpc/domain';
+import { containsUnpairedSurrogate, parseTraceparent, truncateTraceString, type TraceProjection } from '@unified-mpc/domain';
 import {
   activityTargetReference,
   redactActivityTargetDetail,
@@ -704,12 +704,14 @@ function truncate(value: string, max: number): string {
 }
 
 function boundedTraceValue(value: unknown): string | undefined {
-  if (typeof value !== 'string' || value.trim().length === 0) return undefined;
-  return truncate(value.trim(), 256);
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || containsUnpairedSurrogate(trimmed)) return undefined;
+  return truncate(trimmed, 256);
 }
 
 function boundedBaggage(value: unknown): string | undefined {
-  if (typeof value !== 'string' || value.trim().length === 0) return undefined;
+  if (typeof value !== 'string' || value.trim().length === 0 || containsUnpairedSurrogate(value)) return undefined;
   const redacted = value
     .split(',')
     .slice(0, 32)

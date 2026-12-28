@@ -107,6 +107,30 @@ describe('BoundedTraceBuffer (#136 trace buffer)', () => {
     expect(buffer.size).toBe(0);
   });
 
+  it('rejects unpaired UTF-16 surrogates in trace refs and drops them from attributes', () => {
+    const buffer = new BoundedTraceBuffer({ capacity: 2 });
+    for (const bad of ['bad\ud800', '\udc00bad']) {
+      expect(() => buffer.append({
+        context: { traceId: TRACE_ID, workspaceId: bad },
+        timestampMs: 1,
+      })).toThrow(TypeError);
+      expect(sanitizeTraceAttributes({ [bad]: 'drop', value: bad })).toEqual({});
+    }
+    buffer.append({
+      context: { traceId: TRACE_ID, workspaceId: 'workspace😀' },
+      timestampMs: 1,
+      attributes: {
+        ['key\ud800']: 'drop',
+        badValue: 'value\udc00',
+        validEmoji: '😀',
+        ['valid😀']: 'ok',
+      },
+    });
+    const stored = buffer.snapshot()[0] as TraceBufferEntry;
+    expect(stored.context.workspaceId).toBe('workspace😀');
+    expect(stored.attributes).toEqual({ validEmoji: '😀', 'valid😀': 'ok' });
+  });
+
   it('rejects non-record attributes instead of coercing index keys', () => {
     const buffer = new BoundedTraceBuffer({ capacity: 2 });
     for (const bad of [[], ['x'], 'raw', 42, null]) {

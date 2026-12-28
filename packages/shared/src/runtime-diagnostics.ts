@@ -180,7 +180,9 @@ function isRuntimeTraceEntry(value: unknown): value is McpRuntimeTraceEntry {
   if (entries.length > MAX_TRACE_ATTRIBUTE_ENTRIES) return false;
   return entries.every(([key, attribute]) => isTraceAttributeKey(key)
     && (typeof attribute === 'string'
-      ? attribute.length <= MAX_TRACE_ATTRIBUTE_VALUE_LENGTH && !containsControlCharacters(attribute)
+      ? attribute.length <= MAX_TRACE_ATTRIBUTE_VALUE_LENGTH
+        && !containsControlCharacters(attribute)
+        && !containsUnpairedSurrogate(attribute)
       : typeof attribute === 'boolean' || (typeof attribute === 'number' && Number.isFinite(attribute))));
 }
 
@@ -188,7 +190,8 @@ function isTraceAttributeKey(key: string): boolean {
   if (key.length === 0
     || key !== key.trim()
     || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH
-    || containsControlCharacters(key)) return false;
+    || containsControlCharacters(key)
+    || containsUnpairedSurrogate(key)) return false;
   const normalizedKey = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
   return !PROTOTYPE_TRACE_ATTRIBUTE_KEY_NAMES.has(normalizedKey)
     && !(SECRET_TRACE_ATTRIBUTE_KEY_PATTERN.test(normalizedKey) && !SECRET_TRACE_ATTRIBUTE_KEY_ALLOWLIST.has(normalizedKey))
@@ -227,6 +230,20 @@ function containsControlCharacters(value: string): boolean {
   return false;
 }
 
+function containsUnpairedSurrogate(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      index += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isTraceIdValue(value: unknown): value is string {
   return typeof value === 'string' && TRACE_ID_PATTERN.test(value) && value !== '0'.repeat(32);
 }
@@ -240,7 +257,8 @@ function isBoundedContextValue(value: unknown): value is string {
     && value.length > 0
     && value === value.trim()
     && value.length <= MAX_TRACE_CONTEXT_FIELD_LENGTH
-    && !containsControlCharacters(value);
+    && !containsControlCharacters(value)
+    && !containsUnpairedSurrogate(value);
 }
 
 function isNonNegativeNumber(value: unknown): value is number {

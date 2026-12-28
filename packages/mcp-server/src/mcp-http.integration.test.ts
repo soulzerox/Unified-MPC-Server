@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ActivityTracker, readTraceContext } from './activity-tracker.js';
 import { hashHarnessText } from './harness-runtime.js';
 import { createHttpRequestScope } from './request-scope.js';
+import { inspectTraceProjectionEntry } from './upgrade-runtime.js';
 import { ToolRegistry, type McpApplicationServices } from './tool-registry.js';
 import { BUNDLED_PONYTAIL_SKILL_ID } from './ponytail-runtime.js';
 import { DEFAULT_LEGACY_SESSION_TTL_MS, LEGACY_SESSION_EVICTION_REASONS, UNIFIED_MPC_MCP_IDENTITY_PATH, isRevivableEviction, startMcpHttp, type McpHttpServerHandle } from './http.js';
@@ -896,5 +897,62 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     expect(trace.traceState).toBe(`${activityPrefix}…`);
     expect(trace.traceState?.length).toBeLessThanOrEqual(256);
     expect(hasLoneSurrogate(trace.traceState ?? '')).toBe(false);
+  });
+
+  it('drops trace metadata containing unpaired UTF-16 surrogates', () => {
+    const requestWithHeader = (name: string, value: string): Request => ({
+      headers: { get: (key: string): string | null => (key.toLowerCase() === name ? value : null) },
+    }) as unknown as Request;
+
+    const httpScope = createHttpRequestScope({
+      request: requestWithHeader('tracestate', 'bad\ud800'),
+      fallbackSessionId: 'endpoint-a',
+    });
+    expect(httpScope.traceState).toBeUndefined();
+    const protocolScope = createHttpRequestScope({
+      request: requestWithHeader('mcp-session-id', 'session\udc00'),
+      fallbackSessionId: 'endpoint-a',
+    });
+    expect(protocolScope.protocolSessionId).toBeUndefined();
+
+    const traceParent = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    const trace = readTraceContext({
+      metadata: {
+        traceparent: traceParent,
+        tracestate: 'bad\ud800',
+        baggage: 'tenant=bad\udc00',
+      },
+    });
+    expect(trace.traceId).toBe('a'.repeat(32));
+    expect(trace.traceParent).toBe(traceParent);
+    expect(trace.traceState).toBeUndefined();
+    expect(trace.baggage).toBeUndefined();
+
+    const valid = readTraceContext({ metadata: { tracestate: 'ok😀', baggage: 'tenant=ok😀' } });
+    expect(valid.traceState).toBe('ok😀');
+    expect(valid.baggage).toBe('tenant=ok😀');
+  });
+
+  it('drops unpaired UTF-16 surrogates from raw trace projection entries', () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const inspected = inspectTraceProjectionEntry({
+      context: {
+        traceId,
+        workspaceId: 'bad\ud800',
+        goalId: 'goal😀',
+        taskId: 'task\udc00',
+      },
+      timestampMs: 1,
+      attributes: {
+        'key\ud800': 'drop',
+        badValue: 'value\udc00',
+        keep: 'ok😀',
+      },
+    });
+    expect(inspected).toEqual({
+      context: { traceId, goalId: 'goal😀' },
+      timestampMs: 1,
+      attributes: { keep: 'ok😀' },
+    });
   });
 });

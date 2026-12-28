@@ -897,6 +897,14 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       'oauth%2Eclient=epsilon-secret',
       '％６１ｐｉ＿ｋｅｙ=zeta-secret',
       '%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93%EF%BD%97%EF%BD%8F%EF%BD%92%EF%BD%84=eta-secret',
+      'note=api%5Fkey=inline-alpha-secret',
+      'note=oauth%2Eclient=inline-beta-secret',
+      'note=pass%77ord=inline-gamma-secret',
+      'note=%61pi_key=inline-delta-secret',
+      'note=api%20key=inline-eta-secret',
+      'note=％６１ｐｉ＿ｋｅｙ=inline-epsilon-secret',
+      'note=%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93%EF%BD%97%EF%BD%8F%EF%BD%92%EF%BD%84=inline-zeta-secret',
+      'note=%61uthor=alice',
       'malformed%ZZ=keep-raw',
       'malformed%E0%A4%A=keep-other',
       '%61uthor=alice',
@@ -916,6 +924,8 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       expect(output).toContain('malformed%ZZ=keep-raw');
       expect(output).toContain('malformed%E0%A4%A=keep-other');
       expect(output).toContain('%61uthor=alice');
+      expect(output).toContain('note=%61uthor=alice');
+      expect(output).toContain('note=api%5Fkey=[redacted]');
       for (const secret of [
         'alpha-secret',
         'beta-secret',
@@ -924,6 +934,13 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
         'epsilon-secret',
         'zeta-secret',
         'eta-secret',
+        'inline-alpha-secret',
+        'inline-beta-secret',
+        'inline-gamma-secret',
+        'inline-delta-secret',
+        'inline-eta-secret',
+        'inline-epsilon-secret',
+        'inline-zeta-secret',
       ]) {
         expect(output).not.toContain(secret);
       }

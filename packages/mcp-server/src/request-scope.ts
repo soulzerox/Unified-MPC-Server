@@ -138,6 +138,13 @@ export function boundedBaggageHeader(value: string | null | undefined): string |
 export function redactSensitiveText(value: string): string {
   const normalized = value.normalize('NFKC');
   const redacted = normalized
+    .replace(
+      /(^|[\s"',;[\]=])(["']?)([A-Za-z0-9%._+-]*%[0-9a-f]{2}[A-Za-z0-9%._+-]*)\2(\s*[:=]\s*)(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^\r\n]+))/gi,
+      (whole, lead: string, quote: string, key: string, separator: string, doubleQuoted: string | undefined) => {
+        if (!isSensitiveKey(key)) return whole;
+        return `${lead}${quote}${key}${quote}${separator}${doubleQuoted === undefined ? '[redacted]' : '"[redacted]"'}`;
+      },
+    )
     .replace(/(["']?(?:authorization|cookie)["']?)\s*[:=]\s*[^\r\n]*/gi, '$1=[redacted]')
     .replace(/(^|[\s"',;[\]])(--?[A-Za-z0-9_-]*(?:token|secret|password|passwd|passphrase|passcode|api[._-]?key|access[._-]?key|private[._-]?key|authorization|cookie|oauth(?:[._ -][A-Za-z0-9_-]*)?|authz(?:[._ -][A-Za-z0-9_-]*)?|auth(?:[._ -]?(?:key|header)|(?![a-z]))|credential|bearer|jwt)[A-Za-z0-9_-]*)((?:[ \t]+|[ \t]*[:=][ \t]*))[^\r\n]*/gi, '$1$2$3[redacted]')
     .replace(/(^|[\s"',;[\]])((?:-u|-U|--user|--proxy-user))((?:[ \t]+|[ \t]*[:=][ \t]*))[^\r\n]*/gi, '$1$2$3[redacted]')

@@ -899,6 +899,7 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       '%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93%EF%BD%97%EF%BD%8F%EF%BD%92%EF%BD%84=eta-secret',
       'api%255Fkey=nested-alpha-secret',
       'passwor%6%34=mixed-alpha-secret',
+      '%EF%BC%85%EF%BC%96%EF%BC%91pi_key=theta-secret',
       'note=api%255Fkey=inline-nested-alpha-secret',
       'note=passwor%6%34=inline-mixed-alpha-secret',
       'note=api%5Fkey=inline-alpha-secret',
@@ -906,6 +907,7 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       'note=pass%77ord=inline-gamma-secret',
       'note=%61pi_key=inline-delta-secret',
       'note=api%20key=inline-eta-secret',
+      'note=%EF%BC%85%EF%BC%96%EF%BC%91pi_key=inline-theta-secret',
       'note=％６１ｐｉ＿ｋｅｙ=inline-epsilon-secret',
       'note=%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93%EF%BD%97%EF%BD%8F%EF%BD%92%EF%BD%84=inline-zeta-secret',
       'note=%61uthor=alice',
@@ -940,6 +942,7 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
         'eta-secret',
         'nested-alpha-secret',
         'mixed-alpha-secret',
+        'theta-secret',
         'inline-alpha-secret',
         'inline-nested-alpha-secret',
         'inline-mixed-alpha-secret',
@@ -947,6 +950,7 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
         'inline-gamma-secret',
         'inline-delta-secret',
         'inline-eta-secret',
+        'inline-theta-secret',
         'inline-epsilon-secret',
         'inline-zeta-secret',
       ]) {
@@ -969,6 +973,7 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       ['{"note":"api%5Fkey=json-value-secret"}', 'json-value-secret'],
       ['%70assword="unclosed-double-secret', 'unclosed-double-secret'],
       ["%70assword='unclosed-single-secret", 'unclosed-single-secret'],
+      ['%EF%BC%85%EF%BC%96%EF%BC%91pi_key=encoded-percent-secret', 'encoded-percent-secret'],
     ] as const) {
       const output = redactSensitiveText(input);
       expect(output).not.toContain(secret);

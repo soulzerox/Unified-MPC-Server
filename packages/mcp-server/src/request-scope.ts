@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { FileActor } from '@unified-mpc/application';
 import { CAPABILITY_TASK_OWNER_METADATA_KEY } from '@unified-mpc/capabilities';
-import { containsControlCharacters, containsUnpairedSurrogate, decodePercentEncodedKey, MAX_TRACE_CONTEXT_FIELD_LENGTH, parseTraceparent, truncateTraceString } from '@unified-mpc/domain';
+import { containsControlCharacters, containsUnpairedSurrogate, MAX_TRACE_CONTEXT_FIELD_LENGTH, normalizePercentEncodedKey, parseTraceparent, truncateTraceString } from '@unified-mpc/domain';
 
 export type McpTransportKind = 'http' | 'stdio';
 
@@ -209,8 +209,7 @@ function redactPercentEncodedKeyValues(value: string): string {
 }
 
 export function isSensitiveKey(key: string): boolean {
-  const normalized = decodePercentEncodedKey(key.normalize('NFKC'))
-    .normalize('NFKC')
+  const normalized = normalizePercentEncodedKey(key)
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '');
   return /(secret|token|password|passwd|passphrase|passcode|authorization|cookie|bearer|jwt|auth(?![a-z])|authz|authkey|authheader|oauth|apikey|accesskey|credential|privatekey)/.test(normalized);

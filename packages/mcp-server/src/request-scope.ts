@@ -112,8 +112,10 @@ function boundedBaggageHeader(value: string | null | undefined): string | undefi
     const key = rawKey.trim();
     if (key.length === 0) return undefined;
     if (isSensitiveBaggageKey(key)) return `${key}=[redacted]`;
-    const rawValue = rest.join('=').trim().replace(/(token|secret[._ -]?key|secret|password|passwd|passphrase|passcode|pass[._ -]?(?:word|phrase|code|wd)|api[._ -]?key|access[._ -]?key|private[._ -]?key|authorization|auth[._ -]?key|credential|cookie|bearer|jwt|auth)\s*[:=]\s*[^\s,]+/gi, '$1=[redacted]');
-    return `${key}=${rawValue}`;
+    const rawValue = rest.join('=').trim();
+    const normalizedValue = rawValue.normalize('NFKC');
+    const redactedValue = normalizedValue.replace(/(token|secret[._ -]?key|secret|password|passwd|passphrase|passcode|pass[._ -]?(?:word|phrase|code|wd)|api[._ -]?key|access[._ -]?key|private[._ -]?key|authorization|auth[._ -]?key|credential|cookie|bearer|jwt|auth)\s*[:=]\s*[^\s,]+/gi, '$1=[redacted]');
+    return `${key}=${redactedValue === normalizedValue ? rawValue : redactedValue}`;
   }).filter((member): member is string => member !== undefined).join(',');
   return members.length === 0 ? undefined : members.slice(0, 1024);
 }

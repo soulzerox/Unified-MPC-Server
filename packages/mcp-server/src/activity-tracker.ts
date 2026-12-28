@@ -699,9 +699,11 @@ function summarizeForLog(value: string): string {
 }
 
 function redactSensitiveLogText(value: string): string {
-  return value
+  const normalized = value.normalize('NFKC');
+  const redacted = normalized
     .replace(/(\bauthorization\s*:\s*bearer\s+)[^\s]+/gi, '$1[redacted]')
     .replace(/\b(token|secret[._ -]?key|secret|password|passwd|passphrase|passcode|pass[._ -]?(?:word|phrase|code|wd)|api[._ -]?key|access[._ -]?key|private[._ -]?key|authorization|auth[._ -]?key|credential|cookie|bearer|jwt|auth)\s*[:=]\s*[^\s]+/gi, '$1=[redacted]');
+  return redacted === normalized ? value : redacted;
 }
 
 function truncate(value: string, max: number): string {

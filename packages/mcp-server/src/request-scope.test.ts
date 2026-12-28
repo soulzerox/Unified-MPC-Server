@@ -52,17 +52,24 @@ describe('MCP request scope', () => {
       'note=secret.key=secret-value',
       'tenant=acme',
     ].join(',');
-    const fullwidthBaggage = `ｐａｓｓｗｏｒｄ=secret-value,${asciiBaggage}`;
+    const unicodeBaggage = 'note=ｐａｓｓｗｏｒｄ=secret-value,note=ｐａｓｓ．ｃｏｄｅ=secret-value';
+    const fullwidthBaggage = `ｐａｓｓｗｏｒｄ=secret-value,${asciiBaggage},${unicodeBaggage}`;
     const request = new Request('http://127.0.0.1/mcp', { headers: { baggage: asciiBaggage } });
     const scope = createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' });
     expect(scope.baggage).not.toContain('secret-value');
     expect(scope.baggage).toContain('tenant=acme');
 
+    const unicodeRequest = {
+      headers: { get: (name: string): string | null => (name.toLowerCase() === 'baggage' ? unicodeBaggage : null) },
+    } as unknown as Request;
+    const unicodeScope = createHttpRequestScope({ request: unicodeRequest, fallbackSessionId: 'endpoint-a' });
+    expect(unicodeScope.baggage).toBe('note=password=[redacted],note=pass.code=[redacted]');
+
     const events: ActivitySinkEvent[] = [];
     const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
     const callId = await tracker.begin('tool_batch', { metadata: { baggage: fullwidthBaggage } });
     await tracker.end(callId, 'SUCCESS', 1);
-    expect(events[0]?.baggage).toBe(`ｐａｓｓｗｏｒｄ=[redacted],${scope.baggage}`);
+    expect(events[0]?.baggage).toBe(`ｐａｓｓｗｏｒｄ=[redacted],${scope.baggage},${unicodeScope.baggage}`);
     expect(JSON.stringify(events)).not.toContain('secret-value');
   });
 

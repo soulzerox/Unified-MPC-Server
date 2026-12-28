@@ -45,6 +45,11 @@ describe('MCP request scope', () => {
     const asciiBaggage = [
       ...sensitiveKeys.map((key) => `${key}=secret-value`),
       'note=api.key=secret-value',
+      'note=pass.code=secret-value',
+      'note=pass phrase=secret-value',
+      'note=pass word=secret-value',
+      'note=auth.key=secret-value',
+      'note=secret.key=secret-value',
       'tenant=acme',
     ].join(',');
     const fullwidthBaggage = `ｐａｓｓｗｏｒｄ=secret-value,${asciiBaggage}`;

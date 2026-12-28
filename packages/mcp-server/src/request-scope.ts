@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { FileActor } from '@unified-mpc/application';
 import { CAPABILITY_TASK_OWNER_METADATA_KEY } from '@unified-mpc/capabilities';
-import { parseTraceparent } from '@unified-mpc/domain';
+import { parseTraceparent, truncateTraceString } from '@unified-mpc/domain';
 
 export type McpTransportKind = 'http' | 'stdio';
 
@@ -93,14 +93,14 @@ function boundedProtocolSessionId(value: string | null | undefined): string | un
   if (value === undefined || value === null) return undefined;
   const trimmed = value.trim();
   if (trimmed.length === 0) return undefined;
-  return trimmed.slice(0, 256);
+  return truncateTraceString(trimmed, 256);
 }
 
 function boundedHeader(value: string | null | undefined, maxLength: number): string | undefined {
   if (value === undefined || value === null) return undefined;
   const trimmed = value.trim();
   if (trimmed.length === 0) return undefined;
-  return trimmed.slice(0, maxLength);
+  return truncateTraceString(trimmed, maxLength);
 }
 
 function boundedBaggageHeader(value: string | null | undefined): string | undefined {
@@ -115,7 +115,7 @@ function boundedBaggageHeader(value: string | null | undefined): string | undefi
     const rawValue = rest.join('=').trim();
     return `${key}=${redactSensitiveText(rawValue)}`;
   }).filter((member): member is string => member !== undefined).join(',');
-  return members.length === 0 ? undefined : members.slice(0, 1024);
+  return members.length === 0 ? undefined : truncateTraceString(members, 1024);
 }
 
 export function redactSensitiveText(value: string): string {

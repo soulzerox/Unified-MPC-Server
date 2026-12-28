@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { parseTraceparent, type TraceProjection } from '@unified-mpc/domain';
+import { parseTraceparent, truncateTraceString, type TraceProjection } from '@unified-mpc/domain';
 import {
   activityTargetReference,
   redactActivityTargetDetail,
@@ -700,7 +700,7 @@ function summarizeForLog(value: string): string {
 }
 
 function truncate(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+  return value.length <= max ? value : `${truncateTraceString(value, max - 1)}…`;
 }
 
 function boundedTraceValue(value: unknown): string | undefined {

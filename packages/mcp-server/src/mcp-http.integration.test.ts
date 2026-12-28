@@ -1,11 +1,12 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { DEFAULT_NEGOTIATED_PROTOCOL_VERSION } from '@modelcontextprotocol/server';
-import { boundTraceContextFields, ok } from '@unified-mpc/domain';
+import { boundTraceContextFields, createTraceProjection, ok } from '@unified-mpc/domain';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ActivityTracker, readTraceContext } from './activity-tracker.js';
 import { hashHarnessText } from './harness-runtime.js';
 import { createHttpRequestScope, createStdioRequestScope } from './request-scope.js';
 import { inspectTraceProjectionEntry } from './upgrade-runtime.js';
+import { recordContributionTrace, recordInvocationTrace, recordRuntimeObservation } from './trace-contribution.js';
 import { ToolRegistry, type McpApplicationServices } from './tool-registry.js';
 import { BUNDLED_PONYTAIL_SKILL_ID } from './ponytail-runtime.js';
 import { DEFAULT_LEGACY_SESSION_TTL_MS, LEGACY_SESSION_EVICTION_REASONS, UNIFIED_MPC_MCP_IDENTITY_PATH, isRevivableEviction, startMcpHttp, type McpHttpServerHandle } from './http.js';
@@ -1015,5 +1016,66 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     });
     expect(inspected?.context.workspaceId).toBe(prefix);
     expect(inspected?.context.workspaceId).toBe(inspected?.context.workspaceId?.trim());
+  });
+
+  it('bounds and sanitizes trace contribution context refs before projection', () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const entryTraceId = '5cf92f3577b34da6a3ce929d0e0e4737';
+    const projection = createTraceProjection({
+      buffer: { capacity: 10 },
+      exporter: async () => ({ status: 'empty', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+    });
+    recordContributionTrace({
+      projection,
+      toolName: 'rag_code_search',
+      traceContext: { traceId },
+      callId: 'bad\ud800call',
+      workspaceId: 'ws\n1',
+      goalId: 'goal\u0007',
+      executionGeneration: 3,
+      isError: false,
+      resultCode: 'SUCCESS',
+      result: { matches: [], totalMatches: 0, truncated: false },
+    });
+    recordInvocationTrace({
+      projection,
+      toolName: 'read_file',
+      traceContext: { traceId },
+      callId: '  call-1  ',
+      workspaceId: `  ${'w'.repeat(300)}  `,
+      goalId: `  ${'g'.repeat(300)}  `,
+      outcome: 'success',
+      resultCode: 'SUCCESS',
+      durationMs: 1,
+    });
+    recordRuntimeObservation({
+      projection,
+      toolName: 'heavy_job_queue_status',
+      traceContext: { traceId },
+      callId: 'queue\udc00call',
+      workspaceId: 'queue\u009bws',
+      isError: false,
+      resultCode: 'SUCCESS',
+      result: { entries: [{ traceId: entryTraceId, workspaceId: '  entry-ws  ' }] },
+    });
+    const entries = projection.byTraceId(traceId);
+    expect(entries).toHaveLength(3);
+    expect(entries[0]?.context).toMatchObject({ traceId, executionGeneration: 3 });
+    expect(entries[0]?.context).not.toHaveProperty('workspaceId');
+    expect(entries[0]?.context).not.toHaveProperty('toolCallId');
+    expect(entries[0]?.context).not.toHaveProperty('goalId');
+    expect(entries[1]?.context).toMatchObject({
+      traceId,
+      workspaceId: 'w'.repeat(256),
+      goalId: 'g'.repeat(256),
+      toolCallId: 'call-1',
+    });
+    expect(entries[2]?.context).toMatchObject({ traceId });
+    expect(entries[2]?.context).not.toHaveProperty('workspaceId');
+    expect(entries[2]?.context).not.toHaveProperty('toolCallId');
+    expect(projection.byTraceId(entryTraceId)[0]?.context).toMatchObject({
+      traceId: entryTraceId,
+      workspaceId: 'entry-ws',
+    });
   });
 });

@@ -4,7 +4,14 @@ import {
   MAX_TRACE_BUFFER_CAPACITY,
   type TraceBufferEntry,
 } from './trace-buffer.js';
-import { formatTraceparent, parseTraceparent, sanitizeTraceAttributes, type TraceContext } from './trace-context.js';
+import {
+  boundedTraceContextRef,
+  formatTraceparent,
+  MAX_TRACE_CONTEXT_FIELD_LENGTH,
+  parseTraceparent,
+  sanitizeTraceAttributes,
+  type TraceContext,
+} from './trace-context.js';
 
 const TRACE_ID = 'a'.repeat(32);
 const TRACE_ID_2 = 'b'.repeat(32);
@@ -201,5 +208,17 @@ describe('W3C traceparent (#136 trace context)', () => {
     expect(() => formatTraceparent(TRACE_ID, 1234567890123456 as never)).toThrow(TypeError);
     expect(() => formatTraceparent(TRACE_ID, PARENT_ID, 1 as never)).toThrow(TypeError);
     expect(() => formatTraceparent(TRACE_ID, PARENT_ID, 'zz')).toThrow(TypeError);
+  });
+
+  it('sanitizes and bounds optional trace context refs', () => {
+    expect(boundedTraceContextRef(undefined)).toBeUndefined();
+    expect(boundedTraceContextRef(null)).toBeUndefined();
+    expect(boundedTraceContextRef(42)).toBeUndefined();
+    expect(boundedTraceContextRef('   ')).toBeUndefined();
+    expect(boundedTraceContextRef('bad\nref')).toBeUndefined();
+    expect(boundedTraceContextRef('bad\ud800ref')).toBeUndefined();
+    expect(boundedTraceContextRef('  ref-1  ')).toBe('ref-1');
+    expect(boundedTraceContextRef('  ' + 'x'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH + 5) + '  '))
+      .toBe('x'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH));
   });
 });

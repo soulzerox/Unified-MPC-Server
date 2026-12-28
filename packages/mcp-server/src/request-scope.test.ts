@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ok } from '@unified-mpc/domain';
+import { MAX_TRACE_CONTEXT_FIELD_LENGTH, ok } from '@unified-mpc/domain';
 import type { ApprovalExecutionResult } from '@unified-mpc/permissions';
 import { CAPABILITY_TASK_OWNER_METADATA_KEY } from '@unified-mpc/capabilities';
 import { ActivityTracker, type ActivitySinkEvent } from './activity-tracker.js';
@@ -137,6 +137,28 @@ describe('MCP request scope', () => {
     const scope = createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' });
     expect(scope.traceParent).toBe(traceParent);
     expect(scope.traceId).toBeUndefined();
+  });
+
+  it('drops oversized traceparent headers instead of truncating them', () => {
+    const traceId = 'a'.repeat(32);
+    const prefix = `01-${traceId}-${'b'.repeat(16)}-01-`;
+    const atLimit = `${prefix}${'c'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH - prefix.length)}`;
+    expect(atLimit.length).toBe(MAX_TRACE_CONTEXT_FIELD_LENGTH);
+    const accepted = createHttpRequestScope({
+      request: new Request('http://127.0.0.1/mcp', { headers: { traceparent: atLimit } }),
+      fallbackSessionId: 'endpoint-a',
+    });
+    expect(accepted.traceParent).toBe(atLimit);
+    expect(accepted.traceId).toBe(traceId);
+
+    const oversized = `${prefix}${'c'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH - prefix.length + 1)}`;
+    expect(oversized.length).toBeGreaterThan(MAX_TRACE_CONTEXT_FIELD_LENGTH);
+    const dropped = createHttpRequestScope({
+      request: new Request('http://127.0.0.1/mcp', { headers: { traceparent: oversized } }),
+      fallbackSessionId: 'endpoint-a',
+    });
+    expect(dropped.traceParent).toBeUndefined();
+    expect(dropped.traceId).toBeUndefined();
   });
 
   it('propagates parent trace context into tool_batch child invocations', async () => {

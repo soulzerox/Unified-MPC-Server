@@ -921,10 +921,13 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     expect(baggageScope.baggage?.length).toBeLessThanOrEqual(1024);
     expect(hasLoneSurrogate(baggageScope.baggage ?? '')).toBe(false);
 
-    const activityPrefix = 'a'.repeat(254);
+    const longTraceState = 'a'.repeat(400);
+    expect(readTraceContext({ metadata: { tracestate: longTraceState } }).traceState).toBe(longTraceState);
+
+    const activityPrefix = 'a'.repeat(511);
     const trace = readTraceContext({ metadata: { tracestate: `${activityPrefix}😀tail` } });
     expect(trace.traceState).toBe(`${activityPrefix}…`);
-    expect(trace.traceState?.length).toBeLessThanOrEqual(256);
+    expect(trace.traceState?.length).toBeLessThanOrEqual(512);
     expect(hasLoneSurrogate(trace.traceState ?? '')).toBe(false);
 
     const activityTrace = readTraceContext({ metadata: { baggage: `${baggagePrefix}😀tail` } });

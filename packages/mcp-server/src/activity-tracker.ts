@@ -555,6 +555,7 @@ export function readTraceContext(input: unknown): TraceContext {
   const traceState = boundedTraceValue(
     input.tracestate ?? input.traceState ?? metadata?.tracestate ?? metadata?.traceState
     ?? requestMeta?.tracestate ?? rpcMeta?.tracestate,
+    512,
   );
   const baggageValue = input.baggage ?? metadata?.baggage ?? requestMeta?.baggage ?? rpcMeta?.baggage;
   const baggage = typeof baggageValue === 'string' ? boundedBaggageHeader(baggageValue) : undefined;
@@ -708,11 +709,11 @@ function truncate(value: string, max: number): string {
   return value.length <= max ? value : `${truncateTraceString(value, max - 1)}…`;
 }
 
-function boundedTraceValue(value: unknown): string | undefined {
+function boundedTraceValue(value: unknown, maxLength = 256): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   if (trimmed.length === 0 || containsControlCharacters(trimmed) || containsUnpairedSurrogate(trimmed)) return undefined;
-  return truncate(trimmed, 256);
+  return truncate(trimmed, maxLength);
 }
 
 function hasPartialFailure(detail: ActivityTargetDetail | undefined): boolean {

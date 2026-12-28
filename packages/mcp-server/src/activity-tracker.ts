@@ -7,7 +7,7 @@ import {
   type ActivityTargetDetail,
   type ActivityTargetReference,
 } from '@unified-mpc/audit';
-import { redactSensitiveText } from './request-scope.js';
+import { boundedBaggageHeader, isSensitiveKey, redactSensitiveText } from './request-scope.js';
 import { recordInvocationTrace } from './trace-contribution.js';
 
 export interface ActivitySinkEvent {
@@ -556,7 +556,8 @@ export function readTraceContext(input: unknown): TraceContext {
     input.tracestate ?? input.traceState ?? metadata?.tracestate ?? metadata?.traceState
     ?? requestMeta?.tracestate ?? rpcMeta?.tracestate,
   );
-  const baggage = boundedBaggage(input.baggage ?? metadata?.baggage ?? requestMeta?.baggage ?? rpcMeta?.baggage);
+  const baggageValue = input.baggage ?? metadata?.baggage ?? requestMeta?.baggage ?? rpcMeta?.baggage;
+  const baggage = typeof baggageValue === 'string' ? boundedBaggageHeader(baggageValue) : undefined;
   return {
     ...(traceId === undefined ? {} : { traceId }),
     ...(traceParent === undefined ? {} : { traceParent }),
@@ -714,27 +715,6 @@ function boundedTraceValue(value: unknown): string | undefined {
   return truncate(trimmed, 256);
 }
 
-function boundedBaggage(value: unknown): string | undefined {
-  if (typeof value !== 'string'
-    || value.trim().length === 0
-    || containsControlCharacters(value)
-    || containsUnpairedSurrogate(value)) return undefined;
-  const redacted = value
-    .split(',')
-    .slice(0, 32)
-    .map((member) => {
-      const [rawKey, ...rest] = member.trim().split('=');
-      if (rawKey === undefined || rest.length === 0) return undefined;
-      const key = rawKey.trim();
-      if (key.length === 0) return undefined;
-      if (isSensitiveKey(key)) return `${key}=[redacted]`;
-      return `${key}=${redactSensitiveText(rest.join('=').trim())}`;
-    })
-    .filter((member): member is string => member !== undefined)
-    .join(',');
-  return redacted.length === 0 ? undefined : truncate(redacted, 1024);
-}
-
 function hasPartialFailure(detail: ActivityTargetDetail | undefined): boolean {
   if (detail === undefined) return false;
   const serialized = JSON.stringify(detail);
@@ -763,11 +743,6 @@ function percentile(values: readonly number[], fraction: number): number {
 
 function humanizeToolName(toolName: string): string {
   return toolName.replace(/_/g, ' ');
-}
-
-function isSensitiveKey(key: string): boolean {
-  const normalized = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
-  return /(secret|token|password|passwd|passphrase|passcode|authorization|cookie|bearer|jwt|auth(?![a-z])|authkey|authheader|apikey|accesskey|credential|privatekey)/.test(normalized);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -108,7 +108,7 @@ function boundedHeader(value: string | null | undefined, maxLength: number): str
   return truncateTraceString(trimmed, maxLength);
 }
 
-function boundedBaggageHeader(value: string | null | undefined): string | undefined {
+export function boundedBaggageHeader(value: string | null | undefined): string | undefined {
   const bounded = boundedHeader(value, 2048);
   if (bounded === undefined) return undefined;
   const members = bounded.split(',').slice(0, 32).map((member) => {
@@ -116,7 +116,7 @@ function boundedBaggageHeader(value: string | null | undefined): string | undefi
     if (rawKey === undefined || rest.length === 0) return undefined;
     const key = rawKey.trim();
     if (key.length === 0) return undefined;
-    if (isSensitiveBaggageKey(key)) return `${key}=[redacted]`;
+    if (isSensitiveKey(key)) return `${key}=[redacted]`;
     const rawValue = rest.join('=').trim();
     return `${key}=${redactSensitiveText(rawValue)}`;
   }).filter((member): member is string => member !== undefined).join(',');
@@ -138,7 +138,7 @@ export function redactSensitiveText(value: string): string {
   return redacted === normalized ? value : redacted;
 }
 
-function isSensitiveBaggageKey(key: string): boolean {
+export function isSensitiveKey(key: string): boolean {
   const normalized = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
   return /(secret|token|password|passwd|passphrase|passcode|authorization|cookie|bearer|jwt|auth(?![a-z])|authkey|authheader|apikey|accesskey|credential|privatekey)/.test(normalized);
 }

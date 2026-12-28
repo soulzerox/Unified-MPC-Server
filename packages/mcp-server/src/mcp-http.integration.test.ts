@@ -900,6 +900,11 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     expect(trace.traceState).toBe(`${activityPrefix}…`);
     expect(trace.traceState?.length).toBeLessThanOrEqual(256);
     expect(hasLoneSurrogate(trace.traceState ?? '')).toBe(false);
+
+    const activityTrace = readTraceContext({ metadata: { baggage: `${baggagePrefix}😀tail` } });
+    expect(activityTrace.baggage).toBe(baggagePrefix);
+    expect(activityTrace.baggage?.length).toBeLessThanOrEqual(1024);
+    expect(hasLoneSurrogate(activityTrace.baggage ?? '')).toBe(false);
   });
 
   it('uses a valid traceparent trace id when an explicit trace id is malformed', () => {

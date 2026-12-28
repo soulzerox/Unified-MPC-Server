@@ -405,17 +405,17 @@ export function sanitizeTraceAttributes(
 }
 
 // Decode only valid escape runs; malformed sequences stay literal and never throw.
-// Decoded output is pushed back into the input stream so nested encodings like
-// %2561 reach a fixed point in one linear pass instead of rescanning per layer.
+// Rewrites local escape runs in a linked character list until stable, so nested
+// and mixed encodings reach the same fixed point in linear total work.
 export function decodePercentEncodedKey(value: string): string {
-  let rawPos = 0;
-  const pending: string[] = [];
-  const read = (): string | undefined => pending.length > 0
-    ? pending.pop()
-    : rawPos < value.length ? value[rawPos++] : undefined;
-  const unread = (chars: readonly string[]): void => {
-    for (let index = chars.length - 1; index >= 0; index -= 1) pending.push(chars[index]!);
-  };
+  const chars: Array<string | undefined> = Array.from(value);
+  const prev: number[] = [];
+  const next: number[] = [];
+  for (let index = 0; index < chars.length; index += 1) {
+    prev.push(index - 1);
+    next.push(index + 1 < chars.length ? index + 1 : -1);
+  }
+  let head = chars.length > 0 ? 0 : -1;
   const isHex = (char: string | undefined): char is string => char !== undefined && /^[0-9a-f]$/i.test(char);
   const decodeRun = (run: string): string => {
     try {
@@ -424,36 +424,74 @@ export function decodePercentEncodedKey(value: string): string {
       return run.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
     }
   };
-  let decoded = '';
-  for (;;) {
-    const char = read();
-    if (char === undefined) return decoded;
-    if (char !== '%') {
-      decoded += char;
-      continue;
-    }
-    const high = read();
-    const low = read();
-    if (!isHex(high) || !isHex(low)) {
-      decoded += char;
-      unread([...(high !== undefined ? [high] : []), ...(low !== undefined ? [low] : [])]);
-      continue;
-    }
-    let run = `%${high}${low}`;
-    for (;;) {
-      const nextPercent = read();
-      if (nextPercent !== '%') {
-        if (nextPercent !== undefined) unread([nextPercent]);
-        break;
-      }
-      const nextHigh = read();
-      const nextLow = read();
-      if (!isHex(nextHigh) || !isHex(nextLow)) {
-        unread([nextPercent, ...(nextHigh !== undefined ? [nextHigh] : []), ...(nextLow !== undefined ? [nextLow] : [])]);
-        break;
-      }
-      run += `%${nextHigh}${nextLow}`;
-    }
-    unread([...decodeRun(run)]);
+  const queue: number[] = [];
+  for (let index = 0; index < chars.length; index += 1) {
+    if (chars[index] === '%') queue.push(index);
   }
+  while (queue.length > 0) {
+    const start = queue.pop()!;
+    if (chars[start] !== '%') continue;
+    const previousOne = prev[start]!;
+    const previousTwo = previousOne !== -1 ? prev[previousOne]! : -1;
+    const previousThree = previousTwo !== -1 ? prev[previousTwo]! : -1;
+    if (previousThree !== -1 && chars[previousThree] === '%'
+      && isHex(chars[previousTwo]) && isHex(chars[previousOne])) continue;
+    const runNodes: number[] = [];
+    let run = '';
+    let cursor = start;
+    while (cursor !== -1 && chars[cursor] === '%') {
+      const high = next[cursor]!;
+      const low = high !== -1 ? next[high]! : -1;
+      if (high === -1 || low === -1) break;
+      const highChar = chars[high];
+      const lowChar = chars[low];
+      if (!isHex(highChar) || !isHex(lowChar)) break;
+      run += `%${highChar}${lowChar}`;
+      runNodes.push(cursor, high, low);
+      cursor = next[low]!;
+    }
+    if (runNodes.length === 0) continue;
+    const before = prev[start]!;
+    const after = cursor;
+    for (const removed of runNodes) {
+      chars[removed] = undefined;
+      prev[removed] = -1;
+      next[removed] = -1;
+    }
+    const inserted: number[] = [];
+    let lastInserted = -1;
+    for (const char of Array.from(decodeRun(run))) {
+      const id = chars.length;
+      chars.push(char);
+      prev.push(lastInserted !== -1 ? lastInserted : before);
+      next.push(-1);
+      if (lastInserted !== -1) next[lastInserted] = id;
+      lastInserted = id;
+      inserted.push(id);
+    }
+    if (lastInserted === -1) {
+      if (before === -1) {
+        head = after;
+        if (after !== -1) prev[after] = -1;
+      } else {
+        next[before] = after;
+        if (after !== -1) prev[after] = before;
+      }
+    } else {
+      const firstInserted = inserted[0]!;
+      if (before === -1) head = firstInserted;
+      else next[before] = firstInserted;
+      next[lastInserted] = after;
+      if (after !== -1) prev[after] = lastInserted;
+    }
+    for (const id of inserted) queue.push(id);
+    let candidate = before;
+    for (let count = 0; count < 2 && candidate !== -1; count += 1) {
+      queue.push(candidate);
+      candidate = prev[candidate]!;
+    }
+  }
+  const decoded: string[] = [];
+  for (let node = head; node !== -1; node = next[node]!) decoded.push(chars[node]!);
+  return decoded.join('');
 }

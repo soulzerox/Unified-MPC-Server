@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ResourceAdmissionController } from '@unified-mpc/workspace';
 import { ActivityTracker, readTraceContext, type ActivitySinkEvent } from './activity-tracker.js';
 import { hashHarnessText } from './harness-runtime.js';
-import { createHttpRequestScope, createStdioRequestScope } from './request-scope.js';
+import { createHttpRequestScope, createStdioRequestScope, redactSensitiveText } from './request-scope.js';
 import { inspectTraceProjectionEntry } from './upgrade-runtime.js';
 import { recordContributionTrace, recordInvocationTrace, recordRuntimeObservation } from './trace-contribution.js';
 import { ToolRegistry, type ApprovalExecutionPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
@@ -945,6 +945,26 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
         expect(output).not.toContain(secret);
       }
     }
+  });
+
+  it('redacts percent-encoded inline credentials across URL, colon, and JSON delimiters in linear time', () => {
+    for (const [input, secret] of [
+      ['url=https://h/?api%5Fkey=url-secret', 'url-secret'],
+      ['url=https://h/?x=1&api%5Fkey=query-secret', 'query-secret'],
+      ['note:api%5Fkey=colon-secret', 'colon-secret'],
+      ['{"api%5Fkey":"json-secret"}', 'json-secret'],
+      ['(api%5Fkey=paren-secret)', 'paren-secret'],
+      ['pipe|api%5Fkey=pipe-secret', 'pipe-secret'],
+    ] as const) {
+      const output = redactSensitiveText(input);
+      expect(output).not.toContain(secret);
+      expect(output).toContain('[redacted]');
+      expect(redactSensitiveText(output)).toBe(output);
+    }
+    const hostile = ` ${'a%a'.repeat(40_000)}`;
+    const startedAt = performance.now();
+    expect(redactSensitiveText(hostile)).toBe(hostile);
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
   });
 
   it('bounds trace metadata without splitting UTF-16 surrogate pairs', () => {

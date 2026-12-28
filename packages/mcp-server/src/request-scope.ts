@@ -137,14 +137,7 @@ export function boundedBaggageHeader(value: string | null | undefined): string |
 
 export function redactSensitiveText(value: string): string {
   const normalized = value.normalize('NFKC');
-  const redacted = normalized
-    .replace(
-      /(^|[\s"',;[\]=])(["']?)([A-Za-z0-9%._+-]*%[0-9a-f]{2}[A-Za-z0-9%._+-]*)\2(\s*[:=]\s*)(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^\r\n]+))/gi,
-      (whole, lead: string, quote: string, key: string, separator: string, doubleQuoted: string | undefined) => {
-        if (!isSensitiveKey(key)) return whole;
-        return `${lead}${quote}${key}${quote}${separator}${doubleQuoted === undefined ? '[redacted]' : '"[redacted]"'}`;
-      },
-    )
+  const redacted = redactPercentEncodedKeyValues(normalized)
     .replace(/(["']?(?:authorization|cookie)["']?)\s*[:=]\s*[^\r\n]*/gi, '$1=[redacted]')
     .replace(/(^|[\s"',;[\]])(--?[A-Za-z0-9_-]*(?:token|secret|password|passwd|passphrase|passcode|api[._-]?key|access[._-]?key|private[._-]?key|authorization|cookie|oauth(?:[._ -][A-Za-z0-9_-]*)?|authz(?:[._ -][A-Za-z0-9_-]*)?|auth(?:[._ -]?(?:key|header)|(?![a-z]))|credential|bearer|jwt)[A-Za-z0-9_-]*)((?:[ \t]+|[ \t]*[:=][ \t]*))[^\r\n]*/gi, '$1$2$3[redacted]')
     .replace(/(^|[\s"',;[\]])((?:-u|-U|--user|--proxy-user))((?:[ \t]+|[ \t]*[:=][ \t]*))[^\r\n]*/gi, '$1$2$3[redacted]')
@@ -155,6 +148,59 @@ export function redactSensitiveText(value: string): string {
       return `${prefix}[redacted]`;
     });
   return redacted === normalized ? value : redacted;
+}
+
+function redactPercentEncodedKeyValues(value: string): string {
+  let result = '';
+  let cursor = 0;
+  let changed = false;
+  for (const match of value.matchAll(/[A-Za-z0-9%._+-]+/g)) {
+    const key = match[0];
+    const keyStart = match.index;
+    const keyEnd = keyStart + key.length;
+    if (keyStart < cursor || !/%[0-9a-f]{2}/i.test(key) || !isSensitiveKey(key)) continue;
+    const openingQuote = keyStart > 0 && (value[keyStart - 1] === '"' || value[keyStart - 1] === "'")
+      ? value[keyStart - 1]
+      : '';
+    let afterKey = keyEnd;
+    if (openingQuote !== '') {
+      if (value[afterKey] !== openingQuote) continue;
+      afterKey += 1;
+    }
+    let separatorCursor = afterKey;
+    while (separatorCursor < value.length && /\s/.test(value[separatorCursor]!)) separatorCursor += 1;
+    if (value[separatorCursor] !== ':' && value[separatorCursor] !== '=') continue;
+    let valueStart = separatorCursor + 1;
+    while (valueStart < value.length && /\s/.test(value[valueStart]!)) valueStart += 1;
+    if (valueStart >= value.length) continue;
+    let valueEnd: number;
+    let replacement: string;
+    if (value[valueStart] === '"') {
+      let index = valueStart + 1;
+      while (index < value.length && value[index] !== '"') {
+        index += value[index] === '\\' ? 2 : 1;
+      }
+      if (value[index] !== '"') continue;
+      valueEnd = index + 1;
+      replacement = '"[redacted]"';
+    } else if (value[valueStart] === "'") {
+      const closing = value.indexOf("'", valueStart + 1);
+      if (closing === -1) continue;
+      valueEnd = closing + 1;
+      replacement = '[redacted]';
+    } else if (value[valueStart] === '\r' || value[valueStart] === '\n') {
+      continue;
+    } else {
+      let index = valueStart;
+      while (index < value.length && value[index] !== '\r' && value[index] !== '\n') index += 1;
+      valueEnd = index;
+      replacement = '[redacted]';
+    }
+    result += value.slice(cursor, valueStart) + replacement;
+    cursor = valueEnd;
+    changed = true;
+  }
+  return changed ? result + value.slice(cursor) : value;
 }
 
 export function isSensitiveKey(key: string): boolean {

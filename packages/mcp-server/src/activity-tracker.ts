@@ -758,7 +758,7 @@ function humanizeToolName(toolName: string): string {
 
 function isSensitiveKey(key: string): boolean {
   const normalized = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
-  return /(secret|token|password|passwd|passphrase|passcode|authorization|cookie|bearer|jwt|auth|apikey|accesskey|credential|privatekey)/.test(normalized);
+  return /(secret|token|password|passwd|passphrase|passcode|authorization|cookie|bearer|jwt|auth(?![a-z])|authkey|apikey|accesskey|credential|privatekey)/.test(normalized);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

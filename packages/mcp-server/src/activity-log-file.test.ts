@@ -161,6 +161,10 @@ describe('mcp activity log file', () => {
       'note=Cookie: a=secret1; b=secret2',
       'note=Bearer alpha-secret',
       'note=--oauth2-bearer beta-secret',
+      'note={"password":"json-secret"}',
+      'note={"client_secret":"json-secret2"}',
+      'note=PASSWORD="alpha secret"',
+      'note=password=[redacted] actual-secret',
     ].join(',');
     const request = new Request('http://127.0.0.1/mcp', { headers: { baggage } });
     const scope = createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' });
@@ -170,11 +174,11 @@ describe('mcp activity log file', () => {
     await tracker.end(callId, 'SUCCESS', 1);
     const summary = summarizeToolTarget('shell', {
       executable: 'curl',
-      arguments: ['-HAuthorization: Basic basic-epsilon', '{"Authorization": "Bearer json-zeta"}', 'client_secret=client-alpha', 'MY_API_KEY=api-gamma', 'password=[redacted]actual-secret', 'Cookie: a=secret1; b=secret2', 'Bearer alpha-secret', '--oauth2-bearer beta-secret'],
+      arguments: ['-HAuthorization: Basic basic-epsilon', '{"Authorization": "Bearer json-zeta"}', 'client_secret=client-alpha', 'MY_API_KEY=api-gamma', 'password=[redacted]actual-secret', 'Cookie: a=secret1; b=secret2', 'Bearer alpha-secret', '--oauth2-bearer beta-secret', '{"password":"cli-json-secret"}', 'PASSWORD="cli-alpha secret"', '--password', 'cli-password-secret', '--token', 'cli-token-secret', '--cookie', 'session=cli-cookie-secret', '-u', 'admin:cli-user-secret'],
     });
 
     for (const output of [scope.baggage ?? '', events[0]?.baggage ?? '', summary ?? '']) {
-      for (const leaked of ['client-alpha', 'access-beta', 'api-gamma', 'password-delta', 'basic-epsilon', 'json-zeta', 'actual-secret', 'secret1', 'secret2', 'alpha-secret', 'beta-secret']) {
+      for (const leaked of ['client-alpha', 'access-beta', 'api-gamma', 'password-delta', 'basic-epsilon', 'json-zeta', 'actual-secret', 'secret1', 'secret2', 'alpha-secret', 'beta-secret', 'json-secret', 'alpha secret', 'cli-json-secret', 'cli-alpha', 'cli-password-secret', 'cli-token-secret', 'cli-cookie-secret', 'cli-user-secret']) {
         expect(output).not.toContain(leaked);
       }
       expect(output).not.toMatch(/\[redacted\]\s+\[redacted\]/);

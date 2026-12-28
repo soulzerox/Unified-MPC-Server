@@ -75,11 +75,30 @@ describe('MCP request scope', () => {
 
   it('redacts prefixed placeholders, cookie lists, and bare bearer forms idempotently', () => {
     expect(redactSensitiveText('password=[redacted]actual-secret')).toBe('password=[redacted]');
+    expect(redactSensitiveText('password=[redacted] actual-secret')).toBe('password=[redacted]');
     expect(redactSensitiveText('Cookie: a=secret1; b=secret2')).toBe('Cookie=[redacted]');
     expect(redactSensitiveText('note=Bearer alpha-secret')).not.toContain('alpha-secret');
     expect(redactSensitiveText('--oauth2-bearer beta-secret')).not.toContain('beta-secret');
     expect(redactSensitiveText('Authorization=[redacted]')).toBe('Authorization=[redacted]');
     expect(redactSensitiveText('Bearer [redacted]')).toBe('Bearer [redacted]');
+  });
+
+  it('redacts quoted JSON secrets, quoted values, CLI credential flags, and preserves benign author keys', () => {
+    expect(redactSensitiveText('{"password":"json-secret"}')).not.toContain('json-secret');
+    expect(redactSensitiveText('{"client_secret":"json-secret2"}')).not.toContain('json-secret2');
+    expect(redactSensitiveText('PASSWORD="alpha secret"')).toBe('PASSWORD=[redacted]');
+    for (const command of [
+      'curl --password cli-password-secret',
+      'curl --token cli-token-secret',
+      'curl --cookie session=cli-cookie-secret',
+      'curl -u admin:cli-user-secret',
+      'curl -uadmin:cli-attached-secret',
+    ]) {
+      expect(redactSensitiveText(command)).not.toMatch(/cli-(?:password|token|cookie|user|attached)-secret/);
+    }
+    expect(redactSensitiveText('author=alice authority=acme')).toBe('author=alice authority=acme');
+    const request = new Request('http://127.0.0.1/mcp', { headers: { baggage: 'author=alice,authority=acme' } });
+    expect(createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' }).baggage).toBe('author=alice,authority=acme');
   });
 
   it('keeps raw traceparent but omits traceId for malformed W3C headers', () => {

@@ -422,6 +422,20 @@ describe('TraceContext (#136 phase 1)', () => {
     });
   });
 
+  it('drops reserved unified.* identity attribute keys in encoded and compatibility forms', () => {
+    const clean = sanitizeTraceAttributes({
+      'unified.workspace_id': 'spoofed',
+      'UNIFIED.goal_id': 'spoofed-goal',
+      'unified%2Eproject_id': 'spoofed-project',
+      '%75nified.execution_id': 'spoofed-exec',
+      '%EF%BC%85%EF%BC%97%EF%BC%95nified.workspace_id': 'encoded-fullwidth-percent',
+      'ｕｎｉｆｉｅｄ．task_id': 'fullwidth',
+      unifiedness: 'keep',
+      'my.unified.note': 'keep',
+    });
+    expect(clean).toEqual({ unifiedness: 'keep', 'my.unified.note': 'keep' });
+  });
+
   it('drops whitespace-padded and whitespace-only attribute keys', () => {
     const clean = sanitizeTraceAttributes({
       ' prompt ': 'hidden chain text',

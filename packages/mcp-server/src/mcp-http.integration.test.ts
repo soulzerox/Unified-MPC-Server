@@ -1228,6 +1228,22 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     });
   });
 
+  it('drops reserved unified.* attribute keys from raw trace projection entries', () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const inspected = inspectTraceProjectionEntry({
+      context: { traceId },
+      timestampMs: 1,
+      attributes: {
+        'unified.workspace_id': 'spoofed',
+        '%75nified.goal_id': 'spoofed-goal',
+        '%EF%BD%95%EF%BD%8E%EF%BD%89%EF%BD%86%EF%BD%89%EF%BD%85%EF%BD%84%EF%BC%8Eproject_id': 'fullwidth',
+        unifiedness: 'ok',
+        'my.unified.note': 'ok',
+      },
+    });
+    expect(inspected?.attributes).toEqual({ unifiedness: 'ok', 'my.unified.note': 'ok' });
+  });
+
   it('keeps truncated trace context refs trimmed at the length boundary', () => {
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const prefix = 'w'.repeat(255);

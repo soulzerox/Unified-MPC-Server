@@ -1,10 +1,14 @@
 import {
   appError,
+  containsControlCharacters,
+  containsUnpairedSurrogate,
   createTraceSpanId,
   err,
   isTraceId,
+  MAX_TRACE_CONTEXT_FIELD_LENGTH,
   ok,
   sanitizeTraceAttributes,
+  truncateTraceString,
   type Result,
   type TraceAttributeValue,
   type TraceContext,
@@ -251,6 +255,20 @@ function isNonNegativeInteger(value: number): boolean {
 
 function isBlank(value: string): boolean {
   return value.trim().length === 0;
+}
+
+/**
+ * Trim and bound one optional trace context ref before projection. Malformed
+ * refs (blank, control chars, unpaired surrogates) are dropped so a single bad
+ * id cannot make validation reject and discard the whole observation.
+ */
+export function boundedTraceContextRef(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0
+    || containsControlCharacters(trimmed)
+    || containsUnpairedSurrogate(trimmed)) return undefined;
+  return truncateTraceString(trimmed, MAX_TRACE_CONTEXT_FIELD_LENGTH).trim();
 }
 
 /**
@@ -862,7 +880,12 @@ export class CapabilityRegistry implements CapabilityLifecyclePort {
       'capability.from': from,
       'capability.to': to,
     };
-    const context: TraceContext = { traceId, spanId: createTraceSpanId(), capabilityId };
+    const boundedCapabilityId = boundedTraceContextRef(capabilityId);
+    const context: TraceContext = {
+      traceId,
+      spanId: createTraceSpanId(),
+      ...(boundedCapabilityId === undefined ? {} : { capabilityId: boundedCapabilityId }),
+    };
     try {
       projection.record({
         context,

@@ -651,6 +651,58 @@ describe('capability supervisor worker memory observations', () => {
     expect(projection.byTraceId(TRACE_ID).map((entry) => entry.attributes?.['worker.phase'])).toEqual(['started']);
   });
 
+  it('drops malformed capability and worker ids from memory observations without losing them', async () => {
+    const projection = traceProjection();
+    const { supervisor, lifecycle, processes } = build({ traceProjection: projection, now: () => 1_234 });
+    processes.memorySample = { rssBytes: 10, peakRssBytes: 20 };
+    processes.configure({
+      start: async (_spec, onCreated) => {
+        const process = managedProcess('proc\nbad\ud800', 'running');
+        onCreated?.(process);
+        return ok(process);
+      },
+    });
+    const malformedManifest = manifest({ id: 'worker\nbad\ud800' });
+    await supervisor.register(malformedManifest, spec);
+    lifecycle.set(malformedManifest.id, 'STARTING');
+    expect((await supervisor.start(malformedManifest, TRACE_ID)).ok).toBe(true);
+
+    const entries = projection.byTraceId(TRACE_ID);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.context).toMatchObject({ traceId: TRACE_ID });
+    expect(entries[0]?.context).not.toHaveProperty('capabilityId');
+    expect(entries[0]?.context).not.toHaveProperty('workerId');
+    expect(entries[0]?.attributes).toMatchObject({
+      'worker.observation': 'memory',
+      'worker.rssBytes': 10,
+      'worker.peakRssBytes': 20,
+    });
+  });
+
+  it('bounds padded and overlong capability and worker ids in memory observations', async () => {
+    const projection = traceProjection();
+    const { supervisor, lifecycle, processes } = build({ traceProjection: projection });
+    processes.memorySample = { rssBytes: 10, peakRssBytes: 20 };
+    const longWorkerId = `  ${'w'.repeat(300)}  `;
+    processes.configure({
+      start: async (_spec, onCreated) => {
+        const process = managedProcess(longWorkerId, 'running');
+        onCreated?.(process);
+        return ok(process);
+      },
+    });
+    const longManifest = manifest({ id: `  ${'c'.repeat(300)}  ` });
+    await supervisor.register(longManifest, spec);
+    lifecycle.set(longManifest.id, 'STARTING');
+    expect((await supervisor.start(longManifest, TRACE_ID)).ok).toBe(true);
+
+    expect(projection.byTraceId(TRACE_ID)[0]?.context).toMatchObject({
+      traceId: TRACE_ID,
+      capabilityId: 'c'.repeat(256),
+      workerId: 'w'.repeat(256),
+    });
+  });
+
   it('ignores invalid trace ids and malformed samples, and never blocks lifecycle on probe or projection failure', async () => {
     const invalidTrace = traceProjection();
     const invalid = build({ traceProjection: invalidTrace });

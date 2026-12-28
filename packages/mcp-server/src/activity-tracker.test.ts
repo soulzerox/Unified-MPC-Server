@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createTraceProjection } from '@unified-mpc/domain';
+import { createTraceProjection, MAX_TRACE_CONTEXT_FIELD_LENGTH } from '@unified-mpc/domain';
 import { ActivityTracker, describeStructuredResultDetail, describeToolTarget, summarizeStructuredResultTarget, summarizeToolTarget, type ActivitySinkEvent } from './activity-tracker.js';
 
 describe('ActivityTracker', () => {
@@ -258,6 +258,32 @@ describe('ActivityTracker', () => {
     expect(events).toEqual(expect.arrayContaining([
       expect.objectContaining({ traceId: 'trace-123', traceParent: '00-trace-123-span-456-01' }),
     ]));
+  });
+
+  it('drops oversized traceparent metadata instead of truncating it', async () => {
+    const events: ActivitySinkEvent[] = [];
+    const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
+    const traceId = 'a'.repeat(32);
+    const prefix = `01-${traceId}-${'b'.repeat(16)}-01-`;
+    const atLimit = `${prefix}${'c'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH - prefix.length)}`;
+    const oversized = `${prefix}${'c'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH - prefix.length + 1)}`;
+
+    const limitedCall = await tracker.begin('read_file', { metadata: { traceparent: atLimit } });
+    await tracker.end(limitedCall, 'SUCCESS', 1);
+    expect(events[0]).toMatchObject({ traceId, traceParent: atLimit });
+
+    events.length = 0;
+    const droppedCall = await tracker.begin('read_file', { metadata: { traceparent: oversized } });
+    await tracker.end(droppedCall, 'SUCCESS', 1);
+    expect(events[0]).not.toHaveProperty('traceParent');
+    expect(events[0]?.traceId).toBeUndefined();
+
+    events.length = 0;
+    const malformed = `00-${'0'.repeat(32)}-${'0'.repeat(16)}-01`;
+    const malformedCall = await tracker.begin('read_file', { metadata: { traceparent: malformed } });
+    await tracker.end(malformedCall, 'SUCCESS', 1);
+    expect(events[0]).toMatchObject({ traceParent: malformed });
+    expect(events[0]?.traceId).toBeUndefined();
   });
 
   it('propagates tracestate and bounded redacted baggage while exposing per-tool telemetry', async () => {

@@ -7,7 +7,7 @@ import {
   type ActivityTargetDetail,
   type ActivityTargetReference,
 } from '@unified-mpc/audit';
-import { boundedBaggageHeader, isSensitiveKey, redactSensitiveText } from './request-scope.js';
+import { boundedBaggageHeader, boundedTraceparentField, isSensitiveKey, redactSensitiveText } from './request-scope.js';
 import { recordInvocationTrace } from './trace-contribution.js';
 
 export interface ActivitySinkEvent {
@@ -527,7 +527,7 @@ export function readTraceContext(input: unknown): TraceContext {
   const metadata = isRecord(input.metadata) ? input.metadata : undefined;
   const requestMeta = isRecord(input._meta) ? input._meta : undefined;
   const rpcMeta = isRecord(input.mcpReq) && isRecord(input.mcpReq._meta) ? input.mcpReq._meta : undefined;
-  const traceParent = boundedTraceValue(
+  const traceParent = boundedTraceparentField(
     input.traceparent
     ?? input.traceParent
     ?? metadata?.traceparent

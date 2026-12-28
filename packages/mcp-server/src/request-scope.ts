@@ -34,7 +34,7 @@ export function createStdioRequestScope(sessionId = randomUUID()): McpRequestSco
  */
 export function createHttpRequestScope(options: HttpRequestScopeOptions): McpRequestScope {
   const protocolSessionId = boundedProtocolSessionId(options.request?.headers.get('mcp-session-id'));
-  const traceParent = boundedTraceParentHeader(options.request?.headers.get('traceparent'));
+  const traceParent = boundedTraceparentField(options.request?.headers.get('traceparent'));
   const traceId = traceParent === undefined ? undefined : parseTraceparent(traceParent)?.traceId;
   const traceState = boundedHeader(options.request?.headers.get('tracestate'), 512);
   const baggage = boundedBaggageHeader(options.request?.headers.get('baggage'));
@@ -108,10 +108,10 @@ function boundedHeader(value: string | null | undefined, maxLength: number): str
   return truncateTraceString(trimmed, maxLength);
 }
 
-// Oversized traceparent headers are dropped instead of truncated; small
-// malformed values stay raw so diagnostic scope keeps the caller's header.
-function boundedTraceParentHeader(value: string | null | undefined): string | undefined {
-  if (value === undefined || value === null) return undefined;
+// Oversized traceparent headers or metadata are dropped instead of truncated;
+// small malformed values stay raw so diagnostic scope keeps the caller's value.
+export function boundedTraceparentField(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   if (trimmed.length === 0
     || trimmed.length > MAX_TRACE_CONTEXT_FIELD_LENGTH

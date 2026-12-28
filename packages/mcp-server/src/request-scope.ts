@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { FileActor } from '@unified-mpc/application';
 import { CAPABILITY_TASK_OWNER_METADATA_KEY } from '@unified-mpc/capabilities';
-import { containsControlCharacters, containsUnpairedSurrogate, parseTraceparent, truncateTraceString } from '@unified-mpc/domain';
+import { containsControlCharacters, containsUnpairedSurrogate, MAX_TRACE_CONTEXT_FIELD_LENGTH, parseTraceparent, truncateTraceString } from '@unified-mpc/domain';
 
 export type McpTransportKind = 'http' | 'stdio';
 
@@ -34,7 +34,7 @@ export function createStdioRequestScope(sessionId = randomUUID()): McpRequestSco
  */
 export function createHttpRequestScope(options: HttpRequestScopeOptions): McpRequestScope {
   const protocolSessionId = boundedProtocolSessionId(options.request?.headers.get('mcp-session-id'));
-  const traceParent = boundedHeader(options.request?.headers.get('traceparent'), 256);
+  const traceParent = boundedTraceParentHeader(options.request?.headers.get('traceparent'));
   const traceId = traceParent === undefined ? undefined : parseTraceparent(traceParent)?.traceId;
   const traceState = boundedHeader(options.request?.headers.get('tracestate'), 512);
   const baggage = boundedBaggageHeader(options.request?.headers.get('baggage'));
@@ -106,6 +106,18 @@ function boundedHeader(value: string | null | undefined, maxLength: number): str
   const trimmed = value.trim();
   if (trimmed.length === 0 || containsControlCharacters(trimmed) || containsUnpairedSurrogate(trimmed)) return undefined;
   return truncateTraceString(trimmed, maxLength);
+}
+
+// Oversized traceparent headers are dropped instead of truncated; small
+// malformed values stay raw so diagnostic scope keeps the caller's header.
+function boundedTraceParentHeader(value: string | null | undefined): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0
+    || trimmed.length > MAX_TRACE_CONTEXT_FIELD_LENGTH
+    || containsControlCharacters(trimmed)
+    || containsUnpairedSurrogate(trimmed)) return undefined;
+  return trimmed;
 }
 
 export function boundedBaggageHeader(value: string | null | undefined): string | undefined {

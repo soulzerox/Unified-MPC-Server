@@ -148,6 +148,42 @@ describe('mcp activity log file', () => {
     expect(summary).not.toContain('alpha-secret');
     expect(summary).not.toMatch(/\[redacted\]\s+\[redacted\]/);
   });
+
+  it('redacts compound credential keys and flag or JSON authorization forms', async () => {
+    const baggage = [
+      'note=client_secret=client-alpha',
+      'note=accessToken=access-beta',
+      'note=MY_API_KEY=api-gamma',
+      'note=dbPassword=password-delta',
+      'note=-HAuthorization: Basic basic-epsilon',
+      'note={"Authorization": "Bearer json-zeta"}',
+    ].join(',');
+    const request = new Request('http://127.0.0.1/mcp', { headers: { baggage } });
+    const scope = createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' });
+    const events: ActivitySinkEvent[] = [];
+    const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
+    const callId = await tracker.begin('tool_batch', { metadata: { baggage } });
+    await tracker.end(callId, 'SUCCESS', 1);
+    const summary = summarizeToolTarget('shell', {
+      executable: 'curl',
+      arguments: ['-HAuthorization: Basic basic-epsilon', '{"Authorization": "Bearer json-zeta"}', 'client_secret=client-alpha', 'MY_API_KEY=api-gamma'],
+    });
+
+    for (const output of [scope.baggage ?? '', events[0]?.baggage ?? '', summary ?? '']) {
+      for (const leaked of ['client-alpha', 'access-beta', 'api-gamma', 'password-delta', 'basic-epsilon', 'json-zeta']) {
+        expect(output).not.toContain(leaked);
+      }
+      expect(output).not.toMatch(/\[redacted\]\s+\[redacted\]/);
+    }
+    expect(scope.baggage).toContain('note=client_secret=[redacted]');
+    expect(scope.baggage).toContain('note=accessToken=[redacted]');
+    expect(scope.baggage).toContain('note=MY_API_KEY=[redacted]');
+    expect(scope.baggage).toContain('note=dbPassword=[redacted]');
+    expect(scope.baggage).toContain('note=-HAuthorization=[redacted]');
+    expect(scope.baggage).toContain('note={"Authorization"=[redacted]');
+    expect(summary).toContain('-HAuthorization=[redacted]');
+    expect(summary).not.toContain('access-beta');
+  });
 });
 
 describe('mcp activity log retention', () => {

@@ -1,6 +1,9 @@
 import {
+  containsControlCharacters,
+  containsUnpairedSurrogate,
   createTraceSpanId,
   isTraceId,
+  MAX_TRACE_CONTEXT_FIELD_LENGTH,
   parseTraceparent,
   sanitizeTraceAttributes,
   truncateTraceString,
@@ -202,15 +205,15 @@ export function recordContributionTrace(options: RecordContributionTraceOptions)
   const parentSpanId = parsedParent !== undefined && parsedParent.traceId === traceId
     ? parsedParent.parentId
     : undefined;
+  const workspaceId = boundedTraceContextRef(options.workspaceId);
+  const toolCallId = boundedTraceContextRef(options.callId);
   const context: TraceContext = {
     traceId,
     spanId: createTraceSpanId(),
     ...(parentSpanId === undefined ? {} : { parentSpanId }),
-    ...(options.workspaceId === undefined || options.workspaceId.trim().length === 0
-      ? {}
-      : { workspaceId: options.workspaceId }),
+    ...(workspaceId === undefined ? {} : { workspaceId }),
     ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
-    toolCallId: options.callId,
+    ...(toolCallId === undefined ? {} : { toolCallId }),
   };
   const attributes: Record<string, TraceAttributeValue> = {
     'contribution.kind': kind,
@@ -304,17 +307,31 @@ function recordSafely(
   }
 }
 
+/**
+ * Bounds a context ref before it enters a validated trace context. Invalid
+ * control/surrogate values are dropped so one bad ref cannot make the
+ * projection reject and silently lose the whole observation.
+ */
+function boundedTraceContextRef(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0
+    || containsControlCharacters(trimmed)
+    || containsUnpairedSurrogate(trimmed)) return undefined;
+  return truncateTraceString(trimmed, MAX_TRACE_CONTEXT_FIELD_LENGTH).trim();
+}
+
 /** Bounds fence-admitted goal identity before it enters a validated trace context. */
 function boundedGoalTraceContext(
   goalId: string | undefined,
   executionGeneration: number | undefined,
 ): Pick<TraceContext, 'goalId' | 'executionGeneration'> {
-  const boundedGoalId = goalId?.trim();
+  const boundedGoalId = boundedTraceContextRef(goalId);
   const boundedGeneration = Number.isSafeInteger(executionGeneration) && (executionGeneration ?? -1) >= 0
     ? executionGeneration
     : undefined;
   return {
-    ...(boundedGoalId === undefined || boundedGoalId.length === 0 ? {} : { goalId: truncateTraceString(boundedGoalId, 256) }),
+    ...(boundedGoalId === undefined ? {} : { goalId: boundedGoalId }),
     ...(boundedGeneration === undefined ? {} : { executionGeneration: boundedGeneration }),
   };
 }
@@ -397,16 +414,16 @@ export function recordRuntimeObservation(options: RecordRuntimeObservationOption
   const entries = result !== undefined && Array.isArray(result.entries) ? result.entries : undefined;
 
   const traceId = options.traceContext?.traceId;
+  const workspaceId = boundedTraceContextRef(options.workspaceId);
   if (isTraceId(traceId)) {
     const parentSpanId = parentSpanIdFor(options.traceContext, traceId);
+    const toolCallId = boundedTraceContextRef(options.callId);
     const context: TraceContext = {
       traceId,
       spanId: createTraceSpanId(),
       ...(parentSpanId === undefined ? {} : { parentSpanId }),
-      ...(options.workspaceId === undefined || options.workspaceId.trim().length === 0
-        ? {}
-        : { workspaceId: options.workspaceId }),
-      toolCallId: options.callId,
+      ...(workspaceId === undefined ? {} : { workspaceId }),
+      ...(toolCallId === undefined ? {} : { toolCallId }),
     };
     recordSafely(options.projection, context, queueObservationAttributes(options, result, entries));
   }
@@ -416,13 +433,13 @@ export function recordRuntimeObservation(options: RecordRuntimeObservationOption
     if (!isRecord(rawEntry)) continue;
     const entryTraceId = rawEntry.traceId;
     if (!isTraceId(entryTraceId)) continue;
-    const entryWorkspace = typeof rawEntry.workspaceId === 'string' && rawEntry.workspaceId.trim().length > 0
-      ? rawEntry.workspaceId
-      : options.workspaceId;
+    const entryWorkspace = boundedTraceContextRef(
+      typeof rawEntry.workspaceId === 'string' ? rawEntry.workspaceId : undefined,
+    ) ?? workspaceId;
     const context: TraceContext = {
       traceId: entryTraceId,
       spanId: createTraceSpanId(),
-      ...(entryWorkspace === undefined || entryWorkspace.trim().length === 0 ? {} : { workspaceId: entryWorkspace }),
+      ...(entryWorkspace === undefined ? {} : { workspaceId: entryWorkspace }),
     };
     recordSafely(options.projection, context, entryObservationAttributes(rawEntry));
   }
@@ -470,12 +487,14 @@ function observationTraceContext(
   const traceId = traceContext?.traceId;
   if (!isTraceId(traceId)) return undefined;
   const parentSpanId = parentSpanIdFor(traceContext, traceId);
+  const boundedWorkspaceId = boundedTraceContextRef(workspaceId);
+  const toolCallId = boundedTraceContextRef(callId);
   return {
     traceId,
     spanId: createTraceSpanId(),
     ...(parentSpanId === undefined ? {} : { parentSpanId }),
-    ...(workspaceId === undefined || workspaceId.trim().length === 0 ? {} : { workspaceId }),
-    toolCallId: callId,
+    ...(boundedWorkspaceId === undefined ? {} : { workspaceId: boundedWorkspaceId }),
+    ...(toolCallId === undefined ? {} : { toolCallId }),
   };
 }
 
@@ -487,14 +506,15 @@ export function recordInvocationTrace(options: RecordInvocationTraceOptions): vo
   const traceId = options.traceContext?.traceId;
   if (!isTraceId(traceId)) return;
   const parentSpanId = parentSpanIdFor(options.traceContext, traceId);
-  const workspaceId = options.workspaceId;
+  const workspaceId = boundedTraceContextRef(options.workspaceId);
+  const toolCallId = boundedTraceContextRef(options.callId);
   const context: TraceContext = {
     traceId,
     spanId: createTraceSpanId(),
     ...(parentSpanId === undefined ? {} : { parentSpanId }),
-    ...(workspaceId === undefined || workspaceId.trim().length === 0 ? {} : { workspaceId }),
+    ...(workspaceId === undefined ? {} : { workspaceId }),
     ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
-    toolCallId: options.callId,
+    ...(toolCallId === undefined ? {} : { toolCallId }),
   };
   const attributes: Record<string, TraceAttributeValue> = {
     'invocation.observation': 'tool_call',
@@ -1065,8 +1085,7 @@ function addGoalResultAttributes(
 
 function boundedResultReference(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed.length === 0 ? undefined : truncateTraceString(trimmed, 256);
+  return boundedTraceContextRef(value);
 }
 
 function boundedResultGeneration(value: unknown): number | undefined {

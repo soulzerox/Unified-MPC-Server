@@ -902,6 +902,16 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     expect(hasLoneSurrogate(trace.traceState ?? '')).toBe(false);
   });
 
+  it('uses a valid traceparent trace id when an explicit trace id is malformed', () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const traceParent = `00-${traceId}-00f067aa0ba902b7-01`;
+    for (const trace_id of ['not-a-trace-id', '0'.repeat(32)]) {
+      expect(readTraceContext({ metadata: { trace_id, traceparent: traceParent } })).toEqual({ traceId, traceParent });
+    }
+    expect(readTraceContext({ metadata: { trace_id: 'trace-123', traceparent: '00-trace-123-span-456-01' } }))
+      .toEqual({ traceId: 'trace-123', traceParent: '00-trace-123-span-456-01' });
+  });
+
   it('drops trace metadata containing unpaired UTF-16 surrogates', () => {
     const requestWithHeader = (name: string, value: string): Request => ({
       headers: { get: (key: string): string | null => (key.toLowerCase() === name ? value : null) },

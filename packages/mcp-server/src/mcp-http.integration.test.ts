@@ -2,8 +2,9 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { DEFAULT_NEGOTIATED_PROTOCOL_VERSION } from '@modelcontextprotocol/server';
 import { ok } from '@unified-mpc/domain';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ActivityTracker } from './activity-tracker.js';
+import { ActivityTracker, readTraceContext } from './activity-tracker.js';
 import { hashHarnessText } from './harness-runtime.js';
+import { createHttpRequestScope } from './request-scope.js';
 import { ToolRegistry, type McpApplicationServices } from './tool-registry.js';
 import { BUNDLED_PONYTAIL_SKILL_ID } from './ponytail-runtime.js';
 import { DEFAULT_LEGACY_SESSION_TTL_MS, LEGACY_SESSION_EVICTION_REASONS, UNIFIED_MPC_MCP_IDENTITY_PATH, isRevivableEviction, startMcpHttp, type McpHttpServerHandle } from './http.js';
@@ -855,5 +856,45 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     } finally {
       await client.close();
     }
+  });
+
+  it('bounds trace metadata without splitting UTF-16 surrogate pairs', () => {
+    const hasLoneSurrogate = (value: string): boolean => {
+      for (let index = 0; index < value.length; index += 1) {
+        const code = value.charCodeAt(index);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          const next = value.charCodeAt(index + 1);
+          if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+          index += 1;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const requestWithHeader = (name: string, value: string): Request => ({
+      headers: { get: (key: string): string | null => (key.toLowerCase() === name ? value : null) },
+    }) as unknown as Request;
+
+    const traceStatePrefix = 'a'.repeat(511);
+    const traceStateRequest = requestWithHeader('tracestate', `${traceStatePrefix}😀tail`);
+    const traceStateScope = createHttpRequestScope({ request: traceStateRequest, fallbackSessionId: 'endpoint-a' });
+    expect(traceStateScope.traceState).toBe(traceStatePrefix);
+    expect(traceStateScope.traceState?.length).toBeLessThanOrEqual(512);
+    expect(hasLoneSurrogate(traceStateScope.traceState ?? '')).toBe(false);
+
+    const baggagePrefix = `tenant=${'a'.repeat(1016)}`;
+    const baggageRequest = requestWithHeader('baggage', `${baggagePrefix}😀tail`);
+    const baggageScope = createHttpRequestScope({ request: baggageRequest, fallbackSessionId: 'endpoint-a' });
+    expect(baggageScope.baggage).toBe(baggagePrefix);
+    expect(baggageScope.baggage?.length).toBeLessThanOrEqual(1024);
+    expect(hasLoneSurrogate(baggageScope.baggage ?? '')).toBe(false);
+
+    const activityPrefix = 'a'.repeat(254);
+    const trace = readTraceContext({ metadata: { tracestate: `${activityPrefix}😀tail` } });
+    expect(trace.traceState).toBe(`${activityPrefix}…`);
+    expect(trace.traceState?.length).toBeLessThanOrEqual(256);
+    expect(hasLoneSurrogate(trace.traceState ?? '')).toBe(false);
   });
 });

@@ -160,6 +160,7 @@ describe('BoundedTraceBuffer (#136 trace buffer)', () => {
       'api%20key': 'secret-5',
       'oauth%2Eclient': 'secret-6',
       '%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93%EF%BD%97%EF%BD%8F%EF%BD%92%EF%BD%84': 'secret-7',
+      '%E0%A4%2Dapi%5Fkey': 'secret-8',
       '%70rompt': 'hidden chain text',
       'raw%5Fcontent': 'raw file body',
       '%5F%5Fproto%5F%5F': 'polluted',

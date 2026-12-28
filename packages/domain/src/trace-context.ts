@@ -405,7 +405,7 @@ export function sanitizeTraceAttributes(
 }
 
 // Decode only valid escape runs; malformed sequences stay literal and never throw.
-function decodePercentEncodedKey(value: string): string {
+export function decodePercentEncodedKey(value: string): string {
   return value.replace(/(?:%[0-9a-f]{2})+/gi, (encoded) => {
     try {
       return decodeURIComponent(encoded);

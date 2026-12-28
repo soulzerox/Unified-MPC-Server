@@ -52,6 +52,10 @@ describe('TraceContext (#136 phase 1)', () => {
     const overlongFutureTraceparent = `01-${'a'.repeat(32)}-${'b'.repeat(16)}-01-${'c'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH)}`;
     expect(overlongFutureTraceparent.length).toBeGreaterThan(MAX_TRACE_CONTEXT_FIELD_LENGTH);
     expect(boundedTraceparent(` ${overlongFutureTraceparent} `)).toBeUndefined();
+    const controlFutureTraceparent = `01-${'a'.repeat(32)}-${'b'.repeat(16)}-01-bad\u0001`;
+    expect(boundedTraceparent(controlFutureTraceparent)).toBeUndefined();
+    const surrogateFutureTraceparent = `01-${'a'.repeat(32)}-${'b'.repeat(16)}-01-\ud800`;
+    expect(boundedTraceparent(surrogateFutureTraceparent)).toBeUndefined();
     expect(boundedTraceparent(`${traceparent}tail`)).toBeUndefined();
     expect(boundedTraceparent('not-a-traceparent')).toBeUndefined();
     expect(boundedTraceparent(undefined)).toBeUndefined();

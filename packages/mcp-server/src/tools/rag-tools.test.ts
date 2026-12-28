@@ -122,6 +122,14 @@ describe('native RAG tool trace propagation', () => {
     expect(traceMetadataForContext({ traceParent: '00-invalid' })).toBeUndefined();
     const fallback = traceMetadataForContext({ traceId });
     expect(parseTraceparent(fallback?.traceparent ?? '')?.traceId).toBe(traceId);
+    for (const badTraceparent of [
+      `01-${traceId}-${'b'.repeat(16)}-01-bad\u0001`,
+      `01-${traceId}-${'b'.repeat(16)}-01-\ud800`,
+    ]) {
+      expect(traceMetadataForContext({ traceParent: badTraceparent })).toBeUndefined();
+      const safeFallback = traceMetadataForContext({ traceId, traceParent: badTraceparent });
+      expect(parseTraceparent(safeFallback?.traceparent ?? '')?.traceId).toBe(traceId);
+    }
   });
 
   it('forwards bounded trace metadata from working-memory and prepare_code_change tools', async () => {

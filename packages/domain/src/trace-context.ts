@@ -385,8 +385,8 @@ export function sanitizeTraceAttributes(
       || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH
       || containsControlCharacters(key)
       || containsUnpairedSurrogate(key)) continue;
-    const decodedKey = decodePercentEncodedKey(key.normalize('NFKC'));
-    const normalizedKey = decodedKey.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const decodedKey = normalizePercentEncodedKey(key);
+    const normalizedKey = decodedKey.toLowerCase().replace(/[^a-z0-9]/g, '');
     if (PROTOTYPE_ATTRIBUTE_KEY_NAMES.has(normalizedKey)) continue;
     if (SECRET_KEY_PATTERN.test(normalizedKey) && !SECRET_KEY_ALLOWLIST.has(normalizedKey)) continue;
     if (isRawContentKey(decodedKey, normalizedKey)) continue;
@@ -494,4 +494,16 @@ export function decodePercentEncodedKey(value: string): string {
   const decoded: string[] = [];
   for (let node = head; node !== -1; node = next[node]!) decoded.push(chars[node]!);
   return decoded.join('');
+}
+
+// NFKC can reveal percent escapes only after a decode pass (for example an
+// encoded fullwidth percent). Repeat both to a fixed point before key checks.
+export function normalizePercentEncodedKey(value: string): string {
+  let current = value.normalize('NFKC');
+  for (let pass = 0; pass <= value.length; pass += 1) {
+    const next = decodePercentEncodedKey(current).normalize('NFKC');
+    if (next === current) break;
+    current = next;
+  }
+  return current;
 }

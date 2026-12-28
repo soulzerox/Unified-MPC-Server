@@ -168,6 +168,9 @@ describe('mcp activity log file', () => {
       'note=password_hash=hash-alpha',
       'note=tokenValue=value-beta',
       'note=authorizationHeader: Basic header-gamma',
+      'auth.header=Basic dot-delta',
+      'authHeader=Basic camel-epsilon',
+      'auth_header=Basic under-zeta',
     ].join(',');
     const request = new Request('http://127.0.0.1/mcp', { headers: { baggage } });
     const scope = createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' });
@@ -181,7 +184,7 @@ describe('mcp activity log file', () => {
     });
 
     for (const output of [scope.baggage ?? '', events[0]?.baggage ?? '', summary ?? '']) {
-      for (const leaked of ['client-alpha', 'access-beta', 'api-gamma', 'password-delta', 'basic-epsilon', 'json-zeta', 'actual-secret', 'secret1', 'secret2', 'alpha-secret', 'beta-secret', 'json-secret', 'alpha secret', 'cli-json-secret', 'cli-alpha', 'cli-password-secret', 'cli-token-secret', 'cli-cookie-secret', 'cli-user-secret', 'hash-alpha', 'value-beta', 'header-gamma']) {
+      for (const leaked of ['client-alpha', 'access-beta', 'api-gamma', 'password-delta', 'basic-epsilon', 'json-zeta', 'actual-secret', 'secret1', 'secret2', 'alpha-secret', 'beta-secret', 'json-secret', 'alpha secret', 'cli-json-secret', 'cli-alpha', 'cli-password-secret', 'cli-token-secret', 'cli-cookie-secret', 'cli-user-secret', 'hash-alpha', 'value-beta', 'header-gamma', 'dot-delta', 'camel-epsilon', 'under-zeta']) {
         expect(output).not.toContain(leaked);
       }
       expect(output).not.toMatch(/\[redacted\]\s+\[redacted\]/);
@@ -212,6 +215,14 @@ describe('mcp activity log file', () => {
       executable: 'curl',
       arguments: ['-u', 'admin:cli user secret'],
     })).not.toContain('user secret');
+    expect(summarizeToolTarget('shell', {
+      executable: 'curl',
+      arguments: ['--password', 'alpha,comma secret', '--token', 'tok1,tok2'],
+    })).not.toContain('comma secret');
+    expect(summarizeToolTarget('shell', {
+      executable: 'curl',
+      arguments: ['-u', 'admin:pass,word'],
+    })).not.toContain('pass,word');
   });
 });
 

@@ -122,17 +122,17 @@ export function redactSensitiveText(value: string): string {
   const normalized = value.normalize('NFKC');
   const redacted = normalized
     .replace(/(["']?(?:authorization|cookie)["']?)\s*[:=]\s*[^\r\n]*/gi, '$1=[redacted]')
-    .replace(/(^|[\s"',;[\]])(--?[A-Za-z0-9_-]*(?:token|secret|password|passwd|passphrase|passcode|api[._-]?key|access[._-]?key|private[._-]?key|authorization|cookie|auth(?![a-z])|credential|bearer|jwt)[A-Za-z0-9_-]*)((?:[ \t]+|[ \t]*[:=][ \t]*))[^\r\n,;]*/gi, '$1$2$3[redacted]')
-    .replace(/(^|[\s"',;[\]])((?:-u|-U|--user|--proxy-user))((?:[ \t]+|[ \t]*[:=][ \t]*))[^\r\n,;]*/gi, '$1$2$3[redacted]')
-    .replace(/(^|[\s"',;[\]])(-u|-U)(?=[^\s"',;[\]]+)(?=[^\s"',;[\]]*:)[^\r\n,;]+/gi, '$1$2[redacted]')
-    .replace(/\b(bearer)[ \t]+(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s,;]+)/gi, '$1 [redacted]')
-    .replace(/(["']?(?:(?:token|secret[._ -]?key|secret|password|passwd|passphrase|passcode|pass[._ -]?(?:word|phrase|code|wd)|api[._ -]?key|access[._ -]?key|private[._ -]?key|auth[._ -]?key|authorization|credential|cookie|bearer|jwt|auth(?![a-z]))[A-Za-z0-9_-]*)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\r\n,;]+)/gi, '$1[redacted]');
+    .replace(/(^|[\s"',;[\]])(--?[A-Za-z0-9_-]*(?:token|secret|password|passwd|passphrase|passcode|api[._-]?key|access[._-]?key|private[._-]?key|authorization|cookie|auth(?:[._ -]?(?:key|header)|(?![a-z]))|credential|bearer|jwt)[A-Za-z0-9_-]*)((?:[ \t]+|[ \t]*[:=][ \t]*))[^\r\n]*/gi, '$1$2$3[redacted]')
+    .replace(/(^|[\s"',;[\]])((?:-u|-U|--user|--proxy-user))((?:[ \t]+|[ \t]*[:=][ \t]*))[^\r\n]*/gi, '$1$2$3[redacted]')
+    .replace(/(^|[\s"',;[\]])(-u|-U)(?=[^\s"',;[\]]+)(?=[^\s"',;[\]]*:)[^\r\n]+/gi, '$1$2[redacted]')
+    .replace(/\b(bearer)[ \t]+(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\r\n]+)/gi, '$1 [redacted]')
+    .replace(/(["']?(?:(?:token|secret[._ -]?key|secret|password|passwd|passphrase|passcode|pass[._ -]?(?:word|phrase|code|wd)|api[._ -]?key|access[._ -]?key|private[._ -]?key|auth[._ -]?key|auth[._ -]?header|authorization|credential|cookie|bearer|jwt|auth(?![a-z]))[A-Za-z0-9_-]*)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\r\n]+)/gi, '$1[redacted]');
   return redacted === normalized ? value : redacted;
 }
 
 function isSensitiveBaggageKey(key: string): boolean {
   const normalized = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
-  return /(secret|token|password|passwd|passphrase|passcode|authorization|cookie|bearer|jwt|auth(?![a-z])|authkey|apikey|accesskey|credential|privatekey)/.test(normalized);
+  return /(secret|token|password|passwd|passphrase|passcode|authorization|cookie|bearer|jwt|auth(?![a-z])|authkey|authheader|apikey|accesskey|credential|privatekey)/.test(normalized);
 }
 
 function fingerprint(value: string): string {

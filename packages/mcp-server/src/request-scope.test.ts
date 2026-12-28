@@ -50,6 +50,9 @@ describe('MCP request scope', () => {
       'note=pass word=secret-value',
       'note=auth.key=secret-value',
       'note=secret.key=secret-value',
+      'auth.header=secret-value',
+      'authHeader=secret-value',
+      'auth_header=secret-value',
       'tenant=acme',
     ].join(',');
     const unicodeBaggage = 'note=ｐａｓｓｗｏｒｄ=secret-value,note=ｐａｓｓ．ｃｏｄｅ=secret-value';
@@ -102,8 +105,21 @@ describe('MCP request scope', () => {
       'note=password_hash=hash-secret',
       'note=tokenValue=value-secret',
       'note=authorizationHeader: Basic header-secret',
+      'auth.header=Basic dot-secret',
+      'authHeader=Basic camel-secret',
+      'auth_header=Basic under-secret',
     ]) {
-      expect(redactSensitiveText(command)).not.toMatch(/(?:hash|value|header)-secret/);
+      expect(redactSensitiveText(command)).not.toMatch(/(?:hash|value|header|dot|camel|under)-secret/);
+    }
+    for (const text of [
+      "curl --password 'alpha,comma-secret'",
+      'curl --token tok1,comma-secret',
+      'curl -u admin:pass,comma-secret',
+      'password=alpha,comma-secret',
+      'password=alpha;comma-secret',
+      'Bearer alpha,comma-secret',
+    ]) {
+      expect(redactSensitiveText(text)).not.toContain('comma-secret');
     }
     expect(redactSensitiveText('author=alice authority=acme')).toBe('author=alice authority=acme');
     const request = new Request('http://127.0.0.1/mcp', { headers: { baggage: 'author=alice,authority=acme' } });

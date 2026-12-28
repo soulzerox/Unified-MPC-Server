@@ -47,7 +47,11 @@ describe('TraceContext (#136 phase 1)', () => {
   it('keeps only trimmed bounded W3C traceparent values', () => {
     const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
     expect(boundedTraceparent(`  ${traceparent}  `)).toBe(traceparent);
-    expect(boundedTraceparent(` ${'0'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH)}`)).toBeUndefined();
+    const futureTraceparent = `01-${'a'.repeat(32)}-${'b'.repeat(16)}-01-${'c'.repeat(16)}`;
+    expect(boundedTraceparent(futureTraceparent)).toBe(futureTraceparent);
+    const overlongFutureTraceparent = `01-${'a'.repeat(32)}-${'b'.repeat(16)}-01-${'c'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH)}`;
+    expect(overlongFutureTraceparent.length).toBeGreaterThan(MAX_TRACE_CONTEXT_FIELD_LENGTH);
+    expect(boundedTraceparent(` ${overlongFutureTraceparent} `)).toBeUndefined();
     expect(boundedTraceparent(`${traceparent}tail`)).toBeUndefined();
     expect(boundedTraceparent('not-a-traceparent')).toBeUndefined();
     expect(boundedTraceparent(undefined)).toBeUndefined();

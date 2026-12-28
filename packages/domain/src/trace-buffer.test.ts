@@ -161,17 +161,23 @@ describe('BoundedTraceBuffer (#136 trace buffer)', () => {
       'oauth%2Eclient': 'secret-6',
       '%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93%EF%BD%97%EF%BD%8F%EF%BD%92%EF%BD%84': 'secret-7',
       '%E0%A4%2Dapi%5Fkey': 'secret-8',
+      'api%255Fkey': 'secret-9',
+      '%2561pi_key': 'secret-10',
+      'pass%2577ord': 'secret-11',
+      'raw%255Fcontent': 'raw file body-2',
       '%70rompt': 'hidden chain text',
       'raw%5Fcontent': 'raw file body',
       '%5F%5Fproto%5F%5F': 'polluted',
       'malformed%ZZ': 'keep-1',
       '%74enant': 'keep-2',
       '%6Eote%5Fvalue': 'keep-3',
+      '%256Eote%255Fvalue': 'keep-4',
     });
     expect(clean).toEqual({
       'malformed%ZZ': 'keep-1',
       '%74enant': 'keep-2',
       '%6Eote%5Fvalue': 'keep-3',
+      '%256Eote%255Fvalue': 'keep-4',
     });
   });
 

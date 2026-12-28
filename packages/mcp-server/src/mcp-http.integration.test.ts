@@ -897,6 +897,8 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       'oauth%2Eclient=epsilon-secret',
       '％６１ｐｉ＿ｋｅｙ=zeta-secret',
       '%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93%EF%BD%97%EF%BD%8F%EF%BD%92%EF%BD%84=eta-secret',
+      'api%255Fkey=nested-alpha-secret',
+      'note=api%255Fkey=inline-nested-alpha-secret',
       'note=api%5Fkey=inline-alpha-secret',
       'note=oauth%2Eclient=inline-beta-secret',
       'note=pass%77ord=inline-gamma-secret',
@@ -934,7 +936,9 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
         'epsilon-secret',
         'zeta-secret',
         'eta-secret',
+        'nested-alpha-secret',
         'inline-alpha-secret',
+        'inline-nested-alpha-secret',
         'inline-beta-secret',
         'inline-gamma-secret',
         'inline-delta-secret',
@@ -950,6 +954,7 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
   it('redacts percent-encoded inline credentials across URL, colon, and JSON delimiters in linear time', () => {
     for (const [input, secret] of [
       ['url=https://h/?api%5Fkey=url-secret', 'url-secret'],
+      ['url=https://h/?api%255Fkey=nested-url-secret', 'nested-url-secret'],
       ['url=https://h/?x=1&api%5Fkey=query-secret', 'query-secret'],
       ['note:api%5Fkey=colon-secret', 'colon-secret'],
       ['{"api%5Fkey":"json-secret"}', 'json-secret'],

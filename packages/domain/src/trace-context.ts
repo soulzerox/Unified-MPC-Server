@@ -405,12 +405,18 @@ export function sanitizeTraceAttributes(
 }
 
 // Decode only valid escape runs; malformed sequences stay literal and never throw.
+// Repeat until stable so nested encodings like %2561 cannot bypass redaction.
 export function decodePercentEncodedKey(value: string): string {
-  return value.replace(/(?:%[0-9a-f]{2})+/gi, (encoded) => {
-    try {
-      return decodeURIComponent(encoded);
-    } catch {
-      return encoded.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
-    }
-  });
+  let decoded = value;
+  for (;;) {
+    const next = decoded.replace(/(?:%[0-9a-f]{2})+/gi, (encoded) => {
+      try {
+        return decodeURIComponent(encoded);
+      } catch {
+        return encoded.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+      }
+    });
+    if (next === decoded) return decoded;
+    decoded = next;
+  }
 }

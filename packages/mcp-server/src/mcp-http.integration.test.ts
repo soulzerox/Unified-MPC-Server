@@ -924,7 +924,7 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     const longTraceState = 'a'.repeat(400);
     expect(readTraceContext({ metadata: { tracestate: longTraceState } }).traceState).toBe(longTraceState);
 
-    const activityPrefix = 'a'.repeat(511);
+    const activityPrefix = 'a'.repeat(510);
     const trace = readTraceContext({ metadata: { tracestate: `${activityPrefix}😀tail` } });
     expect(trace.traceState).toBe(`${activityPrefix}…`);
     expect(trace.traceState?.length).toBeLessThanOrEqual(512);

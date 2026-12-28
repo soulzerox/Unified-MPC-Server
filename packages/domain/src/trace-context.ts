@@ -233,11 +233,14 @@ export function parseTraceparent(value: string): ParsedTraceparent | undefined {
   return { version, traceId, parentId, traceFlags };
 }
 
-/** Keep only a trimmed, bounded, valid W3C traceparent; invalid or oversized values are dropped. */
+/** Keep only a trimmed, bounded, valid W3C traceparent; invalid, control-bearing or oversized values are dropped. */
 export function boundedTraceparent(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const traceparent = value.trim();
-  if (traceparent.length === 0 || traceparent.length > MAX_TRACE_CONTEXT_FIELD_LENGTH) return undefined;
+  if (traceparent.length === 0
+    || traceparent.length > MAX_TRACE_CONTEXT_FIELD_LENGTH
+    || containsControlCharacters(traceparent)
+    || containsUnpairedSurrogate(traceparent)) return undefined;
   return parseTraceparent(traceparent) === undefined ? undefined : traceparent;
 }
 

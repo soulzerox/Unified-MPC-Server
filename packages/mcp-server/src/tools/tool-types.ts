@@ -1,4 +1,4 @@
-import { createTraceSpanId, err, formatTraceparent, isTraceId, ok, parseTraceparent, type GoalLeaseProof, type InvocationAuthorization, type MergeEvidenceDecision, type MergeReviewOutcome, type MergeVerificationRunOutcome, type RepositoryMergePolicy, type Result, type ResultBudget, type TraceProjection, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
+import { boundedTraceparent, createTraceSpanId, err, formatTraceparent, isTraceId, ok, parseTraceparent, type GoalLeaseProof, type InvocationAuthorization, type MergeEvidenceDecision, type MergeReviewOutcome, type MergeVerificationRunOutcome, type RepositoryMergePolicy, type Result, type ResultBudget, type TraceProjection, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
 import type { CapabilityService, EventLogBackendOptions, ShellHeavyAdmissionPort } from '@unified-mpc/capabilities';
 import type { ExtensionsService, InstallerService, McpTraceMetadata } from '@unified-mpc/extensions';
 import type {
@@ -567,11 +567,11 @@ export interface McpToolExecutionContext {
 /** Derive bounded MCP trace metadata from an invocation's trace context (#136). */
 export function traceMetadataForContext(trace: McpToolExecutionContext['traceContext']): McpTraceMetadata | undefined {
   if (trace === undefined) return undefined;
-  const rawTraceparent = trace.traceParent?.trim();
-  if (rawTraceparent !== undefined && rawTraceparent.length <= 256) {
-    const parsed = parseTraceparent(rawTraceparent);
+  const traceparent = boundedTraceparent(trace.traceParent);
+  if (traceparent !== undefined) {
+    const parsed = parseTraceparent(traceparent);
     if (parsed !== undefined && (trace.traceId === undefined || trace.traceId === parsed.traceId)) {
-      return { traceparent: rawTraceparent };
+      return { traceparent };
     }
   }
   return trace.traceId !== undefined && isTraceId(trace.traceId)

@@ -151,8 +151,22 @@ export function redactSensitiveText(value: string): string {
 }
 
 export function isSensitiveKey(key: string): boolean {
-  const normalized = key.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const normalized = decodePercentEncodedKey(key.normalize('NFKC'))
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
   return /(secret|token|password|passwd|passphrase|passcode|authorization|cookie|bearer|jwt|auth(?![a-z])|authz|authkey|authheader|oauth|apikey|accesskey|credential|privatekey)/.test(normalized);
+}
+
+// Decode only valid escape runs; malformed sequences stay literal and never throw.
+function decodePercentEncodedKey(value: string): string {
+  return value.replace(/(?:%[0-9a-f]{2})+/gi, (encoded) => {
+    try {
+      return decodeURIComponent(encoded);
+    } catch {
+      return encoded.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+    }
+  });
 }
 
 function fingerprint(value: string): string {

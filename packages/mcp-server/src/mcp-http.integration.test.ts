@@ -888,6 +888,48 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     }
   });
 
+  it('redacts percent-encoded sensitive baggage keys without throwing on malformed escapes', async () => {
+    const baggage = [
+      'api%5Fkey=alpha-secret',
+      'api%2Dkey=beta-secret',
+      '%61pi_key=gamma-secret',
+      'pass%77ord=delta-secret',
+      'oauth%2Eclient=epsilon-secret',
+      '％６１ｐｉ＿ｋｅｙ=zeta-secret',
+      '%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93%EF%BD%97%EF%BD%8F%EF%BD%92%EF%BD%84=eta-secret',
+      'malformed%ZZ=keep-raw',
+      'malformed%E0%A4%A=keep-other',
+      '%61uthor=alice',
+      'tenant=acme',
+    ].join(',');
+    const request = {
+      headers: { get: (name: string): string | null => (name.toLowerCase() === 'baggage' ? baggage : null) },
+    } as unknown as Request;
+    const scope = createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' });
+    const events: ActivitySinkEvent[] = [];
+    const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
+    const callId = await tracker.begin('tool_batch', { metadata: { baggage } });
+    await tracker.end(callId, 'SUCCESS', 1);
+    const trace = readTraceContext({ metadata: { baggage } });
+    for (const output of [scope.baggage ?? '', events[0]?.baggage ?? '', trace.baggage ?? '']) {
+      expect(output).toContain('tenant=acme');
+      expect(output).toContain('malformed%ZZ=keep-raw');
+      expect(output).toContain('malformed%E0%A4%A=keep-other');
+      expect(output).toContain('%61uthor=alice');
+      for (const secret of [
+        'alpha-secret',
+        'beta-secret',
+        'gamma-secret',
+        'delta-secret',
+        'epsilon-secret',
+        'zeta-secret',
+        'eta-secret',
+      ]) {
+        expect(output).not.toContain(secret);
+      }
+    }
+  });
+
   it('bounds trace metadata without splitting UTF-16 surrogate pairs', () => {
     const hasLoneSurrogate = (value: string): boolean => {
       for (let index = 0; index < value.length; index += 1) {

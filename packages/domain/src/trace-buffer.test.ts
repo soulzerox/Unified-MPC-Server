@@ -12,6 +12,7 @@ import {
   sanitizeTraceAttributes,
   type TraceContext,
 } from './trace-context.js';
+import { formatOtlpBatch } from './trace-otlp-batch.js';
 
 const TRACE_ID = 'a'.repeat(32);
 const TRACE_ID_2 = 'b'.repeat(32);
@@ -182,6 +183,23 @@ describe('BoundedTraceBuffer (#136 trace buffer)', () => {
       '%6Eote%5Fvalue': 'keep-3',
       '%256Eote%255Fvalue': 'keep-4',
     });
+  });
+
+  it('drops percent-encoded reserved unified.* identity attribute keys', () => {
+    const result = formatOtlpBatch([{
+      context: { traceId: TRACE_ID, spanId: 'c'.repeat(16), workspaceId: 'real-ws' },
+      timestampMs: 0,
+      attributes: {
+        '%75nified.workspace_id': 'spoofed',
+        'unified%2Egoal_id': 'spoofed-goal',
+        '%EF%BD%95%EF%BD%8E%EF%BD%89%EF%BD%86%EF%BD%89%EF%BD%85%EF%BD%84%EF%BC%8Eworkspace_id': 'encoded-fullwidth',
+        keep: 'yes',
+      },
+    }]);
+    expect(result.payload.resourceSpans[0]!.scopeSpans[0]!.spans[0]!.attributes).toEqual([
+      { key: 'keep', value: { stringValue: 'yes' } },
+      { key: 'unified.workspace_id', value: { stringValue: 'real-ws' } },
+    ]);
   });
 
   it('clears entries but keeps lifetime counters', () => {

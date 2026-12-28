@@ -3,6 +3,7 @@ import {
   MAX_TRACE_ATTRIBUTES,
   MAX_TRACE_ATTRIBUTE_VALUE_LENGTH,
   boundTraceContextFields,
+  decodePercentEncodedKey,
   sanitizeTraceAttributes,
   truncateTraceString,
   type TraceAttributeValue,
@@ -128,9 +129,9 @@ export function formatOtlpBatch(
     let userCount = 0;
     for (const [key, value] of Object.entries(sanitizeTraceAttributes(entry.attributes === undefined ? {} : entry.attributes))) {
       // unified.* is reserved for context identity: forged user keys drop
-      // even when the matching context field is undefined. NFKC closes
-      // fullwidth/compatibility-key disguises of the reserved prefix.
-      if (key.normalize('NFKC').toLowerCase().startsWith('unified.')) continue;
+      // even when the matching context field is undefined. NFKC plus
+      // percent-decoding closes compatibility and encoded-key disguises.
+      if (decodePercentEncodedKey(key.normalize('NFKC')).normalize('NFKC').toLowerCase().startsWith('unified.')) continue;
       if (userCount >= userBudget) break;
       byKey.set(key, { key, value: toOtlpValue(value) });
       userCount += 1;

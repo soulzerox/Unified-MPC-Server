@@ -1050,6 +1050,25 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     expect(JSON.stringify(events)).not.toContain(malformed);
   });
 
+  it('bounds and sanitizes activity workspace ids', async () => {
+    const events: ActivitySinkEvent[] = [];
+    const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
+    const longId = `  ${'w'.repeat(300)}  `;
+    const longCall = await tracker.begin('list_goals', { workspaceId: longId });
+    expect(tracker.listInFlight().find((entry) => entry.callId === longCall)?.workspaceId).toBe('w'.repeat(256));
+    await tracker.end(longCall, 'SUCCESS', 1);
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ phase: 'started', workspaceId: 'w'.repeat(256) }),
+    ]));
+
+    for (const malformed of ['ws\u0001x', 'ws\ud800']) {
+      const callId = await tracker.begin('list_goals', { workspaceId: malformed });
+      expect(tracker.listInFlight().find((entry) => entry.callId === callId)?.workspaceId).toBeUndefined();
+      await tracker.end(callId, 'SUCCESS', 1);
+      expect(events.filter((event) => event.callId === callId).every((event) => event.workspaceId === undefined)).toBe(true);
+    }
+  });
+
   it('drops unpaired UTF-16 surrogates from raw trace projection entries', () => {
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const inspected = inspectTraceProjectionEntry({

@@ -70,7 +70,13 @@ describe('Policy decision record (#134 traced decisions)', () => {
     const decision = engine.evaluate(request);
     expect(() => createPolicyDecisionRecord(decision, { traceId: 'xyz' }, 1)).toThrow();
     expect(() => createPolicyDecisionRecord(decision, { traceId: '0'.repeat(32) }, 1)).toThrow();
+    expect(() => createPolicyDecisionRecord(decision, { traceId: ['a'.repeat(32)] as never }, 1)).toThrow();
     expect(() => createPolicyDecisionRecord(decision, { traceId: trace.traceId, spanId: 'no' }, 1)).toThrow();
+    expect(() => createPolicyDecisionRecord(
+      decision,
+      { traceId: trace.traceId, spanId: { toString: (): string => 'b'.repeat(16) } as never },
+      1,
+    )).toThrow();
     expect(() => createPolicyDecisionRecord(decision, trace, -1)).toThrow();
     expect(() => createPolicyDecisionRecord(decision, trace, Number.NaN)).toThrow();
   });

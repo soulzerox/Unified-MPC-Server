@@ -95,6 +95,20 @@ describe('MCP runtime diagnostics snapshot', () => {
       ...validSnapshot,
       recentTraces: [{
         ...validTrace,
+        context: { ...validTrace.context, traceId: ['4bf92f3577b34da6a3ce929d0e0e4736'] as never },
+      }],
+    })).toBe(false);
+    expect(isMcpRuntimeDiagnosticsSnapshot({
+      ...validSnapshot,
+      recentTraces: [{
+        ...validTrace,
+        context: { ...validTrace.context, spanId: ['00f067aa0ba902b7'] as never },
+      }],
+    })).toBe(false);
+    expect(isMcpRuntimeDiagnosticsSnapshot({
+      ...validSnapshot,
+      recentTraces: [{
+        ...validTrace,
         attributes: { 'tool.name': { nested: 'not-a-scalar' } },
       }],
     })).toBe(false);

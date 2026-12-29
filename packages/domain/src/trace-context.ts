@@ -199,6 +199,11 @@ export function isTraceId(value: unknown): value is string {
   return typeof value === 'string' && TRACE_ID_PATTERN.test(value) && value !== '0'.repeat(32);
 }
 
+/** True for a non-zero lowercase 16-hex OTel span id (does not coerce). */
+export function isTraceSpanId(value: unknown): value is string {
+  return typeof value === 'string' && SPAN_ID_PATTERN.test(value) && value !== '0'.repeat(16);
+}
+
 /** New random non-zero W3C trace id for a locally recorded trace root. */
 export function createTraceId(): string {
   for (;;) {
@@ -226,7 +231,7 @@ export function parseTraceparent(value: string): ParsedTraceparent | undefined {
   if (version === undefined || traceId === undefined || parentId === undefined || traceFlags === undefined) return undefined;
   if (!TRACEPARENT_HEX_BYTE_PATTERN.test(version) || version === 'ff') return undefined;
   if (!isTraceId(traceId)) return undefined;
-  if (!SPAN_ID_PATTERN.test(parentId) || parentId === '0'.repeat(16)) return undefined;
+  if (!isTraceSpanId(parentId)) return undefined;
   if (!TRACEPARENT_HEX_BYTE_PATTERN.test(traceFlags)) return undefined;
   if (version === '00' && extra.length > 0) return undefined;
   if (extra.some((field) => field.length === 0)) return undefined;
@@ -248,7 +253,7 @@ export function formatTraceparent(traceId: string, parentId: string, traceFlags 
   if (!isTraceId(traceId)) {
     throw new TypeError('traceId must be 32 lowercase hex chars and non-zero');
   }
-  if (typeof parentId !== 'string' || !SPAN_ID_PATTERN.test(parentId) || parentId === '0'.repeat(16)) {
+  if (!isTraceSpanId(parentId)) {
     throw new TypeError('parentId must be 16 lowercase hex chars and non-zero');
   }
   if (typeof traceFlags !== 'string' || !TRACEPARENT_HEX_BYTE_PATTERN.test(traceFlags)) {
@@ -265,10 +270,7 @@ export function validateTraceContext(context: TraceContext): TraceContext {
     ['spanId', context.spanId],
     ['parentSpanId', context.parentSpanId],
   ] as const) {
-    // RegExp.test coerces, so a numeric id would otherwise validate and reach
-    // the buffer as a non-string.
-    if (value !== undefined
-      && (typeof value !== 'string' || !SPAN_ID_PATTERN.test(value) || value === '0'.repeat(16))) {
+    if (value !== undefined && !isTraceSpanId(value)) {
       throw new TypeError(`${name} must be 16 lowercase hex chars and non-zero`);
     }
   }

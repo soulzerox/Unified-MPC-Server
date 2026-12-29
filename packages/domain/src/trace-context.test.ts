@@ -6,6 +6,7 @@ import {
   createTraceSpanId,
   deriveChildTraceContext,
   isAllowedTraceAttributeKey,
+  isTraceSpanId,
   sanitizeTraceAttributes,
   truncateTraceString,
   validateTraceContext,
@@ -43,6 +44,23 @@ describe('TraceContext (#136 phase 1)', () => {
       expect(id).not.toBe('0'.repeat(16));
     }
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('validates non-zero lowercase hex span ids without coercing', () => {
+    expect(isTraceSpanId('b'.repeat(16))).toBe(true);
+    for (const value of [
+      'b'.repeat(15),
+      'b'.repeat(17),
+      '0'.repeat(16),
+      'B'.repeat(16),
+      'b'.repeat(15) + 'g',
+      1234567890123456,
+      ['b'.repeat(16)],
+      { toString: (): string => 'b'.repeat(16) },
+      undefined,
+    ]) {
+      expect(isTraceSpanId(value)).toBe(false);
+    }
   });
 
   it('keeps only trimmed bounded W3C traceparent values', () => {

@@ -713,9 +713,10 @@ export class ToolRegistry {
   }
 
   private async invokeInternal(name: string, input: unknown, suppliedTraceContext: TraceContext | undefined, parentSignal: AbortSignal | undefined, approvalId: string | undefined, approvalCreationSuppressed: boolean, batchGrantContext?: { readonly grant: BatchManifestGrant; readonly callId: string }): Promise<McpToolResponse> {
-    const traceContext: TraceContext = suppliedTraceContext?.traceId === undefined
-      ? { ...(suppliedTraceContext ?? {}), traceId: readTraceContext(suppliedTraceContext).traceId ?? createTraceId() }
-      : suppliedTraceContext;
+    const traceContext: TraceContext = {
+      ...(suppliedTraceContext ?? {}),
+      traceId: readTraceContext(suppliedTraceContext).traceId ?? createTraceId(),
+    };
     const profile = this.profileProvider();
     const fullBypass = profile.name === 'full' && this.authorizationModeProvider() === 'full_bypass';
     const authorizationMode: AuthorizationMode = fullBypass ? 'full_bypass' : 'standard';

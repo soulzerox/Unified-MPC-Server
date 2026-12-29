@@ -1,6 +1,7 @@
 import { Client, InMemoryTransport, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { DEFAULT_NEGOTIATED_PROTOCOL_VERSION } from '@modelcontextprotocol/server';
 import { boundTraceContextFields, createTraceProjection, ok } from '@unified-mpc/domain';
+import type { ApprovalExecutionResult } from '@unified-mpc/permissions';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ResourceAdmissionController } from '@unified-mpc/workspace';
 import { ActivityTracker, readTraceContext, type ActivitySinkEvent } from './activity-tracker.js';
@@ -1567,6 +1568,33 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     expect(response.isError).not.toBe(true);
     expect(events).toHaveLength(2);
     for (const event of events) expect(event).toMatchObject({ traceId, traceParent });
+  });
+
+  it('uses the valid traceparent trace id for capability metadata when an explicit trace id is malformed', async () => {
+    const calls: Array<{ readonly tool: string; readonly input: unknown }> = [];
+    const registry = new ToolRegistry({
+      capabilities: { async execute(tool, input): Promise<ReturnType<typeof ok>> {
+        calls.push({ tool, input });
+        return ok({ accepted: true });
+      } },
+    }, { clientId: 'client-1', clientName: 'test' }, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-a', rootPath: '/tmp/Project' }),
+      approvalExecutionPort: { async executeApproved(): Promise<ApprovalExecutionResult> { return { ok: true }; } } satisfies ApprovalExecutionPort,
+    });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const traceParent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    const response = await registry.invoke('shell', {
+      workspaceId: 'workspace-a',
+      operation: 'run',
+      executable: 'node',
+      arguments: ['--version'],
+      cwd: '/tmp/Project',
+    }, { traceId: 'not-a-trace-id', traceParent });
+    expect(response.isError).not.toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ tool: 'shell', input: {
+      metadata: expect.objectContaining({ 'unified-mpc.traceId.v1': traceId }),
+    } });
   });
 
   it('drops a mismatched parsed traceparent from explicit activity trace context', async () => {

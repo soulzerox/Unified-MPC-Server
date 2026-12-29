@@ -52,6 +52,8 @@ export function formatActivityLogLine(event: ActivitySinkEvent): string {
     ...(event.resultMessage === undefined ? {} : { resultMessage: redactor.redactText(event.resultMessage) }),
     ...(event.traceId === undefined ? {} : { traceId: event.traceId }),
     ...(event.traceParent === undefined ? {} : { traceParent: event.traceParent }),
+    ...(event.traceState === undefined ? {} : { traceState: event.traceState }),
+    ...(event.baggage === undefined ? {} : { baggage: event.baggage }),
   })}\n`;
 }
 

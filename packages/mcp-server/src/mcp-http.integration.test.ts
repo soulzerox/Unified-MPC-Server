@@ -980,6 +980,7 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       ['api_key%253Dnested-equals-secret', 'nested-equals-secret'],
       ['auth%3Dbare-auth-secret', 'bare-auth-secret'],
       ['api_key%3dlowercase-equals-secret', 'lowercase-equals-secret'],
+      ['foo%3Dapi_key%3Dsegment-secret', 'segment-secret'],
     ] as const) {
       const output = redactSensitiveText(input);
       expect(output).not.toContain(secret);
@@ -995,6 +996,10 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     const nestedStartedAt = performance.now();
     expect(redactSensitiveText(nestedHostile)).toBe(nestedHostile);
     expect(performance.now() - nestedStartedAt).toBeLessThan(1_000);
+    const encodedSeparatorHostile = 'x%3D'.repeat(10_000);
+    const encodedSeparatorStartedAt = performance.now();
+    expect(redactSensitiveText(encodedSeparatorHostile)).toBe(encodedSeparatorHostile);
+    expect(performance.now() - encodedSeparatorStartedAt).toBeLessThan(1_000);
   });
 
   it('bounds trace metadata without splitting UTF-16 surrogate pairs', () => {

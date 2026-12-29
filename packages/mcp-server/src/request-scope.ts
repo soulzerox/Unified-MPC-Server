@@ -201,10 +201,12 @@ function inlineCredentialValueStart(
   keyEnd: number,
   openingQuote: string,
 ): number | undefined {
+  let segmentStart = 0;
   for (const separator of key.matchAll(/%(?:25)*(?:3[aAdD])/gi)) {
-    const prefix = key.slice(0, separator.index);
-    if (prefix.length === 0 || !isSensitiveKey(prefix)) continue;
-    const valueStart = skipInlineWhitespace(value, keyStart + separator.index + separator[0].length);
+    const segment = key.slice(segmentStart, separator.index);
+    segmentStart = separator.index + separator[0].length;
+    if (segment.length === 0 || !isSensitiveKey(segment)) continue;
+    const valueStart = skipInlineWhitespace(value, keyStart + segmentStart);
     return valueStart < value.length ? valueStart : undefined;
   }
   if (!isSensitiveKey(key)) return undefined;

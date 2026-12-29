@@ -142,7 +142,7 @@ export function redactSensitiveText(value: string): string {
     .replace(/(^|[\s"',;[\]])((?:-u|-U|--user|--proxy-user))((?:[ \t]+|[ \t]*[:=][ \t]*))[^\r\n]*/gi, '$1$2$3[redacted]')
     .replace(/(^|[\s"',;[\]])(-u|-U)(?=[^\s"',;[\]]+)(?=[^\s"',;[\]]*:)[^\r\n]+/gi, '$1$2[redacted]')
     .replace(/\b(bearer)[ \t]+(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\r\n]+)/gi, '$1 [redacted]')
-    .replace(/(["']?(?:(?:token|secret[._ /-]?key|secret|password|passwd|passphrase|passcode|pass[._ /-]?(?:word|phrase|code|wd)|api[._ /-]?key|access[._ /-]?key|private[._ /-]?key|auth[._ /-]?key|auth[._ /-]?header|authorization|credential|cookie|bearer|jwt|oauth(?:[._ /-][A-Za-z0-9_-]*)?|authz(?:[._ /-][A-Za-z0-9_-]*)?|auth(?![a-z]))[A-Za-z0-9_-]*)["']?\s*(?:[:=]|%(?:25)*(?:3[aAdD]))\s*)(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^\r\n]+))/gi, (_whole, prefix: string, doubleQuoted: string | undefined) => {
+    .replace(/(["']?(?:(?:token|secret[._ /-]?key|secret|password|passwd|passphrase|passcode|pass[._ /-]?(?:word|phrase|code|wd)|api[._ /-]?key|access[._ /-]?key|private[._ /-]?key|auth[._ /-]?key|auth[._ /-]?header|authorization|credential|cookie|bearer|jwt|oauth(?:[._ /-][A-Za-z0-9_-]*)?|authz(?:[._ /-][A-Za-z0-9_-]*)?|auth(?![a-z]))[A-Za-z0-9_-]*)["']?\s*(?:[:=]|%(?:25)*(?:3[aAdD])(?!["']?\s*[:=]))\s*)(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^\r\n]+))/gi, (_whole, prefix: string, doubleQuoted: string | undefined) => {
       if (doubleQuoted !== undefined) return `${prefix}"[redacted]"`;
       return `${prefix}[redacted]`;
     });
@@ -153,7 +153,7 @@ function redactPercentEncodedKeyValues(value: string): string {
   let result = '';
   let cursor = 0;
   let changed = false;
-  for (const match of value.matchAll(/[A-Za-z0-9%._+-]+/g)) {
+  for (const match of value.matchAll(/[A-Za-z0-9%._+/ -]+/g)) {
     const key = match[0];
     const keyStart = match.index;
     const keyEnd = keyStart + key.length;

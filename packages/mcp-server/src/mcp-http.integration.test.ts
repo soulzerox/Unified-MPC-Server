@@ -992,6 +992,9 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       expect(redactSensitiveText(output)).toBe(output);
     }
     expect(redactSensitiveText('author%3Dalice')).toBe('author%3Dalice');
+    expect(redactSensitiveText('{"api key%3D":"quoted-space-secret"}')).toBe('{"api key%3D":"[redacted]"}');
+    expect(redactSensitiveText('{"api/key%3D":"quoted-slash-secret"}')).toBe('{"api/key%3D":"[redacted]"}');
+    expect(redactSensitiveText('{"api key%253D":"nested-quoted-space-secret"}')).toBe('{"api key%253D":"[redacted]"}');
     const baggageRequest = new Request('http://127.0.0.1/mcp', {
       headers: { baggage: 'tenant=acme,note=api/key=baggage-slash-secret' },
     });

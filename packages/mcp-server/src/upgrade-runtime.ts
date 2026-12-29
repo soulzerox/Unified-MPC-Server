@@ -10,6 +10,7 @@ import {
   isApplicationAuthorized,
   isFullBypassAuthorization,
   isTraceId,
+  isTraceSpanId,
   ok,
   sanitizeTraceAttributes,
   type InvocationAuthorization,
@@ -3469,12 +3470,6 @@ const TRACE_CONTEXT_ID_FIELDS = [
   'evidenceId',
 ] as const;
 
-function boundedTraceSpanId(value: unknown): string | undefined {
-  return typeof value === 'string' && /^[0-9a-f]{16}$/.test(value) && value !== '0'.repeat(16)
-    ? value
-    : undefined;
-}
-
 export function inspectTraceProjectionEntry(entry: unknown): McpRuntimeTraceEntry | undefined {
   if (!isRecord(entry) || !isRecord(entry.context)) return undefined;
   const { context, timestampMs } = entry;
@@ -3482,8 +3477,8 @@ export function inspectTraceProjectionEntry(entry: unknown): McpRuntimeTraceEntr
   if (typeof timestampMs !== 'number' || !Number.isFinite(timestampMs) || timestampMs < 0) return undefined;
   const projectedContext: { -readonly [K in keyof McpRuntimeTraceContext]: McpRuntimeTraceContext[K] } = { traceId: context.traceId };
   for (const key of ['spanId', 'parentSpanId'] as const) {
-    const value = boundedTraceSpanId(context[key]);
-    if (value !== undefined) projectedContext[key] = value;
+    const value = context[key];
+    if (isTraceSpanId(value)) projectedContext[key] = value;
   }
   for (const key of TRACE_CONTEXT_ID_FIELDS) {
     const value = boundedTraceContextRef(context[key]);

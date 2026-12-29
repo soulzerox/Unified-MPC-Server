@@ -1013,6 +1013,24 @@ describe('capability supervisor stop', () => {
     expect(lifecycle.failures).toEqual([{ id: 'worker', reason: 'stop-unverified' }]);
     expect(lifecycle.failureTraceIds).toEqual([traceId]);
   });
+
+  it('falls back to the start trace id on a stop-unverified failure when stop has no trace id (#136)', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const { supervisor, lifecycle, processes } = build();
+    await supervisor.register(manifest({ shutdownTimeoutMs: 5 }), spec);
+    lifecycle.set('worker', 'ACTIVE');
+    await supervisor.start(manifest({ shutdownTimeoutMs: 5 }), traceId);
+    processes.configure({
+      stop: () => new Promise(() => { /* a kill that never verifies */ }),
+      state: () => 'termination_unverified',
+    });
+
+    const stopped = await supervisor.stop(manifest({ shutdownTimeoutMs: 5 }));
+
+    expect(stopped.ok).toBe(false);
+    expect(lifecycle.failures).toEqual([{ id: 'worker', reason: 'stop-unverified' }]);
+    expect(lifecycle.failureTraceIds).toEqual([traceId]);
+  });
 });
 
 describe('capability supervisor shutdown', () => {

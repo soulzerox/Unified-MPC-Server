@@ -481,7 +481,9 @@ export class CapabilitySupervisor {
 
     record.stopUnverified = true;
     record.lastFailure = 'stop-unverified';
-    const boundedTraceId = traceId !== undefined && isTraceId(traceId) ? traceId : undefined;
+    const boundedTraceId = traceId !== undefined && isTraceId(traceId)
+      ? traceId
+      : record.attemptTraceId;
     this.lifecycle.fail(manifest.id, 'stop-unverified', boundedTraceId === undefined ? undefined : { traceId: boundedTraceId });
     return err(appError('PROCESS_TIMEOUT', `capability ${manifest.id} stop could not be verified inside ${manifest.shutdownTimeoutMs}ms`, true, { reason: 'stop_unverified' }));
   }

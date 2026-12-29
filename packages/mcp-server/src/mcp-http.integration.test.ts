@@ -1110,6 +1110,13 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       .toEqual({ traceId: 'trace-123', traceParent: '00-trace-123-span-456-01' });
   });
 
+  it('drops a mismatched parsed traceparent when an explicit trace id is valid', () => {
+    const traceId = 'a'.repeat(32);
+    const mismatchedTraceParent = `00-${'b'.repeat(32)}-${'c'.repeat(16)}-01`;
+    expect(readTraceContext({ metadata: { trace_id: traceId, traceparent: mismatchedTraceParent } }))
+      .toEqual({ traceId });
+  });
+
   it('falls back to later trace metadata when an earlier candidate is dropped', () => {
     const traceId = 'a'.repeat(32);
     const traceParent = `00-${traceId}-${'b'.repeat(16)}-01`;

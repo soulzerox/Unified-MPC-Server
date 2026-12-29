@@ -1142,6 +1142,18 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     })).toEqual({ traceId });
   });
 
+  it('prefers a later valid explicit trace id over an earlier malformed candidate', () => {
+    const traceId = 'a'.repeat(32);
+    expect(readTraceContext({
+      trace_id: 'not-a-trace-id',
+      metadata: { traceId },
+    })).toEqual({ traceId });
+    expect(readTraceContext({
+      trace_id: 'trace-123',
+      metadata: { traceId: 'still-malformed' },
+    })).toEqual({ traceId: 'trace-123' });
+  });
+
   it('falls back to later trace metadata when an earlier candidate is dropped', () => {
     const traceId = 'a'.repeat(32);
     const traceParent = `00-${traceId}-${'b'.repeat(16)}-01`;

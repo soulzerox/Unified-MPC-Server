@@ -578,7 +578,7 @@ export function readTraceContext(input: unknown): TraceContext {
   });
   const firstParsedTraceParent = parsedTraceParents[0]?.parsed;
   const firstBoundedTraceParent = boundedTraceParents[0];
-  const explicitTraceId = firstBounded([
+  const explicitTraceIds = [
     input.trace_id,
     input.traceId,
     metadata?.trace_id,
@@ -587,11 +587,14 @@ export function readTraceContext(input: unknown): TraceContext {
     requestMeta?.traceId,
     rpcMeta?.trace_id,
     rpcMeta?.traceId,
-  ], (value) => boundedTraceValue(value));
+  ].map((value) => boundedTraceValue(value))
+    .filter((value): value is string => value !== undefined);
+  const explicitTraceId = explicitTraceIds.find((value) => isTraceId(value)) ?? explicitTraceIds[0];
   // W3C traceparent carries the trace id; keep server handlers correlated when a
   // caller supplies only MCP `_meta.traceparent` (SEP-414). A malformed explicit
-  // trace id must not shadow a valid traceparent id, and a malformed or
-  // mismatched earlier traceparent candidate must not shadow a coherent later one.
+  // trace id must not shadow a valid traceparent or later valid explicit id, and
+  // a malformed or mismatched earlier traceparent candidate must not shadow a
+  // coherent later one.
   const traceId = explicitTraceId !== undefined && (isTraceId(explicitTraceId) || firstParsedTraceParent === undefined)
     ? explicitTraceId
     : firstParsedTraceParent?.traceId;

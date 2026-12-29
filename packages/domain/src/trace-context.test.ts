@@ -495,4 +495,48 @@ describe('TraceContext (#136 phase 1)', () => {
     });
     expect(clean).toEqual({ 'goal.id': 'kept' });
   });
+
+  it('drops percent-encoded control-bearing, padded and whitespace-only attribute keys', () => {
+    const clean = sanitizeTraceAttributes({
+      '%00goal': 'nul',
+      'goal%00': 'trailing nul',
+      '%1Fgoal': 'unit separator',
+      'goal%7F': 'delete',
+      'goal%C2%85': 'nel',
+      '%20goal.id': 'encoded leading space',
+      'goal.id%20': 'encoded trailing space',
+      'goal%09': 'encoded tab',
+      '%E3%80%80goal.id': 'encoded ideographic space',
+      '%20': 'encoded space',
+      '%09': 'encoded tab only',
+      '%E3%80%80': 'encoded ideographic space only',
+      '%74enant': 'decoded tenant',
+      'goal%2Eid': 'decoded dot',
+      'goal%20id': 'encoded interior space',
+    });
+    expect(clean).toEqual({
+      '%74enant': 'decoded tenant',
+      'goal%2Eid': 'decoded dot',
+      'goal%20id': 'encoded interior space',
+    });
+    for (const key of [
+      '%00goal',
+      'goal%00',
+      '%1Fgoal',
+      'goal%7F',
+      'goal%C2%85',
+      '%20goal.id',
+      'goal.id%20',
+      'goal%09',
+      '%E3%80%80goal.id',
+      '%20',
+      '%09',
+      '%E3%80%80',
+    ]) {
+      expect(isAllowedTraceAttributeKey(key)).toBe(false);
+    }
+    expect(isAllowedTraceAttributeKey('%74enant')).toBe(true);
+    expect(isAllowedTraceAttributeKey('goal%2Eid')).toBe(true);
+    expect(isAllowedTraceAttributeKey('goal%20id')).toBe(true);
+  });
 });

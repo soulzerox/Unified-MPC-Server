@@ -368,9 +368,10 @@ export type TraceAttributeValue = string | number | boolean;
  * dropped before they can reach a plain-object assignment,
  * reserved `unified.*` identity keys are dropped even when percent-encoded
  * or NFKC-compatible so user attributes cannot forge or shadow identity refs,
- * empty, whitespace-padded or over-long keys are dropped (so a huge key
- * cannot blow the ring's memory bound and padded keys cannot bypass key
- * filters), only finite scalars survive,
+ * empty, whitespace-padded (including percent/NFKC-decoded padding and
+ * control characters) or over-long keys are dropped (so a huge key cannot
+ * blow the ring's memory bound and padded keys cannot bypass key filters),
+ * only finite scalars survive,
  * strings are truncated, and at most `MAX_TRACE_ATTRIBUTES` entries (in
  * sorted-key order, so the result is deterministic) are kept. Non-record
  * inputs (arrays, primitives, null) are rejected instead of being coerced
@@ -414,7 +415,12 @@ export function isAllowedTraceAttributeKey(key: string): boolean {
     || containsControlCharacters(key)
     || containsUnpairedSurrogate(key)) return false;
   const decodedKey = normalizePercentEncodedKey(key);
-  if (decodedKey.trim().toLowerCase().startsWith('unified.')) return false;
+  const trimmedDecoded = decodedKey.trim();
+  if (trimmedDecoded.length === 0
+    || trimmedDecoded !== decodedKey
+    || containsControlCharacters(decodedKey)
+    || containsUnpairedSurrogate(decodedKey)) return false;
+  if (trimmedDecoded.toLowerCase().startsWith('unified.')) return false;
   const normalizedKey = decodedKey.toLowerCase().replace(/[^a-z0-9]/g, '');
   if (PROTOTYPE_ATTRIBUTE_KEY_NAMES.has(normalizedKey)) return false;
   if (SECRET_KEY_PATTERN.test(normalizedKey) && !SECRET_KEY_ALLOWLIST.has(normalizedKey)) return false;

@@ -1098,6 +1098,12 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       fallbackSessionId: 'endpoint-a',
     });
     expect(partial.baggage).toBe('a=1');
+
+    const partialValue = createHttpRequestScope({
+      request: new Request('http://127.0.0.1/mcp', { headers: { baggage: `a=1,b=${'v'.repeat(2000)}` } }),
+      fallbackSessionId: 'endpoint-a',
+    });
+    expect(partialValue.baggage).toBe('a=1');
   });
 
   it('uses a valid traceparent trace id when an explicit trace id is malformed', () => {

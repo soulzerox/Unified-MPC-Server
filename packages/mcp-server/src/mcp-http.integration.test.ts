@@ -1173,6 +1173,39 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     expect(JSON.stringify(line)).not.toContain('direct-baggage-secret');
   });
 
+  it('redacts secret-like traceId and traceParent in durable activity log lines', async () => {
+    const events: ActivitySinkEvent[] = [];
+    const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
+    const callId = await tracker.begin('tool_batch', {
+      metadata: {
+        trace_id: 'api_key=trace-id-secret',
+        traceparent: 'note=api_key=trace-parent-secret',
+      },
+    });
+    await tracker.end(callId, 'SUCCESS', 1);
+
+    const line = JSON.parse(formatActivityLogLine(events[0]!)) as Record<string, unknown>;
+    expect(line.traceId).toBe('api_key=[REDACTED]');
+    expect(line.traceParent).toBe('note=api_key=[REDACTED]');
+    expect(JSON.stringify(line)).not.toContain('trace-id-secret');
+    expect(JSON.stringify(line)).not.toContain('trace-parent-secret');
+
+    const validTraceId = 'a'.repeat(32);
+    const validTraceParent = `00-${validTraceId}-${'b'.repeat(16)}-01`;
+    const validLine = JSON.parse(formatActivityLogLine({
+      callId: 'valid-trace',
+      toolName: 'read_file',
+      phase: 'started',
+      resultCode: 'STARTED',
+      durationMs: 0,
+      timestamp: '2026-01-01T00:00:00.000Z',
+      traceId: validTraceId,
+      traceParent: validTraceParent,
+    })) as Record<string, unknown>;
+    expect(validLine.traceId).toBe(validTraceId);
+    expect(validLine.traceParent).toBe(validTraceParent);
+  });
+
   it('drops trace metadata containing unpaired UTF-16 surrogates', () => {
     const requestWithHeader = (name: string, value: string): Request => ({
       headers: { get: (key: string): string | null => (key.toLowerCase() === name ? value : null) },

@@ -50,8 +50,8 @@ export function formatActivityLogLine(event: ActivitySinkEvent): string {
     ...(event.targetSummary === undefined ? {} : { targetSummary: redactor.redactText(event.targetSummary) }),
     targetDetail: decodeActivityTargetReference(event.targetDetail, event.targetSummary),
     ...(event.resultMessage === undefined ? {} : { resultMessage: redactor.redactText(event.resultMessage) }),
-    ...(event.traceId === undefined ? {} : { traceId: event.traceId }),
-    ...(event.traceParent === undefined ? {} : { traceParent: event.traceParent }),
+    ...(event.traceId === undefined ? {} : { traceId: redactor.redactText(event.traceId) }),
+    ...(event.traceParent === undefined ? {} : { traceParent: redactor.redactText(event.traceParent) }),
     ...(event.traceState === undefined ? {} : { traceState: redactor.redactText(event.traceState) }),
     ...(event.baggage === undefined ? {} : { baggage: redactor.redactText(event.baggage) }),
   })}\n`;

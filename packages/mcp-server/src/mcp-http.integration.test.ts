@@ -1115,6 +1115,10 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       },
     })).toEqual({ traceId, traceParent, traceState: 'vendor=ok', baggage: 'tenant=acme' });
     expect(readTraceContext({
+      trace_id: '   ',
+      metadata: { trace_id: 'trace-123' },
+    })).toEqual({ traceId: 'trace-123' });
+    expect(readTraceContext({
       metadata: { tracestate: '  ' },
       _meta: { tracestate: 'request=ok', baggage: 7 },
       mcpReq: { _meta: { baggage: 'tenant=acme' } },

@@ -206,7 +206,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           && parsedRequestTraceParent !== undefined
           && parsedRequestTraceParent.traceId === traceId
           ? rawRequestTraceParent
-          : rawRequestTraceParent === undefined ? rawSdkTraceParent : undefined;
+          : rawRequestTraceParent === undefined && parsedSdkTraceParent === undefined ? rawSdkTraceParent : undefined;
       const traceContext = {
         ...sdkTrace,
         ...(requestScope?.sessionId === undefined ? {} : { sessionId: requestScope.sessionId }),

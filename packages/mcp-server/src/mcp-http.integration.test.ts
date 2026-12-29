@@ -1344,6 +1344,65 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     expect(JSON.stringify(events)).not.toContain(malformed);
   });
 
+  it('prefers coherent request-scope trace fields over a malformed client traceparent', async () => {
+    const workspaceId = '11111111-1111-4111-8111-111111111111';
+    const traceId = 'a'.repeat(32);
+    const requestTraceParent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    const malformedClientTraceParent = 'not-a-traceparent';
+    const events: ActivitySinkEvent[] = [];
+    const server = createMcpServer({
+      services: {
+        thaiRag: {
+          async call(): Promise<ReturnType<typeof ok>> {
+            return ok({ indexed: true });
+          },
+        },
+      } as unknown as McpApplicationServices,
+      actor: { clientId: 'client-1', clientName: 'test' },
+      requestScope: {
+        sessionId: 'session-a',
+        transport: 'stdio',
+        traceId,
+        traceParent: requestTraceParent,
+      },
+      activity: { async record(event): Promise<void> { events.push(event); } },
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: '/tmp/project-directory' }),
+      approvalExecutionPort: {
+        async executeApproved(): Promise<{ readonly ok: true }> { return { ok: true }; },
+      } satisfies ApprovalExecutionPort,
+      resourceAdmissionController: new ResourceAdmissionController({
+        globalCost: 8,
+        workspaceCost: 8,
+        sessionCost: 8,
+        maxOperations: 1,
+        resourceClassCost: { rag_indexing: 8 },
+      }),
+      ragIndexAdmissionCost: 8,
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'trace-parent-test-client', version: '1.0.0' });
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const response = await client.callTool({
+        name: 'rag_code_index',
+        arguments: { workspaceId, background: false, userConfirmed: true },
+        _meta: { traceparent: malformedClientTraceParent },
+      });
+      expect(response.isError).not.toBe(true);
+    } finally {
+      await client.close().catch(() => undefined);
+      await server.close().catch(() => undefined);
+    }
+
+    expect(events).toHaveLength(2);
+    for (const event of events) {
+      expect(event.traceId).toBe(traceId);
+      expect(event.traceParent).toBe(requestTraceParent);
+    }
+    expect(JSON.stringify(events)).not.toContain(malformedClientTraceParent);
+  });
+
   it('bounds and sanitizes activity workspace ids', async () => {
     const events: ActivitySinkEvent[] = [];
     const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });

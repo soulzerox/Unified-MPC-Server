@@ -1,6 +1,6 @@
 import { McpServer, type CallToolResult, type RegisteredTool } from '@modelcontextprotocol/server';
 import type { DiagnosticLogger, FileActor } from '@unified-mpc/application';
-import { isTraceId, type TraceProjection } from '@unified-mpc/domain';
+import { isTraceId, parseTraceparent, type TraceProjection } from '@unified-mpc/domain';
 import type { PermissionProfile } from '@unified-mpc/permissions';
 import { APP_NAME, APP_VERSION, DEFAULT_PONYTAIL_MODE, parsePonytailMode, type DestructiveAutoApprovalPolicy, type PonytailMode, type ToolAvailabilitySnapshot } from '@unified-mpc/shared';
 import { readTraceContext, type ActivitySink, type ActivityTracker } from './activity-tracker.js';
@@ -190,16 +190,28 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     }, async (input: unknown, context): Promise<CallToolResult> => {
       const dispatchContext = context as ProgressNotifyContext & RunBudgetContext;
       runBudgetGuard.begin(dispatchContext);
-      const { traceId: rawSdkTraceId, ...sdkTrace } = readTraceContext(context);
+      const { traceId: rawSdkTraceId, traceParent: rawSdkTraceParent, ...sdkTrace } = readTraceContext(context);
       const requestScope = options.requestScope;
       const traceId = isTraceId(rawSdkTraceId)
         ? rawSdkTraceId
         : isTraceId(requestScope?.traceId) ? requestScope.traceId : undefined;
+      const parsedSdkTraceParent = rawSdkTraceParent === undefined ? undefined : parseTraceparent(rawSdkTraceParent);
+      const rawRequestTraceParent = requestScope?.traceParent;
+      const parsedRequestTraceParent = rawRequestTraceParent === undefined ? undefined : parseTraceparent(rawRequestTraceParent);
+      const traceParent = rawSdkTraceParent !== undefined
+        && parsedSdkTraceParent !== undefined
+        && parsedSdkTraceParent.traceId === traceId
+        ? rawSdkTraceParent
+        : rawRequestTraceParent !== undefined
+          && parsedRequestTraceParent !== undefined
+          && parsedRequestTraceParent.traceId === traceId
+          ? rawRequestTraceParent
+          : rawRequestTraceParent === undefined ? rawSdkTraceParent : undefined;
       const traceContext = {
         ...sdkTrace,
         ...(requestScope?.sessionId === undefined ? {} : { sessionId: requestScope.sessionId }),
         ...(traceId === undefined ? {} : { traceId }),
-        ...(sdkTrace.traceParent !== undefined || requestScope?.traceParent === undefined ? {} : { traceParent: requestScope.traceParent }),
+        ...(traceParent === undefined ? {} : { traceParent }),
         ...(sdkTrace.traceState !== undefined || requestScope?.traceState === undefined ? {} : { traceState: requestScope.traceState }),
         ...(sdkTrace.baggage !== undefined || requestScope?.baggage === undefined ? {} : { baggage: requestScope.baggage }),
       };

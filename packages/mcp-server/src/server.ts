@@ -207,13 +207,14 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           && parsedRequestTraceParent.traceId === traceId
           ? rawRequestTraceParent
           : rawRequestTraceParent === undefined && parsedSdkTraceParent === undefined ? rawSdkTraceParent : undefined;
+      const requestTraceCoherent = requestScope?.traceId === undefined || requestScope.traceId === traceId;
       const traceContext = {
         ...sdkTrace,
         ...(requestScope?.sessionId === undefined ? {} : { sessionId: requestScope.sessionId }),
         ...(traceId === undefined ? {} : { traceId }),
         ...(traceParent === undefined ? {} : { traceParent }),
-        ...(sdkTrace.traceState !== undefined || requestScope?.traceState === undefined ? {} : { traceState: requestScope.traceState }),
-        ...(sdkTrace.baggage !== undefined || requestScope?.baggage === undefined ? {} : { baggage: requestScope.baggage }),
+        ...(sdkTrace.traceState !== undefined || !requestTraceCoherent || requestScope?.traceState === undefined ? {} : { traceState: requestScope.traceState }),
+        ...(sdkTrace.baggage !== undefined || !requestTraceCoherent || requestScope?.baggage === undefined ? {} : { baggage: requestScope.baggage }),
       };
       const result = await withProgressHeartbeat(dispatchContext, tool.name, async () => (
         // The MCP SDK exposes the request signal on `mcpReq`; without forwarding it a

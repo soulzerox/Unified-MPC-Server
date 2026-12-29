@@ -364,6 +364,8 @@ export type TraceAttributeValue = string | number | boolean;
  * `contentPresent`, `sourceState`, `context` and `resource` survive),
  * prototype-polluting keys (`__proto__`, `constructor`, `prototype`) are
  * dropped before they can reach a plain-object assignment,
+ * reserved `unified.*` identity keys are dropped even when percent-encoded
+ * or NFKC-compatible so user attributes cannot forge or shadow identity refs,
  * empty, whitespace-padded or over-long keys are dropped (so a huge key
  * cannot blow the ring's memory bound and padded keys cannot bypass key
  * filters), only finite scalars survive,
@@ -386,6 +388,7 @@ export function sanitizeTraceAttributes(
       || containsControlCharacters(key)
       || containsUnpairedSurrogate(key)) continue;
     const decodedKey = normalizePercentEncodedKey(key);
+    if (decodedKey.toLowerCase().startsWith('unified.')) continue;
     const normalizedKey = decodedKey.toLowerCase().replace(/[^a-z0-9]/g, '');
     if (PROTOTYPE_ATTRIBUTE_KEY_NAMES.has(normalizedKey)) continue;
     if (SECRET_KEY_PATTERN.test(normalizedKey) && !SECRET_KEY_ALLOWLIST.has(normalizedKey)) continue;

@@ -1099,6 +1099,28 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       .toEqual({ traceId: 'trace-123', traceParent: '00-trace-123-span-456-01' });
   });
 
+  it('falls back to later trace metadata when an earlier candidate is dropped', () => {
+    const traceId = 'a'.repeat(32);
+    const traceParent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    expect(readTraceContext({
+      traceparent: 'bad\u0001',
+      trace_id: '   ',
+      tracestate: 123,
+      baggage: { tenant: 'ignored' },
+      metadata: {
+        traceparent: traceParent,
+        trace_id: traceId,
+        tracestate: 'vendor=ok',
+        baggage: 'tenant=acme',
+      },
+    })).toEqual({ traceId, traceParent, traceState: 'vendor=ok', baggage: 'tenant=acme' });
+    expect(readTraceContext({
+      metadata: { tracestate: '  ' },
+      _meta: { tracestate: 'request=ok', baggage: 7 },
+      mcpReq: { _meta: { baggage: 'tenant=acme' } },
+    })).toEqual({ traceState: 'request=ok', baggage: 'tenant=acme' });
+  });
+
   it('drops trace metadata containing unpaired UTF-16 surrogates', () => {
     const requestWithHeader = (name: string, value: string): Request => ({
       headers: { get: (key: string): string | null => (key.toLowerCase() === name ? value : null) },

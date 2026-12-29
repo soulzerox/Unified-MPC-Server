@@ -570,7 +570,7 @@ export function traceMetadataForContext(trace: McpToolExecutionContext['traceCon
   const traceparent = boundedTraceparent(trace.traceParent);
   if (traceparent !== undefined) {
     const parsed = parseTraceparent(traceparent);
-    if (parsed !== undefined && (trace.traceId === undefined || trace.traceId === parsed.traceId)) {
+    if (parsed !== undefined && (trace.traceId === undefined || !isTraceId(trace.traceId) || trace.traceId === parsed.traceId)) {
       return { traceparent };
     }
   }

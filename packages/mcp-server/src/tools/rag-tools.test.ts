@@ -120,6 +120,7 @@ describe('native RAG tool trace propagation', () => {
     expect(traces.every((trace) => trace?.traceparent === traceparent)).toBe(true);
 
     expect(traceMetadataForContext({ traceParent: '00-invalid' })).toBeUndefined();
+    expect(traceMetadataForContext({ traceId: 'not-a-trace-id', traceParent: traceparent })?.traceparent).toBe(traceparent);
     const fallback = traceMetadataForContext({ traceId });
     expect(parseTraceparent(fallback?.traceparent ?? '')?.traceId).toBe(traceId);
     for (const badTraceparent of [

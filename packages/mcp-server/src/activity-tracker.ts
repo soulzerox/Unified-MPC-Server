@@ -195,7 +195,7 @@ export class ActivityTracker {
     const describedTarget = describeToolTarget(toolName, input);
     const targetSummary = describedTarget.summary;
     const targetDetail = activityTargetReference(callId, describedTarget.detail, targetSummary);
-    const trace = traceContext ?? readTraceContext(input);
+    const trace = traceContext === undefined ? readTraceContext(input) : boundedTraceContext(traceContext);
     const entry: InFlightToolCall = {
       callId,
       toolName,
@@ -520,6 +520,21 @@ export function summarizeStructuredResultTarget(value: unknown): string | undefi
   if (command !== undefined) return command;
   const nestedCommand = isRecord(value.command) ? commandSummary('result', value.command) : undefined;
   return nestedCommand;
+}
+
+function boundedTraceContext(trace: TraceContext): TraceContext {
+  const sessionId = boundedTraceValue(trace.sessionId);
+  const traceId = boundedTraceValue(trace.traceId);
+  const traceParent = boundedTraceparentField(trace.traceParent);
+  const traceState = boundedTraceValue(trace.traceState, 512);
+  const baggage = typeof trace.baggage === 'string' ? boundedBaggageHeader(trace.baggage) : undefined;
+  return {
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(traceId === undefined ? {} : { traceId }),
+    ...(traceParent === undefined ? {} : { traceParent }),
+    ...(traceState === undefined ? {} : { traceState }),
+    ...(baggage === undefined ? {} : { baggage }),
+  };
 }
 
 export function readTraceContext(input: unknown): TraceContext {

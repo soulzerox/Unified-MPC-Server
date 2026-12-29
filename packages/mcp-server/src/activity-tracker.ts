@@ -586,9 +586,7 @@ export function readTraceContext(input: unknown): TraceContext {
     ? explicitTraceId
     : firstParsedTraceParent?.traceId;
   const coherentTraceParent = parsedTraceParents.find(({ parsed }) => parsed.traceId === traceId)?.value
-    ?? (firstBoundedTraceParent !== undefined && parseTraceparent(firstBoundedTraceParent) === undefined
-      ? firstBoundedTraceParent
-      : undefined);
+    ?? (parsedTraceParents.length === 0 ? firstBoundedTraceParent : undefined);
   const traceState = firstBounded([
     input.tracestate,
     input.traceState,

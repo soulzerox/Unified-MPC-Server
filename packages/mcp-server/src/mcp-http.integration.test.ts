@@ -1129,6 +1129,11 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       traceparent: `00-${'c'.repeat(32)}-${'d'.repeat(16)}-01`,
       metadata: { traceparent: traceParent },
     })).toEqual({ traceId, traceParent });
+    expect(readTraceContext({
+      trace_id: traceId,
+      traceparent: 'not-a-traceparent',
+      metadata: { traceparent: `00-${'c'.repeat(32)}-${'d'.repeat(16)}-01` },
+    })).toEqual({ traceId });
   });
 
   it('falls back to later trace metadata when an earlier candidate is dropped', () => {

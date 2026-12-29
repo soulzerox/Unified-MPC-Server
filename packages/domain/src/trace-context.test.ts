@@ -5,6 +5,7 @@ import {
   createTraceId,
   createTraceSpanId,
   deriveChildTraceContext,
+  isAllowedTraceAttributeKey,
   sanitizeTraceAttributes,
   truncateTraceString,
   validateTraceContext,
@@ -434,6 +435,29 @@ describe('TraceContext (#136 phase 1)', () => {
       'my.unified.note': 'keep',
     });
     expect(clean).toEqual({ unifiedness: 'keep', 'my.unified.note': 'keep' });
+  });
+
+  it('exposes one shared trace attribute key policy for validation boundaries', () => {
+    expect(isAllowedTraceAttributeKey('goal.id')).toBe(true);
+    expect(isAllowedTraceAttributeKey('unifiedness')).toBe(true);
+    expect(isAllowedTraceAttributeKey('my.unified.note')).toBe(true);
+    for (const key of [
+      '',
+      ' goal.id ',
+      'unified.workspace_id',
+      '%75nified.goal_id',
+      '%EF%BC%85%EF%BC%97%EF%BC%95nified.workspace_id',
+      '__proto__',
+      'api%5Fkey',
+      '%EF%BC%85%EF%BC%96%EF%BC%91pi_key',
+      'source%5Fcode',
+      'p.r.o.m.p.t',
+      'k'.repeat(MAX_TRACE_ATTRIBUTE_KEY_LENGTH + 1),
+      'bad\u0001key',
+      'bad\ud800key',
+    ]) {
+      expect(isAllowedTraceAttributeKey(key)).toBe(false);
+    }
   });
 
   it('drops whitespace-padded and whitespace-only attribute keys', () => {

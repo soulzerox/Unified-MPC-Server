@@ -97,6 +97,15 @@ describe('OTLP HTTP transport (#136 phase 5)', () => {
     ]);
   });
 
+  it('reports false without calling fetch when the payload has no JSON representation', async (): Promise<void> => {
+    const { fetchFn, calls } = stubFetch(async (): Promise<OtlpHttpResponseLike> => ({ ok: true, status: 200 }));
+    const transport = createOtlpHttpTransport(ENDPOINT, { fetchFn });
+    await expect(transport(undefined as never)).resolves.toBe(false);
+    await expect(transport((() => {}) as never)).resolves.toBe(false);
+    await expect(transport({ toJSON: () => undefined } as never)).resolves.toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
   it('returns false on non-2xx, fetch throw, and timeout-abort — never throws', async (): Promise<void> => {
     const serverError = stubFetch(async (): Promise<OtlpHttpResponseLike> => ({ ok: false, status: 500 }));
     await expect(createOtlpHttpTransport(ENDPOINT, { fetchFn: serverError.fetchFn })(payload())).resolves.toBe(false);

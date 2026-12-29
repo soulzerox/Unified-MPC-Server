@@ -150,12 +150,13 @@ export function createOtlpHttpTransport(
         ? async (u: string, init: OtlpFetchInit): Promise<OtlpHttpResponseLike> => globalThis.fetch(u, init)
         : undefined);
     if (fetchFn === undefined) return false;
-    let body: string;
+    let body: string | undefined;
     try {
       body = JSON.stringify(payload);
     } catch {
       return false;
     }
+    if (typeof body !== 'string') return false;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {

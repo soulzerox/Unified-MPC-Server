@@ -383,16 +383,7 @@ export function sanitizeTraceAttributes(
   const clean: Record<string, TraceAttributeValue> = {};
   for (const key of Object.keys(attributes).sort()) {
     if (Object.keys(clean).length >= MAX_TRACE_ATTRIBUTES) break;
-    if (key.length === 0 || key !== key.trim()
-      || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH
-      || containsControlCharacters(key)
-      || containsUnpairedSurrogate(key)) continue;
-    const decodedKey = normalizePercentEncodedKey(key);
-    if (decodedKey.toLowerCase().startsWith('unified.')) continue;
-    const normalizedKey = decodedKey.toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (PROTOTYPE_ATTRIBUTE_KEY_NAMES.has(normalizedKey)) continue;
-    if (SECRET_KEY_PATTERN.test(normalizedKey) && !SECRET_KEY_ALLOWLIST.has(normalizedKey)) continue;
-    if (isRawContentKey(decodedKey, normalizedKey)) continue;
+    if (!isAllowedTraceAttributeKey(key)) continue;
     const value = attributes[key];
     if (typeof value === 'string') {
       if (!containsControlCharacters(value) && !containsUnpairedSurrogate(value)) {
@@ -405,6 +396,27 @@ export function sanitizeTraceAttributes(
     }
   }
   return clean;
+}
+
+/**
+ * Validation counterpart for sanitizeTraceAttributes: true when a trace
+ * attribute key is bounded and not prototype-polluting, secret-shaped,
+ * raw-content-shaped, or in the reserved `unified.*` identity namespace.
+ * Shared trace projection/diagnostics boundaries use this to avoid a second
+ * divergent copy of the key policy.
+ */
+export function isAllowedTraceAttributeKey(key: string): boolean {
+  if (key.length === 0
+    || key !== key.trim()
+    || key.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH
+    || containsControlCharacters(key)
+    || containsUnpairedSurrogate(key)) return false;
+  const decodedKey = normalizePercentEncodedKey(key);
+  if (decodedKey.toLowerCase().startsWith('unified.')) return false;
+  const normalizedKey = decodedKey.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (PROTOTYPE_ATTRIBUTE_KEY_NAMES.has(normalizedKey)) return false;
+  if (SECRET_KEY_PATTERN.test(normalizedKey) && !SECRET_KEY_ALLOWLIST.has(normalizedKey)) return false;
+  return !isRawContentKey(decodedKey, normalizedKey);
 }
 
 // Decode only valid escape runs; malformed sequences stay literal and never throw.

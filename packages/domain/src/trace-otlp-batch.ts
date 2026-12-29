@@ -3,7 +3,6 @@ import {
   MAX_TRACE_ATTRIBUTES,
   MAX_TRACE_ATTRIBUTE_VALUE_LENGTH,
   boundTraceContextFields,
-  normalizePercentEncodedKey,
   sanitizeTraceAttributes,
   truncateTraceString,
   type TraceAttributeValue,
@@ -128,10 +127,8 @@ export function formatOtlpBatch(
     const byKey = new Map<string, OtlpAttribute>();
     let userCount = 0;
     for (const [key, value] of Object.entries(sanitizeTraceAttributes(entry.attributes === undefined ? {} : entry.attributes))) {
-      // unified.* is reserved for context identity: forged user keys drop
-      // even when the matching context field is undefined. NFKC plus
-      // percent-decoding closes compatibility and encoded-key disguises.
-      if (normalizePercentEncodedKey(key).toLowerCase().startsWith('unified.')) continue;
+      // sanitizeTraceAttributes already drops reserved unified.* identity
+      // keys (encoded or compatibility forms), so identity owns that namespace.
       if (userCount >= userBudget) break;
       byKey.set(key, { key, value: toOtlpValue(value) });
       userCount += 1;

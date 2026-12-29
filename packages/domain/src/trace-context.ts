@@ -333,7 +333,7 @@ export function deriveChildTraceContext(parent: TraceContext, overrides: ChildTr
     throw new RangeError('child executionGeneration must not regress below the parent generation');
   }
   const generation = overrides.executionGeneration ?? parent.executionGeneration;
-  return validateTraceContext({
+  return boundTraceContextFields({
     traceId: parent.traceId,
     ...(parent.projectId !== undefined ? { projectId: parent.projectId } : {}),
     ...(parent.workspaceId !== undefined ? { workspaceId: parent.workspaceId } : {}),

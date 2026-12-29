@@ -6,6 +6,7 @@ import {
 } from './trace-buffer.js';
 import {
   boundedTraceContextRef,
+  deriveChildTraceContext,
   formatTraceparent,
   MAX_TRACE_CONTEXT_FIELD_LENGTH,
   parseTraceparent,
@@ -262,6 +263,30 @@ describe('W3C traceparent (#136 trace context)', () => {
     expect(() => formatTraceparent(TRACE_ID, 1234567890123456 as never)).toThrow(TypeError);
     expect(() => formatTraceparent(TRACE_ID, PARENT_ID, 1 as never)).toThrow(TypeError);
     expect(() => formatTraceparent(TRACE_ID, PARENT_ID, 'zz')).toThrow(TypeError);
+  });
+
+  it('bounds derived child trace context refs and validates overrides', () => {
+    const parent: TraceContext = {
+      traceId: TRACE_ID,
+      spanId: PARENT_ID,
+      workspaceId: `  ${'w'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH + 10)}  `,
+      goalId: 'goal-1',
+    };
+    const child = deriveChildTraceContext(parent, {
+      spanId: PARENT_ID,
+      taskId: `  ${'t'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH + 5)}  `,
+      toolCallId: `${'c'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH - 1)}😀`,
+      capabilityId: '  cap-1  ',
+      workerId: 'w'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH + 1),
+    });
+    expect(child.workspaceId).toBe('w'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH));
+    expect(child.taskId).toBe('t'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH));
+    expect(child.toolCallId).toBe('c'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH - 1));
+    expect(child.capabilityId).toBe('cap-1');
+    expect(child.workerId).toBe('w'.repeat(MAX_TRACE_CONTEXT_FIELD_LENGTH));
+    expect(child.goalId).toBe('goal-1');
+    expect(() => deriveChildTraceContext(parent, { taskId: 'bad\u0001' })).toThrow(TypeError);
+    expect(() => deriveChildTraceContext(parent, { taskId: ' ' })).toThrow(TypeError);
   });
 
   it('sanitizes and bounds optional trace context refs', () => {

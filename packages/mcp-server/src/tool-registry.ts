@@ -1891,6 +1891,7 @@ export class ToolRegistry {
           traceContext,
           callId,
           ...(activityWorkspaceId === undefined ? {} : { workspaceId: activityWorkspaceId }),
+          ...(admittedGoalCorrelation === undefined ? {} : admittedGoalCorrelation),
           isError: response.isError === true,
           resultCode,
           durationMs: Date.now() - started,

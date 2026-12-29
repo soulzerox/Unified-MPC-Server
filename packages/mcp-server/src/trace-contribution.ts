@@ -3136,6 +3136,8 @@ export interface RecordShellAdmissionTraceOptions {
   readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
   readonly callId: string;
   readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
   readonly isError: boolean;
   readonly resultCode: string;
   readonly durationMs: number;
@@ -3146,8 +3148,12 @@ export function recordShellAdmissionTrace(options: RecordShellAdmissionTraceOpti
   if (options.toolName !== 'shell' || !isRecord(options.result)) return;
   const admission = isRecord(options.result.admission) ? options.result.admission : undefined;
   if (admission === undefined) return;
-  const context = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
-  if (context === undefined) return;
+  const baseContext = observationTraceContext(options.traceContext, options.callId, options.workspaceId);
+  if (baseContext === undefined) return;
+  const context: TraceContext = {
+    ...baseContext,
+    ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
+  };
   const attributes: Record<string, TraceAttributeValue> = {
     'shell.observation': 'heavy_admission',
     'shell.tool': options.toolName,

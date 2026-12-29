@@ -369,8 +369,9 @@ export type TraceAttributeValue = string | number | boolean;
  * reserved `unified.*` identity keys are dropped even when percent-encoded
  * or NFKC-compatible so user attributes cannot forge or shadow identity refs,
  * empty, whitespace-padded (including percent/NFKC-decoded padding and
- * control characters) or over-long keys are dropped (so a huge key cannot
- * blow the ring's memory bound and padded keys cannot bypass key filters),
+ * control characters) or over-long keys (including after percent/NFKC
+ * normalization) are dropped (so a huge key cannot blow the ring's memory
+ * bound and padded keys cannot bypass key filters),
  * only finite scalars survive,
  * strings are truncated, and at most `MAX_TRACE_ATTRIBUTES` entries (in
  * sorted-key order, so the result is deterministic) are kept. Non-record
@@ -415,6 +416,7 @@ export function isAllowedTraceAttributeKey(key: string): boolean {
     || containsControlCharacters(key)
     || containsUnpairedSurrogate(key)) return false;
   const decodedKey = normalizePercentEncodedKey(key);
+  if (decodedKey.length > MAX_TRACE_ATTRIBUTE_KEY_LENGTH) return false;
   const trimmedDecoded = decodedKey.trim();
   if (trimmedDecoded.length === 0
     || trimmedDecoded !== decodedKey

@@ -1156,6 +1156,23 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     }
   });
 
+  it('redacts direct traceState and baggage passed to the activity log formatter', () => {
+    const line = JSON.parse(formatActivityLogLine({
+      callId: 'direct-secret',
+      toolName: 'read_file',
+      phase: 'started',
+      resultCode: 'STARTED',
+      durationMs: 0,
+      timestamp: '2026-01-01T00:00:00.000Z',
+      traceState: 'vendor=ok,token=direct-trace-secret',
+      baggage: 'tenant=acme,Authorization: Bearer direct-baggage-secret',
+    })) as Record<string, unknown>;
+    expect(line.traceState).toContain('vendor=ok');
+    expect(line.baggage).toContain('tenant=acme');
+    expect(JSON.stringify(line)).not.toContain('direct-trace-secret');
+    expect(JSON.stringify(line)).not.toContain('direct-baggage-secret');
+  });
+
   it('drops trace metadata containing unpaired UTF-16 surrogates', () => {
     const requestWithHeader = (name: string, value: string): Request => ({
       headers: { get: (key: string): string | null => (key.toLowerCase() === name ? value : null) },

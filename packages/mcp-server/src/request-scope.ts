@@ -126,12 +126,18 @@ export function boundedBaggageHeader(value: string | null | undefined): string |
     return `${key}=${redactSensitiveText(rawValue)}`;
   }).filter((member): member is string => member !== undefined).join(',');
   if (members.length === 0) return undefined;
-  const truncated = truncateTraceString(members, 1024).trim();
+  const rawTruncated = truncateTraceString(members, 1024);
+  const truncated = rawTruncated.trim();
+  if (rawTruncated.length === members.length) return truncated;
+  if (members[rawTruncated.length] === ',') return truncated;
   const lastComma = truncated.lastIndexOf(',');
-  if (truncated.slice(lastComma + 1).includes('=')) return truncated;
-  // Drop a partial trailing member created by truncation (including a trailing comma).
-  const complete = truncated.slice(0, Math.max(lastComma, 0));
-  return complete.length === 0 ? undefined : complete;
+  if (lastComma >= 0) {
+    // Drop a partial trailing member created by truncation (including a trailing comma).
+    const complete = truncated.slice(0, lastComma);
+    return complete.length === 0 ? undefined : complete;
+  }
+  // A single member may be truncated in place as long as key=value survives.
+  return truncated.includes('=') ? truncated : undefined;
 }
 
 export function redactSensitiveText(value: string): string {

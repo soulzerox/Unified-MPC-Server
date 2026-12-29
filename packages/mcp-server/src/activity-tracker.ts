@@ -578,6 +578,9 @@ export function readTraceContext(input: unknown): TraceContext {
   const traceId = explicitTraceId !== undefined && (isTraceId(explicitTraceId) || parsedTraceParent === undefined)
     ? explicitTraceId
     : parsedTraceParent?.traceId;
+  const coherentTraceParent = parsedTraceParent !== undefined && parsedTraceParent.traceId !== traceId
+    ? undefined
+    : traceParent;
   const traceState = firstBounded([
     input.tracestate,
     input.traceState,
@@ -594,7 +597,7 @@ export function readTraceContext(input: unknown): TraceContext {
   ], (value) => (typeof value === 'string' ? boundedBaggageHeader(value) : undefined));
   return {
     ...(traceId === undefined ? {} : { traceId }),
-    ...(traceParent === undefined ? {} : { traceParent }),
+    ...(coherentTraceParent === undefined ? {} : { traceParent: coherentTraceParent }),
     ...(traceState === undefined ? {} : { traceState }),
     ...(baggage === undefined ? {} : { baggage }),
   };

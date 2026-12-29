@@ -174,7 +174,12 @@ export function createOtlpHttpTransport(
       // Race the deadline so a transport that ignores AbortSignal still
       // cannot hold the export past its configured timeout.
       const response = await Promise.race([request, deadline]);
-      return response !== null && typeof response === 'object' && response.ok === true;
+      return response !== null
+        && typeof response === 'object'
+        && response.ok === true
+        && Number.isSafeInteger(response.status)
+        && response.status >= 200
+        && response.status < 300;
     } catch {
       return false;
     } finally {

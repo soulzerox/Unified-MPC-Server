@@ -129,6 +129,21 @@ describe('OTLP HTTP transport (#136 phase 5)', () => {
     expect(ignoresSignal.calls[0]!.init.signal.aborted).toBe(true);
   });
 
+  it('requires a consistent 2xx status from response-like objects', async (): Promise<void> => {
+    for (const badResponse of [
+      { ok: true, status: 199 },
+      { ok: true, status: 300 },
+      { ok: true, status: 500 },
+      { ok: true, status: Number.NaN },
+      { ok: true, status: 200.5 },
+      { ok: true, status: '200' },
+      { ok: false, status: 200 },
+    ]) {
+      const { fetchFn } = stubFetch(async (): Promise<OtlpHttpResponseLike> => badResponse as never);
+      await expect(createOtlpHttpTransport(ENDPOINT, { fetchFn })(payload())).resolves.toBe(false);
+    }
+  });
+
   it('sends caller headers but refuses a caller Content-Type override', async (): Promise<void> => {
     const { fetchFn, calls } = stubFetch(async (): Promise<OtlpHttpResponseLike> => ({ ok: true, status: 200 }));
     const transport = createOtlpHttpTransport(ENDPOINT, {

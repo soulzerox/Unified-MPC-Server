@@ -983,6 +983,8 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       ['foo%3Dapi_key%3Dsegment-secret', 'segment-secret'],
       ['{"api_key%3D":"quoted-key-secret"}', 'quoted-key-secret'],
       ['{"api_key%253D":"nested-quoted-key-secret"}', 'nested-quoted-key-secret'],
+      ['api/key=slash-separator-secret', 'slash-separator-secret'],
+      ['note=api key%3Dencoded-space-separator-secret', 'encoded-space-separator-secret'],
     ] as const) {
       const output = redactSensitiveText(input);
       expect(output).not.toContain(secret);
@@ -990,6 +992,14 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       expect(redactSensitiveText(output)).toBe(output);
     }
     expect(redactSensitiveText('author%3Dalice')).toBe('author%3Dalice');
+    expect(redactSensitiveText('{"api key%3D":"quoted-space-secret"}')).toBe('{"api key%3D":"[redacted]"}');
+    expect(redactSensitiveText('{"api/key%3D":"quoted-slash-secret"}')).toBe('{"api/key%3D":"[redacted]"}');
+    expect(redactSensitiveText('{"api key%253D":"nested-quoted-space-secret"}')).toBe('{"api key%253D":"[redacted]"}');
+    const baggageRequest = new Request('http://127.0.0.1/mcp', {
+      headers: { baggage: 'tenant=acme,note=api/key=baggage-slash-secret' },
+    });
+    expect(createHttpRequestScope({ request: baggageRequest, fallbackSessionId: 'endpoint-a' }).baggage)
+      .toBe('tenant=acme,note=api/key=[redacted]');
     const hostile = ` ${'a%a'.repeat(40_000)}`;
     const startedAt = performance.now();
     expect(redactSensitiveText(hostile)).toBe(hostile);

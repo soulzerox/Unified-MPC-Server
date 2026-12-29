@@ -151,18 +151,11 @@ function redactPercentEncodedKeyValues(value: string): string {
     const key = match[0];
     const keyStart = match.index;
     const keyEnd = keyStart + key.length;
-    if (keyStart < cursor || !/%[0-9a-f]{2}/i.test(key) || !isSensitiveKey(key)) continue;
-    const openingQuote = keyStart > 0 && (value[keyStart - 1] === '"' || value[keyStart - 1] === "'")
-      ? value[keyStart - 1]
-      : '';
-    let afterKey = keyEnd;
-    if (openingQuote !== '' && value[afterKey] === openingQuote) afterKey += 1;
-    let separatorCursor = afterKey;
-    while (separatorCursor < value.length && /\s/.test(value[separatorCursor]!)) separatorCursor += 1;
-    if (value[separatorCursor] !== ':' && value[separatorCursor] !== '=') continue;
-    let valueStart = separatorCursor + 1;
-    while (valueStart < value.length && /\s/.test(value[valueStart]!)) valueStart += 1;
-    if (valueStart >= value.length) continue;
+    if (keyStart < cursor || !/%[0-9a-f]{2}/i.test(key)) continue;
+    const openingChar = keyStart > 0 ? value[keyStart - 1] : undefined;
+    const openingQuote = openingChar === '"' || openingChar === "'" ? openingChar : '';
+    const valueStart = inlineCredentialValueStart(value, key, keyStart, keyEnd, openingQuote);
+    if (valueStart === undefined) continue;
     let valueEnd: number;
     let replacement: string;
     if (value[valueStart] === '"' || value[valueStart] === "'") {
@@ -199,6 +192,41 @@ function redactPercentEncodedKeyValues(value: string): string {
     changed = true;
   }
   return changed ? result + value.slice(cursor) : value;
+}
+
+function inlineCredentialValueStart(
+  value: string,
+  key: string,
+  keyStart: number,
+  keyEnd: number,
+  openingQuote: string,
+): number | undefined {
+  let segmentStart = 0;
+  for (const separator of key.matchAll(/%(?:25)*(?:3[aAdD])/gi)) {
+    const segment = key.slice(segmentStart, separator.index);
+    segmentStart = separator.index + separator[0].length;
+    if (segment.length === 0 || !isSensitiveKey(segment)) continue;
+    const afterSeparator = skipInlineWhitespace(value, keyStart + segmentStart);
+    if (openingQuote !== '' && value[afterSeparator] === openingQuote) {
+      const separatorCursor = skipInlineWhitespace(value, afterSeparator + 1);
+      if (value[separatorCursor] !== ':' && value[separatorCursor] !== '=') continue;
+      const valueStart = skipInlineWhitespace(value, separatorCursor + 1);
+      return valueStart < value.length ? valueStart : undefined;
+    }
+    return afterSeparator < value.length ? afterSeparator : undefined;
+  }
+  if (!isSensitiveKey(key)) return undefined;
+  let afterKey = keyEnd;
+  if (openingQuote !== '' && value[afterKey] === openingQuote) afterKey += 1;
+  const separatorCursor = skipInlineWhitespace(value, afterKey);
+  if (value[separatorCursor] !== ':' && value[separatorCursor] !== '=') return undefined;
+  const valueStart = skipInlineWhitespace(value, separatorCursor + 1);
+  return valueStart < value.length ? valueStart : undefined;
+}
+
+function skipInlineWhitespace(value: string, index: number): number {
+  while (index < value.length && /\s/.test(value[index]!)) index += 1;
+  return index;
 }
 
 export function isSensitiveKey(key: string): boolean {

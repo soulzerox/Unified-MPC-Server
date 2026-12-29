@@ -1117,6 +1117,20 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       .toEqual({ traceId });
   });
 
+  it('prefers a coherent parsed traceparent over malformed or mismatched earlier candidates', () => {
+    const traceId = 'a'.repeat(32);
+    const traceParent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    expect(readTraceContext({
+      traceparent: 'not-a-traceparent',
+      metadata: { traceparent: traceParent },
+    })).toEqual({ traceId, traceParent });
+    expect(readTraceContext({
+      trace_id: traceId,
+      traceparent: `00-${'c'.repeat(32)}-${'d'.repeat(16)}-01`,
+      metadata: { traceparent: traceParent },
+    })).toEqual({ traceId, traceParent });
+  });
+
   it('falls back to later trace metadata when an earlier candidate is dropped', () => {
     const traceId = 'a'.repeat(32);
     const traceParent = `00-${traceId}-${'b'.repeat(16)}-01`;

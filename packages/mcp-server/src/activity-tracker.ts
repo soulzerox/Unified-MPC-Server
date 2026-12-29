@@ -553,14 +553,21 @@ export function readTraceContext(input: unknown): TraceContext {
   const metadata = isRecord(input.metadata) ? input.metadata : undefined;
   const requestMeta = isRecord(input._meta) ? input._meta : undefined;
   const rpcMeta = isRecord(input.mcpReq) && isRecord(input.mcpReq._meta) ? input.mcpReq._meta : undefined;
-  const traceParent = firstBounded([
+  const boundedTraceParents = [
     input.traceparent,
     input.traceParent,
     metadata?.traceparent,
     metadata?.traceParent,
     requestMeta?.traceparent,
     rpcMeta?.traceparent,
-  ], boundedTraceparentField);
+  ].map((value) => boundedTraceparentField(value))
+    .filter((value): value is string => value !== undefined);
+  const parsedTraceParents = boundedTraceParents.flatMap((value) => {
+    const parsed = parseTraceparent(value);
+    return parsed === undefined ? [] : [{ value, parsed }];
+  });
+  const firstParsedTraceParent = parsedTraceParents[0]?.parsed;
+  const firstBoundedTraceParent = boundedTraceParents[0];
   const explicitTraceId = firstBounded([
     input.trace_id,
     input.traceId,
@@ -573,14 +580,15 @@ export function readTraceContext(input: unknown): TraceContext {
   ], (value) => boundedTraceValue(value));
   // W3C traceparent carries the trace id; keep server handlers correlated when a
   // caller supplies only MCP `_meta.traceparent` (SEP-414). A malformed explicit
-  // trace id must not shadow a valid traceparent id.
-  const parsedTraceParent = traceParent === undefined ? undefined : parseTraceparent(traceParent);
-  const traceId = explicitTraceId !== undefined && (isTraceId(explicitTraceId) || parsedTraceParent === undefined)
+  // trace id must not shadow a valid traceparent id, and a malformed or
+  // mismatched earlier traceparent candidate must not shadow a coherent later one.
+  const traceId = explicitTraceId !== undefined && (isTraceId(explicitTraceId) || firstParsedTraceParent === undefined)
     ? explicitTraceId
-    : parsedTraceParent?.traceId;
-  const coherentTraceParent = parsedTraceParent !== undefined && parsedTraceParent.traceId !== traceId
-    ? undefined
-    : traceParent;
+    : firstParsedTraceParent?.traceId;
+  const coherentTraceParent = parsedTraceParents.find(({ parsed }) => parsed.traceId === traceId)?.value
+    ?? (firstBoundedTraceParent !== undefined && parseTraceparent(firstBoundedTraceParent) === undefined
+      ? firstBoundedTraceParent
+      : undefined);
   const traceState = firstBounded([
     input.tracestate,
     input.traceState,

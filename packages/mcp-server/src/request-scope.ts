@@ -125,7 +125,13 @@ export function boundedBaggageHeader(value: string | null | undefined): string |
     const rawValue = rest.join('=').trim();
     return `${key}=${redactSensitiveText(rawValue)}`;
   }).filter((member): member is string => member !== undefined).join(',');
-  return members.length === 0 ? undefined : truncateTraceString(members, 1024);
+  if (members.length === 0) return undefined;
+  const truncated = truncateTraceString(members, 1024).trim();
+  const lastComma = truncated.lastIndexOf(',');
+  if (truncated.slice(lastComma + 1).includes('=')) return truncated;
+  // Drop a partial trailing member created by truncation (including a trailing comma).
+  const complete = truncated.slice(0, Math.max(lastComma, 0));
+  return complete.length === 0 ? undefined : complete;
 }
 
 export function redactSensitiveText(value: string): string {

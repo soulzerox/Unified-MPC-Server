@@ -113,6 +113,10 @@ export function formatOtlpBatch(
     if (typeof entry.timestampMs !== 'number' || !Number.isFinite(entry.timestampMs) || entry.timestampMs < 0) {
       throw new RangeError('timestampMs must be a finite non-negative number');
     }
+    // Validate every entry before skip/truncation so malformed batches fail
+    // closed consistently regardless of entry order or maxSpans.
+    const nano = toUnixNano(entry.timestampMs);
+    const sanitizedAttributes = sanitizeTraceAttributes(entry.attributes === undefined ? {} : entry.attributes);
     if (context.spanId === undefined) {
       skippedCount += 1;
       continue;
@@ -121,12 +125,11 @@ export function formatOtlpBatch(
       truncatedCount += 1;
       continue;
     }
-    const nano = toUnixNano(entry.timestampMs);
     const identity = identityAttributes(context);
     const userBudget = MAX_TRACE_ATTRIBUTES - identity.length;
     const byKey = new Map<string, OtlpAttribute>();
     let userCount = 0;
-    for (const [key, value] of Object.entries(sanitizeTraceAttributes(entry.attributes === undefined ? {} : entry.attributes))) {
+    for (const [key, value] of Object.entries(sanitizedAttributes)) {
       // sanitizeTraceAttributes already drops reserved unified.* identity
       // keys (encoded or compatibility forms), so identity owns that namespace.
       if (userCount >= userBudget) break;

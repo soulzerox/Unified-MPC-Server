@@ -68,6 +68,19 @@ describe('OTLP HTTP transport (#136 phase 5)', () => {
     }
   });
 
+  it('validates timestamp range and attributes for skipped and truncated entries', () => {
+    expect(() => formatOtlpBatch([entry(), entry({ timestampMs: 1e16 })], { maxSpans: 1 }))
+      .toThrow(RangeError);
+    expect(() => formatOtlpBatch([entry(), entry({ attributes: [] as never })], { maxSpans: 1 }))
+      .toThrow(TypeError);
+    expect(() => formatOtlpBatch([
+      { context: { traceId: TRACE_ID }, timestampMs: 1e16, attributes: {} },
+    ])).toThrow(RangeError);
+    expect(() => formatOtlpBatch([
+      { context: { traceId: TRACE_ID }, timestampMs: 0, attributes: [] as never },
+    ])).toThrow(TypeError);
+  });
+
   it('drops Unicode compatibility forms of the reserved unified.* identity namespace', () => {
     const result = formatOtlpBatch([{
       context: { traceId: TRACE_ID, spanId: SPAN_ID, workspaceId: 'real-ws' },

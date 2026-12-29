@@ -1074,6 +1074,21 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     expect(withBoundarySpace.sessionId).toBe(withoutTail.sessionId);
   });
 
+  it('trims truncated baggage and drops incomplete trailing members', () => {
+    const prefix = `tenant=${'a'.repeat(1016)}`;
+    const spaced = createHttpRequestScope({
+      request: new Request('http://127.0.0.1/mcp', { headers: { baggage: `${prefix} tail` } }),
+      fallbackSessionId: 'endpoint-a',
+    });
+    expect(spaced.baggage).toBe(prefix);
+
+    const partial = createHttpRequestScope({
+      request: new Request('http://127.0.0.1/mcp', { headers: { baggage: `a=1,${'k'.repeat(1020)}=v` } }),
+      fallbackSessionId: 'endpoint-a',
+    });
+    expect(partial.baggage).toBe('a=1');
+  });
+
   it('uses a valid traceparent trace id when an explicit trace id is malformed', () => {
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const traceParent = `00-${traceId}-00f067aa0ba902b7-01`;

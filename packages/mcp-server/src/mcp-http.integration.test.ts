@@ -4,6 +4,7 @@ import { boundTraceContextFields, createTraceProjection, ok } from '@unified-mpc
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ResourceAdmissionController } from '@unified-mpc/workspace';
 import { ActivityTracker, readTraceContext, type ActivitySinkEvent } from './activity-tracker.js';
+import { formatActivityLogLine } from './activity-log-file.js';
 import { hashHarnessText } from './harness-runtime.js';
 import { createHttpRequestScope, createStdioRequestScope, redactSensitiveText } from './request-scope.js';
 import { inspectTraceProjectionEntry } from './upgrade-runtime.js';
@@ -1133,6 +1134,26 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       _meta: { tracestate: 'request=ok', baggage: 7 },
       mcpReq: { _meta: { baggage: 'tenant=acme' } },
     })).toEqual({ traceState: 'request=ok', baggage: 'tenant=acme' });
+  });
+
+  it('persists traceState and redacted baggage in durable activity log lines', async () => {
+    const events: ActivitySinkEvent[] = [];
+    const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
+    const callId = await tracker.begin('tool_batch', {
+      metadata: {
+        tracestate: 'vendor=ok',
+        baggage: 'tenant=acme,note=Authorization: Bearer log-secret',
+      },
+    });
+    await tracker.end(callId, 'SUCCESS', 1);
+
+    const started = JSON.parse(formatActivityLogLine(events[0]!)) as Record<string, unknown>;
+    const completed = JSON.parse(formatActivityLogLine(events[1]!)) as Record<string, unknown>;
+    for (const line of [started, completed]) {
+      expect(line.traceState).toBe('vendor=ok');
+      expect(line.baggage).toBe('tenant=acme,note=Authorization=[redacted]');
+      expect(JSON.stringify(line)).not.toContain('log-secret');
+    }
   });
 
   it('drops trace metadata containing unpaired UTF-16 surrogates', () => {

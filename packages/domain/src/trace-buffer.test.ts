@@ -8,6 +8,8 @@ import {
   boundedTraceContextRef,
   deriveChildTraceContext,
   formatTraceparent,
+  isAllowedTraceAttributeKey,
+  MAX_TRACE_ATTRIBUTE_KEY_LENGTH,
   MAX_TRACE_CONTEXT_FIELD_LENGTH,
   parseTraceparent,
   sanitizeTraceAttributes,
@@ -186,6 +188,14 @@ describe('BoundedTraceBuffer (#136 trace buffer)', () => {
       '%6Eote%5Fvalue': 'keep-3',
       '%256Eote%255Fvalue': 'keep-4',
     });
+  });
+
+  it('drops attribute keys whose NFKC-normalized form exceeds the key length bound', () => {
+    const expandingKey = '\uFDFA'.repeat(8);
+    expect(expandingKey.length).toBeLessThanOrEqual(MAX_TRACE_ATTRIBUTE_KEY_LENGTH);
+    expect(expandingKey.normalize('NFKC').length).toBeGreaterThan(MAX_TRACE_ATTRIBUTE_KEY_LENGTH);
+    expect(isAllowedTraceAttributeKey(expandingKey)).toBe(false);
+    expect(sanitizeTraceAttributes({ [expandingKey]: 'dropped', kept: 'yes' })).toEqual({ kept: 'yes' });
   });
 
   it('drops percent-encoded reserved unified.* identity attribute keys', () => {

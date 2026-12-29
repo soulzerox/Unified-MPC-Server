@@ -414,7 +414,7 @@ export function isAllowedTraceAttributeKey(key: string): boolean {
     || containsControlCharacters(key)
     || containsUnpairedSurrogate(key)) return false;
   const decodedKey = normalizePercentEncodedKey(key);
-  if (decodedKey.toLowerCase().startsWith('unified.')) return false;
+  if (decodedKey.trim().toLowerCase().startsWith('unified.')) return false;
   const normalizedKey = decodedKey.toLowerCase().replace(/[^a-z0-9]/g, '');
   if (PROTOTYPE_ATTRIBUTE_KEY_NAMES.has(normalizedKey)) return false;
   if (SECRET_KEY_PATTERN.test(normalizedKey) && !SECRET_KEY_ALLOWLIST.has(normalizedKey)) return false;

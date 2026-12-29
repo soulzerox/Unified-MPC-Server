@@ -7,6 +7,9 @@ import {
 import {
   createOtlpHttpExporter,
   createOtlpHttpTransport,
+  MAX_OTLP_HTTP_ENDPOINT_LENGTH,
+  MAX_OTLP_HTTP_HEADER_NAME_LENGTH,
+  MAX_OTLP_HTTP_HEADER_VALUE_LENGTH,
   type OtlpFetchFn,
   type OtlpFetchInit,
   type OtlpHttpResponseLike,
@@ -177,6 +180,20 @@ describe('OTLP HTTP transport (#136 phase 5)', () => {
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: [] as never })).toThrow(TypeError);
     expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Num': 7 as never } })).toThrow(TypeError);
     expect(() => createOtlpHttpTransport(ENDPOINT, { fetchFn: 'fetch' as never })).toThrow(TypeError);
+  });
+
+  it('bounds endpoint and header lengths at composition time', () => {
+    const endpointPrefix = 'http://collector.test/';
+    const maxEndpoint = `${endpointPrefix}${'a'.repeat(MAX_OTLP_HTTP_ENDPOINT_LENGTH - endpointPrefix.length)}`;
+    const maxHeaderName = `X-${'a'.repeat(MAX_OTLP_HTTP_HEADER_NAME_LENGTH - 2)}`;
+    const maxHeaderValue = 'v'.repeat(MAX_OTLP_HTTP_HEADER_VALUE_LENGTH);
+    expect(maxEndpoint).toHaveLength(MAX_OTLP_HTTP_ENDPOINT_LENGTH);
+    expect(maxHeaderName).toHaveLength(MAX_OTLP_HTTP_HEADER_NAME_LENGTH);
+    expect(() => createOtlpHttpTransport(maxEndpoint)).not.toThrow();
+    expect(() => createOtlpHttpTransport(`${maxEndpoint}a`)).toThrow(TypeError);
+    expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { [maxHeaderName]: maxHeaderValue } })).not.toThrow();
+    expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { [`${maxHeaderName}a`]: 'v' } })).toThrow(TypeError);
+    expect(() => createOtlpHttpTransport(ENDPOINT, { headers: { 'X-Long': `${maxHeaderValue}v` } })).toThrow(TypeError);
   });
 
   it('composes with the async exporter: delivered, empty-without-call, failed-without-error-text', async (): Promise<void> => {

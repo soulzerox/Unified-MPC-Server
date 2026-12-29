@@ -524,11 +524,15 @@ export function summarizeStructuredResultTarget(value: unknown): string | undefi
 
 function boundedTraceContext(trace: TraceContext): TraceContext {
   const sessionId = boundedTraceValue(trace.sessionId);
-  const traceId = boundedTraceValue(trace.traceId);
+  const boundedTraceId = boundedTraceValue(trace.traceId);
   const boundedTraceParent = boundedTraceparentField(trace.traceParent);
   const parsedTraceParent = boundedTraceParent === undefined ? undefined : parseTraceparent(boundedTraceParent);
+  // A valid traceparent owns the trace id when the explicit id is absent or
+  // malformed; a valid explicit id still wins and drops a mismatched parent.
+  const traceId = isTraceId(boundedTraceId)
+    ? boundedTraceId
+    : parsedTraceParent?.traceId ?? boundedTraceId;
   const traceParent = parsedTraceParent !== undefined
-    && isTraceId(traceId)
     && parsedTraceParent.traceId !== traceId
     ? undefined
     : boundedTraceParent;

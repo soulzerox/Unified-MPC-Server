@@ -974,12 +974,19 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       ['%70assword="unclosed-double-secret', 'unclosed-double-secret'],
       ["%70assword='unclosed-single-secret", 'unclosed-single-secret'],
       ['%EF%BC%85%EF%BC%96%EF%BC%91pi_key=encoded-percent-secret', 'encoded-percent-secret'],
+      ['api_key%3Dencoded-equals-secret', 'encoded-equals-secret'],
+      ['url=https://h/?api%5Fkey%3Dquery-equals-secret&x=1', 'query-equals-secret'],
+      ['note:auth%3Aencoded-colon-secret', 'encoded-colon-secret'],
+      ['api_key%253Dnested-equals-secret', 'nested-equals-secret'],
+      ['auth%3Dbare-auth-secret', 'bare-auth-secret'],
+      ['api_key%3dlowercase-equals-secret', 'lowercase-equals-secret'],
     ] as const) {
       const output = redactSensitiveText(input);
       expect(output).not.toContain(secret);
       expect(output).toContain('[redacted]');
       expect(redactSensitiveText(output)).toBe(output);
     }
+    expect(redactSensitiveText('author%3Dalice')).toBe('author%3Dalice');
     const hostile = ` ${'a%a'.repeat(40_000)}`;
     const startedAt = performance.now();
     expect(redactSensitiveText(hostile)).toBe(hostile);

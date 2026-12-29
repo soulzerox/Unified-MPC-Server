@@ -1,4 +1,13 @@
-import { isAllowedTraceAttributeKey } from '@unified-mpc/domain';
+import {
+  containsControlCharacters,
+  containsUnpairedSurrogate,
+  isAllowedTraceAttributeKey,
+  isTraceId,
+  isTraceSpanId,
+  MAX_TRACE_ATTRIBUTE_VALUE_LENGTH,
+  MAX_TRACE_ATTRIBUTES,
+  MAX_TRACE_CONTEXT_FIELD_LENGTH,
+} from '@unified-mpc/domain';
 
 export interface McpProcessMemorySnapshot {
   readonly rssBytes: number;
@@ -61,11 +70,6 @@ export interface McpRuntimeDiagnosticsSnapshot {
 }
 
 export const MAX_RUNTIME_DIAGNOSTICS_TRACE_ENTRIES = 50;
-const MAX_TRACE_CONTEXT_FIELD_LENGTH = 256;
-const MAX_TRACE_ATTRIBUTE_ENTRIES = 32;
-const MAX_TRACE_ATTRIBUTE_VALUE_LENGTH = 256;
-const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
-const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
 const TRACE_CONTEXT_ID_FIELDS = [
   'projectId',
   'workspaceId',
@@ -118,11 +122,11 @@ export function isMcpRuntimeDiagnosticsSnapshot(value: unknown): value is McpRun
 
 function isRuntimeTraceEntry(value: unknown): value is McpRuntimeTraceEntry {
   if (!isRecord(value) || !isRecord(value.context)) return false;
-  if (!isTraceIdValue(value.context.traceId)) return false;
+  if (!isTraceId(value.context.traceId)) return false;
   if (!isNonNegativeNumber(value.timestampMs)) return false;
   for (const key of ['spanId', 'parentSpanId'] as const) {
     const id = value.context[key];
-    if (id !== undefined && !isSpanIdValue(id)) return false;
+    if (id !== undefined && !isTraceSpanId(id)) return false;
   }
   for (const key of TRACE_CONTEXT_ID_FIELDS) {
     const id = value.context[key];
@@ -133,43 +137,13 @@ function isRuntimeTraceEntry(value: unknown): value is McpRuntimeTraceEntry {
   if (value.attributes === undefined) return true;
   if (!isRecord(value.attributes)) return false;
   const entries = Object.entries(value.attributes);
-  if (entries.length > MAX_TRACE_ATTRIBUTE_ENTRIES) return false;
+  if (entries.length > MAX_TRACE_ATTRIBUTES) return false;
   return entries.every(([key, attribute]) => isAllowedTraceAttributeKey(key)
     && (typeof attribute === 'string'
       ? attribute.length <= MAX_TRACE_ATTRIBUTE_VALUE_LENGTH
         && !containsControlCharacters(attribute)
         && !containsUnpairedSurrogate(attribute)
       : typeof attribute === 'boolean' || (typeof attribute === 'number' && Number.isFinite(attribute))));
-}
-
-function containsControlCharacters(value: string): boolean {
-  for (const char of value) {
-    const code = char.codePointAt(0) ?? 0;
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
-  }
-  return false;
-}
-
-function containsUnpairedSurrogate(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = value.charCodeAt(index + 1);
-      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
-      index += 1;
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function isTraceIdValue(value: unknown): value is string {
-  return typeof value === 'string' && TRACE_ID_PATTERN.test(value) && value !== '0'.repeat(32);
-}
-
-function isSpanIdValue(value: unknown): value is string {
-  return typeof value === 'string' && SPAN_ID_PATTERN.test(value) && value !== '0'.repeat(16);
 }
 
 function isBoundedContextValue(value: unknown): value is string {

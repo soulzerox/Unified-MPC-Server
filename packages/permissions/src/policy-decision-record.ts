@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isTraceId, isTraceSpanId } from '@unified-mpc/domain';
 import type {
   PolicyAction,
   PolicyDecision,
@@ -44,18 +45,15 @@ export interface PolicyDecisionRecord {
   readonly recordedAtEpochMs: number;
 }
 
-const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
-const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
-
 export function createPolicyDecisionRecord(
   decision: PolicyDecision,
   trace: PolicyTraceRef,
   recordedAtEpochMs: number,
 ): PolicyDecisionRecord {
-  if (!TRACE_ID_PATTERN.test(trace.traceId) || trace.traceId === '0'.repeat(32)) {
+  if (!isTraceId(trace.traceId)) {
     throw new TypeError('traceId must be 32 lowercase hex chars and non-zero');
   }
-  if (trace.spanId !== undefined && (!SPAN_ID_PATTERN.test(trace.spanId) || trace.spanId === '0'.repeat(16))) {
+  if (trace.spanId !== undefined && !isTraceSpanId(trace.spanId)) {
     throw new TypeError('spanId must be 16 lowercase hex chars and non-zero');
   }
   if (!Number.isFinite(recordedAtEpochMs) || recordedAtEpochMs < 0) {

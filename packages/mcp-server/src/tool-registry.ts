@@ -60,7 +60,7 @@ import {
   type ResolvedPonytailPolicy,
   type ToolAvailabilitySnapshot,
 } from '@unified-mpc/shared';
-import { ActivityTracker, describeStructuredResultDetail, summarizeStructuredResultTarget, summarizeToolTarget, type ActivitySink, type TraceContext } from './activity-tracker.js';
+import { ActivityTracker, describeStructuredResultDetail, readTraceContext, summarizeStructuredResultTarget, summarizeToolTarget, type ActivitySink, type TraceContext } from './activity-tracker.js';
 import { recordAgentSwarmOperationTrace, recordApprovalTrace, recordCacheOperationTrace, recordCanonicalOperationTrace, recordCapabilityOperationTrace, recordCodeIntelligenceOperationTrace, recordCodeNavigationOperationTrace, recordCodexOperationTrace, recordCompoundContextOperationTrace, recordContextBrokerOperationTrace, recordContributionTrace, recordDiagnosticsOperationTrace, recordDispatchOperationTrace, recordExtensionCatalogOperationTrace, recordExtensionLifecycleOperationTrace, recordFileOperationTrace, recordHarnessBootstrapOperationTrace, recordHostDiagnosticsOperationTrace, recordGitOperationTrace, recordGoalOperationTrace, recordLspOperationTrace, recordMergeOperationTrace, recordPermissionOperationTrace, recordPlanningOperationTrace, recordPolicyDecisionTrace, recordProcessOperationTrace, recordRagIndexOperationTrace, recordRepositoryContextOperationTrace, recordGitTestInsightOperationTrace, recordBrowserContextOperationTrace, recordVisualInsightOperationTrace, recordDocumentInsightOperationTrace, recordDatabaseOperationTrace, recordProjectOperationTrace, recordOpsOperationTrace, recordSupportOperationTrace, recordWorktreeOperationTrace, recordRagRetrievalOperationTrace, recordResourceAdmissionTrace, recordRuntimeObservation, recordRuntimeTaskOperationTrace, recordScheduledContinuationOperationTrace, recordSearchOperationTrace, recordSessionOperationTrace, recordShellAdmissionTrace, recordToolDiscoveryOperationTrace, recordWorkspaceIndexOperationTrace, recordWorkspaceManagementOperationTrace, recordWorkspaceQueryOperationTrace, type ApprovalTraceOutcome } from './trace-contribution.js';
 import { recordableDeferredHandle, recordableDeferredSettlement, type DeferredHandleRecorder, type DeferredSettlementRecorder } from './deferred-handle-descriptor.js';
 import { ContextEngine } from './context-engine.js';
@@ -714,7 +714,7 @@ export class ToolRegistry {
 
   private async invokeInternal(name: string, input: unknown, suppliedTraceContext: TraceContext | undefined, parentSignal: AbortSignal | undefined, approvalId: string | undefined, approvalCreationSuppressed: boolean, batchGrantContext?: { readonly grant: BatchManifestGrant; readonly callId: string }): Promise<McpToolResponse> {
     const traceContext: TraceContext = suppliedTraceContext?.traceId === undefined
-      ? { ...(suppliedTraceContext ?? {}), traceId: createTraceId() }
+      ? { ...(suppliedTraceContext ?? {}), traceId: readTraceContext(suppliedTraceContext).traceId ?? createTraceId() }
       : suppliedTraceContext;
     const profile = this.profileProvider();
     const fullBypass = profile.name === 'full' && this.authorizationModeProvider() === 'full_bypass';

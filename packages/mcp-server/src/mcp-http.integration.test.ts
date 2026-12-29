@@ -1554,6 +1554,21 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     expect(JSON.stringify(events)).not.toContain(oversizedParent);
   });
 
+  it('derives the tool invocation trace id from a valid traceparent when explicit trace id is absent', async () => {
+    const events: ActivitySinkEvent[] = [];
+    const traceId = 'a'.repeat(32);
+    const traceParent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    const registry = new ToolRegistry({
+      file: { async readFile(input): Promise<ReturnType<typeof ok>> { return ok({ path: input.path, content: 'ok', truncated: false }); } },
+    }, { clientId: 'client-1', clientName: 'test' }, {
+      activity: { async record(event: ActivitySinkEvent): Promise<void> { events.push(event); } },
+    });
+    const response = await registry.invoke('read_file', { workspaceId: 'ws-1', path: 'a.txt' }, { traceParent });
+    expect(response.isError).not.toBe(true);
+    expect(events).toHaveLength(2);
+    for (const event of events) expect(event).toMatchObject({ traceId, traceParent });
+  });
+
   it('drops a mismatched parsed traceparent from explicit activity trace context', async () => {
     const events: ActivitySinkEvent[] = [];
     const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });

@@ -537,29 +537,40 @@ function boundedTraceContext(trace: TraceContext): TraceContext {
   };
 }
 
+function firstBounded<T>(
+  candidates: readonly unknown[],
+  bound: (value: unknown) => T | undefined,
+): T | undefined {
+  for (const candidate of candidates) {
+    const bounded = bound(candidate);
+    if (bounded !== undefined) return bounded;
+  }
+  return undefined;
+}
+
 export function readTraceContext(input: unknown): TraceContext {
   if (!isRecord(input)) return {};
   const metadata = isRecord(input.metadata) ? input.metadata : undefined;
   const requestMeta = isRecord(input._meta) ? input._meta : undefined;
   const rpcMeta = isRecord(input.mcpReq) && isRecord(input.mcpReq._meta) ? input.mcpReq._meta : undefined;
-  const traceParent = boundedTraceparentField(
-    input.traceparent
-    ?? input.traceParent
-    ?? metadata?.traceparent
-    ?? metadata?.traceParent
-    ?? requestMeta?.traceparent
-    ?? rpcMeta?.traceparent,
-  );
-  const explicitTraceId = boundedTraceValue(
-    input.trace_id
-    ?? input.traceId
-    ?? metadata?.trace_id
-    ?? metadata?.traceId
-    ?? requestMeta?.trace_id
-    ?? requestMeta?.traceId
-    ?? rpcMeta?.trace_id
-    ?? rpcMeta?.traceId,
-  );
+  const traceParent = firstBounded([
+    input.traceparent,
+    input.traceParent,
+    metadata?.traceparent,
+    metadata?.traceParent,
+    requestMeta?.traceparent,
+    rpcMeta?.traceparent,
+  ], boundedTraceparentField);
+  const explicitTraceId = firstBounded([
+    input.trace_id,
+    input.traceId,
+    metadata?.trace_id,
+    metadata?.traceId,
+    requestMeta?.trace_id,
+    requestMeta?.traceId,
+    rpcMeta?.trace_id,
+    rpcMeta?.traceId,
+  ], (value) => boundedTraceValue(value));
   // W3C traceparent carries the trace id; keep server handlers correlated when a
   // caller supplies only MCP `_meta.traceparent` (SEP-414). A malformed explicit
   // trace id must not shadow a valid traceparent id.
@@ -567,13 +578,20 @@ export function readTraceContext(input: unknown): TraceContext {
   const traceId = explicitTraceId !== undefined && (isTraceId(explicitTraceId) || parsedTraceParent === undefined)
     ? explicitTraceId
     : parsedTraceParent?.traceId;
-  const traceState = boundedTraceValue(
-    input.tracestate ?? input.traceState ?? metadata?.tracestate ?? metadata?.traceState
-    ?? requestMeta?.tracestate ?? rpcMeta?.tracestate,
-    512,
-  );
-  const baggageValue = input.baggage ?? metadata?.baggage ?? requestMeta?.baggage ?? rpcMeta?.baggage;
-  const baggage = typeof baggageValue === 'string' ? boundedBaggageHeader(baggageValue) : undefined;
+  const traceState = firstBounded([
+    input.tracestate,
+    input.traceState,
+    metadata?.tracestate,
+    metadata?.traceState,
+    requestMeta?.tracestate,
+    rpcMeta?.tracestate,
+  ], (value) => boundedTraceValue(value, 512));
+  const baggage = firstBounded([
+    input.baggage,
+    metadata?.baggage,
+    requestMeta?.baggage,
+    rpcMeta?.baggage,
+  ], (value) => (typeof value === 'string' ? boundedBaggageHeader(value) : undefined));
   return {
     ...(traceId === undefined ? {} : { traceId }),
     ...(traceParent === undefined ? {} : { traceParent }),

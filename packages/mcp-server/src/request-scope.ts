@@ -33,7 +33,7 @@ export function createStdioRequestScope(sessionId = randomUUID()): McpRequestSco
  * no ChatGPT conversation identifier is guessed or invented from client data.
  */
 export function createHttpRequestScope(options: HttpRequestScopeOptions): McpRequestScope {
-  const protocolSessionId = boundedProtocolSessionId(options.request?.headers.get('mcp-session-id'));
+  const protocolSessionId = boundedHeader(options.request?.headers.get('mcp-session-id'), 256);
   const traceParent = boundedTraceparentField(options.request?.headers.get('traceparent'));
   const traceId = traceParent === undefined ? undefined : parseTraceparent(traceParent)?.traceId;
   const traceState = boundedHeader(options.request?.headers.get('tracestate'), 512);
@@ -52,7 +52,7 @@ export function createHttpRequestScope(options: HttpRequestScopeOptions): McpReq
 }
 
 export function createProtocolHttpRequestScope(protocolSessionId: string): McpRequestScope {
-  const bounded = boundedProtocolSessionId(protocolSessionId);
+  const bounded = boundedHeader(protocolSessionId, 256);
   if (bounded === undefined) throw new Error('Protocol session ID is invalid');
   return { sessionId: `http-${fingerprint(bounded)}`, transport: 'http', protocolSessionId: bounded };
 }
@@ -94,18 +94,11 @@ function normalizeInternalSessionId(value: string): string {
     : `session-${fingerprint(trimmed || randomUUID())}`;
 }
 
-function boundedProtocolSessionId(value: string | null | undefined): string | undefined {
-  if (value === undefined || value === null) return undefined;
-  const trimmed = value.trim();
-  if (trimmed.length === 0 || containsControlCharacters(trimmed) || containsUnpairedSurrogate(trimmed)) return undefined;
-  return truncateTraceString(trimmed, 256);
-}
-
 function boundedHeader(value: string | null | undefined, maxLength: number): string | undefined {
   if (value === undefined || value === null) return undefined;
   const trimmed = value.trim();
   if (trimmed.length === 0 || containsControlCharacters(trimmed) || containsUnpairedSurrogate(trimmed)) return undefined;
-  return truncateTraceString(trimmed, maxLength);
+  return truncateTraceString(trimmed, maxLength).trim();
 }
 
 // Oversized traceparent headers or metadata are dropped instead of truncated;

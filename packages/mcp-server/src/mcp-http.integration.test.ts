@@ -1038,6 +1038,28 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     expect(hasLoneSurrogate(activityTrace.baggage ?? '')).toBe(false);
   });
 
+  it('trims HTTP trace headers and protocol session ids after truncation', () => {
+    const prefix = 'a'.repeat(511);
+    const traceStateScope = createHttpRequestScope({
+      request: new Request('http://127.0.0.1/mcp', { headers: { tracestate: `${prefix} ${'b'.repeat(10)}` } }),
+      fallbackSessionId: 'endpoint-a',
+    });
+    expect(traceStateScope.traceState).toBe(prefix);
+    expect(traceStateScope.traceState).toBe(traceStateScope.traceState?.trim());
+
+    const sessionPrefix = 's'.repeat(255);
+    const withBoundarySpace = createHttpRequestScope({
+      request: new Request('http://127.0.0.1/mcp', { headers: { 'mcp-session-id': `${sessionPrefix} tail` } }),
+      fallbackSessionId: 'endpoint-a',
+    });
+    const withoutTail = createHttpRequestScope({
+      request: new Request('http://127.0.0.1/mcp', { headers: { 'mcp-session-id': sessionPrefix } }),
+      fallbackSessionId: 'endpoint-a',
+    });
+    expect(withBoundarySpace.protocolSessionId).toBe(sessionPrefix);
+    expect(withBoundarySpace.sessionId).toBe(withoutTail.sessionId);
+  });
+
   it('uses a valid traceparent trace id when an explicit trace id is malformed', () => {
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const traceParent = `00-${traceId}-00f067aa0ba902b7-01`;

@@ -1241,6 +1241,35 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     }
   });
 
+  it('bounds and sanitizes explicit activity trace context fields', async () => {
+    const events: ActivitySinkEvent[] = [];
+    const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
+    const longTraceId = 'a'.repeat(300);
+    const traceParent = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    const callId = await tracker.begin('read_file', { workspaceId: 'ws-1' }, {
+      sessionId: 'session-a\ud800',
+      traceId: `  ${longTraceId}  `,
+      traceParent,
+      traceState: 'vendor=state\u0001',
+      baggage: `api_key=super-secret,tenant=${'r'.repeat(2000)}`,
+    });
+    const inFlight = tracker.listInFlight().find((entry) => entry.callId === callId);
+    expect(inFlight?.sessionId).toBeUndefined();
+    expect(inFlight?.traceId).toBe(`${'a'.repeat(255)}…`);
+    expect(inFlight?.traceParent).toBe(traceParent);
+    expect(inFlight?.traceState).toBeUndefined();
+    expect(inFlight?.baggage).toContain('api_key=[redacted]');
+    expect(inFlight?.baggage?.length).toBeLessThanOrEqual(1024);
+    await tracker.end(callId, 'SUCCESS', 1);
+
+    const oversizedParent = `01-${'a'.repeat(32)}-${'b'.repeat(16)}-01-${'c'.repeat(300)}`;
+    const droppedCall = await tracker.begin('read_file', {}, { traceParent: oversizedParent });
+    expect(tracker.listInFlight().find((entry) => entry.callId === droppedCall)?.traceParent).toBeUndefined();
+    await tracker.end(droppedCall, 'SUCCESS', 1);
+    expect(JSON.stringify(events)).not.toContain('super-secret');
+    expect(JSON.stringify(events)).not.toContain(oversizedParent);
+  });
+
   it('keeps only valid non-zero lowercase span ids in raw trace projection entries', () => {
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const validSpanId = '00f067aa0ba902b7';

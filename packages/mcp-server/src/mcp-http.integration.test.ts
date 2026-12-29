@@ -981,6 +981,8 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       ['auth%3Dbare-auth-secret', 'bare-auth-secret'],
       ['api_key%3dlowercase-equals-secret', 'lowercase-equals-secret'],
       ['foo%3Dapi_key%3Dsegment-secret', 'segment-secret'],
+      ['{"api_key%3D":"quoted-key-secret"}', 'quoted-key-secret'],
+      ['{"api_key%253D":"nested-quoted-key-secret"}', 'nested-quoted-key-secret'],
     ] as const) {
       const output = redactSensitiveText(input);
       expect(output).not.toContain(secret);

@@ -206,8 +206,14 @@ function inlineCredentialValueStart(
     const segment = key.slice(segmentStart, separator.index);
     segmentStart = separator.index + separator[0].length;
     if (segment.length === 0 || !isSensitiveKey(segment)) continue;
-    const valueStart = skipInlineWhitespace(value, keyStart + segmentStart);
-    return valueStart < value.length ? valueStart : undefined;
+    const afterSeparator = skipInlineWhitespace(value, keyStart + segmentStart);
+    if (openingQuote !== '' && value[afterSeparator] === openingQuote) {
+      const separatorCursor = skipInlineWhitespace(value, afterSeparator + 1);
+      if (value[separatorCursor] !== ':' && value[separatorCursor] !== '=') continue;
+      const valueStart = skipInlineWhitespace(value, separatorCursor + 1);
+      return valueStart < value.length ? valueStart : undefined;
+    }
+    return afterSeparator < value.length ? afterSeparator : undefined;
   }
   if (!isSensitiveKey(key)) return undefined;
   let afterKey = keyEnd;

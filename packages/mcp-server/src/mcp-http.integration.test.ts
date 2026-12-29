@@ -1536,6 +1536,18 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     expect(JSON.stringify(events)).not.toContain(oversizedParent);
   });
 
+  it('drops a mismatched parsed traceparent from explicit activity trace context', async () => {
+    const events: ActivitySinkEvent[] = [];
+    const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
+    const traceId = 'a'.repeat(32);
+    const mismatchedTraceParent = `00-${'b'.repeat(32)}-${'c'.repeat(16)}-01`;
+    const callId = await tracker.begin('read_file', { workspaceId: 'ws-1' }, { traceId, traceParent: mismatchedTraceParent });
+    expect(tracker.listInFlight().find((entry) => entry.callId === callId)?.traceParent).toBeUndefined();
+    await tracker.end(callId, 'SUCCESS', 1);
+    expect(events.every((event) => event.traceId === traceId && event.traceParent === undefined)).toBe(true);
+    expect(JSON.stringify(events)).not.toContain(mismatchedTraceParent);
+  });
+
   it('keeps only valid non-zero lowercase span ids in raw trace projection entries', () => {
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const validSpanId = '00f067aa0ba902b7';

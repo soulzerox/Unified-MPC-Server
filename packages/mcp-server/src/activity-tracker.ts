@@ -525,7 +525,13 @@ export function summarizeStructuredResultTarget(value: unknown): string | undefi
 function boundedTraceContext(trace: TraceContext): TraceContext {
   const sessionId = boundedTraceValue(trace.sessionId);
   const traceId = boundedTraceValue(trace.traceId);
-  const traceParent = boundedTraceparentField(trace.traceParent);
+  const boundedTraceParent = boundedTraceparentField(trace.traceParent);
+  const parsedTraceParent = boundedTraceParent === undefined ? undefined : parseTraceparent(boundedTraceParent);
+  const traceParent = parsedTraceParent !== undefined
+    && isTraceId(traceId)
+    && parsedTraceParent.traceId !== traceId
+    ? undefined
+    : boundedTraceParent;
   const traceState = boundedTraceValue(trace.traceState, 512);
   const baggage = typeof trace.baggage === 'string' ? boundedBaggageHeader(trace.baggage) : undefined;
   return {

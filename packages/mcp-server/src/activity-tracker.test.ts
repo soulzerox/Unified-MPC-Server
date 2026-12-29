@@ -260,6 +260,17 @@ describe('ActivityTracker', () => {
     ]));
   });
 
+  it('derives activity trace id from a valid traceparent when explicit trace id is malformed', async () => {
+    const events: ActivitySinkEvent[] = [];
+    const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
+    const traceId = 'a'.repeat(32);
+    const traceParent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    const callId = await tracker.begin('read_file', { workspaceId: 'ws-1' }, { traceId: 'not-a-trace-id', traceParent });
+    expect(tracker.listInFlight().find((entry) => entry.callId === callId)).toMatchObject({ traceId, traceParent });
+    await tracker.end(callId, 'SUCCESS', 1);
+    expect(events.every((event) => event.traceId === traceId && event.traceParent === traceParent)).toBe(true);
+  });
+
   it('drops oversized traceparent metadata instead of truncating it', async () => {
     const events: ActivitySinkEvent[] = [];
     const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });

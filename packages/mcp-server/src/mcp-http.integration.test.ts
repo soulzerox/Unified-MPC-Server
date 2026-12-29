@@ -1521,12 +1521,18 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     });
     const inFlight = tracker.listInFlight().find((entry) => entry.callId === callId);
     expect(inFlight?.sessionId).toBeUndefined();
-    expect(inFlight?.traceId).toBe(`${'a'.repeat(255)}…`);
+    expect(inFlight?.traceId).toBe('a'.repeat(32));
     expect(inFlight?.traceParent).toBe(traceParent);
     expect(inFlight?.traceState).toBeUndefined();
     expect(inFlight?.baggage).toContain('api_key=[redacted]');
     expect(inFlight?.baggage?.length).toBeLessThanOrEqual(1024);
     await tracker.end(callId, 'SUCCESS', 1);
+
+    const unboundedIdCall = await tracker.begin('read_file', { workspaceId: 'ws-1' }, {
+      traceId: `  ${longTraceId}  `,
+    });
+    expect(tracker.listInFlight().find((entry) => entry.callId === unboundedIdCall)?.traceId).toBe(`${'a'.repeat(255)}…`);
+    await tracker.end(unboundedIdCall, 'SUCCESS', 1);
 
     const oversizedParent = `01-${'a'.repeat(32)}-${'b'.repeat(16)}-01-${'c'.repeat(300)}`;
     const droppedCall = await tracker.begin('read_file', {}, { traceParent: oversizedParent });

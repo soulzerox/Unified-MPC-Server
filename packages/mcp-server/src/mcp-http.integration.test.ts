@@ -1205,6 +1205,28 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     }
   });
 
+  it('keeps only valid non-zero lowercase span ids in raw trace projection entries', () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const validSpanId = '00f067aa0ba902b7';
+    const inspected = inspectTraceProjectionEntry({
+      context: {
+        traceId,
+        spanId: validSpanId,
+        parentSpanId: '0'.repeat(16),
+      },
+      timestampMs: 1,
+    });
+    expect(inspected?.context).toEqual({ traceId, spanId: validSpanId });
+
+    for (const malformed of ['00F067AA0BA902B7', 123, '00f067aa0ba902b7x']) {
+      const rejected = inspectTraceProjectionEntry({
+        context: { traceId, spanId: malformed, parentSpanId: malformed },
+        timestampMs: 1,
+      });
+      expect(rejected?.context).toEqual({ traceId });
+    }
+  });
+
   it('drops unpaired UTF-16 surrogates from raw trace projection entries', () => {
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const inspected = inspectTraceProjectionEntry({

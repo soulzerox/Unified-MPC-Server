@@ -603,7 +603,7 @@ export class UpgradeRuntimeService {
       case 'handoff_context':
         return this.compoundContext(name, input);
       case 'benchmark_run':
-        return this.benchmarkRun(input, signal, authorization);
+        return this.benchmarkRun(input, signal, authorization, executionContext?.traceContext?.traceId);
       case 'regression_report':
         return this.regressionReport(input);
       case 'project_profile_get':
@@ -2370,7 +2370,7 @@ export class UpgradeRuntimeService {
     return ok({ tool: name, query, indexed: snapshot.value !== null, matches, lowerRankedResultsRemainAvailable: true });
   }
 
-  private async benchmarkRun(input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
+  private async benchmarkRun(input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<unknown>> {
     const workspaceId = readString(input, 'workspaceId');
     if (workspaceId === undefined) return err(appError('INVALID_INPUT', 'benchmark_run requires workspaceId'));
     const processService = this.services.process;
@@ -2394,7 +2394,7 @@ export class UpgradeRuntimeService {
       args: detected.value.args,
       timeoutMs: boundedInteger(input.timeoutMs ?? input.timeout_ms, 15 * 60_000, 1_000, 4 * 60 * 60_000),
       ...(input.userConfirmed === true ? { userConfirmed: true } : {}),
-    }, signal, authorization);
+    }, signal, authorization, traceId);
     if (!started.ok) return started;
     const run = {
       id: randomUUID(), workspaceId, processId: started.value.processId,

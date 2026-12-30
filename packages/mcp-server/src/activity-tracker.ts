@@ -525,7 +525,8 @@ export function summarizeStructuredResultTarget(value: unknown): string | undefi
 function boundedTraceContext(trace: TraceContext): TraceContext {
   const sessionId = boundedTraceValue(trace.sessionId);
   const boundedTraceId = boundedTraceValue(trace.traceId);
-  const boundedTraceParent = boundedTraceparentField(trace.traceParent);
+  const rawTraceParent = trace.traceParent;
+  const boundedTraceParent = boundedTraceparentField(rawTraceParent);
   const parsedTraceParent = boundedTraceParent === undefined ? undefined : parseTraceparent(boundedTraceParent);
   // A valid traceparent owns the trace id when the explicit id is absent or
   // malformed; a valid explicit id still wins and drops a mismatched parent.
@@ -534,7 +535,8 @@ function boundedTraceContext(trace: TraceContext): TraceContext {
     : parsedTraceParent?.traceId ?? boundedTraceId;
   const mismatchedTraceParent = parsedTraceParent !== undefined
     && parsedTraceParent.traceId !== traceId;
-  const malformedTraceParent = boundedTraceParent !== undefined && parsedTraceParent === undefined;
+  const malformedTraceParent = (typeof rawTraceParent === 'string' && rawTraceParent.trim().length > 0 && boundedTraceParent === undefined)
+    || (boundedTraceParent !== undefined && parsedTraceParent === undefined);
   const dropTraceContext = mismatchedTraceParent || malformedTraceParent;
   const traceParent = mismatchedTraceParent ? undefined : boundedTraceParent;
   const traceState = dropTraceContext ? undefined : boundedTraceValue(trace.traceState, 512);
@@ -579,18 +581,22 @@ export function readTraceContext(input: unknown): TraceContext {
       : [{ values: rpcMeta, traceParentKeys: ['traceparent'], traceStateKeys: ['tracestate'] }]),
   ];
   const analyzedSources = sources.map((source) => {
-    const boundedTraceParents = source.traceParentKeys
-      .map((key) => boundedTraceparentField(source.values[key]))
+    const rawTraceParents = source.traceParentKeys.map((key) => source.values[key]);
+    const boundedTraceParents = rawTraceParents
+      .map((value) => boundedTraceparentField(value))
       .filter((value): value is string => value !== undefined);
     const parsedTraceParents = boundedTraceParents.flatMap((value) => {
       const parsed = parseTraceparent(value);
       return parsed === undefined ? [] : [{ value, parsed }];
     });
+    const rejectedTraceParent = rawTraceParents.some((value) => (
+      typeof value === 'string' && value.trim().length > 0 && boundedTraceparentField(value) === undefined
+    ));
     return {
       ...source,
       boundedTraceParents,
       parsedTraceParents,
-      malformedTraceParent: parsedTraceParents.length < boundedTraceParents.length,
+      malformedTraceParent: rejectedTraceParent || parsedTraceParents.length < boundedTraceParents.length,
       explicitTraceIds: [source.values.trace_id, source.values.traceId]
         .map((value) => boundedTraceValue(value))
         .filter((value): value is string => value !== undefined),

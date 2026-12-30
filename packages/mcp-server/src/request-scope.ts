@@ -34,10 +34,14 @@ export function createStdioRequestScope(sessionId = randomUUID()): McpRequestSco
  */
 export function createHttpRequestScope(options: HttpRequestScopeOptions): McpRequestScope {
   const protocolSessionId = boundedHeader(options.request?.headers.get('mcp-session-id'), 256);
-  const traceParent = boundedTraceparentField(options.request?.headers.get('traceparent'));
-  const traceId = traceParent === undefined ? undefined : parseTraceparent(traceParent)?.traceId;
-  const traceState = boundedHeader(options.request?.headers.get('tracestate'), 512);
-  const baggage = boundedBaggageHeader(options.request?.headers.get('baggage'));
+  const rawTraceParent = options.request?.headers.get('traceparent');
+  const traceParent = boundedTraceparentField(rawTraceParent);
+  const parsedTraceParent = traceParent === undefined ? undefined : parseTraceparent(traceParent);
+  const traceId = parsedTraceParent?.traceId;
+  const malformedTraceParent = (typeof rawTraceParent === 'string' && rawTraceParent.trim().length > 0 && traceParent === undefined)
+    || (traceParent !== undefined && parsedTraceParent === undefined);
+  const traceState = malformedTraceParent ? undefined : boundedHeader(options.request?.headers.get('tracestate'), 512);
+  const baggage = malformedTraceParent ? undefined : boundedBaggageHeader(options.request?.headers.get('baggage'));
   return {
     sessionId: protocolSessionId === undefined
       ? normalizeInternalSessionId(options.fallbackSessionId)

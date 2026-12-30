@@ -1406,6 +1406,65 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     expect(valid.baggage).toBe('tenant=ok');
   });
 
+  it('drops trace state and baggage when a supplied traceparent fails bounding', async () => {
+    const traceId = 'a'.repeat(32);
+    const traceParent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    const rejectedTraceParents = [
+      `${traceParent}\u0001`,
+      `${traceParent}\ud800`,
+      `${traceParent}-${'c'.repeat(300)}`,
+    ] as const;
+
+    for (const rejectedTraceParent of rejectedTraceParents) {
+      const request = {
+        headers: {
+          get: (name: string): string | null => {
+            if (name === 'traceparent') return rejectedTraceParent;
+            if (name === 'tracestate') return 'vendor=state';
+            if (name === 'baggage') return 'tenant=bag';
+            return null;
+          },
+        },
+      } as unknown as Request;
+      const scope = createHttpRequestScope({ request, fallbackSessionId: 'endpoint-a' });
+      expect(scope.traceParent).toBeUndefined();
+      expect(scope.traceId).toBeUndefined();
+      expect(scope.traceState).toBeUndefined();
+      expect(scope.baggage).toBeUndefined();
+
+      expect(readTraceContext({
+        metadata: {
+          traceparent: rejectedTraceParent,
+          tracestate: 'vendor=state',
+          baggage: 'tenant=bag',
+        },
+      })).toEqual({});
+    }
+
+    const events: ActivitySinkEvent[] = [];
+    const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
+    for (const rejectedTraceParent of rejectedTraceParents) {
+      const callId = await tracker.begin('read_file', { workspaceId: 'ws-1' }, {
+        traceId,
+        traceParent: rejectedTraceParent,
+        traceState: 'vendor=state',
+        baggage: 'tenant=bag',
+      });
+      const inFlight = tracker.listInFlight().find((entry) => entry.callId === callId);
+      expect(inFlight?.traceId).toBe(traceId);
+      expect(inFlight?.traceParent).toBeUndefined();
+      expect(inFlight?.traceState).toBeUndefined();
+      expect(inFlight?.baggage).toBeUndefined();
+      await tracker.end(callId, 'SUCCESS', 1);
+      const recorded = events.filter((event) => event.callId === callId);
+      expect(recorded.length).toBeGreaterThan(0);
+      expect(recorded.every((event) => event.traceId === traceId
+        && event.traceParent === undefined
+        && event.traceState === undefined
+        && event.baggage === undefined)).toBe(true);
+    }
+  });
+
   it('replaces malformed invocation trace ids before admission and activity recording', async () => {
     const workspaceId = '11111111-1111-4111-8111-111111111111';
     const controller = new ResourceAdmissionController({

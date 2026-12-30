@@ -188,7 +188,8 @@ describe('AuditService', () => {
       timestamp: '2026-12-15T08:00:00.000Z',
       actorId: 'approval-runtime', actorName: 'Unified Approval Runtime',
       workspaceId: 'workspace-1', action: 'approval_requested',
-      approvalId: 'ap-1', goalId: 'goal-1', category: 'DESTRUCTIVE_FILE',
+      approvalId: 'ap-1', goalId: 'goal-1', traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      category: 'DESTRUCTIVE_FILE',
       actionFingerprint: `sha256:${'a'.repeat(64)}`, resultCode: 'REQUESTED',
     });
     await service.recordApproval({
@@ -207,7 +208,8 @@ describe('AuditService', () => {
       resultCode: 'REQUESTED',
       durationMs: 0,
       metadata: {
-        approvalId: 'ap-1', goalId: 'goal-1', category: 'DESTRUCTIVE_FILE',
+        approvalId: 'ap-1', goalId: 'goal-1', traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        category: 'DESTRUCTIVE_FILE',
         actionFingerprint: `sha256:${'a'.repeat(64)}`,
       },
     });

@@ -34,6 +34,7 @@ interface ApprovalRequestRow {
   id: string;
   workspace_id: string;
   goal_id: string | null;
+  trace_id: string | null;
   category: string;
   frozen_action_json: string;
   action_fingerprint: string;
@@ -56,7 +57,7 @@ interface ApprovalRequestRow {
 }
 
 const APPROVAL_REQUEST_COLUMNS = `
-  id, workspace_id, goal_id, category, frozen_action_json, action_fingerprint,
+  id, workspace_id, goal_id, trace_id, category, frozen_action_json, action_fingerprint,
   scope_json, target_state_required, target_state_json,
   agent_rationale, effect_summary, consequence_summary, decline_effect,
   blast_radius_json, reversibility_json, safeguards_json,
@@ -152,6 +153,7 @@ function toStored(row: ApprovalRequestRow): StoredApprovalRequest {
     id: row.id,
     workspaceId: row.workspace_id,
     ...(row.goal_id === null ? {} : { goalId: row.goal_id }),
+    ...(row.trace_id === null ? {} : { traceId: row.trace_id }),
     category: row.category as ApprovalRiskCategory,
     frozenActionJson: row.frozen_action_json,
     actionFingerprint: row.action_fingerprint,
@@ -193,6 +195,7 @@ function encodedReversibility(value: ApprovalReversibility | undefined): string 
 function sameFrozenRecord(row: ApprovalRequestRow, record: ApprovalRequestRecord): boolean {
   return row.workspace_id === record.workspaceId
     && row.goal_id === (record.goalId ?? null)
+    && row.trace_id === (record.traceId ?? null)
     && row.category === record.category
     && row.frozen_action_json === record.frozenActionJson
     && row.action_fingerprint === record.actionFingerprint
@@ -265,14 +268,14 @@ export class SqliteApprovalRequestRepository implements ApprovalRequestStorePort
       }
       const inserted = conn.prepare(`
         INSERT INTO approval_requests (
-          id, workspace_id, goal_id, category, frozen_action_json, action_fingerprint,
+          id, workspace_id, goal_id, trace_id, category, frozen_action_json, action_fingerprint,
           scope_json, target_state_required, target_state_json,
           agent_rationale, effect_summary, consequence_summary, decline_effect,
           blast_radius_json, reversibility_json, safeguards_json,
           uncertainty_json, created_at, expires_at, state, decided_at, consumed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL)
       `).run(
-        record.id, record.workspaceId, record.goalId ?? null, record.category,
+        record.id, record.workspaceId, record.goalId ?? null, record.traceId ?? null, record.category,
         record.frozenActionJson, record.actionFingerprint, record.scopeJson,
         record.targetStateRequired === undefined ? null : record.targetStateRequired ? 1 : 0,
         encodedTargetState(record.targetState),

@@ -1723,11 +1723,13 @@ describe('MCP tool registry', () => {
     });
 
     const inside = path.join(rootPath, 'notes.md');
-    const pending = await registry.invoke('delete_file', { workspaceId: 'workspace-1', path: inside });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const pending = await registry.invoke('delete_file', { workspaceId: 'workspace-1', path: inside }, { traceId });
     expect(pending).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
     expect(created).toHaveLength(1);
     const expected = [`${inside} (inside workspace)`];
     expect(created[0]?.blastRadius).toEqual(expected);
+    expect(created[0]?.traceId).toBe(traceId);
     const details = (pending.structuredContent as { error: { details?: { approval?: { blastRadius?: unknown } } } }).error.details?.approval;
     expect(details).toMatchObject({ blastRadius: expected });
 

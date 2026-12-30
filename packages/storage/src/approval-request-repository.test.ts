@@ -66,6 +66,19 @@ describe('SqliteApprovalRequestRepository (#19)', () => {
     await expect(repository.getById('')).resolves.toBeNull();
   });
 
+  it('persists the bounded trace id and rejects invalid trace ids (#136)', async (): Promise<void> => {
+    const { repository } = await setup();
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    await expect(repository.createPending(requestRecord({ traceId }))).resolves.toBe(true);
+    await expect(repository.getById('ap-1')).resolves.toMatchObject({ traceId });
+    await expect(repository.createPending(requestRecord({ traceId }))).resolves.toBe(true);
+    await expect(repository.createPending(requestRecord({
+      traceId: '5cf92f3577b34da6a3ce929d0e0e4737',
+    }))).resolves.toBe(false);
+    await expect(repository.createPending(requestRecord({ id: 'ap-2', traceId: 'not-a-trace-id' }))).resolves.toBe(false);
+    await expect(repository.getById('ap-2')).resolves.toBeNull();
+  });
+
   it('refuses unknown workspaces and malformed records', async (): Promise<void> => {
     const { repository } = await setup();
     await expect(repository.createPending(requestRecord({ workspaceId: 'forged-ws' }))).resolves.toBe(false);

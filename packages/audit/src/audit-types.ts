@@ -161,6 +161,7 @@ export interface ApprovalAuditInput {
   readonly action: ApprovalAuditAction;
   readonly approvalId?: string;
   readonly goalId?: string;
+  readonly traceId?: string;
   readonly category?: string;
   readonly actionFingerprint?: string;
   readonly resultCode: string;

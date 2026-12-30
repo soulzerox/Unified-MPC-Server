@@ -11,6 +11,7 @@ import {
 } from '@unified-mpc/storage';
 import {
   ApprovalRequestService,
+  type ApprovalLifecycleEvent,
   type CreateApprovalRequestInput,
 } from './approval-request-service.js';
 
@@ -84,6 +85,23 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
     expect(stored?.scopeJson).toBe(
       '{"action":"delete","context":{"executionGeneration":2,"goalId":"goal-1","workspaceId":"ws-approval-service"},"principal":{"id":"agent-1","kind":"agent"},"resource":{"id":"dist/a.js","kind":"file"}}',
     );
+  });
+
+  it('persists the bounded trace id and carries it on lifecycle events (#136)', async (): Promise<void> => {
+    const { store } = await setup();
+    const events: ApprovalLifecycleEvent[] = [];
+    const service = new ApprovalRequestService(store, {
+      eventSink: { record(event): void { events.push(event); } },
+    });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    await expect(service.requestApproval(createInput({ traceId }))).resolves.toMatchObject({ approvalId: 'ap-1' });
+    await expect(store.getById('ap-1')).resolves.toMatchObject({ traceId });
+    expect(events[0]).toMatchObject({ type: 'requested', approvalId: 'ap-1', traceId });
+    await expect(service.requestApproval(createInput({
+      id: 'ap-2',
+      traceId: 'not-a-trace-id',
+    }))).resolves.toBeNull();
+    await expect(store.getById('ap-2')).resolves.toBeNull();
   });
 
   it('passes recorded blast-radius, reversibility and safeguard analysis through to the stored request', async (): Promise<void> => {

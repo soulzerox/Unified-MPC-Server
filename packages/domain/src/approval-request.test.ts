@@ -39,6 +39,7 @@ describe('approval request record (#19)', () => {
   it('accepts a well-formed record and the canonical fingerprint form', () => {
     expect(isValidApprovalRequestRecord(record())).toBe(true);
     expect(isValidApprovalRequestRecord(record({ goalId: undefined, agentRationale: undefined, uncertainty: undefined }))).toBe(true);
+    expect(isValidApprovalRequestRecord(record({ traceId: '4bf92f3577b34da6a3ce929d0e0e4736' }))).toBe(true);
     expect(isActionFingerprint(FINGERPRINT)).toBe(true);
     for (const bad of ['a'.repeat(64), `sha256:${'A'.repeat(64)}`, `sha256:${'a'.repeat(63)}`, '', 42, null]) {
       expect(isActionFingerprint(bad)).toBe(false);
@@ -52,6 +53,7 @@ describe('approval request record (#19)', () => {
       record({ id: 'x'.repeat(129) }),
       record({ workspaceId: '  ' }),
       record({ goalId: '' }),
+      record({ traceId: 'not-a-trace-id' }),
       record({ category: 'EVERYTHING' as never }),
       record({ actionFingerprint: 'a'.repeat(64) }),
       record({ actionFingerprint: `sha256:${'g'.repeat(64)}` }),

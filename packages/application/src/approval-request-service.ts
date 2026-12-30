@@ -4,6 +4,7 @@ import {
   fingerprintCanonicalJson,
   isActionFingerprint,
   isApprovalTargetState,
+  isTraceId,
   isValidApprovalRequestRecord,
   MAX_APPROVAL_HISTORY_ENTRIES,
   parseApprovalDecisionReply,
@@ -51,6 +52,7 @@ export interface CreateApprovalRequestInput {
   readonly id: string;
   readonly workspaceId: string;
   readonly goalId?: string;
+  readonly traceId?: string;
   readonly category: ApprovalRiskCategory;
   /** Plain JSON data only; canonicalized + fingerprinted by this service. */
   readonly frozenAction: unknown;
@@ -94,6 +96,7 @@ export type ApprovalLifecycleEvent = {
   readonly approvalId: string;
   readonly workspaceId: string;
   readonly goalId?: string;
+  readonly traceId?: string;
   readonly category: ApprovalRiskCategory;
   readonly actionFingerprint: string;
   /** Bounded cancellation reason for target-state drift (#19 §14); absent otherwise. */
@@ -302,6 +305,7 @@ export class ApprovalRequestService {
     if (targetStateRequired
       ? !isApprovalTargetState(input.targetState)
       : input.targetState !== undefined) return null;
+    if (input.traceId !== undefined && !isTraceId(input.traceId)) return null;
     let record: ApprovalRequestRecord;
     try {
       const frozenActionJson = canonicalJsonStringify(input.frozenAction);
@@ -309,6 +313,7 @@ export class ApprovalRequestService {
         id: input.id,
         workspaceId: input.workspaceId,
         ...(input.goalId === undefined ? {} : { goalId: input.goalId }),
+        ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
         category: input.category,
         frozenActionJson,
         actionFingerprint: fingerprintCanonicalJson(frozenActionJson),
@@ -826,6 +831,7 @@ export class ApprovalRequestService {
       approvalId: record.id,
       workspaceId: record.workspaceId,
       ...(record.goalId === undefined ? {} : { goalId: record.goalId }),
+      ...(record.traceId === undefined ? {} : { traceId: record.traceId }),
       category: record.category,
       actionFingerprint: record.actionFingerprint,
       ...(reason === undefined ? {} : { reason }),

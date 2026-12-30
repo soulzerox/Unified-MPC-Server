@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isTraceId } from './trace-context.js';
 
 /**
  * Human approval request record (#19 phases 1-2).
@@ -49,6 +50,8 @@ export interface ApprovalRequestRecord {
   readonly id: string;
   readonly workspaceId: string;
   readonly goalId?: string;
+  /** Bounded caller trace that requested this approval (#136). */
+  readonly traceId?: string;
   readonly category: ApprovalRiskCategory;
   /** Canonical JSON of the frozen exact action. Never rendered as authority by itself. */
   readonly frozenActionJson: string;
@@ -385,6 +388,7 @@ export function isValidApprovalRequestRecord(value: unknown): value is ApprovalR
   const record = value as ApprovalRequestRecord;
   if (!isBoundedId(record.id) || !isBoundedId(record.workspaceId)) return false;
   if (record.goalId !== undefined && !isBoundedId(record.goalId)) return false;
+  if (record.traceId !== undefined && !isTraceId(record.traceId)) return false;
   if (typeof record.category !== 'string' || !APPROVAL_CATEGORIES.has(record.category)) return false;
   if (!isBoundedText(record.frozenActionJson, MAX_APPROVAL_FROZEN_ACTION_JSON_LENGTH)) return false;
   if (!isActionFingerprint(record.actionFingerprint)) return false;

@@ -63,6 +63,7 @@ import { PUBLISH_APPROVAL_FORCE_LEASE_MIGRATION_SQL } from './migrations/publish
 import { APPROVAL_REQUEST_MIGRATION_SQL } from './migrations/approval-request-migration.js';
 import { APPROVAL_REQUEST_ANALYSIS_MIGRATION_SQL } from './migrations/approval-request-analysis-migration.js';
 import { APPROVAL_REQUEST_TARGET_STATE_MIGRATION_SQL } from './migrations/approval-request-target-state-migration.js';
+import { APPROVAL_REQUEST_TRACE_MIGRATION_SQL } from './migrations/approval-request-trace-migration.js';
 import { WORKSPACE_JOURNAL_CLOSURE_MIGRATION_SQL } from './migrations/workspace-journal-closure-migration.js';
 import { WORKSPACE_JOURNAL_GOAL_CORRELATION_MIGRATION_SQL } from './migrations/workspace-journal-goal-correlation-migration.js';
 import { DEFERRED_HANDLE_MIGRATION_SQL } from './migrations/deferred-handle-migration.js';
@@ -137,7 +138,7 @@ export interface Migration {
  * than duplicating a migration literal. Adding a newer migration without
  * advancing this value intentionally keeps those tests red.
  */
-export const CURRENT_SCHEMA_MIGRATION_ID = '065_merge_verification_attempt_trace' as const;
+export const CURRENT_SCHEMA_MIGRATION_ID = '066_approval_request_trace' as const;
 
 export const CONTEXT_BROKER_SNAPSHOT_MIGRATION_SQL = `
 CREATE TABLE IF NOT EXISTS context_broker_snapshots (
@@ -260,6 +261,10 @@ export class SqliteDatabase {
     this.applyMigration({
       id: '065_merge_verification_attempt_trace',
       sql: MERGE_VERIFICATION_ATTEMPT_TRACE_MIGRATION_SQL,
+    });
+    this.applyMigration({
+      id: '066_approval_request_trace',
+      sql: APPROVAL_REQUEST_TRACE_MIGRATION_SQL,
     });
   }
 

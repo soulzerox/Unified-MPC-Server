@@ -99,6 +99,7 @@ export class AuditService {
       metadata: {
         ...(input.approvalId === undefined ? {} : { approvalId: input.approvalId }),
         ...(input.goalId === undefined ? {} : { goalId: input.goalId }),
+        ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
         ...(input.category === undefined ? {} : { category: input.category }),
         ...(input.actionFingerprint === undefined ? {} : { actionFingerprint: input.actionFingerprint }),
       },

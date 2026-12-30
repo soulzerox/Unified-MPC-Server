@@ -27,6 +27,7 @@ describe('approval audit event sink (#19 §20)', () => {
       approvalId: 'ap-1',
       workspaceId: 'ws-1',
       goalId: 'goal-1',
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
       category: 'DESTRUCTIVE_FILE',
       actionFingerprint: 'sha256:abc',
     };
@@ -39,6 +40,7 @@ describe('approval audit event sink (#19 §20)', () => {
       action: 'approval_approved',
       approvalId: 'ap-1',
       goalId: 'goal-1',
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
       category: 'DESTRUCTIVE_FILE',
       actionFingerprint: 'sha256:abc',
       resultCode: 'APPROVED',

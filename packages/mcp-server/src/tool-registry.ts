@@ -1152,6 +1152,7 @@ export class ToolRegistry {
             id: `ap_${randomUUID()}`,
             workspaceId: mutationFenceWorkspaceId ?? '',
             ...(goalLease === undefined ? {} : { goalId: goalLease.goalId }),
+            ...(isTraceId(traceContext.traceId) ? { traceId: traceContext.traceId } : {}),
             category,
             frozenAction: buildToolApprovalFrozenAction(tool.name, approvalExecutionInput),
             scope: this.buildCurrentApprovalAttempt(tool.name, mutationDecision.kind, mutationFenceWorkspaceId, goalLease),
@@ -2797,6 +2798,9 @@ export class ToolRegistry {
         id: `ap_${randomUUID()}`,
         workspaceId: approvalWorkspaceId,
         ...(params.goalLease === undefined ? {} : { goalId: params.goalLease.goalId }),
+        ...(params.traceContext !== undefined && isTraceId(params.traceContext.traceId)
+          ? { traceId: params.traceContext.traceId }
+          : {}),
         ...(params.agentRationale === undefined ? {} : { agentRationale: boundedApprovalRecordSummary(params.agentRationale) }),
         category: aggregate.analysis.category,
         frozenAction,

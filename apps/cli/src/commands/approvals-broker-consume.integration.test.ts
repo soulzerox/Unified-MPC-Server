@@ -199,6 +199,50 @@ async function createAndApprove(harness: Harness, target: string): Promise<{ app
 }
 
 describe('broker-backed consume execution port (#19 slice 37)', () => {
+  it('persists the caller trace id through broker creation and lifecycle events (#136)', async () => {
+    const harness = await setup();
+    try {
+      const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+      const frozenAction = { tool: 'file_delete', input: { path: 'dist/traced.js' } };
+      const scope = {
+        principal: { kind: 'client', id: 'broker-consume-test-client' },
+        action: 'delete',
+        resource: { kind: 'file', id: 'dist/traced.js' },
+        context: { workspaceId },
+      };
+      const created = await createApprovalBrokerCreationPort(harness.socketPath).requestApproval({
+        id: 'caller-supplied-id-ignored',
+        workspaceId,
+        traceId,
+        category: 'DESTRUCTIVE_FILE',
+        frozenAction,
+        scope,
+        effectSummary: 'caller summary ignored',
+        consequenceSummary: 'caller summary ignored',
+        declineEffect: 'caller summary ignored',
+        now: nowMs,
+        ttlMs: 900_000,
+      });
+      if (created === null) throw new Error('broker create refused');
+      expect((await harness.approvals.getById(created.approvalId))?.traceId).toBe(traceId);
+      expect(harness.events[0]).toMatchObject({ type: 'requested', approvalId: created.approvalId, traceId });
+      const decided = await callApprovalBroker(harness.socketPath, {
+        op: 'decide',
+        version: APPROVAL_BROKER_PROTOCOL_VERSION,
+        approvalId: created.approvalId,
+        actionFingerprint: created.actionFingerprint,
+        decision: 'approve',
+      });
+      expect(decided.ok && decided.value).toMatchObject({ ok: true, op: 'decide', state: 'approved' });
+      expect(harness.events.find((event) => event.type === 'approved')).toMatchObject({
+        approvalId: created.approvalId,
+        traceId,
+      });
+    } finally {
+      await harness.close();
+    }
+  });
+
   it('spends through the broker once: create → decide → consume → invokeApproved, replay refuses', async () => {
     const harness = await setup();
     try {

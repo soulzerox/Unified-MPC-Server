@@ -40,6 +40,7 @@ export function createApprovalAuditEventSink(
         action: ACTION_BY_TYPE[event.type],
         approvalId: event.approvalId,
         ...(event.goalId === undefined ? {} : { goalId: event.goalId }),
+        ...(event.traceId === undefined ? {} : { traceId: event.traceId }),
         category: event.category,
         actionFingerprint: event.actionFingerprint,
         resultCode: event.reason === undefined ? event.type.toUpperCase() : `${event.type.toUpperCase()}:${event.reason}`,

@@ -10,6 +10,7 @@ import {
   isActionFingerprint,
   isApprovalRiskCategory,
   isApprovalTargetState,
+  isTraceId,
   MAX_APPROVAL_BLAST_RADIUS_ENTRIES,
   MAX_APPROVAL_BLAST_RADIUS_ENTRY_LENGTH,
   MAX_APPROVAL_SUMMARY_LENGTH,
@@ -85,8 +86,8 @@ import {
  * file.
  */
 
-/** Version 2 dropped caller-supplied create summaries; version 3 added `consume`; version 4 adds target-state binding; older/newer requests are refused as `unsupported-version`. */
-export const APPROVAL_BROKER_PROTOCOL_VERSION = 4;
+/** Version 2 dropped caller-supplied create summaries; version 3 added `consume`; version 4 added target-state binding; version 5 adds optional trace correlation; older/newer requests are refused as `unsupported-version`. */
+export const APPROVAL_BROKER_PROTOCOL_VERSION = 5;
 /** One request line; larger input is refused instead of buffered. */
 export const APPROVAL_BROKER_MAX_REQUEST_BYTES = 64 * 1024;
 /** Default deadline when the caller does not supply one: 15 minutes, the CLI inbox convention. */
@@ -143,6 +144,7 @@ export interface ApprovalBrokerCreateRequest {
   readonly version: typeof APPROVAL_BROKER_PROTOCOL_VERSION;
   readonly workspaceId: string;
   readonly goalId?: string;
+  readonly traceId?: string;
   readonly category: ApprovalRiskCategory;
   readonly frozenAction: unknown;
   readonly scope: unknown;
@@ -267,6 +269,7 @@ const APPROVAL_BROKER_CREATE_KEYS: ReadonlySet<string> = new Set([
   'version',
   'workspaceId',
   'goalId',
+  'traceId',
   'category',
   'frozenAction',
   'scope',
@@ -431,6 +434,7 @@ export interface ApprovalBrokerService {
   create(input: {
     readonly workspaceId: string;
     readonly goalId?: string;
+    readonly traceId?: string;
     readonly category: ApprovalRiskCategory;
     readonly frozenAction: unknown;
     readonly scope: unknown;
@@ -507,6 +511,7 @@ export function createApprovalBrokerService(options: ApprovalBrokerServiceAdapte
         id: randomUUID(),
         workspaceId: request.workspaceId,
         ...(request.goalId === undefined ? {} : { goalId: request.goalId }),
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
         category: request.category,
         frozenAction: request.frozenAction,
         // The policy scope is revalidated at spend time (`isWithinApprovedScope`)
@@ -660,6 +665,7 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
     }
     const workspaceId = boundedString(record.workspaceId, 128);
     const goalId = record.goalId === undefined ? undefined : boundedString(record.goalId, 128);
+    const traceId = record.traceId === undefined ? undefined : isTraceId(record.traceId) ? record.traceId : undefined;
     const category = isApprovalRiskCategory(record.category) ? record.category : undefined;
     const targetStateRequired = typeof record.targetStateRequired === 'boolean' ? record.targetStateRequired : undefined;
     const targetState = record.targetState;
@@ -669,6 +675,7 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
     const ttlMs = record.ttlMs;
     if (workspaceId === undefined
       || (record.goalId !== undefined && goalId === undefined)
+      || (record.traceId !== undefined && traceId === undefined)
       || category === undefined
       || targetStateRequired === undefined
       || !targetStateValid
@@ -683,6 +690,7 @@ export function parseApprovalBrokerRequest(value: unknown): ApprovalBrokerParseR
         version: APPROVAL_BROKER_PROTOCOL_VERSION,
         workspaceId,
         ...(goalId === undefined ? {} : { goalId }),
+        ...(traceId === undefined ? {} : { traceId }),
         category,
         frozenAction: record.frozenAction,
         scope: record.scope,
@@ -1151,11 +1159,13 @@ export function createApprovalBrokerCreationPort(socketPath: string): ApprovalRe
       } catch {
         return null;
       }
+      if (input.traceId !== undefined && !isTraceId(input.traceId)) return null;
       const response = await callApprovalBroker(socketPath, {
         op: 'create',
         version: APPROVAL_BROKER_PROTOCOL_VERSION,
         workspaceId: input.workspaceId,
         ...(input.goalId === undefined ? {} : { goalId: input.goalId }),
+        ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
         category: input.category,
         frozenAction: input.frozenAction,
         scope: input.scope,

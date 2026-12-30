@@ -217,7 +217,7 @@ describe('parseApprovalBrokerRequest', () => {
     ]) {
       expect(parseApprovalBrokerRequest(bad), JSON.stringify(bad)).toEqual({ ok: false, reason: 'malformed-request' });
     }
-    for (const version of [1, 2, 3, 5]) {
+    for (const version of [1, 2, 3, 4, 6]) {
       expect(parseApprovalBrokerRequest({ ...base, targetStateRequired: false, version }))
         .toEqual({ ok: false, reason: 'unsupported-version' });
     }
@@ -258,7 +258,7 @@ describe('parseApprovalBrokerRequest', () => {
       expect(parseApprovalBrokerRequest(bad)).toEqual({ ok: false, reason: 'malformed-request' });
     }
     // Version is checked before op: a v3 consume request is unsupported, not unknown.
-    for (const version of [1, 2, 3, 5]) {
+    for (const version of [1, 2, 3, 4, 6]) {
       expect(parseApprovalBrokerRequest({ ...valid, version }))
         .toEqual({ ok: false, reason: 'unsupported-version' });
     }
@@ -368,6 +368,25 @@ describe('parseApprovalBrokerRequest', () => {
     }
     for (const field of ['DISPLAY', 'operatorSecret', 'credentialPath', 'presentation', 'workspace']) {
       expect(parseApprovalBrokerRequest({ ...request, [field]: 'caller-supplied' }))
+        .toEqual({ ok: false, reason: 'malformed-request' });
+    }
+  });
+
+  it('accepts an optional bounded trace id on create and refuses malformed values (#136)', () => {
+    const request = {
+      op: 'create',
+      version: APPROVAL_BROKER_PROTOCOL_VERSION,
+      targetStateRequired: false,
+      workspaceId: 'ws-1',
+      category: 'DESTRUCTIVE_FILE',
+      frozenAction: { tool: 'delete' },
+      scope: { action: 'delete' },
+    };
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const parsed = parseApprovalBrokerRequest({ ...request, traceId });
+    expect(parsed.ok && parsed.value).toEqual({ ...request, traceId });
+    for (const invalid of ['', 'not-a-trace-id', '0'.repeat(32), 42, null]) {
+      expect(parseApprovalBrokerRequest({ ...request, traceId: invalid }))
         .toEqual({ ok: false, reason: 'malformed-request' });
     }
   });
@@ -1678,6 +1697,23 @@ describe('createApprovalBrokerCreationPort', () => {
       expect(sent).not.toHaveProperty('id');
       expect(sent.targetStateRequired).toBe(false);
       expect(sent).not.toHaveProperty('targetState');
+    } finally {
+      await started.value.close();
+    }
+  });
+
+  it('forwards a bounded trace id on create and refuses a malformed one (#136)', async () => {
+    const { socketPath } = await socketDirectory();
+    const { service, log } = stubService();
+    const started = await startApprovalBrokerServer({ socketPath, service, now: () => 1_000 });
+    if (!started.ok) throw new Error(started.error.message);
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    try {
+      const port = createApprovalBrokerCreationPort(socketPath);
+      await expect(port.requestApproval({ ...input, traceId })).resolves.toMatchObject({ approvalId: 'ap-1' });
+      expect(log.created[0]).toMatchObject({ traceId });
+      await expect(port.requestApproval({ ...input, id: 'ap-invalid-trace', traceId: 'not-a-trace-id' })).resolves.toBeNull();
+      expect(log.created).toHaveLength(1);
     } finally {
       await started.value.close();
     }

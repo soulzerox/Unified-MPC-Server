@@ -1465,6 +1465,92 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     }
   });
 
+  it('drops trace state and baggage from sources with rejected or malformed explicit trace ids', async () => {
+    const traceId = 'a'.repeat(32);
+    const traceParent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    const rejectedTraceIds = [
+      'bad\u0001id',
+      'bad\ud800id',
+      'not-a-trace-id',
+      `${traceId}${'c'.repeat(300)}`,
+    ] as const;
+    for (const rejectedTraceId of rejectedTraceIds) {
+      expect(readTraceContext({
+        metadata: {
+          trace_id: rejectedTraceId,
+          tracestate: 'vendor=stale',
+          baggage: 'tenant=stale',
+        },
+      })).not.toHaveProperty('traceState');
+      expect(readTraceContext({
+        metadata: {
+          trace_id: rejectedTraceId,
+          tracestate: 'vendor=stale',
+          baggage: 'tenant=stale',
+        },
+      })).not.toHaveProperty('baggage');
+      expect(readTraceContext({
+        metadata: {
+          traceId: rejectedTraceId,
+          tracestate: 'vendor=stale',
+          baggage: 'tenant=stale',
+        },
+        _meta: {
+          traceId,
+          tracestate: 'vendor=ok',
+          baggage: 'tenant=ok',
+        },
+      })).toEqual({ traceId, traceState: 'vendor=ok', baggage: 'tenant=ok' });
+      expect(readTraceContext({
+        metadata: {
+          traceId: rejectedTraceId,
+          traceparent: traceParent,
+          tracestate: 'vendor=ok',
+          baggage: 'tenant=ok',
+        },
+      })).toEqual({ traceId, traceParent, traceState: 'vendor=ok', baggage: 'tenant=ok' });
+    }
+
+    const events: ActivitySinkEvent[] = [];
+    const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
+    for (const rejectedTraceId of rejectedTraceIds) {
+      const metadataCall = await tracker.begin('read_file', {
+        workspaceId: 'ws-1',
+        metadata: {
+          traceId: rejectedTraceId,
+          tracestate: 'vendor=stale',
+          baggage: 'tenant=stale',
+        },
+      });
+      const explicitCall = await tracker.begin('read_file', { workspaceId: 'ws-1' }, {
+        traceId: rejectedTraceId,
+        traceState: 'vendor=stale',
+        baggage: 'tenant=stale',
+      });
+      for (const callId of [metadataCall, explicitCall]) {
+        const inFlight = tracker.listInFlight().find((entry) => entry.callId === callId);
+        expect(inFlight?.traceState).toBeUndefined();
+        expect(inFlight?.baggage).toBeUndefined();
+        await tracker.end(callId, 'SUCCESS', 1);
+        const recorded = events.filter((event) => event.callId === callId);
+        expect(recorded.every((event) => event.traceState === undefined && event.baggage === undefined)).toBe(true);
+      }
+    }
+
+    const coherentCall = await tracker.begin('read_file', { workspaceId: 'ws-1' }, {
+      traceId: 'not-a-trace-id',
+      traceParent,
+      traceState: 'vendor=ok',
+      baggage: 'tenant=ok',
+    });
+    expect(tracker.listInFlight().find((entry) => entry.callId === coherentCall)).toMatchObject({
+      traceId,
+      traceParent,
+      traceState: 'vendor=ok',
+      baggage: 'tenant=ok',
+    });
+  });
+
   it('replaces malformed invocation trace ids before admission and activity recording', async () => {
     const workspaceId = '11111111-1111-4111-8111-111111111111';
     const controller = new ResourceAdmissionController({

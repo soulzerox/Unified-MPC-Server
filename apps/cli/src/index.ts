@@ -421,7 +421,7 @@ export interface CliDependencies {
     readonly repositoryId?: string;
   }): Promise<GitRevisionAdvanceResult>;
   canonicalStatus?(): Promise<CanonicalStatusReport>;
-  structuralIndex?(input: { readonly path: string; readonly ref: string }): Promise<StructuralIndexReport>;
+  structuralIndex?(input: { readonly path: string; readonly ref: string; readonly traceId?: string }): Promise<StructuralIndexReport>;
   structuralQuery?(input: {
     readonly path: string;
     readonly ref: string;
@@ -2298,6 +2298,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       const admitted = await runAdmittedCodeIndex({
         database: getWorkspaceState().database,
         workspaceId: identity.value.repository_id,
+        ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
         run: (signal) => indexStructuralWorkspace({ repositoryRoot: root, identity: identity.value, store, signal }),
       });
       if (!admitted.ok) throw new Error(admitted.error.message);

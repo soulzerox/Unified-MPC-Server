@@ -74,6 +74,49 @@ describe('runAdmittedCodeIndex (#131 item 13)', () => {
     }
   });
 
+  it('carries a valid traceId on the live queued row', async () => {
+    const { db } = await database();
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    try {
+      let liveTraceId: string | undefined;
+      const result = await runAdmittedCodeIndex({
+        database: db,
+        workspaceId: WORKSPACE_ID,
+        traceId,
+        run: async () => {
+          const store = new SqliteHeavyJobQueueRepository(db, { heartbeatIntervalMs: 0 });
+          liveTraceId = store.listLive().find((row) => row.operationId.startsWith('code-index:'))?.traceId;
+          return ok('indexed');
+        },
+      });
+      expect(result).toEqual(ok('indexed'));
+      expect(liveTraceId).toBe(traceId);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('omits an invalid traceId instead of failing admission', async () => {
+    const { db } = await database();
+    try {
+      let liveTraceId: string | undefined = 'unset';
+      const result = await runAdmittedCodeIndex({
+        database: db,
+        workspaceId: WORKSPACE_ID,
+        traceId: 'not-a-trace-id',
+        run: async () => {
+          const store = new SqliteHeavyJobQueueRepository(db, { heartbeatIntervalMs: 0 });
+          liveTraceId = store.listLive().find((row) => row.operationId.startsWith('code-index:'))?.traceId;
+          return ok('indexed');
+        },
+      });
+      expect(result).toEqual(ok('indexed'));
+      expect(liveTraceId).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+
   it('refuses while a foreign owner holds a fresh running heavy job', async () => {
     const { db, filename } = await database();
     const foreign = holdForeignSlot(filename);

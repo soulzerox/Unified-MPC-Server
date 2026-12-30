@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { DEFAULT_HEAVY_JOB_HEARTBEAT_STALE_AFTER_MS } from '@unified-mpc/application';
-import { appError, err, type Result } from '@unified-mpc/domain';
+import { appError, err, isTraceId, type Result } from '@unified-mpc/domain';
 import { SqliteHeavyJobQueueRepository, type SqliteDatabase } from '@unified-mpc/storage';
 import {
   DEFAULT_RAG_INDEX_ADMISSION_COST,
@@ -34,6 +34,8 @@ export interface AdmittedCodeIndexInput<T> {
   readonly database: SqliteDatabase;
   /** Canonical repository id the heavy row is charged to. */
   readonly workspaceId: string;
+  /** Bounded OTel trace id carried into durable admission when the caller has one (#136). */
+  readonly traceId?: string;
   /** The admitted work; receives the process-signal abort for `--` cancellation. */
   readonly run: (signal: AbortSignal) => Promise<Result<T>>;
 }
@@ -44,6 +46,7 @@ export async function runAdmittedCodeIndex<T>(input: AdmittedCodeIndexInput<T>):
   const controller = sharedProcessResourceAdmissionController();
   const queue = new HeavyJobWaiterQueue(controller, { store, maxQueued: QUEUE_LIMIT });
   const operationId = `code-index:${randomUUID()}`;
+  const traceId = input.traceId !== undefined && isTraceId(input.traceId) ? input.traceId : undefined;
   const abort = new AbortController();
   const onSignal = (): void => { abort.abort(); };
   process.once('SIGINT', onSignal);
@@ -58,6 +61,7 @@ export async function runAdmittedCodeIndex<T>(input: AdmittedCodeIndexInput<T>):
       cost: DEFAULT_RAG_INDEX_ADMISSION_COST,
       blocking: true,
       jobKind: CODE_INDEX_JOB_KIND,
+      ...(traceId === undefined ? {} : { traceId }),
     });
     if (enqueued.status === 'rejected') {
       return err(appError(

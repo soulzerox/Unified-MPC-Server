@@ -566,7 +566,7 @@ export class UpgradeRuntimeService {
       case 'self_heal_apply':
         return this.selfHealApply(input, authorization);
       case 'git_worktree_spawn':
-        return this.gitWorktreeSpawn(input, signal, authorization);
+        return this.gitWorktreeSpawn(input, signal, authorization, executionContext);
       case 'event_watch':
       case 'crash_trace':
         return this.eventLogQuery(name, input, signal);
@@ -1725,6 +1725,7 @@ export class UpgradeRuntimeService {
     input: Record<string, unknown>,
     signal?: AbortSignal,
     authorization?: InvocationAuthorization,
+    executionContext?: McpToolExecutionContext,
   ): Promise<Result<unknown>> {
     const workspaceId = readString(input, 'workspaceId');
     if (workspaceId === undefined) return err(appError('INVALID_INPUT', 'workspaceId is required for a Git worktree'));
@@ -1828,8 +1829,9 @@ export class UpgradeRuntimeService {
       }
     });
 
+    const traceparent = traceMetadataForContext(executionContext?.traceContext)?.traceparent;
     const dependencyBootstrap = bootstrapDependencies
-      ? await this.bootstrapNewWorktreeDependencies(workspaceId, managedWorktreePath, installMode, input, signal)
+      ? await this.bootstrapNewWorktreeDependencies(workspaceId, managedWorktreePath, installMode, input, signal, traceparent)
       : ok(skippedDependencyPolicy(
         installMode,
         'Dependency bootstrap was disabled under the explicit emergency recovery override; migration remains pending.',
@@ -2046,6 +2048,7 @@ export class UpgradeRuntimeService {
     installMode: 'frozen' | 'mutable',
     input: Record<string, unknown>,
     signal?: AbortSignal,
+    traceparent?: string,
   ): Promise<Result<WorktreeDependencyPolicyState>> {
     if (this.services.workspaceInfo === undefined) {
       return ok(skippedDependencyPolicy(installMode, 'Workspace metadata service is unavailable.'));
@@ -2092,7 +2095,7 @@ export class UpgradeRuntimeService {
         cwd: prepared.strategy.rootPath,
         environment: {},
         phase: 'setup',
-      }, signal, timeoutMs, platform);
+      }, signal, timeoutMs, platform, traceparent);
       if (!probed.ok) return ok(failedDependencyPolicy(installMode, probed.error.message));
       runtimeVersion = parseRuntimeVersion(probed.value.stdout, 'uv');
       if (runtimeVersion === undefined) {
@@ -2119,7 +2122,7 @@ export class UpgradeRuntimeService {
         environment: {},
         phase: 'setup',
       };
-      const checked = await runDependencyCommand(checkCommand, signal, timeoutMs, platform);
+      const checked = await runDependencyCommand(checkCommand, signal, timeoutMs, platform, traceparent);
       if (!checked.ok) return ok(failedDependencyPolicy(installMode, checked.error.message, policy));
       const actualVersion = checked.value.stdout.trim();
       if (actualVersion !== prepared.strategy.versionCheck.expectedVersion) {
@@ -2132,7 +2135,7 @@ export class UpgradeRuntimeService {
     }
 
     for (const command of prepared.strategy.commands) {
-      const executed = await runDependencyCommand(command, signal, timeoutMs, platform);
+      const executed = await runDependencyCommand(command, signal, timeoutMs, platform, traceparent);
       if (!executed.ok) return ok(failedDependencyPolicy(installMode, executed.error.message, policy));
     }
 
@@ -3165,6 +3168,7 @@ function runDependencyCommand(
   signal: AbortSignal | undefined,
   timeoutMs: number,
   platform: NodeJS.Platform,
+  traceparent?: string,
 ): Promise<Result<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }>> {
   return new Promise((resolve) => {
     if (signal?.aborted === true) {
@@ -3182,7 +3186,12 @@ function runDependencyCommand(
         windowsHide: true,
         shell: false,
         detached: platform !== 'win32',
-        env: { ...process.env, ...command.environment },
+        env: {
+          ...process.env,
+          ...command.environment,
+          // Standard W3C trace-context carrier for child processes (#136).
+          ...(traceparent === undefined ? {} : { TRACEPARENT: traceparent }),
+        },
       });
     } catch {
       resolve(err(appError('PROCESS_NOT_FOUND', `${command.executable} could not be started for dependency bootstrap`, true)));

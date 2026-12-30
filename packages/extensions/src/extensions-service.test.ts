@@ -958,6 +958,33 @@ describe('LocalExtensionsService MCP bridge', () => {
     await service.close();
   });
 
+  it('forwards trace metadata when mandatory child MCP bootstrap establishes the connection', async (): Promise<void> => {
+    const connectTraces: Array<{ readonly traceparent?: string } | undefined> = [];
+    const session: McpClientSession = {
+      listTools: async () => [{ name: 'ping', description: 'Ping tool' }],
+      listResources: async () => [],
+      callTool: async () => ({}),
+      close: async () => undefined,
+    };
+    const service = new LocalExtensionsService({
+      settings: { ...settingsWithMockServer(), mandatoryMcpServers: ['mock'] },
+      homeDir: process.cwd(),
+      appDataDir: process.cwd(),
+      clientFactory: {
+        connect: async (_config, _signal, trace): Promise<McpClientSession> => {
+          connectTraces.push(trace);
+          return session;
+        },
+      },
+    });
+    const traceparent = `00-${'4'.repeat(32)}-${'0'.repeat(15)}1-01`;
+
+    const bootstrapped = await service.bootstrapMandatoryMcpServers(undefined, { traceparent });
+    expect(bootstrapped).toMatchObject({ ok: true, value: { ready: true, servers: [{ name: 'mock', connected: true, pinned: true }] } });
+    expect(connectTraces).toEqual([{ traceparent }]);
+    await service.close();
+  });
+
   it('fingerprints external MCP contracts and surfaces live tool-catalog drift', async (): Promise<void> => {
     let catalog = [{
       name: 'ping',

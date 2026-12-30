@@ -43,6 +43,7 @@ function createHarnessServices(): {
   nativeRagArguments: Array<{ tool: string; args: Readonly<Record<string, unknown>> }>;
   nativeRagTraces: unknown[];
   bootstrapEvents: string[];
+  bootstrapTraces: unknown[];
   setAgentsMd(content: string): void;
   setHead(value: string): void;
   setHeadOnPreEdit(value: string | undefined): void;
@@ -75,6 +76,7 @@ function createHarnessServices(): {
   const nativeRagArguments: Array<{ tool: string; args: Readonly<Record<string, unknown>> }> = [];
   const nativeRagTraces: unknown[] = [];
   const bootstrapEvents: string[] = [];
+  const bootstrapTraces: unknown[] = [];
   let agentsMd = '# Rules\nUse mandatory child MCP preflight.\n';
   let head = 'a'.repeat(40);
   let thaiRagHealthError: string | undefined;
@@ -220,8 +222,9 @@ function createHarnessServices(): {
         bootstrapEvents.push(`skill_load:${input.skillId}`);
         return ok({ id: input.skillId, name: 'ask-matt', description: 'Router', source: 'agents-skills', path: '/skills/ask-matt/SKILL.md', content: '# Ask Matt\nUse diagnosing-bugs for hard bugs.' });
       },
-      async bootstrapMandatoryMcpServers() {
+      async bootstrapMandatoryMcpServers(_signal?: AbortSignal, trace?: unknown) {
         bootstrapEvents.push('mandatory_mcp');
+        bootstrapTraces.push(trace);
         return ok({ ready: true, servers: [] });
       },
       async describeMcpServer(input: { server: string }) {
@@ -269,6 +272,7 @@ function createHarnessServices(): {
     nativeRagArguments,
     nativeRagTraces,
     bootstrapEvents,
+    bootstrapTraces,
     setAgentsMd(content: string): void { agentsMd = content; },
     setHead(value: string): void { head = value; },
     setHeadOnPreEdit(value: string | undefined): void { headOnPreEdit = value; },
@@ -329,6 +333,28 @@ describe('workspace engineering harness enforcement', () => {
     });
     expect(writes).toEqual([]);
     expect(nativeRagCalls).toEqual([]);
+  });
+
+  it('forwards execution trace metadata into mandatory child MCP bootstrap', async () => {
+    const traceId = '4'.repeat(32);
+    const traceparent = `00-${traceId}-${'0'.repeat(15)}1-01`;
+    const traceContext = { traceId, traceParent: traceparent };
+
+    const explicit = createHarnessServices();
+    const explicitRegistry = new ToolRegistry(explicit.services, actor, {
+      harnessActivationLedger: new HarnessActivationLedger(), activeWorkspaceScopeProvider,
+    });
+    expect((await explicitRegistry.invoke('workspace_bootstrap', { workspaceId: 'workspace-1' }, traceContext)).isError).not.toBe(true);
+    expect(explicit.bootstrapTraces).toEqual([{ traceparent }]);
+
+    const implicit = createHarnessServices();
+    const implicitRegistry = new ToolRegistry(implicit.services, actor, {
+      harnessActivationLedger: new HarnessActivationLedger(), activeWorkspaceScopeProvider,
+    });
+    expect((await implicitRegistry.invoke('write_file', {
+      workspaceId: 'workspace-1', path: 'src/app.ts', content: 'export const x = 1;\n',
+    }, traceContext)).isError).not.toBe(true);
+    expect(implicit.bootstrapTraces).toEqual([{ traceparent }]);
   });
 
   it('allows the opt-in mutation once its path is prepared, and requires a fresh preparation after it is spent', async () => {

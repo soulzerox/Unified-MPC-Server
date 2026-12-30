@@ -105,9 +105,9 @@ export function workspaceTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: workspaceBootstrapSchema,
-      handler: async (input, signal) => context.bootstrapWorkspaceHarness === undefined
+      handler: async (input, signal, _authorization, _budget, executionContext) => context.bootstrapWorkspaceHarness === undefined
         ? missingService()
-        : context.bootstrapWorkspaceHarness(input.workspaceId, signal),
+        : context.bootstrapWorkspaceHarness(input.workspaceId, signal, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'prepare_code_change',

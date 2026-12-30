@@ -129,7 +129,7 @@ export class LocalExtensionsService implements ExtensionsService {
     });
   }
 
-  public async bootstrapMandatoryMcpServers(signal?: AbortSignal): Promise<Result<import('./types.js').MandatoryMcpBootstrapResult>> {
+  public async bootstrapMandatoryMcpServers(signal?: AbortSignal, trace?: McpTraceMetadata): Promise<Result<import('./types.js').MandatoryMcpBootstrapResult>> {
     const requirements = new Map<string, { readonly name: string; readonly requiredTools: Set<string> }>();
     for (const policy of configuredPolicies(this.settingsProvider())) {
       if (policy.resourceType !== 'server' || !policy.mandatory) continue;
@@ -176,7 +176,7 @@ export class LocalExtensionsService implements ExtensionsService {
           error: `Refusing to promote workspace-scoped MCP server into the mandatory native harness: ${server.value.name}`,
         };
       }
-      const described = await this.sessions.describe(server.value.name, server.value.config, signal);
+      const described = await this.sessions.describe(server.value.name, server.value.config, signal, trace);
       if (!described.ok) return { name, required: true as const, connected: false, pinned: false, tools: [], requiredTools: requiredToolList, error: described.error.message };
       this.sessions.pin(server.value.name);
       return {

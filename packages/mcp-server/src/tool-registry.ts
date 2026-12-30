@@ -568,7 +568,7 @@ export class ToolRegistry {
       discoveryTools: () => this.allTools,
       setPonytailSessionSuppressed: (workspaceId, goalId, suppressed) => this.setPonytailSessionSuppressed(workspaceId, goalId, suppressed),
       bootstrapTaskContext: (signal) => this.bootstrapTaskContext(signal),
-      bootstrapWorkspaceHarness: (workspaceId, signal) => this.bootstrapWorkspaceHarness(workspaceId, signal),
+      bootstrapWorkspaceHarness: (workspaceId, signal, trace) => this.bootstrapWorkspaceHarness(workspaceId, signal, trace),
       prepareCodeChange: (workspaceId, filePath, proposedSymbol, runGodkillerSafetyCheck, signal, trace) => this.prepareCodeChange(workspaceId, filePath, proposedSymbol, runGodkillerSafetyCheck, signal, false, trace),
       workingMemorySearch: (workspaceId, query, signal, budget, trace) => this.workingMemorySearch(workspaceId, query, signal, budget, trace),
       workingMemoryRecord: (workspaceId, name, entityType, observations, signal, budget, trace) => this.workingMemoryRecord(workspaceId, name, entityType, observations, signal, budget, trace),
@@ -3282,12 +3282,12 @@ export class ToolRegistry {
     return ok(contentHash);
   }
 
-  private async bootstrapWorkspaceHarness(workspaceId: string, signal: AbortSignal): Promise<ReturnType<typeof ok> | ReturnType<typeof err>> {
+  private async bootstrapWorkspaceHarness(workspaceId: string, signal: AbortSignal, trace?: McpTraceMetadata): Promise<ReturnType<typeof ok> | ReturnType<typeof err>> {
     const taskContext = await this.bootstrapTaskContext(signal);
     if (!taskContext.ok) return taskContext;
     const extensions = this.services.extensions;
     if (extensions?.bootstrapMandatoryMcpServers === undefined) return err(appError('INTERNAL_ERROR', 'Mandatory MCP bootstrap service is unavailable', true));
-    const mandatoryMcp = await extensions.bootstrapMandatoryMcpServers(signal);
+    const mandatoryMcp = await extensions.bootstrapMandatoryMcpServers(signal, trace);
     if (!mandatoryMcp.ok) return mandatoryMcp;
     if (!mandatoryMcp.value.ready) {
       const failed = mandatoryMcp.value.servers.filter((server) => !server.connected || !server.pinned).map((server) => server.name).join(', ');
@@ -3975,7 +3975,7 @@ export class ToolRegistry {
           describeMutateBlockers([{ code: 'harness_inactive' }]), true,
           { phase: 'mutate', reason: 'harness_inactive' }));
       }
-      const bootstrapped = await this.bootstrapWorkspaceHarness(workspaceId, operationSignal);
+      const bootstrapped = await this.bootstrapWorkspaceHarness(workspaceId, operationSignal, trace);
       if (!bootstrapped.ok) return err(bootstrapped.error);
       state = this.harnessActivation.state(context);
       if (state === undefined) {
@@ -3999,7 +3999,7 @@ export class ToolRegistry {
           describeMutateBlockers([{ code: 'harness_stale' }]), true,
           { phase: 'mutate', reason: 'harness_stale' }));
       }
-      const reloaded = await this.bootstrapWorkspaceHarness(workspaceId, operationSignal);
+      const reloaded = await this.bootstrapWorkspaceHarness(workspaceId, operationSignal, trace);
       if (!reloaded.ok) return err(reloaded.error);
       state = this.harnessActivation.state(context);
       if (state === undefined) {

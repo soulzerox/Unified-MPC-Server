@@ -1,8 +1,8 @@
-﻿import { access, mkdir, mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+﻿import { access, chmod, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ok } from '@unified-mpc/domain';
+import { ok, parseTraceparent } from '@unified-mpc/domain';
 import type { FileActor } from '@unified-mpc/application';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
 import { UpgradeRuntimeStateStore } from './upgrade-runtime-state-store.js';
@@ -131,6 +131,87 @@ describe('upgrade runtime multi-session persistence', () => {
         }),
       ]));
     } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('propagates bounded trace metadata into raw dependency bootstrap spawns (#136)', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-runtime-deps-trace-'));
+    const runtimeStatePath = path.join(directory, 'upgrade-runtime.json');
+    const binDir = path.join(directory, 'bin');
+    const traceOut = path.join(directory, 'traceparent.txt');
+    await mkdir(binDir, { recursive: true });
+    const stub = path.join(binDir, 'npm');
+    await writeFile(stub, `#!/usr/bin/env node\nrequire('node:fs').writeFileSync(${JSON.stringify(traceOut)}, process.env.TRACEPARENT ?? '');\n`, 'utf8');
+    await chmod(stub, 0o755);
+
+    const writeFixture = async (worktreePath: string): Promise<void> => {
+      const worktreeRoot = path.join(directory, '.worktrees', worktreePath);
+      await mkdir(worktreeRoot, { recursive: true });
+      await writeFile(path.join(worktreeRoot, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0' }), 'utf8');
+      await writeFile(path.join(worktreeRoot, 'package-lock.json'), JSON.stringify({
+        name: 'fixture',
+        version: '1.0.0',
+        lockfileVersion: 3,
+        requires: true,
+        packages: { '': { name: 'fixture', version: '1.0.0' } },
+      }), 'utf8');
+    };
+    await writeFixture('traced');
+    await writeFixture('malformed');
+
+    const services = {
+      runtimeStatePath,
+      workspaceInfo: {
+        async info(): Promise<ReturnType<typeof ok>> {
+          return ok({
+            id: 'ws-deps-trace',
+            displayName: 'fixture',
+            rootPath: directory,
+            realRootPath: directory,
+            createdAt: new Date(0).toISOString(),
+            kind: 'project',
+          });
+        },
+      },
+      git: {
+        async run(): Promise<ReturnType<typeof ok>> {
+          return ok({ exitCode: 0, stdout: 'ok', stderr: '' });
+        },
+      },
+    };
+
+    const previousPath = process.env.PATH;
+    const previousTraceparent = process.env.TRACEPARENT;
+    process.env.PATH = `${binDir}${path.delimiter}${previousPath ?? ''}`;
+    delete process.env.TRACEPARENT;
+    try {
+      const runtime = new UpgradeRuntimeService(services, actorA);
+      const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+      await expect(runtime.execute('git_worktree_spawn', {
+        workspaceId: 'ws-deps-trace',
+        worktreePath: '.worktrees/traced',
+        ref: 'main',
+        dryRun: false,
+        userConfirmed: true,
+      }, undefined, undefined, { traceContext: { traceId } })).resolves.toMatchObject({ ok: true });
+
+      const observed = await readFile(traceOut, 'utf8');
+      expect(parseTraceparent(observed)?.traceId).toBe(traceId);
+
+      await rm(traceOut);
+      await expect(runtime.execute('git_worktree_spawn', {
+        workspaceId: 'ws-deps-trace',
+        worktreePath: '.worktrees/malformed',
+        ref: 'main',
+        dryRun: false,
+        userConfirmed: true,
+      }, undefined, undefined, { traceContext: { traceId: 'not-a-trace-id' } })).resolves.toMatchObject({ ok: true });
+      expect(await readFile(traceOut, 'utf8')).toBe('');
+    } finally {
+      process.env.PATH = previousPath;
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
       await rm(directory, { recursive: true, force: true });
     }
   });

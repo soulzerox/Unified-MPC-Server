@@ -534,9 +534,11 @@ function boundedTraceContext(trace: TraceContext): TraceContext {
     : parsedTraceParent?.traceId ?? boundedTraceId;
   const mismatchedTraceParent = parsedTraceParent !== undefined
     && parsedTraceParent.traceId !== traceId;
+  const malformedTraceParent = boundedTraceParent !== undefined && parsedTraceParent === undefined;
+  const dropTraceContext = mismatchedTraceParent || malformedTraceParent;
   const traceParent = mismatchedTraceParent ? undefined : boundedTraceParent;
-  const traceState = mismatchedTraceParent ? undefined : boundedTraceValue(trace.traceState, 512);
-  const baggage = mismatchedTraceParent || typeof trace.baggage !== 'string'
+  const traceState = dropTraceContext ? undefined : boundedTraceValue(trace.traceState, 512);
+  const baggage = dropTraceContext || typeof trace.baggage !== 'string'
     ? undefined
     : boundedBaggageHeader(trace.baggage);
   return {

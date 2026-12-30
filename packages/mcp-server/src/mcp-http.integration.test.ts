@@ -1892,6 +1892,32 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     expect(JSON.stringify(events)).not.toContain(mismatchedTraceParent);
   });
 
+  it('drops trace state and baggage from explicit activity trace context with a malformed traceparent', async () => {
+    const traceId = 'a'.repeat(32);
+    const malformedTraceParent = 'not-a-traceparent';
+    for (const explicitTraceId of [traceId, undefined] as const) {
+      const events: ActivitySinkEvent[] = [];
+      const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
+      const callId = await tracker.begin('read_file', { workspaceId: 'ws-1' }, {
+        ...(explicitTraceId === undefined ? {} : { traceId: explicitTraceId }),
+        traceParent: malformedTraceParent,
+        traceState: 'vendor=mismatch',
+        baggage: 'tenant=mismatch',
+      });
+      const inFlight = tracker.listInFlight().find((entry) => entry.callId === callId);
+      expect(inFlight?.traceId).toBe(explicitTraceId);
+      expect(inFlight?.traceParent).toBe(malformedTraceParent);
+      expect(inFlight?.traceState).toBeUndefined();
+      expect(inFlight?.baggage).toBeUndefined();
+      await tracker.end(callId, 'SUCCESS', 1);
+      expect(events.length).toBeGreaterThan(0);
+      expect(events.every((event) => event.traceId === explicitTraceId
+        && event.traceParent === malformedTraceParent
+        && event.traceState === undefined
+        && event.baggage === undefined)).toBe(true);
+    }
+  });
+
   it('keeps only valid non-zero lowercase span ids in raw trace projection entries', () => {
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const validSpanId = '00f067aa0ba902b7';

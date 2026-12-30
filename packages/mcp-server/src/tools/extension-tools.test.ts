@@ -223,6 +223,31 @@ describe('skills and mcp bridge tools', () => {
     for (const signal of observed) expect(signal).toBeInstanceOf(AbortSignal);
   });
 
+  it('forwards bounded invoking trace metadata through mcp_describe', async () => {
+    const observed: Array<{ readonly traceparent: string } | undefined> = [];
+    const extensions: ExtensionsService = {
+      listSkills: async () => ok({ skills: [] }),
+      readSkill: async () => ok({ id: 'a/b', name: 'b', description: '', source: 'a', path: '/SKILL.md', content: '' }),
+      listMcpServers: async () => ok({ servers: [] }),
+      runtimePolicySnapshot: async () => ok({ ready: true, policies: [] }),
+      describeMcpServer: async (_input, _signal, trace) => {
+        observed.push(trace);
+        return ok({ server: 'mock', enabled: true, connected: true, tools: [] });
+      },
+      callMcpTool: async () => ok({ content: [] }),
+      close: async () => undefined,
+    };
+    const registry = new ToolRegistry({ extensions }, { clientId: 'test', clientName: 'test' }, {
+      approvalExecutionPort: approvedPort,
+    });
+    const traceId = '4'.repeat(32);
+    const traceparent = `00-${traceId}-${'b'.repeat(16)}-01`;
+
+    await expect(registry.invoke('mcp_describe', { server: 'mock' }, { traceId, traceParent: traceparent }))
+      .resolves.toMatchObject({ structuredContent: { server: 'mock', connected: true } });
+    expect(observed).toEqual([{ traceparent }]);
+  });
+
   it('lists skills as bounded summaries and keeps the full catalog behind detail=full', async () => {
     const longDescription = 'Use when the user asks for this '.repeat(30);
     const exactDescription = 'd'.repeat(200);

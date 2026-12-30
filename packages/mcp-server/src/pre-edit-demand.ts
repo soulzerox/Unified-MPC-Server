@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { McpTraceMetadata } from '@unified-mpc/extensions';
+import { parseTraceparent } from '@unified-mpc/domain';
 import {
   HeavyJobWaiterQueue,
   type HeavyJobQueueStore,
@@ -271,8 +272,11 @@ export class PreEditDemandRuntime {
   }
 
   private jobRequest(
-    request: { workspaceId: string; filePath: string; evidenceState: string },
+    request: { workspaceId: string; filePath: string; evidenceState: string; trace?: McpTraceMetadata },
   ): HeavyJobRequest {
+    const traceId = request.trace === undefined
+      ? undefined
+      : parseTraceparent(request.trace.traceparent)?.traceId;
     return {
       operationId: preEditOperationId(request.workspaceId, request.filePath, request.evidenceState),
       workspaceId: request.workspaceId,
@@ -281,6 +285,7 @@ export class PreEditDemandRuntime {
       blocking: true,
       jobKind: PRE_EDIT_DELTA_JOB_KIND,
       requestedAt: this.now().toISOString(),
+      ...(traceId === undefined ? {} : { traceId }),
     };
   }
 

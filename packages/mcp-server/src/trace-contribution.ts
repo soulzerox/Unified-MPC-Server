@@ -250,6 +250,8 @@ export interface RecordRuntimeObservationOptions {
   readonly traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined;
   readonly callId: string;
   readonly workspaceId?: string;
+  readonly goalId?: string;
+  readonly executionGeneration?: number;
   readonly isError: boolean;
   readonly resultCode: string;
   readonly result: unknown;
@@ -406,6 +408,7 @@ export function recordRuntimeObservation(options: RecordRuntimeObservationOption
       spanId: createTraceSpanId(),
       ...(parentSpanId === undefined ? {} : { parentSpanId }),
       ...(workspaceId === undefined ? {} : { workspaceId }),
+      ...boundedGoalTraceContext(options.goalId, options.executionGeneration),
       ...(toolCallId === undefined ? {} : { toolCallId }),
     };
     recordSafely(options.projection, context, queueObservationAttributes(options, result, entries));

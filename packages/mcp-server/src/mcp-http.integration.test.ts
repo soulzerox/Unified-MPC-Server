@@ -2176,6 +2176,8 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       traceContext: { traceId },
       callId: 'queue\udc00call',
       workspaceId: 'queue\u009bws',
+      goalId: `  ${'g'.repeat(300)}  `,
+      executionGeneration: 4,
       isError: false,
       resultCode: 'SUCCESS',
       result: { entries: [{ traceId: entryTraceId, workspaceId: '  entry-ws  ' }] },
@@ -2192,12 +2194,19 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       goalId: 'g'.repeat(256),
       toolCallId: 'call-1',
     });
-    expect(entries[2]?.context).toMatchObject({ traceId });
+    expect(entries[2]?.context).toMatchObject({
+      traceId,
+      goalId: 'g'.repeat(256),
+      executionGeneration: 4,
+    });
     expect(entries[2]?.context).not.toHaveProperty('workspaceId');
     expect(entries[2]?.context).not.toHaveProperty('toolCallId');
-    expect(projection.byTraceId(entryTraceId)[0]?.context).toMatchObject({
+    const entry = projection.byTraceId(entryTraceId)[0];
+    expect(entry?.context).toMatchObject({
       traceId: entryTraceId,
       workspaceId: 'entry-ws',
     });
+    expect(entry?.context).not.toHaveProperty('goalId');
+    expect(entry?.context).not.toHaveProperty('executionGeneration');
   });
 });

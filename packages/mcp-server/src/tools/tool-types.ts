@@ -619,7 +619,7 @@ export interface McpToolContext {
   /** Resolve live policy, load the mandatory session-start routing skill, and register the correlated turn when supplied. */
   readonly bootstrapTaskContext?: (signal: AbortSignal) => Promise<Result<unknown>>;
   /** Bootstrap the effective workspace engineering harness and verify required native capabilities; optional child MCP connections cannot replace them. */
-  readonly bootstrapWorkspaceHarness?: (workspaceId: string, signal: AbortSignal) => Promise<Result<unknown>>;
+  readonly bootstrapWorkspaceHarness?: (workspaceId: string, signal: AbortSignal, trace?: McpTraceMetadata) => Promise<Result<unknown>>;
   /** Run required canonical native pre-edit diagnostics, optionally add Godkiller safety analysis, and authorize one development-artifact path; unavailable required capabilities fail closed. */
   readonly prepareCodeChange?: (workspaceId: string, filePath: string, proposedSymbol: string | undefined, runGodkillerSafetyCheck: boolean, signal: AbortSignal, trace?: McpTraceMetadata) => Promise<Result<unknown>>;
   /** Search the canonical parent-owned native working-memory capability through its curated read surface. */

@@ -2323,4 +2323,39 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       workspaceId: 'entry-ws',
     });
   });
+
+  it('trims whitespace-padded traceparent fields for activity and observation parent span', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const parentSpanId = '00f067aa0ba902b7';
+    const traceParent = `00-${traceId}-${parentSpanId}-01`;
+    const paddedTraceParent = `  ${traceParent}\n`;
+    const workspaceId = '11111111-1111-4111-8111-111111111111';
+    const projection = createTraceProjection({
+      buffer: { capacity: 10 },
+      exporter: async () => ({ status: 'empty', spanCount: 0, skippedCount: 0, truncatedCount: 0 }),
+    });
+    const events: ActivitySinkEvent[] = [];
+    const registry = new ToolRegistry({
+      thaiRag: {
+        async call(): Promise<ReturnType<typeof ok>> {
+          return ok({ matches: [], totalMatches: 0, truncated: false });
+        },
+      },
+    } as unknown as McpApplicationServices, { clientId: 'trace-padding-test', clientName: 'trace-padding-test' }, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: '/tmp/project' }),
+      traceProjection: projection,
+      activity: { async record(event): Promise<void> { events.push(event); } },
+    });
+
+    const response = await registry.invoke('rag_code_search', { workspaceId, query: 'needle' }, {
+      traceId,
+      traceParent: paddedTraceParent,
+    });
+    expect(response.isError).not.toBe(true);
+    expect(events).toHaveLength(2);
+    for (const event of events) expect(event).toMatchObject({ traceId, traceParent });
+    const entries = projection.byTraceId(traceId);
+    expect(entries.length).toBeGreaterThan(0);
+    for (const entry of entries) expect(entry.context.parentSpanId).toBe(parentSpanId);
+  });
 });

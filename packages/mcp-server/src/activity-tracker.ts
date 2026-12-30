@@ -633,6 +633,11 @@ export function readTraceContext(input: unknown): TraceContext {
   const coherentTraceSources = analyzedSources.filter((source) => {
     if (source.malformedTraceParent || source.invalidExplicitTraceId) return false;
     if (traceId === undefined) return true;
+    // Identifier-less sources must not supply state/baggage for a trace selected
+    // from another source (or from a malformed explicit trace id fallback).
+    const carriesSelectedTrace = source.parsedTraceParents.some(({ parsed }) => parsed.traceId === traceId)
+      || source.explicitTraceIds.includes(traceId);
+    if (!carriesSelectedTrace) return false;
     if (source.parsedTraceParents.some(({ parsed }) => parsed.traceId !== traceId)) return false;
     return !source.explicitTraceIds.some((value) => isTraceId(value) && value !== traceId);
   });

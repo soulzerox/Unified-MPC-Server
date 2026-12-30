@@ -643,7 +643,7 @@ export class UpgradeRuntimeService {
       case 'test_history':
         return this.testInsight(name, input, signal);
       case 'run_affected_tests':
-        return this.runAffectedTests(input, signal, authorization);
+        return this.runAffectedTests(input, signal, authorization, executionContext?.traceContext?.traceId);
       case 'inspect_web_app':
       case 'debug_ui':
       case 'capture_ui_state':
@@ -2753,7 +2753,7 @@ export class UpgradeRuntimeService {
     return ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, processHistory: processes.value, interpretation: name === 'test_failures' ? 'Inspect non-zero completed project test processes and their logs.' : 'Managed project-process history.' });
   }
 
-  private async runAffectedTests(input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
+  private async runAffectedTests(input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<unknown>> {
     const workspaceId = readString(input, 'workspaceId');
     if (workspaceId === undefined) return err(appError('INVALID_INPUT', 'run_affected_tests requires workspaceId'));
     const processService = this.services.process;
@@ -2762,7 +2762,7 @@ export class UpgradeRuntimeService {
     if (!preview.ok) return preview;
     const dryRun = input.dryRun !== false && input.dry_run !== false;
     if (dryRun) return ok({ tool: 'run_affected_tests', status: 'ready', available: true, ready: true, executed: true, started: false, dryRun: true, command: preview.value, selection: 'project test command; project runner may apply its own affected-test selection' });
-    const started = await processService.startProjectCommand(this.actor, workspaceId, 'test', signal, input.userConfirmed === true, preview.value, authorization);
+    const started = await processService.startProjectCommand(this.actor, workspaceId, 'test', signal, input.userConfirmed === true, preview.value, authorization, traceId);
     return started.ok ? ok({ tool: 'run_affected_tests', status: 'ready', available: true, ready: true, executed: true, started: true, process: started.value }) : started;
   }
 

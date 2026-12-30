@@ -6,6 +6,8 @@ export interface ManagedProcessStart {
   readonly executable: string;
   readonly args: readonly string[];
   readonly cwd: string;
+  /** Bounded OTel trace id of the call that started this process (#136). */
+  readonly traceId?: string;
   /**
    * Wall-clock cap. `0` disables the cap, for a worker whose lifetime is the
    * caller's to end and which must not be killed by a fixed hour; any other
@@ -36,6 +38,8 @@ export interface ManagedProcess {
   readonly executable: string;
   readonly args: readonly string[];
   readonly cwd: string;
+  /** Bounded OTel trace id carried from the launching request (#136). */
+  readonly traceId?: string;
   readonly state: ManagedProcessState;
   readonly startedAt: string;
   readonly finishedAt?: string;

@@ -12,7 +12,7 @@ export function processTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'EXECUTE',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: processStartSchema,
-      handler: async (input, signal, authorization) => context.services.process === undefined
+      handler: async (input, signal, authorization, _budget, executionContext) => context.services.process === undefined
         ? missingService()
         : context.services.process.start(context.actor, input.workspaceId, {
           executable: input.executable,
@@ -20,7 +20,7 @@ export function processTools(context: McpToolContext): McpToolDefinition[] {
           ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
           ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
-        }, signal, authorization),
+        }, signal, authorization, executionContext?.traceContext?.traceId),
     }),
     defineTool({
       name: 'process_list',
@@ -83,7 +83,7 @@ function projectCommandTools(context: McpToolContext): McpToolDefinition[] {
     permission: 'EXECUTE',
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: projectCommandSchema,
-    handler: async (input, signal, authorization) => context.services.process === undefined
+    handler: async (input, signal, authorization, _budget, executionContext) => context.services.process === undefined
       ? missingService()
       : context.services.process.startProjectCommand(
         context.actor,
@@ -93,6 +93,7 @@ function projectCommandTools(context: McpToolContext): McpToolDefinition[] {
         input.userConfirmed === true,
         readApprovedProjectCommand(input),
         authorization,
+        executionContext?.traceContext?.traceId,
       ),
   }));
 }

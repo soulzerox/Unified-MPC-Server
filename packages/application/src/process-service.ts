@@ -4,6 +4,7 @@ import {
   err,
   isApplicationAuthorized,
   isFullBypassAuthorization,
+  isTraceId,
   ok,
   type GoalTaskCancellationObservation,
   type CommandSpec,
@@ -93,8 +94,8 @@ export class ProcessService {
     this.authorizationBypassProvider = dependencies.authorizationBypassProvider ?? ((): boolean => false);
   }
 
-  public start(actor: FileActor, workspaceId: string, request: ProcessStartRequest, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<ManagedProcess>> {
-    return this.startInternal(actor, workspaceId, request, 'client', signal, authorization);
+  public start(actor: FileActor, workspaceId: string, request: ProcessStartRequest, signal?: AbortSignal, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<ManagedProcess>> {
+    return this.startInternal(actor, workspaceId, request, 'client', signal, authorization, traceId);
   }
 
   public previewProjectCommand(workspaceId: string, kind: ProjectCommandKind): Promise<Result<CommandSpec>> {
@@ -109,6 +110,7 @@ export class ProcessService {
     userConfirmed = false,
     approvedCommand?: CommandSpec,
     authorization?: InvocationAuthorization,
+    traceId?: string,
   ): Promise<Result<ManagedProcess>> {
     if (isAborted(signal)) return cancelledStart();
     const command = await this.projectService.getCommand(workspaceId, kind);
@@ -117,7 +119,7 @@ export class ProcessService {
     if (approvedCommand !== undefined && !commandsEqual(approvedCommand, command.value)) {
       return err(appError('PERMISSION_DENIED', 'Detected project command changed after approval; fresh approval is required'));
     }
-    return this.startInternal(actor, workspaceId, { executable: command.value.executable, args: command.value.args, userConfirmed }, 'project', signal, authorization);
+    return this.startInternal(actor, workspaceId, { executable: command.value.executable, args: command.value.args, userConfirmed }, 'project', signal, authorization, traceId);
   }
 
   public async status(actor: FileActor, workspaceId: string, processId: string): Promise<Result<ManagedProcess>> {
@@ -214,7 +216,7 @@ export class ProcessService {
     return this.processManager.stop(processId);
   }
 
-  private async startInternal(actor: FileActor, workspaceId: string, request: ProcessStartRequest, source: CommandSource, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<ManagedProcess>> {
+  private async startInternal(actor: FileActor, workspaceId: string, request: ProcessStartRequest, source: CommandSource, signal?: AbortSignal, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<ManagedProcess>> {
     const validation = this.validateRequest(request);
     if (!validation.ok) return validation;
     if (isAborted(signal)) return cancelledStart();
@@ -263,6 +265,7 @@ export class ProcessService {
       args: [...request.args],
       cwd: cwd.value,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      ...(traceId !== undefined && isTraceId(traceId) ? { traceId } : {}),
     }, signal, (process) => {
       this.owners.set(process.processId, { actorId: actor.clientId, sessionId: actorSessionId(actor), workspaceId });
     });

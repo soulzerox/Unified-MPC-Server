@@ -111,6 +111,7 @@ describe('upgrade runtime readiness facades', () => {
 
   it('discovers tests through the real workspace index and previews/runs the project test command', async () => {
     const calls: string[] = [];
+    const traceIds: Array<string | undefined> = [];
     const services = {
       workspaceIndex: {
         async readSnapshot() {
@@ -123,15 +124,22 @@ describe('upgrade runtime readiness facades', () => {
       },
       process: {
         async previewProjectCommand() { calls.push('preview'); return ok({ executable: 'pnpm.cmd', args: ['test'] }); },
-        async startProjectCommand() { calls.push('start'); return ok({ processId: 'p1', executable: 'pnpm.cmd', args: ['test'], cwd: 'E:\\repo', state: 'running', startedAt: new Date(0).toISOString() }); },
+        async startProjectCommand(_actor: unknown, _workspaceId: string, _kind: string, _signal: unknown, _userConfirmed: unknown, _approved: unknown, _authorization: unknown, traceId?: string) {
+          calls.push('start');
+          traceIds.push(traceId);
+          return ok({ processId: 'p1', executable: 'pnpm.cmd', args: ['test'], cwd: 'E:\\repo', state: 'running', startedAt: new Date(0).toISOString() });
+        },
       },
     } as unknown as McpApplicationServices;
     const runtime = new UpgradeRuntimeService(services, actor);
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
 
     await expect(runtime.execute('discover_tests', { workspaceId: 'ws' })).resolves.toMatchObject({ ok: true, value: { executed: true, tests: [{ path: 'src/a.test.ts' }] } });
     await expect(runtime.execute('run_affected_tests', { workspaceId: 'ws' })).resolves.toMatchObject({ ok: true, value: { executed: true, dryRun: true, started: false } });
-    await expect(runtime.execute('run_affected_tests', { workspaceId: 'ws', dryRun: false, userConfirmed: true })).resolves.toMatchObject({ ok: true, value: { executed: true, started: true, process: { processId: 'p1' } } });
+    await expect(runtime.execute('run_affected_tests', { workspaceId: 'ws', dryRun: false, userConfirmed: true }, undefined, undefined, { traceContext: { traceId } }))
+      .resolves.toMatchObject({ ok: true, value: { executed: true, started: true, process: { processId: 'p1' } } });
     expect(calls).toEqual(['index', 'preview', 'preview', 'start']);
+    expect(traceIds).toEqual([traceId]);
   });
 
   it('dispatches skill discovery and loading to the real extensions service', async () => {

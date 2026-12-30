@@ -71,6 +71,28 @@ describe('ProcessService', () => {
     expect(calls).toEqual([{ executable: 'pnpm', args: ['test'], cwd: workspace.realRootPath }]);
   });
 
+  it('forwards a bounded trace id into process start specs and ignores malformed ids', async () => {
+    const workspace = await createWorkspace();
+    const calls: ManagedProcessStart[] = [];
+    const projectCommands: ProjectCommandSource = {
+      async getCommand(): Promise<Result<CommandSpec>> { return ok({ executable: 'pnpm', args: ['test'] }); },
+    };
+    const service = new ProcessService(repository(workspace), {
+      processManager: fakeManager(calls),
+      projectService: projectCommands,
+    });
+    const actor = { clientId: 'client-1', clientName: 'test' };
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+    await expect(service.startProjectCommand(actor, workspace.id, 'test', undefined, true, undefined, undefined, traceId))
+      .resolves.toMatchObject({ ok: true });
+    await expect(service.startProjectCommand(actor, workspace.id, 'test', undefined, true, undefined, undefined, 'not-a-trace-id'))
+      .resolves.toMatchObject({ ok: true });
+
+    expect(calls[0]?.traceId).toBe(traceId);
+    expect(calls[1]).not.toHaveProperty('traceId');
+  });
+
   it('returns PERMISSION_REQUIRED for an unknown client executable', async () => {
     const workspace = await createWorkspace();
     const calls: ManagedProcessStart[] = [];

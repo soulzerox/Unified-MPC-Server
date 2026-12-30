@@ -149,11 +149,13 @@ export class McpSessionManager {
     server: string,
     config: McpServerLaunchConfig,
     signal?: AbortSignal,
+    trace?: McpTraceMetadata,
   ): Promise<Result<{ readonly connected: boolean; readonly resources: readonly McpResourceSummary[] }>> {
+    const traceMetadata = boundedTraceMetadata(trace);
     let managed: ManagedSession | undefined;
     try {
       if (isAborted(signal)) return cancelledCall();
-      managed = await this.ensure(server, config, signal);
+      managed = await this.ensure(server, config, signal, traceMetadata);
       const activeManaged = managed;
       if (isAborted(signal)) return cancelledCall();
       const resources = await withTimeout(

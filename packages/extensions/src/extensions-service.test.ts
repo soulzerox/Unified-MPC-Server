@@ -931,6 +931,33 @@ describe('LocalExtensionsService MCP bridge', () => {
     await service.close();
   });
 
+  it('forwards trace metadata when listing child MCP resources establishes the connection', async (): Promise<void> => {
+    const connectTraces: Array<{ readonly traceparent?: string } | undefined> = [];
+    const session: McpClientSession = {
+      listTools: async () => [],
+      listResources: async () => [{ uri: 'file:///docs/readme.md', name: 'README', mimeType: 'text/markdown' }],
+      callTool: async () => ({}),
+      close: async () => undefined,
+    };
+    const service = new LocalExtensionsService({
+      settings: settingsWithMockServer(),
+      homeDir: process.cwd(),
+      appDataDir: process.cwd(),
+      clientFactory: {
+        connect: async (_config, _signal, trace): Promise<McpClientSession> => {
+          connectTraces.push(trace);
+          return session;
+        },
+      },
+    });
+    const traceparent = `00-${'4'.repeat(32)}-${'0'.repeat(15)}1-01`;
+
+    const listed = await service.listMcpResources({ server: 'mock' }, undefined, { traceparent });
+    expect(listed).toMatchObject({ ok: true, value: { server: 'mock', connected: true } });
+    expect(connectTraces).toEqual([{ traceparent }]);
+    await service.close();
+  });
+
   it('fingerprints external MCP contracts and surfaces live tool-catalog drift', async (): Promise<void> => {
     let catalog = [{
       name: 'ping',

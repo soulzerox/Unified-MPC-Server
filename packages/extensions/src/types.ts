@@ -156,7 +156,7 @@ export interface ExtensionsService {
     readonly provenance: ExternalMcpProvenance;
     readonly tools: readonly (McpToolSummary & { readonly qualifiedName: string })[];
   }>>;
-  listMcpResources(input: { readonly server: string }, signal?: AbortSignal): Promise<Result<{
+  listMcpResources(input: { readonly server: string }, signal?: AbortSignal, trace?: McpTraceMetadata): Promise<Result<{
     readonly server: string;
     readonly enabled: boolean;
     readonly connected: boolean;

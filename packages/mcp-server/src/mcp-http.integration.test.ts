@@ -2137,6 +2137,27 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     } });
   });
 
+  it('drops identifier-less explicit invocation trace state and baggage before generating a local trace id', async () => {
+    const events: ActivitySinkEvent[] = [];
+    const registry = new ToolRegistry({
+      file: { async readFile(input): Promise<ReturnType<typeof ok>> { return ok({ path: input.path, content: 'ok', truncated: false }); } },
+    }, { clientId: 'client-1', clientName: 'test' }, {
+      activity: { async record(event: ActivitySinkEvent): Promise<void> { events.push(event); } },
+    });
+    const response = await registry.invoke('read_file', { workspaceId: 'ws-1', path: 'a.txt' }, {
+      traceState: 'vendor=caller',
+      baggage: 'tenant=caller',
+    });
+    expect(response.isError).not.toBe(true);
+    expect(events).toHaveLength(2);
+    for (const event of events) {
+      expect(event.traceId).toMatch(/^[0-9a-f]{32}$/);
+      expect(event.traceState).toBeUndefined();
+      expect(event.baggage).toBeUndefined();
+    }
+    expect(JSON.stringify(events)).not.toContain('caller');
+  });
+
   it('drops a mismatched parsed traceparent and its trace state and baggage from explicit activity trace context', async () => {
     const events: ActivitySinkEvent[] = [];
     const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });

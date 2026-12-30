@@ -2324,6 +2324,66 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     });
   });
 
+  it('drops identifier-less client and request trace state and baggage when no trace identity exists', async () => {
+    const workspaceId = '11111111-1111-4111-8111-111111111111';
+    const events: ActivitySinkEvent[] = [];
+    const server = createMcpServer({
+      services: {
+        thaiRag: {
+          async call(): Promise<ReturnType<typeof ok>> {
+            return ok({ indexed: true });
+          },
+        },
+      } as unknown as McpApplicationServices,
+      actor: { clientId: 'client-1', clientName: 'test' },
+      requestScope: {
+        sessionId: 'session-a',
+        transport: 'http',
+        traceState: 'request=state',
+        baggage: 'request=bag',
+      },
+      activity: { async record(event): Promise<void> { events.push(event); } },
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: '/tmp/project-directory' }),
+      approvalExecutionPort: {
+        async executeApproved(): Promise<{ readonly ok: true }> { return { ok: true }; },
+      } satisfies ApprovalExecutionPort,
+      resourceAdmissionController: new ResourceAdmissionController({
+        globalCost: 8,
+        workspaceCost: 8,
+        sessionCost: 8,
+        maxOperations: 1,
+        resourceClassCost: { rag_indexing: 8 },
+      }),
+      ragIndexAdmissionCost: 8,
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'identifier-less-no-identity-client', version: '1.0.0' });
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const response = await client.callTool({
+        name: 'rag_code_index',
+        arguments: { workspaceId, background: false, userConfirmed: true },
+        _meta: {
+          tracestate: 'client=state',
+          baggage: 'client=bag',
+        },
+      });
+      expect(response.isError).not.toBe(true);
+    } finally {
+      await client.close().catch(() => undefined);
+      await server.close().catch(() => undefined);
+    }
+
+    expect(events).toHaveLength(2);
+    for (const event of events) {
+      expect(event.traceId).toMatch(/^[0-9a-f]{32}$/);
+      expect(event.traceParent).toBeUndefined();
+      expect(event.traceState).toBeUndefined();
+      expect(event.baggage).toBeUndefined();
+    }
+  });
+
   it('trims whitespace-padded traceparent fields for activity and observation parent span', async () => {
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const parentSpanId = '00f067aa0ba902b7';

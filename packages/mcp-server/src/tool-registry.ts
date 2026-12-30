@@ -3494,7 +3494,7 @@ export class ToolRegistry {
         // submit one bounded P0 scoped-delta reindex job through the #145
         // waiter queue when the verdict describes refreshable evidence. The
         // gate stays closed — the re-check above (or a later prepare) decides.
-        const submission = this.submitDemandFirstDelta(workspaceId, filePath, verdict);
+        const submission = this.submitDemandFirstDelta(workspaceId, filePath, verdict, trace);
         const targetKind = preEditTargetKind(filePath);
         const documentationHint = targetKind === 'documentation' && verdict.evidenceState.includes('code_index')
           ? `. Note: ${filePath} is a documentation target that the code index does not cover, so code-index evidence cannot be produced for it`
@@ -3620,11 +3620,18 @@ export class ToolRegistry {
     workspaceId: string,
     filePath: string,
     readiness: ReturnType<typeof readPreEditReadiness>,
+    trace?: McpTraceMetadata,
   ): Record<string, string | number> | undefined {
     const runtime = this.preEditDemand;
     if (runtime === undefined || runtime.enabled() === false) return undefined;
     if (isDemandablePreEditHead(readiness.evidenceState, readiness.evidenceChannels) === false) return undefined;
-    const submission = runtime.submit({ workspaceId, filePath, evidenceState: readiness.evidenceState, demandable: true });
+    const submission = runtime.submit({
+      workspaceId,
+      filePath,
+      evidenceState: readiness.evidenceState,
+      demandable: true,
+      ...(trace === undefined ? {} : { trace }),
+    });
     return submission === undefined ? undefined : flatSubmissionDetails(submission);
   }
 
@@ -3643,7 +3650,7 @@ export class ToolRegistry {
     await this.nativeRagCall(job.workspaceId, 'code_index', {
       paths: [...job.paths],
       max_files: MAX_PRE_EDIT_DELTA_FILES,
-    }, detached);
+    }, detached, undefined, job.trace);
   }
 
   private async workingMemorySearch(workspaceId: string, query: string, signal: AbortSignal, budget?: ResultBudget, trace?: McpTraceMetadata): Promise<ReturnType<typeof ok> | ReturnType<typeof err>> {

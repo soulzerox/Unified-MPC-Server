@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { McpTraceMetadata } from '@unified-mpc/extensions';
 import {
   HeavyJobWaiterQueue,
   type HeavyJobQueueStore,
@@ -97,6 +98,7 @@ export interface PreEditDeltaJob {
   readonly filePath: string;
   readonly paths: readonly string[];
   readonly evidenceState: string;
+  readonly trace?: McpTraceMetadata;
 }
 
 export type PreEditDeltaExecutor = (job: PreEditDeltaJob) => Promise<unknown> | unknown;
@@ -157,6 +159,7 @@ export class PreEditDemandRuntime {
     filePath: string;
     evidenceState: string;
     demandable: boolean;
+    trace?: McpTraceMetadata;
   }): PreEditSubmissionRecord | undefined {
     const queue = this.queue;
     if (queue === undefined || !request.demandable) return undefined;
@@ -183,7 +186,7 @@ export class PreEditDemandRuntime {
 
   private submitToQueue(
     queue: HeavyJobWaiterQueue,
-    request: { workspaceId: string; filePath: string; evidenceState: string },
+    request: { workspaceId: string; filePath: string; evidenceState: string; trace?: McpTraceMetadata },
     operationId: string,
   ): PreEditSubmissionRecord {
     const paths = [request.filePath];
@@ -230,6 +233,7 @@ export class PreEditDemandRuntime {
         filePath: request.filePath,
         paths,
         evidenceState: request.evidenceState,
+        ...(request.trace === undefined ? {} : { trace: request.trace }),
       });
       this.executePending();
       return {
@@ -256,6 +260,7 @@ export class PreEditDemandRuntime {
       filePath: request.filePath,
       paths,
       evidenceState: request.evidenceState,
+      ...(request.trace === undefined ? {} : { trace: request.trace }),
     });
     this.executePending();
     return {

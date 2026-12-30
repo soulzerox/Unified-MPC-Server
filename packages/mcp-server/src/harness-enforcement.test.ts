@@ -2078,6 +2078,7 @@ describe('pre-edit readiness gate (#346 U10)', () => {
  */
 interface DemandContext {
   readonly deltaArgs: ReadonlyArray<Record<string, unknown>>;
+  readonly deltaTraces: readonly unknown[];
   readonly settleDeltas: () => void;
   readonly setPayload: (payload: Record<string, unknown> | undefined) => void;
   readonly preEditStates: string[];
@@ -2093,16 +2094,18 @@ function createDemandFixture(
 } {
   const fixture = createHarnessServices();
   const deltaArgs: Array<Record<string, unknown>> = [];
+  const deltaTraces: unknown[] = [];
   const preEditStates: string[] = [];
   let currentPayload = initialPayload;
   const waiters = new Array<(value: unknown) => void>();
   const thaiRag = fixture.services.thaiRag as unknown as {
-    call(tool: string, args: Record<string, unknown>): Promise<unknown>;
+    call(tool: string, args: Record<string, unknown>, signal?: unknown, budget?: unknown, trace?: unknown): Promise<unknown>;
   };
   const baseCall = thaiRag.call.bind(fixture.services.thaiRag);
-  thaiRag.call = async (tool: string, args: Record<string, unknown>): Promise<unknown> => {
+  thaiRag.call = async (tool: string, args: Record<string, unknown>, _signal?: unknown, _budget?: unknown, trace?: unknown): Promise<unknown> => {
     if (tool === 'code_index') {
       deltaArgs.push(args);
+      deltaTraces.push(trace);
       return new Promise((resolve) => { waiters.push(resolve); });
     }
     if (tool === 'pre_edit_context') {
@@ -2131,6 +2134,7 @@ function createDemandFixture(
   });
   const context: DemandContext = {
     deltaArgs,
+    deltaTraces,
     settleDeltas: () => {
       for (const resolve of waiters.splice(0)) resolve(ok({ indexed: true }));
     },
@@ -2182,6 +2186,23 @@ describe('demand-first pre-edit submission (Slice A)', () => {
       paths: ['src/demand-delta.ts'],
       max_files: expect.any(Number),
     });
+    context.settleDeltas();
+  });
+
+  it('forwards caller trace metadata to the demand-first code_index delta', async () => {
+    const { registry, context } = createDemandFixture(demandablePayload());
+    await registry.invoke('workspace_bootstrap', { workspaceId: 'workspace-1' });
+    const traceId = 'a'.repeat(32);
+    const traceparent = `00-${traceId}-${'b'.repeat(16)}-01`;
+
+    const result = await registry.invoke('prepare_code_change', {
+      workspaceId: 'workspace-1',
+      filePath: 'src/traced-demand-delta.ts',
+    }, { traceId, traceParent: traceparent });
+
+    expect((result as { isError?: boolean }).isError).toBe(true);
+    expect(context.deltaArgs.length).toBe(1);
+    expect(context.deltaTraces).toEqual([{ traceparent }]);
     context.settleDeltas();
   });
 

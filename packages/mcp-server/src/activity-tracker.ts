@@ -532,12 +532,13 @@ function boundedTraceContext(trace: TraceContext): TraceContext {
   const traceId = isTraceId(boundedTraceId)
     ? boundedTraceId
     : parsedTraceParent?.traceId ?? boundedTraceId;
-  const traceParent = parsedTraceParent !== undefined
-    && parsedTraceParent.traceId !== traceId
+  const mismatchedTraceParent = parsedTraceParent !== undefined
+    && parsedTraceParent.traceId !== traceId;
+  const traceParent = mismatchedTraceParent ? undefined : boundedTraceParent;
+  const traceState = mismatchedTraceParent ? undefined : boundedTraceValue(trace.traceState, 512);
+  const baggage = mismatchedTraceParent || typeof trace.baggage !== 'string'
     ? undefined
-    : boundedTraceParent;
-  const traceState = boundedTraceValue(trace.traceState, 512);
-  const baggage = typeof trace.baggage === 'string' ? boundedBaggageHeader(trace.baggage) : undefined;
+    : boundedBaggageHeader(trace.baggage);
   return {
     ...(sessionId === undefined ? {} : { sessionId }),
     ...(traceId === undefined ? {} : { traceId }),
@@ -563,32 +564,37 @@ export function readTraceContext(input: unknown): TraceContext {
   const metadata = isRecord(input.metadata) ? input.metadata : undefined;
   const requestMeta = isRecord(input._meta) ? input._meta : undefined;
   const rpcMeta = isRecord(input.mcpReq) && isRecord(input.mcpReq._meta) ? input.mcpReq._meta : undefined;
-  const boundedTraceParents = [
-    input.traceparent,
-    input.traceParent,
-    metadata?.traceparent,
-    metadata?.traceParent,
-    requestMeta?.traceparent,
-    rpcMeta?.traceparent,
-  ].map((value) => boundedTraceparentField(value))
-    .filter((value): value is string => value !== undefined);
-  const parsedTraceParents = boundedTraceParents.flatMap((value) => {
-    const parsed = parseTraceparent(value);
-    return parsed === undefined ? [] : [{ value, parsed }];
-  });
+  const sources = [
+    { values: input, traceParentKeys: ['traceparent', 'traceParent'], traceStateKeys: ['tracestate', 'traceState'] },
+    ...(metadata === undefined
+      ? []
+      : [{ values: metadata, traceParentKeys: ['traceparent', 'traceParent'], traceStateKeys: ['tracestate', 'traceState'] }]),
+    ...(requestMeta === undefined
+      ? []
+      : [{ values: requestMeta, traceParentKeys: ['traceparent'], traceStateKeys: ['tracestate'] }]),
+    ...(rpcMeta === undefined
+      ? []
+      : [{ values: rpcMeta, traceParentKeys: ['traceparent'], traceStateKeys: ['tracestate'] }]),
+  ];
+  const analyzedSources = sources.map((source) => ({
+    ...source,
+    parsedTraceParents: source.traceParentKeys.flatMap((key) => {
+      const value = boundedTraceparentField(source.values[key]);
+      if (value === undefined) return [];
+      const parsed = parseTraceparent(value);
+      return parsed === undefined ? [] : [{ value, parsed }];
+    }),
+    explicitTraceIds: [source.values.trace_id, source.values.traceId]
+      .map((value) => boundedTraceValue(value))
+      .filter((value): value is string => value !== undefined),
+  }));
+  const boundedTraceParents = sources.flatMap((source) => source.traceParentKeys
+    .map((key) => boundedTraceparentField(source.values[key]))
+    .filter((value): value is string => value !== undefined));
+  const parsedTraceParents = analyzedSources.flatMap((source) => source.parsedTraceParents);
   const firstParsedTraceParent = parsedTraceParents[0]?.parsed;
   const firstBoundedTraceParent = boundedTraceParents[0];
-  const explicitTraceIds = [
-    input.trace_id,
-    input.traceId,
-    metadata?.trace_id,
-    metadata?.traceId,
-    requestMeta?.trace_id,
-    requestMeta?.traceId,
-    rpcMeta?.trace_id,
-    rpcMeta?.traceId,
-  ].map((value) => boundedTraceValue(value))
-    .filter((value): value is string => value !== undefined);
+  const explicitTraceIds = analyzedSources.flatMap((source) => source.explicitTraceIds);
   const explicitTraceId = explicitTraceIds.find((value) => isTraceId(value)) ?? explicitTraceIds[0];
   // W3C traceparent carries the trace id; keep server handlers correlated when a
   // caller supplies only MCP `_meta.traceparent` (SEP-414). A malformed explicit
@@ -600,20 +606,19 @@ export function readTraceContext(input: unknown): TraceContext {
     : firstParsedTraceParent?.traceId;
   const coherentTraceParent = parsedTraceParents.find(({ parsed }) => parsed.traceId === traceId)?.value
     ?? (parsedTraceParents.length === 0 ? firstBoundedTraceParent : undefined);
-  const traceState = firstBounded([
-    input.tracestate,
-    input.traceState,
-    metadata?.tracestate,
-    metadata?.traceState,
-    requestMeta?.tracestate,
-    rpcMeta?.tracestate,
-  ], (value) => boundedTraceValue(value, 512));
-  const baggage = firstBounded([
-    input.baggage,
-    metadata?.baggage,
-    requestMeta?.baggage,
-    rpcMeta?.baggage,
-  ], (value) => (typeof value === 'string' ? boundedBaggageHeader(value) : undefined));
+  const coherentTraceSources = analyzedSources.filter((source) => {
+    if (traceId === undefined) return true;
+    if (source.parsedTraceParents.some(({ parsed }) => parsed.traceId !== traceId)) return false;
+    return !source.explicitTraceIds.some((value) => isTraceId(value) && value !== traceId);
+  });
+  const traceState = firstBounded(
+    coherentTraceSources.flatMap((source) => source.traceStateKeys.map((key) => source.values[key])),
+    (value) => boundedTraceValue(value, 512),
+  );
+  const baggage = firstBounded(
+    coherentTraceSources.map((source) => source.values.baggage),
+    (value) => (typeof value === 'string' ? boundedBaggageHeader(value) : undefined),
+  );
   return {
     ...(traceId === undefined ? {} : { traceId }),
     ...(coherentTraceParent === undefined ? {} : { traceParent: coherentTraceParent }),

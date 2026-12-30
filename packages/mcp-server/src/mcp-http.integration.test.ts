@@ -1858,6 +1858,70 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     }
   });
 
+  it('uses request-scope trace state and baggage when client supplies only state and baggage', async () => {
+    const workspaceId = '11111111-1111-4111-8111-111111111111';
+    const requestTraceId = 'a'.repeat(32);
+    const requestTraceParent = `00-${requestTraceId}-${'b'.repeat(16)}-01`;
+    const events: ActivitySinkEvent[] = [];
+    const server = createMcpServer({
+      services: {
+        thaiRag: {
+          async call(): Promise<ReturnType<typeof ok>> {
+            return ok({ indexed: true });
+          },
+        },
+      } as unknown as McpApplicationServices,
+      actor: { clientId: 'client-1', clientName: 'test' },
+      requestScope: {
+        sessionId: 'session-a',
+        transport: 'http',
+        traceId: requestTraceId,
+        traceParent: requestTraceParent,
+        traceState: 'request=state',
+        baggage: 'request=bag',
+      },
+      activity: { async record(event): Promise<void> { events.push(event); } },
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId, rootPath: '/tmp/project-directory' }),
+      approvalExecutionPort: {
+        async executeApproved(): Promise<{ readonly ok: true }> { return { ok: true }; },
+      } satisfies ApprovalExecutionPort,
+      resourceAdmissionController: new ResourceAdmissionController({
+        globalCost: 8,
+        workspaceCost: 8,
+        sessionCost: 8,
+        maxOperations: 1,
+        resourceClassCost: { rag_indexing: 8 },
+      }),
+      ragIndexAdmissionCost: 8,
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'identifier-less-trace-state-client', version: '1.0.0' });
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const response = await client.callTool({
+        name: 'rag_code_index',
+        arguments: { workspaceId, background: false, userConfirmed: true },
+        _meta: {
+          tracestate: 'client=state',
+          baggage: 'client=bag',
+        },
+      });
+      expect(response.isError).not.toBe(true);
+    } finally {
+      await client.close().catch(() => undefined);
+      await server.close().catch(() => undefined);
+    }
+
+    expect(events).toHaveLength(2);
+    for (const event of events) {
+      expect(event.traceId).toBe(requestTraceId);
+      expect(event.traceParent).toBe(requestTraceParent);
+      expect(event.traceState).toBe('request=state');
+      expect(event.baggage).toBe('request=bag');
+    }
+  });
+
   it('drops request-scope trace state and baggage when the request traceparent is malformed', async () => {
     const workspaceId = '11111111-1111-4111-8111-111111111111';
     const clientTraceId = 'c'.repeat(32);

@@ -207,7 +207,9 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           && parsedRequestTraceParent.traceId === traceId
           ? rawRequestTraceParent
           : rawRequestTraceParent === undefined && parsedSdkTraceParent === undefined ? rawSdkTraceParent : undefined;
-      const sdkTraceCoherent = (rawSdkTraceId === undefined || rawSdkTraceId === traceId)
+      const sdkTraceIdentified = rawSdkTraceId !== undefined || rawSdkTraceParent !== undefined;
+      const sdkTraceCoherent = (sdkTraceIdentified || traceId === undefined)
+        && (rawSdkTraceId === undefined || rawSdkTraceId === traceId)
         && (rawSdkTraceParent === undefined
           || (parsedSdkTraceParent !== undefined && parsedSdkTraceParent.traceId === traceId));
       const clientTraceState = sdkTraceCoherent ? sdkTrace.traceState : undefined;

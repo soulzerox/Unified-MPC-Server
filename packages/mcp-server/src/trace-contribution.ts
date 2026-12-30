@@ -1,5 +1,6 @@
 import {
   boundedTraceContextRef,
+  boundedTraceparent,
   createTraceSpanId,
   isTraceId,
   parseTraceparent,
@@ -196,12 +197,7 @@ export function recordContributionTrace(options: RecordContributionTraceOptions)
   if (kind === undefined) return;
   const traceId = options.traceContext?.traceId;
   if (!isTraceId(traceId)) return;
-  const parsedParent = options.traceContext?.traceParent === undefined
-    ? undefined
-    : parseTraceparent(options.traceContext.traceParent);
-  const parentSpanId = parsedParent !== undefined && parsedParent.traceId === traceId
-    ? parsedParent.parentId
-    : undefined;
+  const parentSpanId = parentSpanIdFor(options.traceContext, traceId);
   const workspaceId = boundedTraceContextRef(options.workspaceId);
   const toolCallId = boundedTraceContextRef(options.callId);
   const context: TraceContext = {
@@ -256,7 +252,8 @@ export interface RecordRuntimeObservationOptions {
 }
 
 function parentSpanIdFor(traceContext: RecordRuntimeObservationOptions['traceContext'], traceId: string): string | undefined {
-  const parsed = traceContext?.traceParent === undefined ? undefined : parseTraceparent(traceContext.traceParent);
+  const traceParent = boundedTraceparent(traceContext?.traceParent);
+  const parsed = traceParent === undefined ? undefined : parseTraceparent(traceParent);
   return parsed !== undefined && parsed.traceId === traceId ? parsed.parentId : undefined;
 }
 

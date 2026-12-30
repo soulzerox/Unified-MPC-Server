@@ -713,9 +713,18 @@ export class ToolRegistry {
   }
 
   private async invokeInternal(name: string, input: unknown, suppliedTraceContext: TraceContext | undefined, parentSignal: AbortSignal | undefined, approvalId: string | undefined, approvalCreationSuppressed: boolean, batchGrantContext?: { readonly grant: BatchManifestGrant; readonly callId: string }): Promise<McpToolResponse> {
+    const normalizedTrace = readTraceContext(suppliedTraceContext);
+    const traceId = normalizedTrace.traceId ?? createTraceId();
     const traceContext: TraceContext = {
-      ...(suppliedTraceContext ?? {}),
-      traceId: readTraceContext(suppliedTraceContext).traceId ?? createTraceId(),
+      ...(suppliedTraceContext?.sessionId === undefined ? {} : { sessionId: suppliedTraceContext.sessionId }),
+      traceId,
+      ...(normalizedTrace.traceParent === undefined ? {} : { traceParent: normalizedTrace.traceParent }),
+      // Identifier-less caller state must not attach to a generated local trace,
+      // matching server dispatch coherence.
+      ...(normalizedTrace.traceId === undefined ? {} : {
+        ...(normalizedTrace.traceState === undefined ? {} : { traceState: normalizedTrace.traceState }),
+        ...(normalizedTrace.baggage === undefined ? {} : { baggage: normalizedTrace.baggage }),
+      }),
     };
     const profile = this.profileProvider();
     const fullBypass = profile.name === 'full' && this.authorizationModeProvider() === 'full_bypass';

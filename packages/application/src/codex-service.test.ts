@@ -52,6 +52,8 @@ describe('CodexService', () => {
     expect(audits).toHaveLength(2);
     expect(audits[0]?.traceId).toBe(traceId);
     expect(audits[1]).not.toHaveProperty('traceId');
+    expect(adapter.starts[0]).toMatchObject({ traceId });
+    expect(adapter.starts[1]).not.toHaveProperty('traceId');
   });
 
   it('returns PERMISSION_REQUIRED under Safe without starting or auditing a task', async () => {
@@ -268,12 +270,15 @@ function repository(workspace: Workspace): WorkspaceRepository {
   return { async list(): Promise<Workspace[]> { return [workspace]; }, async get(id: string): Promise<Workspace | null> { return id === workspace.id ? workspace : null; }, async insert(): Promise<void> {}, async delete(): Promise<void> {} };
 }
 
-function fakeAdapter(): CodexAdapterPort & { starts: { cwd: string; instruction: string }[] } {
-  const starts: { cwd: string; instruction: string }[] = [];
+function fakeAdapter(): CodexAdapterPort & { starts: { cwd: string; instruction: string; traceId?: string }[] } {
+  const starts: { cwd: string; instruction: string; traceId?: string }[] = [];
   return {
     starts,
     async status(): Promise<Result<CodexStatus>> { return ok({ installed: true, executablePath: 'C:\\tools\\codex.exe', version: '0.42.1', capabilities: ['exec'] }); },
-    async start(cwd, instruction): Promise<Result<ManagedProcess>> { starts.push({ cwd, instruction }); return ok({ processId: 'process-1', executable: 'codex', args: ['exec', instruction], cwd, state: 'running', startedAt: new Date(0).toISOString() }); },
+    async start(cwd, instruction, _signal, _onCreated, _sandboxMode, traceId): Promise<Result<ManagedProcess>> {
+      starts.push({ cwd, instruction, ...(traceId === undefined ? {} : { traceId }) });
+      return ok({ processId: 'process-1', executable: 'codex', args: ['exec', instruction], cwd, state: 'running', startedAt: new Date(0).toISOString() });
+    },
     statusProcess(): Result<ManagedProcess> { return ok({ processId: 'process-1', executable: 'codex', args: [], cwd: 'C:\\workspace', state: 'running', startedAt: new Date(0).toISOString() }); },
     logs(): Result<ProcessLogResult> { return ok({ entries: [], truncated: false, nextSequence: 0 }); },
     async stop(): Promise<Result<void>> { return ok(undefined); },

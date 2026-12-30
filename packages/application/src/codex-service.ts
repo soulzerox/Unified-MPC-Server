@@ -11,7 +11,7 @@ export const MAX_CODEX_INSTRUCTION_BYTES = 256 * 1024;
 
 export interface CodexAdapterPort {
   status(): Promise<Result<CodexStatus>>;
-  start(cwd: string, instruction: string, signal?: AbortSignal, onCreated?: (process: ManagedProcess) => void, sandboxMode?: CodexSandboxMode): Promise<Result<ManagedProcess>>;
+  start(cwd: string, instruction: string, signal?: AbortSignal, onCreated?: (process: ManagedProcess) => void, sandboxMode?: CodexSandboxMode, traceId?: string): Promise<Result<ManagedProcess>>;
   statusProcess(processId: string): Result<ManagedProcess>;
   recoveryIdentity?(processId: string): Promise<Result<ManagedProcessRecoveryIdentity>>;
   logs(processId: string, query: LogQuery): Result<ProcessLogResult>;
@@ -111,14 +111,15 @@ export class CodexService {
     const registerOwner = (process: ManagedProcess): void => {
       this.owners.set(codexTaskId, { actorId: actor.clientId, sessionId: actorSessionId(actor), workspaceId, processId: process.processId });
     };
-    const started = await this.adapter.start(root.value.realPath ?? root.value.absolutePath, instruction, signal, registerOwner, sandboxMode);
+    const boundedTraceId = isTraceId(traceId) ? traceId : undefined;
+    const started = await this.adapter.start(root.value.realPath ?? root.value.absolutePath, instruction, signal, registerOwner, sandboxMode, boundedTraceId);
     if (!started.ok) return started;
     if (isAborted(signal)) {
       await this.adapter.stop(started.value.processId, true);
       return cancelledCodexRun();
     }
     registerOwner(started.value);
-    await this.recordAudit(actor, workspaceId, codexTaskId, instruction, isTraceId(traceId) ? traceId : undefined);
+    await this.recordAudit(actor, workspaceId, codexTaskId, instruction, boundedTraceId);
     return ok({ codexTaskId, processId: started.value.processId });
   }
 

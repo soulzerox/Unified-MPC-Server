@@ -21,7 +21,7 @@ import {
   RevisionPinRegistry,
   type StoredManifest,
 } from '@unified-mpc/workspace';
-import { SqliteApprovalRequestRepository, SqliteDatabase, SqliteSettingsRepository, SqliteStructuralRecordStore, SqliteWorkspaceRepository } from '@unified-mpc/storage';
+import { SqliteApprovalRequestRepository, SqliteDatabase, SqliteHeavyJobQueueRepository, SqliteSettingsRepository, SqliteStructuralRecordStore, SqliteWorkspaceRepository } from '@unified-mpc/storage';
 import { createDefaultCliDependencies, parseCliArgs, runCli, type CliDependencies } from './index.js';
 import { createCanonicalGitSource } from './runtime/canonical-git-source.js';
 import { createStdioMcpRuntime } from './runtime/stdio-mcp-runtime.js';
@@ -318,7 +318,15 @@ describe('CLI default dependency lifecycle', () => {
       process.env.XDG_DATA_HOME = path.join(root, 'xdg');
 
       const dependencies = createDefaultCliDependencies();
-      const indexed = await dependencies.structuralIndex!({ path: repo, ref: 'refs/heads/main' });
+      const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+      const claim = vi.spyOn(SqliteHeavyJobQueueRepository.prototype, 'claim');
+      let indexed: Awaited<ReturnType<NonNullable<typeof dependencies.structuralIndex>>>;
+      try {
+        indexed = await dependencies.structuralIndex!({ path: repo, ref: 'refs/heads/main', traceId });
+        expect(claim.mock.calls.some(([entry]) => entry.traceId === traceId)).toBe(true);
+      } finally {
+        claim.mockRestore();
+      }
       expect(indexed.ref).toBe('refs/heads/main');
       expect(indexed.fileCount).toBe(2);
 

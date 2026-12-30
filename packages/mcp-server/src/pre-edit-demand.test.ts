@@ -567,4 +567,68 @@ describe('PreEditDemandRuntime durable queue authority (#145 U5)', () => {
 
     expect(executedTraces).toEqual([secondTrace]);
   });
+
+  it('keeps the original trace when a duplicate submission coalesces onto a queued generation (#136)', async () => {
+    const store = new RecordingHeavyJobStore();
+    const controller = new ResourceAdmissionController({
+      globalCost: 8,
+      workspaceCost: 8,
+      sessionCost: 8,
+      maxOperations: 4,
+      resourceClassCost: { rag_indexing: 8 },
+    });
+    const foreign = controller.tryAcquire({
+      operationId: 'verification-a',
+      workspaceId: 'workspace-1',
+      sessionId: 'system',
+      resourceClass: 'verification_heavy',
+      cost: 8,
+    });
+    if (!foreign.admitted) throw new Error('expected the foreign lease to be admitted');
+    const executedTraces: unknown[] = [];
+    const runtime = new PreEditDemandRuntime({
+      controller,
+      cost: 8,
+      queueLimit: 4,
+      store,
+      executor: (job): Promise<unknown> => {
+        executedTraces.push(job.trace);
+        return Promise.resolve({ ok: true });
+      },
+    });
+    const firstTrace = {
+      traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+    };
+    const secondTrace = {
+      traceparent: '00-11111111111111111111111111111111-2222222222222222-01',
+    };
+
+    const first = runtime.submit({
+      workspaceId: 'workspace-1',
+      filePath: 'src/coalesced.ts',
+      evidenceState: 'semantic_missing',
+      demandable: true,
+      trace: firstTrace,
+    });
+    expect(first?.queueState).toBe('queued');
+    store.nextClaim = {
+      status: 'coalesced',
+      operationId: first!.operationId,
+      depth: 1,
+    };
+    const duplicate = runtime.submit({
+      workspaceId: 'workspace-1',
+      filePath: 'src/coalesced.ts',
+      evidenceState: 'semantic_missing',
+      demandable: true,
+      trace: secondTrace,
+    });
+    expect(duplicate?.queueState).toBe('queued');
+
+    expect(controller.release(foreign.lease)).toBe(true);
+    await flush();
+
+    expect(store.claims[0]?.traceId).toBe('4bf92f3577b34da6a3ce929d0e0e4736');
+    expect(executedTraces).toEqual([firstTrace]);
+  });
 });

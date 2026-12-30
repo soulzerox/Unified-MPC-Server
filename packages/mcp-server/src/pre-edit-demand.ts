@@ -247,7 +247,8 @@ export class PreEditDemandRuntime {
     if (enqueued.status === 'rejected') {
       return { ...base, queueState: 'rejected' };
     }
-    if (enqueued.status === 'coalesced' && !enqueued.queued) {
+    const coalesced = enqueued.status === 'coalesced';
+    if (coalesced && !enqueued.queued) {
       // Live foreign owner or an already-running generation: report the
       // coalesce without claiming execution that this runtime does not own.
       return { ...base, depth: enqueued.depth, queueState: 'coalesced' };
@@ -256,13 +257,17 @@ export class PreEditDemandRuntime {
     if (!queue.promote(operationId)) {
       return { ...base, depth: queue.depth(), queueState: 'rejected' };
     }
-    this.jobRecords.set(operationId, {
-      workspaceId: request.workspaceId,
-      filePath: request.filePath,
-      paths,
-      evidenceState: request.evidenceState,
-      ...(request.trace === undefined ? {} : { trace: request.trace }),
-    });
+    // A coalesced local queue entry keeps its original durable lease/trace;
+    // do not overwrite the executor's trace with a different caller trace.
+    if (!coalesced || !this.jobRecords.has(operationId)) {
+      this.jobRecords.set(operationId, {
+        workspaceId: request.workspaceId,
+        filePath: request.filePath,
+        paths,
+        evidenceState: request.evidenceState,
+        ...(request.trace === undefined ? {} : { trace: request.trace }),
+      });
+    }
     this.executePending();
     return {
       ...base,

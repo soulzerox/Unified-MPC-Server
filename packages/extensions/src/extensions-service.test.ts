@@ -876,6 +876,7 @@ describe('LocalExtensionsService MCP bridge', () => {
   it('lists, describes, and calls child MCP tools through the session manager', async () => {
     const calls: string[] = [];
     const traces: Array<{ readonly traceparent?: string } | undefined> = [];
+    const connectTraces: Array<{ readonly traceparent?: string } | undefined> = [];
     const session: McpClientSession = {
       listTools: async () => [{ name: 'ping', description: 'Ping tool', inputSchema: { type: 'object' } }],
       listResources: async () => [{ uri: 'file:///docs/readme.md', name: 'README', description: 'Project docs', mimeType: 'text/markdown' }],
@@ -887,7 +888,10 @@ describe('LocalExtensionsService MCP bridge', () => {
       close: async () => undefined,
     };
     const factory: McpClientFactory = {
-      connect: async () => session,
+      connect: async (_config, _signal, trace) => {
+        connectTraces.push(trace);
+        return session;
+      },
     };
     const service = new LocalExtensionsService({
       settings: settingsWithMockServer(),
@@ -899,7 +903,8 @@ describe('LocalExtensionsService MCP bridge', () => {
     const listed = await service.listMcpServers();
     expect(listed).toMatchObject({ ok: true, value: { servers: [expect.objectContaining({ name: 'mock', enabled: true })] } });
 
-    const described = await service.describeMcpServer({ server: 'mock' });
+    const traceparent = `00-${'4'.repeat(32)}-${'0'.repeat(15)}1-01`;
+    const described = await service.describeMcpServer({ server: 'mock' }, undefined, { traceparent });
     expect(described).toMatchObject({
       ok: true,
       value: {
@@ -907,6 +912,7 @@ describe('LocalExtensionsService MCP bridge', () => {
         tools: [{ name: 'ping', description: 'Ping tool' }],
       },
     });
+    expect(connectTraces).toEqual([{ traceparent }]);
 
     const resources = await service.listMcpResources({ server: 'mock' });
     expect(resources).toMatchObject({
@@ -914,7 +920,6 @@ describe('LocalExtensionsService MCP bridge', () => {
       value: { server: 'mock', connected: true, resources: [{ uri: 'file:///docs/readme.md', name: 'README', mimeType: 'text/markdown' }] },
     });
 
-    const traceparent = `00-${'4'.repeat(32)}-${'0'.repeat(15)}1-01`;
     const called = await service.callMcpTool({
       server: 'mock', tool: 'ping', arguments: { n: 1 },
       ...(await currentMockContract(service)),

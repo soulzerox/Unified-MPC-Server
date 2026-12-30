@@ -169,4 +169,33 @@ describe('McpSessionManager connect trace propagation', () => {
     expect(traces).toEqual([{ traceparent }, undefined]);
     await manager.close();
   });
+
+  it('forwards bounded caller trace metadata to the factory when describe establishes the connection', async () => {
+    const traces: Array<McpTraceMetadata | undefined> = [];
+    const session: McpClientSession = {
+      listTools: async () => [{ name: 'ping', description: 'Ping tool' }],
+      listResources: async () => [],
+      callTool: async () => ({}),
+      close: async () => undefined,
+    };
+    const manager = new McpSessionManager({
+      clientFactory: {
+        connect: async (_config, _signal, trace): Promise<McpClientSession> => {
+          traces.push(trace);
+          return session;
+        },
+      },
+    });
+    const traceparent = `00-${'4'.repeat(32)}-${'0'.repeat(15)}1-01`;
+
+    await expect(manager.describe('mock', MOCK_CONFIG, undefined, { traceparent }))
+      .resolves.toMatchObject({ ok: true });
+    expect(traces).toEqual([{ traceparent }]);
+
+    await manager.dropServer('mock');
+    await expect(manager.describe('mock', MOCK_CONFIG, undefined, { traceparent: 'not-a-traceparent' }))
+      .resolves.toMatchObject({ ok: true });
+    expect(traces).toEqual([{ traceparent }, undefined]);
+    await manager.close();
+  });
 });

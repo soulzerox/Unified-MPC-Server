@@ -196,7 +196,7 @@ export class LocalExtensionsService implements ExtensionsService {
     return ok(result);
   }
 
-  public async describeMcpServer(input: { readonly server: string }, signal?: AbortSignal): Promise<Result<{
+  public async describeMcpServer(input: { readonly server: string }, signal?: AbortSignal, trace?: McpTraceMetadata): Promise<Result<{
     readonly server: string;
     readonly enabled: boolean;
     readonly connected: boolean;
@@ -220,7 +220,7 @@ export class LocalExtensionsService implements ExtensionsService {
     if (server.value.excluded) {
       return err(appError('PERMISSION_DENIED', server.value.exclusionReason ?? `MCP server is excluded: ${input.server}`));
     }
-    const described = await this.sessions.describe(server.value.name, server.value.config, signal);
+    const described = await this.sessions.describe(server.value.name, server.value.config, signal, trace);
     if (!described.ok) return described;
     return ok({
       server: server.value.name,

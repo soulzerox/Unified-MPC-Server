@@ -149,7 +149,7 @@ export interface ExtensionsService {
   listMcpServers(): Promise<Result<{ readonly servers: readonly McpServerListItem[] }>>;
   runtimePolicySnapshot(): Promise<Result<RuntimePolicySnapshot>>;
   bootstrapMandatoryMcpServers(signal?: AbortSignal): Promise<Result<MandatoryMcpBootstrapResult>>;
-  describeMcpServer(input: { readonly server: string }, signal?: AbortSignal): Promise<Result<{
+  describeMcpServer(input: { readonly server: string }, signal?: AbortSignal, trace?: McpTraceMetadata): Promise<Result<{
     readonly server: string;
     readonly enabled: boolean;
     readonly connected: boolean;

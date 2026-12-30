@@ -61,9 +61,9 @@ export function mcpBridgeTools(context: McpToolContext): McpToolDefinition[] {
       description: 'Connect to one local MCP server (if needed) and return its tool names, descriptions, and input schemas. This operation only inspects the child tool catalog.',
       ...readOnlyInspection,
       inputSchema: mcpDescribeSchema,
-      handler: async (input, signal) => context.services.extensions === undefined
+      handler: async (input, signal, _authorization, _budget, executionContext) => context.services.extensions === undefined
         ? missingService()
-        : context.services.extensions.describeMcpServer({ server: input.server }, signal),
+        : context.services.extensions.describeMcpServer({ server: input.server }, signal, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'mcp_install',

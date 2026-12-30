@@ -168,6 +168,39 @@ describe('RipgrepAdapter', () => {
     expect(childWasAborted).toBe(true);
   });
 
+  it('propagates a bounded traceparent to ripgrep and drops malformed metadata', async () => {
+    const observed: Array<string | undefined> = [];
+    const runner: ProcessRunner = {
+      async run(_command, _args, _cwd, options): Promise<ProcessRunResult> {
+        observed.push(options?.traceparent);
+        return { exitCode: 1, stdout: '', stderr: '' };
+      },
+    };
+    const resolver: ExecutableResolver = { resolve: async (): Promise<Result<string>> => ({ ok: true, value: 'rg' }) };
+    const adapter = new RipgrepAdapter(resolver, runner);
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+
+    await adapter.searchText({ rootPath: '/workspace', query: 'needle', traceparent });
+    await adapter.searchFiles({ rootPath: '/workspace', traceparent });
+    await adapter.searchText({ rootPath: '/workspace', query: 'needle', traceparent: 'malformed' });
+
+    expect(observed).toEqual([traceparent, traceparent, undefined]);
+  });
+
+  it('exports the bounded traceparent to spawned search children as TRACEPARENT', async () => {
+    const runner = new DirectProcessRunner();
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const result = await runner.run(
+      process.execPath,
+      ['-e', 'process.stdout.write(process.env.TRACEPARENT ?? "")'],
+      process.cwd(),
+      { timeoutMs: 5_000, traceparent },
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe(traceparent);
+  });
+
   it('passes query metacharacters as one literal argument without shell side effects', async () => {
     let executable = '';
     let receivedArgs: readonly string[] = [];

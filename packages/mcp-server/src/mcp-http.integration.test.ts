@@ -1165,6 +1165,19 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     });
   });
 
+  it('drops trace state and baggage from identifier-less sources when another source selects the trace id', () => {
+    const traceId = 'a'.repeat(32);
+    const traceParent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    expect(readTraceContext({
+      metadata: { tracestate: 'vendor=identifierless', baggage: 'tenant=identifierless' },
+      _meta: { traceparent: traceParent, tracestate: 'vendor=ok', baggage: 'tenant=ok' },
+    })).toEqual({ traceId, traceParent, traceState: 'vendor=ok', baggage: 'tenant=ok' });
+    expect(readTraceContext({
+      trace_id: traceId,
+      metadata: { tracestate: 'vendor=identifierless', baggage: 'tenant=identifierless' },
+    })).toEqual({ traceId });
+  });
+
   it('drops trace state and baggage from sources whose traceparent is malformed', () => {
     const traceId = 'a'.repeat(32);
     const coherentTraceParent = `00-${traceId}-${'d'.repeat(16)}-01`;

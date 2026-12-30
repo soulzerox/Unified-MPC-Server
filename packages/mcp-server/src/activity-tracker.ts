@@ -524,7 +524,8 @@ export function summarizeStructuredResultTarget(value: unknown): string | undefi
 
 function boundedTraceContext(trace: TraceContext): TraceContext {
   const sessionId = boundedTraceValue(trace.sessionId);
-  const boundedTraceId = boundedTraceValue(trace.traceId);
+  const rawTraceId = trace.traceId;
+  const boundedTraceId = boundedTraceValue(rawTraceId);
   const rawTraceParent = trace.traceParent;
   const boundedTraceParent = boundedTraceparentField(rawTraceParent);
   const parsedTraceParent = boundedTraceParent === undefined ? undefined : parseTraceparent(boundedTraceParent);
@@ -537,7 +538,11 @@ function boundedTraceContext(trace: TraceContext): TraceContext {
     && parsedTraceParent.traceId !== traceId;
   const malformedTraceParent = (typeof rawTraceParent === 'string' && rawTraceParent.trim().length > 0 && boundedTraceParent === undefined)
     || (boundedTraceParent !== undefined && parsedTraceParent === undefined);
-  const dropTraceContext = mismatchedTraceParent || malformedTraceParent;
+  const invalidExplicitTraceId = typeof rawTraceId === 'string'
+    && rawTraceId.trim().length > 0
+    && !isTraceId(boundedTraceId)
+    && parsedTraceParent === undefined;
+  const dropTraceContext = mismatchedTraceParent || malformedTraceParent || invalidExplicitTraceId;
   const traceParent = mismatchedTraceParent ? undefined : boundedTraceParent;
   const traceState = dropTraceContext ? undefined : boundedTraceValue(trace.traceState, 512);
   const baggage = dropTraceContext || typeof trace.baggage !== 'string'
@@ -592,14 +597,21 @@ export function readTraceContext(input: unknown): TraceContext {
     const rejectedTraceParent = rawTraceParents.some((value) => (
       typeof value === 'string' && value.trim().length > 0 && boundedTraceparentField(value) === undefined
     ));
+    const explicitTraceIds = [source.values.trace_id, source.values.traceId]
+      .map((value) => boundedTraceValue(value))
+      .filter((value): value is string => value !== undefined);
+    const hasExplicitTraceId = [source.values.trace_id, source.values.traceId].some((value) => (
+      typeof value === 'string' && value.trim().length > 0
+    ));
     return {
       ...source,
       boundedTraceParents,
       parsedTraceParents,
       malformedTraceParent: rejectedTraceParent || parsedTraceParents.length < boundedTraceParents.length,
-      explicitTraceIds: [source.values.trace_id, source.values.traceId]
-        .map((value) => boundedTraceValue(value))
-        .filter((value): value is string => value !== undefined),
+      explicitTraceIds,
+      invalidExplicitTraceId: hasExplicitTraceId
+        && !explicitTraceIds.some((value) => isTraceId(value))
+        && parsedTraceParents.length === 0,
     };
   });
   const boundedTraceParents = analyzedSources.flatMap((source) => source.boundedTraceParents);
@@ -619,7 +631,7 @@ export function readTraceContext(input: unknown): TraceContext {
   const coherentTraceParent = parsedTraceParents.find(({ parsed }) => parsed.traceId === traceId)?.value
     ?? (parsedTraceParents.length === 0 ? firstBoundedTraceParent : undefined);
   const coherentTraceSources = analyzedSources.filter((source) => {
-    if (source.malformedTraceParent) return false;
+    if (source.malformedTraceParent || source.invalidExplicitTraceId) return false;
     if (traceId === undefined) return true;
     if (source.parsedTraceParents.some(({ parsed }) => parsed.traceId !== traceId)) return false;
     return !source.explicitTraceIds.some((value) => isTraceId(value) && value !== traceId);

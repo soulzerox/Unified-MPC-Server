@@ -42,7 +42,7 @@ import {
   type Workspace,
 } from '@unified-mpc/workspace';
 import { z } from 'zod';
-import type { McpApplicationServices, McpToolDefinition, McpToolExecutionContext } from './tools/tool-types.js';
+import { traceMetadataForContext, type McpApplicationServices, type McpToolDefinition, type McpToolExecutionContext } from './tools/tool-types.js';
 import { summarizeSkillCatalog } from './tools/skill-summary.js';
 import { ContextEngine } from './context-engine.js';
 import type { ActivityTelemetrySnapshot, ActivityTracker, ToolTelemetrySnapshot } from './activity-tracker.js';
@@ -558,7 +558,7 @@ export class UpgradeRuntimeService {
       case 'mcp_health':
         return this.externalMcpInsight(name);
       case 'mcp_resources':
-        return this.externalMcpResources(input);
+        return this.externalMcpResources(input, traceMetadataForContext(executionContext?.traceContext));
       case 'mcp_hub':
         return this.externalMcpHub();
       case 'self_heal_plan':
@@ -1533,12 +1533,12 @@ export class UpgradeRuntimeService {
     });
   }
 
-  private async externalMcpResources(input: Record<string, unknown>): Promise<Result<unknown>> {
+  private async externalMcpResources(input: Record<string, unknown>, trace?: ReturnType<typeof traceMetadataForContext>): Promise<Result<unknown>> {
     const extensions = this.services.extensions;
     if (extensions === undefined) return ok(truthfulUnavailable('mcp_resources', 'needs_setup', ['configured external MCP server with resources capability']));
     const server = readString(input, 'server');
     if (server !== undefined) {
-      const listed = await extensions.listMcpResources({ server });
+      const listed = await extensions.listMcpResources({ server }, undefined, trace);
       if (!listed.ok) return listed;
       return ok({ tool: 'mcp_resources', status: 'ready', available: true, ready: true, executed: true, ...listed.value });
     }
@@ -1548,7 +1548,7 @@ export class UpgradeRuntimeService {
     if (candidates.length === 0) return ok(truthfulUnavailable('mcp_resources', 'needs_setup', ['configured external MCP server with resources capability']));
     const servers: Record<string, unknown>[] = [];
     for (const candidate of candidates) {
-      const listed = await extensions.listMcpResources({ server: candidate.name });
+      const listed = await extensions.listMcpResources({ server: candidate.name }, undefined, trace);
       if (listed.ok) servers.push({ server: candidate.name, connected: listed.value.connected, resources: listed.value.resources });
       else servers.push({ server: candidate.name, connected: candidate.connected, status: 'unknown', error: summarize(listed.error.message) });
     }

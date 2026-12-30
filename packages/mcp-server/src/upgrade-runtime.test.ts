@@ -62,6 +62,25 @@ describe('upgrade runtime', () => {
     }]);
   });
 
+  it('forwards bounded execution trace metadata into mcp_resources child connection', async () => {
+    const observed: Array<{ readonly traceparent?: string } | undefined> = [];
+    const traceId = 'c'.repeat(32);
+    const traceparent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    const runtime = new UpgradeRuntimeService({
+      extensions: {
+        async listMcpResources(_input: unknown, _signal?: AbortSignal, trace?: { readonly traceparent?: string }): Promise<ReturnType<typeof ok>> {
+          observed.push(trace);
+          return ok({ server: 'mock', enabled: true, connected: true, resources: [] });
+        },
+      },
+    } as unknown as McpApplicationServices, actor);
+    const result = await runtime.execute('mcp_resources', { server: 'mock' }, undefined, undefined, {
+      traceContext: { traceId, traceParent: traceparent },
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(observed).toEqual([{ traceparent }]);
+  });
+
   it('serves an index query through the reconciling read path (#139)', async () => {
     // `status()` reports freshness but never repairs it, so answering a symbol query from it would
     // serve an aged snapshot for the life of the process. The query must go through `readSnapshot`.

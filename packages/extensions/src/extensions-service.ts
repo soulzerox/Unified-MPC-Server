@@ -238,7 +238,7 @@ export class LocalExtensionsService implements ExtensionsService {
     });
   }
 
-  public async listMcpResources(input: { readonly server: string }, signal?: AbortSignal): Promise<Result<{
+  public async listMcpResources(input: { readonly server: string }, signal?: AbortSignal, trace?: McpTraceMetadata): Promise<Result<{
     readonly server: string;
     readonly enabled: boolean;
     readonly connected: boolean;
@@ -250,7 +250,7 @@ export class LocalExtensionsService implements ExtensionsService {
     if (!server.ok) return server;
     if (!server.value.enabled) return err(appError('PERMISSION_DENIED', `MCP server is disabled: ${input.server}`));
     if (server.value.excluded) return err(appError('PERMISSION_DENIED', server.value.exclusionReason ?? `MCP server is excluded: ${input.server}`));
-    const listed = await this.sessions.listResources(server.value.name, server.value.config, signal);
+    const listed = await this.sessions.listResources(server.value.name, server.value.config, signal, trace);
     if (!listed.ok) return listed;
     return ok({ server: server.value.name, enabled: true, connected: listed.value.connected, resources: listed.value.resources });
   }

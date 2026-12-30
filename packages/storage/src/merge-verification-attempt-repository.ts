@@ -1,3 +1,4 @@
+import { isTraceId } from '@unified-mpc/domain';
 import type { SqliteDatabase } from './database.js';
 
 const MAX_ATTEMPT_ID_CHARS = 256;
@@ -27,6 +28,7 @@ export interface MergeVerificationAttemptRecord {
   readonly headSha: string;
   readonly baseBranch?: string;
   readonly workspaceId?: string;
+  readonly traceId?: string;
   readonly status: MergeVerificationAttemptStatus;
   readonly gateName?: string;
   readonly startedAt: string;
@@ -48,6 +50,7 @@ export interface BeginMergeVerificationAttemptRequest {
   readonly headSha: string;
   readonly baseBranch?: string;
   readonly workspaceId?: string;
+  readonly traceId?: string;
   readonly startedAt: string;
 }
 
@@ -64,6 +67,7 @@ export interface QueueMergeVerificationAttemptRequest {
   readonly headSha: string;
   readonly baseBranch?: string;
   readonly workspaceId?: string;
+  readonly traceId?: string;
   readonly requestedAt: string;
 }
 
@@ -72,6 +76,8 @@ export interface ClaimQueuedMergeVerificationAttemptRequest {
   readonly claimedAt: string;
   /** The workspace the promoted run will actually use; keeps the row truthful. */
   readonly workspaceId?: string;
+  /** Bounded caller trace for legacy queued rows that have no trace id yet. */
+  readonly traceId?: string;
 }
 
 export interface FinishMergeVerificationAttemptRequest {
@@ -108,6 +114,7 @@ interface MergeVerificationAttemptRow {
   readonly head_sha: string;
   readonly base_branch: string | null;
   readonly workspace_id: string | null;
+  readonly trace_id: string | null;
   readonly status: string;
   readonly gate_name: string | null;
   readonly started_at: string;
@@ -143,6 +150,7 @@ export class SqliteMergeVerificationAttemptRepository {
     const workspaceId = request.workspaceId === undefined
       ? undefined
       : requiredBounded(request.workspaceId, 'workspaceId', MAX_WORKSPACE_ID_CHARS);
+    const traceId = optionalTraceId(request.traceId, 'traceId');
     validateIso(request.startedAt, 'startedAt');
 
     const inserted = this.database.connection.prepare(`
@@ -153,10 +161,11 @@ export class SqliteMergeVerificationAttemptRepository {
         head_sha,
         base_branch,
         workspace_id,
+        trace_id,
         status,
         started_at,
         heartbeat_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)
     `).run(
       attemptId,
       repository,
@@ -164,6 +173,7 @@ export class SqliteMergeVerificationAttemptRepository {
       request.headSha,
       baseBranch ?? null,
       workspaceId ?? null,
+      traceId ?? null,
       request.startedAt,
       request.startedAt,
     );
@@ -198,6 +208,7 @@ export class SqliteMergeVerificationAttemptRepository {
     const workspaceId = request.workspaceId === undefined
       ? undefined
       : requiredBounded(request.workspaceId, 'workspaceId', MAX_WORKSPACE_ID_CHARS);
+    const traceId = optionalTraceId(request.traceId, 'traceId');
     validateIso(request.requestedAt, 'requestedAt');
 
     const inserted = this.database.connection.prepare(`
@@ -208,10 +219,11 @@ export class SqliteMergeVerificationAttemptRepository {
         head_sha,
         base_branch,
         workspace_id,
+        trace_id,
         status,
         started_at,
         heartbeat_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)
     `).run(
       attemptId,
       repository,
@@ -219,6 +231,7 @@ export class SqliteMergeVerificationAttemptRepository {
       request.headSha,
       baseBranch ?? null,
       workspaceId ?? null,
+      traceId ?? null,
       request.requestedAt,
       request.requestedAt,
     );
@@ -246,12 +259,14 @@ export class SqliteMergeVerificationAttemptRepository {
     const workspaceId = request.workspaceId === undefined
       ? undefined
       : requiredBounded(request.workspaceId, 'workspaceId', MAX_WORKSPACE_ID_CHARS);
+    const traceId = optionalTraceId(request.traceId, 'traceId');
 
     const updated = this.database.connection.prepare(`
       UPDATE merge_verification_attempts
-      SET status = 'running', heartbeat_at = ?, workspace_id = COALESCE(?, workspace_id)
+      SET status = 'running', heartbeat_at = ?, workspace_id = COALESCE(?, workspace_id),
+          trace_id = COALESCE(trace_id, ?)
       WHERE attempt_id = ? AND status = 'queued'
-    `).run(request.claimedAt, workspaceId ?? null, normalizedAttemptId);
+    `).run(request.claimedAt, workspaceId ?? null, traceId ?? null, normalizedAttemptId);
 
     if (Number(updated.changes) !== 1) {
       throw new MergeVerificationAttemptStoreError(
@@ -502,6 +517,7 @@ export class SqliteMergeVerificationAttemptRepository {
     const headSha = value.head_sha;
     const baseBranch = value.base_branch;
     const workspaceId = value.workspace_id;
+    const traceId = value.trace_id;
     const status = value.status;
     const gateName = value.gate_name;
     const startedAt = value.started_at;
@@ -516,6 +532,7 @@ export class SqliteMergeVerificationAttemptRepository {
       || typeof headSha !== 'string'
       || (baseBranch !== null && typeof baseBranch !== 'string')
       || (workspaceId !== null && typeof workspaceId !== 'string')
+      || (traceId !== null && (typeof traceId !== 'string' || !isTraceId(traceId)))
       || typeof status !== 'string'
       || (!TERMINAL_STATUSES.has(status as MergeVerificationAttemptStatus) && !LIVE_STATUSES.has(status as MergeVerificationAttemptStatus))
       || (gateName !== null && typeof gateName !== 'string')
@@ -534,6 +551,7 @@ export class SqliteMergeVerificationAttemptRepository {
       head_sha: headSha,
       base_branch: baseBranch as string | null,
       workspace_id: workspaceId as string | null,
+      trace_id: traceId as string | null,
       status,
       gate_name: gateName as string | null,
       started_at: startedAt,
@@ -562,6 +580,7 @@ export class SqliteMergeVerificationAttemptRepository {
       headSha: row.head_sha,
       ...(row.base_branch === null ? {} : { baseBranch: row.base_branch }),
       ...(row.workspace_id === null ? {} : { workspaceId: row.workspace_id }),
+      ...(row.trace_id === null ? {} : { traceId: row.trace_id }),
       status: row.status as MergeVerificationAttemptStatus,
       ...(row.gate_name === null ? {} : { gateName: row.gate_name }),
       startedAt: row.started_at,
@@ -576,6 +595,14 @@ export class SqliteMergeVerificationAttemptRepository {
 function optionalBounded(value: string | undefined, label: string, max: number): string | undefined {
   if (value === undefined) return undefined;
   return requiredBounded(value, label, max);
+}
+
+function optionalTraceId(value: string | undefined, label: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (!isTraceId(value)) {
+    throw new MergeVerificationAttemptStoreError('invalid_attempt', `${label} must be a valid trace id`);
+  }
+  return value;
 }
 
 function requiredBounded(

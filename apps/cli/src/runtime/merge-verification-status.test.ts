@@ -257,11 +257,13 @@ describe('createMergeVerificationStatusPort', () => {
   });
 
   it('reports a durable queued attempt without implying a verdict', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const port = createMergeVerificationStatusPort({
       attempts: {
         list: vi.fn(async () => [{
           attemptId: 'attempt-queued',
           headSha: HEAD,
+          traceId,
           status: 'queued' as const,
           startedAt: '2026-10-27T09:00:00.000Z',
           heartbeatAt: '2026-10-27T09:00:00.000Z',
@@ -279,6 +281,7 @@ describe('createMergeVerificationStatusPort', () => {
 
     expect(status.attempts).toEqual([expect.objectContaining({
       attemptId: 'attempt-queued',
+      traceId,
       status: 'queued',
       detail: expect.stringContaining('Queued behind heavy admission'),
     })]);

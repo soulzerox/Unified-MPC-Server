@@ -455,6 +455,7 @@ describe('createMergeVerificationRunPort', () => {
   });
 
   it('records a durable running attempt and closes it with the persisted receipt ref', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const attempts = attemptRecorder();
     const service = createService({
       github: githubFor(),
@@ -473,6 +474,7 @@ describe('createMergeVerificationRunPort', () => {
       repository: REPOSITORY,
       pullRequest: 17,
       workspaceId: 'workspace-1',
+      traceId,
       review: { outcome: 'clean_llm_review', reviewId: 55 },
     });
 
@@ -484,6 +486,7 @@ describe('createMergeVerificationRunPort', () => {
       headSha: HEAD,
       baseBranch: 'main',
       workspaceId: 'workspace-1',
+      traceId,
       startedAt: '2026-10-27T10:00:00.000Z',
     }]);
     expect(attempts.calls.heartbeat[0]).toMatchObject({
@@ -646,6 +649,7 @@ describe('createMergeVerificationRunPort', () => {
   });
 
   it('durably queues the exact-head request when heavy admission is denied instead of losing it', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const controller = new ResourceAdmissionController({
       globalCost: 16,
       workspaceCost: 16,
@@ -677,6 +681,7 @@ describe('createMergeVerificationRunPort', () => {
       repository: REPOSITORY,
       pullRequest: 17,
       workspaceId: 'workspace-1',
+      traceId,
       review: { outcome: 'clean_llm_review', reviewId: 55 },
     });
 
@@ -701,6 +706,7 @@ describe('createMergeVerificationRunPort', () => {
       headSha: HEAD,
       baseBranch: 'main',
       workspaceId: 'workspace-1',
+      traceId,
       requestedAt: '2026-10-27T10:00:00.000Z',
     }]);
     expect(attempts.calls.begin).toEqual([]);
@@ -800,6 +806,58 @@ describe('createMergeVerificationRunPort', () => {
     });
     expect(run).toHaveBeenCalledTimes(1);
     expect(receipts.append).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses the stored trace id when claiming a durable queued attempt (#136)', async () => {
+    const storedTraceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const callerTraceId = '5cf92f3577b34da6a3ce929d0e0e4737';
+    const admission = permissiveAdmission();
+    const tryAcquire = vi.spyOn(admission, 'tryAcquire');
+    const attempts = attemptRecorder({
+      active: { attemptId: 'queued-attempt', status: 'queued', traceId: storedTraceId },
+    });
+    const run = vi.fn(async () => ({ exitCode: 0, stdout: '511 passed', stderr: '' }));
+    const service = createService({
+      github: githubFor(),
+      receipts: receiptWriter().writer,
+      workspaces,
+      workspaceVerifier: workspaceVerifier(),
+      commandRunner: { run },
+      attempts: attempts.recorder,
+      admission,
+      now: () => new Date('2026-10-27T10:10:00Z'),
+      randomId: () => 'receipt-id',
+      randomAttemptId: () => 'must-not-be-used',
+    });
+
+    const result = await service.run({
+      policy: localPolicy(),
+      repository: REPOSITORY,
+      pullRequest: 17,
+      workspaceId: 'workspace-1',
+      traceId: callerTraceId,
+      review: { outcome: 'clean_llm_review', reviewId: 55 },
+    });
+
+    expect(result).toMatchObject({ ok: true, value: { status: 'completed' } });
+    expect(tryAcquire).toHaveBeenCalledWith(expect.objectContaining({
+      operationId: 'queued-attempt',
+      traceId: storedTraceId,
+    }));
+    expect(attempts.calls.claim).toEqual([{
+      attemptId: 'queued-attempt',
+      request: {
+        claimedAt: '2026-10-27T10:10:00.000Z',
+        workspaceId: 'workspace-1',
+        traceId: storedTraceId,
+      },
+    }]);
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({ executable: '/usr/bin/env' }),
+      '/workspace',
+      undefined,
+      storedTraceId,
+    );
   });
 
   it('reports the same queued attempt again while heavy admission is still denied', async () => {
@@ -1339,7 +1397,7 @@ describe('createMergeVerificationRunPort', () => {
 
 function attemptRecorder(options: {
   live?: { attemptId: string };
-  active?: { attemptId: string; status: 'queued' | 'running' };
+  active?: { attemptId: string; status: 'queued' | 'running'; traceId?: string };
   enqueueFails?: boolean;
 } = {}): {
   recorder: MergeVerificationAttemptRecorder;
@@ -1390,7 +1448,7 @@ function attemptRecorder(options: {
         calls.interrupted.push({ attemptId, request });
         return {};
       },
-      findActive: async (): Promise<{ attemptId: string; status: 'queued' | 'running' } | undefined> => active,
+      findActive: async (): Promise<{ attemptId: string; status: 'queued' | 'running'; traceId?: string } | undefined> => active,
       reapStale: async (): Promise<readonly string[]> => [],
     },
   };

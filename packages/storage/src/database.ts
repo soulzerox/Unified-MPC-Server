@@ -44,7 +44,10 @@ import { GOAL_RUNTIME_INTEGRATION_OBSERVATION_MIGRATION_SQL } from './migrations
 import { MERGE_VERIFICATION_RECEIPT_MIGRATION_SQL } from './migrations/merge-verification-receipt-migration.js';
 import { MERGE_VERIFICATION_ATTEMPT_MIGRATION_SQL } from './migrations/merge-verification-attempt-migration.js';
 import { MERGE_VERIFICATION_ATTEMPT_BASE_BRANCH_MIGRATION_SQL } from './migrations/merge-verification-attempt-base-branch-migration.js';
-import { MERGE_VERIFICATION_ATTEMPT_QUEUE_MIGRATION_SQL } from './migrations/merge-verification-attempt-queue-migration.js';
+import {
+  MERGE_VERIFICATION_ATTEMPT_QUEUE_MIGRATION_SQL,
+  MERGE_VERIFICATION_ATTEMPT_TRACE_MIGRATION_SQL,
+} from './migrations/merge-verification-attempt-queue-migration.js';
 import { MERGE_RECONCILIATION_MIGRATION_SQL } from './migrations/merge-reconciliation-migration.js';
 import { GOAL_WORKSPACE_TRANSFER_INTENT_MIGRATION_SQL } from './migrations/goal-workspace-transfer-intent-migration.js';
 import { GOAL_WORKSPACE_RETENTION_CUSTODY_MIGRATION_SQL } from './migrations/goal-workspace-retention-custody-migration.js';
@@ -134,7 +137,7 @@ export interface Migration {
  * than duplicating a migration literal. Adding a newer migration without
  * advancing this value intentionally keeps those tests red.
  */
-export const CURRENT_SCHEMA_MIGRATION_ID = '064_managed_resource_binding_trace' as const;
+export const CURRENT_SCHEMA_MIGRATION_ID = '065_merge_verification_attempt_trace' as const;
 
 export const CONTEXT_BROKER_SNAPSHOT_MIGRATION_SQL = `
 CREATE TABLE IF NOT EXISTS context_broker_snapshots (
@@ -253,6 +256,10 @@ export class SqliteDatabase {
     this.applyMigration({
       id: '064_managed_resource_binding_trace',
       sql: MANAGED_RESOURCE_BINDING_TRACE_MIGRATION_SQL,
+    });
+    this.applyMigration({
+      id: '065_merge_verification_attempt_trace',
+      sql: MERGE_VERIFICATION_ATTEMPT_TRACE_MIGRATION_SQL,
     });
   }
 

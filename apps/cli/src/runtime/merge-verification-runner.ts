@@ -163,6 +163,7 @@ export interface MergeVerificationAttemptRecorder {
     readonly headSha: string;
     readonly baseBranch?: string;
     readonly workspaceId?: string;
+    readonly traceId?: string;
     readonly startedAt: string;
   }): Promise<unknown>;
   /** Persist a `queued` attempt when heavy admission is denied (#305). */
@@ -173,12 +174,13 @@ export interface MergeVerificationAttemptRecorder {
     readonly headSha: string;
     readonly baseBranch?: string;
     readonly workspaceId?: string;
+    readonly traceId?: string;
     readonly requestedAt: string;
   }): Promise<unknown>;
   /** Promote one `queued` attempt to `running`; exactly one caller wins. */
   claimQueued(
     attemptId: string,
-    request: { readonly claimedAt: string; readonly workspaceId?: string },
+    request: { readonly claimedAt: string; readonly workspaceId?: string; readonly traceId?: string },
   ): Promise<unknown>;
   heartbeat(
     attemptId: string,
@@ -211,6 +213,7 @@ export interface MergeVerificationAttemptRecorder {
 export interface ActiveMergeVerificationAttempt {
   readonly attemptId: string;
   readonly status: 'queued' | 'running';
+  readonly traceId?: string;
 }
 
 /** @deprecated Kept for older callers; `findActive` covers queued rows too. */
@@ -250,7 +253,7 @@ export function createMergeVerificationRunPort(
       const traceId = isTraceId(request.traceId) ? request.traceId : undefined;
       const admission = deps.admission;
       const heavy = localGates.length > 0;
-      if (!heavy) return verify(context, request, subject, localGates, signal, undefined);
+      if (!heavy) return verify(context, request, subject, localGates, signal, undefined, traceId);
       if (request.workspaceId === undefined) {
         return err(appError('INVALID_INPUT', 'workspaceId is required for local exact-head verification gates'));
       }
@@ -263,7 +266,7 @@ export function createMergeVerificationRunPort(
         if (!admitted.ok) return admitted;
         const lease = admitted.value;
         try {
-          return await verify(context, request, subject, localGates, signal, undefined);
+          return await verify(context, request, subject, localGates, signal, undefined, traceId);
         } finally {
           admission.release(lease);
         }
@@ -309,14 +312,17 @@ export function createMergeVerificationRunPort(
         ));
       }
 
-      const runClaimedAttempt = async (attemptId: string): Promise<Result<MergeVerificationVerdictResult>> => {
+      const runClaimedAttempt = async (
+        attemptId: string,
+        attemptTraceId: string | undefined,
+      ): Promise<Result<MergeVerificationVerdictResult>> => {
         let result: Result<MergeVerificationVerdictResult>;
         try {
           // The durable attempt owns the run lifetime, not the caller's transport. A client
           // disconnect must not kill an exact-head verification that already recorded its
           // intent: each gate is still bounded by LOCAL_GATE_TIMEOUT_MS, and a crash leaves
           // the row to be reaped as interrupted rather than reported as completed.
-          result = await verify(context, request, subject, localGates, undefined, attemptId);
+          result = await verify(context, request, subject, localGates, undefined, attemptId, attemptTraceId);
         } catch (error) {
           await attempts.markInterrupted(attemptId, {
             finishedAt: now().toISOString(),
@@ -340,10 +346,11 @@ export function createMergeVerificationRunPort(
       if (active !== undefined) {
         // A durable queued attempt already exists for this exact head: promote it instead
         // of inserting a duplicate, so the attempt id stays stable across retries.
+        const activeTraceId = isTraceId(active.traceId) ? active.traceId : traceId;
         const decided = decideVerificationAdmission(admission, {
           operationId: active.attemptId,
           workspaceId: request.workspaceId,
-          ...(traceId === undefined ? {} : { traceId }),
+          ...(activeTraceId === undefined ? {} : { traceId: activeTraceId }),
         });
         if (decided.kind === 'rejected') return err(decided.error);
         if (decided.kind === 'pressure') return queued(active.attemptId, decided.pressure);
@@ -353,6 +360,7 @@ export function createMergeVerificationRunPort(
             await attempts.claimQueued(active.attemptId, {
               claimedAt: now().toISOString(),
               workspaceId: request.workspaceId,
+              ...(activeTraceId === undefined ? {} : { traceId: activeTraceId }),
             });
           } catch {
             const raced = await findActive().catch(() => undefined);
@@ -365,7 +373,7 @@ export function createMergeVerificationRunPort(
             }
             return err(appError('CONFLICT', 'Queued merge verification was claimed by another runner', true));
           }
-          return await runClaimedAttempt(active.attemptId);
+          return await runClaimedAttempt(active.attemptId, activeTraceId);
         } finally {
           admission.release(lease);
         }
@@ -389,6 +397,7 @@ export function createMergeVerificationRunPort(
             headSha: subject.headSha,
             baseBranch: subject.baseBranch,
             workspaceId: request.workspaceId,
+            ...(traceId === undefined ? {} : { traceId }),
             requestedAt: now().toISOString(),
           });
         } catch {
@@ -417,6 +426,7 @@ export function createMergeVerificationRunPort(
             headSha: subject.headSha,
             baseBranch: subject.baseBranch,
             ...(request.workspaceId === undefined ? {} : { workspaceId: request.workspaceId }),
+            ...(traceId === undefined ? {} : { traceId }),
             startedAt,
           });
         } catch {
@@ -434,18 +444,20 @@ export function createMergeVerificationRunPort(
               true,
             ));
           }
+          const racedTraceId = isTraceId(raced.traceId) ? raced.traceId : traceId;
           try {
             await attempts.claimQueued(raced.attemptId, {
               claimedAt: now().toISOString(),
               workspaceId: request.workspaceId,
+              ...(racedTraceId === undefined ? {} : { traceId: racedTraceId }),
             });
           } catch {
             return err(appError('CONFLICT', 'Queued merge verification was claimed by another runner', true));
           }
-          return await runClaimedAttempt(raced.attemptId);
+          return await runClaimedAttempt(raced.attemptId, racedTraceId);
         }
 
-        return await runClaimedAttempt(attemptId);
+        return await runClaimedAttempt(attemptId, traceId);
       } finally {
         admission.release(lease);
       }
@@ -610,6 +622,7 @@ async function verify(
   localGates: readonly RequiredMergeGate[],
   signal: AbortSignal | undefined,
   attemptId: string | undefined,
+  traceId: string | undefined,
 ): Promise<Result<MergeVerificationVerdictResult>> {
   const { deps, workspaceVerifier, now, randomId } = context;
 
@@ -627,7 +640,6 @@ async function verify(
     workspaceRoot = inspected.value.rootPath;
   }
 
-  const traceId = isTraceId(request.traceId) ? request.traceId : undefined;
   const githubRuns = request.policy.requiredGates.some((gate) => gate.source === 'github_check')
     ? await readGitHubWorkflowRuns(deps.github, request.repository, subject.headSha)
     : ok<readonly GitHubWorkflowRun[]>([]);

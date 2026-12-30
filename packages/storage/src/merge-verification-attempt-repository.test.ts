@@ -203,6 +203,75 @@ describe('SqliteMergeVerificationAttemptRepository', () => {
     }
   });
 
+  it('persists the trace id on attempts and keeps the queued trace when claimed (#136)', async () => {
+    const database = new SqliteDatabase(':memory:');
+    try {
+      const repository = new SqliteMergeVerificationAttemptRepository(database);
+      const queuedTraceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+      const callerTraceId = '5cf92f3577b34da6a3ce929d0e0e4737';
+
+      const queued = await repository.enqueue({
+        attemptId: 'queued-trace',
+        repository: REPOSITORY,
+        pullRequest: 305,
+        headSha: HEAD,
+        traceId: queuedTraceId,
+        requestedAt: NOW,
+      });
+      expect(queued).toMatchObject({ status: 'queued', traceId: queuedTraceId });
+      expect(await repository.findActive({
+        repository: REPOSITORY,
+        pullRequest: 305,
+        headSha: HEAD,
+        now: LATER,
+        staleAfterMs: 90_000,
+      })).toMatchObject({ attemptId: 'queued-trace', traceId: queuedTraceId });
+
+      const claimed = await repository.claimQueued('queued-trace', {
+        claimedAt: LATER,
+        traceId: callerTraceId,
+      });
+      expect(claimed).toMatchObject({ status: 'running', traceId: queuedTraceId });
+      await repository.finish('queued-trace', { status: 'completed', finishedAt: LATER });
+
+      const running = await repository.begin(attempt({ attemptId: 'running-trace', traceId: callerTraceId }));
+      expect(running).toMatchObject({ status: 'running', traceId: callerTraceId });
+      await expect(repository.begin(attempt({
+        attemptId: 'bad-trace',
+        headSha: '2222222222222222222222222222222222222222',
+        traceId: 'not-a-trace-id',
+      }))).rejects.toMatchObject({ reason: 'invalid_attempt' });
+    } finally {
+      database.close();
+    }
+  });
+
+  it('fills a legacy queued attempt trace id on claim when the row has none', async () => {
+    const database = new SqliteDatabase(':memory:');
+    try {
+      const repository = new SqliteMergeVerificationAttemptRepository(database);
+      const traceId = '6cf92f3577b34da6a3ce929d0e0e4738';
+      await repository.enqueue({
+        attemptId: 'queued-legacy',
+        repository: REPOSITORY,
+        pullRequest: 305,
+        headSha: HEAD,
+        requestedAt: NOW,
+      });
+
+      const claimed = await repository.claimQueued('queued-legacy', {
+        claimedAt: LATER,
+        traceId,
+      });
+      expect(claimed).toMatchObject({ status: 'running', traceId });
+      await expect(repository.claimQueued('queued-legacy', { claimedAt: LATER })).rejects.toMatchObject({
+        reason: 'attempt_conflict',
+      });
+    } finally {
+      database.close();
+    }
+  });
+
   it('promotes exactly one queued attempt to running and keeps the row truthful', async () => {
     const database = new SqliteDatabase(':memory:');
     try {

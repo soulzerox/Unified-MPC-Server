@@ -390,6 +390,7 @@ describe('AgentSwarmService', () => {
       });
       expect(admitted?.durationMs).toBeGreaterThanOrEqual(0);
       expect(admitted?.queuedWaitMs).toBe(0);
+      expect(fake.run.mock.calls.some((call) => call[7] === traceId)).toBe(true);
       expect(rejected?.queuedWaitMs).toBe(0);
       expect(rejected).toMatchObject({
         trace: { toolName: 'parallel_delegate', callId: 'call-delegate' },

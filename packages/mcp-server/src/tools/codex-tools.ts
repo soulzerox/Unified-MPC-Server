@@ -26,9 +26,9 @@ export function codexTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'EXECUTE',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: codexRunSchema,
-      handler: async (input, signal, authorization) => context.services.codex === undefined
+      handler: async (input, signal, authorization, _budget, executionContext) => context.services.codex === undefined
         ? missingService()
-        : context.services.codex.run(context.actor, input.workspaceId, input.instruction, signal, input.userConfirmed === true, authorization),
+        : context.services.codex.run(context.actor, input.workspaceId, input.instruction, signal, input.userConfirmed === true, authorization, undefined, executionContext?.traceContext?.traceId),
     }),
     defineTool({
       name: 'codex_task_list',

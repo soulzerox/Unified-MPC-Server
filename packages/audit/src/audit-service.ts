@@ -44,7 +44,10 @@ export class AuditService {
       action: 'codex_run',
       resultCode: input.resultCode,
       durationMs: input.durationMs,
-      metadata: { ...codexInstructionSummary(input.codexTaskId, input.instruction) },
+      metadata: {
+        ...codexInstructionSummary(input.codexTaskId, input.instruction),
+        ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
+      },
     });
   }
 

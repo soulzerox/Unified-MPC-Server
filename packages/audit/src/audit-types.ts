@@ -95,6 +95,8 @@ export interface CodexRunAuditInput {
   readonly instruction: string;
   readonly resultCode: string;
   readonly durationMs: number;
+  /** Bounded OTel trace id from the invoking request (#136). */
+  readonly traceId?: string;
 }
 
 /** Host-owned publish credential lifecycle events (#297 S2d). */

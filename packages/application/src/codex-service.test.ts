@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ok, type Result } from '@unified-mpc/domain';
+import type { CodexRunAuditInput } from '@unified-mpc/audit';
 import { permissionProfiles } from '@unified-mpc/permissions';
 import type { ManagedProcess, ManagedProcessRecoveryIdentity, ProcessLogResult } from '@unified-mpc/process';
 import type { Workspace, WorkspaceRepository } from '@unified-mpc/workspace';
@@ -28,6 +29,29 @@ describe('CodexService', () => {
     expect(adapter.starts).toEqual([{ cwd: workspace.realRootPath, instruction: 'review this workspace' }]);
     expect(audit.calls).toHaveLength(1);
     expect(audit.calls[0]).toContain('codex-task-1:review this workspace');
+  });
+
+  it('records only a valid invoking trace id on the Codex audit row', async () => {
+    const workspace = await createWorkspace();
+    const adapter = fakeAdapter();
+    const audits: CodexRunAuditInput[] = [];
+    const service = new CodexService(repository(workspace), {
+      adapter,
+      auditService: { recordCodexRun: async (input: CodexRunAuditInput): Promise<void> => { audits.push(input); } },
+      profile: permissionProfiles.balanced,
+      taskIdFactory: (): string => 'codex-trace',
+    });
+    const actor = { clientId: 'client-1', clientName: 'test' };
+    const traceId = '4'.repeat(32);
+
+    await expect(service.run(actor, workspace.id, 'review', undefined, true, undefined, 'workspace-write', traceId))
+      .resolves.toMatchObject({ ok: true });
+    await expect(service.run(actor, workspace.id, 'review', undefined, true, undefined, 'workspace-write', 'not-a-trace-id'))
+      .resolves.toMatchObject({ ok: true });
+
+    expect(audits).toHaveLength(2);
+    expect(audits[0]?.traceId).toBe(traceId);
+    expect(audits[1]).not.toHaveProperty('traceId');
   });
 
   it('returns PERMISSION_REQUIRED under Safe without starting or auditing a task', async () => {

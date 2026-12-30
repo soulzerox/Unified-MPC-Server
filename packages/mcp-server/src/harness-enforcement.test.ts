@@ -38,6 +38,7 @@ function createHarnessServices(): {
   services: McpApplicationServices;
   writes: string[];
   childCalls: string[];
+  childTraces: unknown[];
   nativeRagCalls: string[];
   nativeRagArguments: Array<{ tool: string; args: Readonly<Record<string, unknown>> }>;
   nativeRagTraces: unknown[];
@@ -69,6 +70,7 @@ function createHarnessServices(): {
   const checkpoints: CheckpointFixture[] = [];
   let checkpointsHiddenFromListing = false;
   const childCalls: string[] = [];
+  const childTraces: unknown[] = [];
   const nativeRagCalls: string[] = [];
   const nativeRagArguments: Array<{ tool: string; args: Readonly<Record<string, unknown>> }> = [];
   const nativeRagTraces: unknown[] = [];
@@ -239,8 +241,9 @@ function createHarnessServices(): {
           tools: [{ name: 'gk_task', description: 'Safety analysis', inputSchema: { type: 'object' }, qualifiedName: 'mcp:godkiller/gk_task' }],
         });
       },
-      async callMcpTool(input: { server: string; tool: string }) {
+      async callMcpTool(input: { server: string; tool: string }, _signal?: AbortSignal, _budget?: unknown, trace?: unknown) {
         childCalls.push(`${input.server}/${input.tool}`);
+        childTraces.push(trace);
         if (input.server === 'memory' && input.tool === 'search_nodes') return ok({ structuredContent: { entities: [], relations: [] } });
         return ok({ content: [{ type: 'text', text: JSON.stringify({
           status: 'ok',
@@ -261,6 +264,7 @@ function createHarnessServices(): {
     // still read by id: resolution must use the id, not the listing.
     hideCheckpointsFromListing(): void { checkpointsHiddenFromListing = true; },
     childCalls,
+    childTraces,
     nativeRagCalls,
     nativeRagArguments,
     nativeRagTraces,
@@ -1366,13 +1370,14 @@ describe('workspace engineering harness enforcement', () => {
   });
 
   it('runs the optional Godkiller safety check only when explicitly requested', async () => {
-    const { services, childCalls } = createHarnessServices();
+    const { services, childCalls, childTraces } = createHarnessServices();
     const registry = new ToolRegistry(services, actor, { harnessActivationLedger: new HarnessActivationLedger(), activeWorkspaceScopeProvider });
+    const traceParent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
 
     expect((await registry.invoke('workspace_bootstrap', { workspaceId: 'workspace-1' })).isError).not.toBe(true);
     const prepared = await registry.invoke('prepare_code_change', {
       workspaceId: 'workspace-1', filePath: 'src/risky.ts', proposedSymbol: 'migrateState', runGodkillerSafetyCheck: true,
-    });
+    }, { traceId: '4bf92f3577b34da6a3ce929d0e0e4736', traceParent });
 
     expect(prepared).toMatchObject({
       structuredContent: {
@@ -1382,6 +1387,7 @@ describe('workspace engineering harness enforcement', () => {
       },
     });
     expect(childCalls).toEqual(['godkiller/gk_task']);
+    expect(childTraces).toEqual([{ traceparent: traceParent }]);
   });
 
   it('refuses a workspace-scoped Godkiller shadow when optional safety analysis is requested', async () => {

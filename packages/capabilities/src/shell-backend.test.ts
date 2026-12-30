@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ok, type Result } from '@unified-mpc/domain';
 import { DurableShellTaskStore } from './durable-shell-task-store.js';
 import { ShellCapabilityBackend } from './shell-backend.js';
-import { CAPABILITY_TASK_OWNER_METADATA_KEY } from './task-ownership.js';
+import { CAPABILITY_TASK_OWNER_METADATA_KEY, CAPABILITY_TRACE_ID_METADATA_KEY } from './task-ownership.js';
 
 const temporaryRoots: string[] = [];
 
@@ -715,6 +715,27 @@ describe('ShellCapabilityBackend unrestricted', () => {
     });
 
     expect(result).toMatchObject({ ok: true, value: { dry_run: true } });
+  });
+
+  it('persists the invocation trace id on durable background shell tasks', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-shell-trace-'));
+    temporaryRoots.push(root);
+    const backend = new ShellCapabilityBackend({
+      allowedRoots: [root],
+      taskStateDirectory: path.join(root, '.tasks'),
+    });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const result = await backend.execute({
+      operation: 'run',
+      executable: process.execPath,
+      arguments: ['-e', ''],
+      cwd: root,
+      execution: 'background',
+      timeout_seconds: 10,
+      userConfirmed: true,
+      metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId },
+    });
+    expect(result).toMatchObject({ ok: true, value: { trace_id: traceId } });
   });
 
   it('persists durable task ownership across clients and sessions in the same workspace while isolating other workspaces', async () => {

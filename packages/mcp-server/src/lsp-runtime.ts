@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { appError, err, isTraceId, ok, type Result } from '@unified-mpc/domain';
 import type { FileActor } from '@unified-mpc/application';
 import {
   DEFAULT_LSP_PROCESS_ADMISSION_COST,
@@ -275,10 +275,12 @@ export class LspRuntimeService {
 
     let admissionLease: ResourceAdmissionLease | undefined;
     if (this.resourceAdmissionController !== undefined) {
+      const traceId = executionContext?.traceContext?.traceId;
       const admission = tryAdmitLspProcess(this.resourceAdmissionController, {
         operationId: `lsp:${randomUUID()}`,
         workspaceId,
         sessionId: this.resourceAdmissionSessionId,
+        ...(traceId !== undefined && isTraceId(traceId) ? { traceId } : {}),
         cost: this.lspProcessAdmissionCost,
       });
       if (executionContext?.traceProjection !== undefined && executionContext.callId !== undefined) {

@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import {
   appError,
+  boundedTraceparent,
   err,
   isApplicationAuthorized,
   isFullBypassAuthorization,
@@ -30,7 +31,7 @@ export interface DocumentRuntimeOptions {
   readonly environment?: NodeJS.ProcessEnv;
   readonly pdfProvider?: string;
   /** Injectable for tests: runs the provider with argv and returns stdout. */
-  readonly pdfRunner?: (provider: string, args: readonly string[], signal?: AbortSignal) => Promise<Result<string>>;
+  readonly pdfRunner?: (provider: string, args: readonly string[], signal?: AbortSignal, traceparent?: string) => Promise<Result<string>>;
   /** Test/fixture override; production uses the actual host platform. */
   readonly platform?: NodeJS.Platform;
 }
@@ -38,7 +39,7 @@ export interface DocumentRuntimeOptions {
 export class DocumentRuntimeService {
   private readonly environment: NodeJS.ProcessEnv;
   private readonly pdfProviderOverride: string | undefined;
-  private readonly pdfRunner: (provider: string, args: readonly string[], signal?: AbortSignal) => Promise<Result<string>>;
+  private readonly pdfRunner: (provider: string, args: readonly string[], signal?: AbortSignal, traceparent?: string) => Promise<Result<string>>;
   private readonly platform: NodeJS.Platform;
   private providerCache: string | null | undefined;
 
@@ -53,7 +54,7 @@ export class DocumentRuntimeService {
     this.platform = options.platform ?? process.platform;
   }
 
-  public async extractTables(input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
+  public async extractTables(input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization, traceparent?: string): Promise<Result<unknown>> {
     const file = readString(input.file_path ?? input.path ?? input.file);
     if (file === undefined) return err(appError('INVALID_INPUT', 'pdf tools require file_path'));
     const workspaceId = readString(input.workspaceId);
@@ -63,7 +64,7 @@ export class DocumentRuntimeService {
     const target = await this.boundedFile(workspaceId, file, authorization);
     if (!target.ok) return target;
 
-    const layout = await this.pdfRunner(provider, ['-layout', target.value, '-'], signal);
+    const layout = await this.pdfRunner(provider, ['-layout', target.value, '-'], signal, boundedTraceparent(traceparent));
     if (!layout.ok) return layout;
     return ok({
       tool: 'pdf_extract_tables', status: 'ready', available: true,
@@ -76,8 +77,8 @@ export class DocumentRuntimeService {
     });
   }
 
-  public async inspectPdf(input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
-    const result = await this.extractTables(input, signal, authorization);
+  public async inspectPdf(input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization, traceparent?: string): Promise<Result<unknown>> {
+    const result = await this.extractTables(input, signal, authorization, traceparent);
     if (!result.ok) {
       const payload = result as { error?: { message?: string } };
       if (result.error?.code === 'INVALID_INPUT' || result.error?.code === 'PATH_OUTSIDE_WORKSPACE' || result.error?.code === 'FILE_NOT_FOUND') return result;
@@ -183,7 +184,7 @@ export class DocumentRuntimeService {
     });
   }
 
-  public async comparePdfPages(input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
+  public async comparePdfPages(input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization, traceparent?: string): Promise<Result<unknown>> {
     const workspaceId = readString(input.workspaceId);
     const baseline = readString(input.baseline_path ?? input.baseline ?? input.left_path ?? input.left);
     const actual = readString(input.actual_path ?? input.actual ?? input.right_path ?? input.right);
@@ -191,8 +192,8 @@ export class DocumentRuntimeService {
       return err(appError('INVALID_INPUT', 'compare_pdf_pages requires workspaceId plus baseline_path/actual_path'));
     }
     const [left, right] = await Promise.all([
-      this.inspectPdf({ workspaceId, file_path: baseline }, signal, authorization),
-      this.inspectPdf({ workspaceId, file_path: actual }, signal, authorization),
+      this.inspectPdf({ workspaceId, file_path: baseline }, signal, authorization, traceparent),
+      this.inspectPdf({ workspaceId, file_path: actual }, signal, authorization, traceparent),
     ]);
     if (!left.ok) return left;
     if (!right.ok) return right;
@@ -377,9 +378,13 @@ function lookupOnPath(executable: string, pathValue: string | undefined, platfor
   return null;
 }
 
-function runPdfProvider(provider: string, args: readonly string[], signal?: AbortSignal): Promise<Result<string>> {
+function runPdfProvider(provider: string, args: readonly string[], signal?: AbortSignal, traceparent?: string): Promise<Result<string>> {
   return new Promise((resolve) => {
-    const child = spawn(provider, [...args], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(provider, [...args], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      ...(traceparent === undefined ? {} : { env: { ...process.env, TRACEPARENT: traceparent } }),
+    });
     let stdout = '';
     let settled = false;
     const finish = (result: Result<string>): void => {

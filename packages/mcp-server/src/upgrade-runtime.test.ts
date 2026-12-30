@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { appError, createTraceProjection, err, ok } from '@unified-mpc/domain';
@@ -79,6 +79,46 @@ describe('upgrade runtime', () => {
     });
     expect(result).toMatchObject({ ok: true });
     expect(observed).toEqual([{ traceparent }]);
+  });
+
+  it('propagates bounded trace metadata into PDF provider spawns (#136)', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-pdf-trace-'));
+    const traceOut = path.join(directory, 'traceparent.txt');
+    const provider = path.join(directory, 'pdftotext-stub');
+    const pdf = path.join(directory, 'sample.pdf');
+    await writeFile(provider, `#!/usr/bin/env node\nrequire('node:fs').writeFileSync(${JSON.stringify(traceOut)}, process.env.TRACEPARENT ?? '');\nprocess.stdout.write('layout text');\n`, 'utf8');
+    await chmod(provider, 0o755);
+    await writeFile(pdf, '%PDF-1.4\n%%EOF\n', 'utf8');
+    const previousProvider = process.env.UNIFIED_MPC_PDF_PROVIDER;
+    const previousTraceparent = process.env.TRACEPARENT;
+    process.env.UNIFIED_MPC_PDF_PROVIDER = provider;
+    delete process.env.TRACEPARENT;
+    try {
+      const runtime = new UpgradeRuntimeService({
+        workspaceInfo: {
+          async info(): Promise<ReturnType<typeof ok>> {
+            return ok({ id: 'ws-pdf-trace', displayName: 'fixture', rootPath: directory, realRootPath: directory, createdAt: new Date(0).toISOString(), kind: 'project' });
+          },
+        },
+      } as unknown as McpApplicationServices, actor);
+      const traceId = '4'.repeat(32);
+      const traceparent = `00-${traceId}-${'5'.repeat(16)}-01`;
+      await expect(runtime.execute('pdf_extract_tables', { workspaceId: 'ws-pdf-trace', file_path: 'sample.pdf' }, undefined, undefined, {
+        traceContext: { traceId, traceParent: traceparent },
+      })).resolves.toMatchObject({ ok: true, value: { tool: 'pdf_extract_tables', text: 'layout text' } });
+      expect(await readFile(traceOut, 'utf8')).toBe(traceparent);
+
+      await expect(runtime.execute('inspect_pdf', { workspaceId: 'ws-pdf-trace', file_path: 'sample.pdf' }, undefined, undefined, {
+        traceContext: { traceParent: 'not-a-traceparent' },
+      })).resolves.toMatchObject({ ok: true, value: { tool: 'inspect_pdf', status: 'ready' } });
+      expect(await readFile(traceOut, 'utf8')).toBe('');
+    } finally {
+      if (previousProvider === undefined) delete process.env.UNIFIED_MPC_PDF_PROVIDER;
+      else process.env.UNIFIED_MPC_PDF_PROVIDER = previousProvider;
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('serves an index query through the reconciling read path (#139)', async () => {

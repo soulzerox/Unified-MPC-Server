@@ -589,9 +589,9 @@ export class UpgradeRuntimeService {
       case 'git_worktree_remove':
         return this.gitWorktreeRemove(input, authorization);
       case 'pdf_extract_tables':
-        return this.documents.extractTables(input, signal, authorization);
+        return this.documents.extractTables(input, signal, authorization, traceMetadataForContext(executionContext?.traceContext)?.traceparent);
       case 'inspect_pdf':
-        return this.documents.inspectPdf(input, signal, authorization);
+        return this.documents.inspectPdf(input, signal, authorization, traceMetadataForContext(executionContext?.traceContext)?.traceparent);
       case 'inspect_workbook':
         return this.documents.inspectWorkbook(input, authorization);
       case 'docx_merge':
@@ -614,7 +614,7 @@ export class UpgradeRuntimeService {
       case 'render_excel_preview':
         return this.documents.renderWorkbookPreview(input, authorization);
       case 'compare_pdf_pages':
-        return this.documents.comparePdfPages(input, signal, authorization);
+        return this.documents.comparePdfPages(input, signal, authorization, traceMetadataForContext(executionContext?.traceContext)?.traceparent);
       case 'debug_attach':
         return ok(truthfulUnavailable(name, 'needs_setup', ['running loopback DAP adapter', 'registered workspace']));
       case 'debug_step':

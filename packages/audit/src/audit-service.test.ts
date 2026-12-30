@@ -72,9 +72,14 @@ describe('AuditService', () => {
       instruction: 'do not persist this prompt',
       resultCode: 'STARTED',
       durationMs: 1,
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
     });
 
-    expect(repository.events[0]?.metadata).toMatchObject({ codexTaskId: 'codex-1', instructionLength: 26 });
+    expect(repository.events[0]?.metadata).toMatchObject({
+      codexTaskId: 'codex-1',
+      instructionLength: 26,
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+    });
     expect(JSON.stringify(repository.events[0])).not.toContain('do not persist this prompt');
   });
 

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { appError, err, isApplicationAuthorized, ok, type GoalTaskCancellationObservation, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
+import { appError, err, isApplicationAuthorized, isTraceId, ok, type GoalTaskCancellationObservation, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
 import { CodexAdapter, type CodexSandboxMode, type CodexStatus } from '@unified-mpc/codex';
 import type { CodexRunAuditInput } from '@unified-mpc/audit';
 import { DefaultPermissionEngine, permissionProfiles, type PermissionEngine, type PermissionProfile } from '@unified-mpc/permissions';
@@ -89,6 +89,7 @@ export class CodexService {
     userConfirmed = false,
     authorization?: InvocationAuthorization,
     sandboxMode: CodexSandboxMode = 'workspace-write',
+    traceId?: string,
   ): Promise<Result<CodexRunResult>> {
     if (typeof instruction !== 'string' || instruction.trim().length === 0) return err(appError('INVALID_INPUT', 'Codex instruction is required'));
     if (Buffer.byteLength(instruction, 'utf8') > MAX_CODEX_INSTRUCTION_BYTES) return err(appError('FILE_TOO_LARGE', 'Codex instruction is too large'));
@@ -117,7 +118,7 @@ export class CodexService {
       return cancelledCodexRun();
     }
     registerOwner(started.value);
-    await this.recordAudit(actor, workspaceId, codexTaskId, instruction);
+    await this.recordAudit(actor, workspaceId, codexTaskId, instruction, isTraceId(traceId) ? traceId : undefined);
     return ok({ codexTaskId, processId: started.value.processId });
   }
 
@@ -216,9 +217,9 @@ export class CodexService {
     return this.adapter.stop(owner.value.processId);
   }
 
-  private async recordAudit(actor: FileActor, workspaceId: string, codexTaskId: string, instruction: string): Promise<void> {
+  private async recordAudit(actor: FileActor, workspaceId: string, codexTaskId: string, instruction: string, traceId?: string): Promise<void> {
     if (this.auditService === undefined) return;
-    const input: CodexRunAuditInput = { actorId: actor.clientId, actorName: actor.clientName, workspaceId, codexTaskId, instruction, resultCode: 'STARTED', durationMs: 0 };
+    const input: CodexRunAuditInput = { actorId: actor.clientId, actorName: actor.clientName, workspaceId, codexTaskId, instruction, resultCode: 'STARTED', durationMs: 0, ...(traceId === undefined ? {} : { traceId }) };
     try {
       await this.auditService.recordCodexRun(input);
     } catch {

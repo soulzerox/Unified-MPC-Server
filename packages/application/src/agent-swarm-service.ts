@@ -29,7 +29,7 @@ const MONITOR_INTERVAL_MS = 250;
 const REDACTOR = new Redactor();
 
 export interface AgentSwarmCodexPort {
-  run(actor: FileActor, workspaceId: string, instruction: string, signal?: AbortSignal, userConfirmed?: boolean, authorization?: InvocationAuthorization, sandboxMode?: 'read-only' | 'workspace-write'): Promise<Result<{ codexTaskId: string; processId: string }>>;
+  run(actor: FileActor, workspaceId: string, instruction: string, signal?: AbortSignal, userConfirmed?: boolean, authorization?: InvocationAuthorization, sandboxMode?: 'read-only' | 'workspace-write', traceId?: string): Promise<Result<{ codexTaskId: string; processId: string }>>;
   taskStatus(actor: FileActor, workspaceId: string, codexTaskId: string): Promise<Result<ManagedProcess>>;
   taskLogs(actor: FileActor, workspaceId: string, codexTaskId: string, query: { tailLines?: number; sinceSequence?: number }): Promise<Result<ProcessLogResult>>;
   stop(actor: FileActor, workspaceId: string, codexTaskId: string, userConfirmed?: boolean, authorization?: InvocationAuthorization): Promise<Result<void>>;
@@ -394,7 +394,7 @@ export class AgentSwarmService {
         }
         live.resourceLeases.set(task.id, admission.lease);
       }
-      const started = await this.codex.run(live.actor, launchSwarm.workspaceId, prompt, signal, false, live.authorization, 'read-only');
+      const started = await this.codex.run(live.actor, launchSwarm.workspaceId, prompt, signal, false, live.authorization, 'read-only', live.trace?.traceContext?.traceId);
       if (!started.ok) {
         this.releaseTaskAdmission(live, task.id);
         // Isolate launch failure to this child. Already-running siblings keep

@@ -1,7 +1,7 @@
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createTraceProjection, ok } from '@unified-mpc/domain';
 import { ResourceAdmissionController } from '@unified-mpc/workspace';
 import { LspRuntimeService } from './lsp-runtime.js';
@@ -158,6 +158,7 @@ describe('LspRuntimeService', () => {
       sessionCost: 16,
       maxOperations: 4,
     });
+    const admittedAdmission = vi.spyOn(admittedController, 'tryAcquire');
     const runtime = new LspRuntimeService(servicesWithRoot(root), actor, {
       environment: { UNIFIED_MPC_LSP_TYPESCRIPT_COMMAND: JSON.stringify([process.execPath, fakeServer]) },
       timeoutMs: 10_000,
@@ -173,6 +174,7 @@ describe('LspRuntimeService', () => {
     };
     expect(await runtime.diagnostics({ workspaceId: 'ws-1', files: ['a.ts'] }, undefined, executionContext))
       .toMatchObject({ ok: true });
+    expect(admittedAdmission).toHaveBeenCalledWith(expect.objectContaining({ traceId }));
 
     const rejectedController = new ResourceAdmissionController({
       globalCost: 8,
@@ -186,6 +188,7 @@ describe('LspRuntimeService', () => {
       resourceClass: 'verification_heavy',
       cost: 8,
     }).admitted).toBe(true);
+    const rejectedAdmission = vi.spyOn(rejectedController, 'tryAcquire');
     let spawns = 0;
     const rejected = new LspRuntimeService(servicesWithRoot(root), actor, {
       environment: { UNIFIED_MPC_LSP_TYPESCRIPT_COMMAND: JSON.stringify([process.execPath, 'unused.mjs']) },
@@ -198,6 +201,12 @@ describe('LspRuntimeService', () => {
       undefined,
       { ...executionContext, callId: 'call-lsp-rejected' },
     )).toMatchObject({ ok: false, error: { code: 'RESOURCE_PRESSURE', recoverable: true } });
+    expect(await rejected.renamePlan(
+      { workspaceId: 'ws-1', file: 'a.ts', line: 0, character: 13, newName: 'fixed' },
+      undefined,
+      { traceContext: { traceId: 'not-a-trace-id' } },
+    )).toMatchObject({ ok: false, error: { code: 'RESOURCE_PRESSURE', recoverable: true } });
+    expect(rejectedAdmission.mock.calls.map(([request]) => request.traceId)).toEqual([traceId, undefined]);
     expect(spawns).toBe(0);
 
     const entries = traceProjection.byTraceId(traceId);

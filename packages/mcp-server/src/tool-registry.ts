@@ -3546,7 +3546,7 @@ export class ToolRegistry {
         arguments: { action: 'edit_safe', args: { file_path: filePath, workspace: workspaceId, ...(proposedSymbol === undefined ? {} : { proposed_symbol: proposedSymbol }) }, kwargs: {} },
         descriptorFingerprint: described.value.provenance.descriptorFingerprint,
         catalogFingerprint: described.value.provenance.catalogFingerprint,
-      }, signal);
+      }, signal, undefined, trace);
       if (!godkillerCheck.ok) return err(appError('CONFLICT', `Godkiller safety check failed: ${godkillerCheck.error.message}`, true));
       checks.push('godkiller/gk_task');
     }

@@ -2123,6 +2123,53 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     for (const event of events) expect(event).toMatchObject({ traceId, traceParent });
   });
 
+  it('replaces malformed explicit invocation trace ids before activity and capability trace metadata', async () => {
+    const events: ActivitySinkEvent[] = [];
+    const calls: Array<{ readonly tool: string; readonly input: unknown }> = [];
+    const registry = new ToolRegistry({
+      file: { async readFile(input): Promise<ReturnType<typeof ok>> { return ok({ path: input.path, content: 'ok', truncated: false }); } },
+      capabilities: { async execute(tool, input): Promise<ReturnType<typeof ok>> {
+        calls.push({ tool, input });
+        return ok({ accepted: true });
+      } },
+    }, { clientId: 'client-1', clientName: 'test' }, {
+      activity: { async record(event: ActivitySinkEvent): Promise<void> { events.push(event); } },
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-a', rootPath: '/tmp/Project' }),
+      approvalExecutionPort: { async executeApproved(): Promise<ApprovalExecutionResult> { return { ok: true }; } } satisfies ApprovalExecutionPort,
+    });
+    const malformed = 'not-a-trace-id';
+    const read = await registry.invoke('read_file', { workspaceId: 'ws-1', path: 'a.txt' }, {
+      traceId: malformed,
+      traceState: 'vendor=caller',
+      baggage: 'tenant=caller',
+    });
+    expect(read.isError).not.toBe(true);
+    expect(events).toHaveLength(2);
+    for (const event of events) {
+      expect(event.traceId).toMatch(/^[0-9a-f]{32}$/);
+      expect(event.traceId).not.toBe(malformed);
+      expect(event.traceState).toBeUndefined();
+      expect(event.baggage).toBeUndefined();
+    }
+    expect(JSON.stringify(events)).not.toContain(malformed);
+    expect(JSON.stringify(events)).not.toContain('caller');
+
+    events.length = 0;
+    const shell = await registry.invoke('shell', {
+      workspaceId: 'workspace-a',
+      operation: 'run',
+      executable: 'node',
+      arguments: ['--version'],
+      cwd: '/tmp/Project',
+    }, { traceId: malformed });
+    expect(shell.isError).not.toBe(true);
+    expect(calls).toHaveLength(1);
+    const metadata = (calls[0]?.input as { metadata?: Record<string, unknown> })?.metadata;
+    expect(metadata?.['unified-mpc.traceId.v1']).toMatch(/^[0-9a-f]{32}$/);
+    expect(metadata?.['unified-mpc.traceId.v1']).not.toBe(malformed);
+    expect(events.every((event) => event.traceId === metadata?.['unified-mpc.traceId.v1'])).toBe(true);
+  });
+
   it('uses the valid traceparent trace id for capability metadata when an explicit trace id is malformed', async () => {
     const calls: Array<{ readonly tool: string; readonly input: unknown }> = [];
     const registry = new ToolRegistry({

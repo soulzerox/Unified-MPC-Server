@@ -6,6 +6,7 @@ import {
   classifyWorkspaceSourceEvidence,
   createTraceId,
   err,
+  isTraceId,
   MAX_APPROVAL_FROZEN_ACTION_JSON_LENGTH,
   MAX_APPROVAL_SUMMARY_LENGTH as MAX_APPROVAL_RECORD_SUMMARY_LENGTH,
   ok,
@@ -714,14 +715,15 @@ export class ToolRegistry {
 
   private async invokeInternal(name: string, input: unknown, suppliedTraceContext: TraceContext | undefined, parentSignal: AbortSignal | undefined, approvalId: string | undefined, approvalCreationSuppressed: boolean, batchGrantContext?: { readonly grant: BatchManifestGrant; readonly callId: string }): Promise<McpToolResponse> {
     const normalizedTrace = readTraceContext(suppliedTraceContext);
-    const traceId = normalizedTrace.traceId ?? createTraceId();
+    const selectedTraceId = isTraceId(normalizedTrace.traceId) ? normalizedTrace.traceId : undefined;
+    const traceId = selectedTraceId ?? createTraceId();
     const traceContext: TraceContext = {
       ...(suppliedTraceContext?.sessionId === undefined ? {} : { sessionId: suppliedTraceContext.sessionId }),
       traceId,
       ...(normalizedTrace.traceParent === undefined ? {} : { traceParent: normalizedTrace.traceParent }),
       // Identifier-less caller state must not attach to a generated local trace,
       // matching server dispatch coherence.
-      ...(normalizedTrace.traceId === undefined ? {} : {
+      ...(selectedTraceId === undefined ? {} : {
         ...(normalizedTrace.traceState === undefined ? {} : { traceState: normalizedTrace.traceState }),
         ...(normalizedTrace.baggage === undefined ? {} : { baggage: normalizedTrace.baggage }),
       }),

@@ -282,6 +282,53 @@ describe('ThaiRagProviderRuntime', () => {
     expect((await runtime.stop()).ok).toBe(true);
   });
 
+  it('forwards bounded trace metadata through provider start and health', async () => {
+    const dataRoot = await root();
+    let observedStart: { readonly traceparent: string } | undefined;
+    let observedHealth: { readonly traceparent: string } | undefined;
+    const runtime = new ThaiRagProviderRuntime({
+      dataRoot,
+      ownerId: 'http-runtime',
+      providerVersion: '4.61.0',
+      embeddingIndexGeneration: 1,
+      driver: driver({
+        start: async (_options, _signal, trace) => {
+          observedStart = trace;
+          return ok(healthy);
+        },
+        health: async (_signal, trace) => {
+          observedHealth = trace;
+          return ok(healthy);
+        },
+      }),
+    });
+    const trace = { traceparent: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01` };
+    expect((await runtime.start(undefined, trace)).ok).toBe(true);
+    expect(observedStart).toEqual(trace);
+    expect((await runtime.refresh(undefined, trace)).ok).toBe(true);
+    expect(observedHealth).toEqual(trace);
+    await runtime.refresh(undefined, { traceparent: 'invalid' });
+    expect(observedHealth).toBeUndefined();
+    expect((await runtime.stop()).ok).toBe(true);
+
+    let rejectedStart: { readonly traceparent: string } | undefined;
+    const rejected = new ThaiRagProviderRuntime({
+      dataRoot,
+      ownerId: 'http-runtime',
+      providerVersion: '4.61.0',
+      embeddingIndexGeneration: 1,
+      driver: driver({
+        start: async (_options, _signal, observed) => {
+          rejectedStart = observed;
+          return ok(healthy);
+        },
+      }),
+    });
+    expect((await rejected.start(undefined, { traceparent: `${trace.traceparent}-${'x'.repeat(300)}` })).ok).toBe(true);
+    expect(rejectedStart).toBeUndefined();
+    expect((await rejected.stop()).ok).toBe(true);
+  });
+
   it('records bounded provider call observations with queue wait and duration', async () => {
     const dataRoot = await root();
     const traceProjection = projection();

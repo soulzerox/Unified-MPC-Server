@@ -52,8 +52,8 @@ export function boundedThaiRagTraceMetadata(trace: ThaiRagTraceMetadata | undefi
 }
 
 export interface ThaiRagProviderDriver {
-  start(options: ThaiRagProviderDriverStartOptions, signal?: AbortSignal): Promise<Result<ThaiRagProviderDriverHealth>>;
-  health(signal?: AbortSignal): Promise<Result<ThaiRagProviderDriverHealth>>;
+  start(options: ThaiRagProviderDriverStartOptions, signal?: AbortSignal, trace?: ThaiRagTraceMetadata): Promise<Result<ThaiRagProviderDriverHealth>>;
+  health(signal?: AbortSignal, trace?: ThaiRagTraceMetadata): Promise<Result<ThaiRagProviderDriverHealth>>;
   call(tool: string, args: Readonly<Record<string, unknown>>, signal?: AbortSignal, budget?: ResultBudget, trace?: ThaiRagTraceMetadata): Promise<Result<unknown>>;
   stop(signal?: AbortSignal): Promise<Result<void>>;
 }
@@ -178,10 +178,11 @@ export class ThaiRagProviderRuntime {
     return this.healthState;
   }
 
-  public async start(signal?: AbortSignal): Promise<Result<ThaiRagProviderHealth>> {
+  public async start(signal?: AbortSignal, trace?: ThaiRagTraceMetadata): Promise<Result<ThaiRagProviderHealth>> {
     if (this.healthState.state !== 'stopped') {
       return err(appError('CONFLICT', `Thai-RAG provider is already ${this.healthState.state}`, true));
     }
+    const boundedTrace = boundedThaiRagTraceMetadata(trace);
     const resolvedRoot = resolveThaiRagProviderRoot(this.options.dataRoot);
     if (!resolvedRoot.ok) return resolvedRoot;
     this.providerRoot = resolvedRoot.value;
@@ -211,7 +212,7 @@ export class ThaiRagProviderRuntime {
         ownerId: this.options.ownerId,
         providerVersion: this.options.providerVersion,
         embeddingIndexGeneration: this.options.embeddingIndexGeneration,
-      }, signal);
+      }, signal, boundedTrace);
     } catch (error) {
       // A rejecting driver must not leave an owned lock behind: the heartbeat
       // now starts with the lock, so the lock would otherwise keep proving a
@@ -264,9 +265,9 @@ export class ThaiRagProviderRuntime {
     return true;
   }
 
-  public async refresh(signal?: AbortSignal): Promise<Result<ThaiRagProviderHealth>> {
+  public async refresh(signal?: AbortSignal, trace?: ThaiRagTraceMetadata): Promise<Result<ThaiRagProviderHealth>> {
     if (this.healthState.state === 'stopped') return ok(this.healthState);
-    const current = await this.options.driver.health(signal);
+    const current = await this.options.driver.health(signal, boundedThaiRagTraceMetadata(trace));
     if (!current.ok) return current;
     this.healthState = healthFromComponents(this.healthState, current.value, this.healthState.readyAt ?? this.now().toISOString());
     return ok(this.healthState);

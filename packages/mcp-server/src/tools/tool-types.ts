@@ -153,7 +153,7 @@ export interface McpSessionRecoverySnapshot {
 }
 
 export interface ThaiRagProviderPort {
-  health(signal?: AbortSignal): Promise<Result<{
+  health(signal?: AbortSignal, trace?: McpTraceMetadata): Promise<Result<{
     readonly providerId: 'thai-rag';
     readonly state: string;
     readonly contractVersion?: string;

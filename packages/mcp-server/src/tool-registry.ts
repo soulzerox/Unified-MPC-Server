@@ -3039,11 +3039,11 @@ export class ToolRegistry {
     }
   }
 
-  private async observeThaiRagBypassState(signal: AbortSignal): Promise<TrustedPreEditBypassState> {
+  private async observeThaiRagBypassState(signal: AbortSignal, trace?: McpTraceMetadata): Promise<TrustedPreEditBypassState> {
     const thaiRag = this.services.thaiRag;
     if (thaiRag === undefined) return 'unavailable';
     try {
-      const health = await thaiRag.health(signal);
+      const health = await thaiRag.health(signal, trace);
       return health.ok ? nativeThaiRagBypassState(health.value) : 'unavailable';
     } catch {
       return 'unavailable';
@@ -3309,7 +3309,7 @@ export class ToolRegistry {
       if (!trustedFullBypass) return err(appError('INTERNAL_ERROR', 'Native Thai-RAG provider is unavailable', true));
       thaiRagBypassed = true;
     } else {
-      const thaiRagHealth = await thaiRag.health(signal);
+      const thaiRagHealth = await thaiRag.health(signal, trace);
       if (!thaiRagHealth.ok) {
         if (!trustedFullBypass) {
           return err(appError('CONFLICT', `Native Thai-RAG provider health check failed: ${thaiRagHealth.error.message}`, true));
@@ -3425,12 +3425,12 @@ export class ToolRegistry {
     let thaiRagState: TrustedPreEditBypassState | undefined;
     let preparationReceipt: PreparationReceipt | undefined;
     if (trustedFullBypass) {
-      thaiRagState = await this.observeThaiRagBypassState(signal);
+      thaiRagState = await this.observeThaiRagBypassState(signal, trace);
       checks.push('thai-rag/pre_edit_context:bypassed');
     } else {
       const thaiRag = this.services.thaiRag;
       if (thaiRag === undefined) return err(appError('INTERNAL_ERROR', 'Native Thai-RAG provider is unavailable', true));
-      const thaiHealth = await thaiRag.health(signal);
+      const thaiHealth = await thaiRag.health(signal, trace);
       if (!thaiHealth.ok) {
         // Issue #407: forward the provider's typed failure instead of rewriting it into a
         // generic CONFLICT, so a transport/transport-readiness denial stays distinguishable

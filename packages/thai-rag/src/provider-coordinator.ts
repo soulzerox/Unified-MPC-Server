@@ -66,7 +66,7 @@ export interface ThaiRagProviderCoordinatorStartResult {
 }
 
 type ProviderRequest =
-  | { readonly id: string; readonly method: 'health' }
+  | { readonly id: string; readonly method: 'health'; readonly trace?: ThaiRagTraceMetadata }
   | { readonly id: string; readonly method: 'call'; readonly tool: string; readonly args: Readonly<Record<string, unknown>>; readonly budget?: ResultBudget; readonly trace?: ThaiRagTraceMetadata };
 
 type ProviderResponse =
@@ -123,22 +123,23 @@ export class ThaiRagProviderCoordinator {
     });
   }
 
-  public async start(signal?: AbortSignal): Promise<Result<ThaiRagProviderCoordinatorStartResult>> {
+  public async start(signal?: AbortSignal, trace?: ThaiRagTraceMetadata): Promise<Result<ThaiRagProviderCoordinatorStartResult>> {
     if (this.role !== undefined) {
       return err(appError('CONFLICT', `Thai-RAG provider coordinator is already ${this.role}`, true));
     }
+    const boundedTrace = boundedThaiRagTraceMetadata(trace);
 
     if (this.options.forwardOnly === true) {
       // Ownership is designated by configuration, never contested by lock:
       // connect straight to the designated owner or fail with a distinct
       // machine reason (#407 req 3).
-      const remoteHealth = await this.waitForFollowerHealth(signal, true);
+      const remoteHealth = await this.waitForFollowerHealth(signal, true, boundedTrace);
       if (!remoteHealth.ok) return remoteHealth;
       this.role = 'follower';
       return ok({ role: 'follower', health: remoteHealth.value });
     }
 
-    const started = await this.runtime.start(signal);
+    const started = await this.runtime.start(signal, boundedTrace);
     if (started.ok) {
       const serving = await this.startOwnerServer(signal);
       if (!serving.ok) {
@@ -150,18 +151,20 @@ export class ThaiRagProviderCoordinator {
     }
 
     if (!isThaiRagOwnerLockConflict(started.error)) return started;
-    const remoteHealth = await this.waitForFollowerHealth(signal, false);
+    const remoteHealth = await this.waitForFollowerHealth(signal, false, boundedTrace);
     if (!remoteHealth.ok) return remoteHealth;
     this.role = 'follower';
     return ok({ role: 'follower', health: remoteHealth.value });
   }
 
-  public async health(signal?: AbortSignal): Promise<Result<ThaiRagProviderHealth>> {
-    if (this.role === 'owner') return this.runtime.refresh(signal);
+  public async health(signal?: AbortSignal, trace?: ThaiRagTraceMetadata): Promise<Result<ThaiRagProviderHealth>> {
+    const boundedTrace = boundedThaiRagTraceMetadata(trace);
+    if (this.role === 'owner') return this.runtime.refresh(signal, boundedTrace);
     if (this.role === 'follower') {
       const response = await this.requestFollower({
         id: this.requestId(),
         method: 'health',
+        ...(boundedTrace === undefined ? {} : { trace: boundedTrace }),
       }, signal);
       if (!response.ok) return response;
       return isProviderHealth(response.value)
@@ -270,7 +273,7 @@ export class ThaiRagProviderCoordinator {
     try {
       if (!parsed.ok) return failureResponse(id, parsed.error);
       if (parsed.value.method === 'health') {
-        const health = await this.runtime.refresh(signal);
+        const health = await this.runtime.refresh(signal, parsed.value.trace);
         return health.ok
           ? { id: parsed.value.id, ok: true, value: health.value }
           : failureResponse(parsed.value.id, health.error);
@@ -292,6 +295,7 @@ export class ThaiRagProviderCoordinator {
   private async waitForFollowerHealth(
     signal: AbortSignal | undefined,
     forwardOnly: boolean,
+    trace?: ThaiRagTraceMetadata,
   ): Promise<Result<ThaiRagProviderHealth>> {
     const currentOwner = await this.ownerLockFingerprint();
     const bootArmed = !forwardOnly
@@ -300,7 +304,11 @@ export class ThaiRagProviderCoordinator {
     const hardDeadline = Date.now() + this.followerConnectTimeoutMs;
     let lastError = 'Thai-RAG provider owner socket is unavailable';
     for (let attempt = 1; ; attempt += 1) {
-      const outcome = await this.requestAttempt({ id: this.requestId(), method: 'health' }, signal);
+      const outcome = await this.requestAttempt({
+        id: this.requestId(),
+        method: 'health',
+        ...(trace === undefined ? {} : { trace }),
+      }, signal);
       if (outcome.result.ok && isProviderHealth(outcome.result.value)) {
         this.bootWaitSpentFor = undefined;
         return ok(outcome.result.value);
@@ -461,13 +469,19 @@ function parseRequest(line: string): Result<ProviderRequest> {
     if (!isRecord(value) || typeof value.id !== 'string' || typeof value.method !== 'string') {
       return err(appError('INVALID_INPUT', 'Malformed Thai-RAG provider request'));
     }
-    if (value.method === 'health') return ok({ id: value.id, method: 'health' });
+    const trace = boundedThaiRagTraceMetadata(
+      isRecord(value.trace) && typeof value.trace.traceparent === 'string'
+        ? { traceparent: value.trace.traceparent }
+        : undefined,
+    );
+    if (value.method === 'health') {
+      return ok({
+        id: value.id,
+        method: 'health',
+        ...(trace === undefined ? {} : { trace }),
+      });
+    }
     if (value.method === 'call' && typeof value.tool === 'string' && isRecord(value.args)) {
-      const trace = boundedThaiRagTraceMetadata(
-        isRecord(value.trace) && typeof value.trace.traceparent === 'string'
-          ? { traceparent: value.trace.traceparent }
-          : undefined,
-      );
       return ok({
         id: value.id,
         method: 'call',

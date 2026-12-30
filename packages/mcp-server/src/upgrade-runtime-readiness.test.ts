@@ -142,6 +142,29 @@ describe('upgrade runtime readiness facades', () => {
     expect(traceIds).toEqual([traceId]);
   });
 
+  it('forwards the execution trace id into benchmark_run managed process starts (#136)', async () => {
+    const traceIds: Array<string | undefined> = [];
+    const services = {
+      file: {
+        async readFile() { return ok({ content: JSON.stringify({ scripts: { benchmark: 'vitest bench' } }) }); },
+      },
+      process: {
+        async start(_actor: unknown, _workspaceId: string, _request: unknown, _signal: unknown, _authorization: unknown, traceId?: string) {
+          traceIds.push(traceId);
+          return ok({ processId: 'p1', executable: 'npm', args: ['run', 'benchmark'], cwd: '/repo', state: 'running', startedAt: new Date(0).toISOString() });
+        },
+      },
+    } as unknown as McpApplicationServices;
+    const runtime = new UpgradeRuntimeService(services, actor);
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+    await expect(runtime.execute('benchmark_run', { workspaceId: 'ws', dryRun: false }, undefined, undefined, { traceContext: { traceId } }))
+      .resolves.toMatchObject({ ok: true, value: { executed: true, started: true, process: { processId: 'p1' } } });
+    await expect(runtime.execute('benchmark_run', { workspaceId: 'ws', dryRun: false }))
+      .resolves.toMatchObject({ ok: true, value: { executed: true, started: true } });
+    expect(traceIds).toEqual([traceId, undefined]);
+  });
+
   it('dispatches skill discovery and loading to the real extensions service', async () => {
     const calls: string[] = [];
     const services = {

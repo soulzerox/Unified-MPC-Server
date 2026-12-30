@@ -21,6 +21,10 @@ export interface SearchFilesRequest {
   readonly resultBudget?: ResultBudget;
 }
 
+export interface SearchTraceMetadata {
+  readonly traceparent: string;
+}
+
 export interface SearchAdapter {
   searchText(request: AdapterTextRequest): Promise<Result<SearchTextResult>>;
   searchFiles(request: AdapterFilesRequest): Promise<Result<SearchFilesResult>>;
@@ -32,7 +36,7 @@ export class SearchService {
     private readonly adapter: SearchAdapter = new RipgrepAdapter(),
   ) {}
 
-  public async searchText(actor: FileActor, workspaceId: string | undefined, request: SearchTextRequest, signal?: AbortSignal): Promise<Result<SearchTextResult>> {
+  public async searchText(actor: FileActor, workspaceId: string | undefined, request: SearchTextRequest, signal?: AbortSignal, trace?: SearchTraceMetadata): Promise<Result<SearchTextResult>> {
     void actor;
     const validation = this.validateLimit(request.maxResults);
     if (!validation.ok) return validation;
@@ -47,10 +51,11 @@ export class SearchService {
       ...(request.discovery === undefined ? {} : { discovery: request.discovery }),
       ...(request.resultBudget === undefined ? {} : { resultBudget: request.resultBudget }),
       ...(signal === undefined ? {} : { signal }),
+      ...(trace === undefined ? {} : { traceparent: trace.traceparent }),
     });
   }
 
-  public async searchFiles(actor: FileActor, workspaceId: string | undefined, request: SearchFilesRequest, signal?: AbortSignal): Promise<Result<SearchFilesResult>> {
+  public async searchFiles(actor: FileActor, workspaceId: string | undefined, request: SearchFilesRequest, signal?: AbortSignal, trace?: SearchTraceMetadata): Promise<Result<SearchFilesResult>> {
     void actor;
     const validation = this.validateLimit(request.maxResults);
     if (!validation.ok) return validation;
@@ -63,6 +68,7 @@ export class SearchService {
       ...(request.discovery === undefined ? {} : { discovery: request.discovery }),
       ...(request.resultBudget === undefined ? {} : { resultBudget: request.resultBudget }),
       ...(signal === undefined ? {} : { signal }),
+      ...(trace === undefined ? {} : { traceparent: trace.traceparent }),
     });
   }
 

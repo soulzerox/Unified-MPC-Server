@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs';
 import { opendir } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 import path from 'node:path';
-import { DEFAULT_SEARCH_RESULTS, err, MAX_PROCESS_LOG_BYTES, MAX_SEARCH_RESULTS, ok, type Result, type ResultBudget } from '@unified-mpc/domain';
+import { boundedTraceparent, DEFAULT_SEARCH_RESULTS, err, MAX_PROCESS_LOG_BYTES, MAX_SEARCH_RESULTS, ok, type Result, type ResultBudget } from '@unified-mpc/domain';
 import { createProcessTreeTerminator, createSpawnInvocationFactory, PathExecutableResolver, type ExecutableResolver, type ProcessTreeTerminator, type SpawnInvocationFactory } from '@unified-mpc/process';
 import {
   classifyContextPath,
@@ -37,6 +37,8 @@ export interface ProcessRunOptions {
    */
   readonly retainStdout?: boolean;
   readonly maxStdoutBytes?: number;
+  /** Bounded W3C traceparent exported to the child as TRACEPARENT (#136). */
+  readonly traceparent?: string;
 }
 
 export interface ProcessRunner {
@@ -69,6 +71,7 @@ export class DirectProcessRunner implements ProcessRunner {
         cwd,
         shell: false,
         detached: true,
+        ...(options.traceparent === undefined ? {} : { env: { ...process.env, TRACEPARENT: options.traceparent } }),
       });
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
@@ -189,6 +192,7 @@ export interface SearchTextRequest {
   readonly discovery?: ContextDiscoveryMode;
   readonly signal?: AbortSignal;
   readonly resultBudget?: ResultBudget;
+  readonly traceparent?: string;
 }
 
 export interface SearchMatch {
@@ -209,6 +213,7 @@ export interface SearchFilesRequest {
   readonly discovery?: ContextDiscoveryMode;
   readonly signal?: AbortSignal;
   readonly resultBudget?: ResultBudget;
+  readonly traceparent?: string;
 }
 
 export interface SearchFilesResult {
@@ -256,10 +261,12 @@ export class RipgrepAdapter {
       resultBytes += matchBytes;
       return false;
     };
+    const traceparent = boundedTraceparent(request.traceparent);
     const processResult = await this.runner.run(executable.value, args, request.rootPath, {
       timeoutMs: SEARCH_PROCESS_TIMEOUT_MS,
       ...(request.signal === undefined ? {} : { signal: request.signal }),
       ...(request.resultBudget === undefined ? {} : { maxStdoutBytes: request.resultBudget.maxStructuredBytes }),
+      ...(traceparent === undefined ? {} : { traceparent }),
       retainStdout: false,
       stopAfterStdoutLine: collect,
     });
@@ -287,10 +294,12 @@ export class RipgrepAdapter {
     args.push('--');
     const paths: string[] = [];
     let hasAdditionalPath = false;
+    const traceparent = boundedTraceparent(request.traceparent);
     const processResult = await this.runner.run(executable.value, args, request.rootPath, {
       timeoutMs: SEARCH_PROCESS_TIMEOUT_MS,
       ...(request.signal === undefined ? {} : { signal: request.signal }),
       ...(request.resultBudget === undefined ? {} : { maxStdoutBytes: request.resultBudget.maxStructuredBytes }),
+      ...(traceparent === undefined ? {} : { traceparent }),
       retainStdout: false,
       stopAfterStdoutLine: (line) => {
         if (line.length === 0) return false;

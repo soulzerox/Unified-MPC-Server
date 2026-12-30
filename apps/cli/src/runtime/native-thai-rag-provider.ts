@@ -45,6 +45,7 @@ import {
   THAI_RAG_EMBEDDING_COMPATIBILITY,
   THAI_RAG_LEGACY_ADOPTION_CAPABILITY,
   THAI_RAG_PRODUCTION_BRIDGE,
+  boundedThaiRagTraceMetadata,
   isThaiRagProviderErrorCode,
   mapThaiRagProviderErrorCode,
   parseThaiRagHandshakePayload,
@@ -446,15 +447,16 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     this.diagnostics = options.diagnostics;
   }
 
-  public start(options: ThaiRagProviderDriverStartOptions, signal?: AbortSignal): Promise<Result<ThaiRagProviderDriverHealth>> {
+  public start(options: ThaiRagProviderDriverStartOptions, signal?: AbortSignal, trace?: ThaiRagTraceMetadata): Promise<Result<ThaiRagProviderDriverHealth>> {
     if (this.stopRequested || this.stopped) {
       return Promise.resolve(err(appError('CONFLICT', 'Native Thai-RAG provider cannot restart after stop', true)));
     }
-    return this.enqueueLifecycle(() => this.startNow(options, signal));
+    return this.enqueueLifecycle(() => this.startNow(options, signal, trace));
   }
 
-  private async startNow(options: ThaiRagProviderDriverStartOptions, signal?: AbortSignal): Promise<Result<ThaiRagProviderDriverHealth>> {
+  private async startNow(options: ThaiRagProviderDriverStartOptions, signal?: AbortSignal, trace?: ThaiRagTraceMetadata): Promise<Result<ThaiRagProviderDriverHealth>> {
     if (this.stopRequested) return err(appError('CONFLICT', 'Native Thai-RAG provider cannot start while stopping', true));
+    const boundedTrace = boundedThaiRagTraceMetadata(trace);
     this.shuttingDown = false;
     this.expectedEmbeddingIndexGeneration = options.embeddingIndexGeneration;
     this.ownerId = options.ownerId;
@@ -478,7 +480,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         THAI_RAG_CONTROL_MODE: 'unified_native',
       },
     };
-    const described = await this.sessions.describe(SERVER_NAME, this.launchConfig, signal);
+    const described = await this.sessions.describe(SERVER_NAME, this.launchConfig, signal, boundedTrace);
     if (!described.ok) return described;
     if (this.stopRequested) {
       await this.sessions.close().catch(() => undefined);
@@ -490,7 +492,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       await this.sessions.close().catch(() => undefined);
       return err(appError('CONFLICT', `Native Thai-RAG worker handshake missing capabilities: ${missing.join(', ')}`, true, { reason: 'missing-capability', missing: missing.join(',') }));
     }
-    const version = await this.callWorker('version', {}, signal);
+    const version = await this.callWorker('version', {}, signal, undefined, undefined, boundedTrace);
     if (!version.ok) {
       await this.sessions.close().catch(() => undefined);
       return version;
@@ -534,7 +536,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         { reason: 'missing-capability', missing: THAI_RAG_LEGACY_ADOPTION_CAPABILITY },
       ));
     }
-    const healthProbe = await this.callWorker('health', {}, signal);
+    const healthProbe = await this.callWorker('health', {}, signal, undefined, undefined, boundedTrace);
     if (!healthProbe.ok) {
       await this.sessions.close().catch(() => undefined);
       return healthProbe;
@@ -572,7 +574,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         this.pendingReindexReasons.set(workspaceId, 'startup_verification');
       }
     }
-    const health = await this.refreshHealth(signal);
+    const health = await this.refreshHealth(signal, boundedTrace);
     if (!health.ok) return health;
     if (this.stopRequested) {
       await this.sessions.close().catch(() => undefined);
@@ -581,11 +583,11 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     return health;
   }
 
-  public health(signal?: AbortSignal): Promise<Result<ThaiRagProviderDriverHealth>> {
-    return this.withOperation(() => this.healthStarted(signal));
+  public health(signal?: AbortSignal, trace?: ThaiRagTraceMetadata): Promise<Result<ThaiRagProviderDriverHealth>> {
+    return this.withOperation(() => this.healthStarted(signal, trace));
   }
 
-  private async healthStarted(signal?: AbortSignal): Promise<Result<ThaiRagProviderDriverHealth>> {
+  private async healthStarted(signal?: AbortSignal, trace?: ThaiRagTraceMetadata): Promise<Result<ThaiRagProviderDriverHealth>> {
     if (!this.started || this.launchConfig === undefined) {
       return err(appError('CONFLICT', 'Native Thai-RAG worker is not started', true));
     }
@@ -599,7 +601,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     if (this.lastHealth !== undefined && Date.now() - this.lastHealthAt < this.healthRefreshMs) {
       return ok(this.lastHealth);
     }
-    return this.refreshHealth(signal);
+    return this.refreshHealth(signal, trace);
   }
 
   public call(
@@ -2805,10 +2807,21 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     return ok({ ...args, workspace_id: workspace.value, file_path: `${workspace.value}/${relative}` });
   }
 
-  private async refreshHealth(signal?: AbortSignal): Promise<Result<ThaiRagProviderDriverHealth>> {
+  private async refreshHealth(signal?: AbortSignal, trace?: ThaiRagTraceMetadata): Promise<Result<ThaiRagProviderDriverHealth>> {
     const config = this.launchConfig;
     if (!this.started || config === undefined) return err(appError('CONFLICT', 'Native Thai-RAG worker is not started', true));
-    const raw = normalizeWorkerCallResult('health', await this.enqueueWorker(() => this.sessions.call(SERVER_NAME, config, 'health', {}, signal)));
+    const boundedTrace = boundedThaiRagTraceMetadata(trace);
+    const raw = normalizeWorkerCallResult('health', await this.enqueueWorker(() => this.sessions.call(
+      SERVER_NAME,
+      config,
+      'health',
+      {},
+      signal,
+      {},
+      undefined,
+      undefined,
+      boundedTrace,
+    )));
     if (!raw.ok) return raw;
     const handshake = parseProviderHandshake(raw.value);
     if (!handshake.ok) return handshake;

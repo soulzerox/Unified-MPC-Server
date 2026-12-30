@@ -256,6 +256,47 @@ describe('ThaiRagProviderCoordinator', () => {
     await owner.close();
   });
 
+  it('propagates bounded trace metadata through owner startup and health requests', async () => {
+    const dataRoot = await root();
+    let startTrace: { readonly traceparent: string } | undefined;
+    const healthTraces: Array<{ readonly traceparent: string } | undefined> = [];
+    const owner = new ThaiRagProviderCoordinator({
+      dataRoot,
+      ownerId: 'owner',
+      providerVersion: '4.61.0',
+      embeddingIndexGeneration: 1,
+      driver: driver({
+        start: async (_options, _signal, trace) => {
+          startTrace = trace;
+          return ok(healthy);
+        },
+        health: async (_signal, trace) => {
+          healthTraces.push(trace);
+          return ok(healthy);
+        },
+      }),
+    });
+    const follower = new ThaiRagProviderCoordinator({
+      dataRoot,
+      ownerId: 'follower',
+      providerVersion: '4.61.0',
+      embeddingIndexGeneration: 1,
+      driver: driver({ start: async () => { throw new Error('follower driver must never be used'); } }),
+    });
+    const trace = { traceparent: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01` };
+    expect((await owner.start(undefined, trace)).ok).toBe(true);
+    expect(startTrace).toEqual(trace);
+
+    healthTraces.length = 0;
+    expect((await follower.start(undefined, trace)).ok).toBe(true);
+    expect((await follower.health(undefined, trace)).ok).toBe(true);
+    expect((await follower.health(undefined, { traceparent: 'invalid' })).ok).toBe(true);
+    expect(healthTraces).toEqual([trace, trace, undefined]);
+
+    await follower.close();
+    await owner.close();
+  });
+
   it('records owner provider call observations from follower calls through the configured projection', async () => {
     const dataRoot = await root();
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';

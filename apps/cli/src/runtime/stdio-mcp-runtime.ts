@@ -87,6 +87,7 @@ import {
   THAI_RAG_DEPLOYMENT_EMBEDDING_PROFILE,
   resolveThaiRagProviderRoot,
   type ThaiRagProviderDriver,
+  type ThaiRagTraceMetadata,
 } from '@unified-mpc/thai-rag';
 import {
   AesGcmCheckpointCipher,
@@ -819,7 +820,7 @@ export function createStdioMcpRuntime(
   let thaiRagStartSettled = false;
   let thaiRagStartOk = false;
   let thaiRagStartFailedAtMs = 0;
-  const ensureThaiRagStarted = (): ReturnType<ThaiRagProviderCoordinator['start']> => {
+  const ensureThaiRagStarted = (trace?: ThaiRagTraceMetadata): ReturnType<ThaiRagProviderCoordinator['start']> => {
     if (thaiRagStart !== undefined) {
       const canRetry = thaiRagStartSettled
         && !thaiRagStartOk
@@ -833,7 +834,7 @@ export function createStdioMcpRuntime(
     }
     thaiRagStartSettled = false;
     thaiRagStartOk = false;
-    const attempt = thaiRagCoordinator.start();
+    const attempt = thaiRagCoordinator.start(undefined, trace);
     thaiRagStart = attempt;
     void attempt.then((start) => {
       thaiRagStartSettled = true;
@@ -846,13 +847,13 @@ export function createStdioMcpRuntime(
     return attempt;
   };
   const thaiRagPort: NonNullable<McpApplicationServices['thaiRag']> = {
-    async health(signal) {
-      const started = await ensureThaiRagStarted();
+    async health(signal, trace) {
+      const started = await ensureThaiRagStarted(trace);
       if (!started.ok) return { ok: false, error: started.error };
-      return thaiRagCoordinator.health(signal);
+      return thaiRagCoordinator.health(signal, trace);
     },
     async call(tool, args, signal, budget, trace) {
-      const started = await ensureThaiRagStarted();
+      const started = await ensureThaiRagStarted(trace);
       if (!started.ok) return { ok: false, error: started.error };
       return thaiRagCoordinator.call(tool, args, signal, budget, trace);
     },

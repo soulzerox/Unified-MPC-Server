@@ -145,6 +145,63 @@ describe('NativeThaiRagProviderDriver', () => {
     await driver.stop();
   });
 
+  it('forwards bounded trace metadata through startup and health handshakes', async () => {
+    const dataRoot = await tempRoot();
+    const workspaceRoot = await tempRoot();
+    const traces: Array<{ readonly traceparent: string } | undefined> = [];
+    const calls: Array<{ tool: string; trace?: { readonly traceparent: string } }> = [];
+    const driver = new NativeThaiRagProviderDriver({
+      dataRoot,
+      launchConfig: { command: '/python' },
+      healthRefreshMs: 0,
+      workspacesProvider: async (): Promise<readonly { id: string; realRootPath: string }[]> => [{ id: workspaceId, realRootPath: workspaceRoot }],
+      clientFactory: clientFactory({
+        onConnect: (_config, trace): void => { traces.push(trace); },
+        onCallTrace: (tool, trace): void => { calls.push({ tool, ...(trace === undefined ? {} : { trace }) }); },
+      }),
+    });
+    const trace = { traceparent: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01` };
+    expect((await driver.start({
+      providerRoot: path.join(dataRoot, 'thai-rag'),
+      ownerId: 'owner',
+      providerVersion: '4.61.0',
+      embeddingIndexGeneration: 1,
+    }, undefined, trace)).ok).toBe(true);
+    expect(traces).toEqual([trace]);
+    const handshakeCalls = calls.filter((call) => call.tool === 'version' || call.tool === 'health');
+    expect(handshakeCalls.map((call) => call.tool)).toEqual(expect.arrayContaining(['version', 'health']));
+    expect(handshakeCalls.every((call) => call.trace?.traceparent === trace.traceparent)).toBe(true);
+
+    calls.length = 0;
+    expect((await driver.health(undefined, trace)).ok).toBe(true);
+    expect(calls).toContainEqual({ tool: 'health', trace });
+    calls.length = 0;
+    expect((await driver.health(undefined, { traceparent: 'invalid' })).ok).toBe(true);
+    expect(calls).toEqual([{ tool: 'health' }]);
+    await driver.stop();
+
+    const rejectedTraces: Array<{ readonly traceparent: string } | undefined> = [];
+    const rejectedCalls: Array<{ tool: string; trace?: { readonly traceparent: string } }> = [];
+    const rejected = new NativeThaiRagProviderDriver({
+      dataRoot,
+      launchConfig: { command: '/python' },
+      workspacesProvider: async (): Promise<readonly { id: string; realRootPath: string }[]> => [{ id: workspaceId, realRootPath: workspaceRoot }],
+      clientFactory: clientFactory({
+        onConnect: (_config, observed): void => { rejectedTraces.push(observed); },
+        onCallTrace: (tool, observed): void => { rejectedCalls.push({ tool, ...(observed === undefined ? {} : { trace: observed }) }); },
+      }),
+    });
+    expect((await rejected.start({
+      providerRoot: path.join(dataRoot, 'thai-rag'),
+      ownerId: 'owner',
+      providerVersion: '4.61.0',
+      embeddingIndexGeneration: 1,
+    }, undefined, { traceparent: `${trace.traceparent}-${'x'.repeat(300)}` })).ok).toBe(true);
+    expect(rejectedTraces).toEqual([undefined]);
+    expect(rejectedCalls.every((call) => call.trace === undefined)).toBe(true);
+    await rejected.stop();
+  });
+
   it('reports a transport failure on a worker call so a dropped child is diagnosable (#766)', async () => {
     const dataRoot = await tempRoot();
     const workspaceRoot = await tempRoot();
@@ -3559,7 +3616,8 @@ describe('NativeThaiRagProviderDriver', () => {
 });
 
 function clientFactory(options: {
-  readonly onConnect?: (config: McpServerLaunchConfig) => void;
+  readonly onConnect?: (config: McpServerLaunchConfig, trace?: { readonly traceparent: string }) => void;
+  readonly onCallTrace?: (tool: string, trace?: { readonly traceparent: string }) => void;
   readonly onClose?: (connection: number) => void;
   readonly onCall?: (tool: string, args: Readonly<Record<string, unknown>>, trace?: { readonly traceparent: string }) => Promise<unknown>;
   readonly handshake?: Record<string, unknown>;
@@ -3573,9 +3631,9 @@ function clientFactory(options: {
 } = {}): McpClientFactory {
   let connections = 0;
   return {
-    async connect(config): Promise<McpClientSession> {
+    async connect(config, _signal, trace): Promise<McpClientSession> {
       const connection = ++connections;
-      options.onConnect?.(config);
+      options.onConnect?.(config, trace);
       return {
         async listTools(): Promise<Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>> {
           const advertisedTools = [
@@ -3598,6 +3656,7 @@ function clientFactory(options: {
         },
         async listResources(): Promise<[]> { return []; },
         async callTool(tool, args, _signal, _timeoutMs, trace): Promise<unknown> {
+          options.onCallTrace?.(tool, trace);
           if (tool === 'version' || tool === 'health') {
             const data = options.handshake ?? defaultHandshake();
             return options.jsonTextResponses ? jsonTextResponse({ status: 'ok', data }) : success(tool, data);

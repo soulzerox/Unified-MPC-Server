@@ -42,6 +42,7 @@ function createHarnessServices(): {
   nativeRagCalls: string[];
   nativeRagArguments: Array<{ tool: string; args: Readonly<Record<string, unknown>> }>;
   nativeRagTraces: unknown[];
+  thaiRagHealthTraces: unknown[];
   bootstrapEvents: string[];
   bootstrapTraces: unknown[];
   setAgentsMd(content: string): void;
@@ -75,6 +76,7 @@ function createHarnessServices(): {
   const nativeRagCalls: string[] = [];
   const nativeRagArguments: Array<{ tool: string; args: Readonly<Record<string, unknown>> }> = [];
   const nativeRagTraces: unknown[] = [];
+  const thaiRagHealthTraces: unknown[] = [];
   const bootstrapEvents: string[] = [];
   const bootstrapTraces: unknown[] = [];
   let agentsMd = '# Rules\nUse mandatory child MCP preflight.\n';
@@ -164,7 +166,8 @@ function createHarnessServices(): {
       };
     },
     thaiRag: {
-      async health() {
+      async health(_signal?: unknown, trace?: unknown) {
+        thaiRagHealthTraces.push(trace);
         if (thaiRagHealthError !== undefined) return err(appError(thaiRagHealthCode, thaiRagHealthError, true));
         return ok({
           providerId: 'thai-rag' as const,
@@ -271,6 +274,7 @@ function createHarnessServices(): {
     nativeRagCalls,
     nativeRagArguments,
     nativeRagTraces,
+    thaiRagHealthTraces,
     bootstrapEvents,
     bootstrapTraces,
     setAgentsMd(content: string): void { agentsMd = content; },
@@ -346,6 +350,7 @@ describe('workspace engineering harness enforcement', () => {
     });
     expect((await explicitRegistry.invoke('workspace_bootstrap', { workspaceId: 'workspace-1' }, traceContext)).isError).not.toBe(true);
     expect(explicit.bootstrapTraces).toEqual([{ traceparent }]);
+    expect(explicit.thaiRagHealthTraces).toEqual([{ traceparent }]);
 
     const implicit = createHarnessServices();
     const implicitRegistry = new ToolRegistry(implicit.services, actor, {
@@ -355,6 +360,8 @@ describe('workspace engineering harness enforcement', () => {
       workspaceId: 'workspace-1', path: 'src/app.ts', content: 'export const x = 1;\n',
     }, traceContext)).isError).not.toBe(true);
     expect(implicit.bootstrapTraces).toEqual([{ traceparent }]);
+    expect(implicit.thaiRagHealthTraces.length).toBeGreaterThan(0);
+    expect(implicit.thaiRagHealthTraces.every((trace) => (trace as { traceparent?: string } | undefined)?.traceparent === traceparent)).toBe(true);
   });
 
   it('allows the opt-in mutation once its path is prepared, and requires a fresh preparation after it is spent', async () => {

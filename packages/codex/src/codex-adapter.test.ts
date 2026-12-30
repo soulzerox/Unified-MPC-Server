@@ -25,6 +25,24 @@ describe('CodexAdapter', () => {
     }]);
   });
 
+  it('forwards a bounded trace id into the managed process spec (#136)', async () => {
+    const calls: ManagedProcessStart[] = [];
+    const manager: CodexProcessManagerPort = {
+      async start(spec): Promise<Result<ManagedProcess>> { calls.push(spec); return ok(processHandle()); },
+      status(): Result<ManagedProcess> { return ok(processHandle()); },
+      logs(): Result<ProcessLogResult> { return ok({ entries: [], truncated: false, nextSequence: 0 }); },
+      async stop(): Promise<Result<void>> { return ok(undefined); },
+    };
+    const discovery: CodexDiscoveryPort = { async discover(): Promise<Result<CodexDiscoveryResult>> { return ok(discovered()); } };
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+    await new CodexAdapter(discovery, manager).start('C:\\workspace', 'review', undefined, undefined, 'workspace-write', traceId);
+    await new CodexAdapter(discovery, manager).start('C:\\workspace', 'review', undefined, undefined, 'workspace-write', 'not-a-trace-id');
+
+    expect(calls[0]).toMatchObject({ traceId });
+    expect(calls[1]).not.toHaveProperty('traceId');
+  });
+
   it('proxies the internal restart recovery identity without changing the Codex process handle', async () => {
     const identity: ManagedProcessRecoveryIdentity = {
       processId: 'process-1',

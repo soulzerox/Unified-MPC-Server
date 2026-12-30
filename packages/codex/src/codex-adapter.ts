@@ -1,4 +1,4 @@
-import { err, ok, type Result } from '@unified-mpc/domain';
+import { err, isTraceId, ok, type Result } from '@unified-mpc/domain';
 import { ProcessManager, type LogQuery, type ManagedProcess, type ManagedProcessRecoveryIdentity, type ManagedProcessStart, type ProcessLogResult } from '@unified-mpc/process';
 import { CodexDiscovery } from './codex-discovery.js';
 import { CodexInvocationBuilder, type CodexDiscoveryResult, type CodexInvocation, type CodexSandboxMode, type CodexStatus } from './codex-capabilities.js';
@@ -41,6 +41,7 @@ export class CodexAdapter {
     signal?: AbortSignal,
     onCreated?: (process: ManagedProcess) => void,
     sandboxMode: CodexSandboxMode = 'workspace-write',
+    traceId?: string,
   ): Promise<Result<ManagedProcess>> {
     if (isAborted(signal)) return cancelledCodexStart();
     const discovered = await this.discovery.discover();
@@ -52,7 +53,13 @@ export class CodexAdapter {
     const invocation = this.builder.build(discovered.value.status.executablePath, discovered.value.capabilities, instruction, sandboxMode);
     if (!invocation.ok) return invocation;
     if (isAborted(signal)) return cancelledCodexStart();
-    return this.processManager.start({ executable: invocation.value.executable, args: invocation.value.args, cwd }, signal, onCreated);
+    const boundedTraceId = traceId !== undefined && isTraceId(traceId) ? traceId : undefined;
+    return this.processManager.start({
+      executable: invocation.value.executable,
+      args: invocation.value.args,
+      cwd,
+      ...(boundedTraceId === undefined ? {} : { traceId: boundedTraceId }),
+    }, signal, onCreated);
   }
 
   public statusProcess(processId: string): Result<ManagedProcess> {

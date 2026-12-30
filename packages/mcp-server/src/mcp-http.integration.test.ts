@@ -1124,6 +1124,47 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       .toEqual({ traceId });
   });
 
+  it('drops trace state and baggage from sources whose trace identifiers mismatch the selected trace id', () => {
+    const traceId = 'a'.repeat(32);
+    const mismatchedTraceId = 'b'.repeat(32);
+    const mismatchedTraceParent = `00-${mismatchedTraceId}-${'c'.repeat(16)}-01`;
+    const coherentTraceParent = `00-${traceId}-${'d'.repeat(16)}-01`;
+    expect(readTraceContext({
+      trace_id: traceId,
+      metadata: {
+        traceparent: mismatchedTraceParent,
+        tracestate: 'vendor=mismatch',
+        baggage: 'tenant=mismatch',
+      },
+    })).toEqual({ traceId });
+    expect(readTraceContext({
+      trace_id: traceId,
+      metadata: {
+        trace_id: mismatchedTraceId,
+        tracestate: 'vendor=mismatch',
+        baggage: 'tenant=mismatch',
+      },
+    })).toEqual({ traceId });
+    expect(readTraceContext({
+      trace_id: traceId,
+      metadata: {
+        traceparent: mismatchedTraceParent,
+        tracestate: 'vendor=mismatch',
+        baggage: 'tenant=mismatch',
+      },
+      _meta: {
+        traceparent: coherentTraceParent,
+        tracestate: 'vendor=ok',
+        baggage: 'tenant=ok',
+      },
+    })).toEqual({
+      traceId,
+      traceParent: coherentTraceParent,
+      traceState: 'vendor=ok',
+      baggage: 'tenant=ok',
+    });
+  });
+
   it('prefers a coherent parsed traceparent over malformed or mismatched earlier candidates', () => {
     const traceId = 'a'.repeat(32);
     const traceParent = `00-${traceId}-${'b'.repeat(16)}-01`;
@@ -1660,15 +1701,26 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     } });
   });
 
-  it('drops a mismatched parsed traceparent from explicit activity trace context', async () => {
+  it('drops a mismatched parsed traceparent and its trace state and baggage from explicit activity trace context', async () => {
     const events: ActivitySinkEvent[] = [];
     const tracker = new ActivityTracker({ async record(event): Promise<void> { events.push(event); } });
     const traceId = 'a'.repeat(32);
     const mismatchedTraceParent = `00-${'b'.repeat(32)}-${'c'.repeat(16)}-01`;
-    const callId = await tracker.begin('read_file', { workspaceId: 'ws-1' }, { traceId, traceParent: mismatchedTraceParent });
-    expect(tracker.listInFlight().find((entry) => entry.callId === callId)?.traceParent).toBeUndefined();
+    const callId = await tracker.begin('read_file', { workspaceId: 'ws-1' }, {
+      traceId,
+      traceParent: mismatchedTraceParent,
+      traceState: 'vendor=mismatch',
+      baggage: 'tenant=mismatch',
+    });
+    const inFlight = tracker.listInFlight().find((entry) => entry.callId === callId);
+    expect(inFlight?.traceParent).toBeUndefined();
+    expect(inFlight?.traceState).toBeUndefined();
+    expect(inFlight?.baggage).toBeUndefined();
     await tracker.end(callId, 'SUCCESS', 1);
-    expect(events.every((event) => event.traceId === traceId && event.traceParent === undefined)).toBe(true);
+    expect(events.every((event) => event.traceId === traceId
+      && event.traceParent === undefined
+      && event.traceState === undefined
+      && event.baggage === undefined)).toBe(true);
     expect(JSON.stringify(events)).not.toContain(mismatchedTraceParent);
   });
 

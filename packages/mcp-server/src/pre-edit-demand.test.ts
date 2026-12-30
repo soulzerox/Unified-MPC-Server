@@ -130,6 +130,7 @@ class RecordingHeavyJobStore implements HeavyJobQueueStore {
   public readonly started: string[] = [];
   public readonly settled: Array<{ operationId: string; outcome: string; detail?: string }> = [];
   public readonly superseded: Array<{ stale: string; replacement: string }> = [];
+  public readonly supersededEntries: HeavyJobQueueEntry[] = [];
   public nextClaim: HeavyJobClaimResult = { status: 'queued', operationId: 'unset', position: 1, depth: 1 };
   public nextSupersede: HeavyJobSupersedeStoreResult = { status: 'queued', operationId: 'unset', position: 1, depth: 1 };
   public startResult = true;
@@ -158,6 +159,7 @@ class RecordingHeavyJobStore implements HeavyJobQueueStore {
 
   public supersede(staleOperationId: string, entry: HeavyJobQueueEntry): HeavyJobSupersedeStoreResult {
     this.superseded.push({ stale: staleOperationId, replacement: entry.operationId });
+    this.supersededEntries.push(entry);
     return this.nextSupersede;
   }
 
@@ -427,5 +429,142 @@ describe('PreEditDemandRuntime durable queue authority (#145 U5)', () => {
       stale: first!.operationId,
       replacement: second!.operationId,
     }]);
+  });
+
+  it('carries only a validated trace id on the durable heavy-job request (#136)', async () => {
+    const store = new RecordingHeavyJobStore();
+    const harness = createHarness({ store });
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+
+    harness.runtime.submit({
+      workspaceId: 'workspace-1',
+      filePath: 'src/traced.ts',
+      evidenceState: 'semantic_missing',
+      demandable: true,
+      trace: { traceparent },
+    });
+    await flush();
+
+    expect(store.claims[0]?.traceId).toBe('4bf92f3577b34da6a3ce929d0e0e4736');
+
+    harness.runtime.submit({
+      workspaceId: 'workspace-1',
+      filePath: 'src/malformed.ts',
+      evidenceState: 'semantic_missing',
+      demandable: true,
+      trace: { traceparent: 'not-a-traceparent' },
+    });
+    await flush();
+
+    expect(store.claims[1]?.traceId).toBeUndefined();
+  });
+
+  it('retains trace metadata for a queued delta after admission capacity releases (#136)', async () => {
+    const store = new RecordingHeavyJobStore();
+    const controller = new ResourceAdmissionController({
+      globalCost: 8,
+      workspaceCost: 8,
+      sessionCost: 8,
+      maxOperations: 4,
+      resourceClassCost: { rag_indexing: 8 },
+    });
+    const foreign = controller.tryAcquire({
+      operationId: 'verification-a',
+      workspaceId: 'workspace-1',
+      sessionId: 'system',
+      resourceClass: 'verification_heavy',
+      cost: 8,
+    });
+    if (!foreign.admitted) throw new Error('expected the foreign lease to be admitted');
+    const executedTraces: unknown[] = [];
+    const runtime = new PreEditDemandRuntime({
+      controller,
+      cost: 8,
+      queueLimit: 4,
+      store,
+      executor: (job): Promise<unknown> => {
+        executedTraces.push(job.trace);
+        return Promise.resolve({ ok: true });
+      },
+    });
+    const trace = {
+      traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+    };
+
+    const submitted = runtime.submit({
+      workspaceId: 'workspace-1',
+      filePath: 'src/queued.ts',
+      evidenceState: 'semantic_missing',
+      demandable: true,
+      trace,
+    });
+    expect(submitted?.queueState).toBe('queued');
+    expect(executedTraces).toEqual([]);
+
+    expect(controller.release(foreign.lease)).toBe(true);
+    await flush();
+
+    expect(executedTraces).toEqual([trace]);
+    expect(store.claims[0]?.traceId).toBe('4bf92f3577b34da6a3ce929d0e0e4736');
+  });
+
+  it('replaces stored trace metadata when a queued generation is superseded (#136)', async () => {
+    const store = new RecordingHeavyJobStore();
+    const controller = new ResourceAdmissionController({
+      globalCost: 8,
+      workspaceCost: 8,
+      sessionCost: 8,
+      maxOperations: 4,
+      resourceClassCost: { rag_indexing: 8 },
+    });
+    const foreign = controller.tryAcquire({
+      operationId: 'verification-a',
+      workspaceId: 'workspace-1',
+      sessionId: 'system',
+      resourceClass: 'verification_heavy',
+      cost: 8,
+    });
+    if (!foreign.admitted) throw new Error('expected the foreign lease to be admitted');
+    const executedTraces: unknown[] = [];
+    const runtime = new PreEditDemandRuntime({
+      controller,
+      cost: 8,
+      queueLimit: 4,
+      store,
+      executor: (job): Promise<unknown> => {
+        executedTraces.push(job.trace);
+        return Promise.resolve({ ok: true });
+      },
+    });
+    const firstTrace = {
+      traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+    };
+    const secondTrace = {
+      traceparent: '00-11111111111111111111111111111111-2222222222222222-01',
+    };
+
+    const first = runtime.submit({
+      workspaceId: 'workspace-1',
+      filePath: 'src/live.ts',
+      evidenceState: 'semantic_missing',
+      demandable: true,
+      trace: firstTrace,
+    });
+    expect(first?.queueState).toBe('queued');
+    const second = runtime.submit({
+      workspaceId: 'workspace-1',
+      filePath: 'src/live.ts',
+      evidenceState: 'vector_stale',
+      demandable: true,
+      trace: secondTrace,
+    });
+    expect(second?.queueState).toBe('queued');
+
+    expect(store.supersededEntries[0]?.traceId).toBe('11111111111111111111111111111111');
+
+    expect(controller.release(foreign.lease)).toBe(true);
+    await flush();
+
+    expect(executedTraces).toEqual([secondTrace]);
   });
 });

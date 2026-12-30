@@ -51,7 +51,7 @@ export function sessionTools(context: McpToolContext, verifier: IncrementalVerif
       permission: 'EXECUTE',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: verifyIncrementalSchema,
-      handler: async (input, signal, authorization) => verifier.verify(context, input.workspaceId, signal, input.userConfirmed === true, authorization),
+      handler: async (input, signal, authorization, _budget, executionContext) => verifier.verify(context, input.workspaceId, signal, input.userConfirmed === true, authorization, executionContext?.traceContext?.traceId),
     }),
     defineTool({
       name: 'workspace_resume',

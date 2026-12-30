@@ -412,6 +412,7 @@ describe('session tools', () => {
     let fsIdentity = 'fs-1';
     let branch = 'feat/task-7';
     let starts = 0;
+    const traceIds: Array<string | undefined> = [];
     const context = {
       actor,
       contextEconomy: new ContextEconomyRuntime(),
@@ -438,8 +439,9 @@ describe('session tools', () => {
           },
         },
         process: {
-          async startProjectCommand() {
+          async startProjectCommand(...args: unknown[]) {
             starts += 1;
+            traceIds.push(args[7] as string | undefined);
             return ok({
               processId: `typecheck-${starts}`,
               executable: 'pnpm',
@@ -467,8 +469,9 @@ describe('session tools', () => {
     const verifier = new IncrementalVerifier();
     const tool = findTool(context, verifier, 'verify_incremental');
     const signal = new AbortController().signal;
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
 
-    const first = await tool.execute({ workspaceId: 'workspace-1' }, signal);
+    const first = await tool.execute({ workspaceId: 'workspace-1' }, signal, undefined, undefined, { traceContext: { traceId } });
     const second = await tool.execute({ workspaceId: 'workspace-1' }, signal);
     // A branch rename at the identical head and patches is the same source, so the
     // cached result is still the right answer for it.
@@ -506,5 +509,7 @@ describe('session tools', () => {
     expect(verifier.invalidate('workspace-1')).toBe(1);
     expect(verifier.stats()).toMatchObject({ entries: 0, hits: 3, misses: 6 });
     expect(starts).toBe(6);
+    expect(traceIds[0]).toBe(traceId);
+    expect(traceIds.slice(1).every((value) => value === undefined)).toBe(true);
   });
 });

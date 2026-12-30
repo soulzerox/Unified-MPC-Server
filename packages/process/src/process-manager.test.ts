@@ -35,6 +35,31 @@ describe('ProcessManager', () => {
     ]));
   });
 
+  it('keeps a bounded trace id on managed process snapshots and rejects malformed ids', async () => {
+    const manager = new ProcessManager();
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const started = await manager.start({
+      executable: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)'],
+      cwd: process.cwd(),
+      traceId,
+    });
+    expect(started).toMatchObject({ ok: true, value: { traceId } });
+    if (!started.ok) return;
+
+    expect(manager.status(started.value.processId)).toMatchObject({ ok: true, value: { traceId } });
+    expect(manager.list()).toMatchObject([{ processId: started.value.processId, traceId }]);
+    await expect(manager.stop(started.value.processId)).resolves.toMatchObject({ ok: true });
+    expect(manager.status(started.value.processId)).toMatchObject({ ok: true, value: { traceId } });
+
+    await expect(manager.start({
+      executable: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+      cwd: process.cwd(),
+      traceId: 'not-a-trace-id',
+    })).resolves.toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
   it('reports bounded RSS and peak samples and keeps the peak after stop', async () => {
     let sample = { rssBytes: 1024, peakRssBytes: 2048 };
     let probes = 0;

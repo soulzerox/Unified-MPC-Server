@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { appError, err, isTraceId, ok, type Result } from '@unified-mpc/domain';
 import { PathExecutableResolver, type ExecutableResolver } from './executable-resolver.js';
 import { LogRingBuffer } from './ring-buffer.js';
 import { createProcessTreeTerminator, type ProcessTreeTerminator } from './process-tree.js';
@@ -351,6 +351,9 @@ export class ProcessManager {
     if (spec.exposeStdio !== undefined && typeof spec.exposeStdio !== 'boolean') {
       return err(appError('INVALID_INPUT', 'Process exposeStdio must be a boolean'));
     }
+    if (spec.traceId !== undefined && !isTraceId(spec.traceId)) {
+      return err(appError('INVALID_INPUT', 'Process traceId must be a bounded OTel trace id'));
+    }
     if (spec.env !== undefined) {
       // A NUL in a name or in a value makes `spawn` throw synchronously
       // (`ERR_INVALID_ARG_VALUE`), and a name holding `=` cannot be expressed in
@@ -592,6 +595,7 @@ export class ProcessManager {
       executable: record.spec.executable,
       args: [...record.spec.args],
       cwd: record.spec.cwd,
+      ...(record.spec.traceId === undefined ? {} : { traceId: record.spec.traceId }),
       state: record.state,
       startedAt: record.startedAt,
       ...(record.finishedAt === undefined ? {} : { finishedAt: record.finishedAt }),

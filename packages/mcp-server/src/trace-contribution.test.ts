@@ -203,7 +203,8 @@ describe('RAG/context/code-evidence contribution trace correlation (#136)', () =
       workspaceId: WORKSPACE_ID,
       query: 'needle',
     }, { traceId: 'not-a-trace-id' })).resolves.not.toMatchObject({ isError: true });
-    expect(invalidTrace.size).toBe(0);
+    expect(invalidTrace.byTraceId('not-a-trace-id')).toHaveLength(0);
+    expect(invalidTrace.size).toBe(4);
 
     const broken: TraceProjection = {
       ...projection(),

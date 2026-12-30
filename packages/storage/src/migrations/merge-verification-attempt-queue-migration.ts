@@ -78,3 +78,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_merge_verification_attempts_single_live
   ON merge_verification_attempts(repository, pull_request, head_sha)
   WHERE status IN ('queued', 'running');
 `;
+
+/** Bounded trace correlation on durable merge verification attempts (#136). */
+export const MERGE_VERIFICATION_ATTEMPT_TRACE_MIGRATION_SQL = `
+ALTER TABLE merge_verification_attempts ADD COLUMN trace_id TEXT CHECK (trace_id IS NULL OR length(trace_id) = 32);
+`;

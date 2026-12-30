@@ -13,6 +13,7 @@ export interface MergeVerificationStatusAttemptView {
   readonly status: MergeVerificationStatusAttemptState;
   readonly baseBranch?: string;
   readonly workspaceId?: string;
+  readonly traceId?: string;
   readonly gateName?: string;
   readonly startedAt: string;
   readonly heartbeatAt: string;
@@ -52,6 +53,7 @@ interface AttemptSourceRecord {
   readonly status: MergeVerificationStatusAttemptState;
   readonly baseBranch?: string;
   readonly workspaceId?: string;
+  readonly traceId?: string;
   readonly gateName?: string;
   readonly startedAt: string;
   readonly heartbeatAt: string;
@@ -259,6 +261,7 @@ function toAttemptView(
       status: 'completed',
       ...(record.baseBranch === undefined ? {} : { baseBranch: record.baseBranch }),
       ...(record.workspaceId === undefined ? {} : { workspaceId: record.workspaceId }),
+      ...(record.traceId === undefined ? {} : { traceId: record.traceId }),
       ...(record.gateName === undefined ? {} : { gateName: record.gateName }),
       startedAt: record.startedAt,
       heartbeatAt: record.heartbeatAt,
@@ -273,6 +276,7 @@ function toAttemptView(
     status: expired ? 'interrupted' : record.status,
     ...(record.baseBranch === undefined ? {} : { baseBranch: record.baseBranch }),
     ...(record.workspaceId === undefined ? {} : { workspaceId: record.workspaceId }),
+    ...(record.traceId === undefined ? {} : { traceId: record.traceId }),
     ...(record.gateName === undefined ? {} : { gateName: record.gateName }),
     startedAt: record.startedAt,
     heartbeatAt: record.heartbeatAt,

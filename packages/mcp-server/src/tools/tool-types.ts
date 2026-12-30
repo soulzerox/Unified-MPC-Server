@@ -216,6 +216,7 @@ export interface MergeVerificationStatusAttemptView {
   readonly status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
   readonly baseBranch?: string;
   readonly workspaceId?: string;
+  readonly traceId?: string;
   readonly gateName?: string;
   readonly startedAt: string;
   readonly heartbeatAt: string;

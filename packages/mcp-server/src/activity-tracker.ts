@@ -576,21 +576,25 @@ export function readTraceContext(input: unknown): TraceContext {
       ? []
       : [{ values: rpcMeta, traceParentKeys: ['traceparent'], traceStateKeys: ['tracestate'] }]),
   ];
-  const analyzedSources = sources.map((source) => ({
-    ...source,
-    parsedTraceParents: source.traceParentKeys.flatMap((key) => {
-      const value = boundedTraceparentField(source.values[key]);
-      if (value === undefined) return [];
+  const analyzedSources = sources.map((source) => {
+    const boundedTraceParents = source.traceParentKeys
+      .map((key) => boundedTraceparentField(source.values[key]))
+      .filter((value): value is string => value !== undefined);
+    const parsedTraceParents = boundedTraceParents.flatMap((value) => {
       const parsed = parseTraceparent(value);
       return parsed === undefined ? [] : [{ value, parsed }];
-    }),
-    explicitTraceIds: [source.values.trace_id, source.values.traceId]
-      .map((value) => boundedTraceValue(value))
-      .filter((value): value is string => value !== undefined),
-  }));
-  const boundedTraceParents = sources.flatMap((source) => source.traceParentKeys
-    .map((key) => boundedTraceparentField(source.values[key]))
-    .filter((value): value is string => value !== undefined));
+    });
+    return {
+      ...source,
+      boundedTraceParents,
+      parsedTraceParents,
+      malformedTraceParent: parsedTraceParents.length < boundedTraceParents.length,
+      explicitTraceIds: [source.values.trace_id, source.values.traceId]
+        .map((value) => boundedTraceValue(value))
+        .filter((value): value is string => value !== undefined),
+    };
+  });
+  const boundedTraceParents = analyzedSources.flatMap((source) => source.boundedTraceParents);
   const parsedTraceParents = analyzedSources.flatMap((source) => source.parsedTraceParents);
   const firstParsedTraceParent = parsedTraceParents[0]?.parsed;
   const firstBoundedTraceParent = boundedTraceParents[0];
@@ -607,6 +611,7 @@ export function readTraceContext(input: unknown): TraceContext {
   const coherentTraceParent = parsedTraceParents.find(({ parsed }) => parsed.traceId === traceId)?.value
     ?? (parsedTraceParents.length === 0 ? firstBoundedTraceParent : undefined);
   const coherentTraceSources = analyzedSources.filter((source) => {
+    if (source.malformedTraceParent) return false;
     if (traceId === undefined) return true;
     if (source.parsedTraceParents.some(({ parsed }) => parsed.traceId !== traceId)) return false;
     return !source.explicitTraceIds.some((value) => isTraceId(value) && value !== traceId);

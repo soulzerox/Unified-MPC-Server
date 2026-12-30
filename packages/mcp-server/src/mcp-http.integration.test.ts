@@ -1165,6 +1165,41 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     });
   });
 
+  it('drops trace state and baggage from sources whose traceparent is malformed', () => {
+    const traceId = 'a'.repeat(32);
+    const coherentTraceParent = `00-${traceId}-${'d'.repeat(16)}-01`;
+    expect(readTraceContext({
+      trace_id: traceId,
+      metadata: {
+        traceparent: 'not-a-traceparent',
+        tracestate: 'vendor=mismatch',
+        baggage: 'tenant=mismatch',
+      },
+    })).toEqual({ traceId, traceParent: 'not-a-traceparent' });
+    expect(readTraceContext({
+      traceparent: 'not-a-traceparent',
+      tracestate: 'vendor=mismatch',
+      baggage: 'tenant=mismatch',
+      _meta: {
+        traceparent: coherentTraceParent,
+        tracestate: 'vendor=ok',
+        baggage: 'tenant=ok',
+      },
+    })).toEqual({
+      traceId,
+      traceParent: coherentTraceParent,
+      traceState: 'vendor=ok',
+      baggage: 'tenant=ok',
+    });
+    expect(readTraceContext({
+      metadata: {
+        traceparent: 'not-a-traceparent',
+        tracestate: 'vendor=mismatch',
+        baggage: 'tenant=mismatch',
+      },
+    })).toEqual({ traceParent: 'not-a-traceparent' });
+  });
+
   it('prefers a coherent parsed traceparent over malformed or mismatched earlier candidates', () => {
     const traceId = 'a'.repeat(32);
     const traceParent = `00-${traceId}-${'b'.repeat(16)}-01`;

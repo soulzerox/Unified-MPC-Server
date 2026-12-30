@@ -371,7 +371,8 @@ export class CapabilitySupervisor {
 
     record.pendingDeath = false;
     record.starts += 1;
-    record.attemptTraceId = traceId !== undefined && isTraceId(traceId) ? traceId : undefined;
+    const boundedTraceId = traceId !== undefined && isTraceId(traceId) ? traceId : undefined;
+    record.attemptTraceId = boundedTraceId;
     const spec = record.spec;
     // A resident worker must not be killed by a fixed hour, so it is the only
     // activation that drops the manager's wall-clock cap by default. A spec may
@@ -384,6 +385,7 @@ export class CapabilitySupervisor {
       ...(spec.env === undefined ? {} : { env: { ...spec.env } }),
       ...(manifest.recyclable ? {} : { timeoutMs: 0 }),
       ...(spec.timeoutMs === undefined ? {} : { timeoutMs: spec.timeoutMs }),
+      ...(boundedTraceId === undefined ? {} : { traceId: boundedTraceId }),
     };
 
     const attempt = record.starts;

@@ -587,6 +587,30 @@ describe('capability supervisor worker exit', () => {
   });
 });
 
+describe('capability supervisor spawn tracing', () => {
+  it('forwards a bounded start trace id into the managed process spec (#136)', async () => {
+    const { supervisor, lifecycle, processes } = build();
+    await supervisor.register(manifest(), spec);
+    lifecycle.set('worker', 'STARTING');
+
+    expect((await supervisor.start(manifest(), TRACE_ID)).ok).toBe(true);
+
+    expect(processes.specs).toHaveLength(1);
+    expect(processes.specs[0]).toMatchObject({ traceId: TRACE_ID });
+  });
+
+  it('drops a malformed start trace id from the managed process spec (#136)', async () => {
+    const { supervisor, lifecycle, processes } = build();
+    await supervisor.register(manifest(), spec);
+    lifecycle.set('worker', 'STARTING');
+
+    expect((await supervisor.start(manifest(), 'not-a-trace-id')).ok).toBe(true);
+
+    expect(processes.specs).toHaveLength(1);
+    expect(processes.specs[0]).not.toHaveProperty('traceId');
+  });
+});
+
 describe('capability supervisor worker memory observations', () => {
   it('records bounded RSS and peak observations on start and unexpected exit', async () => {
     const projection = traceProjection();

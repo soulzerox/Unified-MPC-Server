@@ -207,14 +207,18 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           && parsedRequestTraceParent.traceId === traceId
           ? rawRequestTraceParent
           : rawRequestTraceParent === undefined && parsedSdkTraceParent === undefined ? rawSdkTraceParent : undefined;
+      const sdkTraceCoherent = rawSdkTraceId === undefined || rawSdkTraceId === traceId;
+      const clientTraceState = sdkTraceCoherent ? sdkTrace.traceState : undefined;
+      const clientBaggage = sdkTraceCoherent ? sdkTrace.baggage : undefined;
       const requestTraceCoherent = requestScope?.traceId === undefined || requestScope.traceId === traceId;
       const traceContext = {
-        ...sdkTrace,
         ...(requestScope?.sessionId === undefined ? {} : { sessionId: requestScope.sessionId }),
         ...(traceId === undefined ? {} : { traceId }),
         ...(traceParent === undefined ? {} : { traceParent }),
-        ...(sdkTrace.traceState !== undefined || !requestTraceCoherent || requestScope?.traceState === undefined ? {} : { traceState: requestScope.traceState }),
-        ...(sdkTrace.baggage !== undefined || !requestTraceCoherent || requestScope?.baggage === undefined ? {} : { baggage: requestScope.baggage }),
+        ...(clientTraceState === undefined ? {} : { traceState: clientTraceState }),
+        ...(clientBaggage === undefined ? {} : { baggage: clientBaggage }),
+        ...(clientTraceState !== undefined || !requestTraceCoherent || requestScope?.traceState === undefined ? {} : { traceState: requestScope.traceState }),
+        ...(clientBaggage !== undefined || !requestTraceCoherent || requestScope?.baggage === undefined ? {} : { baggage: requestScope.baggage }),
       };
       const result = await withProgressHeartbeat(dispatchContext, tool.name, async () => (
         // The MCP SDK exposes the request signal on `mcpReq`; without forwarding it a

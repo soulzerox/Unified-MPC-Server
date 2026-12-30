@@ -1102,6 +1102,7 @@ export class ShellCapabilityBackend implements CapabilityBackend {
       includeStdout: request.includeStdout,
       includeStderr: request.includeStderr,
       owner: request.owner,
+      ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
       ...(externalReconciliation === undefined ? {} : { externalReconciliation }),
     });
     if (!launched.ok || request.execution === 'background') return launched;

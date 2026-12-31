@@ -150,7 +150,7 @@ export async function resolveGoalBaseBranch(
   if (remote === null) return fallback;
   // A local or unknown remote cannot have a merge policy; the reconciliation
   // path that advances canonical refs requires this same GitHub identity.
-  const repository = await githubRepositoryFromRemote(remote).catch(() => undefined);
+  const repository = await githubRepositoryFromRemote(remote, undefined, traceId).catch(() => undefined);
   if (repository === undefined) return fallback;
   const policy = await policyFor.getByRepository(repository);
   const configured = policy?.defaultBranch.trim() ?? '';

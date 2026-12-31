@@ -190,7 +190,7 @@ export function createCanonicalMergeAdvance(deps: CanonicalMergeAdvanceDeps): Ca
       // check a wrong or shared `checkoutPath` would fetch *that* repository's
       // branch, promote its tree under this policy, and bind the canonical ref
       // to the wrong repository id — permanently refusing the correct checkout.
-      const remoteRepository = await githubRepositoryFromRemote(remote).catch(() => undefined);
+      const remoteRepository = await githubRepositoryFromRemote(remote, undefined, request.traceId).catch(() => undefined);
       if (remoteRepository === undefined
         || remoteRepository.toLowerCase() !== policy.repository.trim().toLowerCase()) {
         return refused(

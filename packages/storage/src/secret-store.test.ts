@@ -1,3 +1,6 @@
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SecretToolSecretStore } from './secret-store.js';
 
@@ -134,5 +137,39 @@ describe('SecretToolSecretStore', () => {
     });
     await expect(emptyStore.get('token')).resolves.toBeNull();
     await expect(emptyStore.delete('token')).resolves.toBeUndefined();
+  });
+
+  it('strips ambient traceparent variants from the secret-tool child environment (#136)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'secret-tool-traceparent-'));
+    const capture = path.join(root, 'capture');
+    const wrapper = path.join(root, 'secret-tool');
+    const saved = Object.entries(process.env).filter(([key]) => key.toUpperCase() === 'TRACEPARENT');
+    try {
+      await writeFile(
+        wrapper,
+        `#!/bin/sh\nenv | grep -i '^traceparent=' > '${capture}' || true\nprintf 'ran\\n' >> '${capture}'\nprintf 'secret-value\\n'\n`,
+      );
+      await chmod(wrapper, 0o755);
+      for (const key of Object.keys(process.env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete process.env[key];
+      }
+      process.env.TRACEPARENT = 'ambient-upper';
+      process.env.traceparent = 'ambient-lower';
+      process.env.TraceParent = 'ambient-mixed';
+
+      const store = new SecretToolSecretStore({ service: 'test-service', command: wrapper });
+      await expect(store.get('tunnel_token')).resolves.toBe('secret-value');
+      const captured = await readFile(capture, 'utf8');
+      expect(captured).toContain('ran');
+      expect(captured).not.toMatch(/traceparent=/i);
+    } finally {
+      for (const key of Object.keys(process.env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete process.env[key];
+      }
+      for (const [key, value] of saved) {
+        if (value !== undefined) process.env[key] = value;
+      }
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

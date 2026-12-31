@@ -248,6 +248,41 @@ describe('skills and mcp bridge tools', () => {
     expect(observed).toEqual([{ traceparent }]);
   });
 
+  it('forwards bounded invoking trace IDs through skills_install and mcp_install (#136)', async () => {
+    const installed: unknown[] = [];
+    const registry = new ToolRegistry({
+      extensions: {} as ExtensionsService,
+      installer: {
+        installSkill: async (input): Promise<{ ok: true; value: { name: string; installedPaths: readonly string[]; targets: typeof input.targets } }> => {
+          installed.push(input);
+          return ok({ name: input.name, installedPaths: [], targets: input.targets });
+        },
+        installServer: async (input): Promise<{ ok: true; value: { name: string; targets: typeof input.targets; updatedConfigFiles: readonly string[] } }> => {
+          installed.push(input);
+          return ok({ name: input.name, targets: input.targets, updatedConfigFiles: [] });
+        },
+      },
+    }, { clientId: 'test', clientName: 'test' }, {
+      approvalExecutionPort: approvedPort,
+    });
+    const traceId = '4'.repeat(32);
+    const traceParent = `00-${traceId}-${'b'.repeat(16)}-01`;
+
+    await expect(registry.invoke('skills_install', {
+      name: 'remote-skill',
+      source: 'https://github.com/example/remote-skill.git',
+    }, { traceId, traceParent })).resolves.toMatchObject({ structuredContent: { name: 'remote-skill' } });
+    await expect(registry.invoke('mcp_install', {
+      name: 'remote-mcp',
+      transport: 'stdio',
+      source: 'https://github.com/example/remote-mcp.git',
+    }, { traceId, traceParent })).resolves.toMatchObject({ structuredContent: { name: 'remote-mcp' } });
+    expect(installed).toEqual([
+      expect.objectContaining({ name: 'remote-skill', traceId }),
+      expect.objectContaining({ name: 'remote-mcp', traceId }),
+    ]);
+  });
+
   it('lists skills as bounded summaries and keeps the full catalog behind detail=full', async () => {
     const longDescription = 'Use when the user asks for this '.repeat(30);
     const exactDescription = 'd'.repeat(200);

@@ -2,6 +2,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { GitRunOptions, GitRunner } from '@unified-mpc/git';
 import { CanonicalExtensionRegistry } from './canonical-extension-registry.js';
 import { buildCanonicalExtensionMigrationManifest } from './canonical-extension-migration-manifest.js';
 import { CanonicalMcpMigrationCutoverStateStore } from './canonical-mcp-migration-cutover-state.js';
@@ -30,12 +31,19 @@ afterEach(async () => {
   await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
+interface RecordedGitRun {
+  readonly args: readonly string[];
+  readonly options?: GitRunOptions;
+}
+
 function fixtureGitRunner(
   fixtureDir: string,
   revision = FIXTURE_REVISION,
-): { run(args: readonly string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> } {
+  calls?: RecordedGitRun[],
+): GitRunner {
   return {
-    async run(args: readonly string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+    async run(args: readonly string[], _cwd: string, options?: GitRunOptions): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+      calls?.push({ args: [...args], ...(options === undefined ? {} : { options }) });
       if (args.includes('rev-parse')) return { exitCode: 0, stdout: `${revision}\n`, stderr: '' };
       if (args[0] !== 'clone') return { exitCode: 1, stdout: '', stderr: `unsupported git command: ${args[0] ?? ''}` };
       const destination = args.at(-1);
@@ -488,6 +496,33 @@ describe('InstallerService - Skill Ingestion Pipeline', () => {
 
     expect(result.ok).toBe(true);
     expect(await readFile(path.join(home, '.cursor', 'skills', 'remote-skill', 'SKILL.md'), 'utf8')).toContain('# Remote Skill');
+  });
+
+  it('forwards bounded trace IDs to remote skill clone Git commands (#136)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'installer-remote-skill-trace-'));
+    temporaryRoots.push(root);
+    const fixture = path.join(root, 'fixture');
+    const home = path.join(root, 'home');
+    await mkdir(fixture, { recursive: true });
+    await writeFile(path.join(fixture, 'SKILL.md'), '---\nname: remote-skill\ndescription: Remote fixture\n---\n# Remote Skill\n', 'utf8');
+    const calls: RecordedGitRun[] = [];
+    const traceId = '4'.repeat(32);
+
+    const result = await createInstaller({
+      homeDir: home,
+      gitRunner: fixtureGitRunner(fixture, FIXTURE_REVISION, calls),
+    }).installSkill({
+      name: 'remote-skill',
+      source: 'https://github.com/example/remote-skill.git',
+      targets: ['cursor'],
+      ...CLIENT_LOCAL,
+      traceId,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.args[0]).toBe('clone');
+    expect(calls[0]?.options).toMatchObject({ timeoutMs: 120_000, traceId });
   });
 
   it('does not copy Git metadata from a remote skill checkout into installed targets', async () => {
@@ -993,6 +1028,39 @@ describe('InstallerService - Server Ingestion Pipeline', () => {
     await expect(
       readFile(path.join(dataDir, 'extensions', 'state', 'registry.json'), 'utf8'),
     ).rejects.toThrow();
+  });
+
+  it('forwards bounded trace IDs to remote MCP clone and revision probes (#136)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'installer-remote-server-trace-'));
+    temporaryRoots.push(root);
+    const fixture = path.join(root, 'fixture');
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    await mkdir(fixture, { recursive: true });
+    await writeFile(path.join(fixture, 'package.json'), JSON.stringify({ name: 'remote-mcp', bin: 'server.js' }), 'utf8');
+    await writeFile(path.join(fixture, 'server.js'), '#!/usr/bin/env node\n', 'utf8');
+    const calls: RecordedGitRun[] = [];
+    const traceId = '4'.repeat(32);
+
+    const result = await createInstaller({
+      homeDir: home,
+      dataDir,
+      gitRunner: fixtureGitRunner(fixture, FIXTURE_REVISION, calls),
+    }).installServer({
+      name: 'remote-mcp',
+      transport: 'stdio',
+      source: 'https://github.com/example/remote-mcp.git',
+      targets: ['cursor'],
+      ...CLIENT_LOCAL,
+      traceId,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(calls.map((call) => call.args[0])).toEqual(['clone', 'rev-parse']);
+    expect(calls.map((call) => call.options)).toEqual([
+      expect.objectContaining({ timeoutMs: 120_000, traceId }),
+      expect.objectContaining({ timeoutMs: 30_000, traceId }),
+    ]);
   });
 
   it('records immutable Git provenance and an atomic current-version marker for managed child MCP source', async () => {

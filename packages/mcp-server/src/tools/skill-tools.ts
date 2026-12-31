@@ -63,13 +63,14 @@ export function skillTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       inputSchema: skillInstallSchema,
-      handler: async (input) => context.services.installer === undefined
+      handler: async (input, _signal, _authorization, _budget, executionContext) => context.services.installer === undefined
         ? missingService()
         : context.services.installer.installSkill({
           name: input.name,
           source: input.source,
           targets: ['unified-mpc'],
           scope: 'global',
+          ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
         }),
     }),
     defineTool({

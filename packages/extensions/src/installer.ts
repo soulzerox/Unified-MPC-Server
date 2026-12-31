@@ -68,6 +68,8 @@ export interface InstallSkillInput {
   /** `client-local` is the explicit non-canonical escape hatch for legacy targets and requires userConfirmed. */
   readonly extensionScope?: InstallExtensionScope;
   readonly userConfirmed?: boolean;
+  /** Bounded W3C trace id forwarded to remote Git materialization (#136). */
+  readonly traceId?: string;
 }
 
 export interface InstallSkillResult {
@@ -91,6 +93,8 @@ export interface InstallServerInput {
   /** `client-local` is the explicit non-canonical escape hatch for legacy targets and requires userConfirmed. */
   readonly extensionScope?: InstallExtensionScope;
   readonly userConfirmed?: boolean;
+  /** Bounded W3C trace id forwarded to remote Git materialization and revision probes (#136). */
+  readonly traceId?: string;
 }
 
 export interface InstallServerResult {
@@ -384,7 +388,7 @@ export class InstallerService {
     });
     if (block !== undefined) return block;
 
-    const materialized = await this.materializeSkillSource(input.source);
+    const materialized = await this.materializeSkillSource(input.source, input.traceId);
     if (!materialized.ok) return err(materialized.error);
     try {
       return await this.installSkillFromResolvedSource(input, skillName, materialized.value.path);
@@ -416,7 +420,7 @@ export class InstallerService {
     );
   }
 
-  private async materializeSkillSource(source: string): Promise<Result<{ readonly path: string; readonly cleanupRoot?: string }>> {
+  private async materializeSkillSource(source: string, traceId?: string): Promise<Result<{ readonly path: string; readonly cleanupRoot?: string }>> {
     const remote = parseHttpsGitSource(source);
     if (remote === undefined) {
       if (looksLikeRemoteSource(source)) {
@@ -427,7 +431,10 @@ export class InstallerService {
 
     const cleanupRoot = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-skill-source-'));
     const repositoryPath = path.join(cleanupRoot, 'repo');
-    const cloned = await this.gitRunner.run(['clone', '--depth', '1', '--', remote.href, repositoryPath], cleanupRoot, { timeoutMs: 120_000 });
+    const cloned = await this.gitRunner.run(['clone', '--depth', '1', '--', remote.href, repositoryPath], cleanupRoot, {
+      timeoutMs: 120_000,
+      ...(traceId === undefined ? {} : { traceId }),
+    });
     if (cloned.exitCode !== 0) {
       await rm(cleanupRoot, { recursive: true, force: true }).catch(() => undefined);
       return err(appError('INVALID_INPUT', `Failed to clone remote skill source: ${boundedGitError(cloned.stderr)}`));
@@ -921,7 +928,7 @@ export class InstallerService {
     if (block !== undefined) return block;
 
     if (input.transport === 'stdio' && input.source !== undefined) {
-      const materialized = await this.materializeServerSource(serverName, input.source);
+      const materialized = await this.materializeServerSource(serverName, input.source, input.traceId);
       if (!materialized.ok) return err(materialized.error);
       managedSourcePath = materialized.value.path;
       managedVersionRoot = materialized.value.versionRoot;
@@ -1080,6 +1087,7 @@ export class InstallerService {
   private async materializeServerSource(
     serverName: string,
     source: string,
+    traceId?: string,
   ): Promise<Result<{
     readonly path: string;
     readonly versionRoot: string;
@@ -1094,13 +1102,20 @@ export class InstallerService {
     await mkdir(versionsDirectory, { recursive: true });
     const versionRoot = await mkdtemp(path.join(versionsDirectory, 'version-'));
     const repositoryPath = path.join(versionRoot, 'repo');
-    const cloned = await this.gitRunner.run(['clone', '--depth', '1', '--', remote.href, repositoryPath], versionRoot, { timeoutMs: 120_000 });
+    const gitOptions = {
+      timeoutMs: 120_000,
+      ...(traceId === undefined ? {} : { traceId }),
+    };
+    const cloned = await this.gitRunner.run(['clone', '--depth', '1', '--', remote.href, repositoryPath], versionRoot, gitOptions);
     if (cloned.exitCode !== 0) {
       await rm(versionRoot, { recursive: true, force: true }).catch(() => undefined);
       return err(appError('INVALID_INPUT', `Failed to clone MCP repository source: ${boundedGitError(cloned.stderr)}`));
     }
 
-    const revisionResult = await this.gitRunner.run(['rev-parse', 'HEAD'], repositoryPath, { timeoutMs: 30_000 });
+    const revisionResult = await this.gitRunner.run(['rev-parse', 'HEAD'], repositoryPath, {
+      timeoutMs: 30_000,
+      ...(traceId === undefined ? {} : { traceId }),
+    });
     const revision = revisionResult.stdout.trim().toLowerCase();
     if (revisionResult.exitCode !== 0 || !/^[a-f0-9]{7,64}$/.test(revision)) {
       await rm(versionRoot, { recursive: true, force: true }).catch(() => undefined);

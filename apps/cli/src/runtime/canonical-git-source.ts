@@ -18,7 +18,7 @@ const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 120_000;
 const LS_TREE_MAX_BUFFER = 64 * 1024 * 1024;
 
-function gitSpawnEnvironment(traceId: string | undefined): NodeJS.ProcessEnv {
+export function gitSpawnEnvironment(traceId: string | undefined): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of Object.keys(env)) {
     if (key.toUpperCase() === 'TRACEPARENT') delete env[key];

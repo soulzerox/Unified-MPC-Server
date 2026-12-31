@@ -630,10 +630,15 @@ export function createCloudflaredTunnelProvider(localPort: number, tunnelName?: 
       : tunnelName !== undefined
         ? ['tunnel', '--no-autoupdate', 'run', tunnelName]
         : ['tunnel', '--no-autoupdate', '--http-host-header', '127.0.0.1', '--url', `http://127.0.0.1:${localPort}`];
+    const childEnv: NodeJS.ProcessEnv = { ...process.env };
+    for (const key of Object.keys(childEnv)) {
+      if (key.toUpperCase() === 'TRACEPARENT') delete childEnv[key];
+    }
+    if (tunnelToken !== undefined) childEnv.TUNNEL_TOKEN = tunnelToken;
     const child = spawn(command, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
-      ...(tunnelToken === undefined ? {} : { env: { ...process.env, TUNNEL_TOKEN: tunnelToken } }),
+      env: childEnv,
     });
     let settled = false;
     let output = '';

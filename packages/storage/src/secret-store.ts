@@ -102,9 +102,21 @@ function normalizeKey(key: string): string {
   return value;
 }
 
+function secretToolSpawnEnvironment(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+  }
+  return env;
+}
+
 function runSecretTool(command: string, args: readonly string[], input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, [...args], { shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(command, [...args], {
+      shell: false,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: secretToolSpawnEnvironment(),
+    });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {

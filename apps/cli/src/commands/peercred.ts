@@ -61,8 +61,12 @@ export function loadPeerCredentialReader(): ApprovalBrokerPeerCredentialReader |
  * refused: the broker cannot see the caller's live supplementary set.
  */
 export async function isUidInGroup(uid: number, gid: number): Promise<boolean> {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+  }
   return new Promise<boolean>((resolve) => {
-    execFile('id', ['-G', String(uid)], { timeout: 2_000 }, (error, stdout) => {
+    execFile('id', ['-G', String(uid)], { timeout: 2_000, env }, (error, stdout) => {
       if (error !== null && error !== undefined) {
         resolve(false);
         return;

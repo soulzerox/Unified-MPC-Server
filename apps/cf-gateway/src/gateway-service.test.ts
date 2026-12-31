@@ -901,14 +901,22 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
     expect(starts).toBe(1);
   });
 
-  it('keeps named tunnel token out of cloudflared argv and passes it through child environment', async () => {
+  it('keeps named tunnel token out of cloudflared argv, strips ambient traceparent, and passes it through child environment', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cloudflared-'));
     const script = path.join(root, 'cloudflared-fixture');
     const capture = path.join(root, 'capture');
     const previous = process.env.UNIFIED_MPC_CLOUDFLARED_BIN;
-    await writeFile(script, `#!/bin/sh\nprintf '%s\\n' "$TUNNEL_TOKEN" > '${capture}'\nprintf '%s\\n' "$@" >> '${capture}'\nsleep 30\n`, 'utf8');
+    const previousTraceparent = process.env.TRACEPARENT;
+    const previousLowerTraceparent = process.env.traceparent;
+    await writeFile(
+      script,
+      `#!/bin/sh\nprintf '%s\\n' "$TUNNEL_TOKEN" > '${capture}'\nprintf '%s\\n' "$TRACEPARENT" >> '${capture}'\nprintf '%s\\n' "$traceparent" >> '${capture}'\nprintf '%s\\n' "$@" >> '${capture}'\nsleep 30\n`,
+      'utf8',
+    );
     await chmod(script, 0o700);
     process.env.UNIFIED_MPC_CLOUDFLARED_BIN = script;
+    process.env.TRACEPARENT = 'ambient-traceparent';
+    process.env.traceparent = 'lower-ambient-traceparent';
     try {
       const provider = createCloudflaredTunnelProvider(18765, undefined, 'token-not-in-argv', 'https://mcp.example.com');
       const handle = await provider();
@@ -916,11 +924,17 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
       const captured = await readFile(capture, 'utf8');
       expect(captured).toContain('token-not-in-argv');
       expect(captured).not.toContain('--token\ntoken-not-in-argv');
+      expect(captured).not.toContain('ambient-traceparent');
+      expect(captured).not.toContain('lower-ambient-traceparent');
       expect(captured).toContain('tunnel\n--no-autoupdate\nrun');
       await handle.stop();
     } finally {
       if (previous === undefined) delete process.env.UNIFIED_MPC_CLOUDFLARED_BIN;
       else process.env.UNIFIED_MPC_CLOUDFLARED_BIN = previous;
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
+      if (previousLowerTraceparent === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLowerTraceparent;
       await rm(root, { recursive: true, force: true });
     }
   });

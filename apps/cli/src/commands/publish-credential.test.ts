@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -665,5 +665,46 @@ describe('resolveGitPushUrls', () => {
     const resolved = await resolveGitPushUrls(directory, 'missing');
     expect(resolved.ok).toBe(false);
     expect(resolved.ok ? undefined : resolved.error.details?.reason).toBe('push-target-unresolved');
+  });
+
+  it('strips ambient traceparent variants from the git child environment (#136)', async () => {
+    const directory = await repository('https://github.com/owner/repo.git');
+    const wrapperRoot = await mkdtemp(path.join(os.tmpdir(), 'publish-credential-traceparent-'));
+    const capture = path.join(wrapperRoot, 'capture');
+    const wrapper = path.join(wrapperRoot, 'git');
+    const previousPath = process.env.PATH;
+    const saved = Object.entries(process.env).filter(([key]) => key.toUpperCase() === 'TRACEPARENT');
+    try {
+      await writeFile(
+        wrapper,
+        `#!/bin/sh\nenv | grep -i '^traceparent=' > '${capture}' || true\nprintf 'ran\\n' >> '${capture}'\nprintf 'https://github.com/fake/repo.git\\n'\n`,
+      );
+      await chmod(wrapper, 0o755);
+      process.env.PATH = `${wrapperRoot}${path.delimiter}${previousPath ?? ''}`;
+      for (const key of Object.keys(process.env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete process.env[key];
+      }
+      process.env.TRACEPARENT = 'ambient-upper';
+      process.env.traceparent = 'ambient-lower';
+      process.env.TraceParent = 'ambient-mixed';
+
+      await expect(resolveGitPushUrls(directory, 'origin')).resolves.toEqual({
+        ok: true,
+        value: ['https://github.com/fake/repo.git'],
+      });
+      const captured = await readFile(capture, 'utf8');
+      expect(captured).toContain('ran');
+      expect(captured).not.toMatch(/traceparent=/i);
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      for (const key of Object.keys(process.env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete process.env[key];
+      }
+      for (const [key, value] of saved) {
+        if (value !== undefined) process.env[key] = value;
+      }
+      await rm(wrapperRoot, { recursive: true, force: true });
+    }
   });
 });

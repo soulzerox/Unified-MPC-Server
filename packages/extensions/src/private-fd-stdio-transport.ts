@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { Writable } from 'node:stream';
 import { getDefaultEnvironment, type StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { boundedTraceparent } from '@unified-mpc/domain';
 
 type MCPMessage = Parameters<StdioClientTransport['send']>[0];
 
@@ -9,6 +10,8 @@ export interface PrivateFdStdioClientTransportOptions {
   readonly args?: readonly string[];
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string>>;
+  /** Bounded W3C traceparent exported to the child as TRACEPARENT (#136). */
+  readonly traceparent?: string;
   /** Sensitive, caller-owned buffer: ownership transfers to start(), which wipes it. */
   readonly bootstrap: Buffer;
   /** Tests only. Non-Linux targets fail closed rather than using env/argv. */
@@ -70,17 +73,23 @@ export class PrivateFdStdioClientTransport {
     }
 
     try {
+      const env: Record<string, string> = {
+        ...getDefaultEnvironment(),
+        ...(this.options.env ?? {}),
+      };
+      for (const key of Object.keys(env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+      }
+      const traceparent = boundedTraceparent(this.options.traceparent);
+      if (traceparent !== undefined) env.TRACEPARENT = traceparent;
+      env.THAI_RAG_EXTERNAL_AUTH_MODE = 'strict';
+      env.THAI_RAG_EXTERNAL_AUTH_FD = '3';
       const child = spawn(this.options.command, [...(this.options.args ?? [])], {
         shell: false,
         cwd: this.options.cwd,
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-        env: {
-          ...getDefaultEnvironment(),
-          ...(this.options.env ?? {}),
-          THAI_RAG_EXTERNAL_AUTH_MODE: 'strict',
-          THAI_RAG_EXTERNAL_AUTH_FD: '3',
-        },
+        env,
       });
       this.child = child;
       child.on('close', () => {

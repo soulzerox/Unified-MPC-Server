@@ -37,6 +37,42 @@ describe('PrivateFdStdioClientTransport real child process', () => {
     expect(transport.pid).toBeNull();
   }, 20_000);
 
+  it('strips ambient TRACEPARENT variants and forwards only a bounded traceparent (#136)', async () => {
+    const previousUpper = process.env.TRACEPARENT;
+    const previousLower = process.env.traceparent;
+    const traceparent = `00-${'4'.repeat(32)}-${'0'.repeat(15)}1-01`;
+    process.env.TRACEPARENT = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    process.env.traceparent = 'lowercase-ambient';
+    try {
+      for (const candidate of [traceparent, 'not-a-traceparent'] as const) {
+        const bootstrap = Buffer.from(privateSecret);
+        const transport = new PrivateFdStdioClientTransport({
+          ...options(bootstrap),
+          env: {
+            TRACEPARENT: `00-${'c'.repeat(32)}-${'d'.repeat(16)}-01`,
+            traceparent: 'lowercase-option',
+          },
+          traceparent: candidate,
+        });
+        const client = new Client({ name: 'private-fd-test', version: '1.0.0' }, { capabilities: {} });
+        try {
+          await client.connect(transport);
+          const reply = await client.callTool({ name: 'bootstrap_probe', arguments: {} });
+          const data = JSON.parse((reply.content as { text: string }[])[0]!.text) as Record<string, unknown>;
+          expect(data.traceparent).toBe(candidate === traceparent ? traceparent : null);
+          expect(data.lowercaseTraceparent).toBeNull();
+        } finally {
+          await client.close();
+        }
+      }
+    } finally {
+      if (previousUpper === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousUpper;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
+    }
+  }, 30_000);
+
   it('rejects empty, oversized, and non-buffer private bootstrap before launch', async () => {
     for (const bad of [Buffer.alloc(0), Buffer.alloc(128 * 1024 + 1)]) {
       const transport = new PrivateFdStdioClientTransport(options(bad));

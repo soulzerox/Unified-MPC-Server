@@ -52,6 +52,8 @@ for await (const line of createInterface({ input: process.stdin })) {
           strict: true,
           workspaceCount: Object.keys(config.workspace_roots ?? {}).length,
           leaked: matchesEnv || matchesArgs,
+          traceparent: process.env.TRACEPARENT ?? null,
+          lowercaseTraceparent: process.env.traceparent ?? null,
         }) }],
       },
     }) + '\n');

@@ -738,6 +738,53 @@ describe('ShellCapabilityBackend unrestricted', () => {
     expect(result).toMatchObject({ ok: true, value: { trace_id: traceId } });
   });
 
+  it('exports a bounded W3C TRACEPARENT from request trace metadata into foreground shell spawns', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-shell-traceparent-'));
+    temporaryRoots.push(root);
+    const backend = new ShellCapabilityBackend({ allowedRoots: [root] });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const probe = "process.stdout.write(process.env.TRACEPARENT ?? 'missing')";
+    const previous = process.env.TRACEPARENT;
+    delete process.env.TRACEPARENT;
+    try {
+      const traced = await backend.execute({
+        operation: 'run',
+        executable: process.execPath,
+        arguments: ['-e', probe],
+        cwd: root,
+        execution: 'foreground',
+        userConfirmed: true,
+        metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId },
+      });
+      const malformed = await backend.execute({
+        operation: 'run',
+        executable: process.execPath,
+        arguments: ['-e', probe],
+        cwd: root,
+        execution: 'foreground',
+        userConfirmed: true,
+        metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: 'not-a-trace-id' },
+      });
+      const untraced = await backend.execute({
+        operation: 'run',
+        executable: process.execPath,
+        arguments: ['-e', probe],
+        cwd: root,
+        execution: 'foreground',
+        userConfirmed: true,
+      });
+
+      expect(traced).toMatchObject({ ok: true, value: { state: 'completed' } });
+      expect(malformed).toMatchObject({ ok: true, value: { state: 'completed', stdout: 'missing' } });
+      expect(untraced).toMatchObject({ ok: true, value: { state: 'completed', stdout: 'missing' } });
+      if (!traced.ok) return;
+      expect(traced.value).toMatchObject({ stdout: expect.stringMatching(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`)) });
+    } finally {
+      if (previous === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previous;
+    }
+  });
+
   it('persists durable task ownership across clients and sessions in the same workspace while isolating other workspaces', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-shell-owner-'));
     temporaryRoots.push(root);

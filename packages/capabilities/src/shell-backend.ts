@@ -4,7 +4,9 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   appError,
+  createTraceSpanId,
   err,
+  formatTraceparent,
   isApplicationAuthorized,
   isFullBypassAuthorization,
   ok,
@@ -479,11 +481,15 @@ export class ShellCapabilityBackend implements CapabilityBackend {
       return this.runDurable(request, cwd.value, invocation.value);
     }
 
+    const traceparent = request.traceId === undefined ? undefined : formatTraceparent(request.traceId, createTraceSpanId());
     let child: ChildProcess;
     try {
       child = spawn(invocation.value.executable, [...invocation.value.args], {
         cwd: cwd.value,
-        env: createSafeEnvironment(process.env, this.unrestricted),
+        env: {
+          ...createSafeEnvironment(process.env, this.unrestricted),
+          ...(traceparent === undefined ? {} : { TRACEPARENT: traceparent }),
+        },
         shell: false,
         detached: process.platform !== 'win32',
         windowsHide: true,

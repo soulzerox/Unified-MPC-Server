@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { access, constants, stat } from 'node:fs/promises';
-import { err, ok, type AppError, type Result } from '@unified-mpc/domain';
+import { boundedTraceparent, err, ok, type AppError, type Result } from '@unified-mpc/domain';
 import { toSpawnInvocation } from '@unified-mpc/process';
 import { capabilitiesFromHelp, type CodexDiscoveryResult } from './codex-capabilities.js';
 
@@ -17,7 +17,7 @@ export type CodexSpawnErrorCode = 'EACCES' | 'EPERM' | 'ENOENT' | 'UNKNOWN';
 export type CodexDiscoveryStage = 'resolve' | '--version' | '--help';
 
 export interface CodexCommandRunner {
-  run(executable: string, args: readonly string[]): Promise<CodexCommandResult>;
+  run(executable: string, args: readonly string[], traceparent?: string): Promise<CodexCommandResult>;
 }
 
 export interface CodexExecutableResolver {
@@ -61,7 +61,8 @@ export class PathCodexExecutableResolver implements CodexExecutableResolver {
 export class DirectCodexCommandRunner implements CodexCommandRunner {
   public constructor(private readonly platform: NodeJS.Platform = process.platform) {}
 
-  public run(executable: string, args: readonly string[]): Promise<CodexCommandResult> {
+  public run(executable: string, args: readonly string[], traceparent?: string): Promise<CodexCommandResult> {
+    const bounded = boundedTraceparent(traceparent);
     return new Promise((resolve) => {
       let stdout = '';
       let stderr = '';
@@ -81,6 +82,7 @@ export class DirectCodexCommandRunner implements CodexCommandRunner {
         const child = spawn(invocation.value.executable, [...invocation.value.args], {
           shell: false,
           windowsHide: true,
+          ...(bounded === undefined ? {} : { env: { ...process.env, TRACEPARENT: bounded } }),
           ...(invocation.value.windowsVerbatimArguments === undefined ? {} : { windowsVerbatimArguments: invocation.value.windowsVerbatimArguments }),
         });
         child.stdout?.on('data', (chunk: Buffer) => { stdout = `${stdout}${chunk.toString('utf8')}`.slice(-1024 * 1024); });
@@ -101,7 +103,8 @@ export class CodexDiscovery {
     private readonly platform: NodeJS.Platform = process.platform,
   ) {}
 
-  public async discover(): Promise<Result<CodexDiscoveryResult>> {
+  public async discover(traceparent?: string): Promise<Result<CodexDiscoveryResult>> {
+    const bounded = boundedTraceparent(traceparent);
     const resolved = await this.resolver.resolve();
     if (!resolved.ok) {
       if (resolved.error.code === 'EXECUTABLE_NOT_FOUND') {
@@ -109,9 +112,9 @@ export class CodexDiscovery {
       }
       return err({ ...resolved.error, details: { ...(resolved.error.details ?? {}), stage: 'resolve' } });
     }
-    const versionResult = await this.runner.run(resolved.value, ['--version']);
+    const versionResult = await this.runner.run(resolved.value, ['--version'], bounded);
     if (versionResult.exitCode !== 0) return commandFailure(resolved.value, '--version', versionResult, this.platform);
-    const helpResult = await this.runner.run(resolved.value, ['--help']);
+    const helpResult = await this.runner.run(resolved.value, ['--help'], bounded);
     if (helpResult.exitCode !== 0) return commandFailure(resolved.value, '--help', helpResult, this.platform);
     const helpText = `${helpResult.stdout}\n${helpResult.stderr}`;
     const capabilities = capabilitiesFromHelp(helpText);

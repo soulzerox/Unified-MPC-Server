@@ -4,7 +4,7 @@ import { CodexDiscovery } from './codex-discovery.js';
 import { CodexInvocationBuilder, type CodexDiscoveryResult, type CodexInvocation, type CodexSandboxMode, type CodexStatus } from './codex-capabilities.js';
 
 export interface CodexDiscoveryPort {
-  discover(): Promise<Result<CodexDiscoveryResult>>;
+  discover(traceparent?: string): Promise<Result<CodexDiscoveryResult>>;
 }
 
 export interface CodexProcessManagerPort {
@@ -30,8 +30,8 @@ export class CodexAdapter {
     this.builder = builder;
   }
 
-  public async status(): Promise<Result<CodexStatus>> {
-    const discovered = await this.discovery.discover();
+  public async status(traceparent?: string): Promise<Result<CodexStatus>> {
+    const discovered = await this.discovery.discover(traceparent);
     return discovered.ok ? ok(discovered.value.status) : discovered;
   }
 
@@ -42,9 +42,10 @@ export class CodexAdapter {
     onCreated?: (process: ManagedProcess) => void,
     sandboxMode: CodexSandboxMode = 'workspace-write',
     traceId?: string,
+    traceparent?: string,
   ): Promise<Result<ManagedProcess>> {
     if (isAborted(signal)) return cancelledCodexStart();
-    const discovered = await this.discovery.discover();
+    const discovered = await this.discovery.discover(traceparent);
     if (isAborted(signal)) return cancelledCodexStart();
     if (!discovered.ok) return discovered;
     if (!discovered.value.status.installed || discovered.value.status.executablePath === undefined) {

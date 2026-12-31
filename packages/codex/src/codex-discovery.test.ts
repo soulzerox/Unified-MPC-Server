@@ -122,6 +122,36 @@ describe('CodexDiscovery', () => {
     expect(result).toMatchObject({ ok: false, error: { details: { stage: 'resolve' } } });
   });
 
+  it('forwards a bounded traceparent to Codex discovery commands and drops malformed metadata', async () => {
+    const calls: Array<string | undefined> = [];
+    const resolver: CodexExecutableResolver = { async resolve(): Promise<Result<string>> { return ok('C:\\tools\\codex.exe'); } };
+    const runner: CodexCommandRunner = {
+      async run(_executable, args, traceparent): Promise<CodexCommandResult> {
+        calls.push(traceparent);
+        return args[0] === '--version'
+          ? { exitCode: 0, stdout: 'codex 0.42.1\n', stderr: '' }
+          : { exitCode: 0, stdout: 'Usage: codex [OPTIONS]\nCommands:\n  exec  run a task\n', stderr: '' };
+      },
+    };
+    const traceparent = `00-${'f'.repeat(32)}-${'b'.repeat(16)}-01`;
+
+    await new CodexDiscovery(resolver, runner).discover(traceparent);
+    await new CodexDiscovery(resolver, runner).discover('not-a-traceparent');
+
+    expect(calls).toEqual([traceparent, traceparent, undefined, undefined]);
+  });
+
+  it('exports TRACEPARENT into direct Codex command spawns only when valid', async () => {
+    const traceparent = `00-${'f'.repeat(32)}-${'b'.repeat(16)}-01`;
+    const script = 'process.stdout.write(process.env.TRACEPARENT ?? "missing-env")';
+
+    const traced = await new DirectCodexCommandRunner().run(process.execPath, ['-e', script], traceparent);
+    const malformed = await new DirectCodexCommandRunner().run(process.execPath, ['-e', script], 'not-a-traceparent');
+
+    expect(traced).toMatchObject({ exitCode: 0, stdout: traceparent });
+    expect(malformed).toMatchObject({ exitCode: 0, stdout: process.env.TRACEPARENT ?? 'missing-env' });
+  });
+
   it('preserves ENOENT from a direct spawn failure', async () => {
     const missingExecutable = path.join(os.tmpdir(), `unified-mpc-missing-codex-${process.pid}-${Date.now()}.exe`);
 

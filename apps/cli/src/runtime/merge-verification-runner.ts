@@ -4,8 +4,10 @@ import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import {
   appError,
+  createTraceSpanId,
   err,
   evaluateMergeEvidence,
+  formatTraceparent,
   isTraceId,
   ok,
   type AppError,
@@ -128,6 +130,8 @@ export interface ExactHeadWorkspaceVerifier {
     readonly workspaceId: string;
     readonly repository: string;
     readonly headSha: string;
+    /** Bounded W3C trace id for exact-head Git probes. */
+    readonly traceId?: string;
   }): Promise<Result<{ readonly rootPath: string }>>;
 }
 
@@ -635,6 +639,7 @@ async function verify(
       workspaceId: request.workspaceId,
       repository: request.repository,
       headSha: subject.headSha,
+      ...(traceId === undefined ? {} : { traceId }),
     });
     if (!inspected.ok) return inspected;
     workspaceRoot = inspected.value.rootPath;
@@ -680,6 +685,7 @@ async function verify(
         workspaceId: request.workspaceId!,
         repository: request.repository,
         headSha: subject.headSha,
+        ...(traceId === undefined ? {} : { traceId }),
       });
       if (!rechecked.ok) {
         return err(appError(
@@ -917,9 +923,9 @@ function createExactHeadWorkspaceVerifier(workspaces: WorkspaceRepository): Exac
       const rootPath = workspace.realRootPath;
       try {
         const [head, status, remote] = await Promise.all([
-          execGit(rootPath, ['rev-parse', 'HEAD']),
-          execGit(rootPath, ['status', '--porcelain=v1', '--untracked-files=normal']),
-          execGit(rootPath, ['config', '--get', 'remote.origin.url']),
+          execGit(rootPath, ['rev-parse', 'HEAD'], request.traceId),
+          execGit(rootPath, ['status', '--porcelain=v1', '--untracked-files=normal'], request.traceId),
+          execGit(rootPath, ['config', '--get', 'remote.origin.url'], request.traceId),
         ]);
         if (head.trim().toLowerCase() !== request.headSha.toLowerCase()) {
           return err(appError('CONFLICT', 'Verification workspace HEAD does not match the exact pull request head'));
@@ -942,10 +948,11 @@ function createExactHeadWorkspaceVerifier(workspaces: WorkspaceRepository): Exac
 
 function createVerificationCommandRunner(): VerificationCommandRunner {
   return {
-    async run(command, cwd, signal): Promise<VerificationCommandResult> {
+    async run(command, cwd, signal, traceId): Promise<VerificationCommandResult> {
       return new Promise((resolve) => {
         execFile(command.executable, [...command.args], {
           cwd,
+          env: spawnEnvironment(traceId),
           encoding: 'utf8',
           shell: false,
           timeout: LOCAL_GATE_TIMEOUT_MS,
@@ -1000,16 +1007,26 @@ function boundedEvidence(value: string): string {
   return value.length <= MAX_EVIDENCE_CHARS ? value : `${value.slice(0, MAX_EVIDENCE_CHARS - 15)}…[truncated]`;
 }
 
-async function execGit(cwd: string, args: readonly string[]): Promise<string> {
+async function execGit(cwd: string, args: readonly string[], traceId?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile('git', [...args], {
       cwd,
+      env: spawnEnvironment(traceId),
       encoding: 'utf8',
       shell: false,
       timeout: 30_000,
       maxBuffer: 1024 * 1024,
     }, (error, stdout) => error === null ? resolve(stdout) : reject(error));
   });
+}
+
+function spawnEnvironment(traceId?: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+  }
+  if (isTraceId(traceId)) env.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
+  return env;
 }
 
 function repositoryCoordinates(value: string): { owner: string; repo: string } {

@@ -94,6 +94,14 @@ export function createGitHubMergeObservationPort(
   };
 }
 
+function traceFreeEnvironment(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+  }
+  return env;
+}
+
 export function createGitHubApiReader(): GitHubApiReader {
   return {
     async get(apiPath: string, options): Promise<unknown> {
@@ -101,6 +109,7 @@ export function createGitHubApiReader(): GitHubApiReader {
         timeout: 30_000,
         maxBuffer: options?.maxBufferBytes ?? 2 * 1024 * 1024,
         encoding: 'utf8',
+        env: traceFreeEnvironment(),
       });
       return JSON.parse(stdout);
     },

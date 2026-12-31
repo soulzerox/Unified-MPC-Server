@@ -76,10 +76,15 @@ export async function githubRepositoryFromRemote(
 export async function resolveSshHostname(host: string): Promise<string | undefined> {
   if (host.length > MAX_HOST_CHARS || !HOST_PATTERN.test(host)) return undefined;
   try {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+    }
     const { stdout } = await execFileAsync('ssh', ['-G', host], {
       timeout: SSH_RESOLVE_TIMEOUT_MS,
       maxBuffer: SSH_RESOLVE_MAX_BUFFER_BYTES,
       encoding: 'utf8',
+      env,
     });
     return sshHostnameFromConfig(stdout);
   } catch {

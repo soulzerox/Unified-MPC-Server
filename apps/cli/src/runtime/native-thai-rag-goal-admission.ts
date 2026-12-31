@@ -141,7 +141,10 @@ const hash = (value: string): string => createHash('sha256').update(value).diges
 const trustedSourceGitRunner: TrustedSourceGitRunner = {
   async run(args, cwd): Promise<{ exitCode: number; stdout: string; stderr: string }> {
     const cleanEnvironment = Object.fromEntries(
-      Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
+      Object.entries(process.env).filter(([key]) => {
+        const upper = key.toUpperCase();
+        return !upper.startsWith('GIT_') && upper !== 'TRACEPARENT';
+      }),
     );
     try {
       const result = await execFileAsync('git', [...args], {

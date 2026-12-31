@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import {
   githubRepositoryFromRemote,
   parseGitRemote,
@@ -117,5 +120,40 @@ describe('resolveSshHostname', () => {
     'a'.repeat(256),
   ])('rejects an unsafe host without invoking ssh: %s', async (host) => {
     await expect(resolveSshHostname(host)).resolves.toBeUndefined();
+  });
+
+  it('strips ambient traceparent variants from the ssh probe child environment (#136)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'github-remote-ssh-'));
+    const capture = path.join(root, 'capture');
+    const wrapper = path.join(root, 'ssh');
+    await writeFile(
+      wrapper,
+      `#!/bin/sh\nenv | grep -i '^traceparent=' > '${capture}' || true\nprintf 'hostname github.com\\n'\n`,
+      'utf8',
+    );
+    await chmod(wrapper, 0o755);
+    const previousPath = process.env.PATH;
+    const previousUpper = process.env.TRACEPARENT;
+    const previousLower = process.env.traceparent;
+    const previousMixed = process.env.TraceParent;
+    process.env.PATH = `${root}${previousPath === undefined ? '' : `${path.delimiter}${previousPath}`}`;
+    process.env.TRACEPARENT = 'ambient-upper';
+    process.env.traceparent = 'ambient-lower';
+    process.env.TraceParent = 'ambient-mixed';
+    try {
+      await expect(resolveSshHostname('github.com-unified')).resolves.toBe('github.com');
+      const captured = await readFile(capture, 'utf8');
+      expect(captured).not.toMatch(/traceparent=/i);
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      if (previousUpper === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousUpper;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
+      if (previousMixed === undefined) delete process.env.TraceParent;
+      else process.env.TraceParent = previousMixed;
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

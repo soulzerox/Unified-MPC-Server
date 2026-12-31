@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { appError, err, ok } from '@unified-mpc/domain';
 import {
   BUILTIN_GUARDED_MERGE_PROVIDER,
@@ -204,6 +207,42 @@ describe('built-in GitHub merge provider', () => {
     await expect(api.merge({ ...invocation, pullRequest: 0 }))
       .rejects.toThrow('must be a positive integer');
     expect(run).not.toHaveBeenCalled();
+  });
+
+  it('strips ambient traceparent variants from the gh child environment (#136)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'guarded-merge-gh-'));
+    const capture = path.join(root, 'capture');
+    const wrapper = path.join(root, 'gh');
+    await writeFile(
+      wrapper,
+      `#!/bin/sh\nenv | grep -i '^traceparent=' > '${capture}' || true\nprintf 'GH_PROMPT_DISABLED=%s\\n' "$GH_PROMPT_DISABLED" >> '${capture}'\nprintf '{"merged":true}\\n'\n`,
+      'utf8',
+    );
+    await chmod(wrapper, 0o755);
+    const previousPath = process.env.PATH;
+    const previousUpper = process.env.TRACEPARENT;
+    const previousLower = process.env.traceparent;
+    const previousMixed = process.env.TraceParent;
+    process.env.PATH = `${root}${previousPath === undefined ? '' : `${path.delimiter}${previousPath}`}`;
+    process.env.TRACEPARENT = 'ambient-upper';
+    process.env.traceparent = 'ambient-lower';
+    process.env.TraceParent = 'ambient-mixed';
+    try {
+      await expect(createGitHubMergeApi().merge(invocation)).resolves.toBeUndefined();
+      const captured = await readFile(capture, 'utf8');
+      expect(captured).not.toMatch(/traceparent=/i);
+      expect(captured).toContain('GH_PROMPT_DISABLED=1');
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      if (previousUpper === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousUpper;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
+      if (previousMixed === undefined) delete process.env.TraceParent;
+      else process.env.TraceParent = previousMixed;
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 

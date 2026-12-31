@@ -2388,19 +2388,30 @@ describe('durable task recovery routing (#170)', () => {
 });
 
 describe('sanitizedDiagnosticEnvironment', () => {
-  it('uses the shared credential predicate, so it cannot drift from the child filters', () => {
-    const base = {
-      PATH: '/usr/bin',
-      DISPLAY: ':0',
-      TOKENIZER_PATH: '/opt/tokenizer',
-      ACCESS_KEYBOARD_LAYOUT: 'us',
+  it('uses the shared credential predicate and strips ambient TRACEPARENT', () => {
+    const credentials = {
       GITHUB_TOKEN: 'secret',
       AWS_ACCESS_KEY_ID: 'secret',
       SSH_PRIVATE_KEY: 'secret',
       PGPASSWORD: 'secret',
     };
+    const base = {
+      PATH: '/usr/bin',
+      DISPLAY: ':0',
+      TOKENIZER_PATH: '/opt/tokenizer',
+      ACCESS_KEYBOARD_LAYOUT: 'us',
+      TRACEPARENT: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`,
+      traceparent: 'lowercase-ambient',
+      ...credentials,
+    };
 
-    expect(sanitizedDiagnosticEnvironment(base)).toEqual(sanitizedChildEnvironment(base));
+    expect(sanitizedDiagnosticEnvironment(base)).toEqual(sanitizedChildEnvironment({
+      PATH: '/usr/bin',
+      DISPLAY: ':0',
+      TOKENIZER_PATH: '/opt/tokenizer',
+      ACCESS_KEYBOARD_LAYOUT: 'us',
+      ...credentials,
+    }));
     expect(Object.keys(sanitizedDiagnosticEnvironment(base))).toEqual([
       'PATH',
       'DISPLAY',

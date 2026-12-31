@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { appError, err, isTraceId, ok, type Result } from '@unified-mpc/domain';
+import { appError, boundedTraceparent, err, isTraceId, ok, type Result } from '@unified-mpc/domain';
 import type { FileActor } from '@unified-mpc/application';
 import {
   DEFAULT_LSP_PROCESS_ADMISSION_COST,
@@ -435,11 +435,17 @@ export class LspRuntimeService {
 }
 
 function defaultSpawner(command: readonly string[], traceparent?: string): Result<ChildProcess> {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+  }
+  const bounded = boundedTraceparent(traceparent);
+  if (bounded !== undefined) env.TRACEPARENT = bounded;
   try {
     return ok(spawn(command[0]!, [...command.slice(1)], {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
-      ...(traceparent === undefined ? {} : { env: { ...process.env, TRACEPARENT: traceparent } }),
+      env,
     }));
   } catch {
     return err(appError('EXECUTABLE_NOT_FOUND', `Language server could not start: ${command[0]}`));

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, chmod, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, chmod, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -2067,5 +2067,42 @@ describe('startApprovalBrokerServer peer authentication', () => {
     const egid = process.getegid?.() ?? 0;
     expect(await isUidInGroup(brokerUid, egid)).toBe(true);
     expect(await isUidInGroup(65534, egid)).toBe(false);
+  });
+
+  it('strips ambient traceparent variants from the id child environment (#136)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'peercred-traceparent-'));
+    const capture = path.join(root, 'capture');
+    const wrapper = path.join(root, 'id');
+    const previousPath = process.env.PATH;
+    const saved = Object.entries(process.env).filter(([key]) => key.toUpperCase() === 'TRACEPARENT');
+    try {
+      await writeFile(
+        wrapper,
+        `#!/bin/sh\nenv | grep -i '^traceparent=' > '${capture}' || true\nprintf 'ran\\n' >> '${capture}'\nprintf '1000 2000\\n'\n`,
+      );
+      await chmod(wrapper, 0o755);
+      process.env.PATH = `${root}${path.delimiter}${previousPath ?? ''}`;
+      for (const key of Object.keys(process.env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete process.env[key];
+      }
+      process.env.TRACEPARENT = 'ambient-upper';
+      process.env.traceparent = 'ambient-lower';
+      process.env.TraceParent = 'ambient-mixed';
+
+      await expect(isUidInGroup(1000, 2000)).resolves.toBe(true);
+      const captured = await readFile(capture, 'utf8');
+      expect(captured).toContain('ran');
+      expect(captured).not.toMatch(/traceparent=/i);
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      for (const key of Object.keys(process.env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete process.env[key];
+      }
+      for (const [key, value] of saved) {
+        if (value !== undefined) process.env[key] = value;
+      }
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

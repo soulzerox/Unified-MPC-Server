@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { appError, err, isApplicationAuthorized, ok, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
+import { appError, createTraceSpanId, err, formatTraceparent, isApplicationAuthorized, ok, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
 import type { CapabilityBackend } from './local-capability-service.js';
 import { prohibitedAgentCommandReason, prohibitedUnscopedGitPushReason, prohibitedUnscopedPullRequestMergeReason } from './agent-command-policy.js';
 import { sanitizedChildEnvironment } from './sanitized-child-environment.js';
+import { readCapabilityTraceId } from './task-ownership.js';
 
 const execFileAsync = promisify(execFile);
 const TASK_NAME_PATTERN = /^[\w .-]{1,200}$/;
@@ -16,19 +17,21 @@ export interface SchedulerRunResult {
 export interface SchedulerBackendOptions {
   readonly platform?: NodeJS.Platform;
   readonly executable?: string;
-  readonly runImpl?: (executable: string, args: readonly string[], signal?: AbortSignal) => Promise<SchedulerRunResult>;
+  readonly runImpl?: (executable: string, args: readonly string[], signal?: AbortSignal, traceId?: string) => Promise<SchedulerRunResult>;
 }
 
 export class SchedulerCapabilityBackend implements CapabilityBackend {
   private readonly platform: NodeJS.Platform;
   private readonly executable: string;
-  private readonly runImpl: (executable: string, args: readonly string[], signal?: AbortSignal) => Promise<SchedulerRunResult>;
+  private readonly runImpl: (executable: string, args: readonly string[], signal?: AbortSignal, traceId?: string) => Promise<SchedulerRunResult>;
 
   public constructor(options: SchedulerBackendOptions = {}) {
     this.platform = options.platform ?? process.platform;
     this.executable = options.executable ?? 'schtasks.exe';
-    this.runImpl = options.runImpl ?? (async (executable, args, signal): Promise<SchedulerRunResult> => {
-      const result = await execFileAsync(executable, [...args], { windowsHide: true, encoding: 'utf8', env: sanitizedChildEnvironment(), maxBuffer: 4 * 1024 * 1024, ...(signal === undefined ? {} : { signal }) });
+    this.runImpl = options.runImpl ?? (async (executable, args, signal, traceId): Promise<SchedulerRunResult> => {
+      const environment = sanitizedChildEnvironment();
+      if (traceId !== undefined) environment.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
+      const result = await execFileAsync(executable, [...args], { windowsHide: true, encoding: 'utf8', env: environment, maxBuffer: 4 * 1024 * 1024, ...(signal === undefined ? {} : { signal }) });
       return { stdout: typeof result.stdout === 'string' ? result.stdout : '', stderr: typeof result.stderr === 'string' ? result.stderr : '' };
     });
   }
@@ -39,6 +42,7 @@ export class SchedulerCapabilityBackend implements CapabilityBackend {
     if (!parsed.ok) return parsed;
     if (isSignalAborted(signal)) return cancelledOperation();
     const request = parsed.value;
+    const traceId = readCapabilityTraceId(input);
 
     try {
       if (request.dryRun) {
@@ -69,10 +73,10 @@ export class SchedulerCapabilityBackend implements CapabilityBackend {
         if (denial !== undefined) return err(appError('PERMISSION_DENIED', denial));
       }
       switch (request.action) {
-        case 'list': return ok({ tasks: await this.list(signal) });
-        case 'create': return ok(await this.create(request.taskName, request.command, request.arguments ?? [], request.schedule ?? 'DAILY', request.startTime ?? '09:00', signal));
-        case 'delete': return ok(await this.delete(request.taskName, signal));
-        case 'run': return ok(await this.run(request.taskName, signal));
+        case 'list': return ok({ tasks: await this.list(signal, traceId) });
+        case 'create': return ok(await this.create(request.taskName, request.command, request.arguments ?? [], request.schedule ?? 'DAILY', request.startTime ?? '09:00', signal, traceId));
+        case 'delete': return ok(await this.delete(request.taskName, signal, traceId));
+        case 'run': return ok(await this.run(request.taskName, signal, traceId));
       }
     } catch (error: unknown) {
       const detail = extractDetail(error);
@@ -87,8 +91,8 @@ export class SchedulerCapabilityBackend implements CapabilityBackend {
     }
   }
 
-  private async list(signal?: AbortSignal): Promise<readonly Record<string, unknown>[]> {
-    const result = await this.runCommand(['/Query', '/FO', 'LIST'], signal);
+  private async list(signal?: AbortSignal, traceId?: string): Promise<readonly Record<string, unknown>[]> {
+    const result = await this.runCommand(['/Query', '/FO', 'LIST'], signal, traceId);
     const lines = result.stdout.split(/\r?\n/);
     const tasks: Record<string, unknown>[] = [];
     let current: Record<string, unknown> | null = null;
@@ -115,29 +119,29 @@ export class SchedulerCapabilityBackend implements CapabilityBackend {
     return tasks;
   }
 
-  private async create(taskName: string, command: string, args: readonly string[], schedule: string, startTime: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  private async create(taskName: string, command: string, args: readonly string[], schedule: string, startTime: string, signal?: AbortSignal, traceId?: string): Promise<Record<string, unknown>> {
     const taskRun = buildTaskRun(command, args);
     await this.runCommand([
       '/Create', '/TN', taskName, '/TR', taskRun,
       '/SC', schedule.toUpperCase(), '/ST', startTime,
-    ], signal);
+    ], signal, traceId);
     return { created: true, task_name: taskName, schedule, start_time: startTime };
   }
 
-  private async delete(taskName: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    await this.runCommand(['/Delete', '/TN', taskName, '/F'], signal);
+  private async delete(taskName: string, signal?: AbortSignal, traceId?: string): Promise<Record<string, unknown>> {
+    await this.runCommand(['/Delete', '/TN', taskName, '/F'], signal, traceId);
     return { deleted: true, task_name: taskName };
   }
 
-  private async run(taskName: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    await this.runCommand(['/Run', '/TN', taskName], signal);
+  private async run(taskName: string, signal?: AbortSignal, traceId?: string): Promise<Record<string, unknown>> {
+    await this.runCommand(['/Run', '/TN', taskName], signal, traceId);
     return { started: true, task_name: taskName };
   }
 
-  private runCommand(args: readonly string[], signal?: AbortSignal): Promise<SchedulerRunResult> {
-    return signal === undefined
-      ? this.runImpl(this.executable, args)
-      : this.runImpl(this.executable, args, signal);
+  private runCommand(args: readonly string[], signal?: AbortSignal, traceId?: string): Promise<SchedulerRunResult> {
+    if (signal === undefined && traceId === undefined) return this.runImpl(this.executable, args);
+    if (traceId === undefined) return this.runImpl(this.executable, args, signal);
+    return this.runImpl(this.executable, args, signal, traceId);
   }
 }
 

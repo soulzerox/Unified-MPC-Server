@@ -2197,6 +2197,31 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     } });
   });
 
+  it('forwards the bounded invocation trace id into scheduler capability metadata', async () => {
+    const calls: Array<{ readonly tool: string; readonly input: unknown }> = [];
+    const registry = new ToolRegistry({
+      capabilities: { async execute(tool, input): Promise<ReturnType<typeof ok>> {
+        calls.push({ tool, input });
+        return ok({ tasks: [] });
+      } },
+    }, { clientId: 'client-1', clientName: 'test' }, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-a', rootPath: '/tmp/Project' }),
+      approvalExecutionPort: { async executeApproved(): Promise<ApprovalExecutionResult> { return { ok: true }; } } satisfies ApprovalExecutionPort,
+    });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const response = await registry.invoke('scheduler', {
+      action: 'list',
+      metadata: { 'unified-mpc.traceId.v1': 'a'.repeat(32) },
+    }, { traceId });
+
+    expect(response.isError).not.toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      tool: 'scheduler',
+      input: { action: 'list', metadata: { 'unified-mpc.traceId.v1': traceId } },
+    });
+  });
+
   it('drops identifier-less explicit invocation trace state and baggage before generating a local trace id', async () => {
     const events: ActivitySinkEvent[] = [];
     const registry = new ToolRegistry({

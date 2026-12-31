@@ -72,6 +72,7 @@ describe('trusted host approval presentation helper', () => {
         LD_PRELOAD: '/tmp/attacker.so',
         DYLD_INSERT_LIBRARIES: '/tmp/attacker.dylib',
         SECRET_TOKEN: 'must-not-be-passed',
+        TRACEPARENT: '00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01',
       },
       confirmLabel: 'Confirm',
       cancelLabel: 'Cancel',
@@ -89,6 +90,7 @@ describe('trusted host approval presentation helper', () => {
     expect(linuxCommand?.environment?.LD_PRELOAD).toBeUndefined();
     expect(linuxCommand?.environment?.DYLD_INSERT_LIBRARIES).toBeUndefined();
     expect(linuxCommand?.environment?.SECRET_TOKEN).toBeUndefined();
+    expect(linuxCommand?.environment?.TRACEPARENT).toBeUndefined();
 
     const windowsCommands: HostApprovalCommandRequest[] = [];
     await expect(requestNativeApprovalDialog('Confirm decision', {
@@ -116,5 +118,38 @@ describe('trusted host approval presentation helper', () => {
       expect(command.environment?.PATH).toBe('C:\\Windows\\System32;C:\\Windows');
       expect(command.environment?.LD_PRELOAD).toBeUndefined();
     }
+  });
+
+  it('forwards a bounded trace id to dialog children as traceparent and ignores malformed ids (#136)', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const commands: HostApprovalCommandRequest[] = [];
+    const runCommand = async (command: HostApprovalCommandRequest): Promise<{ status: 'approved' }> => {
+      commands.push(command);
+      return { status: 'approved' };
+    };
+    await expect(requestNativeApprovalDialog('Confirm decision', {
+      platform: 'linux',
+      environment: { DISPLAY: ':0', TRACEPARENT: '00-ambient-bad' },
+      traceId,
+      runCommand,
+    })).resolves.toBe('approved');
+    await expect(requestNativeApprovalDialog('Confirm decision', {
+      platform: 'win32',
+      environment: { TRACEPARENT: '00-ambient-bad' },
+      traceId,
+      runCommand,
+    })).resolves.toBe('approved');
+    for (const command of commands) {
+      expect(command.environment?.TRACEPARENT).toMatch(/^00-4bf92f3577b34da6a3ce929d0e0e4736-[0-9a-f]{16}-01$/);
+    }
+
+    commands.length = 0;
+    await expect(requestNativeApprovalDialog('Confirm decision', {
+      platform: 'linux',
+      environment: { DISPLAY: ':0', TRACEPARENT: '00-ambient-bad' },
+      traceId: 'not-a-trace-id',
+      runCommand,
+    })).resolves.toBe('approved');
+    expect(commands[0]?.environment?.TRACEPARENT).toBeUndefined();
   });
 });

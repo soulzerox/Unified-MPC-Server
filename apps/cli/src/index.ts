@@ -1641,6 +1641,7 @@ Commands:
         requestId: parsedReply.requestId,
         decision: parsedReply.decision,
         presentation: pending.presentation,
+        ...(pending.traceId === undefined ? {} : { traceId: pending.traceId }),
       });
       if (!confirmation.ok) {
         writeError(confirmation.error.message);

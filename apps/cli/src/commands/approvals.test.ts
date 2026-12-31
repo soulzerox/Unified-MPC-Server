@@ -399,7 +399,8 @@ describe('approvals command against the real ledger', () => {
   it('lists a pending request and then records the decision typed back through the CLI', async () => {
     const { database, service } = await openLedger();
     try {
-      const created = await service.requestApproval(createInput(Date.now()));
+      const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+      const created = await service.requestApproval(createInput(Date.now(), { traceId }));
       expect(created).not.toBeNull();
       expect(await service.listPendingRequests({ workspaceId: WORKSPACE, now: Date.now() })).toMatchObject({
         ok: true,
@@ -435,6 +436,7 @@ describe('approvals command against the real ledger', () => {
         reply: 'Approve ap-cli-1',
         requestId: 'ap-cli-1',
         decision: 'approve',
+        traceId,
       });
       expect(confirmations[0]?.presentation).toContain('Deletes dist/a.js inside the workspace.');
 
@@ -1199,14 +1201,17 @@ describe('approval broker operator secret prompt', () => {
 
   it('tries the fixed prompt helpers with a sanitized environment and the formatted message', async () => {
     const commands: ApprovalBrokerOperatorSecretCommandRequest[] = [];
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     await expect(requestBrokerOperatorSecretWithOperatingSystemDialog(input, {
       platform: 'linux',
+      traceId,
       environment: {
         WAYLAND_DISPLAY: 'wayland-0',
         PATH: '/tmp/untrusted',
         LD_PRELOAD: '/tmp/evil.so',
         DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
         SECRET_TOKEN: 'not-for-the-helper',
+        TRACEPARENT: '00-ambient-bad',
       },
       runCommand: async (command) => {
         commands.push(command);
@@ -1220,11 +1225,14 @@ describe('approval broker operator secret prompt', () => {
     expect(first.args).toContain(`--title=Unified MPC approval operator secret`);
     expect(first.args).toContain(`--text=${formatApprovalBrokerOperatorSecretPromptMessage(input)}`);
     expect(first.args).toContain('--width=480');
-    expect(first.environment).toEqual({
+    expect(first.environment).toMatchObject({
       WAYLAND_DISPLAY: 'wayland-0',
       DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
       PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
     });
+    expect(first.environment.TRACEPARENT).toMatch(/^00-4bf92f3577b34da6a3ce929d0e0e4736-[0-9a-f]{16}-01$/);
+    expect(first.environment.LD_PRELOAD).toBeUndefined();
+    expect(first.environment.SECRET_TOKEN).toBeUndefined();
     expect(first.timeoutMs).toBe(5 * 60_000);
   });
 

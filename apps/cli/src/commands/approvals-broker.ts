@@ -220,6 +220,8 @@ export interface ApprovalBrokerDecisionPreview {
   readonly actionFingerprint: string;
   /** Structured presentation fields rendered by the broker from the stored record; no frozen action, fingerprint or scope. */
   readonly presentationRequest: ApprovalPresentationRequest;
+  /** Bounded creation trace id carried to broker-owned operator surfaces (#136). */
+  readonly traceId?: string;
 }
 
 /**
@@ -234,8 +236,13 @@ export interface ApprovalBrokerDecisionDialogInput {
 }
 
 export type ApprovalBrokerDecisionDialogResult = ApprovalPresentationIntent;
+export interface ApprovalBrokerDecisionDialogOptions {
+  /** Bounded creation trace id for native dialog correlation (#136). */
+  readonly traceId?: string;
+}
 export type ApprovalBrokerDecisionDialog = (
   input: ApprovalBrokerDecisionDialogInput,
+  options?: ApprovalBrokerDecisionDialogOptions,
 ) => Promise<ApprovalBrokerDecisionDialogResult>;
 
 export interface ApprovalBrokerOperatorSecretPromptInput {
@@ -245,9 +252,15 @@ export interface ApprovalBrokerOperatorSecretPromptInput {
   readonly decision: 'approve' | 'deny';
 }
 
+export interface ApprovalBrokerOperatorSecretPromptOptions {
+  /** Bounded creation trace id for native prompt correlation (#136). */
+  readonly traceId?: string;
+}
+
 /** Returns the operator secret typed at the broker-owned prompt, or `null` when unavailable/cancelled. */
 export type ApprovalBrokerOperatorSecretPrompt = (
   input: ApprovalBrokerOperatorSecretPromptInput,
+  options?: ApprovalBrokerOperatorSecretPromptOptions,
 ) => Promise<string | null>;
 
 const unavailableDecisionDialog: ApprovalBrokerDecisionDialog = async (input) => ({
@@ -569,6 +582,7 @@ export function createApprovalBrokerService(options: ApprovalBrokerServiceAdapte
           workspaceId: described.description.workspaceId,
           actionFingerprint: described.description.actionFingerprint,
           presentationRequest: described.description.presentationRequest,
+          ...(described.description.traceId === undefined ? {} : { traceId: described.description.traceId }),
         },
       };
     },
@@ -808,6 +822,9 @@ async function handleRequest(
       // the operator or reveal anything through the credential dialog.
       const credential = parseApprovalOperatorCredential(service.operatorCredential());
       if (credential === null) return { ok: false, reason: 'credential-missing' };
+      const traceOptions = inspected.preview.traceId === undefined
+        ? {}
+        : { traceId: inspected.preview.traceId };
       let secret: string | null;
       try {
         secret = await operatorSecretPrompt({
@@ -815,7 +832,7 @@ async function handleRequest(
           approvalId: inspected.preview.approvalId,
           actionFingerprint: inspected.preview.actionFingerprint,
           decision: request.decision,
-        });
+        }, traceOptions);
       } catch {
         secret = null;
       }
@@ -828,7 +845,7 @@ async function handleRequest(
         outcome = await decisionDialog({
           request: inspected.preview.presentationRequest,
           choices: [request.decision],
-        });
+        }, traceOptions);
       } catch {
         outcome = null;
       }

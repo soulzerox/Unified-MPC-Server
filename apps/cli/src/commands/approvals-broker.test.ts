@@ -30,6 +30,7 @@ import {
   parseApprovalBrokerResponse,
   startApprovalBrokerServer,
   type ApprovalBrokerDecisionDialog,
+  type ApprovalBrokerOperatorSecretPrompt,
   type ApprovalBrokerService,
 } from './approvals-broker.js';
 import { isUidInGroup, loadPeerCredentialReader, resetPeerCredentialReaderCacheForTests } from './peercred.js';
@@ -431,6 +432,42 @@ describe('parseApprovalBrokerRequest', () => {
   });
 });
 
+describe('createApprovalBrokerService', () => {
+  it('carries a stored request trace id into decision previews (#136)', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const broker = createApprovalBrokerService({
+      getApprovalService: () => ({
+        describeApprovalDecision: async () => ({
+          ok: true,
+          description: {
+            requestId: 'ap-1',
+            workspaceId: 'ws-1',
+            actionFingerprint: FINGERPRINT,
+            presentation: 'Deletes dist/a.js.',
+            presentationRequest: presentationRequestFor('ap-1'),
+            traceId,
+          },
+        }),
+      }) as unknown as ApprovalRequestService,
+      operatorCredential: () => enrolledCredential(),
+    });
+    await expect(broker.inspectDecision({
+      approvalId: 'ap-1',
+      actionFingerprint: FINGERPRINT,
+      now: 1_000,
+    })).resolves.toEqual({
+      ok: true,
+      preview: {
+        approvalId: 'ap-1',
+        workspaceId: 'ws-1',
+        actionFingerprint: FINGERPRINT,
+        presentationRequest: presentationRequestFor('ap-1'),
+        traceId,
+      },
+    });
+  });
+});
+
 describe('buildBrokerApprovalSummaries', () => {
   it('names concrete tool, action and target facts when the record carries them', () => {
     const summaries = buildBrokerApprovalSummaries({
@@ -690,6 +727,7 @@ describe('answerApprovalBrokerLine', () => {
   });
 
   it('shows broker-owned presentation and writes only the exact confirmed id and fingerprint', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const { service, log } = stubService({
       inspectDecision: async (input) => {
         log.inspected.push(input);
@@ -700,18 +738,23 @@ describe('answerApprovalBrokerLine', () => {
             workspaceId: 'ws-stored',
             actionFingerprint: FINGERPRINT,
             presentationRequest: presentationRequestFor('ap-1'),
+            traceId,
           },
         };
       },
     });
     const dialogs: unknown[] = [];
-    const dialog: ApprovalBrokerDecisionDialog = async (input) => {
+    const dialogOptions: unknown[] = [];
+    const dialog: ApprovalBrokerDecisionDialog = async (input, options) => {
       dialogs.push(input);
+      dialogOptions.push(options);
       return { requestId: input.request.requestId, intent: 'deny' };
     };
     const prompts: unknown[] = [];
-    const secretPrompt = async (input: unknown): Promise<string> => {
+    const promptOptions: unknown[] = [];
+    const secretPrompt: ApprovalBrokerOperatorSecretPrompt = async (input, options) => {
       prompts.push(input);
+      promptOptions.push(options);
       return OPERATOR_SECRET;
     };
     await expect(answerApprovalBrokerLine(JSON.stringify({
@@ -736,6 +779,8 @@ describe('answerApprovalBrokerLine', () => {
       request: presentationRequestFor('ap-1'),
       choices: ['deny'],
     }]);
+    expect(promptOptions).toEqual([{ traceId }]);
+    expect(dialogOptions).toEqual([{ traceId }]);
     expect(log.recorded).toEqual([{
       approvalId: 'ap-1',
       actionFingerprint: FINGERPRINT,

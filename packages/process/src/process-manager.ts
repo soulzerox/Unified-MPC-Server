@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
-import { appError, err, isTraceId, ok, type Result } from '@unified-mpc/domain';
+import { appError, createTraceSpanId, err, formatTraceparent, isTraceId, ok, type Result } from '@unified-mpc/domain';
 import { PathExecutableResolver, type ExecutableResolver } from './executable-resolver.js';
 import { LogRingBuffer } from './ring-buffer.js';
 import { createProcessTreeTerminator, type ProcessTreeTerminator } from './process-tree.js';
@@ -120,9 +120,14 @@ export class ProcessManager {
     if (!invocation.ok) return invocation;
     if (isAborted(signal)) return cancelledStart();
     const processId = randomUUID();
+    const traceparent = spec.traceId === undefined ? undefined : formatTraceparent(spec.traceId, createTraceSpanId());
     const child = spawn(invocation.value.executable, [...invocation.value.args], {
       cwd: spec.cwd,
-      env: { ...createSafeEnvironment(process.env), ...(spec.env ?? {}) },
+      env: {
+        ...createSafeEnvironment(process.env),
+        ...(spec.env ?? {}),
+        ...(traceparent === undefined ? {} : { TRACEPARENT: traceparent }),
+      },
       shell: false,
       detached: process.platform !== 'win32',
       windowsHide: true,

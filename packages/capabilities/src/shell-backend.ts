@@ -1331,20 +1331,28 @@ function isWithin(root: string, candidate: string): boolean {
 }
 
 function createSafeEnvironment(source: NodeJS.ProcessEnv, unrestricted: boolean): NodeJS.ProcessEnv {
-  if (unrestricted) return { ...source };
-  const allowed = new Set([
-    'PATH', 'PATHEXT', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'HOME',
-    'LANG', 'LC_ALL', 'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'ComSpec',
-    // POSIX desktop-session handles are not credentials. Preserve them so a
-    // scoped child can use the user's X11/Wayland/DBus/PipeWire session.
-    'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XDG_SESSION_TYPE', 'DBUS_SESSION_BUS_ADDRESS',
-    'XDG_CURRENT_DESKTOP', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'PULSE_SERVER', 'PIPEWIRE_REMOTE', 'AT_SPI_BUS_ADDRESS',
-    'GDK_BACKEND', 'QT_QPA_PLATFORM',
-  ].map((key) => process.platform === 'win32' ? key.toLowerCase() : key));
-  return Object.fromEntries(Object.entries(source).filter(([key, entry]) => {
-    const normalizedKey = process.platform === 'win32' ? key.toLowerCase() : key;
-    return entry !== undefined && allowed.has(normalizedKey);
-  }));
+  let environment: NodeJS.ProcessEnv;
+  if (unrestricted) {
+    environment = { ...source };
+  } else {
+    const allowed = new Set([
+      'PATH', 'PATHEXT', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'HOME',
+      'LANG', 'LC_ALL', 'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'ComSpec',
+      // POSIX desktop-session handles are not credentials. Preserve them so a
+      // scoped child can use the user's X11/Wayland/DBus/PipeWire session.
+      'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XDG_SESSION_TYPE', 'DBUS_SESSION_BUS_ADDRESS',
+      'XDG_CURRENT_DESKTOP', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'PULSE_SERVER', 'PIPEWIRE_REMOTE', 'AT_SPI_BUS_ADDRESS',
+      'GDK_BACKEND', 'QT_QPA_PLATFORM',
+    ].map((key) => process.platform === 'win32' ? key.toLowerCase() : key));
+    environment = Object.fromEntries(Object.entries(source).filter(([key, entry]) => {
+      const normalizedKey = process.platform === 'win32' ? key.toLowerCase() : key;
+      return entry !== undefined && allowed.has(normalizedKey);
+    }));
+  }
+  for (const key of Object.keys(environment)) {
+    if (key.toUpperCase() === 'TRACEPARENT') delete environment[key];
+  }
+  return environment;
 }
 
 function redactText(value: string): string {

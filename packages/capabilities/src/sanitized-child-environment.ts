@@ -19,5 +19,5 @@ export function isCredentialEnvironmentKey(key: string): boolean {
 }
 
 export function sanitizedChildEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(base).filter(([key]) => !isCredentialEnvironmentKey(key)));
+  return Object.fromEntries(Object.entries(base).filter(([key]) => !isCredentialEnvironmentKey(key) && key.toUpperCase() !== 'TRACEPARENT'));
 }

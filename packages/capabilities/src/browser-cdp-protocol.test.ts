@@ -43,7 +43,7 @@ describe('NodeBrowserCdpProtocol readiness', () => {
   });
 
 
-  it('exports a bounded W3C TRACEPARENT into managed browser launch spawns', async (): Promise<void> => {
+  it('exports only a bounded W3C TRACEPARENT into managed browser launch spawns and strips ambient variants', async (): Promise<void> => {
     let fetchCount = 0;
     vi.stubGlobal('fetch', vi.fn(async (): Promise<Response> => new Response('{}', { status: fetchCount++ % 2 === 0 ? 503 : 200 })));
     const spawnOptions: SpawnOptions[] = [];
@@ -57,14 +57,29 @@ describe('NodeBrowserCdpProtocol readiness', () => {
       },
     });
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
-    await expect(browser.launch(undefined, undefined, traceId)).resolves.toMatchObject({ ok: true, value: { ready: true, launched: true } });
-    await expect(browser.launch(undefined, undefined, 'not-a-trace-id')).resolves.toMatchObject({ ok: true, value: { launched: true } });
-    await expect(browser.launch(undefined)).resolves.toMatchObject({ ok: true, value: { launched: true } });
+    const previousUpper = process.env.TRACEPARENT;
+    const previousLower = process.env.traceparent;
+    process.env.TRACEPARENT = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    process.env.traceparent = 'lowercase-ambient';
+    try {
+      await expect(browser.launch(undefined, undefined, traceId)).resolves.toMatchObject({ ok: true, value: { ready: true, launched: true } });
+      await expect(browser.launch(undefined, undefined, 'not-a-trace-id')).resolves.toMatchObject({ ok: true, value: { launched: true } });
+      await expect(browser.launch(undefined)).resolves.toMatchObject({ ok: true, value: { launched: true } });
+    } finally {
+      if (previousUpper === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousUpper;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
+    }
 
+    const traceEntries = (options: SpawnOptions | undefined): Array<[string, string | undefined]> =>
+      Object.entries(options?.env ?? {}).filter(([key]) => key.toUpperCase() === 'TRACEPARENT');
     expect(spawnOptions).toHaveLength(3);
-    expect(spawnOptions[0]?.env).toMatchObject({ TRACEPARENT: expect.stringMatching(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`)) });
-    expect(spawnOptions[1]?.env).toBeUndefined();
-    expect(spawnOptions[2]?.env).toBeUndefined();
+    expect(traceEntries(spawnOptions[0])).toHaveLength(1);
+    expect(traceEntries(spawnOptions[0])[0]?.[0]).toBe('TRACEPARENT');
+    expect(traceEntries(spawnOptions[0])[0]?.[1]).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`));
+    expect(traceEntries(spawnOptions[1])).toEqual([]);
+    expect(traceEntries(spawnOptions[2])).toEqual([]);
   });
 
   it('reports a ready local CDP endpoint separately from installation state', async (): Promise<void> => {

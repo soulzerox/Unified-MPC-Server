@@ -3,7 +3,7 @@ import { isCredentialEnvironmentKey, sanitizedChildEnvironment } from './sanitiz
 import { sanitizedNativeHostEnvironment } from './native-host-protocol.js';
 
 describe('sanitizedChildEnvironment', () => {
-  it('removes credential-looking variables while preserving desktop session handles', () => {
+  it('removes credential-looking and ambient traceparent variables while preserving desktop session handles', () => {
     const result = sanitizedChildEnvironment({
       CONTROL_PLANE_API_KEY: 'secret',
       OPENAI_TOKEN: 'secret',
@@ -13,6 +13,8 @@ describe('sanitizedChildEnvironment', () => {
       AWS_ACCESS_KEY: 'secret',
       SSH_PRIVATE_KEY: 'secret',
       TLS_PRIVATE_KEY: 'secret',
+      TRACEPARENT: '00-ambient-01',
+      traceparent: 'lowercase-ambient',
       DISPLAY: ':99',
       WAYLAND_DISPLAY: 'wayland-0',
       DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
@@ -71,6 +73,8 @@ describe('isCredentialEnvironmentKey', () => {
       AWS_ACCESS_KEY_ID: 'secret',
       SSH_PRIVATE_KEY: 'secret',
       api_key: 'secret',
+      TRACEPARENT: '00-ambient-01',
+      traceparent: 'lowercase-ambient',
     };
 
     expect(sanitizedNativeHostEnvironment(base)).toEqual(sanitizedChildEnvironment(base));

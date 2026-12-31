@@ -121,13 +121,17 @@ export class ProcessManager {
     if (isAborted(signal)) return cancelledStart();
     const processId = randomUUID();
     const traceparent = spec.traceId === undefined ? undefined : formatTraceparent(spec.traceId, createTraceSpanId());
+    const env: NodeJS.ProcessEnv = {
+      ...createSafeEnvironment(process.env),
+      ...(spec.env ?? {}),
+    };
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+    }
+    if (traceparent !== undefined) env.TRACEPARENT = traceparent;
     const child = spawn(invocation.value.executable, [...invocation.value.args], {
       cwd: spec.cwd,
-      env: {
-        ...createSafeEnvironment(process.env),
-        ...(spec.env ?? {}),
-        ...(traceparent === undefined ? {} : { TRACEPARENT: traceparent }),
-      },
+      env,
       shell: false,
       detached: process.platform !== 'win32',
       windowsHide: true,

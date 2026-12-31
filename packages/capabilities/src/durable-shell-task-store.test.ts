@@ -1600,6 +1600,80 @@ describe('durable shell task parking (#145)', () => {
     });
   });
 
+  it('strips ambient traceparent variants from Windows probe and taskkill spawns (#136)', async () => {
+    if (process.platform === 'win32') return;
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-durable-win32-traceparent-'));
+    temporaryRoots.push(root);
+    const tasksRoot = path.join(root, '.tasks');
+    const store = new DurableShellTaskStore(tasksRoot, { platform: 'win32' });
+    const fakeBin = path.join(root, 'bin');
+    await mkdir(fakeBin, { recursive: true });
+    const capture = path.join(root, 'traceparent.log');
+    const taskkillLog = path.join(root, 'taskkill.log');
+    const identity = '2026-11-22T00:00:00.000Z';
+    await writeFile(
+      path.join(fakeBin, 'powershell'),
+      `#!/bin/sh\nenv | grep -i '^traceparent=' >> ${JSON.stringify(capture)} || true\necho "${identity}"\n`,
+      { mode: 0o755 },
+    );
+    await writeFile(
+      path.join(fakeBin, 'taskkill'),
+      `#!/bin/sh\nenv | grep -i '^traceparent=' >> ${JSON.stringify(capture)} || true\necho "$2" >> ${JSON.stringify(taskkillLog)}\nkill -9 "$2" 2>/dev/null\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    const worker = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { detached: true, stdio: 'ignore' });
+    worker.unref();
+    const failedWorker = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { detached: true, stdio: 'ignore' });
+    failedWorker.unref();
+    const workerStartedAt = await readProcessStartedAt(worker.pid);
+    const failedWorkerStartedAt = await readProcessStartedAt(failedWorker.pid);
+    const realPath = process.env.PATH;
+    const previousUpper = process.env.TRACEPARENT;
+    const previousLower = process.env.traceparent;
+    process.env.PATH = `${fakeBin}${path.delimiter}${realPath ?? ''}`;
+    process.env.TRACEPARENT = 'ambient-upper';
+    process.env.traceparent = 'ambient-lower';
+    try {
+      const taskId = 'win32-traceparent';
+      await mkdir(path.join(tasksRoot, taskId), { recursive: true });
+      await writeFile(path.join(tasksRoot, taskId, 'task.json'), JSON.stringify({
+        version: 1,
+        task_id: taskId,
+        state: 'failed',
+        started_at: new Date(Date.now() - 1_000).toISOString(),
+        finished_at: new Date(Date.now() - 500).toISOString(),
+        include_stdout: false,
+        include_stderr: false,
+        max_output_bytes: 1024,
+        deadline_at: new Date(Date.now() + 60_000).toISOString(),
+        error: 'Durable task could not start: publish failed; the worker it forked could not be stopped and may still be running',
+        worker_pid: worker.pid,
+        worker_started_at: identity,
+      }), 'utf8');
+
+      await expect(store.cancel(taskId)).resolves.toMatchObject({
+        ok: true,
+        value: { state: 'failed' },
+      });
+      expect(await stopFailedStartOf(store)(failedWorker.pid as number, path.join(tasksRoot, 'failed-start'))).toBe(true);
+
+      expect((await readFile(taskkillLog, 'utf8')).trim().split('\n')).toEqual([
+        String(worker.pid),
+        String(failedWorker.pid),
+      ]);
+      const captured = existsSync(capture) ? await readFile(capture, 'utf8') : '';
+      expect(captured).not.toMatch(/traceparent=/i);
+    } finally {
+      process.env.PATH = realPath;
+      if (previousUpper === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousUpper;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
+      await killFixture(worker.pid, workerStartedAt);
+      await killFixture(failedWorker.pid, failedWorkerStartedAt);
+    }
+  });
+
   it('cancels a waiting task without a process and refuses to start it later', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-durable-park-'));
     temporaryRoots.push(root);
@@ -1848,6 +1922,93 @@ describe('durable worker identity capture (#876)', () => {
       }
       harness.kill('SIGKILL');
       await harnessExited;
+    }
+  }, 30_000);
+
+  it('strips traceparent from worker Windows probe and taskkill spawns (#136)', async () => {
+    if (process.platform === 'win32') return;
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-durable-worker-traceparent-'));
+    temporaryRoots.push(root);
+    const identity = '2026-11-22T00:00:00.000Z';
+    const fakeBin = path.join(root, 'bin');
+    await mkdir(fakeBin, { recursive: true });
+    const capture = path.join(root, 'traceparent.log');
+    const taskkillLog = path.join(root, 'taskkill.log');
+    await writeFile(
+      path.join(fakeBin, 'powershell'),
+      `#!/bin/sh\nenv | grep -i '^traceparent=' >> ${JSON.stringify(capture)} || true\necho "${identity}"\n`,
+      { mode: 0o755 },
+    );
+    await writeFile(
+      path.join(fakeBin, 'taskkill'),
+      `#!/bin/sh\nenv | grep -i '^traceparent=' >> ${JSON.stringify(capture)} || true\necho "$2" >> ${JSON.stringify(taskkillLog)}\nkill -9 "$2" 2>/dev/null\nexit 0\n`,
+      { mode: 0o755 },
+    );
+
+    const workerPath = path.join(root, 'worker.mjs');
+    await writeFile(workerPath, DURABLE_WORKER_SOURCE, 'utf8');
+    const harnessPath = path.join(root, 'harness.mjs');
+    await writeFile(harnessPath, [
+      "Object.defineProperty(process, 'platform', { value: 'win32' });",
+      'await import(process.env.DURABLE_WORKER_PATH);',
+      '',
+    ].join('\n'), 'utf8');
+
+    const metadataPath = path.join(root, 'task.json');
+    await writeFile(metadataPath, JSON.stringify({
+      version: 1,
+      task_id: 'worker-traceparent',
+      state: 'running',
+      started_at: new Date(Date.now() - 1_000).toISOString(),
+      include_stdout: false,
+      include_stderr: false,
+      max_output_bytes: 1024,
+      deadline_at: new Date(Date.now() + 60_000).toISOString(),
+    }), 'utf8');
+    const specPath = path.join(root, 'spec.json');
+    await writeFile(specPath, JSON.stringify({
+      metadataPath,
+      stdoutPath: path.join(root, 'stdout.log'),
+      stderrPath: path.join(root, 'stderr.log'),
+      maxOutputBytes: 1024,
+      executable: process.execPath,
+      arguments: ['-e', 'setTimeout(() => {}, 60000)'],
+      cwd: root,
+      timeoutMs: 400,
+    }), 'utf8');
+
+    const previousUpper = process.env.TRACEPARENT;
+    const previousLower = process.env.traceparent;
+    process.env.TRACEPARENT = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    process.env.traceparent = 'ambient-lower';
+    let childPid: number | undefined;
+    try {
+      const harness = spawn(process.execPath, [harnessPath, specPath], {
+        cwd: root,
+        stdio: 'ignore',
+        env: { ...process.env, PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`, DURABLE_WORKER_PATH: workerPath },
+      });
+      const harnessExited = new Promise<void>((resolve) => harness.once('exit', () => resolve()));
+      await harnessExited;
+      const metadata = JSON.parse(await readFile(metadataPath, 'utf8')) as { child_pid?: number; child_started_at?: string; state?: string };
+      childPid = metadata.child_pid;
+      expect(metadata.state).toBe('timed_out');
+      expect(metadata.child_started_at).toBe(identity);
+      expect((await readFile(taskkillLog, 'utf8')).trim()).toBe(String(childPid));
+      const captured = existsSync(capture) ? await readFile(capture, 'utf8') : '';
+      expect(captured).not.toMatch(/traceparent=/i);
+    } finally {
+      if (previousUpper === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousUpper;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
+      if (childPid !== undefined) {
+        try {
+          process.kill(childPid, 'SIGKILL');
+        } catch {
+          // Gone already.
+        }
+      }
     }
   }, 30_000);
 });

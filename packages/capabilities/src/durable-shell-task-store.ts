@@ -358,7 +358,7 @@ export class DurableShellTaskStore {
   private async stopFailedStart(workerPid: number, taskDirectory: string): Promise<boolean> {
     if (this.platform === 'win32') {
       const exitCode = await new Promise<number | null>((resolve) => {
-        const killer = spawn('taskkill', ['/PID', String(workerPid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
+        const killer = spawn('taskkill', ['/PID', String(workerPid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore', env: probeSpawnEnvironment() });
         killer.once('error', () => resolve(null));
         killer.once('close', resolve);
       });
@@ -372,7 +372,7 @@ export class DurableShellTaskStore {
       // Walk its tree the same way the worker's was walked, then check it again
       // rather than reporting a gap the caller would read as a clean stop.
       const childExitCode = await new Promise<number | null>((resolve) => {
-        const killer = spawn('taskkill', ['/PID', String(childPid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
+        const killer = spawn('taskkill', ['/PID', String(childPid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore', env: probeSpawnEnvironment() });
         killer.once('error', () => resolve(null));
         killer.once('close', resolve);
       });
@@ -1082,6 +1082,15 @@ type PortableProcessProbe =
   | { readonly state: 'gone' }
   | { readonly state: 'unverifiable'; readonly reason: string };
 
+/** Host probe/kill children never inherit ambient trace context (#136). */
+function probeSpawnEnvironment(): NodeJS.ProcessEnv {
+  const environment: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(environment)) {
+    if (key.toUpperCase() === 'TRACEPARENT') delete environment[key];
+  }
+  return environment;
+}
+
 async function probeProcessIdentity(pid: number, platform: NodeJS.Platform = process.platform): Promise<PortableProcessProbe> {
   if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 2_147_483_647) return { state: 'unverifiable', reason: 'invalid_pid' };
   if (platform === 'win32') return await probeWindowsProcessIdentity(pid);
@@ -1131,6 +1140,7 @@ async function probeWindowsProcessIdentity(pid: number): Promise<PortableProcess
         timeout: 3_500,
         maxBuffer: 16 * 1024,
         windowsHide: true,
+        env: probeSpawnEnvironment(),
       });
       return parseWindowsProcessProbe(stdout);
     } catch (error: unknown) {
@@ -1264,7 +1274,7 @@ async function stopProcessTree(
   }
   if (platform === 'win32') {
     const exitCode = await new Promise<number | null>((resolve) => {
-      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
+      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore', env: probeSpawnEnvironment() });
       killer.once('error', () => resolve(null));
       killer.once('close', resolve);
     });
@@ -1394,6 +1404,14 @@ function processRunning(pid) {
   catch (error) { return error && error.code === 'EPERM'; }
 }
 
+function probeSpawnEnvironment() {
+  const environment = { ...process.env };
+  for (const key of Object.keys(environment)) {
+    if (key.toUpperCase() === 'TRACEPARENT') delete environment[key];
+  }
+  return environment;
+}
+
 async function processStartedAt(pid) {
   // A launch that loses the race with a cold PowerShell start would record no identity
   // at all, and nothing re-probes, so the task could never prove a later stop. One
@@ -1412,7 +1430,7 @@ async function readProcessStartedAt(pid) {
   const result = process.platform === 'win32'
     ? await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
       '$p = Get-Process -Id ' + String(pid) + ' -ErrorAction SilentlyContinue; if ($null -eq $p) { \'missing\' } else { $p.StartTime.ToUniversalTime().ToString(\'o\') }',
-    ], { encoding: 'utf8', timeout: 1750, maxBuffer: 16384, windowsHide: true })
+    ], { encoding: 'utf8', timeout: 1750, maxBuffer: 16384, windowsHide: true, env: probeSpawnEnvironment() })
     : await execFileAsync('ps', ['-p', String(pid), '-o', 'lstart='], {
       encoding: 'utf8',
       timeout: 1750,
@@ -1430,7 +1448,7 @@ async function stopTree(pid) {
   if (!metadata.child_started_at || await processStartedAt(pid) !== metadata.child_started_at) return false;
   if (process.platform === 'win32') {
     const code = await new Promise((resolve) => {
-      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
+      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore', env: probeSpawnEnvironment() });
       killer.once('error', () => resolve(null));
       killer.once('close', resolve);
     });

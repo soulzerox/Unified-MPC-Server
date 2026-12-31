@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createTraceSpanId, formatTraceparent, isTraceId } from '@unified-mpc/domain';
 import type { GuardedMergeDispatchPort } from '@unified-mpc/application';
-import type { ExtensionsService } from '@unified-mpc/extensions';
+import type { ExtensionsService, McpTraceMetadata } from '@unified-mpc/extensions';
 
 const execFileAsync = promisify(execFile);
 
@@ -126,14 +126,17 @@ export function createGuardedMergeDispatchPort(
         return;
       }
 
-      const described = await extensions.describeMcpServer({ server });
+      const trace = mcpTraceMetadata(request.traceId);
+      const described = trace === undefined
+        ? await extensions.describeMcpServer({ server })
+        : await extensions.describeMcpServer({ server }, undefined, trace);
       if (!described.ok) throw new Error(described.error.message);
       if (!described.value.tools.some((tool) => tool.name === MERGE_TOOL)) {
         throw new Error(`Guarded merge provider '${server}' does not expose ${MERGE_TOOL}`);
       }
 
       const { owner, repo } = repositoryCoordinates(request.subject.repository);
-      const result = await extensions.callMcpTool({
+      const call = {
         server,
         tool: MERGE_TOOL,
         arguments: {
@@ -145,10 +148,19 @@ export function createGuardedMergeDispatchPort(
         },
         descriptorFingerprint: described.value.provenance.descriptorFingerprint,
         catalogFingerprint: described.value.provenance.catalogFingerprint,
-      });
+      };
+      const result = trace === undefined
+        ? await extensions.callMcpTool(call)
+        : await extensions.callMcpTool(call, undefined, undefined, trace);
       if (!result.ok) throw new Error(result.error.message);
     },
   };
+}
+
+function mcpTraceMetadata(traceId: string | undefined): McpTraceMetadata | undefined {
+  return isTraceId(traceId)
+    ? { traceparent: formatTraceparent(traceId, createTraceSpanId()) }
+    : undefined;
 }
 
 async function runGitHubCli(args: readonly string[], traceId?: string): Promise<string> {

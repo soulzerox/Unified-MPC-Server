@@ -3,6 +3,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { appError, err, ok } from '@unified-mpc/domain';
+import type { McpTraceMetadata } from '@unified-mpc/extensions';
 import {
   BUILTIN_GUARDED_MERGE_PROVIDER,
   createBuiltinGuardedMergeDispatchPort,
@@ -353,5 +354,57 @@ describe('guarded merge provider selection', () => {
       descriptorFingerprint: 'a'.repeat(64),
       catalogFingerprint: 'b'.repeat(64),
     }));
+  });
+
+  it('forwards bounded trace metadata to child provider describe and merge calls (#136)', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const describeMcpServer = vi.fn(async (
+      _input: { readonly server: string },
+      _signal?: AbortSignal,
+      _trace?: McpTraceMetadata,
+    ) => description());
+    const callMcpTool = vi.fn(async (
+      _input: unknown,
+      _signal?: AbortSignal,
+      _budget?: unknown,
+      _trace?: McpTraceMetadata,
+    ) => ok({ merged: true }));
+    const port = createGuardedMergeDispatchPort({
+      describeMcpServer,
+      callMcpTool,
+    }, () => 'github');
+
+    await expect(port.dispatchMerge({
+      receiptRef: 'receipt-278',
+      subject,
+      mergeMethod: 'merge',
+      traceId,
+    })).resolves.toBeUndefined();
+
+    const describeTrace = describeMcpServer.mock.calls[0]?.[2];
+    const callTrace = callMcpTool.mock.calls[0]?.[3];
+    expect(describeTrace).toEqual({
+      traceparent: expect.stringMatching(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`)),
+    });
+    expect(callTrace).toEqual(describeTrace);
+  });
+
+  it('omits child provider trace metadata when the caller trace id is invalid (#136)', async () => {
+    const describeMcpServer = vi.fn(async () => description());
+    const callMcpTool = vi.fn(async () => ok({ merged: true }));
+    const port = createGuardedMergeDispatchPort({
+      describeMcpServer,
+      callMcpTool,
+    }, () => 'github');
+
+    await expect(port.dispatchMerge({
+      receiptRef: 'receipt-278',
+      subject,
+      mergeMethod: 'merge',
+      traceId: 'not-a-trace-id',
+    })).resolves.toBeUndefined();
+
+    expect(describeMcpServer).toHaveBeenCalledWith({ server: 'github' });
+    expect(callMcpTool).toHaveBeenCalledWith(expect.objectContaining({ server: 'github' }));
   });
 });

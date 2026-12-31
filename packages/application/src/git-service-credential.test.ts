@@ -182,6 +182,49 @@ const actor = { clientId: 'test', clientName: 'test' };
 const bindingRequest = { workspaceId: 'workspace-1', remote: 'origin', branch: 'goal/publish', expectedSha: HEAD };
 
 describe('GitService publish credentials', () => {
+  it('forwards invocation trace ids through publish preflight, approval, fingerprint, and publish', async () => {
+    const workspace = await createWorkspace();
+    const credentials = new FakeCredentialPort();
+    credentials.live.set('lease-1', material());
+    const observedTraceIds: Array<string | undefined> = [];
+    const fake = adapter({
+      async publishPreflight(_cwd: string, _remote: string, _branch: string, options: { readonly traceId?: string }): Promise<unknown> {
+        observedTraceIds.push(options.traceId);
+        return preflight();
+      },
+      async publishTargetFingerprint(_cwd: string, _remote: string, _signal?: AbortSignal, traceId?: string): Promise<unknown> {
+        observedTraceIds.push(traceId);
+        return { ok: true, value: FINGERPRINT };
+      },
+      async publish(_cwd: string, _request: unknown, options: { readonly traceId?: string }): Promise<unknown> {
+        observedTraceIds.push(options.traceId);
+        return { ok: true, value: { remote: 'origin', branch: 'goal/publish', sha: HEAD, targets: [`https://${HOST}`] } };
+      },
+    });
+    const ledger = new FakeApprovalLedger();
+    const service = new GitService(repository(workspace), undefined, fake.adapter, {
+      publishApprovals: ledger,
+      publishApprovalAuthority: ledger,
+      publishCredentials: credentials,
+      publishAudit: new RecordingAudit(),
+      now: (): number => NOW,
+    });
+    const traceId = '4'.repeat(32);
+
+    await service.publishPreflight(actor, {
+      workspaceId: workspace.id, remote: 'origin', branch: 'goal/publish', traceId,
+    });
+    const approved = await service.approvePublish(actor, {
+      workspaceId: workspace.id, remote: 'origin', branch: 'goal/publish', expectedSha: HEAD, userConfirmed: true, traceId,
+    });
+    if (!approved.ok) throw approved.error;
+    await service.publish(actor, {
+      workspaceId: workspace.id, remote: 'origin', branch: 'goal/publish', expectedSha: HEAD, approvalId: approved.value.approvalId, traceId,
+    });
+
+    expect(observedTraceIds).toEqual([traceId, traceId, traceId, traceId, traceId, traceId]);
+  });
+
   it('reports publish-credential-required when no lease backs a helper-blocked preflight', async () => {
     const workspace = await createWorkspace();
     const fake = adapter({

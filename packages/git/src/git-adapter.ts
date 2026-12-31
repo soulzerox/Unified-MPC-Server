@@ -202,6 +202,7 @@ export interface GitPublishCredentialSpawn {
 export interface GitPublishOptions {
   readonly signal?: AbortSignal | undefined;
   readonly credential?: GitPublishCredentialSpawn | undefined;
+  readonly traceId?: string | undefined;
 }
 
 /** Options for the pre-approval diagnostic read. */
@@ -209,11 +210,13 @@ export interface GitPublishPreflightOptions {
   readonly signal?: AbortSignal | undefined;
   /** The live lease the diagnostic `ls-remote` answers from, if one exists. */
   readonly credential?: GitPublishCredentialSpawn | undefined;
+  readonly traceId?: string | undefined;
 }
 
 /** The exact invocation a caller is about to spawn, plus its host authorization. */
 export interface GitPushSafetyOptions {
   readonly signal?: AbortSignal | undefined;
+  readonly traceId?: string | undefined;
   /** The complete argv, including the helper assignments when scoped. */
   readonly argv?: readonly string[] | undefined;
   /** Minted by this adapter for the spawn in progress; never a caller value. */
@@ -497,8 +500,12 @@ export class GitAdapter {
     remote: string,
     branchName: string,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<string | null>> {
-    return this.readRemoteBranchSha(cwd, remote, branchName, { signal });
+    return this.readRemoteBranchSha(cwd, remote, branchName, {
+      signal,
+      ...(traceId === undefined ? {} : { traceId }),
+    });
   }
 
   /**
@@ -510,16 +517,17 @@ export class GitAdapter {
     cwd: string,
     remote: string,
     branchName: string,
-    options: { readonly signal?: AbortSignal | undefined; readonly credential?: GitPublishCredentialSpawn | undefined; readonly spendNonce?: string | undefined },
+    options: { readonly signal?: AbortSignal | undefined; readonly credential?: GitPublishCredentialSpawn | undefined; readonly spendNonce?: string | undefined; readonly traceId?: string | undefined },
   ): Promise<Result<string | null>> {
     const signal = options.signal;
+    const traceId = options.traceId;
     if (!isValidRemoteName(remote)
       || branchName.length === 0 || branchName.length > 1024
       || branchName.includes('..') || branchName.includes('//') || branchName.endsWith('/')) {
       return err(appError('INVALID_INPUT', 'Git remote branch is invalid'));
     }
     const ref = `refs/heads/${branchName}`;
-    const validRef = await this.runner.run(['check-ref-format', ref], cwd, this.signalOptions(signal));
+    const validRef = await this.runner.run(['check-ref-format', ref], cwd, this.signalOptions(signal, traceId));
     if (validRef.exitCode !== 0) return err(appError('INVALID_INPUT', 'Git remote branch is invalid'));
 
     let scoped: CredentialScopedInvocation | undefined;
@@ -542,6 +550,7 @@ export class GitAdapter {
 
     const safety = await this.validatePushSafety(cwd, remote, {
       signal,
+      ...(traceId === undefined ? {} : { traceId }),
       ...(scoped === undefined ? {} : {
         argv: [...credentialHelperArgv(scoped.helperPath), 'ls-remote', '--heads', remote, ref],
         authorization: scoped.authorization,
@@ -549,7 +558,7 @@ export class GitAdapter {
     });
     if (!safety.ok) return safety;
 
-    return this.lsRemoteBranchSha(cwd, remote, branchName, scoped, signal);
+    return this.lsRemoteBranchSha(cwd, remote, branchName, scoped, signal, traceId);
   }
 
   /**
@@ -564,9 +573,10 @@ export class GitAdapter {
     branchName: string,
     scoped: CredentialScopedInvocation | undefined,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<string | null>> {
     const ref = `refs/heads/${branchName}`;
-    const pushUrls = await this.runner.run(['remote', 'get-url', '--push', '--all', remote], cwd, this.signalOptions(signal));
+    const pushUrls = await this.runner.run(['remote', 'get-url', '--push', '--all', remote], cwd, this.signalOptions(signal, traceId));
     const pushUrlError = this.mapError(pushUrls);
     if (pushUrlError !== null) return pushUrlError;
     const targets = pushUrls.stdout.split(/\r?\n/).map((value) => value.trim()).filter((value) => value.length > 0);
@@ -581,8 +591,8 @@ export class GitAdapter {
         ? ['ls-remote', '--heads', target, ref]
         : [...credentialHelperArgv(scoped.helperPath), 'ls-remote', '--heads', target, ref];
       const remoteBranch = await this.runner.run(argv, cwd, scoped === undefined
-        ? this.signalOptions(signal)
-        : { ...this.signalOptions(signal), ...scoped.runOptions });
+        ? this.signalOptions(signal, traceId)
+        : { ...this.signalOptions(signal, traceId), ...scoped.runOptions });
       const remoteError = this.mapError(remoteBranch);
       if (remoteError !== null) return remoteError;
       const lines = remoteBranch.stdout.split(/\r?\n/).map((value) => value.trim()).filter((value) => value.length > 0);
@@ -770,13 +780,13 @@ export class GitAdapter {
     return ok(null);
   }
 
-  public async defaultBranch(cwd: string, remote = 'origin'): Promise<Result<string | null>> {
-    const branches = await this.defaultBranches(cwd, remote);
+  public async defaultBranch(cwd: string, remote = 'origin', traceId?: string): Promise<Result<string | null>> {
+    const branches = await this.defaultBranches(cwd, remote, traceId);
     return branches.ok ? ok(branches.value[0] ?? null) : branches;
   }
 
-  public async defaultBranches(cwd: string, remote = 'origin'): Promise<Result<readonly string[]>> {
-    return this.defaultBranchesScoped(cwd, remote);
+  public async defaultBranches(cwd: string, remote = 'origin', traceId?: string): Promise<Result<readonly string[]>> {
+    return this.defaultBranchesScoped(cwd, remote, undefined, traceId);
   }
 
   /**
@@ -788,8 +798,9 @@ export class GitAdapter {
     cwd: string,
     remote: string,
     scoped?: CredentialScopedInvocation,
+    traceId?: string,
   ): Promise<Result<readonly string[]>> {
-    const pushUrls = await this.runner.run(['remote', 'get-url', '--push', '--all', remote], cwd);
+    const pushUrls = await this.runner.run(['remote', 'get-url', '--push', '--all', remote], cwd, this.signalOptions(undefined, traceId));
     if (pushUrls.exitCode !== 0) return ok([]);
     const targets = pushUrls.stdout.split(/\r?\n/).map((value) => value.trim()).filter((value) => value.length > 0);
     if (targets.length === 0) return ok([]);
@@ -799,7 +810,9 @@ export class GitAdapter {
       const argv = scoped === undefined
         ? ['ls-remote', '--symref', target, 'HEAD']
         : [...credentialHelperArgv(scoped.helperPath), 'ls-remote', '--symref', target, 'HEAD'];
-      const remoteHead = await this.runner.run(argv, cwd, scoped === undefined ? undefined : scoped.runOptions);
+      const remoteHead = await this.runner.run(argv, cwd, scoped === undefined
+        ? this.signalOptions(undefined, traceId)
+        : { ...this.signalOptions(undefined, traceId), ...scoped.runOptions });
       if (remoteHead.exitCode !== 0) return ok([]);
       const match = /^ref:\s+refs\/heads\/([^\s]+)\s+HEAD\s*$/im.exec(remoteHead.stdout);
       if (match?.[1] === undefined) return ok([]);
@@ -814,6 +827,7 @@ export class GitAdapter {
     options: GitPushSafetyOptions = {},
   ): Promise<Result<void>> {
     const signal = options.signal;
+    const traceId = options.traceId;
     const executableEnvironmentKeys = [
       'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_PROXY_COMMAND', 'GIT_EXEC_PATH',
     ];
@@ -841,7 +855,7 @@ export class GitAdapter {
       { key: 'submodule.recurse', fallback: 'submodule.recurse' },
     ];
     for (const { key, fallback } of executableConfigKeys) {
-      const configured = await this.runner.run(['config', '--get-all', key], cwd, this.signalOptions(signal));
+      const configured = await this.runner.run(['config', '--get-all', key], cwd, this.signalOptions(signal, traceId));
       if (configured.exitCode === 0) {
         return err(appError(
           'PERMISSION_DENIED',
@@ -855,7 +869,7 @@ export class GitAdapter {
         if (error !== null) return error;
       }
     }
-    const protocolAllow = await this.runner.run(['config', '--get-regexp', '^protocol(\\..+)?\\.allow$'], cwd, this.signalOptions(signal));
+    const protocolAllow = await this.runner.run(['config', '--get-regexp', '^protocol(\\..+)?\\.allow$'], cwd, this.signalOptions(signal, traceId));
     if (protocolAllow.exitCode === 0) {
       return err(appError(
         'PERMISSION_DENIED',
@@ -870,7 +884,7 @@ export class GitAdapter {
     }
     // Issue #297: a helper only runs for HTTP(S) push targets. A global helper
     // configured for unrelated HTTPS remotes must not deny an SSH push.
-    if (await this.pushTargetsMayUseCredentialHelper(cwd, remote, signal)) {
+    if (await this.pushTargetsMayUseCredentialHelper(cwd, remote, signal, traceId)) {
       if (options.authorization !== undefined) {
         // A host-authorized invocation installs exactly one helper and clears
         // every configured one for this spawn. The guard verifies the argv it is
@@ -881,6 +895,7 @@ export class GitAdapter {
           options.authorization,
           options.argv,
           signal,
+          traceId,
         );
         if (!authorized.ok) return authorized;
       } else if (options.argv?.some((argument) => argument.startsWith('credential.helper=')) === true) {
@@ -893,7 +908,7 @@ export class GitAdapter {
           { reason: 'push-credential-helper', key: 'credential.helper' },
         ));
       } else {
-        const credentialHelpers = await this.runner.run(['config', '--get-regexp', '^credential(\\..+)?\\.helper$'], cwd, this.signalOptions(signal));
+        const credentialHelpers = await this.runner.run(['config', '--get-regexp', '^credential(\\..+)?\\.helper$'], cwd, this.signalOptions(signal, traceId));
         if (credentialHelpers.exitCode === 0) {
           return err(appError(
             'PERMISSION_DENIED',
@@ -908,7 +923,7 @@ export class GitAdapter {
         }
       }
     }
-    const signingPrograms = await this.runner.run(['config', '--get-regexp', '^gpg(\\..+)?\\.program$'], cwd, this.signalOptions(signal));
+    const signingPrograms = await this.runner.run(['config', '--get-regexp', '^gpg(\\..+)?\\.program$'], cwd, this.signalOptions(signal, traceId));
     if (signingPrograms.exitCode === 0) {
       return err(appError(
         'PERMISSION_DENIED',
@@ -922,7 +937,7 @@ export class GitAdapter {
       if (error !== null) return error;
     }
 
-    const hooks = await this.runner.run(['rev-parse', '--git-path', 'hooks'], cwd, this.signalOptions(signal));
+    const hooks = await this.runner.run(['rev-parse', '--git-path', 'hooks'], cwd, this.signalOptions(signal, traceId));
     const hooksError = this.mapError(hooks);
     if (hooksError !== null) return hooksError;
     const hooksPath = hooks.stdout.trim();
@@ -968,6 +983,7 @@ export class GitAdapter {
     authorization: PublishCredentialAuthorization,
     argv: readonly string[] | undefined,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<void>> {
     if (!isPublishCredentialAuthorization(authorization)) return err(credentialUnavailable());
     const helper = await this.resolveCredentialHelperPath();
@@ -975,7 +991,7 @@ export class GitAdapter {
     if (argv === undefined || !verifyCredentialHelperArgv(argv, helper.value)) {
       return err(credentialUnavailable());
     }
-    const hosts = await this.resolvedCredentialHosts(cwd, remote, signal);
+    const hosts = await this.resolvedCredentialHosts(cwd, remote, signal, traceId);
     if (!hosts.ok) return hosts;
     const leaseHosts = [...authorization.lease.hosts].sort();
     if (hosts.value.length !== leaseHosts.length
@@ -1050,8 +1066,8 @@ export class GitAdapter {
    * lease can only cover HTTPS targets, so a non-HTTPS or unresolvable URL
    * refuses the whole invocation instead of silently narrowing the set.
    */
-  private async resolvedCredentialHosts(cwd: string, remote: string, signal?: AbortSignal): Promise<Result<readonly string[]>> {
-    const pushUrls = await this.runner.run(['remote', 'get-url', '--push', '--all', remote], cwd, this.signalOptions(signal));
+  private async resolvedCredentialHosts(cwd: string, remote: string, signal?: AbortSignal, traceId?: string): Promise<Result<readonly string[]>> {
+    const pushUrls = await this.runner.run(['remote', 'get-url', '--push', '--all', remote], cwd, this.signalOptions(signal, traceId));
     if (pushUrls.exitCode !== 0) return err(credentialUnavailable());
     const targets = pushUrls.stdout.split(/\r?\n/).map((value) => value.trim()).filter((value) => value.length > 0);
     if (targets.length === 0) return err(credentialUnavailable());
@@ -1071,11 +1087,11 @@ export class GitAdapter {
    * transport keeps the existing denial; only transports that never run a
    * helper skip the credential check.
    */
-  private async pushTargetsMayUseCredentialHelper(cwd: string, remote: string, signal?: AbortSignal): Promise<boolean> {
+  private async pushTargetsMayUseCredentialHelper(cwd: string, remote: string, signal?: AbortSignal, traceId?: string): Promise<boolean> {
     // Resolve first, for every argument: Git accepts remote names outside the
     // conservative grammar the rest of the adapter uses (`foo+bar`, `foo@bar`),
     // and such a name can carry an HTTPS push URL that runs the helper.
-    const pushUrls = await this.runner.run(['remote', 'get-url', '--push', '--all', remote], cwd, this.signalOptions(signal));
+    const pushUrls = await this.runner.run(['remote', 'get-url', '--push', '--all', remote], cwd, this.signalOptions(signal, traceId));
     if (pushUrls.exitCode === 0) {
       const targets = pushUrls.stdout.split(/\r?\n/).map((value) => value.trim()).filter((value) => value.length > 0);
       if (targets.length === 0) return true;
@@ -1093,7 +1109,7 @@ export class GitAdapter {
     // a matching rewrite can turn a helper-free target into an HTTP(S) push that
     // runs the helper. The rewritten transport is not knowable here, so it
     // fails closed.
-    if (await this.pushTargetIsRewritten(cwd, remote, signal)) return true;
+    if (await this.pushTargetIsRewritten(cwd, remote, signal, traceId)) return true;
     return !isSupportedRemoteTarget(remote) || usesCredentialHelper(remote);
   }
 
@@ -1103,11 +1119,11 @@ export class GitAdapter {
    * transport unknowable from the literal, which is the fail-closed answer. An
    * empty value is legal and prefixes every target, so it matches too.
    */
-  private async pushTargetIsRewritten(cwd: string, target: string, signal?: AbortSignal): Promise<boolean> {
+  private async pushTargetIsRewritten(cwd: string, target: string, signal?: AbortSignal, traceId?: string): Promise<boolean> {
     const rewrites = await this.runner.run(
       ['config', '--get-regexp', '^url\\..*\\.(insteadof|pushinsteadof)$'],
       cwd,
-      this.signalOptions(signal),
+      this.signalOptions(signal, traceId),
     );
     if (rewrites.exitCode === 1) return false;
     if (rewrites.exitCode !== 0) return true;
@@ -1125,12 +1141,12 @@ export class GitAdapter {
    * was spent. The answer is a digest of the normalized host, so a URL carrying
    * userinfo can never be stored on the receipt.
    */
-  public async publishTargetFingerprint(cwd: string, remote: string, signal?: AbortSignal): Promise<Result<string>> {
+  public async publishTargetFingerprint(cwd: string, remote: string, signal?: AbortSignal, traceId?: string): Promise<Result<string>> {
     if (!isValidRemoteName(remote)) return err(appError('INVALID_INPUT', 'Git publish remote is invalid'));
     const pushUrls = await this.runner.run(
       ['remote', 'get-url', '--push', '--all', remote],
       cwd,
-      this.signalOptions(signal),
+      this.signalOptions(signal, traceId),
     );
     const error = this.mapError(pushUrls);
     if (error !== null) return error;
@@ -1172,15 +1188,16 @@ export class GitAdapter {
     options: GitPublishPreflightOptions = {},
   ): Promise<Result<GitPublishPreflight>> {
     const signal = options.signal;
+    const traceId = options.traceId;
     if (!isValidRemoteName(remote)) return err(appError('INVALID_INPUT', 'Git publish remote is invalid'));
     const ref = `refs/heads/${branch}`;
     if (branch.length === 0 || branch.length > 1024 || branch.includes('..') || branch.includes('//') || branch.endsWith('/')) {
       return err(appError('INVALID_INPUT', 'Git publish branch is invalid'));
     }
-    const validRef = await this.runner.run(['check-ref-format', ref], cwd, this.signalOptions(signal));
+    const validRef = await this.runner.run(['check-ref-format', ref], cwd, this.signalOptions(signal, traceId));
     if (validRef.exitCode !== 0) return err(appError('INVALID_INPUT', 'Git publish branch is invalid'));
 
-    const headResult = await this.runner.run(['rev-parse', '--verify', 'HEAD^{commit}'], cwd, this.signalOptions(signal));
+    const headResult = await this.runner.run(['rev-parse', '--verify', 'HEAD^{commit}'], cwd, this.signalOptions(signal, traceId));
     const headError = this.mapError(headResult);
     if (headError !== null) return headError;
     const head = headResult.stdout.trim().toLowerCase();
@@ -1188,7 +1205,7 @@ export class GitAdapter {
       return err(appError('INTERNAL_ERROR', 'Git publish head did not resolve to a commit', true));
     }
 
-    const pushUrls = await this.runner.run(['remote', 'get-url', '--push', '--all', remote], cwd, this.signalOptions(signal));
+    const pushUrls = await this.runner.run(['remote', 'get-url', '--push', '--all', remote], cwd, this.signalOptions(signal, traceId));
     const pushUrlError = this.mapError(pushUrls);
     if (pushUrlError !== null) return pushUrlError;
     const rawTargets = pushUrls.stdout.split(/\r?\n/).map((value) => value.trim()).filter((value) => value.length > 0);
@@ -1215,6 +1232,7 @@ export class GitAdapter {
     }
     const safety = await this.validatePushSafety(cwd, remote, {
       signal,
+      ...(traceId === undefined ? {} : { traceId }),
       ...(scoped === undefined ? {} : {
         argv: [...credentialHelperArgv(scoped.helperPath), 'ls-remote', '--symref', remote, 'HEAD'],
         authorization: scoped.authorization,
@@ -1248,9 +1266,9 @@ export class GitAdapter {
       });
     }
 
-    const defaults = await this.defaultBranchesScoped(cwd, remote, scoped);
+    const defaults = await this.defaultBranchesScoped(cwd, remote, scoped, traceId);
     if (!defaults.ok) return defaults;
-    const remoteBranchSha = await this.lsRemoteBranchSha(cwd, remote, branch, scoped, signal);
+    const remoteBranchSha = await this.lsRemoteBranchSha(cwd, remote, branch, scoped, signal, traceId);
 
     return ok({
       remote,
@@ -1282,6 +1300,7 @@ export class GitAdapter {
     options: GitPublishOptions = {},
   ): Promise<Result<GitPublishResult>> {
     const signal = options.signal;
+    const traceId = options.traceId;
     if (!isValidRemoteName(request.remote)) {
       return err(appError('INVALID_INPUT', 'Git publish remote is invalid'));
     }
@@ -1298,10 +1317,10 @@ export class GitAdapter {
       return err(appError('INVALID_INPUT', 'Git publish remote lease requires a full lowercase commit id'));
     }
     const ref = `refs/heads/${request.branch}`;
-    const validRef = await this.runner.run(['check-ref-format', ref], cwd, this.signalOptions(signal));
+    const validRef = await this.runner.run(['check-ref-format', ref], cwd, this.signalOptions(signal, traceId));
     if (validRef.exitCode !== 0) return err(appError('INVALID_INPUT', 'Git publish branch is invalid'));
 
-    const headResult = await this.runner.run(['rev-parse', '--verify', 'HEAD^{commit}'], cwd, this.signalOptions(signal));
+    const headResult = await this.runner.run(['rev-parse', '--verify', 'HEAD^{commit}'], cwd, this.signalOptions(signal, traceId));
     const headError = this.mapError(headResult);
     if (headError !== null) return headError;
     if (headResult.stdout.trim().toLowerCase() !== expectedSha) {
@@ -1310,7 +1329,7 @@ export class GitAdapter {
       }));
     }
 
-    const pushUrls = await this.runner.run(['remote', 'get-url', '--push', '--all', request.remote], cwd, this.signalOptions(signal));
+    const pushUrls = await this.runner.run(['remote', 'get-url', '--push', '--all', request.remote], cwd, this.signalOptions(signal, traceId));
     const pushUrlError = this.mapError(pushUrls);
     if (pushUrlError !== null) return pushUrlError;
     const rawTargets = pushUrls.stdout.split(/\r?\n/).map((value) => value.trim()).filter((value) => value.length > 0);
@@ -1358,6 +1377,7 @@ export class GitAdapter {
     try {
       const safety = await this.validatePushSafety(cwd, request.remote, {
         signal,
+        ...(traceId === undefined ? {} : { traceId }),
         argv: spawnArgv,
         ...(scoped === undefined ? {} : { authorization: scoped.authorization }),
       });
@@ -1367,7 +1387,7 @@ export class GitAdapter {
       // immediately before the spawn. A remote that moved past the approved
       // expectation refuses here even if every earlier check passed.
       if (expectedRemoteSha !== undefined) {
-        const currentRemoteSha = await this.lsRemoteBranchSha(cwd, request.remote, request.branch, scoped, signal);
+        const currentRemoteSha = await this.lsRemoteBranchSha(cwd, request.remote, request.branch, scoped, signal, traceId);
         if (!currentRemoteSha.ok) return currentRemoteSha;
         if (currentRemoteSha.value !== expectedRemoteSha) {
           return err(appError(
@@ -1383,8 +1403,8 @@ export class GitAdapter {
       // when the user's config sets `push.followTags`, which would otherwise push
       // every annotated tag reachable from the approved commit.
       const pushed = await this.runner.run(spawnArgv, cwd, scoped === undefined
-        ? this.signalOptions(signal)
-        : { ...this.signalOptions(signal), ...scoped.runOptions });
+        ? this.signalOptions(signal, traceId)
+        : { ...this.signalOptions(signal, traceId), ...scoped.runOptions });
       if (pushed.exitCode !== 0) {
         if (PUBLISH_AUTH_FAILURE.test(pushed.stderr)) {
           return err(appError('PERMISSION_DENIED', 'Git publish authentication failed', false, {
@@ -1411,9 +1431,10 @@ export class GitAdapter {
           signal,
           credential: options.credential,
           spendNonce,
+          ...(traceId === undefined ? {} : { traceId }),
         });
       } else {
-        observed = await this.remoteBranchSha(cwd, request.remote, request.branch, signal);
+        observed = await this.remoteBranchSha(cwd, request.remote, request.branch, signal, traceId);
       }
       if (!observed.ok) return observed;
       if (observed.value !== expectedSha) {

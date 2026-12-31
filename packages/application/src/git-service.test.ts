@@ -475,6 +475,40 @@ describe('GitService', () => {
     expect(observedTraceIds).toEqual([traceId, traceId, traceId, traceId]);
   });
 
+  it('forwards invocation trace ids through push safety and default branch probes', async () => {
+    const workspace = await createWorkspace();
+    const observedTraceIds: Array<string | undefined> = [];
+    const adapter = {
+      async validatePushSafety(_cwd: string, _remote: string, options: { readonly traceId?: string }) {
+        observedTraceIds.push(options.traceId);
+        return { ok: true as const, value: undefined };
+      },
+      async defaultBranches(_cwd: string, _remote: string, traceId?: string) {
+        observedTraceIds.push(traceId);
+        return { ok: true as const, value: ['main'] };
+      },
+      async run(_cwd: string, _args: readonly string[], _timeoutMs: number | undefined, _signal?: AbortSignal, traceId?: string) {
+        observedTraceIds.push(traceId);
+        return { ok: true as const, value: { exitCode: 0, stdout: '', stderr: '' } };
+      },
+    } as unknown as GitAdapter;
+    const service = new GitService(repository(workspace), undefined, adapter);
+    const traceId = '4'.repeat(32);
+
+    await expect(service.run({ clientId: 'test', clientName: 'test' }, {
+      args: ['push', 'origin', 'feature/x'],
+      workspaceId: workspace.id,
+      traceId,
+    }, undefined, {
+      mode: 'full_bypass',
+      applicationApproved: true,
+      bypassApplicationAuthorization: true,
+      source: 'full_bypass',
+    })).resolves.toMatchObject({ ok: true });
+
+    expect(observedTraceIds).toEqual([traceId, traceId, traceId]);
+  });
+
   it('guards a diff path before delegating to the Git adapter', async () => {
     const workspace = await createWorkspace();
     const adapter = {

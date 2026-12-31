@@ -1,8 +1,9 @@
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { createTraceProjection, ok } from '@unified-mpc/domain';
+import { createTraceProjection, ok, type Result } from '@unified-mpc/domain';
 import { ResourceAdmissionController } from '@unified-mpc/workspace';
 import { LspRuntimeService } from './lsp-runtime.js';
 import type { McpApplicationServices } from './tools/tool-types.js';
@@ -143,6 +144,55 @@ describe('LspRuntimeService', () => {
     if (result.ok) expect((result.value as { applyHint: string }).applyHint).toContain('apply_patch');
   });
 
+  it('passes bounded traceparent to the configured spawner for diagnostics and rename', async () => {
+    const root = path.normalize(await mkdtemp(path.join(tmpdir(), 'unified-mpc-lsp-test-')));
+    await writeFile(path.join(root, 'a.ts'), 'export const broken = 1;\n', 'utf8');
+    const fakeServer = await createFakeServer();
+    const captured: Array<string | undefined> = [];
+    const runtime = new LspRuntimeService(servicesWithRoot(root), actor, {
+      environment: { UNIFIED_MPC_LSP_TYPESCRIPT_COMMAND: JSON.stringify([process.execPath, fakeServer]) },
+      timeoutMs: 10_000,
+      spawner: (command, traceparent): Result<ChildProcess> => {
+        captured.push(traceparent);
+        return ok(spawn(command[0]!, [...command.slice(1)], { stdio: ['pipe', 'pipe', 'pipe'] }));
+      },
+    });
+    const traceId = 'a'.repeat(32);
+    const traceparent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    await runtime.diagnostics({ workspaceId: 'ws-1', files: ['a.ts'] }, undefined, { traceContext: { traceId, traceParent: traceparent } });
+    await runtime.renamePlan({ workspaceId: 'ws-1', file: 'a.ts', line: 0, character: 13, newName: 'fixed' }, undefined, { traceContext: { traceId, traceParent: traceparent } });
+    await runtime.renamePlan(
+      { workspaceId: 'ws-1', file: 'a.ts', line: 0, character: 13, newName: 'fixed' },
+      undefined,
+      { traceContext: { traceId: 'not-a-trace-id', traceParent: 'not-a-traceparent' } },
+    );
+    expect(captured).toEqual([traceparent, traceparent, undefined]);
+  });
+
+  it('propagates valid TRACEPARENT into the language server environment and drops malformed metadata', async () => {
+    const root = path.normalize(await mkdtemp(path.join(tmpdir(), 'unified-mpc-lsp-test-')));
+    await writeFile(path.join(root, 'a.ts'), 'export const broken = 1;\n', 'utf8');
+    const fakeServer = await createFakeServer();
+    const runtime = new LspRuntimeService(servicesWithRoot(root), actor, {
+      environment: { UNIFIED_MPC_LSP_TYPESCRIPT_COMMAND: JSON.stringify([process.execPath, fakeServer]) },
+      timeoutMs: 10_000,
+    });
+    const traceId = 'a'.repeat(32);
+    const traceparent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    const traced = await runtime.renamePlan(
+      { workspaceId: 'ws-1', file: 'a.ts', line: 0, character: 13, newName: 'trace-env' },
+      undefined,
+      { traceContext: { traceId, traceParent: traceparent } },
+    );
+    expect(editNewText(traced)).toBe(traceparent);
+    const malformed = await runtime.renamePlan(
+      { workspaceId: 'ws-1', file: 'a.ts', line: 0, character: 13, newName: 'trace-env' },
+      undefined,
+      { traceContext: { traceId: 'not-a-trace-id', traceParent: 'not-a-traceparent' } },
+    );
+    expect(editNewText(malformed)).toBe(process.env.TRACEPARENT ?? 'missing-env');
+  });
+
   it('records bounded admission trace for admitted and rejected LSP process decisions', async () => {
     const root = path.normalize(await mkdtemp(path.join(tmpdir(), 'unified-mpc-lsp-test-')));
     await writeFile(path.join(root, 'a.ts'), 'export const broken = 1;\n', 'utf8');
@@ -241,6 +291,12 @@ describe('LspRuntimeService', () => {
   });
 });
 
+function editNewText(result: Awaited<ReturnType<LspRuntimeService['renamePlan']>>): string | undefined {
+  if (!result.ok) return undefined;
+  const edit = (result.value as { edit?: { documentChanges?: Array<{ edits?: Array<{ newText?: string }> }> } }).edit;
+  return edit?.documentChanges?.[0]?.edits?.[0]?.newText;
+}
+
 async function createFakeServer(): Promise<string> {
   const { writeFile: write } = await import('node:fs/promises');
   const directory = await mkdtemp(path.join(tmpdir(), 'unified-mpc-lsp-fake-'));
@@ -271,7 +327,8 @@ process.stdin.on('data', (chunk) => {
       write({ jsonrpc: '2.0', method: 'textDocument/publishDiagnostics', params: { uri: message.params.textDocument.uri, diagnostics: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, severity: 1, message: 'fake ไทย TS1234' }] } });
     } else if (message.method === 'textDocument/rename') {
       if (message.params.newName === 'stall') continue;
-      write({ jsonrpc: '2.0', id: message.id, result: { documentChanges: [{ textDocument: { uri: message.params.textDocument.uri, version: 1 }, edits: [{ range: { start: { line: 0, character: 13 }, end: { line: 0, character: 20 } }, newText: message.params.newName }] }] } });
+      const newText = message.params.newName === 'trace-env' ? (process.env.TRACEPARENT ?? 'missing-env') : message.params.newName;
+      write({ jsonrpc: '2.0', id: message.id, result: { documentChanges: [{ textDocument: { uri: message.params.textDocument.uri, version: 1 }, edits: [{ range: { start: { line: 0, character: 13 }, end: { line: 0, character: 20 } }, newText }] }] } });
     } else if (message.method === 'shutdown') {
       write({ jsonrpc: '2.0', id: message.id, result: null });
     } else if (message.method === 'exit') {

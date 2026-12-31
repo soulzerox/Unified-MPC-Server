@@ -109,12 +109,17 @@ export class NodeBrowserCdpProtocol implements BrowserCdpProtocol {
         ...(url === undefined ? [] : [url]),
       ];
       const traceparent = traceId !== undefined && isTraceId(traceId) ? formatTraceparent(traceId, createTraceSpanId()) : undefined;
+      const env: NodeJS.ProcessEnv = { ...process.env };
+      for (const key of Object.keys(env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+      }
+      if (traceparent !== undefined) env.TRACEPARENT = traceparent;
       const child = this.spawnProcess(executable, args, {
         shell: false,
         windowsHide: true,
         detached: this.platform !== 'win32',
         stdio: 'ignore',
-        ...(traceparent === undefined ? {} : { env: { ...process.env, TRACEPARENT: traceparent } }),
+        env,
       });
       return this.waitForLaunch(child, signal);
     } catch {

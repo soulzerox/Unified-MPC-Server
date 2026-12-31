@@ -738,14 +738,16 @@ describe('ShellCapabilityBackend unrestricted', () => {
     expect(result).toMatchObject({ ok: true, value: { trace_id: traceId } });
   });
 
-  it('exports a bounded W3C TRACEPARENT from request trace metadata into foreground shell spawns', async () => {
+  it('exports only a bounded W3C TRACEPARENT from request trace metadata and strips ambient variants into foreground shell spawns', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-shell-traceparent-'));
     temporaryRoots.push(root);
-    const backend = new ShellCapabilityBackend({ allowedRoots: [root] });
+    const backend = new ShellCapabilityBackend({ allowedRoots: [root], unrestricted: true });
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
-    const probe = "process.stdout.write(process.env.TRACEPARENT ?? 'missing')";
-    const previous = process.env.TRACEPARENT;
-    delete process.env.TRACEPARENT;
+    const probe = 'process.stdout.write(JSON.stringify({ upper: process.env.TRACEPARENT ?? null, lower: process.env.traceparent ?? null }))';
+    const previousUpper = process.env.TRACEPARENT;
+    const previousLower = process.env.traceparent;
+    process.env.TRACEPARENT = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    process.env.traceparent = 'lowercase-ambient';
     try {
       const traced = await backend.execute({
         operation: 'run',
@@ -775,13 +777,18 @@ describe('ShellCapabilityBackend unrestricted', () => {
       });
 
       expect(traced).toMatchObject({ ok: true, value: { state: 'completed' } });
-      expect(malformed).toMatchObject({ ok: true, value: { state: 'completed', stdout: 'missing' } });
-      expect(untraced).toMatchObject({ ok: true, value: { state: 'completed', stdout: 'missing' } });
+      expect(malformed).toMatchObject({ ok: true, value: { state: 'completed', stdout: JSON.stringify({ upper: null, lower: null }) } });
+      expect(untraced).toMatchObject({ ok: true, value: { state: 'completed', stdout: JSON.stringify({ upper: null, lower: null }) } });
       if (!traced.ok) return;
-      expect(traced.value).toMatchObject({ stdout: expect.stringMatching(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`)) });
+      expect(JSON.parse(String(traced.value.stdout))).toEqual({
+        upper: expect.stringMatching(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`)),
+        lower: null,
+      });
     } finally {
-      if (previous === undefined) delete process.env.TRACEPARENT;
-      else process.env.TRACEPARENT = previous;
+      if (previousUpper === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousUpper;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
     }
   });
 

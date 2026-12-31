@@ -1546,56 +1546,58 @@ describe('durable shell task parking (#145)', () => {
     await expect(reopened.listWaiting()).resolves.toMatchObject([{ task_id: 'trace-task', trace_id: traceId }]);
   });
 
-  it('exports a bounded W3C TRACEPARENT from the persisted trace id into the durable worker command', async () => {
+  it('exports a bounded W3C TRACEPARENT from the persisted trace id into the durable worker command and strips ambient variants', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-durable-traceparent-'));
     temporaryRoots.push(root);
     const store = new DurableShellTaskStore(path.join(root, '.tasks'));
     const owner = { clientId: 'client-a', sessionId: 'session-a', workspaceId: 'workspace-a' };
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
-    const probe = "process.stdout.write(process.env.TRACEPARENT ?? 'missing')";
-    const previous = process.env.TRACEPARENT;
-    delete process.env.TRACEPARENT;
-    try {
-      const traced = await store.launch({
-        taskId: 'trace-spawn',
-        executable: process.execPath,
-        arguments: ['-e', probe],
-        cwd: root,
-        timeoutSeconds: 30,
-        maxOutputBytes: 1024,
-        includeStdout: true,
-        includeStderr: true,
-        owner,
-        traceId,
-        environment: process.env,
+    const probe = 'process.stdout.write(JSON.stringify({ upper: process.env.TRACEPARENT ?? null, lower: process.env.traceparent ?? null }))';
+    const environment = {
+      ...process.env,
+      TRACEPARENT: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`,
+      traceparent: 'lowercase-ambient',
+    };
+    const traced = await store.launch({
+      taskId: 'trace-spawn',
+      executable: process.execPath,
+      arguments: ['-e', probe],
+      cwd: root,
+      timeoutSeconds: 30,
+      maxOutputBytes: 1024,
+      includeStdout: true,
+      includeStderr: true,
+      owner,
+      traceId,
+      environment,
+    });
+    expect(traced).toMatchObject({ ok: true });
+    const tracedWait = await store.wait('trace-spawn', 10, undefined, owner);
+    expect(tracedWait).toMatchObject({ ok: true, value: { state: 'completed' } });
+    if (tracedWait.ok) {
+      expect(JSON.parse(String(tracedWait.value.stdout))).toEqual({
+        upper: expect.stringMatching(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`)),
+        lower: null,
       });
-      expect(traced).toMatchObject({ ok: true });
-      await expect(store.wait('trace-spawn', 10, undefined, owner)).resolves.toMatchObject({
-        ok: true,
-        value: { state: 'completed', stdout: expect.stringMatching(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`)) },
-      });
-
-      const untraced = await store.launch({
-        taskId: 'untraced-spawn',
-        executable: process.execPath,
-        arguments: ['-e', probe],
-        cwd: root,
-        timeoutSeconds: 30,
-        maxOutputBytes: 1024,
-        includeStdout: true,
-        includeStderr: true,
-        owner,
-        environment: process.env,
-      });
-      expect(untraced).toMatchObject({ ok: true });
-      await expect(store.wait('untraced-spawn', 10, undefined, owner)).resolves.toMatchObject({
-        ok: true,
-        value: { state: 'completed', stdout: 'missing' },
-      });
-    } finally {
-      if (previous === undefined) delete process.env.TRACEPARENT;
-      else process.env.TRACEPARENT = previous;
     }
+
+    const untraced = await store.launch({
+      taskId: 'untraced-spawn',
+      executable: process.execPath,
+      arguments: ['-e', probe],
+      cwd: root,
+      timeoutSeconds: 30,
+      maxOutputBytes: 1024,
+      includeStdout: true,
+      includeStderr: true,
+      owner,
+      environment,
+    });
+    expect(untraced).toMatchObject({ ok: true });
+    await expect(store.wait('untraced-spawn', 10, undefined, owner)).resolves.toMatchObject({
+      ok: true,
+      value: { state: 'completed', stdout: JSON.stringify({ upper: null, lower: null }) },
+    });
   });
 
   it('cancels a waiting task without a process and refuses to start it later', async () => {

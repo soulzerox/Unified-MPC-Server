@@ -60,23 +60,31 @@ describe('ProcessManager', () => {
     })).resolves.toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 
-  it('exports a W3C TRACEPARENT derived from the bounded trace id and omits it when untraced', async () => {
+  it('exports only a bounded W3C TRACEPARENT derived from the trace id and strips ambient or caller variants', async () => {
     const manager = new ProcessManager();
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
-    const probe = "process.stdout.write(process.env.TRACEPARENT ?? 'missing')";
-    const previous = process.env.TRACEPARENT;
-    delete process.env.TRACEPARENT;
+    const probe = 'process.stdout.write(JSON.stringify({ upper: process.env.TRACEPARENT ?? null, lower: process.env.traceparent ?? null }))';
+    const previousUpper = process.env.TRACEPARENT;
+    const previousLower = process.env.traceparent;
+    process.env.TRACEPARENT = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    process.env.traceparent = 'lowercase-ambient';
+    const callerEnv = {
+      TRACEPARENT: `00-${'c'.repeat(32)}-${'d'.repeat(16)}-01`,
+      traceparent: 'caller-lowercase-ambient',
+    };
     try {
       const traced = await manager.start({
         executable: process.execPath,
         args: ['-e', probe],
         cwd: process.cwd(),
         traceId,
+        env: callerEnv,
       });
       const untraced = await manager.start({
         executable: process.execPath,
         args: ['-e', probe],
         cwd: process.cwd(),
+        env: callerEnv,
       });
       expect(traced.ok).toBe(true);
       expect(untraced.ok).toBe(true);
@@ -90,11 +98,17 @@ describe('ProcessManager', () => {
         return logs.value.entries.map((entry) => entry.text).join('');
       };
 
-      expect(read(traced.value.processId)).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`));
-      expect(read(untraced.value.processId)).toBe('missing');
+      const tracedLog = read(traced.value.processId);
+      expect(JSON.parse(tracedLog)).toEqual({
+        upper: expect.stringMatching(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`)),
+        lower: null,
+      });
+      expect(JSON.parse(read(untraced.value.processId))).toEqual({ upper: null, lower: null });
     } finally {
-      if (previous === undefined) delete process.env.TRACEPARENT;
-      else process.env.TRACEPARENT = previous;
+      if (previousUpper === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousUpper;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
     }
   });
 

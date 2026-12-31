@@ -279,6 +279,11 @@ export class DurableShellTaskStore {
     const traceparent = metadata.trace_id !== undefined && isTraceId(metadata.trace_id)
       ? formatTraceparent(metadata.trace_id, createTraceSpanId())
       : undefined;
+    const workerEnvironment: NodeJS.ProcessEnv = { ...environment };
+    for (const key of Object.keys(workerEnvironment)) {
+      if (key.toUpperCase() === 'TRACEPARENT') delete workerEnvironment[key];
+    }
+    if (traceparent !== undefined) workerEnvironment.TRACEPARENT = traceparent;
     let worker: ChildProcess | undefined;
     try {
       await writeFile(specPath, JSON.stringify(spec), 'utf8');
@@ -294,9 +299,8 @@ export class DurableShellTaskStore {
         shell: false,
         windowsHide: true,
         env: {
-          ...environment,
+          ...workerEnvironment,
           ELECTRON_RUN_AS_NODE: '1',
-          ...(traceparent === undefined ? {} : { TRACEPARENT: traceparent }),
         },
       });
       await waitForSpawn(worker);

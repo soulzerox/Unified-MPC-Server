@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
-import { appError, err, isTraceId, ok, type GoalTaskCancellationObservation, type Result } from '@unified-mpc/domain';
+import { appError, createTraceSpanId, err, formatTraceparent, isTraceId, ok, type GoalTaskCancellationObservation, type Result } from '@unified-mpc/domain';
 import { capabilityTaskOwnerMatches, legacyCapabilityTaskOwner, type CapabilityTaskOwner } from './task-ownership.js';
 
 export type DurableShellTaskState = 'waiting_resource' | 'running' | 'completed' | 'failed' | 'timed_out' | 'cancelled' | 'termination_unverified';
@@ -276,6 +276,9 @@ export class DurableShellTaskStore {
     delete metadata.error;
     delete metadata.exit_code;
     const spec: DurableWorkerSpec = { ...specResult.value, startedAt, deadlineAt };
+    const traceparent = metadata.trace_id !== undefined && isTraceId(metadata.trace_id)
+      ? formatTraceparent(metadata.trace_id, createTraceSpanId())
+      : undefined;
     let worker: ChildProcess | undefined;
     try {
       await writeFile(specPath, JSON.stringify(spec), 'utf8');
@@ -290,7 +293,11 @@ export class DurableShellTaskStore {
         stdio: 'ignore',
         shell: false,
         windowsHide: true,
-        env: { ...environment, ELECTRON_RUN_AS_NODE: '1' },
+        env: {
+          ...environment,
+          ELECTRON_RUN_AS_NODE: '1',
+          ...(traceparent === undefined ? {} : { TRACEPARENT: traceparent }),
+        },
       });
       await waitForSpawn(worker);
       if (worker.pid === undefined) throw new Error('Durable task worker did not return a process ID');

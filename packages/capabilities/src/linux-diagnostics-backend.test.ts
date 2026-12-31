@@ -1,3 +1,6 @@
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { LinuxDiagnosticsCapabilityBackend } from './linux-diagnostics-backend.js';
 
@@ -35,5 +38,37 @@ describe('LinuxDiagnosticsCapabilityBackend', () => {
   it('reports a dependency-gated profile when systemd/journalctl is absent', async () => {
     const backend = new LinuxDiagnosticsCapabilityBackend({ executableExists: (): boolean => false });
     await expect(backend.execute({ action: 'status' })).resolves.toMatchObject({ ok: true, value: { available: false, ready: false, reason: 'dependency_missing' } });
+  });
+
+  it('strips ambient traceparent variants from the default diagnostics runner', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-diagnostics-traceparent-'));
+    const executable = path.join(root, 'journalctl');
+    const capture = path.join(root, 'traceparent.log');
+    const previousPath = process.env.PATH;
+    const previousTraceparent = process.env.TRACEPARENT;
+    const previousLower = process.env.traceparent;
+    try {
+      await writeFile(executable, `#!/bin/sh\nenv | grep -i '^traceparent=' > ${JSON.stringify(capture)} || true\nprintf '[]\\n'\n`, 'utf8');
+      await chmod(executable, 0o755);
+      process.env.PATH = `${root}${path.delimiter}${previousPath ?? ''}`;
+      process.env.TRACEPARENT = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+      process.env.traceparent = 'lowercase-ambient';
+
+      const backend = new LinuxDiagnosticsCapabilityBackend();
+
+      await expect(backend.execute({ action: 'logs' })).resolves.toMatchObject({
+        ok: true,
+        value: { available: true, count: 0 },
+      });
+      await expect(readFile(capture, 'utf8')).resolves.toBe('');
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

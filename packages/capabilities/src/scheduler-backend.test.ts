@@ -1,3 +1,6 @@
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { SchedulerCapabilityBackend } from './scheduler-backend.js';
 
@@ -137,5 +140,33 @@ describe('SchedulerCapabilityBackend', () => {
     await expect(backend.execute({ action: 'run', task_name: 'UnifiedMpcTest' }, controller.signal))
       .resolves.toMatchObject({ ok: false, error: { code: 'PROCESS_TIMEOUT' } });
     expect(runImpl).not.toHaveBeenCalled();
+  });
+
+  it('strips ambient traceparent variants from the default schtasks runner', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-schtasks-traceparent-'));
+    const executable = path.join(root, 'fake-schtasks');
+    const capture = path.join(root, 'traceparent.log');
+    const previousTraceparent = process.env.TRACEPARENT;
+    const previousLower = process.env.traceparent;
+    try {
+      await writeFile(executable, `#!/bin/sh\nenv | grep -i '^traceparent=' > ${JSON.stringify(capture)} || true\nprintf ''\n`, 'utf8');
+      await chmod(executable, 0o755);
+      process.env.TRACEPARENT = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+      process.env.traceparent = 'lowercase-ambient';
+
+      const backend = new SchedulerCapabilityBackend({ platform: 'win32', executable });
+
+      await expect(backend.execute({ action: 'list' })).resolves.toMatchObject({
+        ok: true,
+        value: { tasks: [] },
+      });
+      await expect(readFile(capture, 'utf8')).resolves.toBe('');
+    } finally {
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

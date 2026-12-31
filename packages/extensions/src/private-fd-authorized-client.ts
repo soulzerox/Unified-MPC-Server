@@ -2,7 +2,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { randomBytes } from 'node:crypto';
 import { boundedTraceMetadata, type McpClientFactory, type McpClientSession } from './mcp-session-manager.js';
 import { PrivateFdStdioClientTransport } from './private-fd-stdio-transport.js';
-import type { McpResourceSummary, McpToolSummary } from './types.js';
+import type { McpResourceSummary, McpToolSummary, McpTraceMetadata } from './types.js';
 
 const CANONICAL_WORKSPACE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SCOPED_OPERATIONS = new Set([
@@ -190,15 +190,20 @@ export function createPrivateFdAuthorizedClientFactory(
             ...(resource.mimeType === undefined ? {} : { mimeType: resource.mimeType }),
           }));
         },
-        async callTool(name: string, args: Readonly<Record<string, unknown>>, callSignal?: AbortSignal, timeoutMs?: number): Promise<unknown> {
+        async callTool(name: string, args: Readonly<Record<string, unknown>>, callSignal?: AbortSignal, timeoutMs?: number, trace?: McpTraceMetadata): Promise<unknown> {
           const trusted = await guardedArgs(name, args);
           // Recheck immediately before dispatch; an aborted session must not
           // consume a newly issued proof. Closing the child aborts the pending
           // host RPC, but cannot retroactively undo a Python side effect.
           if (closed || revocationSignal?.aborted) throw denied();
           const combined = callSignal === undefined ? sessionAbort.signal : AbortSignal.any([callSignal, sessionAbort.signal]);
+          const traceMetadata = boundedTraceMetadata(trace);
           try {
-            const result = await client.callTool({ name, arguments: trusted }, {
+            const result = await client.callTool({
+              name,
+              arguments: trusted,
+              ...(traceMetadata === undefined ? {} : { _meta: { traceparent: traceMetadata.traceparent } }),
+            }, {
               signal: combined,
               ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
             });

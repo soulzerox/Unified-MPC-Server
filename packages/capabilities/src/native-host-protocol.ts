@@ -345,7 +345,7 @@ function cryptoRandomId(): string {
 }
 
 export function sanitizedNativeHostEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(base).filter(([key]) => !isCredentialEnvironmentKey(key)));
+  return Object.fromEntries(Object.entries(base).filter(([key]) => !isCredentialEnvironmentKey(key) && key.toUpperCase() !== 'TRACEPARENT'));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { appError, err, isApplicationAuthorized, ok, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
 import type { CapabilityBackend } from './local-capability-service.js';
 import { prohibitedAgentCommandReason, prohibitedUnscopedGitPushReason, prohibitedUnscopedPullRequestMergeReason } from './agent-command-policy.js';
+import { sanitizedChildEnvironment } from './sanitized-child-environment.js';
 
 const execFileAsync = promisify(execFile);
 const TASK_NAME_PATTERN = /^[\w .-]{1,200}$/;
@@ -27,7 +28,7 @@ export class SchedulerCapabilityBackend implements CapabilityBackend {
     this.platform = options.platform ?? process.platform;
     this.executable = options.executable ?? 'schtasks.exe';
     this.runImpl = options.runImpl ?? (async (executable, args, signal): Promise<SchedulerRunResult> => {
-      const result = await execFileAsync(executable, [...args], { windowsHide: true, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, ...(signal === undefined ? {} : { signal }) });
+      const result = await execFileAsync(executable, [...args], { windowsHide: true, encoding: 'utf8', env: sanitizedChildEnvironment(), maxBuffer: 4 * 1024 * 1024, ...(signal === undefined ? {} : { signal }) });
       return { stdout: typeof result.stdout === 'string' ? result.stdout : '', stderr: typeof result.stderr === 'string' ? result.stderr : '' };
     });
   }

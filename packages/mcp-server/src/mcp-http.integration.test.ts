@@ -2576,4 +2576,33 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it('forwards bounded invocation trace ids into Windows system_info capability calls', async () => {
+    const calls: Array<{ readonly tool: string; readonly input: unknown }> = [];
+    const runtime = new UpgradeRuntimeService({
+      platform: 'win32',
+      capabilities: {
+        async execute(tool: string, input: unknown) {
+          calls.push({ tool, input });
+          return ok({ accepted: true });
+        },
+      },
+    } as unknown as McpApplicationServices, { clientId: 'test', clientName: 'test' } satisfies FileActor);
+
+    const traceId = '5'.repeat(32);
+    await expect(runtime.execute('windows_environment', {}, undefined, undefined, { traceContext: { traceId } }))
+      .resolves.toMatchObject({ ok: true, value: { tool: 'windows_environment', status: 'ready' } });
+    await expect(runtime.execute('process_context', {}, undefined, undefined, { traceContext: { traceId } }))
+      .resolves.toMatchObject({ ok: true, value: { tool: 'process_context', status: 'ready' } });
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({
+      tool: 'system_info',
+      input: { operation: 'all', metadata: { 'unified-mpc.traceId.v1': traceId } },
+    });
+    expect(calls[1]).toMatchObject({
+      tool: 'system_info',
+      input: { operation: 'processes', metadata: { 'unified-mpc.traceId.v1': traceId } },
+    });
+  });
 });

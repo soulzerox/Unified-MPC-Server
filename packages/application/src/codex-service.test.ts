@@ -43,17 +43,19 @@ describe('CodexService', () => {
     });
     const actor = { clientId: 'client-1', clientName: 'test' };
     const traceId = '4'.repeat(32);
+    const traceparent = `00-${traceId}-${'b'.repeat(16)}-01`;
 
-    await expect(service.run(actor, workspace.id, 'review', undefined, true, undefined, 'workspace-write', traceId))
+    await expect(service.run(actor, workspace.id, 'review', undefined, true, undefined, 'workspace-write', traceId, traceparent))
       .resolves.toMatchObject({ ok: true });
-    await expect(service.run(actor, workspace.id, 'review', undefined, true, undefined, 'workspace-write', 'not-a-trace-id'))
+    await expect(service.run(actor, workspace.id, 'review', undefined, true, undefined, 'workspace-write', 'not-a-trace-id', 'not-a-traceparent'))
       .resolves.toMatchObject({ ok: true });
 
     expect(audits).toHaveLength(2);
     expect(audits[0]?.traceId).toBe(traceId);
     expect(audits[1]).not.toHaveProperty('traceId');
-    expect(adapter.starts[0]).toMatchObject({ traceId });
+    expect(adapter.starts[0]).toMatchObject({ traceId, traceparent });
     expect(adapter.starts[1]).not.toHaveProperty('traceId');
+    expect(adapter.starts[1]).not.toHaveProperty('traceparent');
   });
 
   it('returns PERMISSION_REQUIRED under Safe without starting or auditing a task', async () => {
@@ -270,13 +272,18 @@ function repository(workspace: Workspace): WorkspaceRepository {
   return { async list(): Promise<Workspace[]> { return [workspace]; }, async get(id: string): Promise<Workspace | null> { return id === workspace.id ? workspace : null; }, async insert(): Promise<void> {}, async delete(): Promise<void> {} };
 }
 
-function fakeAdapter(): CodexAdapterPort & { starts: { cwd: string; instruction: string; traceId?: string }[] } {
-  const starts: { cwd: string; instruction: string; traceId?: string }[] = [];
+function fakeAdapter(): CodexAdapterPort & { starts: { cwd: string; instruction: string; traceId?: string; traceparent?: string }[] } {
+  const starts: { cwd: string; instruction: string; traceId?: string; traceparent?: string }[] = [];
   return {
     starts,
     async status(): Promise<Result<CodexStatus>> { return ok({ installed: true, executablePath: 'C:\\tools\\codex.exe', version: '0.42.1', capabilities: ['exec'] }); },
-    async start(cwd, instruction, _signal, _onCreated, _sandboxMode, traceId): Promise<Result<ManagedProcess>> {
-      starts.push({ cwd, instruction, ...(traceId === undefined ? {} : { traceId }) });
+    async start(cwd, instruction, _signal, _onCreated, _sandboxMode, traceId, traceparent): Promise<Result<ManagedProcess>> {
+      starts.push({
+        cwd,
+        instruction,
+        ...(traceId === undefined ? {} : { traceId }),
+        ...(traceparent === undefined ? {} : { traceparent }),
+      });
       return ok({ processId: 'process-1', executable: 'codex', args: ['exec', instruction], cwd, state: 'running', startedAt: new Date(0).toISOString() });
     },
     statusProcess(): Result<ManagedProcess> { return ok({ processId: 'process-1', executable: 'codex', args: [], cwd: 'C:\\workspace', state: 'running', startedAt: new Date(0).toISOString() }); },

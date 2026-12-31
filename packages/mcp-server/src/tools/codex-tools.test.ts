@@ -32,6 +32,47 @@ describe('codex_run tracing', () => {
       undefined,
       undefined,
       traceId,
+      expect.stringMatching(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`)),
+    );
+  });
+
+  it('forwards a bounded traceparent into codex_status and codex_run', async () => {
+    const status = vi.fn(async () => ok({ installed: true, capabilities: ['exec'] }));
+    const run = vi.fn(async () => ok({ codexTaskId: 'codex-1', processId: 'process-1' }));
+    const context = {
+      actor: { clientId: 'client-a', clientName: 'ChatGPT' },
+      services: { codex: { status, run } },
+    } as unknown as McpToolContext;
+    const statusTool = codexTools(context).find((candidate) => candidate.name === 'codex_status');
+    const runTool = codexTools(context).find((candidate) => candidate.name === 'codex_run');
+    if (statusTool === undefined || runTool === undefined) throw new Error('missing Codex tools');
+    const traceId = '4'.repeat(32);
+    const traceparent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    const executionContext = { traceContext: { traceId, traceParent: traceparent }, callId: 'call-codex' };
+    const signal = new AbortController().signal;
+
+    await statusTool.execute({}, signal, undefined, undefined, executionContext);
+    await statusTool.execute({}, signal, undefined, undefined, {
+      traceContext: { traceId: 'not-a-trace-id', traceParent: 'not-a-traceparent' },
+    });
+    await runTool.execute({
+      workspaceId: 'workspace-a',
+      instruction: 'Inspect only.',
+      userConfirmed: true,
+    }, signal, undefined, undefined, executionContext);
+
+    expect(status).toHaveBeenNthCalledWith(1, expect.anything(), traceparent);
+    expect(status).toHaveBeenNthCalledWith(2, expect.anything(), undefined);
+    expect(run).toHaveBeenCalledWith(
+      expect.anything(),
+      'workspace-a',
+      'Inspect only.',
+      expect.any(AbortSignal),
+      true,
+      undefined,
+      undefined,
+      traceId,
+      traceparent,
     );
   });
 });

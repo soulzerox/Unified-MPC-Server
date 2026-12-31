@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { appError, err, isApplicationAuthorized, isTraceId, ok, type GoalTaskCancellationObservation, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
+import { appError, boundedTraceparent, err, isApplicationAuthorized, isTraceId, ok, type GoalTaskCancellationObservation, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
 import { CodexAdapter, type CodexSandboxMode, type CodexStatus } from '@unified-mpc/codex';
 import type { CodexRunAuditInput } from '@unified-mpc/audit';
 import { DefaultPermissionEngine, permissionProfiles, type PermissionEngine, type PermissionProfile } from '@unified-mpc/permissions';
@@ -10,8 +10,8 @@ import type { FileActor } from './file-service.js';
 export const MAX_CODEX_INSTRUCTION_BYTES = 256 * 1024;
 
 export interface CodexAdapterPort {
-  status(): Promise<Result<CodexStatus>>;
-  start(cwd: string, instruction: string, signal?: AbortSignal, onCreated?: (process: ManagedProcess) => void, sandboxMode?: CodexSandboxMode, traceId?: string): Promise<Result<ManagedProcess>>;
+  status(traceparent?: string): Promise<Result<CodexStatus>>;
+  start(cwd: string, instruction: string, signal?: AbortSignal, onCreated?: (process: ManagedProcess) => void, sandboxMode?: CodexSandboxMode, traceId?: string, traceparent?: string): Promise<Result<ManagedProcess>>;
   statusProcess(processId: string): Result<ManagedProcess>;
   recoveryIdentity?(processId: string): Promise<Result<ManagedProcessRecoveryIdentity>>;
   logs(processId: string, query: LogQuery): Result<ProcessLogResult>;
@@ -73,12 +73,12 @@ export class CodexService {
     this.diagnostic = dependencies.diagnostic ?? ((message: string): void => { console.error(message); });
   }
 
-  public async status(actor: FileActor): Promise<Result<CodexStatus>> {
+  public async status(actor: FileActor, traceparent?: string): Promise<Result<CodexStatus>> {
     void actor;
     const permission = this.permissionEngine.decide(this.profileProvider(), { action: 'codex_status', level: 'READ', workspaceId: 'system', destructive: false });
     if (permission === 'DENY') return err(appError('PERMISSION_DENIED', 'Codex status is denied'));
     if (permission === 'ASK') return err(appError('PERMISSION_REQUIRED', 'Codex status requires permission'));
-    return this.adapter.status();
+    return this.adapter.status(boundedTraceparent(traceparent));
   }
 
   public async run(
@@ -90,6 +90,7 @@ export class CodexService {
     authorization?: InvocationAuthorization,
     sandboxMode: CodexSandboxMode = 'workspace-write',
     traceId?: string,
+    traceparent?: string,
   ): Promise<Result<CodexRunResult>> {
     if (typeof instruction !== 'string' || instruction.trim().length === 0) return err(appError('INVALID_INPUT', 'Codex instruction is required'));
     if (Buffer.byteLength(instruction, 'utf8') > MAX_CODEX_INSTRUCTION_BYTES) return err(appError('FILE_TOO_LARGE', 'Codex instruction is too large'));
@@ -112,7 +113,7 @@ export class CodexService {
       this.owners.set(codexTaskId, { actorId: actor.clientId, sessionId: actorSessionId(actor), workspaceId, processId: process.processId });
     };
     const boundedTraceId = isTraceId(traceId) ? traceId : undefined;
-    const started = await this.adapter.start(root.value.realPath ?? root.value.absolutePath, instruction, signal, registerOwner, sandboxMode, boundedTraceId);
+    const started = await this.adapter.start(root.value.realPath ?? root.value.absolutePath, instruction, signal, registerOwner, sandboxMode, boundedTraceId, boundedTraceparent(traceparent));
     if (!started.ok) return started;
     if (isAborted(signal)) {
       await this.adapter.stop(started.value.processId, true);

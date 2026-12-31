@@ -1,4 +1,4 @@
-import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { defineTool, missingService, traceMetadataForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 import { codexRunSchema, codexStatusSchema, codexStopSchema, codexTaskHandleSchema, codexTaskLogsSchema } from './schemas.js';
 
 export const CODEX_TOOL_NAMES = Object.freeze([
@@ -18,7 +18,9 @@ export function codexTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: codexStatusSchema,
-      handler: async () => context.services.codex === undefined ? missingService() : context.services.codex.status(context.actor),
+      handler: async (_input, _signal, _authorization, _budget, executionContext) => context.services.codex === undefined
+        ? missingService()
+        : context.services.codex.status(context.actor, traceMetadataForContext(executionContext?.traceContext)?.traceparent),
     }),
     defineTool({
       name: 'codex_run',
@@ -28,7 +30,17 @@ export function codexTools(context: McpToolContext): McpToolDefinition[] {
       inputSchema: codexRunSchema,
       handler: async (input, signal, authorization, _budget, executionContext) => context.services.codex === undefined
         ? missingService()
-        : context.services.codex.run(context.actor, input.workspaceId, input.instruction, signal, input.userConfirmed === true, authorization, undefined, executionContext?.traceContext?.traceId),
+        : context.services.codex.run(
+          context.actor,
+          input.workspaceId,
+          input.instruction,
+          signal,
+          input.userConfirmed === true,
+          authorization,
+          undefined,
+          executionContext?.traceContext?.traceId,
+          traceMetadataForContext(executionContext?.traceContext)?.traceparent,
+        ),
     }),
     defineTool({
       name: 'codex_task_list',

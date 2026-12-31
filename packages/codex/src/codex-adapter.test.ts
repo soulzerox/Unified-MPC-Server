@@ -43,6 +43,29 @@ describe('CodexAdapter', () => {
     expect(calls[1]).not.toHaveProperty('traceId');
   });
 
+  it('forwards traceparent into Codex discovery for status and start', async () => {
+    const seen: Array<string | undefined> = [];
+    const manager: CodexProcessManagerPort = {
+      async start(): Promise<Result<ManagedProcess>> { return ok(processHandle()); },
+      status(): Result<ManagedProcess> { return ok(processHandle()); },
+      logs(): Result<ProcessLogResult> { return ok({ entries: [], truncated: false, nextSequence: 0 }); },
+      async stop(): Promise<Result<void>> { return ok(undefined); },
+    };
+    const discovery: CodexDiscoveryPort = {
+      async discover(traceparent): Promise<Result<CodexDiscoveryResult>> {
+        seen.push(traceparent);
+        return ok(discovered());
+      },
+    };
+    const adapter = new CodexAdapter(discovery, manager);
+    const traceparent = `00-${'f'.repeat(32)}-${'b'.repeat(16)}-01`;
+
+    await adapter.status(traceparent);
+    await adapter.start('C:\\workspace', 'review', undefined, undefined, 'workspace-write', undefined, traceparent);
+
+    expect(seen).toEqual([traceparent, traceparent]);
+  });
+
   it('proxies the internal restart recovery identity without changing the Codex process handle', async () => {
     const identity: ManagedProcessRecoveryIdentity = {
       processId: 'process-1',

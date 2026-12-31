@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { LinuxSchedulerCapabilityBackend, MacosSchedulerCapabilityBackend } from './portable-scheduler-backend.js';
+import { CAPABILITY_TRACE_ID_METADATA_KEY } from './task-ownership.js';
 
 describe('portable scheduler providers', () => {
   it('rejects ambiguous create requests before touching the host scheduler', async () => {
@@ -91,13 +92,39 @@ describe('portable scheduler providers', () => {
     } finally { await rm(home, { recursive: true, force: true }); }
   });
 
-  it.skipIf(process.platform === 'win32')('strips ambient traceparent variants from the default portable scheduler runner', async () => {
+  it('forwards bounded trace metadata through portable scheduler actions', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const metadata = { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId };
+    const home = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-scheduler-trace-'));
+    const captured: Array<string | undefined> = [];
+    const runImpl = async (_executable: string, _args: readonly string[], _signal?: AbortSignal, trace?: string): Promise<{ stdout: string; stderr: string }> => {
+      captured.push(trace);
+      return { stdout: '', stderr: '' };
+    };
+    try {
+      for (const backend of [
+        new LinuxSchedulerCapabilityBackend({ homeDirectory: home, runImpl }),
+        new MacosSchedulerCapabilityBackend({ homeDirectory: home, runImpl }),
+      ]) {
+        captured.length = 0;
+        await expect(backend.execute({ action: 'list', metadata })).resolves.toMatchObject({ ok: true });
+        await expect(backend.execute({ action: 'create', task_name: 'trace-task', command: '/usr/bin/true', userConfirmed: true, metadata })).resolves.toMatchObject({ ok: true });
+        await expect(backend.execute({ action: 'run', task_name: 'trace-task', userConfirmed: true, metadata })).resolves.toMatchObject({ ok: true });
+        await expect(backend.execute({ action: 'delete', task_name: 'trace-task', userConfirmed: true, metadata })).resolves.toMatchObject({ ok: true });
+        expect(captured.length).toBeGreaterThan(0);
+        expect(captured.every((trace) => trace === traceId)).toBe(true);
+      }
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(process.platform === 'win32')('strips ambient traceparent variants and forwards bounded trace metadata in the default portable scheduler runner', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-scheduler-traceparent-'));
     const executable = path.join(root, 'systemctl');
     const capture = path.join(root, 'traceparent.log');
     const previousPath = process.env.PATH;
     const previousTraceparent = process.env.TRACEPARENT;
     const previousLower = process.env.traceparent;
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     try {
       await writeFile(executable, `#!/bin/sh\nenv | grep -i '^traceparent=' > ${JSON.stringify(capture)} || true\nprintf ''\n`, 'utf8');
       await chmod(executable, 0o755);
@@ -112,6 +139,16 @@ describe('portable scheduler providers', () => {
         value: { available: true, ready: true, tasks: [] },
       });
       await expect(readFile(capture, 'utf8')).resolves.toBe('');
+      await expect(backend.execute({
+        action: 'list',
+        metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId },
+      })).resolves.toMatchObject({
+        ok: true,
+        value: { available: true, ready: true, tasks: [] },
+      });
+      await expect(readFile(capture, 'utf8')).resolves.toMatch(
+        new RegExp(`^TRACEPARENT=00-${traceId}-[0-9a-f]{16}-01$`, 'mu'),
+      );
     } finally {
       if (previousPath === undefined) delete process.env.PATH;
       else process.env.PATH = previousPath;

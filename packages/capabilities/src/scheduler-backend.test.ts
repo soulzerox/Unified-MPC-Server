@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { SchedulerCapabilityBackend } from './scheduler-backend.js';
+import { CAPABILITY_TRACE_ID_METADATA_KEY } from './task-ownership.js';
 
 describe('SchedulerCapabilityBackend', () => {
   it('lists tasks parsed from schtasks LIST output', async () => {
@@ -142,12 +143,30 @@ describe('SchedulerCapabilityBackend', () => {
     expect(runImpl).not.toHaveBeenCalled();
   });
 
-  it.skipIf(process.platform === 'win32')('strips ambient traceparent variants from the default schtasks runner', async () => {
+  it('forwards bounded trace metadata through every schtasks action', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const traceIds: Array<string | undefined> = [];
+    const runImpl = vi.fn(async (_executable: string, _args: readonly string[], _signal?: AbortSignal, trace?: string): Promise<{ stdout: string; stderr: string }> => {
+      traceIds.push(trace);
+      return { stdout: '', stderr: '' };
+    });
+    const backend = new SchedulerCapabilityBackend({ platform: 'win32', runImpl });
+    const metadata = { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId };
+
+    await expect(backend.execute({ action: 'list', metadata })).resolves.toMatchObject({ ok: true });
+    await expect(backend.execute({ action: 'create', task_name: 'TraceTask', command: 'tool.exe', userConfirmed: true, metadata })).resolves.toMatchObject({ ok: true });
+    await expect(backend.execute({ action: 'run', task_name: 'TraceTask', userConfirmed: true, metadata })).resolves.toMatchObject({ ok: true });
+    await expect(backend.execute({ action: 'delete', task_name: 'TraceTask', userConfirmed: true, metadata })).resolves.toMatchObject({ ok: true });
+    expect(traceIds).toEqual([traceId, traceId, traceId, traceId]);
+  });
+
+  it.skipIf(process.platform === 'win32')('strips ambient traceparent variants and forwards bounded trace metadata in the default schtasks runner', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-schtasks-traceparent-'));
     const executable = path.join(root, 'fake-schtasks');
     const capture = path.join(root, 'traceparent.log');
     const previousTraceparent = process.env.TRACEPARENT;
     const previousLower = process.env.traceparent;
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     try {
       await writeFile(executable, `#!/bin/sh\nenv | grep -i '^traceparent=' > ${JSON.stringify(capture)} || true\nprintf ''\n`, 'utf8');
       await chmod(executable, 0o755);
@@ -161,6 +180,16 @@ describe('SchedulerCapabilityBackend', () => {
         value: { tasks: [] },
       });
       await expect(readFile(capture, 'utf8')).resolves.toBe('');
+      await expect(backend.execute({
+        action: 'list',
+        metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId },
+      })).resolves.toMatchObject({
+        ok: true,
+        value: { tasks: [] },
+      });
+      await expect(readFile(capture, 'utf8')).resolves.toMatch(
+        new RegExp(`^TRACEPARENT=00-${traceId}-[0-9a-f]{16}-01$`, 'mu'),
+      );
     } finally {
       if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
       else process.env.TRACEPARENT = previousTraceparent;

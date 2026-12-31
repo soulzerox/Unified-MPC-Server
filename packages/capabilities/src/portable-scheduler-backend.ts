@@ -3,9 +3,10 @@ import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { appError, err, isApplicationAuthorized, ok, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
+import { appError, createTraceSpanId, err, formatTraceparent, isApplicationAuthorized, ok, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
 import type { CapabilityBackend } from './local-capability-service.js';
 import { sanitizedChildEnvironment } from './sanitized-child-environment.js';
+import { readCapabilityTraceId } from './task-ownership.js';
 
 const execFileAsync = promisify(execFile);
 const TASK_NAME_PATTERN = /^[\w .-]{1,200}$/;
@@ -29,17 +30,19 @@ export interface PortableSchedulerRunResult { readonly stdout: string; readonly 
 export interface PortableSchedulerBackendOptions {
   readonly platform: 'darwin' | 'linux';
   readonly homeDirectory?: string;
-  readonly runImpl?: (executable: string, args: readonly string[], signal?: AbortSignal) => Promise<PortableSchedulerRunResult>;
+  readonly runImpl?: (executable: string, args: readonly string[], signal?: AbortSignal, traceId?: string) => Promise<PortableSchedulerRunResult>;
 }
 
 abstract class PortableSchedulerCapabilityBackend implements CapabilityBackend {
   private readonly homeDirectory: string;
-  private readonly runImpl: (executable: string, args: readonly string[], signal?: AbortSignal) => Promise<PortableSchedulerRunResult>;
+  private readonly runImpl: (executable: string, args: readonly string[], signal?: AbortSignal, traceId?: string) => Promise<PortableSchedulerRunResult>;
 
   protected constructor(protected readonly platform: 'darwin' | 'linux', options: PortableSchedulerBackendOptions) {
     this.homeDirectory = path.resolve(options.homeDirectory ?? os.homedir());
-    this.runImpl = options.runImpl ?? (async (executable: string, args: readonly string[], signal?: AbortSignal): Promise<PortableSchedulerRunResult> => {
-      const result = await execFileAsync(executable, [...args], { encoding: 'utf8', shell: false, env: sanitizedChildEnvironment(), maxBuffer: 4 * 1024 * 1024, ...(signal === undefined ? {} : { signal }) });
+    this.runImpl = options.runImpl ?? (async (executable: string, args: readonly string[], signal?: AbortSignal, traceId?: string): Promise<PortableSchedulerRunResult> => {
+      const environment = sanitizedChildEnvironment();
+      if (traceId !== undefined) environment.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
+      const result = await execFileAsync(executable, [...args], { encoding: 'utf8', shell: false, env: environment, maxBuffer: 4 * 1024 * 1024, ...(signal === undefined ? {} : { signal }) });
       return { stdout: typeof result.stdout === 'string' ? result.stdout : '', stderr: typeof result.stderr === 'string' ? result.stderr : '' };
     });
   }
@@ -48,15 +51,16 @@ abstract class PortableSchedulerCapabilityBackend implements CapabilityBackend {
     const parsed = parseRequest(input);
     if (!parsed.ok) return parsed;
     const request = parsed.value;
+    const traceId = readCapabilityTraceId(input);
     if (isAborted(signal)) return cancelled();
     if (request.dryRun === true) return ok({ dry_run: true, platform: this.platform, action: request.action, ...(request.taskName.length === 0 ? {} : { task_name: request.taskName }), ...(request.action === 'create' ? { command: request.command, arguments: request.arguments, schedule: request.schedule, start_time: request.startTime, ...(request.startDate.length === 0 ? {} : { start_date: request.startDate }), ...(request.weekday === null ? {} : { weekday: request.weekday }) } : {}) });
     if (request.action !== 'list' && !isApplicationAuthorized(authorization, request.userConfirmed)) return err(appError('PERMISSION_REQUIRED', `${this.platform} scheduler mutation requires explicit user confirmation`));
     try {
       switch (request.action) {
-        case 'list': return ok({ available: true, ready: true, local: true, backend: this.platform === 'darwin' ? 'launchd' : 'systemd-user', tasks: await this.list(signal) });
-        case 'create': return ok(await this.create(request, signal));
-        case 'delete': return ok(await this.delete(request.taskName, signal));
-        case 'run': return ok(await this.run(request.taskName, signal));
+        case 'list': return ok({ available: true, ready: true, local: true, backend: this.platform === 'darwin' ? 'launchd' : 'systemd-user', tasks: await this.list(signal, traceId) });
+        case 'create': return ok(await this.create(request, signal, traceId));
+        case 'delete': return ok(await this.delete(request.taskName, signal, traceId));
+        case 'run': return ok(await this.run(request.taskName, signal, traceId));
       }
     } catch (error: unknown) {
       if (isAborted(signal) || (error instanceof Error && error.name === 'AbortError')) return cancelled();
@@ -67,11 +71,13 @@ abstract class PortableSchedulerCapabilityBackend implements CapabilityBackend {
   }
 
   protected get home(): string { return this.homeDirectory; }
-  protected abstract list(signal?: AbortSignal): Promise<readonly Record<string, unknown>[]>;
-  protected abstract create(request: SchedulerRequest, signal?: AbortSignal): Promise<Record<string, unknown>>;
-  protected abstract delete(taskName: string, signal?: AbortSignal): Promise<Record<string, unknown>>;
-  protected abstract run(taskName: string, signal?: AbortSignal): Promise<Record<string, unknown>>;
-  protected command(executable: string, args: readonly string[], signal?: AbortSignal): Promise<PortableSchedulerRunResult> { return this.runImpl(executable, args, signal); }
+  protected abstract list(signal?: AbortSignal, traceId?: string): Promise<readonly Record<string, unknown>[]>;
+  protected abstract create(request: SchedulerRequest, signal?: AbortSignal, traceId?: string): Promise<Record<string, unknown>>;
+  protected abstract delete(taskName: string, signal?: AbortSignal, traceId?: string): Promise<Record<string, unknown>>;
+  protected abstract run(taskName: string, signal?: AbortSignal, traceId?: string): Promise<Record<string, unknown>>;
+  protected command(executable: string, args: readonly string[], signal?: AbortSignal, traceId?: string): Promise<PortableSchedulerRunResult> {
+    return traceId === undefined ? this.runImpl(executable, args, signal) : this.runImpl(executable, args, signal, traceId);
+  }
 }
 
 export class MacosSchedulerCapabilityBackend extends PortableSchedulerCapabilityBackend {
@@ -79,8 +85,8 @@ export class MacosSchedulerCapabilityBackend extends PortableSchedulerCapability
 
   public constructor(options: Omit<PortableSchedulerBackendOptions, 'platform'> = {}) { super('darwin', { ...options, platform: 'darwin' }); }
 
-  protected async list(signal?: AbortSignal): Promise<readonly Record<string, unknown>[]> {
-    await this.command('launchctl', ['list'], signal);
+  protected async list(signal?: AbortSignal, traceId?: string): Promise<readonly Record<string, unknown>[]> {
+    await this.command('launchctl', ['list'], signal, traceId);
     try {
       const names = (await readdir(this.agentsDirectory)).filter((name) => /^com\.unified-mpc\.[\w.-]+\.plist$/u.test(name));
       const tasks = await Promise.all(names.map(async (name) => {
@@ -94,7 +100,7 @@ export class MacosSchedulerCapabilityBackend extends PortableSchedulerCapability
     } catch { return []; }
   }
 
-  protected async create(request: SchedulerRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  protected async create(request: SchedulerRequest, signal?: AbortSignal, traceId?: string): Promise<Record<string, unknown>> {
     await mkdir(this.agentsDirectory, { recursive: true });
     const label = macLabel(request.taskName);
     const plistPath = path.join(this.agentsDirectory, `${label}.plist`);
@@ -102,23 +108,23 @@ export class MacosSchedulerCapabilityBackend extends PortableSchedulerCapability
     const temporary = `${plistPath}.${process.pid}.${Date.now()}.tmp`;
     await writeFile(temporary, launchdPlist(label, request), { encoding: 'utf8', mode: 0o600 });
     await rename(temporary, plistPath);
-    await this.command('launchctl', ['bootstrap', `gui/${currentUid()}`, plistPath], signal);
+    await this.command('launchctl', ['bootstrap', `gui/${currentUid()}`, plistPath], signal, traceId);
     return { created: true, task_name: request.taskName, label, schedule: request.schedule, start_time: request.startTime, ...(request.startDate.length === 0 ? {} : { start_date: request.startDate }), ...(request.weekday === null ? {} : { weekday: request.weekday }), backend: 'launchd' };
   }
 
-  protected async delete(taskName: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  protected async delete(taskName: string, signal?: AbortSignal, traceId?: string): Promise<Record<string, unknown>> {
     const label = macLabel(taskName);
     const plistPath = path.join(this.agentsDirectory, `${label}.plist`);
     await assertMacTaskOwnership(plistPath, taskName);
-    await this.command('launchctl', ['bootout', `gui/${currentUid()}/${label}`], signal);
+    await this.command('launchctl', ['bootout', `gui/${currentUid()}/${label}`], signal, traceId);
     await rm(plistPath, { force: true });
     return { deleted: true, task_name: taskName, label, backend: 'launchd' };
   }
 
-  protected async run(taskName: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  protected async run(taskName: string, signal?: AbortSignal, traceId?: string): Promise<Record<string, unknown>> {
     const label = macLabel(taskName);
     await assertMacTaskOwnership(path.join(this.agentsDirectory, `${label}.plist`), taskName);
-    await this.command('launchctl', ['kickstart', '-k', `gui/${currentUid()}/${label}`], signal);
+    await this.command('launchctl', ['kickstart', '-k', `gui/${currentUid()}/${label}`], signal, traceId);
     return { started: true, task_name: taskName, label, backend: 'launchd' };
   }
 }
@@ -128,8 +134,8 @@ export class LinuxSchedulerCapabilityBackend extends PortableSchedulerCapability
 
   public constructor(options: Omit<PortableSchedulerBackendOptions, 'platform'> = {}) { super('linux', { ...options, platform: 'linux' }); }
 
-  protected async list(signal?: AbortSignal): Promise<readonly Record<string, unknown>[]> {
-    await this.command('systemctl', ['--user', 'list-units', '--type=timer', '--all', '--no-pager', '--plain'], signal);
+  protected async list(signal?: AbortSignal, traceId?: string): Promise<readonly Record<string, unknown>[]> {
+    await this.command('systemctl', ['--user', 'list-units', '--type=timer', '--all', '--no-pager', '--plain'], signal, traceId);
     try {
       const names = (await readdir(this.unitsDirectory)).filter((name) => /^unified-mpc-[\w.-]+\.(service|timer)$/u.test(name));
       const tasks = await Promise.all(names.map(async (name) => {
@@ -143,7 +149,7 @@ export class LinuxSchedulerCapabilityBackend extends PortableSchedulerCapability
     } catch { return []; }
   }
 
-  protected async create(request: SchedulerRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  protected async create(request: SchedulerRequest, signal?: AbortSignal, traceId?: string): Promise<Record<string, unknown>> {
     await mkdir(this.unitsDirectory, { recursive: true });
     const slug = linuxSlug(request.taskName);
     const serviceName = `unified-mpc-${slug}.service`;
@@ -151,32 +157,32 @@ export class LinuxSchedulerCapabilityBackend extends PortableSchedulerCapability
     await assertLinuxTaskOwnership(path.join(this.unitsDirectory, serviceName), path.join(this.unitsDirectory, timerName), request.taskName);
     await atomicWrite(path.join(this.unitsDirectory, serviceName), systemdService(request));
     await atomicWrite(path.join(this.unitsDirectory, timerName), systemdTimer(timerName, request));
-    await this.command('systemctl', ['--user', 'daemon-reload'], signal);
+    await this.command('systemctl', ['--user', 'daemon-reload'], signal, traceId);
     // Enabling alone only installs the login-time symlink; `--now` starts the
     // timer immediately so a newly-created schedule is active in this session.
-    await this.command('systemctl', ['--user', 'enable', '--now', timerName], signal);
+    await this.command('systemctl', ['--user', 'enable', '--now', timerName], signal, traceId);
     return { created: true, task_name: request.taskName, service: serviceName, timer: timerName, schedule: request.schedule, start_time: request.startTime, ...(request.startDate.length === 0 ? {} : { start_date: request.startDate }), ...(request.weekday === null ? {} : { weekday: request.weekday }), backend: 'systemd-user' };
   }
 
-  protected async delete(taskName: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  protected async delete(taskName: string, signal?: AbortSignal, traceId?: string): Promise<Record<string, unknown>> {
     const slug = linuxSlug(taskName);
     const serviceName = `unified-mpc-${slug}.service`;
     const timerName = `unified-mpc-${slug}.timer`;
     await assertLinuxTaskOwnership(path.join(this.unitsDirectory, serviceName), path.join(this.unitsDirectory, timerName), taskName);
-    await this.command('systemctl', ['--user', 'disable', '--now', timerName], signal);
+    await this.command('systemctl', ['--user', 'disable', '--now', timerName], signal, traceId);
     await rm(path.join(this.unitsDirectory, serviceName), { force: true });
     await rm(path.join(this.unitsDirectory, timerName), { force: true });
-    await this.command('systemctl', ['--user', 'daemon-reload'], signal);
+    await this.command('systemctl', ['--user', 'daemon-reload'], signal, traceId);
     return { deleted: true, task_name: taskName, service: serviceName, timer: timerName, backend: 'systemd-user' };
   }
 
-  protected async run(taskName: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  protected async run(taskName: string, signal?: AbortSignal, traceId?: string): Promise<Record<string, unknown>> {
     const serviceName = `unified-mpc-${linuxSlug(taskName)}.service`;
     const timerName = serviceName.replace(/\.service$/u, '.timer');
     await assertLinuxTaskOwnership(path.join(this.unitsDirectory, serviceName), path.join(this.unitsDirectory, timerName), taskName);
     // Starting a timer only arms future calendar events. The public `run`
     // action means execute the task now, so dispatch the oneshot service.
-    await this.command('systemctl', ['--user', 'start', serviceName], signal);
+    await this.command('systemctl', ['--user', 'start', serviceName], signal, traceId);
     return { started: true, task_name: taskName, service: serviceName, timer: timerName, backend: 'systemd-user' };
   }
 }

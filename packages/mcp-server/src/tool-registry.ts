@@ -5319,6 +5319,7 @@ const TRACE_CORRELATED_CAPABILITY_TOOLS = new Set([
   'shell', 'wsl_exec', 'dom_cdp', 'health',
   'computer_use', 'vision_annotated_capture', 'ui_target_action',
   'accessibility', 'input_event', 'vision', 'window', 'audio', 'screen_record', 'office',
+  'scheduler',
 ]);
 
 /**

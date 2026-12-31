@@ -85,6 +85,7 @@ import {
   ThaiRagIndexJobStore,
   ThaiRagProviderCoordinator,
   THAI_RAG_DEPLOYMENT_EMBEDDING_PROFILE,
+  boundedThaiRagTraceMetadata,
   resolveThaiRagProviderRoot,
   type ThaiRagProviderDriver,
   type ThaiRagTraceMetadata,
@@ -121,7 +122,7 @@ import {
   DEFERRED_CLOSURE_OPERATION_KINDS,
 } from '@unified-mpc/storage';
 import { ArtifactQuarantineStore, CanonicalManifestStore, CanonicalRefStore, GcLeaseStore, GoalOverlayStore, IndexJobLedger, ProviderGenerationLedger, RevisionPinRegistry, SecretPolicy, WorkspacePathGuard, WorkspaceService, boundCanonicalStatusReport, canonicalRevisionList, canonicalStatus, gcStatus, isHostPathWithin, pinGoalBaseAtCommit, sharedProcessResourceAdmissionController, type Workspace } from '@unified-mpc/workspace';
-import { appError, createAsyncOtlpExporter, createOtlpHttpExporter, createTraceProjection, err, ok, type GoalRecord, type RepositoryMergePolicy, type Result, type TraceProjection, type WorkspaceAdmissionReceipt, type WorkspaceSourceEvidenceIdentity } from '@unified-mpc/domain';
+import { appError, createAsyncOtlpExporter, createOtlpHttpExporter, createTraceProjection, err, ok, parseTraceparent, type GoalRecord, type RepositoryMergePolicy, type Result, type TraceProjection, type WorkspaceAdmissionReceipt, type WorkspaceSourceEvidenceIdentity } from '@unified-mpc/domain';
 import {
   DEFAULT_INDEX_STATUS_TIMEOUT_MS,
   DEFAULT_INDEX_STATUS_TIMEOUT_POLLS,
@@ -742,7 +743,7 @@ export function createStdioMcpRuntime(
     // exact ref where that state already lives. A checkout without a branch or
     // origin returns null and indexes `absent`; a corrupt store throws and the
     // driver refuses instead of dropping the claim.
-    codeIndexSourceProvider: async (workspace): Promise<{
+    codeIndexSourceProvider: async (workspace, trace): Promise<{
       readonly canonicalRef: string;
       readonly expectedRepositoryIds: readonly string[] | null;
     } | null> => {
@@ -752,10 +753,11 @@ export function createStdioMcpRuntime(
       if (registered === null) return null;
       const branchName = registered.branchName?.trim() ?? '';
       if (branchName.length === 0) return null;
-      const baseBranch = await resolveGoalBaseBranch(registered.realRootPath, branchName, mergePolicy);
+      const traceId = parseTraceparent(boundedThaiRagTraceMetadata(trace)?.traceparent ?? '')?.traceId;
+      const baseBranch = await resolveGoalBaseBranch(registered.realRootPath, branchName, mergePolicy, undefined, traceId);
       return {
         canonicalRef: canonicalRefForBranch(baseBranch),
-        expectedRepositoryIds: await resolveGoalRepositoryIds(registered.realRootPath),
+        expectedRepositoryIds: await resolveGoalRepositoryIds(registered.realRootPath, undefined, traceId),
       };
     },
     strictWorkerAuthorizedWorkspacesProvider: createStrictThaiRagGoalAdmissionProvider(rawWorkspaceRepository),
@@ -1164,7 +1166,7 @@ export function createStdioMcpRuntime(
       pinBaseAtCommit: async (input): Promise<GoalCanonicalAdmissionOutcome> => {
         // Refs are store-wide; only the Goal worktree itself proves which
         // repository the live manifest it names must belong to (#210 §1).
-        const repositoryIds = await resolveGoalRepositoryIds(input.worktreePath);
+        const repositoryIds = await resolveGoalRepositoryIds(input.worktreePath, undefined, input.traceId);
         if (repositoryIds === null) {
           const detail = `no origin remote in ${input.worktreePath}`;
           process.stderr.write(
@@ -1289,7 +1291,7 @@ export function createStdioMcpRuntime(
         return err(appError('CONFLICT', 'Cannot identify project branch for Goal Workspace admission', true));
       }
       const branchName = currentBranch.value.stdout.trim();
-      const baseBranch = await resolveGoalBaseBranch(parent.realRootPath, branchName, mergePolicy);
+      const baseBranch = await resolveGoalBaseBranch(parent.realRootPath, branchName, mergePolicy, undefined, request.traceId);
       let baseRevision: string | undefined;
       if (branchName !== baseBranch) {
         const history = await gitService.log(runActor, parent.id, { maxCommits: 1 });
@@ -1307,6 +1309,7 @@ export function createStdioMcpRuntime(
         baseBranch,
         ...(baseRevision === undefined ? {} : { baseRevision }),
         ...(runActor.sessionId === undefined ? {} : { ownerSessionId: runActor.sessionId }),
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
       });
       if (created.ok) {
         const canonicalAdmission = created.value.canonicalAdmission;
@@ -1597,6 +1600,7 @@ export function createStdioMcpRuntime(
         goalId: request.goalId,
         expectedAdmissionGeneration: admissionGeneration,
         lease,
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
       });
     },
   };

@@ -88,6 +88,8 @@ export interface GoalRunWorkspacePort {
   resolveRunWorkspace(actor: FileActor, request: {
     readonly workspaceId: string;
     readonly goalKey: string;
+    /** Bounded W3C trace id forwarded to base-branch and canonical admission probes (#136). */
+    readonly traceId?: string;
   }): Promise<Result<{
     readonly workspaceId: string;
     /**
@@ -133,6 +135,8 @@ export interface GoalRunWorkspacePort {
     readonly leaseToken: string;
     readonly leaseGeneration: number;
     readonly expectedAdmissionGeneration: number;
+    /** Bounded W3C trace id forwarded to the best-effort canonical re-pin (#136). */
+    readonly traceId?: string;
   }): Promise<Result<GoalWorkspaceGuardedRebaseResult>>;
 }
 

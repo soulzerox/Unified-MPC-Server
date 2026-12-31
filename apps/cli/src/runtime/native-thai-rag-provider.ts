@@ -269,6 +269,7 @@ export interface NativeThaiRagProviderDriverOptions {
    */
   readonly codeIndexSourceProvider?: (
     workspace: NativeThaiRagWorkspace,
+    trace?: ThaiRagTraceMetadata,
   ) => Promise<{ readonly canonicalRef: string; readonly expectedRepositoryIds: readonly string[] | null } | null>;
   /** Canonical store root; defaults to `<dataRoot>/canonical`. */
   readonly canonicalRoot?: string;
@@ -463,7 +464,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     await this.jobs.initialize(options.ownerId);
     const providerRoot = resolveThaiRagProviderRoot(this.options.dataRoot);
     if (!providerRoot.ok) return providerRoot;
-    const refreshed = await this.refreshWorkspaceRoots();
+    const refreshed = await this.refreshWorkspaceRoots(this.lifecycleGeneration, undefined, boundedTrace);
     if (!refreshed.ok) return refreshed;
     if (this.stopRequested) return err(appError('CONFLICT', 'Native Thai-RAG provider stopped during startup', true));
     const sourcesRoot = path.join(providerRoot.value, 'sources');
@@ -592,7 +593,9 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       return err(appError('CONFLICT', 'Native Thai-RAG worker is not started', true));
     }
     await this.releaseGateWithoutLiveJob();
-    const refreshed = this.indexingWorkspaceId === undefined ? await this.refreshWorkspaceRoots() : ok(undefined);
+    const refreshed = this.indexingWorkspaceId === undefined
+      ? await this.refreshWorkspaceRoots(this.lifecycleGeneration, undefined, boundedThaiRagTraceMetadata(trace))
+      : ok(undefined);
     if (!refreshed.ok) return refreshed;
     const activeJobs = await this.jobs.active(this.ownerId ?? '');
     if (activeJobs.length > 0 && this.lastHealth !== undefined) {
@@ -670,7 +673,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     if (tool === 'code_index' && workspaceId !== undefined) this.admissionFailures.delete(workspaceId);
     const refreshed = tool === 'cancel_index' || bypassBusyRefresh
       ? ok(undefined)
-      : await this.refreshWorkspaceRoots(this.lifecycleGeneration, workspaceId);
+      : await this.refreshWorkspaceRoots(this.lifecycleGeneration, workspaceId, trace);
     if (!refreshed.ok) {
       const details = refreshed.error.details;
       // Reusing the running job is an idempotent answer only for a plain
@@ -768,7 +771,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
   ): Promise<Result<unknown>> {
     // Refresh aliases/roots without a requested workspace so a relink is
     // observed but cannot trigger admission code_index ahead of adoption.
-    const refreshed = await this.refreshWorkspaceRoots(this.lifecycleGeneration);
+    const refreshed = await this.refreshWorkspaceRoots(this.lifecycleGeneration, undefined, trace);
     if (!refreshed.ok) return refreshed;
     const workspaceValue = typeof args.workspace_id === 'string' ? args.workspace_id : '';
     const workspace = this.resolveIndexWorkspace(workspaceValue);
@@ -819,7 +822,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       && args.max_files > 0
       ? args.max_files
       : undefined;
-    const plan = await this.canonicalCodeIndexPlan(workspace.value, requestedPaths);
+    const plan = await this.canonicalCodeIndexPlan(workspace.value, requestedPaths, trace);
     if (!plan.ok) return plan;
     // #137: secret paths are tombstoned via the plan's `deleted_paths`; forwarding them in
     // `paths` too would ask the child to index what it must hide. Filtering to empty omits
@@ -885,6 +888,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       readonly goalId?: string;
     },
     requestedPaths: readonly string[],
+    trace?: ThaiRagTraceMetadata,
   ): Promise<Result<CanonicalIndexPlan>> {
     // #137: secret-bearing candidates are tombstoned (`deleted_paths`), not indexed — the
     // fence alone cannot exclude them (`expected_paths` verifies declared hashes; the child
@@ -905,7 +909,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
           realRootPath: workspace.rootPath,
           ...(workspace.lifecycleKind === undefined ? {} : { lifecycleKind: workspace.lifecycleKind }),
           ...(workspace.goalId === undefined ? {} : { goalId: workspace.goalId }),
-        });
+        }, boundedThaiRagTraceMetadata(trace));
       } catch (error: unknown) {
         return canonicalSourceInvalid(error);
       }
@@ -1866,11 +1870,19 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       : ok({ workspaceId, rootPath, ...this.workspaceMetadata.get(workspaceId) });
   }
 
-  private refreshWorkspaceRoots(generation = this.lifecycleGeneration, requestedWorkspaceId?: string): Promise<Result<void>> {
-    return this.enqueueWorker(() => this.refreshWorkspaceRootsNow(generation, requestedWorkspaceId));
+  private refreshWorkspaceRoots(
+    generation = this.lifecycleGeneration,
+    requestedWorkspaceId?: string,
+    trace?: ThaiRagTraceMetadata,
+  ): Promise<Result<void>> {
+    return this.enqueueWorker(() => this.refreshWorkspaceRootsNow(generation, requestedWorkspaceId, trace));
   }
 
-  private async refreshWorkspaceRootsNow(generation: number, requestedWorkspaceId?: string): Promise<Result<void>> {
+  private async refreshWorkspaceRootsNow(
+    generation: number,
+    requestedWorkspaceId?: string,
+    trace?: ThaiRagTraceMetadata,
+  ): Promise<Result<void>> {
     const providerRoot = resolveThaiRagProviderRoot(this.options.dataRoot);
     if (!providerRoot.ok) return providerRoot;
     let rawWorkspaces: readonly NativeThaiRagWorkspace[];
@@ -1983,6 +1995,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
           previousRoots,
           previousRootIds,
           verification.sourceIdentity,
+          trace,
         );
       }
     }
@@ -2187,6 +2200,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     previousRoots: ReadonlyMap<string, string>,
     previousRootIds: ReadonlyMap<string, string>,
     sourceIdentity?: WorkspaceSourceEvidenceIdentity,
+    trace?: ThaiRagTraceMetadata,
   ): Promise<Result<void>> {
     const ownerId = this.ownerId ?? '';
     const job = await this.jobs.create(workspace.id, force, ownerId, reindexReason);
@@ -2219,7 +2233,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
           rootPath: path.resolve(workspace.realRootPath),
           ...(workspace.lifecycleKind === undefined ? {} : { lifecycleKind: workspace.lifecycleKind }),
           ...(workspace.goalId === undefined ? {} : { goalId: workspace.goalId }),
-        }, []));
+        }, [], trace));
         if (!canonical.ok) {
           await this.jobs.fail(job.jobId, canonical.error.message, ownerId);
           this.recordAdmissionFailure(workspace.id, job.jobId, canonical.error);

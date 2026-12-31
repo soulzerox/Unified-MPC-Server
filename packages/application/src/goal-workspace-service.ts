@@ -44,6 +44,8 @@ export interface GoalWorkspaceCreateRequest {
   readonly ownerSessionId?: string;
   readonly ownerJobId?: string;
   readonly parentSource?: 'committed_head' | 'named_revision' | 'checkpoint' | 'patch' | 'snapshot';
+  /** Bounded W3C trace id forwarded to canonical admission Git probes (#136). */
+  readonly traceId?: string;
 }
 
 export interface GoalWorkspaceServiceOptions {
@@ -75,6 +77,8 @@ export interface GoalCanonicalAdmissionPort {
     readonly worktreePath: string;
     /** Remote branch whose canonical ref may be pinned to this commit. */
     readonly baseBranch: string;
+    /** Bounded W3C trace id forwarded to canonical admission Git probes (#136). */
+    readonly traceId?: string;
   }): Promise<GoalCanonicalAdmissionOutcome>;
   /**
    * Release the Goal's canonical overlay after removal. Idempotent. The adapter
@@ -132,6 +136,8 @@ export interface GoalWorkspaceGuardedRebaseRequest {
   readonly goalId: string;
   readonly expectedAdmissionGeneration: number;
   readonly lease: Pick<WorkspaceWriterLease, 'leaseId' | 'generation'>;
+  /** Bounded W3C trace id forwarded to the best-effort canonical re-pin (#136). */
+  readonly traceId?: string;
 }
 
 export type GoalWorkspaceGuardedRebaseResult =
@@ -420,7 +426,7 @@ export class GoalWorkspaceService {
       await this.removeWorktree(parent.realRootPath, worktreePath);
       return registered;
     }
-    const canonicalAdmission = await this.pinCanonicalBase(registered.value.id, resolvedBase, worktreePath, baseBranch);
+    const canonicalAdmission = await this.pinCanonicalBase(registered.value.id, resolvedBase, worktreePath, baseBranch, request.traceId);
     return ok({
       workspace: registered.value,
       worktreePath,
@@ -438,10 +444,17 @@ export class GoalWorkspaceService {
     commitSha: string,
     worktreePath: string,
     baseBranch: string,
+    traceId?: string,
   ): Promise<GoalCanonicalAdmissionOutcome | undefined> {
     if (this.canonicalAdmission === undefined) return undefined;
     try {
-      return await this.canonicalAdmission.pinBaseAtCommit({ goalWorkspaceId, commitSha, worktreePath, baseBranch });
+      return await this.canonicalAdmission.pinBaseAtCommit({
+        goalWorkspaceId,
+        commitSha,
+        worktreePath,
+        baseBranch,
+        ...(traceId === undefined ? {} : { traceId }),
+      });
     } catch (error) {
       return { status: 'failed', reason: errorMessage(error) };
     }
@@ -927,6 +940,7 @@ export class GoalWorkspaceService {
       decision.newBaseSha,
       workspace.realRootPath,
       movingBase.branch,
+      request.traceId,
     );
 
     return ok({

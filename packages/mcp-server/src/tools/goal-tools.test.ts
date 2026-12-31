@@ -333,7 +333,64 @@ describe('durable goal MCP tools', () => {
       status: 'RECOVERY_REQUIRED',
       reason: 'dirty_workspace',
     });
-    expect(requests).toEqual([request, request]);
+    expect(requests).toMatchObject([request, request]);
+    for (const received of requests) {
+      expect(received).toMatchObject({ traceId: expect.stringMatching(/^[0-9a-f]{32}$/) });
+    }
+  });
+
+  it('forwards the bounded execution trace id from run_goal and guarded rebase (#136)', async () => {
+    const traceId = '4'.repeat(32);
+    const executionContext = {
+      traceContext: { traceId, traceParent: `00-${traceId}-${'a'.repeat(16)}-01` },
+    };
+    let resolveRequest: unknown;
+    let rebaseRequest: unknown;
+    const context = {
+      actor,
+      contextEconomy: new ContextEconomyRuntime(),
+      services: {
+        goalRunWorkspace: {
+          async resolveRunWorkspace(_actor: unknown, request: unknown) {
+            resolveRequest = request;
+            return ok({ workspaceId: 'goal-workspace-1' });
+          },
+          async admitRunWorkspace() { return ok({ admissionGeneration: 1 }); },
+          async rebaseRunWorkspace(_actor: unknown, request: unknown) {
+            rebaseRequest = request;
+            return ok({ status: 'RECOVERY_REQUIRED', reason: 'dirty_workspace' });
+          },
+        },
+        goals: {
+          async runGoal() {
+            return ok({
+              goalId: 'goal-1', goalKey: 'stable-key', status: 'active', revision: 0,
+              acquired: true, leaseToken: 'lease-secret', leaseGeneration: 1,
+              leaseExpiresAt: '2026-08-26T00:10:00.000Z', currentPhase: 'created',
+              plan: { steps: [] }, completedSteps: [], pendingSteps: [], nextAction: 'Start work.',
+              blockers: [], activeTaskIds: [], trackedTasks: [], lastCheckpoint: null,
+            });
+          },
+        },
+      },
+    } as unknown as McpToolContext;
+    const signal = new AbortController().signal;
+
+    const run = await tool(context, 'run_goal').execute({
+      workspaceId: 'project-1', goalKey: 'stable-key', scheduledContinuation: 'off',
+    }, signal, undefined, undefined, executionContext);
+    expect(run.ok).toBe(true);
+    expect(resolveRequest).toEqual({ workspaceId: 'project-1', goalKey: 'stable-key', traceId });
+
+    const rebaseInput = {
+      workspaceId: 'goal-workspace-1', goalId: 'goal-1', leaseToken: 'lease-secret',
+      leaseGeneration: 1, expectedAdmissionGeneration: 1,
+    };
+    const rebase = await tool(context, 'rebase_goal_workspace').execute(
+      rebaseInput, signal, undefined, undefined, executionContext,
+    );
+    expect(rebase.ok).toBe(true);
+    expect(rebaseRequest).toEqual({ ...rebaseInput, traceId });
   });
 
   it('passes an exact bounded staged-recovery proof without weakening lease ownership', async () => {

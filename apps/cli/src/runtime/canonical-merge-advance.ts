@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
-import type { RepositoryMergePolicy } from '@unified-mpc/domain';
+import { createTraceSpanId, formatTraceparent, isTraceId, type RepositoryMergePolicy } from '@unified-mpc/domain';
 import {
   advanceRevisionFromGit,
   CanonicalManifestStore,
@@ -27,6 +27,8 @@ export interface CanonicalAdvanceRequest {
   readonly policy: RepositoryMergePolicy;
   /** Exact commit the merge produced; the fetched ref must contain it. */
   readonly expectedCommitSha: string;
+  /** Bounded W3C trace id for direct Git spawns (#136). */
+  readonly traceId?: string;
 }
 
 export type CanonicalAdvanceOutcome =
@@ -50,11 +52,11 @@ export interface CanonicalMergeAdvanceDeps {
   readonly canonicalRoot: string;
   readonly now?: () => Date;
   /** Test seam: fetch without spawning Git. Production fetches the exact branch. */
-  readonly fetchBranch?: (checkoutPath: string, branch: string) => Promise<void>;
+  readonly fetchBranch?: (checkoutPath: string, branch: string, traceId?: string) => Promise<void>;
   /** Test seam: ancestry without spawning Git. */
-  readonly isAncestor?: (checkoutPath: string, ancestor: string, descendant: string) => Promise<boolean>;
+  readonly isAncestor?: (checkoutPath: string, ancestor: string, descendant: string, traceId?: string) => Promise<boolean>;
   /** Test seam: the Git view of one checkout. Production shells out to Git. */
-  readonly sourceFor?: (checkoutPath: string) => CanonicalGitSource;
+  readonly sourceFor?: (checkoutPath: string, traceId?: string) => CanonicalGitSource;
 }
 
 function refused(reason: string): CanonicalAdvanceOutcome {
@@ -104,21 +106,32 @@ export function canonicalAdvanceOutcome(
   };
 }
 
-async function fetchBranch(checkoutPath: string, branch: string): Promise<void> {
+function gitSpawnEnvironment(traceId: string | undefined): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+  }
+  if (isTraceId(traceId)) {
+    env.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
+  }
+  return env;
+}
+
+async function fetchBranch(checkoutPath: string, branch: string, traceId?: string): Promise<void> {
   // Explicit refspec: the update must not depend on the checkout's configured
   // fetch refspec, and a force-updated branch still has to land on the exact
   // commit the merge reported.
   await execFileAsync(
     'git',
     ['fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${branch}:${canonicalRefForBranch(branch)}`],
-    { cwd: checkoutPath, timeout: FETCH_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER },
+    { cwd: checkoutPath, timeout: FETCH_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, env: gitSpawnEnvironment(traceId) },
   );
 }
 
-async function gitIsAncestor(checkoutPath: string, ancestor: string, descendant: string): Promise<boolean> {
+async function gitIsAncestor(checkoutPath: string, ancestor: string, descendant: string, traceId?: string): Promise<boolean> {
   try {
     await execFileAsync('git', ['merge-base', '--is-ancestor', ancestor, descendant],
-      { cwd: checkoutPath, timeout: ANCESTRY_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER });
+      { cwd: checkoutPath, timeout: ANCESTRY_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, env: gitSpawnEnvironment(traceId) });
     return true;
   } catch (error) {
     // Exit code 1 is Git's "not an ancestor" answer. Anything else (missing
@@ -175,7 +188,7 @@ export function createCanonicalMergeAdvance(deps: CanonicalMergeAdvanceDeps): Ca
     }
 
     const targetRef = canonicalRefForBranch(policy.defaultBranch);
-    const source = sourceFor(checkoutPath);
+    const source = sourceFor(checkoutPath, request.traceId);
 
     let repositoryId: string;
     let legacyRepositoryId: string;
@@ -218,7 +231,7 @@ export function createCanonicalMergeAdvance(deps: CanonicalMergeAdvanceDeps): Ca
     }
 
     try {
-      await fetch(checkoutPath, policy.defaultBranch);
+      await fetch(checkoutPath, policy.defaultBranch, request.traceId);
     } catch (error) {
       return refused(`cannot fetch ${policy.defaultBranch} in ${checkoutPath}: ${errorMessage(error)}`);
     }
@@ -235,7 +248,7 @@ export function createCanonicalMergeAdvance(deps: CanonicalMergeAdvanceDeps): Ca
 
     let ancestor: boolean;
     try {
-      ancestor = await isAncestor(checkoutPath, expectedCommitSha, resolved.commitSha);
+      ancestor = await isAncestor(checkoutPath, expectedCommitSha, resolved.commitSha, request.traceId);
     } catch (error) {
       return refused(`cannot verify ${expectedCommitSha} is on ${targetRef}: ${errorMessage(error)}`);
     }

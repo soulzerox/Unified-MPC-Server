@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import type { RepositoryMergePolicy } from '@unified-mpc/domain';
 import {
   advanceRevisionFromGit,
@@ -22,6 +24,7 @@ import {
   type CanonicalAdvanceAfterMerge,
 } from './canonical-merge-advance.js';
 
+const execFileAsync = promisify(execFile);
 const REF = 'refs/remotes/origin/main';
 const COMMIT = 'a'.repeat(40);
 const REMOTE = 'git@github.com:example/repo.git';
@@ -474,4 +477,153 @@ describe('canonical advance after merge (#210 §3)', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('forwards the bounded trace id to source, fetch and ancestry seams (#136)', async () => {
+    const root = await tempRoot();
+    const traceId = '4'.repeat(32);
+    const sourceTraces: Array<string | undefined> = [];
+    const fetchTraces: Array<string | undefined> = [];
+    const ancestorTraces: Array<string | undefined> = [];
+    try {
+      const advance = createCanonicalMergeAdvance({
+        canonicalRoot: root,
+        now: (): Date => new Date('2026-11-04T00:00:00.000Z'),
+        sourceFor: (_checkoutPath, forwardedTraceId) => {
+          sourceTraces.push(forwardedTraceId);
+          return new FakeGit();
+        },
+        fetchBranch: async (_checkoutPath, _branch, forwardedTraceId) => {
+          fetchTraces.push(forwardedTraceId);
+        },
+        isAncestor: async (_checkoutPath, _ancestor, _descendant, forwardedTraceId) => {
+          ancestorTraces.push(forwardedTraceId);
+          return true;
+        },
+      });
+
+      const outcome = await advance({ policy, expectedCommitSha: COMMIT, traceId });
+
+      expect(outcome).toMatchObject({ status: 'advanced' });
+      expect(sourceTraces).toEqual([traceId]);
+      expect(fetchTraces).toEqual([traceId]);
+      expect(ancestorTraces).toEqual([traceId]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('exports only a bounded TRACEPARENT into canonical advance Git spawns (#136)', async () => {
+    const root = await tempRoot();
+    const repo = await tempGitRepo();
+    try {
+      const commitSha = (await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: repo })).stdout.trim();
+      const capture = await fakeGitCapture();
+      try {
+        capture.setAmbient(`00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`);
+        const traceId = '4'.repeat(32);
+        const traced = await createCanonicalMergeAdvance({ canonicalRoot: root })({
+          policy: { ...policy, checkoutPath: repo },
+          expectedCommitSha: commitSha,
+          traceId,
+        });
+        expect(traced).toMatchObject({ status: 'advanced' });
+        const expected = new RegExp(`^UPPER=00-${traceId}-[0-9a-f]{16}-01$`);
+        const lines = await capture.lines();
+        expect(lines.length).toBeGreaterThanOrEqual(4);
+        for (const line of lines) expect(line).toMatch(expected);
+
+        await capture.clear();
+        const malformed = await createCanonicalMergeAdvance({ canonicalRoot: root })({
+          policy: { ...policy, checkoutPath: repo },
+          expectedCommitSha: commitSha,
+          traceId: 'not-a-trace-id',
+        });
+        expect(malformed).toMatchObject({ status: 'noop' });
+        const malformedLines = await capture.lines();
+        expect(malformedLines.length).toBeGreaterThan(0);
+        for (const line of malformedLines) expect(line).toBe('UPPER=');
+
+        await capture.clear();
+        const untraced = await createCanonicalMergeAdvance({ canonicalRoot: root })({
+          policy: { ...policy, checkoutPath: repo },
+          expectedCommitSha: commitSha,
+        });
+        expect(untraced).toMatchObject({ status: 'noop' });
+        const untracedLines = await capture.lines();
+        expect(untracedLines.length).toBeGreaterThan(0);
+        for (const line of untracedLines) expect(line).toBe('UPPER=');
+      } finally {
+        await capture.restore();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
 });
+
+async function tempGitRepo(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'canonical-merge-advance-repo-'));
+  const git = async (...args: string[]): Promise<string> =>
+    (await execFileAsync('git', args, { cwd: dir })).stdout.trim();
+  await git('init', '-q', '-b', 'main');
+  await git('config', 'user.name', 'Test');
+  await git('config', 'user.email', 'test@example.invalid');
+  await git('config', 'commit.gpgsign', 'false');
+  await writeFile(path.join(dir, 'README.md'), 'base\n');
+  await git('add', 'README.md');
+  await git('commit', '-qm', 'base');
+  await git('remote', 'add', 'origin', REMOTE);
+  await git('update-ref', REF, 'HEAD');
+  return dir;
+}
+
+async function fakeGitCapture(): Promise<{
+  setAmbient: (traceparent: string) => void;
+  lines: () => Promise<string[]>;
+  clear: () => Promise<void>;
+  restore: () => Promise<void>;
+}> {
+  const { stdout: realGitOutput } = await execFileAsync('sh', ['-c', 'command -v git']);
+  const realGit = realGitOutput.trim();
+  const binDir = await mkdtemp(path.join(os.tmpdir(), 'canonical-merge-advance-bin-'));
+  const wrapper = path.join(binDir, 'git');
+  const traceLog = path.join(binDir, 'trace.log');
+  const quotedRealGit = `'${realGit.replaceAll("'", "'\\''")}'`;
+  await writeFile(
+    wrapper,
+    `#!/bin/sh\n{\n  printf 'UPPER=%s\\n' "\${TRACEPARENT-}"\n  env | grep -i '^traceparent=' | grep -v '^TRACEPARENT=' || true\n} >> "$TRACE_LOG"\nif [ "$1" = "fetch" ]; then exit 0; fi\nexec ${quotedRealGit} "$@"\n`,
+    'utf8',
+  );
+  await chmod(wrapper, 0o755);
+  const previousPath = process.env.PATH;
+  const previousUpper = process.env.TRACEPARENT;
+  const previousLower = process.env.traceparent;
+  const previousMixed = process.env.TraceParent;
+  const previousLog = process.env.TRACE_LOG;
+  process.env.PATH = `${binDir}${process.env.PATH === undefined ? '' : `${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`}`;
+  process.env.TRACE_LOG = traceLog;
+  await writeFile(traceLog, '', 'utf8');
+  return {
+    setAmbient: (traceparent: string): void => {
+      process.env.TRACEPARENT = traceparent;
+      process.env.traceparent = traceparent;
+      process.env.TraceParent = traceparent;
+    },
+    lines: async (): Promise<string[]> => (await readFile(traceLog, 'utf8')).split('\n').slice(0, -1),
+    clear: async (): Promise<void> => { await writeFile(traceLog, '', 'utf8'); },
+    restore: async (): Promise<void> => {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      if (previousUpper === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousUpper;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
+      if (previousMixed === undefined) delete process.env.TraceParent;
+      else process.env.TraceParent = previousMixed;
+      if (previousLog === undefined) delete process.env.TRACE_LOG;
+      else process.env.TRACE_LOG = previousLog;
+      await rm(binDir, { recursive: true, force: true });
+    },
+  };
+}

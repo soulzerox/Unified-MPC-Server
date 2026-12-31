@@ -524,15 +524,19 @@ export const defaultMcpClientFactory: McpClientFactory = {
         ? new StreamableHTTPClientTransport(url)
         : new SSEClientTransport(url);
     } else {
+      const env: Record<string, string> = {
+        ...definedEnv(process.env),
+        ...(config.env ?? {}),
+      };
+      for (const key of Object.keys(env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+      }
+      if (traceparent !== undefined) env.TRACEPARENT = traceparent;
       const stdio = new StdioClientTransport({
         command: config.command,
         args: [...(config.args ?? [])],
         ...(config.cwd === undefined ? {} : { cwd: config.cwd }),
-        env: {
-          ...definedEnv(process.env),
-          ...(config.env ?? {}),
-          ...(traceparent === undefined ? {} : { TRACEPARENT: traceparent }),
-        },
+        env,
         stderr: 'pipe',
       });
       childStderrCapture = captureChildStderr(stdio.stderr);

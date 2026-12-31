@@ -78,24 +78,44 @@ describe('default External MCP client protocol negotiation', () => {
     }
   }, 20_000);
 
-  it('forwards a bounded W3C traceparent to stdio MCP children and drops malformed metadata', async () => {
+  it('forwards a bounded W3C traceparent to stdio MCP children and strips ambient or malformed values', async () => {
     const traceparent = `00-${'4'.repeat(32)}-${'0'.repeat(15)}1-01`;
-    const traced = await connectFixture('legacy', traceparent);
+    const previousTraceparent = process.env.TRACEPARENT;
+    const previousLowercase = process.env.traceparent;
+    process.env.TRACEPARENT = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    process.env.traceparent = 'lowercase-ambient';
     try {
-      await expect(traced.listTools()).resolves.toEqual([
-        expect.objectContaining({ name: 'legacy_ping', description: `legacy external MCP fixture-traceparent=${traceparent}` }),
-      ]);
-    } finally {
-      await traced.close();
-    }
+      const traced = await connectFixture('legacy', traceparent);
+      try {
+        await expect(traced.listTools()).resolves.toEqual([
+          expect.objectContaining({ name: 'legacy_ping', description: `legacy external MCP fixture-traceparent=${traceparent}` }),
+        ]);
+      } finally {
+        await traced.close();
+      }
 
-    const malformed = await connectFixture('legacy', 'not-a-traceparent');
-    try {
-      await expect(malformed.listTools()).resolves.toEqual([
-        expect.objectContaining({ name: 'legacy_ping', description: 'legacy external MCP fixture' }),
-      ]);
+      const malformed = await connectFixture('legacy', 'not-a-traceparent');
+      try {
+        await expect(malformed.listTools()).resolves.toEqual([
+          expect.objectContaining({ name: 'legacy_ping', description: 'legacy external MCP fixture' }),
+        ]);
+      } finally {
+        await malformed.close();
+      }
+
+      const untraced = await connectFixture('legacy');
+      try {
+        await expect(untraced.listTools()).resolves.toEqual([
+          expect.objectContaining({ name: 'legacy_ping', description: 'legacy external MCP fixture' }),
+        ]);
+      } finally {
+        await untraced.close();
+      }
     } finally {
-      await malformed.close();
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
+      if (previousLowercase === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLowercase;
     }
   }, 20_000);
 

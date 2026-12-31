@@ -67,11 +67,17 @@ export class DirectProcessRunner implements ProcessRunner {
         resolve({ exitCode: -1, stdout: '', stderr: invocation.error.message });
         return;
       }
+      const env: NodeJS.ProcessEnv = { ...process.env };
+      for (const key of Object.keys(env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+      }
+      const bounded = boundedTraceparent(options.traceparent);
+      if (bounded !== undefined) env.TRACEPARENT = bounded;
       const child = spawn(invocation.value.executable, [...invocation.value.args], {
         cwd,
         shell: false,
         detached: true,
-        ...(options.traceparent === undefined ? {} : { env: { ...process.env, TRACEPARENT: options.traceparent } }),
+        env,
       });
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];

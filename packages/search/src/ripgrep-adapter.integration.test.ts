@@ -187,18 +187,29 @@ describe('RipgrepAdapter', () => {
     expect(observed).toEqual([traceparent, traceparent, undefined]);
   });
 
-  it('exports the bounded traceparent to spawned search children as TRACEPARENT', async () => {
+  it('exports the bounded traceparent to spawned search children as TRACEPARENT and strips ambient variants', async () => {
     const runner = new DirectProcessRunner();
     const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
-    const result = await runner.run(
-      process.execPath,
-      ['-e', 'process.stdout.write(process.env.TRACEPARENT ?? "")'],
-      process.cwd(),
-      { timeoutMs: 5_000, traceparent },
-    );
+    const script = 'process.stdout.write(JSON.stringify({ upper: process.env.TRACEPARENT ?? null, lower: process.env.traceparent ?? null }))';
+    const previousTraceparent = process.env.TRACEPARENT;
+    const previousLowercase = process.env.traceparent;
+    process.env.TRACEPARENT = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    process.env.traceparent = 'lowercase-ambient';
+    try {
+      const traced = await runner.run(process.execPath, ['-e', script], process.cwd(), { timeoutMs: 5_000, traceparent });
+      const malformed = await runner.run(process.execPath, ['-e', script], process.cwd(), { timeoutMs: 5_000, traceparent: 'not-a-traceparent' });
+      const untraced = await runner.run(process.execPath, ['-e', script], process.cwd(), { timeoutMs: 5_000 });
 
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toBe(traceparent);
+      expect(traced.exitCode).toBe(0);
+      expect(traced.stdout).toBe(JSON.stringify({ upper: traceparent, lower: null }));
+      expect(malformed.stdout).toBe(JSON.stringify({ upper: null, lower: null }));
+      expect(untraced.stdout).toBe(JSON.stringify({ upper: null, lower: null }));
+    } finally {
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
+      if (previousLowercase === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLowercase;
+    }
   });
 
   it('passes query metacharacters as one literal argument without shell side effects', async () => {

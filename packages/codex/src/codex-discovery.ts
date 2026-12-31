@@ -79,10 +79,15 @@ export class DirectCodexCommandRunner implements CodexCommandRunner {
           resolve({ exitCode: -1, stdout, stderr, spawnErrorCode: 'UNKNOWN' });
           return;
         }
+        const env: NodeJS.ProcessEnv = { ...process.env };
+        for (const key of Object.keys(env)) {
+          if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+        }
+        if (bounded !== undefined) env.TRACEPARENT = bounded;
         const child = spawn(invocation.value.executable, [...invocation.value.args], {
           shell: false,
           windowsHide: true,
-          ...(bounded === undefined ? {} : { env: { ...process.env, TRACEPARENT: bounded } }),
+          env,
           ...(invocation.value.windowsVerbatimArguments === undefined ? {} : { windowsVerbatimArguments: invocation.value.windowsVerbatimArguments }),
         });
         child.stdout?.on('data', (chunk: Buffer) => { stdout = `${stdout}${chunk.toString('utf8')}`.slice(-1024 * 1024); });

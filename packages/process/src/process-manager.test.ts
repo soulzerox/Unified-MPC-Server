@@ -60,6 +60,44 @@ describe('ProcessManager', () => {
     })).resolves.toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 
+  it('exports a W3C TRACEPARENT derived from the bounded trace id and omits it when untraced', async () => {
+    const manager = new ProcessManager();
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const probe = "process.stdout.write(process.env.TRACEPARENT ?? 'missing')";
+    const previous = process.env.TRACEPARENT;
+    delete process.env.TRACEPARENT;
+    try {
+      const traced = await manager.start({
+        executable: process.execPath,
+        args: ['-e', probe],
+        cwd: process.cwd(),
+        traceId,
+      });
+      const untraced = await manager.start({
+        executable: process.execPath,
+        args: ['-e', probe],
+        cwd: process.cwd(),
+      });
+      expect(traced.ok).toBe(true);
+      expect(untraced.ok).toBe(true);
+      if (!traced.ok || !untraced.ok) return;
+
+      await waitForState(manager, traced.value.processId, 'exited');
+      await waitForState(manager, untraced.value.processId, 'exited');
+      const read = (processId: string): string => {
+        const logs = manager.logs(processId, {});
+        if (!logs.ok) throw new Error('logs unavailable');
+        return logs.value.entries.map((entry) => entry.text).join('');
+      };
+
+      expect(read(traced.value.processId)).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`));
+      expect(read(untraced.value.processId)).toBe('missing');
+    } finally {
+      if (previous === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previous;
+    }
+  });
+
   it('reports bounded RSS and peak samples and keeps the peak after stop', async () => {
     let sample = { rssBytes: 1024, peakRssBytes: 2048 };
     let probes = 0;

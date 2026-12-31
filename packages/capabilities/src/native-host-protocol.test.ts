@@ -171,7 +171,34 @@ describe('NativeHostProcessBridge', () => {
       else process.env.DBUS_SESSION_BUS_ADDRESS = originalDbus;
     }
     expect(spawnEnvironment?.CONTROL_PLANE_API_KEY).toBeUndefined();
+    expect(spawnEnvironment?.TRACEPARENT).toBeUndefined();
     expect(spawnEnvironment?.DBUS_SESSION_BUS_ADDRESS).toBe('unix:path=/tmp/session-bus');
+  });
+
+  it('exports only bounded TRACEPARENT into native helper spawns', async (): Promise<void> => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const spawnEnvironments: NodeJS.ProcessEnv[] = [];
+    const bridgeFor = (): NativeHostProcessBridge => new NativeHostProcessBridge({
+      platform: 'linux',
+      executablePath: '/opt/unified-mpc-native-host',
+      terminator,
+      spawnProcess: (_executable, _args, options): never => {
+        spawnEnvironments.push(options.env ?? {});
+        const child = new FakeChild();
+        children.push(child);
+        return child as never;
+      },
+    });
+    for (const traceIdArg of [traceId, 'not-a-trace-id', undefined]) {
+      const bridge = bridgeFor();
+      await expect(bridge.execute('observe', {}, undefined, undefined, traceIdArg)).resolves.toMatchObject({ ok: true });
+      await bridge.close();
+    }
+
+    expect(spawnEnvironments).toHaveLength(3);
+    expect(spawnEnvironments[0]?.TRACEPARENT).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`));
+    expect(spawnEnvironments[1]?.TRACEPARENT).toBeUndefined();
+    expect(spawnEnvironments[2]?.TRACEPARENT).toBeUndefined();
   });
 
   it('does not claim cancellation while helper termination is unverified', async () => {

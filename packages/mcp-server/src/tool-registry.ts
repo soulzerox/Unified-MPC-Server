@@ -1708,9 +1708,9 @@ export class ToolRegistry {
         : withCapabilityGoalCorrelation(approvalExecutionInput, admittedGoalCorrelation);
       // Trace correlation uses the same per-call channel, bounded to the OTel
       // trace id so process-launching capabilities stay tied back to the request (#136).
-      const executionInput = tool.name !== 'shell' && tool.name !== 'wsl_exec' && tool.name !== 'dom_cdp'
-        ? goalCorrelatedInput
-        : withCapabilityTraceId(goalCorrelatedInput, traceContext.traceId);
+      const executionInput = TRACE_CORRELATED_CAPABILITY_TOOLS.has(tool.name)
+        ? withCapabilityTraceId(goalCorrelatedInput, traceContext.traceId)
+        : goalCorrelatedInput;
       const execution = await this.executeWithinResponseBudget(
         tool,
         executionInput,
@@ -5308,6 +5308,11 @@ function stripGoalLeaseEnvelope(input: unknown): unknown {
   if (!isRecord(input) || !Object.prototype.hasOwnProperty.call(input, 'goalLease')) return input;
   return Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'goalLease'));
 }
+
+const TRACE_CORRELATED_CAPABILITY_TOOLS = new Set([
+  'shell', 'wsl_exec', 'dom_cdp',
+  'accessibility', 'input_event', 'vision', 'window', 'audio', 'screen_record', 'office',
+]);
 
 /**
  * A capability request's `metadata` is caller-controlled (`z.record`), and the

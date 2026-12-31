@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import path from 'node:path';
-import { appError, err, ok, type AppErrorCode, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
+import { appError, createTraceSpanId, err, formatTraceparent, isTraceId, ok, type AppErrorCode, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
 import type { ProcessTreeTerminator } from '@unified-mpc/process';
 import { isCredentialEnvironmentKey } from './sanitized-child-environment.js';
 
@@ -87,9 +87,11 @@ export class NativeHostProcessBridge {
     input: unknown,
     signal?: AbortSignal,
     authorization?: InvocationAuthorization,
+    traceId?: string,
   ): Promise<Result<unknown>> {
     if (!/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(operation)) return err(appError('INVALID_INPUT', 'Native host operation name is invalid'));
     if (signal?.aborted === true) return err(appError('PROCESS_TIMEOUT', 'Native host operation was cancelled', true));
+    const traceparent = traceId !== undefined && isTraceId(traceId) ? formatTraceparent(traceId, createTraceSpanId()) : undefined;
     let serialized: string;
     const id = cryptoRandomId();
     try {
@@ -99,7 +101,7 @@ export class NativeHostProcessBridge {
     }
     if (Buffer.byteLength(serialized, 'utf8') > this.maxPayloadBytes) return err(appError('FILE_TOO_LARGE', 'Native host request exceeds the payload limit'));
 
-    const started = await this.ensureStarted();
+    const started = await this.ensureStarted(traceparent);
     if (!started.ok) return started;
     const child = this.child;
     const stdin = child?.stdin;
@@ -163,7 +165,7 @@ export class NativeHostProcessBridge {
     return this.terminate('Native host was closed');
   }
 
-  private async ensureStarted(): Promise<Result<void>> {
+  private async ensureStarted(traceparent?: string): Promise<Result<void>> {
     if (this.terminationUnverified) {
       return err(appError('PROCESS_TIMEOUT', `${this.platform} native host termination is unverified; refusing to reuse the helper`, true));
     }
@@ -174,11 +176,11 @@ export class NativeHostProcessBridge {
     // that clears the reference after an observed exit.
     if (this.child !== undefined && this.child.exitCode === null && this.child.signalCode === null) return ok(undefined);
     if (this.starting !== undefined) return this.starting;
-    this.starting = this.start().finally(() => { this.starting = undefined; });
+    this.starting = this.start(traceparent).finally(() => { this.starting = undefined; });
     return this.starting;
   }
 
-  private async start(): Promise<Result<void>> {
+  private async start(traceparent?: string): Promise<Result<void>> {
     const integrity = await this.verifyIntegrity();
     if (!integrity.ok) return integrity;
     let child: ChildProcess;
@@ -191,7 +193,7 @@ export class NativeHostProcessBridge {
         // Native providers only need the host/session environment (PATH,
         // DISPLAY, DBUS, HOME, ...). Do not inherit credentials that happen
         // to be present in the Electron/CLI parent process.
-        env: sanitizedNativeHostEnvironment(),
+        env: { ...sanitizedNativeHostEnvironment(), ...(traceparent === undefined ? {} : { TRACEPARENT: traceparent }) },
       });
     } catch {
       return err(appError('PROCESS_NOT_FOUND', `${this.platform} native host could not be started`, true));

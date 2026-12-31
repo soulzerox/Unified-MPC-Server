@@ -66,6 +66,15 @@ describe('githubRepositoryFromRemote', () => {
     expect(resolve).toHaveBeenCalledWith('github.com-unified');
   });
 
+  it('forwards the caller trace id to an ssh hostname resolver (#136)', async () => {
+    const resolve = vi.fn(async () => 'github.com');
+    const traceId = '4'.repeat(32);
+
+    await expect(githubRepositoryFromRemote(`git@github.com-unified:${REPOSITORY}.git`, resolve, traceId))
+      .resolves.toBe(REPOSITORY);
+    expect(resolve).toHaveBeenCalledWith('github.com-unified', traceId);
+  });
+
   it.each([
     'github.example.com',
     'github.com.evil.com',
@@ -144,6 +153,45 @@ describe('resolveSshHostname', () => {
       await expect(resolveSshHostname('github.com-unified')).resolves.toBe('github.com');
       const captured = await readFile(capture, 'utf8');
       expect(captured).not.toMatch(/traceparent=/i);
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      if (previousUpper === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousUpper;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
+      if (previousMixed === undefined) delete process.env.TraceParent;
+      else process.env.TraceParent = previousMixed;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('exports only a bounded TRACEPARENT into the ssh probe environment (#136)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'github-remote-ssh-trace-'));
+    const capture = path.join(root, 'capture');
+    const wrapper = path.join(root, 'ssh');
+    await writeFile(
+      wrapper,
+      `#!/bin/sh\nenv | grep -i '^traceparent=' > '${capture}' || true\nprintf 'hostname github.com\\n'\n`,
+      'utf8',
+    );
+    await chmod(wrapper, 0o755);
+    const previousPath = process.env.PATH;
+    const previousUpper = process.env.TRACEPARENT;
+    const previousLower = process.env.traceparent;
+    const previousMixed = process.env.TraceParent;
+    process.env.PATH = `${root}${previousPath === undefined ? '' : `${path.delimiter}${previousPath}`}`;
+    process.env.TRACEPARENT = 'ambient-upper';
+    process.env.traceparent = 'ambient-lower';
+    process.env.TraceParent = 'ambient-mixed';
+    try {
+      const traceId = '4'.repeat(32);
+      await expect(resolveSshHostname('github.com-unified', traceId)).resolves.toBe('github.com');
+      const captured = await readFile(capture, 'utf8');
+      expect(captured.trim()).toMatch(new RegExp(`^TRACEPARENT=00-${traceId}-[0-9a-f]{16}-01$`));
+
+      await expect(resolveSshHostname('github.com-unified', 'not-a-trace-id')).resolves.toBe('github.com');
+      expect(await readFile(capture, 'utf8')).not.toMatch(/traceparent=/i);
     } finally {
       if (previousPath === undefined) delete process.env.PATH;
       else process.env.PATH = previousPath;

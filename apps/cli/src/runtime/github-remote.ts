@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { createTraceSpanId, formatTraceparent, isTraceId } from '@unified-mpc/domain';
 
 const execFileAsync = promisify(execFile);
 
@@ -18,7 +19,7 @@ export interface GitRemoteCoordinates {
 }
 
 /** Resolves an SSH host alias to the hostname SSH would actually connect to. */
-export type SshHostnameResolver = (host: string) => Promise<string | undefined>;
+export type SshHostnameResolver = (host: string, traceId?: string) => Promise<string | undefined>;
 
 /**
  * Parse the host and owner/repo coordinates of a Git remote URL.
@@ -53,6 +54,7 @@ export function parseGitRemote(value: string): GitRemoteCoordinates | undefined 
 export async function githubRepositoryFromRemote(
   value: string,
   resolveHostname: SshHostnameResolver = resolveSshHostname,
+  traceId?: string,
 ): Promise<string | undefined> {
   const parsed = parseGitRemote(value);
   if (parsed === undefined) return undefined;
@@ -61,7 +63,9 @@ export async function githubRepositoryFromRemote(
 
   let hostname: string | undefined;
   try {
-    hostname = await resolveHostname(parsed.host);
+    hostname = traceId === undefined
+      ? await resolveHostname(parsed.host)
+      : await resolveHostname(parsed.host, traceId);
   } catch {
     return undefined;
   }
@@ -73,23 +77,30 @@ export async function githubRepositoryFromRemote(
 }
 
 /** Resolve an SSH host alias without connecting, using the local SSH config. */
-export async function resolveSshHostname(host: string): Promise<string | undefined> {
+export async function resolveSshHostname(host: string, traceId?: string): Promise<string | undefined> {
   if (host.length > MAX_HOST_CHARS || !HOST_PATTERN.test(host)) return undefined;
   try {
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    for (const key of Object.keys(env)) {
-      if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
-    }
     const { stdout } = await execFileAsync('ssh', ['-G', host], {
       timeout: SSH_RESOLVE_TIMEOUT_MS,
       maxBuffer: SSH_RESOLVE_MAX_BUFFER_BYTES,
       encoding: 'utf8',
-      env,
+      env: sshSpawnEnvironment(traceId),
     });
     return sshHostnameFromConfig(stdout);
   } catch {
     return undefined;
   }
+}
+
+function sshSpawnEnvironment(traceId: string | undefined): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+  }
+  if (isTraceId(traceId)) {
+    env.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
+  }
+  return env;
 }
 
 /** Read the effective `hostname` line from `ssh -G` output. */

@@ -933,7 +933,7 @@ function createExactHeadWorkspaceVerifier(workspaces: WorkspaceRepository): Exac
         if (status.trim().length > 0) {
           return err(appError('CONFLICT', 'Verification workspace must be clean before and after local gates'));
         }
-        const observedRepository = await githubRepositoryFromRemote(remote.trim());
+        const observedRepository = await githubRepositoryFromRemote(remote.trim(), undefined, request.traceId);
         if (observedRepository === undefined
           || observedRepository.toLowerCase() !== request.repository.toLowerCase()) {
           return err(appError('PERMISSION_DENIED', 'Verification workspace origin does not match the requested repository'));

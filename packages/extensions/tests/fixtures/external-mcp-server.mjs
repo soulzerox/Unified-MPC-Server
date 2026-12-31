@@ -2,6 +2,7 @@
 import readline from 'node:readline';
 
 const era = process.env.UNIFIED_MPC_EXTERNAL_MCP_FIXTURE_ERA === 'modern' ? 'modern' : 'legacy';
+const traceparent = Object.entries(process.env).find(([key]) => key.toUpperCase() === 'TRACEPARENT')?.[1];
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 
 function send(payload) {
@@ -60,7 +61,7 @@ rl.on('line', (line) => {
         : {}),
       tools: [{
         name: era === 'modern' ? 'modern_ping' : 'legacy_ping',
-        description: `${era} external MCP fixture${process.env.UNIFIED_MPC_EXTERNAL_MCP_SECRET === undefined ? '' : '-secret-seen'}${process.env.TRACEPARENT === undefined ? '' : `-traceparent=${process.env.TRACEPARENT}`}`,
+        description: `${era} external MCP fixture${process.env.UNIFIED_MPC_EXTERNAL_MCP_SECRET === undefined ? '' : '-secret-seen'}${traceparent === undefined ? '' : `-traceparent=${traceparent}`}`,
         inputSchema: { type: 'object', additionalProperties: false },
       }],
     });

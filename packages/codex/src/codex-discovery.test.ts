@@ -141,15 +141,27 @@ describe('CodexDiscovery', () => {
     expect(calls).toEqual([traceparent, traceparent, undefined, undefined]);
   });
 
-  it('exports TRACEPARENT into direct Codex command spawns only when valid', async () => {
+  it('exports bounded TRACEPARENT into direct Codex command spawns and strips ambient variants', async () => {
     const traceparent = `00-${'f'.repeat(32)}-${'b'.repeat(16)}-01`;
-    const script = 'process.stdout.write(process.env.TRACEPARENT ?? "missing-env")';
+    const script = 'process.stdout.write(JSON.stringify({ upper: process.env.TRACEPARENT ?? null, lower: process.env.traceparent ?? null }))';
+    const previousTraceparent = process.env.TRACEPARENT;
+    const previousLowercase = process.env.traceparent;
+    process.env.TRACEPARENT = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    process.env.traceparent = 'lowercase-ambient';
+    try {
+      const traced = await new DirectCodexCommandRunner().run(process.execPath, ['-e', script], traceparent);
+      const malformed = await new DirectCodexCommandRunner().run(process.execPath, ['-e', script], 'not-a-traceparent');
+      const untraced = await new DirectCodexCommandRunner().run(process.execPath, ['-e', script]);
 
-    const traced = await new DirectCodexCommandRunner().run(process.execPath, ['-e', script], traceparent);
-    const malformed = await new DirectCodexCommandRunner().run(process.execPath, ['-e', script], 'not-a-traceparent');
-
-    expect(traced).toMatchObject({ exitCode: 0, stdout: traceparent });
-    expect(malformed).toMatchObject({ exitCode: 0, stdout: process.env.TRACEPARENT ?? 'missing-env' });
+      expect(traced).toMatchObject({ exitCode: 0, stdout: JSON.stringify({ upper: traceparent, lower: null }) });
+      expect(malformed).toMatchObject({ exitCode: 0, stdout: JSON.stringify({ upper: null, lower: null }) });
+      expect(untraced).toMatchObject({ exitCode: 0, stdout: JSON.stringify({ upper: null, lower: null }) });
+    } finally {
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
+      if (previousLowercase === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLowercase;
+    }
   });
 
   it('preserves ENOENT from a direct spawn failure', async () => {

@@ -68,6 +68,24 @@ describe('DocumentRuntimeService', () => {
     });
   });
 
+  it('forwards bounded trace metadata to PDF provider runs and drops malformed values', async () => {
+    await withWorkspace(async (root, file, provider) => {
+      const traces: Array<string | undefined> = [];
+      const runtime = new DocumentRuntimeService(servicesWithOffice(root, {}), actor, {
+        pdfProvider: provider,
+        pdfRunner: async (_provider, _args, _signal, traceparent): Promise<ReturnType<typeof ok>> => {
+          traces.push(traceparent);
+          return ok('page one\fpage two');
+        },
+      });
+      const traceparent = `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`;
+      await runtime.extractTables({ workspaceId: 'ws-1', file_path: file }, undefined, undefined, traceparent);
+      await runtime.inspectPdf({ workspaceId: 'ws-1', file_path: file }, undefined, undefined, traceparent);
+      await runtime.comparePdfPages({ workspaceId: 'ws-1', baseline_path: file, actual_path: file }, undefined, undefined, 'not-a-traceparent');
+      expect(traces).toEqual([traceparent, traceparent, undefined, undefined]);
+    });
+  });
+
   it('reports a truthful unavailable state without a PDF provider', async () => {
     await withWorkspace(async (root, file) => {
       const runtime = new DocumentRuntimeService(servicesWithOffice(root, {}), actor, { environment: { PATH: '' }, pdfProvider: 'Z:\\missing\\pdftotext.exe' });

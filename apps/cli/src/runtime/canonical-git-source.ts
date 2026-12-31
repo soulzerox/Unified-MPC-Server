@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash, type Hash } from 'node:crypto';
 import { promisify } from 'node:util';
 
+import { createTraceSpanId, formatTraceparent, isTraceId } from '@unified-mpc/domain';
 import {
   legacyRepositoryIdForRemoteUrl,
   repositoryIdForRemoteUrl,
@@ -17,9 +18,30 @@ const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 120_000;
 const LS_TREE_MAX_BUFFER = 64 * 1024 * 1024;
 
-async function gitText(cwd: string, args: readonly string[], maxBuffer = 1024 * 1024): Promise<string | null> {
+function gitSpawnEnvironment(traceId: string | undefined): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+  }
+  if (isTraceId(traceId)) {
+    env.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
+  }
+  return env;
+}
+
+async function gitText(
+  cwd: string,
+  args: readonly string[],
+  traceId?: string,
+  maxBuffer = 1024 * 1024,
+): Promise<string | null> {
   try {
-    const result = await execFileAsync('git', [...args], { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer });
+    const result = await execFileAsync('git', [...args], {
+      cwd,
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer,
+      env: gitSpawnEnvironment(traceId),
+    });
     return result.stdout;
   } catch {
     return null;
@@ -46,21 +68,21 @@ interface BatchFrame {
  * as text, so a binary blob is hashed as bytes and a large blob cannot blow up
  * memory.
  */
-export function createCanonicalGitSource(cwd: string): CanonicalGitSource {
+export function createCanonicalGitSource(cwd: string, traceId?: string): CanonicalGitSource {
   return {
     async resolveRevision(targetRef: string): Promise<CanonicalGitRevision | null> {
       if (!targetRef.startsWith('refs/') || targetRef.includes('..')) return null;
-      const commit = (await gitText(cwd, ['rev-parse', '--verify', '--quiet', `${targetRef}^{commit}`]))?.trim();
+      const commit = (await gitText(cwd, ['rev-parse', '--verify', '--quiet', `${targetRef}^{commit}`], traceId))?.trim();
       if (commit === undefined || commit.length === 0) return null;
-      const treeOid = (await gitText(cwd, ['rev-parse', '--verify', `${commit}^{tree}`]))?.trim();
+      const treeOid = (await gitText(cwd, ['rev-parse', '--verify', `${commit}^{tree}`], traceId))?.trim();
       if (treeOid === undefined || treeOid.length === 0) return null;
-      const parentsLine = (await gitText(cwd, ['rev-list', '--parents', '-n', '1', commit]))?.trim() ?? '';
+      const parentsLine = (await gitText(cwd, ['rev-list', '--parents', '-n', '1', commit], traceId))?.trim() ?? '';
       const parents = parentsLine.split(/\s+/).slice(1).filter((parent) => parent.length > 0);
       return { commitSha: commit, treeOid, parents };
     },
 
     async listTree(commitSha: string): Promise<readonly CanonicalGitTreeEntry[]> {
-      const raw = await gitText(cwd, ['ls-tree', '-r', '-z', '--full-tree', commitSha], LS_TREE_MAX_BUFFER);
+      const raw = await gitText(cwd, ['ls-tree', '-r', '-z', '--full-tree', commitSha], traceId, LS_TREE_MAX_BUFFER);
       if (raw === null) throw new Error(`git ls-tree failed for ${commitSha}`);
       const entries: CanonicalGitTreeEntry[] = [];
       for (const record of raw.split('\u0000')) {
@@ -74,10 +96,10 @@ export function createCanonicalGitSource(cwd: string): CanonicalGitSource {
       return entries;
     },
 
-    hashBlobs: (blobOids: readonly string[]): Promise<ReadonlyMap<string, string>> => hashBlobs(cwd, blobOids),
+    hashBlobs: (blobOids: readonly string[]): Promise<ReadonlyMap<string, string>> => hashBlobs(cwd, blobOids, traceId),
 
     async remoteUrl(): Promise<string | null> {
-      const url = (await gitText(cwd, ['remote', 'get-url', 'origin']))?.trim();
+      const url = (await gitText(cwd, ['remote', 'get-url', 'origin'], traceId))?.trim();
       return url === undefined || url.length === 0 ? null : url;
     },
   };
@@ -94,9 +116,10 @@ export function createCanonicalGitSource(cwd: string): CanonicalGitSource {
  */
 export async function resolveGoalRepositoryIds(
   worktreePath: string,
-  sourceFor: (cwd: string) => CanonicalGitSource = createCanonicalGitSource,
+  sourceFor: (cwd: string, traceId?: string) => CanonicalGitSource = createCanonicalGitSource,
+  traceId?: string,
 ): Promise<readonly string[] | null> {
-  const remote = await sourceFor(worktreePath).remoteUrl();
+  const remote = await sourceFor(worktreePath, traceId).remoteUrl();
   if (remote === null) return null;
   return [repositoryIdForRemoteUrl(remote), legacyRepositoryIdForRemoteUrl(remote)];
 }
@@ -119,10 +142,11 @@ export async function resolveGoalBaseBranch(
   worktreePath: string,
   currentBranch: string,
   policyFor: GoalBaseBranchPolicyPort,
-  sourceFor: (cwd: string) => CanonicalGitSource = createCanonicalGitSource,
+  sourceFor: (cwd: string, traceId?: string) => CanonicalGitSource = createCanonicalGitSource,
+  traceId?: string,
 ): Promise<string> {
   const fallback = currentBranch === 'main' || currentBranch === 'master' ? currentBranch : 'main';
-  const remote = await sourceFor(worktreePath).remoteUrl();
+  const remote = await sourceFor(worktreePath, traceId).remoteUrl();
   if (remote === null) return fallback;
   // A local or unknown remote cannot have a merge policy; the reconciliation
   // path that advances canonical refs requires this same GitHub identity.
@@ -133,11 +157,19 @@ export async function resolveGoalBaseBranch(
   return configured.length === 0 ? fallback : configured;
 }
 
-async function hashBlobs(cwd: string, blobOids: readonly string[]): Promise<ReadonlyMap<string, string>> {
+async function hashBlobs(
+  cwd: string,
+  blobOids: readonly string[],
+  traceId?: string,
+): Promise<ReadonlyMap<string, string>> {
   const digests = new Map<string, string>();
   if (blobOids.length === 0) return digests;
 
-  const child = spawn('git', ['cat-file', '--batch'], { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn('git', ['cat-file', '--batch'], {
+    cwd,
+    env: gitSpawnEnvironment(traceId),
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
   let stderr = '';
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (chunk: string) => { stderr += chunk; });

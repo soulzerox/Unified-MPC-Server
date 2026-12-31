@@ -2289,7 +2289,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
     structuralIndex: async (input): Promise<StructuralIndexReport> => {
       const dataPath = resolveDataPathFromShared();
       const root = path.resolve(input.path);
-      const identity = await resolveStructuralIdentity(root, input.ref, dataPath);
+      const identity = await resolveStructuralIdentity(root, input.ref, dataPath, input.traceId);
       if (!identity.ok) throw new Error(identity.error.message);
       const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
       // #131 item 13 option A: the standalone CLI admits through the durable heavy-job

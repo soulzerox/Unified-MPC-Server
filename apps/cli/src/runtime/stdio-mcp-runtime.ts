@@ -2090,7 +2090,7 @@ export function createStdioMcpRuntime(
           }
           // Indexing needs a promoted identity, and the generation is addressed by that
           // identity, so the reported ref and commit are the ones that were stored.
-          const identity = await resolveStructuralIdentity(root, input.ref ?? DEFAULT_STRUCTURAL_REF, dataPath);
+          const identity = await resolveStructuralIdentity(root, input.ref ?? DEFAULT_STRUCTURAL_REF, dataPath, input.traceId);
           if (!identity.ok) return err(identity.error);
           const indexed = await indexStructuralWorkspace({
             repositoryRoot: root,

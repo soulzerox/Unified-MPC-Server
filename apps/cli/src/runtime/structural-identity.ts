@@ -8,7 +8,7 @@ import {
   resolveCanonicalSourceIdentity,
 } from '@unified-mpc/workspace';
 import { assertStorageIdentitySafe } from '@unified-mpc/storage';
-import { resolveGoalRepositoryIds } from './canonical-git-source.js';
+import { createCanonicalGitSource, resolveGoalRepositoryIds } from './canonical-git-source.js';
 
 /**
  * Slice 33 of the Code Intelligence subsystem (#131): one identity resolution
@@ -27,6 +27,7 @@ export async function resolveStructuralIdentity(
   root: string,
   ref: string,
   dataPath: string,
+  traceId?: string,
 ): Promise<Result<CanonicalSourceIdentity>> {
   assertStorageIdentitySafe(dataPath);
   const storeRoot = path.join(dataPath, 'canonical');
@@ -39,7 +40,7 @@ export async function resolveStructuralIdentity(
       },
       {
         canonicalRef: ref,
-        expectedRepositoryIds: await resolveGoalRepositoryIds(root),
+        expectedRepositoryIds: await resolveGoalRepositoryIds(root, createCanonicalGitSource, traceId),
         goal: null,
       },
     );

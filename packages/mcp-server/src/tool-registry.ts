@@ -1127,6 +1127,7 @@ export class ToolRegistry {
           input: approvalExecutionInput,
           mutationKind: mutationDecision.kind,
           ...(activeWorkspaceScope === null ? {} : { workspaceRoot: activeWorkspaceScope.rootPath }),
+          ...(isTraceId(traceContext.traceId) ? { traceId: traceContext.traceId } : {}),
         });
         if (!targetState.ok) {
           const message = `Approval request refused: target state is ${targetState.reason} and cannot be bounded`;
@@ -1265,6 +1266,7 @@ export class ToolRegistry {
               input: child.input,
               mutationKind: child.mutationKind,
               ...(child.workspaceRoot === undefined ? {} : { workspaceRoot: child.workspaceRoot }),
+              ...(isTraceId(traceContext.traceId) ? { traceId: traceContext.traceId } : {}),
             });
             if (!childTargetState.ok) {
               targetFailure = true;
@@ -1404,6 +1406,7 @@ export class ToolRegistry {
           input: approvalExecutionInput,
           mutationKind: mutationDecision.kind,
           ...(activeWorkspaceScope === null ? {} : { workspaceRoot: activeWorkspaceScope.rootPath }),
+          ...(isTraceId(traceContext.traceId) ? { traceId: traceContext.traceId } : {}),
         });
         // A spend-time computation failure still goes through the gate with a
         // structurally valid, unpredictable sentinel digest so the gate
@@ -2735,6 +2738,9 @@ export class ToolRegistry {
         input: child.input,
         mutationKind: child.mutationKind,
         ...(child.workspaceRoot === undefined ? {} : { workspaceRoot: child.workspaceRoot }),
+        ...(params.traceContext !== undefined && isTraceId(params.traceContext.traceId)
+          ? { traceId: params.traceContext.traceId }
+          : {}),
       });
       if (!childTargetState.ok) {
         return refusal('PERMISSION_REQUIRED', `Batch refused: target state of ${child.toolName} (${child.callId}) is ${childTargetState.reason} and cannot be bounded`);

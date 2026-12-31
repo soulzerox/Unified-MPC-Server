@@ -6,6 +6,9 @@ import path from 'node:path';
 import {
   APPROVAL_TARGET_STATE_ALGORITHM,
   canonicalJsonStringify,
+  createTraceSpanId,
+  formatTraceparent,
+  isTraceId,
   type ApprovalTargetState,
 } from '@unified-mpc/domain';
 import type { MutationKind } from './mutation-policy.js';
@@ -310,6 +313,8 @@ export interface ComputeTargetStateDigestInput {
   readonly workspaceRoot?: string;
   /** Test seam; defaults to the running platform. */
   readonly platform?: NodeJS.Platform;
+  /** Bounded invocation trace id exported as TRACEPARENT to target-state Git probes. */
+  readonly traceId?: string;
 }
 
 class TargetStateFailure extends Error {
@@ -598,7 +603,20 @@ function parsePorcelainV2Paths(output: string): string[] {
   return paths;
 }
 
-function runGit(workspaceRoot: string, args: readonly string[]): Promise<GitRunResult> {
+function runGit(workspaceRoot: string, args: readonly string[], traceId?: string): Promise<GitRunResult> {
+  const traceparent = isTraceId(traceId) ? formatTraceparent(traceId, createTraceSpanId()) : undefined;
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    LC_ALL: 'C',
+    LANG: 'C',
+    // Read-only inspection must never refresh/write the index or prompt.
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_TERMINAL_PROMPT: '0',
+  };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+  }
+  if (traceparent !== undefined) env.TRACEPARENT = traceparent;
   return new Promise((resolve) => {
     execFile(
       'git',
@@ -608,14 +626,7 @@ function runGit(workspaceRoot: string, args: readonly string[]): Promise<GitRunR
         maxBuffer: MAX_TARGET_STATE_GIT_OUTPUT_BYTES,
         timeout: 15_000,
         windowsHide: true,
-        env: {
-          ...process.env,
-          LC_ALL: 'C',
-          LANG: 'C',
-          // Read-only inspection must never refresh/write the index or prompt.
-          GIT_OPTIONAL_LOCKS: '0',
-          GIT_TERMINAL_PROMPT: '0',
-        },
+        env,
       },
       (error, stdout) => {
         if (error === null) {
@@ -633,8 +644,8 @@ function runGit(workspaceRoot: string, args: readonly string[]): Promise<GitRunR
   });
 }
 
-async function requiredGitOutput(workspaceRoot: string, args: readonly string[]): Promise<string> {
-  const result = await runGit(workspaceRoot, args);
+async function requiredGitOutput(workspaceRoot: string, args: readonly string[], traceId?: string): Promise<string> {
+  const result = await runGit(workspaceRoot, args, traceId);
   if (result.ok) return result.stdout.trim();
   return fail(result.overflow === true ? 'unbounded' : 'unreadable');
 }
@@ -642,23 +653,24 @@ async function requiredGitOutput(workspaceRoot: string, args: readonly string[])
 async function collectGitDocument(
   gitBase: string,
   worktreePathFilter?: { readonly paths: readonly string[]; readonly pathsBase: string },
+  traceId?: string,
 ): Promise<Record<string, unknown>> {
-  const topLevel = await canonicalizePath(await requiredGitOutput(gitBase, ['rev-parse', '--show-toplevel']));
-  const gitDir = await canonicalizePath(await requiredGitOutput(gitBase, ['rev-parse', '--absolute-git-dir']));
-  const commonDirRaw = await requiredGitOutput(gitBase, ['rev-parse', '--git-common-dir']);
+  const topLevel = await canonicalizePath(await requiredGitOutput(gitBase, ['rev-parse', '--show-toplevel'], traceId));
+  const gitDir = await canonicalizePath(await requiredGitOutput(gitBase, ['rev-parse', '--absolute-git-dir'], traceId));
+  const commonDirRaw = await requiredGitOutput(gitBase, ['rev-parse', '--git-common-dir'], traceId);
   const commonDir = await canonicalizePath(path.resolve(gitBase, commonDirRaw));
-  const indexPathRaw = await requiredGitOutput(gitBase, ['rev-parse', '--git-path', 'index']);
+  const indexPathRaw = await requiredGitOutput(gitBase, ['rev-parse', '--git-path', 'index'], traceId);
   const indexPath = await canonicalizePath(path.resolve(gitBase, indexPathRaw));
 
   const gitDirInfo = await lstatOrMissing(gitDir);
   const commonDirInfo = await lstatOrMissing(commonDir);
   if (gitDirInfo === null || commonDirInfo === null) return fail('unreadable');
 
-  const head = await runGit(gitBase, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  const head = await runGit(gitBase, ['rev-parse', '--verify', '--quiet', 'HEAD'], traceId);
   const headOid = head.ok && head.stdout.trim().length > 0
     ? head.stdout.trim()
     : head.overflow === true ? fail('unbounded') : 'unborn';
-  const symbolic = await runGit(gitBase, ['symbolic-ref', '-q', 'HEAD']);
+  const symbolic = await runGit(gitBase, ['symbolic-ref', '-q', 'HEAD'], traceId);
   const headRef = symbolic.ok && symbolic.stdout.trim().length > 0
     ? symbolic.stdout.trim()
     : headOid === 'unborn' ? 'absent' : 'detached';
@@ -673,7 +685,7 @@ async function collectGitDocument(
     indexDigest = await hashFileWithinCap(indexPath);
   }
 
-  const status = await runGit(topLevel, ['status', '--porcelain=v2', '-z', '--untracked-files=all']);
+  const status = await runGit(topLevel, ['status', '--porcelain=v2', '-z', '--untracked-files=all'], traceId);
   if (!status.ok) return fail(status.overflow === true ? 'unbounded' : 'unreadable');
   const statusPaths = parsePorcelainV2Paths(status.stdout);
   const filterTargets = worktreePathFilter === undefined
@@ -763,7 +775,7 @@ export async function computeTargetStateDigest(
       ? await collectFilesystemDocument(extraction.paths, canonicalRoot, gitBase)
       : undefined;
     const git = extraction.git
-      ? await collectGitDocument(gitBase, { paths: extraction.paths, pathsBase: gitBase })
+      ? await collectGitDocument(gitBase, { paths: extraction.paths, pathsBase: gitBase }, input.traceId)
       : undefined;
     const document = filesystem !== undefined && git !== undefined
       ? { filesystem: filesystem.document, git }

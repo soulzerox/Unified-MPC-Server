@@ -524,6 +524,50 @@ describe('createMergeVerificationRunPort', () => {
     });
   });
 
+  it('forwards the caller trace id into GitHub API reads (#136)', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const policy = hybridPolicy();
+    const github = githubFor(policy.repository, {
+      workflowRuns: [{
+        id: 9001,
+        name: 'Runtime Parity',
+        head_sha: HEAD,
+        status: 'completed',
+        conclusion: 'success',
+        html_url: 'https://github.com/example/run/9001',
+      }],
+    });
+    const receipts = receiptWriter();
+    const service = createService({
+      github,
+      receipts: receipts.writer,
+      workspaces,
+      workspaceVerifier: workspaceVerifier(),
+      commandRunner: { run: async () => ({ exitCode: 0, stdout: 'ok', stderr: '' }) },
+      randomId: () => 'traced',
+    });
+
+    const result = await service.run({
+      policy,
+      repository: policy.repository,
+      pullRequest: 17,
+      workspaceId: 'workspace-web',
+      traceId,
+      review: { outcome: 'clean_llm_review', reviewId: 55 },
+    });
+
+    expect(result).toMatchObject({ ok: true, value: { decision: { status: 'MERGE_ALLOWED' } } });
+    expect(github.get).toHaveBeenCalledWith(`repos/${policy.repository}/pulls/17`, { traceId });
+    expect(github.get).toHaveBeenCalledWith(
+      `repos/${policy.repository}/actions/runs?head_sha=${HEAD}&per_page=100`,
+      { maxBufferBytes: 8 * 1024 * 1024, traceId },
+    );
+    expect(github.get).toHaveBeenCalledWith(
+      `repos/${policy.repository}/pulls/17/reviews`,
+      { maxBufferBytes: 8 * 1024 * 1024, traceId },
+    );
+  });
+
   it('rejects stale GitHub review evidence without persisting a receipt', async () => {
     const receipts = receiptWriter();
     const service = createService({

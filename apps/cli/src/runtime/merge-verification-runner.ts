@@ -238,7 +238,7 @@ export function createMergeVerificationRunPort(
 
   return {
     async run(request, signal): Promise<Result<MergeVerificationRunResult>> {
-      const subjectResult = await observeOpenPullRequest(deps.github, request.repository, request.pullRequest);
+      const subjectResult = await observeOpenPullRequest(deps.github, request.repository, request.pullRequest, request.traceId);
       if (!subjectResult.ok) return subjectResult;
       const subject = subjectResult.value;
 
@@ -646,7 +646,7 @@ async function verify(
   }
 
   const githubRuns = request.policy.requiredGates.some((gate) => gate.source === 'github_check')
-    ? await readGitHubWorkflowRuns(deps.github, request.repository, subject.headSha)
+    ? await readGitHubWorkflowRuns(deps.github, request.repository, subject.headSha, traceId)
     : ok<readonly GitHubWorkflowRun[]>([]);
   if (!githubRuns.ok) return githubRuns;
 
@@ -791,12 +791,16 @@ async function readGitHubWorkflowRuns(
   github: GitHubApiReader,
   repository: string,
   headSha: string,
+  traceId?: string,
 ): Promise<Result<readonly GitHubWorkflowRun[]>> {
   try {
     const { owner, repo } = repositoryCoordinates(repository);
     const raw = requiredRecord(await github.get(
       `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/runs?head_sha=${headSha}&per_page=100`,
-      { maxBufferBytes: 8 * 1024 * 1024 },
+      {
+        maxBufferBytes: 8 * 1024 * 1024,
+        ...(isTraceId(traceId) ? { traceId } : {}),
+      },
     ), 'workflow runs');
     if (!Array.isArray(raw.workflow_runs)) throw new Error('workflow_runs is invalid');
     const runs = raw.workflow_runs.map((entry): GitHubWorkflowRun => {
@@ -880,7 +884,10 @@ async function resolveReviewReceipt(
     const { owner, repo } = repositoryCoordinates(request.repository);
     const raw = await github.get(
       `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${request.pullRequest}/reviews`,
-      { maxBufferBytes: 8 * 1024 * 1024 },
+      {
+        maxBufferBytes: 8 * 1024 * 1024,
+        ...(isTraceId(request.traceId) ? { traceId: request.traceId } : {}),
+      },
     );
     if (!Array.isArray(raw)) throw new Error('reviews response is invalid');
     const candidate = raw

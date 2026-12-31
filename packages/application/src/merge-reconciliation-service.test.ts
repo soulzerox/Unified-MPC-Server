@@ -399,9 +399,54 @@ describe('ObservedMergeReconciliationService', () => {
     });
     expect(reconcile).not.toHaveBeenCalled();
   });
+
+  it('forwards the caller trace id to provider observation (#136)', async () => {
+    const traceId = '4'.repeat(32);
+    const observer: MergeObservationReader = { observe: vi.fn(async () => observation) };
+    const reconcile = vi.fn(async () => ({ status: 'reconciled' as const, record: {} as MergeReconciliationRecord }));
+    const service = new ObservedMergeReconciliationService(observer, { reconcile });
+
+    await expect(service.reconcile({
+      policy,
+      repository: policy.repository,
+      pullRequest: 279,
+      expectedMergeMethod: 'merge',
+      traceId,
+    })).resolves.toMatchObject({ status: 'reconciled' });
+
+    expect(observer.observe).toHaveBeenCalledWith({
+      repository: policy.repository,
+      pullRequest: 279,
+      traceId,
+    });
+  });
 });
 
 describe('AutomaticMergeReconciliationService', () => {
+  it('forwards the caller trace id to provider observation (#136)', async () => {
+    const traceId = '4'.repeat(32);
+    const observer: MergeObservationReader = { observe: vi.fn(async () => observation) };
+    const service = new AutomaticMergeReconciliationService(
+      observer,
+      { listForExactHead: vi.fn(async () => [{ receiptRef: RECEIPT_REF, receipt }]) },
+      { reconcile: vi.fn(async () => ({ status: 'reconciled' as const, record: {} as MergeReconciliationRecord })) },
+    );
+
+    await expect(service.reconcile({
+      policy,
+      repository: policy.repository,
+      pullRequest: 279,
+      expectedMergeMethod: 'merge',
+      traceId,
+    })).resolves.toMatchObject({ status: 'reconciled' });
+
+    expect(observer.observe).toHaveBeenCalledWith({
+      repository: policy.repository,
+      pullRequest: 279,
+      traceId,
+    });
+  });
+
   it('selects the newest policy-valid exact-head receipt before reconciliation', async () => {
     const observer: MergeObservationReader = { observe: vi.fn(async () => observation) };
     const invalid = { ...receipt, gates: [{ ...receipt.gates[0]!, outcome: 'failed' as const }] };

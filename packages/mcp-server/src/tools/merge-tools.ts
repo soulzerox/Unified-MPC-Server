@@ -97,7 +97,7 @@ export function mergeTools(context: McpToolContext): McpToolDefinition[] {
         openWorldHint: true,
       },
       inputSchema: guardedPrMergeSchema,
-      handler: async (input) => {
+      handler: async (input, _signal, _authorization, _budget, executionContext) => {
         if (context.services.mergePolicy === undefined || context.services.guardedMerge === undefined) {
           return missingService();
         }
@@ -115,6 +115,7 @@ export function mergeTools(context: McpToolContext): McpToolDefinition[] {
           ));
         }
 
+        const traceId = executionContext?.traceContext?.traceId;
         const result = await context.services.guardedMerge.dispatch({
           policy,
           subject: {
@@ -125,6 +126,7 @@ export function mergeTools(context: McpToolContext): McpToolDefinition[] {
             ...(input.baseSha === undefined ? {} : { baseSha: input.baseSha }),
           },
           receiptRef: input.receiptRef,
+          ...(isTraceId(traceId) ? { traceId } : {}),
         });
         if (result.status === 'blocked') {
           return err(appError(
@@ -150,7 +152,7 @@ export function mergeTools(context: McpToolContext): McpToolDefinition[] {
         openWorldHint: true,
       },
       inputSchema: mergeReconcileSchema,
-      handler: async (input) => {
+      handler: async (input, _signal, _authorization, _budget, executionContext) => {
         if (context.services.mergePolicy === undefined || context.services.mergeReconciliation === undefined) {
           return missingService();
         }
@@ -179,12 +181,14 @@ export function mergeTools(context: McpToolContext): McpToolDefinition[] {
           ));
         }
 
+        const traceId = executionContext?.traceContext?.traceId;
         const result = await context.services.mergeReconciliation.reconcile({
           policy,
           repository: input.repository,
           pullRequest: input.pullRequest,
           expectedMergeMethod,
           ...(input.receiptRef === undefined ? {} : { receiptRef: input.receiptRef }),
+          ...(isTraceId(traceId) ? { traceId } : {}),
         });
         return ok(result);
       },

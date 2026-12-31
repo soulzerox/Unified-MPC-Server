@@ -1,4 +1,4 @@
-import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { defineTool, missingService, traceMetadataForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 import { ContextBrokerValidationError, err, ok, serializeContextBrokerWorkspaceSnapshot, type Result, type ResultBudget } from '@unified-mpc/domain';
 import { ContextEngine } from '../context-engine.js';
 import {
@@ -42,7 +42,7 @@ export function contextTools(context: McpToolContext, engine: ContextEngine): Mc
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: workspaceContextSchema,
-      handler: async (input, signal, _authorization, budget: ResultBudget | undefined) => engine.collect({
+      handler: async (input, signal, _authorization, budget: ResultBudget | undefined, executionContext) => engine.collect({
         query: input.query,
         ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
         ...(input.path === undefined ? {} : { path: input.path }),
@@ -51,7 +51,7 @@ export function contextTools(context: McpToolContext, engine: ContextEngine): Mc
         includeIgnored: input.includeIgnored,
         ...(input.responseTargetBytes === undefined ? {} : { responseTargetBytes: input.responseTargetBytes }),
         ...(input.pageSize === undefined ? {} : { pageSize: input.pageSize }),
-      }, budget, signal),
+      }, budget, signal, traceMetadataForContext(executionContext?.traceContext)),
     }),
     defineTool({
       name: 'workspace_context_continue',
@@ -67,13 +67,13 @@ export function contextTools(context: McpToolContext, engine: ContextEngine): Mc
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: workspaceFullScanSchema,
-      handler: async (input, signal, _authorization, budget: ResultBudget | undefined) => engine.fullScan({
+      handler: async (input, signal, _authorization, budget: ResultBudget | undefined, executionContext) => engine.fullScan({
         ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
         ...(input.path === undefined ? {} : { path: input.path }),
         ...(input.glob === undefined ? {} : { glob: input.glob }),
         includeIgnored: input.includeIgnored,
         ...(input.pageSize === undefined ? {} : { pageSize: input.pageSize }),
-       }, budget, signal),
+       }, budget, signal, traceMetadataForContext(executionContext?.traceContext)),
      }),
      defineTool({
        name: 'workspace_full_scan_continue',
@@ -321,14 +321,14 @@ export function contextTools(context: McpToolContext, engine: ContextEngine): Mc
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: searchAllSchema,
-      handler: async (input, signal, _authorization, budget: ResultBudget | undefined) => engine.searchAll({
+      handler: async (input, signal, _authorization, budget: ResultBudget | undefined, executionContext) => engine.searchAll({
         query: input.query,
         ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
         ...(input.path === undefined ? {} : { path: input.path }),
         ...(input.glob === undefined ? {} : { glob: input.glob }),
         ...(input.maxResults === undefined ? {} : { maxResults: input.maxResults }),
         includeIgnored: input.includeIgnored,
-       }, budget, signal),
+       }, budget, signal, traceMetadataForContext(executionContext?.traceContext)),
      }),
      defineTool({
        name: 'read_many_files',

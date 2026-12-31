@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ok, type ResultBudget } from '@unified-mpc/domain';
-import type { McpApplicationServices } from './tools/tool-types.js';
+import type { McpApplicationServices, McpToolContext } from './tools/tool-types.js';
+import { contextTools } from './tools/context-tools.js';
 import { ContextEngine, type WorkspaceContextRequest } from './context-engine.js';
 
 const actor = { clientId: 'context-test', clientName: 'context-test' };
@@ -122,6 +123,70 @@ describe('context engine', () => {
     expect(explicitPaths).toContain('.git/config');
     expect(explicitPaths).toContain('node_modules/pkg/index.js');
     expect(explicitPaths).toContain('dist/login.js');
+  });
+
+  it('forwards bounded trace metadata into context search producers', async () => {
+    const trace = { traceparent: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01` };
+    const originalSearch = services().search!;
+    const observed: Array<{ readonly method: string; readonly trace: unknown }> = [];
+    const source = {
+      ...services(),
+      search: {
+        ...originalSearch,
+        async searchText(...args: Parameters<typeof originalSearch.searchText>): Promise<ReturnType<typeof ok>> {
+          observed.push({ method: 'text', trace: args[4] });
+          return originalSearch.searchText(...args);
+        },
+        async searchFiles(...args: Parameters<typeof originalSearch.searchFiles>): Promise<ReturnType<typeof ok>> {
+          observed.push({ method: 'files', trace: args[4] });
+          return originalSearch.searchFiles(...args);
+        },
+      },
+    } as McpApplicationServices;
+    const engine = new ContextEngine(source, actor);
+
+    await expect(engine.collect({ query: 'login', workspaceId: 'workspace-1' }, undefined, undefined, trace)).resolves.toMatchObject({ ok: true });
+    await expect(engine.searchAll({ query: 'login', workspaceId: 'workspace-1' }, undefined, undefined, trace)).resolves.toMatchObject({ ok: true });
+    await expect(engine.fullScan({ workspaceId: 'workspace-1' }, undefined, undefined, trace)).resolves.toMatchObject({ ok: true });
+    expect(observed).toEqual([
+      { method: 'text', trace },
+      { method: 'files', trace },
+      { method: 'text', trace },
+      { method: 'files', trace },
+      { method: 'files', trace },
+    ]);
+  });
+
+  it('forwards bounded execution trace metadata from context tools into context searches', async () => {
+    const traceId = '4'.repeat(32);
+    const traceparent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    const observed: Array<{ readonly method: string; readonly trace: unknown }> = [];
+    const engine = {
+      async collect(_request: unknown, _budget: unknown, _signal: unknown, trace: unknown): Promise<ReturnType<typeof ok>> {
+        observed.push({ method: 'collect', trace });
+        return ok({});
+      },
+      async fullScan(_request: unknown, _budget: unknown, _signal: unknown, trace: unknown): Promise<ReturnType<typeof ok>> {
+        observed.push({ method: 'fullScan', trace });
+        return ok({});
+      },
+      async searchAll(_request: unknown, _budget: unknown, _signal: unknown, trace: unknown): Promise<ReturnType<typeof ok>> {
+        observed.push({ method: 'searchAll', trace });
+        return ok({});
+      },
+    };
+    const tools = contextTools({} as McpToolContext, engine as unknown as ContextEngine);
+    const signal = new AbortController().signal;
+    const executionContext = { traceContext: { traceId, traceParent: traceparent } };
+
+    await tools.find((tool) => tool.name === 'workspace_context')!.execute({ query: 'login', intent: 'auto', mode: 'optimized', includeIgnored: false }, signal, undefined, undefined, executionContext);
+    await tools.find((tool) => tool.name === 'workspace_full_scan')!.execute({ includeIgnored: true }, signal, undefined, undefined, executionContext);
+    await tools.find((tool) => tool.name === 'search_all')!.execute({ query: 'login', includeIgnored: false }, signal, undefined, undefined, executionContext);
+    expect(observed).toEqual([
+      { method: 'collect', trace: { traceparent } },
+      { method: 'fullScan', trace: { traceparent } },
+      { method: 'searchAll', trace: { traceparent } },
+    ]);
   });
 
   it('bounds context search and materialization before reading candidates', async () => {

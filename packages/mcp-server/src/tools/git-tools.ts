@@ -63,13 +63,14 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: gitPublishPreflightSchema,
-      handler: async (input, signal) => context.services.git === undefined
+      handler: async (input, signal, _authorization, _budget, executionContext) => context.services.git === undefined
         ? missingService()
         : context.services.git.publishPreflight(context.actor, {
           ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
           ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
           remote: input.remote,
           branch: input.branch,
+          ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
         }, signal),
     }),
     defineTool({
@@ -78,7 +79,7 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'EXECUTE',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       inputSchema: publishApproveSchema,
-      handler: async (input, signal) => context.services.git === undefined
+      handler: async (input, signal, _authorization, _budget, executionContext) => context.services.git === undefined
         ? missingService()
         : context.services.git.approvePublish(context.actor, {
           ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
@@ -89,6 +90,7 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
           ...(input.ttlSeconds === undefined ? {} : { ttlSeconds: input.ttlSeconds }),
           ...(input.forceWithLease === undefined ? {} : { forceWithLease: input.forceWithLease }),
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
+          ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
         }, signal),
     }),
     defineTool({
@@ -97,7 +99,7 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'EXECUTE',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: gitPublishSchema,
-      handler: async (input, signal) => context.services.git === undefined
+      handler: async (input, signal, _authorization, _budget, executionContext) => context.services.git === undefined
         ? missingService()
         : context.services.git.publish(context.actor, {
           ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
@@ -106,6 +108,7 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
           branch: input.branch,
           expectedSha: input.expectedSha,
           approvalId: input.approvalId,
+          ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
         }, signal),
     }),
   ];

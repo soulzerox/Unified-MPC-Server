@@ -69,6 +69,7 @@ export interface GitPublishPreflightRequest {
   readonly cwd?: string;
   readonly remote: string;
   readonly branch: string;
+  readonly traceId?: string;
 }
 
 /** Read-only preflight answer: transport/policy diagnostics plus the ledger state for this exact head. */
@@ -83,6 +84,7 @@ export interface GitPublishBindingRequest {
   readonly branch: string;
   /** Exact full commit id the caller intends to publish. */
   readonly expectedSha: string;
+  readonly traceId?: string;
 }
 
 export interface GitPublishApprovalRequest extends GitPublishBindingRequest {
@@ -237,6 +239,7 @@ export class GitService {
     if (!credential.ok) return credential;
     const preflight = await this.adapter.publishPreflight(cwd.value, request.remote, request.branch, {
       signal,
+      ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
       ...(credential.value === null ? {} : { credential: { approvalId: 'diagnostic', material: credential.value } }),
     });
     if (!preflight.ok) return preflight;
@@ -310,6 +313,7 @@ export class GitService {
       binding.value.branch,
       {
         signal,
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
         ...(credential.value === null ? {} : { credential: { approvalId: 'diagnostic', material: credential.value } }),
       },
     );
@@ -365,6 +369,7 @@ export class GitService {
         cwd.value,
         binding.value.remote,
         signal,
+        request.traceId,
       );
       if (!fingerprint.ok) return fingerprint;
       const granted = fingerprintPublishCredentialHosts(credential.value.lease.hosts);
@@ -465,6 +470,7 @@ export class GitService {
         cwd.value,
         binding.value.remote,
         signal,
+        request.traceId,
       );
       if (!fingerprint.ok) return fingerprint;
       if (fingerprint.value !== receipt.pushUrlFingerprint) {
@@ -493,6 +499,7 @@ export class GitService {
       binding.value.branch,
       {
         signal,
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
         ...(credential.value === null ? {} : { credential: { approvalId: 'diagnostic', material: credential.value } }),
       },
     );
@@ -577,7 +584,10 @@ export class GitService {
       ...(receipt?.expectedRemoteSha === undefined ? {} : { expectedRemoteSha: receipt.expectedRemoteSha }),
     };
     if (spend === null) {
-      const published = await this.adapter.publish(cwd.value, publishRequest, { signal });
+      const published = await this.adapter.publish(cwd.value, publishRequest, {
+        signal,
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
+      });
       if (!published.ok) return published;
       return ok({ ...published.value, approvalId: request.approvalId });
     }
@@ -606,6 +616,7 @@ export class GitService {
     try {
       const published = await this.adapter.publish(cwd.value, publishRequest, {
         signal,
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
         credential: { approvalId: request.approvalId, material: spend },
       });
       if (!published.ok) {
@@ -901,9 +912,12 @@ export class GitService {
       if (parsedPush.remote === undefined) return err(appError('PERMISSION_DENIED', 'Git push remote must be explicit so push side effects can be checked'));
       const pushSafetyResolver = this.adapter.validatePushSafety;
       if (typeof pushSafetyResolver !== 'function') return err(appError('PERMISSION_DENIED', 'Git push side effects could not be verified safely'));
-      const pushSafety = await pushSafetyResolver.call(this.adapter, cwd.value, parsedPush.remote, { signal });
+      const pushSafety = await pushSafetyResolver.call(this.adapter, cwd.value, parsedPush.remote, {
+        signal,
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
+      });
       if (!pushSafety.ok) return pushSafety;
-      const defaultBranches = await this.resolveDefaultBranches(cwd.value, invocation.subcommandArgs);
+      const defaultBranches = await this.resolveDefaultBranches(cwd.value, invocation.subcommandArgs, request.traceId);
       if (!defaultBranches.ok) return defaultBranches;
       for (const defaultBranch of defaultBranches.value) {
         const prohibitedDefaultBranchPush = prohibitedDefaultBranchPushReason(invocation.subcommandArgs, defaultBranch);
@@ -917,18 +931,18 @@ export class GitService {
     return this.adapter.run(cwd.value, request.args, request.timeoutMs, signal, request.traceId);
   }
 
-  private async resolveDefaultBranches(cwd: string, pushArgs: readonly string[]): Promise<Result<readonly string[]>> {
+  private async resolveDefaultBranches(cwd: string, pushArgs: readonly string[], traceId?: string): Promise<Result<readonly string[]>> {
     const parsed = parseGitPushArguments(pushArgs);
     if (parsed.invalidOption !== undefined || parsed.remote === undefined) return err(appError('PERMISSION_DENIED', 'Git push remote must be explicit so the repository default branch can be checked'));
     const branchesResolver = this.adapter.defaultBranches;
     if (typeof branchesResolver === 'function') {
-      const result = await branchesResolver.call(this.adapter, cwd, parsed.remote);
+      const result = await branchesResolver.call(this.adapter, cwd, parsed.remote, traceId);
       if (!result.ok || result.value.length === 0) return err(appError('PERMISSION_DENIED', 'Repository default branch could not be resolved safely'));
       return result;
     }
     const resolver = this.adapter.defaultBranch;
     if (typeof resolver !== 'function') return err(appError('PERMISSION_DENIED', 'Repository default branch could not be resolved safely'));
-    const result = await resolver.call(this.adapter, cwd, parsed.remote);
+    const result = await resolver.call(this.adapter, cwd, parsed.remote, traceId);
     if (!result.ok || result.value === null || result.value.trim().length === 0) {
       return err(appError('PERMISSION_DENIED', 'Repository default branch could not be resolved safely'));
     }

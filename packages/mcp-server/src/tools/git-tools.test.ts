@@ -106,6 +106,36 @@ describe('gitTools', () => {
             observedTraceIds.push(request.traceId);
             return ok({ exitCode: 0, stdout: '', stderr: '' });
           },
+          async publishPreflight(_actor: unknown, request: { readonly traceId?: string }) {
+            observedTraceIds.push(request.traceId);
+            return ok({
+              remote: 'origin',
+              branch: 'goal/publish',
+              head: '0'.repeat(40),
+              defaultBranches: [],
+              protectedBranch: false,
+              targets: ['https://example.invalid'],
+              runtime: { ready: true },
+              approval: 'missing',
+            });
+          },
+          async approvePublish(_actor: unknown, request: { readonly traceId?: string }) {
+            observedTraceIds.push(request.traceId);
+            return ok({
+              approvalId: 'approval-1',
+              workspaceId: 'workspace-1',
+              remote: 'origin',
+              branch: 'goal/publish',
+              expectedSha: '0'.repeat(40),
+              approvedBy: 'test',
+              approvedAt: 0,
+              expiresAt: 1,
+            });
+          },
+          async publish(_actor: unknown, request: { readonly traceId?: string }) {
+            observedTraceIds.push(request.traceId);
+            return ok({ remote: 'origin', branch: 'goal/publish', sha: '0'.repeat(40), targets: ['file'], approvalId: 'approval-1' });
+          },
         },
       },
     } as unknown as McpToolContext;
@@ -116,6 +146,9 @@ describe('gitTools', () => {
       ['git_diff', { workspaceId: 'workspace-1' }],
       ['git_log', { workspaceId: 'workspace-1' }],
       ['git', { args: ['status'], workspaceId: 'workspace-1', userConfirmed: true }],
+      ['git_publish_preflight', { remote: 'origin', branch: 'goal/publish', workspaceId: 'workspace-1' }],
+      ['publish_approve', { remote: 'origin', branch: 'goal/publish', expectedSha: '0'.repeat(40), workspaceId: 'workspace-1', userConfirmed: true }],
+      ['git_publish', { remote: 'origin', branch: 'goal/publish', expectedSha: '0'.repeat(40), approvalId: 'approval-1', workspaceId: 'workspace-1' }],
     ];
 
     for (const [name, input] of calls) {
@@ -124,7 +157,7 @@ describe('gitTools', () => {
       await tool.execute(input, signal, undefined, undefined, { traceContext: { traceId } });
     }
 
-    expect(observedTraceIds).toEqual([traceId, traceId, traceId, traceId]);
+    expect(observedTraceIds).toEqual([traceId, traceId, traceId, traceId, traceId, traceId, traceId]);
   });
 
   it('rejects force, tag, delete, mirror and option-shaped publish forms at the schema', () => {

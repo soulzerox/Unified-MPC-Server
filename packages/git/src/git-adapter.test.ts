@@ -202,6 +202,42 @@ describe('GitAdapter', () => {
     expect(runner.calls.map((call) => call.options?.traceId)).toEqual([traceId, traceId, traceId, traceId]);
   });
 
+  it('forwards invocation trace ids through push safety, default branch, preflight, and publish spawns', async () => {
+    const traceId = '4'.repeat(32);
+    const sha = 'a'.repeat(40);
+    const calls: { args: readonly string[]; options?: GitRunOptions }[] = [];
+    const runner: GitRunner = {
+      async run(args: readonly string[], _cwd: string, options?: GitRunOptions): Promise<GitRunResult> {
+        calls.push({ args, ...(options === undefined ? {} : { options }) });
+        if (args[0] === 'config') return { exitCode: 1, stdout: '', stderr: '' };
+        if (args[0] === 'rev-parse' && args[1] === '--git-path') return { exitCode: 0, stdout: '.git/hooks\n', stderr: '' };
+        if (args[0] === 'remote') return { exitCode: 0, stdout: 'git@example.test:repository.git\n', stderr: '' };
+        if (args[0] === 'ls-remote') {
+          return args.includes('HEAD')
+            ? { exitCode: 0, stdout: `ref: refs/heads/main\tHEAD\n${sha}\tHEAD\n`, stderr: '' }
+            : { exitCode: 0, stdout: `${sha}\t${args[args.length - 1]}\n`, stderr: '' };
+        }
+        if (args[0] === 'check-ref-format') return { exitCode: 0, stdout: '', stderr: '' };
+        if (args[0] === 'rev-parse') return { exitCode: 0, stdout: `${sha}\n`, stderr: '' };
+        if (args[0] === 'push') return { exitCode: 0, stdout: '', stderr: '' };
+        return { exitCode: 1, stdout: '', stderr: 'unexpected command' };
+      },
+    };
+    const adapter = new GitAdapter(runner);
+
+    await expect(adapter.validatePushSafety('C:\\workspace', 'origin', { traceId })).resolves.toMatchObject({ ok: true });
+    await expect(adapter.defaultBranches('C:\\workspace', 'origin', traceId)).resolves.toMatchObject({ ok: true });
+    await expect(adapter.publishPreflight('C:\\workspace', 'origin', 'feature', { traceId })).resolves.toMatchObject({ ok: true });
+    await expect(adapter.publish('C:\\workspace', {
+      remote: 'origin',
+      branch: 'feature',
+      expectedSha: sha,
+    }, { traceId })).resolves.toMatchObject({ ok: true });
+
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.map((call) => call.options?.traceId)).toEqual(calls.map(() => traceId));
+  });
+
   it('rejects an empty git argv', async () => {
     const runner = new FakeGitRunner({ exitCode: 0, stdout: '', stderr: '' });
     await expect(new GitAdapter(runner).run('C:\\workspace', [])).resolves.toMatchObject({

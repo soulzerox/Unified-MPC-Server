@@ -1,6 +1,10 @@
 import { Client, InMemoryTransport, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { DEFAULT_NEGOTIATED_PROTOCOL_VERSION } from '@modelcontextprotocol/server';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { boundTraceContextFields, createTraceProjection, ok } from '@unified-mpc/domain';
+import type { FileActor } from '@unified-mpc/application';
 import type { ApprovalExecutionResult } from '@unified-mpc/permissions';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ResourceAdmissionController } from '@unified-mpc/workspace';
@@ -8,7 +12,7 @@ import { ActivityTracker, readTraceContext, type ActivitySinkEvent } from './act
 import { formatActivityLogLine } from './activity-log-file.js';
 import { hashHarnessText } from './harness-runtime.js';
 import { createHttpRequestScope, createStdioRequestScope, redactSensitiveText } from './request-scope.js';
-import { inspectTraceProjectionEntry } from './upgrade-runtime.js';
+import { inspectTraceProjectionEntry, UpgradeRuntimeService } from './upgrade-runtime.js';
 import { recordContributionTrace, recordInvocationTrace, recordRuntimeObservation } from './trace-contribution.js';
 import { ToolRegistry, type ApprovalExecutionPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 import { createMcpServer } from './server.js';
@@ -2523,5 +2527,53 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     const entries = projection.byTraceId(traceId);
     expect(entries.length).toBeGreaterThan(0);
     for (const entry of entries) expect(entry.context.parentSpanId).toBe(parentSpanId);
+  });
+
+  it('forwards bounded invocation trace ids into event log and diagnostics child runs', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-runtime-diagnostics-trace-'));
+    const traceOut = path.join(directory, 'traceparent.txt');
+    const ps = path.join(directory, 'ps');
+    const previousPath = process.env.PATH;
+    const previousTraceparent = process.env.TRACEPARENT;
+    try {
+      await writeFile(ps, `#!/bin/sh\nenv | grep -i '^traceparent=' > ${JSON.stringify(traceOut)} || true\nprintf '1 0 init\\n'\n`, 'utf8');
+      await chmod(ps, 0o755);
+      process.env.PATH = `${directory}${path.delimiter}${previousPath ?? ''}`;
+      process.env.TRACEPARENT = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+
+      const observedEventTraceIds: Array<string | undefined> = [];
+      const runtime = new UpgradeRuntimeService({
+        platform: 'linux',
+        eventLogRuntimeOptions: {
+          portableRunner: async (_executable: string, _args: readonly string[], _signal?: AbortSignal, traceId?: string) => {
+            observedEventTraceIds.push(traceId);
+            return ok('[]');
+          },
+        },
+      } as unknown as McpApplicationServices, { clientId: 'test', clientName: 'test' } satisfies FileActor);
+
+      const traceId = '4'.repeat(32);
+      await expect(runtime.execute('event_watch', { provider: 'my-app' }, undefined, undefined, { traceContext: { traceId } }))
+        .resolves.toMatchObject({ ok: true, value: { tool: 'event_watch', status: 'ready' } });
+      await expect(runtime.execute('crash_trace', {}, undefined, undefined, { traceContext: { traceId } }))
+        .resolves.toMatchObject({ ok: true, value: { tool: 'crash_trace', status: 'ready' } });
+      await expect(runtime.execute('event_log_context', { provider: 'my-app' }, undefined, undefined, { traceContext: { traceId } }))
+        .resolves.toMatchObject({ ok: true, value: { tool: 'event_log_context' } });
+      expect(observedEventTraceIds).toEqual([traceId, traceId, traceId]);
+
+      await expect(runtime.execute('process_context', {}, undefined, undefined, { traceContext: { traceId } }))
+        .resolves.toMatchObject({ ok: true, value: { tool: 'process_context', status: 'ready' } });
+      expect(await readFile(traceOut, 'utf8')).toMatch(new RegExp(`^TRACEPARENT=00-${traceId}-[0-9a-f]{16}-01\\n?$`));
+
+      await expect(runtime.execute('process_context', {}, undefined, undefined, { traceContext: { traceParent: 'not-a-traceparent' } }))
+        .resolves.toMatchObject({ ok: true, value: { tool: 'process_context', status: 'ready' } });
+      expect(await readFile(traceOut, 'utf8')).toBe('');
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });

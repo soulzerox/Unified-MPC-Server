@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { appError, createTraceSpanId, err, formatTraceparent, ok, type Result } from '@unified-mpc/domain';
 import type { CapabilityBackend } from './local-capability-service.js';
 import { sanitizedChildEnvironment } from './sanitized-child-environment.js';
+import { readCapabilityTraceId } from './task-ownership.js';
 
 export interface EventLogBackendOptions {
   readonly platform?: NodeJS.Platform;
@@ -15,6 +16,7 @@ export type EventLogPortableRunner = (
   executable: string,
   args: readonly string[],
   signal?: AbortSignal,
+  traceId?: string,
 ) => Promise<Result<string>>;
 
 const DEFAULT_TIMEOUT_SECONDS = 30;
@@ -39,10 +41,10 @@ export class EventLogCapabilityBackend implements CapabilityBackend {
     }
     const request = input as Record<string, unknown>;
     const mode = request.operation === 'crashes' ? 'crashes' : 'query';
-    return this.executePortable(mode, request, signal);
+    return this.executePortable(mode, request, signal, readCapabilityTraceId(input));
   }
 
-  private async executePortable(mode: 'query' | 'crashes', request: Record<string, unknown>, signal?: AbortSignal): Promise<Result<unknown>> {
+  private async executePortable(mode: 'query' | 'crashes', request: Record<string, unknown>, signal?: AbortSignal, traceId?: string): Promise<Result<unknown>> {
     const maxEvents = clampInteger(request.max_events ?? request.maxEvents, 100, 1, MAX_EVENTS_HARD_LIMIT);
     const hours = clampNumber(request.hours, 24, 1, 720);
     const since = readTrimmedString(request.since);
@@ -63,7 +65,7 @@ export class EventLogCapabilityBackend implements CapabilityBackend {
       ...(provider === undefined ? {} : { provider }),
     });
     if (invocation === null) return ok({ available: false, ready: false, local: true, reason: 'portable_log_provider_missing', backend: `${this.platform}-native-log`, mode });
-    const result = await this.portableRunner(invocation.executable, invocation.args, signal);
+    const result = await this.portableRunner(invocation.executable, invocation.args, signal, traceId);
     if (!result.ok) {
       if (result.error.code === 'PROCESS_NOT_FOUND') return ok({ available: false, ready: false, local: true, reason: 'portable_log_provider_missing', backend: `${this.platform}-native-log`, mode });
       return result;
@@ -151,11 +153,13 @@ function parsePortableEvents(raw: string, platform: NodeJS.Platform, maxEvents: 
 }
 
 function defaultPortableRunner(timeoutSeconds: number): EventLogPortableRunner {
-  return async (executable, args, signal): Promise<Result<string>> => {
+  return async (executable, args, signal, traceId): Promise<Result<string>> => {
+    const environment = sanitizedChildEnvironment();
+    if (traceId !== undefined) environment.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
     try {
       const result = await execFileAsync(executable, [...args], {
         shell: false,
-        env: sanitizedChildEnvironment(),
+        env: environment,
         encoding: 'utf8',
         timeout: timeoutSeconds * 1_000,
         maxBuffer: 4 * 1024 * 1024,

@@ -2,9 +2,10 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { appError, err, ok, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
+import { appError, createTraceSpanId, err, formatTraceparent, ok, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
 import type { CapabilityBackend } from './local-capability-service.js';
 import { sanitizedChildEnvironment } from './sanitized-child-environment.js';
+import { readCapabilityTraceId } from './task-ownership.js';
 
 const execFileAsync = promisify(execFile);
 const MAX_EVENTS = 500;
@@ -21,7 +22,7 @@ export interface PlatformDiagnosticsBackendOptions {
   readonly homeDirectory?: string;
   readonly uid?: () => number;
   readonly executableExists?: (executable: string) => boolean;
-  readonly runImpl?: (executable: string, args: readonly string[], signal?: AbortSignal) => Promise<PlatformDiagnosticsRunResult>;
+  readonly runImpl?: (executable: string, args: readonly string[], signal?: AbortSignal, traceId?: string) => Promise<PlatformDiagnosticsRunResult>;
   readonly timeoutMs?: number;
 }
 
@@ -35,7 +36,7 @@ type DiagnosticsAction = 'status' | 'logs' | 'service' | 'services' | 'ports' | 
  */
 export class PlatformDiagnosticsCapabilityBackend implements CapabilityBackend {
   private readonly executableExists: (executable: string) => boolean;
-  private readonly runImpl: (executable: string, args: readonly string[], signal?: AbortSignal) => Promise<PlatformDiagnosticsRunResult>;
+  private readonly runImpl: (executable: string, args: readonly string[], signal?: AbortSignal, traceId?: string) => Promise<PlatformDiagnosticsRunResult>;
   private readonly timeoutMs: number;
   private readonly uid: () => number;
 
@@ -61,7 +62,7 @@ export class PlatformDiagnosticsCapabilityBackend implements CapabilityBackend {
     if (!invocation.ok) return invocation;
     if (signal?.aborted === true) return err(appError('PROCESS_TIMEOUT', 'diagnostics operation was cancelled', true));
     try {
-      const result = await this.runImpl(invocation.value.executable, invocation.value.args, signal);
+      const result = await this.runImpl(invocation.value.executable, invocation.value.args, signal, readCapabilityTraceId(input));
       if (result.exitCode !== undefined && result.exitCode !== 0) {
         return err(appError('INTERNAL_ERROR', `${invocation.value.executable} exited with code ${result.exitCode}`, true));
       }
@@ -254,9 +255,11 @@ function parseEvents(raw: string, platform: PortablePlatform, maxEvents: number)
 }
 
 function defaultRunner(timeoutMs: number): NonNullable<PlatformDiagnosticsBackendOptions['runImpl']> {
-  return async (executable: string, args: readonly string[], signal?: AbortSignal): Promise<PlatformDiagnosticsRunResult> => {
+  return async (executable: string, args: readonly string[], signal?: AbortSignal, traceId?: string): Promise<PlatformDiagnosticsRunResult> => {
+    const environment = sanitizedChildEnvironment();
+    if (traceId !== undefined) environment.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
     try {
-      const result = await execFileAsync(executable, [...args], { encoding: 'utf8', shell: false, env: sanitizedChildEnvironment(), timeout: Math.min(60_000, Math.max(1_000, timeoutMs)), maxBuffer: MAX_OUTPUT_BYTES, ...(signal === undefined ? {} : { signal }) });
+      const result = await execFileAsync(executable, [...args], { encoding: 'utf8', shell: false, env: environment, timeout: Math.min(60_000, Math.max(1_000, timeoutMs)), maxBuffer: MAX_OUTPUT_BYTES, ...(signal === undefined ? {} : { signal }) });
       return { stdout: typeof result.stdout === 'string' ? result.stdout : '', stderr: typeof result.stderr === 'string' ? result.stderr : '', exitCode: 0 };
     } catch (error: unknown) {
       if (error instanceof Error) throw error;

@@ -7,7 +7,9 @@ import {
   appError,
   boundedTraceContextRef,
   boundedTraceparent,
+  createTraceSpanId,
   err,
+  formatTraceparent,
   isApplicationAuthorized,
   isFullBypassAuthorization,
   isTraceId,
@@ -22,7 +24,7 @@ import {
   type FileActor,
   type GoalWorktreeBlocker,
 } from '@unified-mpc/application';
-import { capabilityDescriptors, EventLogCapabilityBackend, isCredentialEnvironmentKey, type CapabilityDescriptor } from '@unified-mpc/capabilities';
+import { capabilityDescriptors, EventLogCapabilityBackend, isCredentialEnvironmentKey, withCapabilityTraceId, type CapabilityDescriptor } from '@unified-mpc/capabilities';
 import { skillQueryIsRanked } from '@unified-mpc/extensions';
 import { createProcessTreeTerminator } from '@unified-mpc/process';
 import { normalizeProjectProfile, type McpRuntimeTraceContext, type McpRuntimeTraceEntry } from '@unified-mpc/shared';
@@ -570,7 +572,7 @@ export class UpgradeRuntimeService {
         return this.gitWorktreeSpawn(input, signal, authorization, executionContext);
       case 'event_watch':
       case 'crash_trace':
-        return this.eventLogQuery(name, input, signal);
+        return this.eventLogQuery(name, input, signal, executionContext?.traceContext?.traceId);
       case 'sandbox_exec':
         return ok(truthfulUnavailable(name, 'unsupported', ['Linux Ubuntu host does not support Windows Sandbox']));
       case 'db_inspect':
@@ -662,7 +664,7 @@ export class UpgradeRuntimeService {
       case 'installed_runtime_context':
       case 'path_context':
       case 'startup_context':
-        return this.diagnosticInsight(name, input, signal, authorization);
+        return this.diagnosticInsight(name, input, signal, authorization, executionContext?.traceContext?.traceId);
       case 'capture_screenshot':
       case 'compare_screenshot':
       case 'dom_snapshot':
@@ -1704,15 +1706,15 @@ export class UpgradeRuntimeService {
     return result.ok ? ok({ tool: 'office_outlook', status: 'ready', available: true, action, result: result.value }) : result;
   }
 
-  private async eventLogQuery(name: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<Result<unknown>> {
-    const result = await this.eventLog.execute({
+  private async eventLogQuery(name: string, input: Record<string, unknown>, signal?: AbortSignal, traceId?: string): Promise<Result<unknown>> {
+    const result = await this.eventLog.execute(withCapabilityTraceId({
       operation: name === 'crash_trace' ? 'crashes' : 'query',
       ...(readString(input, 'log_name') === undefined && readString(input, 'logName') === undefined ? {} : { log_name: readString(input, 'log_name') ?? readString(input, 'logName') }),
       ...(readString(input, 'provider') === undefined ? {} : { provider: readString(input, 'provider') }),
       ...(readString(input, 'since') === undefined ? {} : { since: readString(input, 'since') }),
       ...(typeof input.hours === 'number' ? { hours: input.hours } : {}),
       ...(typeof input.max_events === 'number' ? { max_events: input.max_events } : {}),
-    }, signal);
+    }, traceId), signal);
     if (!result.ok) return result;
     const payload = result.value as Record<string, unknown>;
     return ok({
@@ -2846,7 +2848,7 @@ export class UpgradeRuntimeService {
     return screenshot.ok ? ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, dom: dom.value, screenshot: screenshot.value }) : screenshot;
   }
 
-  private async diagnosticInsight(name: string, input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
+  private async diagnosticInsight(name: string, input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<unknown>> {
     if ((name === 'windows_environment' || name === 'registry_context') && this.diagnostics.platform !== 'win32') {
       return ok(truthfulUnavailable(name, 'unsupported', ['Windows host']));
     }
@@ -2854,17 +2856,17 @@ export class UpgradeRuntimeService {
     if (name === 'windows_environment') {
       let systemInfo: unknown = null;
       if (this.services.capabilities !== undefined) {
-        const info = await this.services.capabilities.execute('system_info', { operation: 'all' }, signal, authorization);
+        const info = await this.services.capabilities.execute('system_info', withCapabilityTraceId({ operation: 'all' }, traceId), signal, authorization);
         systemInfo = info.ok ? info.value : { error: info.error };
       }
       return ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, platform: this.diagnostics.platform, arch: process.arch, hostname: os.hostname(), release: os.release(), node: process.version, cwd: process.cwd(), systemInfo });
     }
     if (name === 'process_context') {
       if (this.diagnostics.platform === 'win32' && this.services.capabilities !== undefined) {
-        const processes = await this.services.capabilities.execute('system_info', { operation: 'processes', top_count: boundedInteger(input.top_count, 50, 1, 500) }, signal, authorization);
+        const processes = await this.services.capabilities.execute('system_info', withCapabilityTraceId({ operation: 'processes', top_count: boundedInteger(input.top_count, 50, 1, 500) }, traceId), signal, authorization);
         return processes.ok ? ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, processes: processes.value }) : processes;
       }
-      const processes = await runBoundedProcess(this.diagnostics.process.executable, this.diagnostics.process.args, signal, 15_000, 1024 * 1024, this.diagnostics.platform);
+      const processes = await runBoundedProcess(this.diagnostics.process.executable, this.diagnostics.process.args, signal, 15_000, 1024 * 1024, this.diagnostics.platform, traceId);
       return diagnosticProcessResult(name, processes, 'processes');
     }
     if (name === 'service_context') {
@@ -2873,12 +2875,12 @@ export class UpgradeRuntimeService {
         return err(appError('INVALID_INPUT', 'service_context service name contains unsupported characters'));
       }
       const invocation = this.diagnostics.service(serviceName);
-      const result = await runBoundedProcess(invocation.executable, invocation.args, signal, 15_000, 1024 * 1024, this.diagnostics.platform);
+      const result = await runBoundedProcess(invocation.executable, invocation.args, signal, 15_000, 1024 * 1024, this.diagnostics.platform, traceId);
       return diagnosticProcessResult(name, result, 'services', { service: serviceName ?? null, backend: invocation.backend });
     }
     if (name === 'port_context') {
       const invocation = this.diagnostics.port();
-      const result = await runBoundedProcess(invocation.executable, invocation.args, signal, 15_000, 1024 * 1024, this.diagnostics.platform);
+      const result = await runBoundedProcess(invocation.executable, invocation.args, signal, 15_000, 1024 * 1024, this.diagnostics.platform, traceId);
       if (!result.ok) return diagnosticProcessResult(name, result, 'listeners', { backend: invocation.backend });
       const listening = result.value.stdout.split(/\r?\n/).map((line) => line.trim()).filter((line) => this.diagnostics.platform === 'win32' ? /\bLISTENING\b/i.test(line) : line.length > 0).slice(0, 1000);
       return ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, listening, backend: invocation.backend });
@@ -2886,11 +2888,11 @@ export class UpgradeRuntimeService {
     if (name === 'registry_context') {
       const key = readString(input, 'key') ?? 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
       if (!/^(HKCU|HKLM)\\[A-Za-z0-9 _.,{}()\-\\]+$/i.test(key)) return err(appError('PERMISSION_DENIED', 'registry_context only allows read-only HKCU/HKLM key paths with safe characters'));
-      const result = await runBoundedProcess('reg.exe', ['query', key], signal, 15_000, 1024 * 1024, this.diagnostics.platform);
+      const result = await runBoundedProcess('reg.exe', ['query', key], signal, 15_000, 1024 * 1024, this.diagnostics.platform, traceId);
       return result.ok ? ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, key, output: result.value.stdout }) : result;
     }
     if (name === 'event_log_context') {
-      const event = await this.eventLog.execute({ operation: 'query', log_name: readString(input, 'log_name') ?? 'Application', ...(readString(input, 'provider') === undefined ? {} : { provider: readString(input, 'provider') }), max_events: boundedInteger(input.max_events, 100, 1, 500) }, signal);
+      const event = await this.eventLog.execute(withCapabilityTraceId({ operation: 'query', log_name: readString(input, 'log_name') ?? 'Application', ...(readString(input, 'provider') === undefined ? {} : { provider: readString(input, 'provider') }), max_events: boundedInteger(input.max_events, 100, 1, 500) }, traceId), signal);
       if (!event.ok) return event;
       const payload = event.value as Record<string, unknown>;
       const ready = payload.available === true && payload.ready === true;
@@ -2901,7 +2903,7 @@ export class UpgradeRuntimeService {
       const checks = this.diagnostics.runtimes;
       const runtimes: Record<string, unknown>[] = [];
       for (const [runtime, executable, args] of checks) {
-        const result = await runBoundedProcess(executable, args, signal, 5_000, 64 * 1024, this.diagnostics.platform);
+        const result = await runBoundedProcess(executable, args, signal, 5_000, 64 * 1024, this.diagnostics.platform, traceId);
         runtimes.push(result.ok
           ? { runtime, available: true, version: result.value.stdout.trim() }
           : { runtime, available: false, reason: result.error.code === 'PROCESS_NOT_FOUND' ? 'not_installed' : 'query_failed' });
@@ -2915,16 +2917,16 @@ export class UpgradeRuntimeService {
       const executable = readString(input, 'executable');
       if (executable === undefined) return ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, entries });
       if (!/^[A-Za-z0-9_.-]+$/.test(executable)) return err(appError('INVALID_INPUT', 'path_context executable must be a simple executable name'));
-      const found = await runBoundedProcess(this.diagnostics.pathResolver, [executable], signal, 5_000, 64 * 1024, this.diagnostics.platform);
+      const found = await runBoundedProcess(this.diagnostics.pathResolver, [executable], signal, 5_000, 64 * 1024, this.diagnostics.platform, traceId);
       return ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, entries, executable, matches: found.ok ? found.value.stdout.split(/\r?\n/).filter(Boolean) : [] });
     }
     if (this.diagnostics.platform === 'win32') {
-      const userStartup = await runBoundedProcess('reg.exe', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'], signal, 15_000, 1024 * 1024, this.diagnostics.platform);
-      const machineStartup = await runBoundedProcess('reg.exe', ['query', 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'], signal, 15_000, 1024 * 1024, this.diagnostics.platform);
+      const userStartup = await runBoundedProcess('reg.exe', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'], signal, 15_000, 1024 * 1024, this.diagnostics.platform, traceId);
+      const machineStartup = await runBoundedProcess('reg.exe', ['query', 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'], signal, 15_000, 1024 * 1024, this.diagnostics.platform, traceId);
       return ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, platform: this.diagnostics.platform, user: userStartup.ok ? userStartup.value.stdout : null, machine: machineStartup.ok ? machineStartup.value.stdout : null, errors: [userStartup.ok ? null : userStartup.error.message, machineStartup.ok ? null : machineStartup.error.message].filter(Boolean) });
     }
     const invocation = this.diagnostics.startup;
-    const startup = await runBoundedProcess(invocation.executable, invocation.args, signal, 15_000, 1024 * 1024, this.diagnostics.platform);
+    const startup = await runBoundedProcess(invocation.executable, invocation.args, signal, 15_000, 1024 * 1024, this.diagnostics.platform, traceId);
     return diagnosticProcessResult(name, startup, 'startup', { platform: this.diagnostics.platform, backend: invocation.backend });
   }
 
@@ -3270,6 +3272,7 @@ function runBoundedProcess(
   timeoutMs = 15_000,
   maxBytes = 1024 * 1024,
   platform: NodeJS.Platform = process.platform,
+  traceId?: string,
 ): Promise<Result<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }>> {
   return new Promise((resolve) => {
     if (signal?.aborted === true) {
@@ -3281,11 +3284,13 @@ function runBoundedProcess(
     let stderr = '';
     let child: ReturnType<typeof spawn>;
     try {
+      const environment = sanitizedDiagnosticEnvironment();
+      if (traceId !== undefined && isTraceId(traceId)) environment.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
       child = spawn(executable, [...args], {
         windowsHide: true,
         shell: false,
         detached: platform !== 'win32',
-        env: sanitizedDiagnosticEnvironment(),
+        env: environment,
       });
     } catch {
       resolve(err(appError('PROCESS_NOT_FOUND', `${executable} could not be started`, true)));

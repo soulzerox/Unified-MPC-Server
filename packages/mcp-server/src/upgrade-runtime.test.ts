@@ -1041,6 +1041,37 @@ describe('upgrade runtime', () => {
     }
   });
 
+  it('forwards bounded execution trace metadata into compound and test insight searches', async () => {
+    const traceId = '6'.repeat(32);
+    const traceparent = `00-${traceId}-${'7'.repeat(16)}-01`;
+    const observed: Array<{ readonly method: string; readonly trace: unknown }> = [];
+    const runtime = new UpgradeRuntimeService({
+      search: {
+        async searchText(...args: Parameters<NonNullable<McpApplicationServices['search']>['searchText']>): Promise<ReturnType<typeof ok>> {
+          observed.push({ method: 'text', trace: args[4] });
+          return ok({ matches: [], truncated: false });
+        },
+        async searchFiles(...args: Parameters<NonNullable<McpApplicationServices['search']>['searchFiles']>): Promise<ReturnType<typeof ok>> {
+          observed.push({ method: 'files', trace: args[4] });
+          return ok({ paths: [], truncated: false });
+        },
+      },
+      file: { async readFile(): Promise<ReturnType<typeof ok>> { return ok({ path: 'src/app.ts', content: '', startLine: 1, endLine: 1, encoding: 'utf8' as const, byteLength: 0 }); } },
+      git: { async status(): Promise<ReturnType<typeof ok>> { return ok({ entries: [] }); } },
+    } as unknown as McpApplicationServices, actor);
+    const executionContext = { traceContext: { traceId, traceParent: traceparent } };
+
+    await expect(runtime.execute('debug_context', { workspaceId: 'workspace-1', query: 'login' }, undefined, undefined, executionContext)).resolves.toMatchObject({ ok: true });
+    await expect(runtime.execute('discover_tests', { workspaceId: 'workspace-1' }, undefined, undefined, executionContext)).resolves.toMatchObject({ ok: true });
+    await expect(runtime.execute('coverage_context', { workspaceId: 'workspace-1' }, undefined, undefined, executionContext)).resolves.toMatchObject({ ok: true });
+    expect(observed).toEqual([
+      { method: 'text', trace: { traceparent } },
+      { method: 'files', trace: { traceparent } },
+      { method: 'files', trace: { traceparent } },
+      { method: 'files', trace: { traceparent } },
+    ]);
+  });
+
   it('shares context economy telemetry between workspace context and the stats tool', async () => {
     const registry = new ToolRegistry({
       workspaceInfo: { async list(): Promise<ReturnType<typeof ok>> { return ok([{ id: 'workspace-1' }]); } },

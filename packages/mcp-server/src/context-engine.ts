@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { err, ok, type AppError, type Result, type ResultBudget, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
-import type { FileActor, GitService, SearchService } from '@unified-mpc/application';
+import type { FileActor, GitService, SearchService, SearchTraceMetadata } from '@unified-mpc/application';
 import { classifyContextPath } from '@unified-mpc/search';
 import type { McpApplicationServices } from './tools/tool-types.js';
 import { ContextEconomyRuntime, type ContextEconomyStats, type ContextDeliveryKind } from './context-economy.js';
@@ -264,7 +264,7 @@ export class ContextEngine {
     };
   }
 
-  public async collect(request: WorkspaceContextRequest, budget?: ResultBudget, signal?: AbortSignal): Promise<Result<WorkspaceContextResult>> {
+  public async collect(request: WorkspaceContextRequest, budget?: ResultBudget, signal?: AbortSignal, trace?: SearchTraceMetadata): Promise<Result<WorkspaceContextResult>> {
     this.economy.beginRequest();
     const boundedRequest = boundContextRequest(request, budget);
     const validation = validateRequest(boundedRequest);
@@ -287,7 +287,7 @@ export class ContextEngine {
         pageSize: Math.min(boundedRequest.pageSize ?? DEFAULT_PAGE_SIZE[boundedRequest.mode ?? 'optimized'], remaining),
         resultBudget: { ...boundedRequest.resultBudget, maxItems: remaining },
       };
-      const result = await this.collectWorkspace(workspaceId, workspaceRequest, signal);
+      const result = await this.collectWorkspace(workspaceId, workspaceRequest, signal, trace);
       if (result.ok) {
         successful.push(result.value);
         collectedCandidates += result.value.candidates.length;
@@ -321,7 +321,7 @@ export class ContextEngine {
     }, budget), continuation, signal);
   }
 
-  public async searchAll(request: SearchAllRequest, budget?: ResultBudget, signal?: AbortSignal): Promise<Result<SearchAllResult>> {
+  public async searchAll(request: SearchAllRequest, budget?: ResultBudget, signal?: AbortSignal, trace?: SearchTraceMetadata): Promise<Result<SearchAllResult>> {
     this.economy.beginRequest();
     if (request.query.trim().length === 0) return err({ code: 'INVALID_INPUT', message: 'Search query is required', recoverable: false });
     const workspaceIds = await this.resolveWorkspaceIds(request.workspaceId);
@@ -339,7 +339,7 @@ export class ContextEngine {
       if (remaining <= 0) { hasMore = true; break; }
       const producerLimit = effectiveBudget === undefined ? maxResults : remaining;
       const searchRequest = { query: request.query, ...(request.includeIgnored === undefined ? {} : { includeIgnored: request.includeIgnored }), ...(request.path === undefined ? {} : { path: request.path }), ...(effectiveBudget === undefined ? {} : { resultBudget: effectiveBudget }) };
-      const text = await this.safeSearchText(workspaceId, searchRequest, producerLimit, signal);
+      const text = await this.safeSearchText(workspaceId, searchRequest, producerLimit, signal, trace);
       successfulWorkspaces += 1;
       if (text.ok) {
         matches.push(...text.value.matches
@@ -354,7 +354,7 @@ export class ContextEngine {
       }
       remaining = maxResults - matches.length - paths.length;
       if (effectiveBudget !== undefined && remaining <= 0) { hasMore = true; break; }
-      const files = await this.safeSearchFiles(workspaceId, searchRequest, effectiveBudget === undefined ? maxResults : remaining, request.glob, signal);
+      const files = await this.safeSearchFiles(workspaceId, searchRequest, effectiveBudget === undefined ? maxResults : remaining, request.glob, signal, trace);
       if (files.ok) {
         paths.push(...files.value.paths
           .filter((path) => {
@@ -379,7 +379,7 @@ export class ContextEngine {
     });
   }
 
-  public async fullScan(request: WorkspaceFullScanRequest, budget?: ResultBudget, signal?: AbortSignal): Promise<Result<WorkspaceFullScanResult>> {
+  public async fullScan(request: WorkspaceFullScanRequest, budget?: ResultBudget, signal?: AbortSignal, trace?: SearchTraceMetadata): Promise<Result<WorkspaceFullScanResult>> {
     this.economy.beginRequest();
     const workspaceIds = await this.resolveWorkspaceIds(request.workspaceId);
     if (!workspaceIds.ok) return workspaceIds;
@@ -396,7 +396,7 @@ export class ContextEngine {
     for (const workspaceId of workspaceIds.value) {
       if (signal?.aborted) return err({ code: 'PROCESS_TIMEOUT', message: 'Workspace scan was cancelled', recoverable: true });
       const remaining = Math.max(1, maxResults - files.length);
-      const result = await this.safeSearchFiles(workspaceId, { query: '*', includeIgnored: request.includeIgnored !== false, ...(request.path === undefined ? {} : { path: request.path }), ...(effectiveBudget === undefined ? {} : { resultBudget: effectiveBudget }) }, Math.min(maxResults, remaining), request.glob, signal);
+      const result = await this.safeSearchFiles(workspaceId, { query: '*', includeIgnored: request.includeIgnored !== false, ...(request.path === undefined ? {} : { path: request.path }), ...(effectiveBudget === undefined ? {} : { resultBudget: effectiveBudget }) }, Math.min(maxResults, remaining), request.glob, signal, trace);
       scannedWorkspaces += 1;
       if (!result.ok) continue;
       files.push(...result.value.paths.map((path) => ({ workspaceId, path })));
@@ -572,11 +572,11 @@ export class ContextEngine {
     return ok(ids);
   }
 
-  private async collectWorkspace(workspaceId: string, request: WorkspaceContextRequest, signal?: AbortSignal): Promise<Result<WorkspaceCollection>> {
+  private async collectWorkspace(workspaceId: string, request: WorkspaceContextRequest, signal?: AbortSignal, trace?: SearchTraceMetadata): Promise<Result<WorkspaceCollection>> {
     if (this.services.search === undefined) return err({ code: 'INTERNAL_ERROR', message: 'Search service is unavailable', recoverable: true });
     const limit = SEARCH_LIMIT[request.mode ?? 'optimized'];
-    const searchTextPromise = this.safeSearchText(workspaceId, request, limit, signal);
-    const searchFilesPromise = this.safeSearchFiles(workspaceId, request, limit, undefined, signal);
+    const searchTextPromise = this.safeSearchText(workspaceId, request, limit, signal, trace);
+    const searchFilesPromise = this.safeSearchFiles(workspaceId, request, limit, undefined, signal, trace);
     const gitPromise = this.safeGitStatus(workspaceId);
     const [textResult, filesResult, gitResult] = await Promise.all([searchTextPromise, searchFilesPromise, gitPromise]);
     if (signal?.aborted) return err({ code: 'PROCESS_TIMEOUT', message: 'Context search was cancelled', recoverable: true });
@@ -661,7 +661,7 @@ export class ContextEngine {
     });
   }
 
-  private async safeSearchText(workspaceId: string, request: WorkspaceContextRequest, maxResults: number, signal?: AbortSignal): Promise<Awaited<ReturnType<SearchService['searchText']>>> {
+  private async safeSearchText(workspaceId: string, request: WorkspaceContextRequest, maxResults: number, signal?: AbortSignal, trace?: SearchTraceMetadata): Promise<Awaited<ReturnType<SearchService['searchText']>>> {
     try {
       const result = await this.services.search!.searchText(this.actor, workspaceId, {
         query: request.query,
@@ -669,7 +669,7 @@ export class ContextEngine {
         discovery: request.includeIgnored === true ? 'explicit' : 'automatic',
         ...(request.path === undefined ? {} : { path: request.path }),
         ...(request.resultBudget === undefined ? {} : { resultBudget: request.resultBudget }),
-      }, signal);
+      }, signal, trace);
       if (!result.ok) return result;
       const matches = result.value.matches.slice(0, maxResults);
       return ok({ matches, truncated: result.value.truncated || result.value.matches.length > matches.length });
@@ -678,7 +678,7 @@ export class ContextEngine {
     }
   }
 
-  private async safeSearchFiles(workspaceId: string, request: WorkspaceContextRequest, maxResults: number, glob?: string, signal?: AbortSignal): Promise<Awaited<ReturnType<SearchService['searchFiles']>>> {
+  private async safeSearchFiles(workspaceId: string, request: WorkspaceContextRequest, maxResults: number, glob?: string, signal?: AbortSignal, trace?: SearchTraceMetadata): Promise<Awaited<ReturnType<SearchService['searchFiles']>>> {
     try {
       const result = await this.services.search!.searchFiles(this.actor, workspaceId, {
         maxResults,
@@ -686,7 +686,7 @@ export class ContextEngine {
         ...(glob === undefined ? {} : { glob }),
         ...(request.path === undefined ? {} : { path: request.path }),
         ...(request.resultBudget === undefined ? {} : { resultBudget: request.resultBudget }),
-      }, signal);
+      }, signal, trace);
       if (!result.ok) return result;
       const paths = result.value.paths.slice(0, maxResults);
       return ok({ paths, truncated: result.value.truncated || result.value.paths.length > paths.length });

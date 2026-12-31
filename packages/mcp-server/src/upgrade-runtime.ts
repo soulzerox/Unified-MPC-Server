@@ -602,7 +602,7 @@ export class UpgradeRuntimeService {
       case 'office_outlook':
         return this.officeOutlook(input, authorization);
       case 'handoff_context':
-        return this.compoundContext(name, input);
+        return this.compoundContext(name, input, traceMetadataForContext(executionContext?.traceContext));
       case 'benchmark_run':
         return this.benchmarkRun(input, signal, authorization, executionContext?.traceContext?.traceId);
       case 'regression_report':
@@ -632,7 +632,7 @@ export class UpgradeRuntimeService {
       case 'git_context':
       case 'frontend_context':
       case 'backend_context':
-        return this.compoundContext(name, input);
+        return this.compoundContext(name, input, traceMetadataForContext(executionContext?.traceContext));
       case 'review_changes':
       case 'affected_modules':
       case 'git_history_context':
@@ -642,7 +642,7 @@ export class UpgradeRuntimeService {
       case 'test_failures':
       case 'coverage_context':
       case 'test_history':
-        return this.testInsight(name, input, signal);
+        return this.testInsight(name, input, signal, traceMetadataForContext(executionContext?.traceContext));
       case 'run_affected_tests':
         return this.runAffectedTests(input, signal, authorization, executionContext?.traceContext?.traceId);
       case 'inspect_web_app':
@@ -672,7 +672,7 @@ export class UpgradeRuntimeService {
       case 'context_ranking':
         return ok({ signals: { exactSymbol: 100, exactFilename: 80, recentChange: 60, sameModule: 50, dependency: 40, test: 30, text: 20, proximity: 10 }, lowerRankedResultsRemainAvailable: true });
       case 'dev_context':
-        return this.compoundContext(name, input);
+        return this.compoundContext(name, input, traceMetadataForContext(executionContext?.traceContext));
       default:
         return ok(contractStatus(name, input));
     }
@@ -2511,7 +2511,7 @@ export class UpgradeRuntimeService {
       : saved;
   }
 
-  private async compoundContext(name: string, input: Record<string, unknown>): Promise<Result<unknown>> {
+  private async compoundContext(name: string, input: Record<string, unknown>, trace?: ReturnType<typeof traceMetadataForContext>): Promise<Result<unknown>> {
     const workspaceId = readString(input, 'workspaceId');
     const requirements = [
       ...(workspaceId === undefined ? ['registered workspace'] : []),
@@ -2526,7 +2526,7 @@ export class UpgradeRuntimeService {
       ...(workspaceId === undefined ? {} : { workspaceId }),
       intent: name.includes('review') ? 'review' : name.includes('test') ? 'explore' : name.includes('symbol') ? 'trace' : name.includes('debug') ? 'debug' : 'auto',
       mode: 'full',
-    });
+    }, undefined, undefined, trace);
     if (!context.ok) return context;
     const git = await this.services.git!.status(this.actorForOperation(), workspaceId!);
     if (!git.ok) return git;
@@ -2727,7 +2727,7 @@ export class UpgradeRuntimeService {
     return ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, gitStatus: status.value, diff: diff.value, history: history.value });
   }
 
-  private async testInsight(name: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<Result<unknown>> {
+  private async testInsight(name: string, input: Record<string, unknown>, signal?: AbortSignal, trace?: ReturnType<typeof traceMetadataForContext>): Promise<Result<unknown>> {
     const workspaceId = readString(input, 'workspaceId');
     if (workspaceId === undefined) return err(appError('INVALID_INPUT', `${name} requires workspaceId`));
 
@@ -2739,7 +2739,7 @@ export class UpgradeRuntimeService {
         return ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, source: 'workspace-index', tests });
       }
       if (this.services.search !== undefined) {
-        const searched = await this.services.search.searchFiles(this.actor, workspaceId, { glob: '**/*{test,spec}*', maxResults: 500, discovery: 'explicit' }, signal);
+        const searched = await this.services.search.searchFiles(this.actor, workspaceId, { glob: '**/*{test,spec}*', maxResults: 500, discovery: 'explicit' }, signal, trace);
         return searched.ok ? ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, source: 'search-files', tests: searched.value }) : searched;
       }
       return ok(truthfulUnavailable(name, 'needs_setup', ['workspace index or search service']));
@@ -2747,7 +2747,7 @@ export class UpgradeRuntimeService {
 
     if (name === 'coverage_context') {
       if (this.services.search === undefined) return ok(truthfulUnavailable(name, 'needs_setup', ['search service', 'project coverage artifacts']));
-      const coverage = await this.services.search.searchFiles(this.actor, workspaceId, { glob: '**/coverage*', maxResults: 200, discovery: 'explicit' }, signal);
+      const coverage = await this.services.search.searchFiles(this.actor, workspaceId, { glob: '**/coverage*', maxResults: 200, discovery: 'explicit' }, signal, trace);
       return coverage.ok ? ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, artifacts: coverage.value }) : coverage;
     }
 

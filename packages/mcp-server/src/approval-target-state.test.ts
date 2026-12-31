@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -483,6 +483,69 @@ describe('approval target state (#19 §14)', () => {
       mutationKind: 'bounded_write',
       workspaceRoot: root,
     })).toEqual({ ok: false, reason: 'unreadable' });
+  });
+
+  it('forwards bounded trace ids to target-state Git probes and strips ambient traceparent when untraced', async () => {
+    const root = await gitRepo();
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    const binDir = await tempRoot('unified-target-state-bin-');
+    const wrapper = path.join(binDir, 'git');
+    const traceLog = path.join(binDir, 'trace.log');
+    const quotedRealGit = `'${realGit.replaceAll("'", "'\\''")}'`;
+    await writeFile(
+      wrapper,
+      `#!/bin/sh\nprintf '%s\\n' "\${TRACEPARENT-}" >> "$TRACE_LOG"\nexec ${quotedRealGit} "$@"\n`,
+      'utf8',
+    );
+    await chmod(wrapper, 0o755);
+
+    const previousPath = process.env.PATH;
+    const previousTraceparent = process.env.TRACEPARENT;
+    const previousTraceLog = process.env.TRACE_LOG;
+    const ambient = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    const traceId = '4'.repeat(32);
+    const readLines = async (): Promise<string[]> => (await readFile(traceLog, 'utf8')).split('\n').slice(0, -1);
+    try {
+      process.env.PATH = `${binDir}${path.delimiter}${previousPath ?? ''}`;
+      process.env.TRACE_LOG = traceLog;
+      process.env.TRACEPARENT = ambient;
+
+      const traced = await computeTargetStateDigest({
+        toolName: 'git',
+        input: { args: ['status'] },
+        mutationKind: 'bounded_write',
+        workspaceRoot: root,
+        traceId,
+      });
+      expect(traced.ok && traced.required && traced.state.kind).toBe('git');
+      const tracedLines = await readLines();
+      expect(tracedLines).toHaveLength(7);
+      for (const line of tracedLines) {
+        expect(line).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`));
+      }
+
+      for (const untracedId of [undefined, 'not-a-trace-id']) {
+        await writeFile(traceLog, '', 'utf8');
+        const untraced = await computeTargetStateDigest({
+          toolName: 'git',
+          input: { args: ['status'] },
+          mutationKind: 'bounded_write',
+          workspaceRoot: root,
+          ...(untracedId === undefined ? {} : { traceId: untracedId }),
+        });
+        expect(untraced.ok && untraced.required && untraced.state.kind).toBe('git');
+        const untracedLines = await readLines();
+        expect(untracedLines).toHaveLength(7);
+        expect(untracedLines.every((line) => line === '')).toBe(true);
+      }
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
+      if (previousTraceLog === undefined) delete process.env.TRACE_LOG;
+      else process.env.TRACE_LOG = previousTraceLog;
+    }
   });
 
   it('extracts Git path operands through the shared extractor', () => {

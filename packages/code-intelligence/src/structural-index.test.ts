@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { chmod, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -18,6 +18,7 @@ import {
   discoverStructuralFiles,
   gitListFilesZ,
   indexStructuralWorkspace,
+  MAX_GIT_LIST_BYTES,
 } from './structural-index.js';
 import type {
   ReadStructuralEvidenceInput,
@@ -689,7 +690,143 @@ describe('structural file discovery', () => {
     expect(subdir).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
     expect(writes).toHaveLength(0);
   });
+
+  it('exports only a bounded TRACEPARENT into structural Git listings and strips ambient variants (#136)', async () => {
+    const { root } = await committedRepo({ 'a.ts': 'export const a = 1;\n' });
+    const capture = await fakeGitCapture();
+    const traceId = '4'.repeat(32);
+    try {
+      capture.setAmbient('00-' + 'a'.repeat(32) + '-' + 'b'.repeat(16) + '-01');
+      const listed = await gitListFilesZ(root, ['ls-files', '-z', '--cached'], MAX_GIT_LIST_BYTES, traceId);
+      expect(listed.ok).toBe(true);
+      expect(await capture.lines()).toEqual([expect.stringMatching(new RegExp(`^UPPER=00-${traceId}-[0-9a-f]{16}-01$`))]);
+
+      await capture.clear();
+      const malformed = await gitListFilesZ(root, ['ls-files', '-z', '--cached'], MAX_GIT_LIST_BYTES, 'not-a-trace-id');
+      expect(malformed.ok).toBe(true);
+      expect(await capture.lines()).toEqual(['UPPER=']);
+
+      await capture.clear();
+      const untraced = await gitListFilesZ(root, ['ls-files', '-z', '--cached'], MAX_GIT_LIST_BYTES);
+      expect(untraced.ok).toBe(true);
+      expect(await capture.lines()).toEqual(['UPPER=']);
+    } finally {
+      await capture.restore();
+    }
+  });
+
+  it('forwards the trace id through worktree probes and discovery, and injected callbacks receive it (#136)', async () => {
+    const { root, identity: head } = await committedRepo({ 'a.ts': 'export const a = 1;\n' });
+    const capture = await fakeGitCapture();
+    const traceId = '5'.repeat(32);
+    try {
+      capture.setAmbient('00-' + 'c'.repeat(32) + '-' + 'd'.repeat(16) + '-01');
+      const { store } = fakeStore();
+      const traced = await indexStructuralWorkspace({ store, identity: head, repositoryRoot: root, traceId });
+      if (!traced.ok) throw new Error(traced.error.message);
+      const tracedLines = await capture.lines();
+      expect(tracedLines).toHaveLength(4);
+      for (const line of tracedLines) {
+        expect(line).toMatch(new RegExp(`^UPPER=00-${traceId}-[0-9a-f]{16}-01$`));
+      }
+
+      await capture.clear();
+      const malformed = await indexStructuralWorkspace({ store, identity: head, repositoryRoot: root, traceId: 'not-a-trace-id' });
+      if (!malformed.ok) throw new Error(malformed.error.message);
+      expect(await capture.lines()).toEqual(['UPPER=', 'UPPER=', 'UPPER=', 'UPPER=']);
+
+      await capture.clear();
+      const untraced = await indexStructuralWorkspace({ store, identity: head, repositoryRoot: root });
+      if (!untraced.ok) throw new Error(untraced.error.message);
+      expect(await capture.lines()).toEqual(['UPPER=', 'UPPER=', 'UPPER=', 'UPPER=']);
+    } finally {
+      await capture.restore();
+    }
+
+    const listSeen: Array<string | undefined> = [];
+    const discovered = await discoverStructuralFiles({
+      repositoryRoot: root,
+      traceId,
+      listFiles: async (_repositoryRoot, forwardedTraceId) => {
+        listSeen.push(forwardedTraceId);
+        return ok(['a.ts']);
+      },
+    });
+    if (!discovered.ok) throw new Error(discovered.error.message);
+    expect(listSeen).toEqual([traceId]);
+
+    const readSeen: Array<string | undefined> = [];
+    const indexListSeen: Array<string | undefined> = [];
+    const { store } = fakeStore();
+    const indexed = await indexStructuralWorkspace({
+      store,
+      identity: head,
+      repositoryRoot: root,
+      traceId,
+      readWorktree: async (_repositoryRoot, forwardedTraceId) => {
+        readSeen.push(forwardedTraceId);
+        return ok({ head: head.commit_sha, toplevel: root, dirty: false });
+      },
+      listFiles: async (_repositoryRoot, forwardedTraceId) => {
+        indexListSeen.push(forwardedTraceId);
+        return ok(['a.ts']);
+      },
+    });
+    if (!indexed.ok) throw new Error(indexed.error.message);
+    expect(readSeen).toEqual([traceId]);
+    expect(indexListSeen).toEqual([traceId]);
+  });
 });
+
+async function fakeGitCapture(): Promise<{
+  setAmbient: (traceparent: string) => void;
+  lines: () => Promise<string[]>;
+  clear: () => Promise<void>;
+  restore: () => Promise<void>;
+}> {
+  const { stdout: realGitOutput } = await run('sh', ['-c', 'command -v git']);
+  const realGit = realGitOutput.trim();
+  const binDir = await mkdtemp(join(tmpdir(), 'structural-index-bin-'));
+  roots.push(binDir);
+  const wrapper = join(binDir, 'git');
+  const traceLog = join(binDir, 'trace.log');
+  const quotedRealGit = `'${realGit.replaceAll("'", "'\\''")}'`;
+  await writeFile(
+    wrapper,
+    `#!/bin/sh\n{\n  printf 'UPPER=%s\\n' "\${TRACEPARENT-}"\n  env | grep -i '^traceparent=' | grep -v '^TRACEPARENT=' || true\n} >> "$TRACE_LOG"\nexec ${quotedRealGit} "$@"\n`,
+    'utf8',
+  );
+  await chmod(wrapper, 0o755);
+  const previousPath = process.env.PATH;
+  const previousUpper = process.env.TRACEPARENT;
+  const previousLower = process.env.traceparent;
+  const previousMixed = process.env.TraceParent;
+  const previousLog = process.env.TRACE_LOG;
+  process.env.PATH = `${binDir}${process.env.PATH === undefined ? '' : `${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`}`;
+  process.env.TRACE_LOG = traceLog;
+  await writeFile(traceLog, '', 'utf8');
+  return {
+    setAmbient: (traceparent: string): void => {
+      process.env.TRACEPARENT = traceparent;
+      process.env.traceparent = traceparent;
+      process.env.TraceParent = traceparent;
+    },
+    lines: async (): Promise<string[]> => (await readFile(traceLog, 'utf8')).split('\n').slice(0, -1),
+    clear: async (): Promise<void> => { await writeFile(traceLog, '', 'utf8'); },
+    restore: async (): Promise<void> => {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      if (previousUpper === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousUpper;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
+      if (previousMixed === undefined) delete process.env.TraceParent;
+      else process.env.TraceParent = previousMixed;
+      if (previousLog === undefined) delete process.env.TRACE_LOG;
+      else process.env.TRACE_LOG = previousLog;
+    },
+  };
+}
 
 describe('source extension coupling', () => {
   it('admits exactly the extensions the extractor table can extract', async () => {

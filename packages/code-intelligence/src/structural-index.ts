@@ -3,7 +3,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { CanonicalSourceIdentity } from '@unified-mpc/workspace';
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { appError, createTraceSpanId, err, formatTraceparent, isTraceId, ok, type Result } from '@unified-mpc/domain';
 
 import { SecretClassificationCache, secretClassificationPolicyFingerprint, suppressSecretKinds, type SecretSuppression } from './secret-classification.js';
 import { extractStructuralRecords } from './structural-extractor.js';
@@ -357,7 +357,7 @@ export async function buildStructuralGeneration(
 }
 
 /** Lists repository files; injected so discovery is testable without a Git binary. */
-export type StructuralFileLister = (repositoryRoot: string) => Promise<Result<readonly string[]>>;
+export type StructuralFileLister = (repositoryRoot: string, traceId?: string) => Promise<Result<readonly string[]>>;
 
 /**
  * What discovery kept and what it left out.
@@ -387,6 +387,8 @@ export interface DiscoverStructuralFilesInput {
   readonly repositoryRoot: string;
   /** Defaults to `git ls-files -z --cached`. */
   readonly listFiles?: StructuralFileLister;
+  /** Bounded W3C trace id for the spawned Git listing; malformed values propagate no traceparent. */
+  readonly traceId?: string;
 }
 
 /**
@@ -409,7 +411,7 @@ export interface DiscoverStructuralFilesInput {
 export async function discoverStructuralFiles(
   input: DiscoverStructuralFilesInput,
 ): Promise<Result<StructuralDiscovery>> {
-  const listed = await (input.listFiles ?? gitListedFiles)(input.repositoryRoot);
+  const listed = await (input.listFiles ?? gitListedFiles)(input.repositoryRoot, input.traceId);
   if (!listed.ok) return listed;
 
   // A `Set` collapses one path reached twice, and the default `.sort()` is code-unit
@@ -436,13 +438,15 @@ export interface StructuralWorktreeState {
 }
 
 /** Injected so the identity gate is testable without spawning Git. */
-export type StructuralWorktreeReader = (repositoryRoot: string) => Promise<Result<StructuralWorktreeState>>;
+export type StructuralWorktreeReader = (repositoryRoot: string, traceId?: string) => Promise<Result<StructuralWorktreeState>>;
 
 /** `files` is discovery's output here, so it is omitted from the input rather than ignored. */
 export interface IndexStructuralWorkspaceInput extends Omit<BuildStructuralGenerationInput, 'files'> {
   readonly listFiles?: StructuralFileLister;
   /** Defaults to `git rev-parse HEAD`, `--show-toplevel`, `git status --porcelain`. */
   readonly readWorktree?: StructuralWorktreeReader;
+  /** Bounded W3C trace id for spawned Git probes and discovery; malformed values propagate no traceparent. */
+  readonly traceId?: string;
 }
 
 /** Discovery plus the generation it produced, so the caller can see what was left out. */
@@ -472,7 +476,7 @@ export interface IndexedStructuralWorkspace {
 export async function indexStructuralWorkspace(
   input: IndexStructuralWorkspaceInput,
 ): Promise<Result<IndexedStructuralWorkspace>> {
-  const worktree = await (input.readWorktree ?? gitWorktreeState)(input.repositoryRoot);
+  const worktree = await (input.readWorktree ?? gitWorktreeState)(input.repositoryRoot, input.traceId);
   if (!worktree.ok) return worktree;
   if (worktree.value.dirty) {
     return err(appError(
@@ -497,6 +501,7 @@ export async function indexStructuralWorkspace(
   const discovered = await discoverStructuralFiles({
     repositoryRoot: input.repositoryRoot,
     ...(input.listFiles === undefined ? {} : { listFiles: input.listFiles }),
+    ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
   });
   if (!discovered.ok) return discovered;
   if (discovered.value.files.length === 0) {
@@ -524,23 +529,34 @@ export async function indexStructuralWorkspace(
   return ok({ generation: built.value, discovery: discovered.value });
 }
 
-async function gitWorktreeState(repositoryRoot: string): Promise<Result<StructuralWorktreeState>> {
-  const head = await gitText(repositoryRoot, ['rev-parse', 'HEAD']);
+function gitSpawnEnvironment(traceId: string | undefined): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+  }
+  if (isTraceId(traceId)) {
+    env.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
+  }
+  return env;
+}
+
+async function gitWorktreeState(repositoryRoot: string, traceId?: string): Promise<Result<StructuralWorktreeState>> {
+  const head = await gitText(repositoryRoot, ['rev-parse', 'HEAD'], traceId);
   if (!head.ok) return head;
-  const toplevel = await gitText(repositoryRoot, ['rev-parse', '--show-toplevel']);
+  const toplevel = await gitText(repositoryRoot, ['rev-parse', '--show-toplevel'], traceId);
   if (!toplevel.ok) return toplevel;
-  const status = await gitText(repositoryRoot, ['status', '--porcelain', '--ignore-submodules']);
+  const status = await gitText(repositoryRoot, ['status', '--porcelain', '--ignore-submodules'], traceId);
   if (!status.ok) return status;
   const resolvedRoot = await realpath(toplevel.value).catch(() => toplevel.value);
   return ok({ head: head.value, toplevel: resolvedRoot, dirty: status.value.trim().length > 0 });
 }
 
-function gitText(repositoryRoot: string, args: readonly string[]): Promise<Result<string>> {
+function gitText(repositoryRoot: string, args: readonly string[], traceId?: string): Promise<Result<string>> {
   return new Promise((resolve) => {
     execFile(
       'git',
       [...args],
-      { cwd: repositoryRoot, maxBuffer: 8 * 1024 * 1024, timeout: 30_000 },
+      { cwd: repositoryRoot, maxBuffer: 8 * 1024 * 1024, timeout: 30_000, env: gitSpawnEnvironment(traceId) },
       (error, stdout) => {
         if (error !== null) {
           resolve(err(appError('INVALID_INPUT', `structural indexing refused ${repositoryRoot}: ${error.message}`)));
@@ -566,9 +582,10 @@ export function gitListFilesZ(
   repositoryRoot: string,
   args: readonly string[],
   maxBytes: number = MAX_GIT_LIST_BYTES,
+  traceId?: string,
 ): Promise<Result<readonly string[]>> {
   return new Promise((resolve) => {
-    const child = spawn('git', [...args], { cwd: repositoryRoot });
+    const child = spawn('git', [...args], { cwd: repositoryRoot, env: gitSpawnEnvironment(traceId) });
     const chunks: Buffer[] = [];
     let total = 0;
     let settled = false;
@@ -612,6 +629,6 @@ export function gitListFilesZ(
   });
 }
 
-function gitListedFiles(repositoryRoot: string): Promise<Result<readonly string[]>> {
-  return gitListFilesZ(repositoryRoot, ['ls-files', '-z', '--cached']);
+function gitListedFiles(repositoryRoot: string, traceId?: string): Promise<Result<readonly string[]>> {
+  return gitListFilesZ(repositoryRoot, ['ls-files', '-z', '--cached'], MAX_GIT_LIST_BYTES, traceId);
 }

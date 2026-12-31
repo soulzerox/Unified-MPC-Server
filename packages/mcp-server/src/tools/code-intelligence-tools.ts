@@ -362,6 +362,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
             workspaceId: workspaceId.value,
             ...(input.path === undefined ? {} : { path: input.path }),
             ...(input.ref === undefined ? {} : { ref: input.ref }),
+            ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
           }, signal);
           return outcome.ok ? ok(outcome.value) : err(outcome.error);
         } finally {

@@ -442,6 +442,39 @@ describe('GitService', () => {
     expect(observedSignals).toEqual([signal, signal, signal, signal]);
   });
 
+  it('forwards invocation trace ids to every MCP-exposed Git adapter operation', async () => {
+    const workspace = await createWorkspace();
+    const observedTraceIds: Array<string | undefined> = [];
+    const adapter = {
+      async status(_cwd: string, _signal?: AbortSignal, traceId?: string) {
+        observedTraceIds.push(traceId);
+        return { ok: true as const, value: { entries: [] } };
+      },
+      async diff(_cwd: string, _request: unknown, _signal?: AbortSignal, traceId?: string) {
+        observedTraceIds.push(traceId);
+        return { ok: true as const, value: { patch: '', truncated: false } };
+      },
+      async log(_cwd: string, _request: unknown, _signal?: AbortSignal, traceId?: string) {
+        observedTraceIds.push(traceId);
+        return { ok: true as const, value: { entries: [], truncated: false } };
+      },
+      async run(_cwd: string, _args: readonly string[], _timeoutMs: number | undefined, _signal?: AbortSignal, traceId?: string) {
+        observedTraceIds.push(traceId);
+        return { ok: true as const, value: { exitCode: 0, stdout: '', stderr: '' } };
+      },
+    } as unknown as GitAdapter;
+    const service = new GitService(repository(workspace), undefined, adapter);
+    const actor = { clientId: 'test', clientName: 'test' };
+    const traceId = '4'.repeat(32);
+
+    await service.status(actor, workspace.id, undefined, traceId);
+    await service.diff(actor, workspace.id, {}, undefined, traceId);
+    await service.log(actor, workspace.id, {}, undefined, traceId);
+    await service.run(actor, { args: ['status'], workspaceId: workspace.id, traceId });
+
+    expect(observedTraceIds).toEqual([traceId, traceId, traceId, traceId]);
+  });
+
   it('guards a diff path before delegating to the Git adapter', async () => {
     const workspace = await createWorkspace();
     const adapter = {

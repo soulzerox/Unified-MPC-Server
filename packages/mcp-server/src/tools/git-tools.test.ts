@@ -82,6 +82,51 @@ describe('gitTools', () => {
     expect(observedSignals).toEqual([signal, signal, signal, signal, signal, signal, signal]);
   });
 
+  it('forwards the invocation trace id into every Git service call', async () => {
+    const traceId = '4'.repeat(32);
+    const observedTraceIds: Array<string | undefined> = [];
+    const context = {
+      actor: { clientId: 'test', clientName: 'test' },
+      contextEconomy: new ContextEconomyRuntime(),
+      services: {
+        git: {
+          async status(_actor: unknown, _workspaceId: string, _signal?: AbortSignal, observedTraceId?: string) {
+            observedTraceIds.push(observedTraceId);
+            return ok({ entries: [] });
+          },
+          async diff(_actor: unknown, _workspaceId: string, _request: unknown, _signal?: AbortSignal, observedTraceId?: string) {
+            observedTraceIds.push(observedTraceId);
+            return ok({ patch: '', truncated: false });
+          },
+          async log(_actor: unknown, _workspaceId: string, _request: unknown, _signal?: AbortSignal, observedTraceId?: string) {
+            observedTraceIds.push(observedTraceId);
+            return ok({ entries: [], truncated: false });
+          },
+          async run(_actor: unknown, request: { readonly traceId?: string }) {
+            observedTraceIds.push(request.traceId);
+            return ok({ exitCode: 0, stdout: '', stderr: '' });
+          },
+        },
+      },
+    } as unknown as McpToolContext;
+    const tools = gitTools(context);
+    const signal = new AbortController().signal;
+    const calls: ReadonlyArray<readonly [string, unknown]> = [
+      ['git_status', { workspaceId: 'workspace-1' }],
+      ['git_diff', { workspaceId: 'workspace-1' }],
+      ['git_log', { workspaceId: 'workspace-1' }],
+      ['git', { args: ['status'], workspaceId: 'workspace-1', userConfirmed: true }],
+    ];
+
+    for (const [name, input] of calls) {
+      const tool = tools.find((candidate) => candidate.name === name);
+      if (tool === undefined) throw new Error(`Missing Git tool: ${name}`);
+      await tool.execute(input, signal, undefined, undefined, { traceContext: { traceId } });
+    }
+
+    expect(observedTraceIds).toEqual([traceId, traceId, traceId, traceId]);
+  });
+
   it('rejects force, tag, delete, mirror and option-shaped publish forms at the schema', () => {
     const context = {
       actor: { clientId: 'test', clientName: 'test' },

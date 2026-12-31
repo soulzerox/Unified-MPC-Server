@@ -744,11 +744,11 @@ export class GitAdapter {
     });
   }
 
-  public async status(cwd: string, signal?: AbortSignal): Promise<Result<GitStatusResult>> {
+  public async status(cwd: string, signal?: AbortSignal, traceId?: string): Promise<Result<GitStatusResult>> {
     const result = await this.runner.run(
       ['status', '--porcelain=v1', '-z', '--untracked-files=all'],
       cwd,
-      this.signalOptions(signal),
+      this.signalOptions(signal, traceId),
     );
     const error = this.mapError(result);
     if (error !== null) return error;
@@ -1427,28 +1427,28 @@ export class GitAdapter {
     }
   }
 
-  public async diff(cwd: string, request: GitDiffRequest = {}, signal?: AbortSignal): Promise<Result<GitDiffResult>> {
+  public async diff(cwd: string, request: GitDiffRequest = {}, signal?: AbortSignal, traceId?: string): Promise<Result<GitDiffResult>> {
     const maxBytes = request.maxBytes ?? 1024 * 1024;
     if (!this.isLimit(maxBytes, 4 * 1024 * 1024)) return err(appError('INVALID_INPUT', 'Git diff byte limit is invalid'));
     const args = ['diff', '--no-ext-diff', '--no-color'];
     if (request.staged === true) args.push('--cached');
     args.push('--');
     if (request.path !== undefined) args.push(request.path);
-    const result = await this.runner.run(args, cwd, this.signalOptions(signal));
+    const result = await this.runner.run(args, cwd, this.signalOptions(signal, traceId));
     const error = this.mapError(result);
     if (error !== null) return error;
     const bounded = this.bound(result.stdout, maxBytes);
     return ok({ patch: bounded.text, truncated: bounded.truncated });
   }
 
-  public async log(cwd: string, request: GitLogRequest = {}, signal?: AbortSignal): Promise<Result<GitLogResult>> {
+  public async log(cwd: string, request: GitLogRequest = {}, signal?: AbortSignal, traceId?: string): Promise<Result<GitLogResult>> {
     const maxCommits = request.maxCommits ?? 20;
     const maxBytes = request.maxBytes ?? 1024 * 1024;
     if (!this.isLimit(maxCommits, 100) || !this.isLimit(maxBytes, 4 * 1024 * 1024)) {
       return err(appError('INVALID_INPUT', 'Git log limit is invalid'));
     }
     const args = ['log', '--no-color', '--format=%H%x1f%an%x1f%aI%x1f%s%x1e', '-n', String(maxCommits), '--'];
-    const result = await this.runner.run(args, cwd, this.signalOptions(signal));
+    const result = await this.runner.run(args, cwd, this.signalOptions(signal, traceId));
     const error = this.mapError(result);
     if (error !== null) return error;
     const bounded = this.bound(result.stdout, maxBytes);
@@ -1466,12 +1466,14 @@ export class GitAdapter {
     args: readonly string[],
     timeoutMs: number = DEFAULT_GIT_TIMEOUT_MS,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<GitCommandResult>> {
     const validation = this.validateArgs(args, timeoutMs);
     if (!validation.ok) return validation;
     const result = await this.runner.run(args, cwd, {
       timeoutMs,
       ...(signal === undefined ? {} : { signal }),
+      ...(traceId === undefined ? {} : { traceId }),
     });
     if (result.exitCode === -1 && /ENOENT/i.test(result.stderr)) {
       return err(appError('EXECUTABLE_NOT_FOUND', 'Git executable was not found'));
@@ -1492,8 +1494,12 @@ export class GitAdapter {
     return ok(undefined);
   }
 
-  private signalOptions(signal: AbortSignal | undefined): GitRunOptions | undefined {
-    return signal === undefined ? undefined : { signal };
+  private signalOptions(signal: AbortSignal | undefined, traceId?: string): GitRunOptions | undefined {
+    if (signal === undefined && traceId === undefined) return undefined;
+    return {
+      ...(signal === undefined ? {} : { signal }),
+      ...(traceId === undefined ? {} : { traceId }),
+    };
   }
 
   private mapError(result: GitRunResult): Result<never> | null {

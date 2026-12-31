@@ -172,6 +172,62 @@ describe('DirectGitRunner cancellation', () => {
     );
   });
 
+  it('propagates a bounded traceparent into the Git child environment', async () => {
+    const child = fakeChild();
+    spawnMock.mockReturnValue(child);
+    const terminator: ProcessTreeTerminator = { stop: vi.fn(async () => undefined) };
+    const traceId = '4'.repeat(32);
+
+    const running = new DirectGitRunner(terminator).run(['status'], 'C:\\workspace', {
+      traceId,
+      env: { KEEP_ME: '1' },
+    });
+    closeChild(child, 0);
+
+    await expect(running).resolves.toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    expect(spawnMock).toHaveBeenCalledWith(
+      'git',
+      ['status'],
+      expect.objectContaining({
+        env: expect.objectContaining({
+          GIT_TERMINAL_PROMPT: '0',
+          LC_ALL: 'C',
+          KEEP_ME: '1',
+          TRACEPARENT: expect.stringMatching(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`)),
+        }),
+      }),
+    );
+  });
+
+  it('strips ambient and malformed traceparent values from the Git child environment', async () => {
+    const originalTraceparent = process.env.TRACEPARENT;
+    const ambient = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    try {
+      process.env.TRACEPARENT = ambient;
+      for (const traceId of [undefined, 'not-a-trace-id']) {
+        spawnMock.mockReset();
+        const child = fakeChild();
+        spawnMock.mockReturnValue(child);
+        const terminator: ProcessTreeTerminator = { stop: vi.fn(async () => undefined) };
+
+        const running = new DirectGitRunner(terminator).run(['status'], 'C:\\workspace', {
+          ...(traceId === undefined ? {} : { traceId }),
+          env: { traceparent: ambient, KEEP_ME: '1' },
+        });
+        closeChild(child, 0);
+
+        await expect(running).resolves.toEqual({ exitCode: 0, stdout: '', stderr: '' });
+        const spawnOptions = spawnMock.mock.calls[0]?.[2] as { env?: Record<string, string | undefined> } | undefined;
+        const env = spawnOptions?.env ?? {};
+        expect(Object.keys(env).some((key) => key.toUpperCase() === 'TRACEPARENT')).toBe(false);
+        expect(env).toMatchObject({ GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', KEEP_ME: '1' });
+      }
+    } finally {
+      if (originalTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = originalTraceparent;
+    }
+  });
+
   it('keeps the run unsettled after a failed tree stop and retries until verification succeeds', async () => {
     const child = fakeChild();
     spawnMock.mockReturnValue(child);

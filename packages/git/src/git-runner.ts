@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { Writable } from 'node:stream';
+import { createTraceSpanId, formatTraceparent, isTraceId } from '@unified-mpc/domain';
 import { createProcessTreeTerminator, type ProcessTreeTerminator } from '@unified-mpc/process';
 
 export interface GitRunResult {
@@ -23,6 +24,8 @@ export interface GitRunOptions {
    * exactly one descriptor answer from it.
    */
   readonly descriptor?: string;
+  /** Bounded W3C trace id for this spawn; malformed values propagate no traceparent. */
+  readonly traceId?: string;
 }
 
 export interface GitRunner {
@@ -53,7 +56,7 @@ export class DirectGitRunner implements GitRunner {
           // Callers parse Git's machine-readable output and its refusal
           // messages, so the child must not answer in the host locale. The
           // explicit `options.env` still wins for the credential-helper path.
-          env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', LANG: 'C', ...options.env },
+          env: gitSpawnEnvironment(options),
           shell: false,
           detached: true,
           // fd 3 exists only for a helper-scoped invocation: it is the pipe the
@@ -139,6 +142,24 @@ export class DirectGitRunner implements GitRunner {
       if (options.signal?.aborted === true) abort();
     });
   }
+}
+
+function gitSpawnEnvironment(options: GitRunOptions): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    LC_ALL: 'C',
+    LANG: 'C',
+    ...options.env,
+  };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+  }
+  const traceId = options.traceId;
+  if (isTraceId(traceId)) {
+    env.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
+  }
+  return env;
 }
 
 function clampTimeout(value: number): number {

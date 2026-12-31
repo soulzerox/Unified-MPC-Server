@@ -50,6 +50,7 @@ export interface GitRunRequest {
   readonly cwd?: string;
   readonly timeoutMs?: number;
   readonly userConfirmed?: boolean;
+  readonly traceId?: string;
 }
 
 /** A managed worktree path whose ownership evidence the caller has already established. */
@@ -166,11 +167,11 @@ export class GitService {
     private readonly options: GitServiceOptions = {},
   ) {}
 
-  public async status(actor: FileActor, workspaceId: string, signal?: AbortSignal): Promise<Result<GitStatusResult>> {
+  public async status(actor: FileActor, workspaceId: string, signal?: AbortSignal, traceId?: string): Promise<Result<GitStatusResult>> {
     void actor;
     const workspace = await this.getWorkspace(workspaceId);
     if (!workspace.ok) return workspace;
-    return this.adapter.status(workspace.value.realRootPath, signal);
+    return this.adapter.status(workspace.value.realRootPath, signal, traceId);
   }
 
   public async branch(actor: FileActor, workspaceId: string): Promise<Result<string | null>> {
@@ -808,6 +809,7 @@ export class GitService {
     workspaceId: string,
     request: GitDiffRequest = {},
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<GitDiffResult>> {
     void actor;
     const workspace = await this.getWorkspace(workspaceId);
@@ -822,7 +824,7 @@ export class GitService {
       ...(pathValue === undefined ? {} : { path: pathValue }),
       ...(request.staged === undefined ? {} : { staged: request.staged }),
       ...(request.maxBytes === undefined ? {} : { maxBytes: request.maxBytes }),
-    }, signal);
+    }, signal, traceId);
   }
 
   public async log(
@@ -830,11 +832,12 @@ export class GitService {
     workspaceId: string,
     request: GitLogRequest = {},
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<GitLogResult>> {
     void actor;
     const workspace = await this.getWorkspace(workspaceId);
     if (!workspace.ok) return workspace;
-    return this.adapter.log(workspace.value.realRootPath, request, signal);
+    return this.adapter.log(workspace.value.realRootPath, request, signal, traceId);
   }
 
   /**
@@ -911,7 +914,7 @@ export class GitService {
       const prohibitedReason = prohibitedAgentGitInvocationReason(request.args);
       if (prohibitedReason !== undefined) return err(appError('PERMISSION_DENIED', prohibitedReason));
     }
-    return this.adapter.run(cwd.value, request.args, request.timeoutMs, signal);
+    return this.adapter.run(cwd.value, request.args, request.timeoutMs, signal, request.traceId);
   }
 
   private async resolveDefaultBranches(cwd: string, pushArgs: readonly string[]): Promise<Result<readonly string[]>> {

@@ -189,6 +189,19 @@ describe('GitAdapter', () => {
     expect(runner.calls.map((call) => call.options?.signal)).toEqual([signal, signal, signal, signal]);
   });
 
+  it('forwards invocation trace ids to every MCP-exposed Git command', async () => {
+    const runner = new FakeGitRunner({ exitCode: 0, stdout: '', stderr: '' });
+    const adapter = new GitAdapter(runner);
+    const traceId = '4'.repeat(32);
+
+    await adapter.status('C:\\workspace', undefined, traceId);
+    await adapter.diff('C:\\workspace', {}, undefined, traceId);
+    await adapter.log('C:\\workspace', {}, undefined, traceId);
+    await adapter.run('C:\\workspace', ['status'], undefined, undefined, traceId);
+
+    expect(runner.calls.map((call) => call.options?.traceId)).toEqual([traceId, traceId, traceId, traceId]);
+  });
+
   it('rejects an empty git argv', async () => {
     const runner = new FakeGitRunner({ exitCode: 0, stdout: '', stderr: '' });
     await expect(new GitAdapter(runner).run('C:\\workspace', [])).resolves.toMatchObject({

@@ -9,9 +9,9 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: gitStatusSchema,
-      handler: async (input, signal) => context.services.git === undefined
+      handler: async (input, signal, _authorization, _budget, executionContext) => context.services.git === undefined
         ? missingService()
-        : context.services.git.status(context.actor, input.workspaceId, signal),
+        : context.services.git.status(context.actor, input.workspaceId, signal, executionContext?.traceContext?.traceId),
     }),
     defineTool({
       name: 'git_diff',
@@ -19,13 +19,13 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: gitDiffSchema,
-      handler: async (input, signal) => context.services.git === undefined
+      handler: async (input, signal, _authorization, _budget, executionContext) => context.services.git === undefined
         ? missingService()
         : context.services.git.diff(context.actor, input.workspaceId, {
           ...(input.path === undefined ? {} : { path: input.path }),
           ...(input.staged === undefined ? {} : { staged: input.staged }),
           ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes }),
-        }, signal),
+        }, signal, executionContext?.traceContext?.traceId),
     }),
     defineTool({
       name: 'git_log',
@@ -33,12 +33,12 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: gitLogSchema,
-      handler: async (input, signal) => context.services.git === undefined
+      handler: async (input, signal, _authorization, _budget, executionContext) => context.services.git === undefined
         ? missingService()
         : context.services.git.log(context.actor, input.workspaceId, {
           ...(input.maxCommits === undefined ? {} : { maxCommits: input.maxCommits }),
           ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes }),
-        }, signal),
+        }, signal, executionContext?.traceContext?.traceId),
     }),
     defineTool({
       name: 'git',
@@ -46,7 +46,7 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'EXECUTE',
       annotations: { readOnlyHint: false, destructiveHint: true },
       inputSchema: gitRunSchema,
-      handler: async (input, signal, authorization) => context.services.git === undefined
+      handler: async (input, signal, authorization, _budget, executionContext) => context.services.git === undefined
         ? missingService()
         : context.services.git.run(context.actor, {
           args: input.args,
@@ -54,6 +54,7 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
           ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
           ...(input.timeoutSeconds === undefined ? {} : { timeoutMs: Math.floor(input.timeoutSeconds * 1000) }),
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
+          ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
         }, signal, authorization),
     }),
     defineTool({

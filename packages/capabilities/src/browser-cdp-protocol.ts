@@ -2,8 +2,8 @@ import { mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { appError, createTraceSpanId, err, formatTraceparent, isTraceId, ok, type Result } from '@unified-mpc/domain';
 import { createProcessTreeTerminator, type ProcessTreeTerminator } from '@unified-mpc/process';
 import type { BrowserCdpProtocol, BrowserCdpTab } from './browser-cdp-backend.js';
 
@@ -16,6 +16,8 @@ interface BrowserCdpProtocolOptions {
   readonly terminationRetryMs?: number;
   /** Injectable filesystem probe for deterministic platform/readiness tests. */
   readonly executableExists?: (executable: string) => boolean;
+  /** Injectable spawner for deterministic launch-environment tests. */
+  readonly spawnProcess?: (executable: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 }
 
 export class NodeBrowserCdpProtocol implements BrowserCdpProtocol {
@@ -26,6 +28,7 @@ export class NodeBrowserCdpProtocol implements BrowserCdpProtocol {
   private readonly terminator: ProcessTreeTerminator;
   private readonly terminationRetryMs: number;
   private readonly executableExists: (executable: string) => boolean;
+  private readonly spawnProcess: (executable: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 
   public constructor(options: BrowserCdpProtocolOptions = {}) {
     this.platform = options.platform ?? process.platform;
@@ -37,6 +40,7 @@ export class NodeBrowserCdpProtocol implements BrowserCdpProtocol {
       : unsupportedBrowserTerminator());
     this.terminationRetryMs = Math.max(1, options.terminationRetryMs ?? 250);
     this.executableExists = options.executableExists ?? existsSync;
+    this.spawnProcess = options.spawnProcess ?? ((executable, args, spawnOptions): ChildProcess => spawn(executable, [...args], spawnOptions));
   }
 
   public async status(signal?: AbortSignal): Promise<{
@@ -86,7 +90,7 @@ export class NodeBrowserCdpProtocol implements BrowserCdpProtocol {
     return sendWebSocketRequest(socketUrl, method, params, signal);
   }
 
-  public async launch(url: string | undefined, signal?: AbortSignal): Promise<Result<unknown>> {
+  public async launch(url: string | undefined, signal?: AbortSignal, traceId?: string): Promise<Result<unknown>> {
     if (!isSupportedBrowserPlatform(this.platform)) return err(appError('UNSUPPORTED_PLATFORM', `Browser launch is unsupported on ${this.platform}`, true));
     if (isAborted(signal)) return cancelledBrowserLaunch();
     const existing = await this.status(signal);
@@ -104,7 +108,14 @@ export class NodeBrowserCdpProtocol implements BrowserCdpProtocol {
         '--no-default-browser-check',
         ...(url === undefined ? [] : [url]),
       ];
-      const child = spawn(executable, args, { shell: false, windowsHide: true, detached: this.platform !== 'win32', stdio: 'ignore' });
+      const traceparent = traceId !== undefined && isTraceId(traceId) ? formatTraceparent(traceId, createTraceSpanId()) : undefined;
+      const child = this.spawnProcess(executable, args, {
+        shell: false,
+        windowsHide: true,
+        detached: this.platform !== 'win32',
+        stdio: 'ignore',
+        ...(traceparent === undefined ? {} : { env: { ...process.env, TRACEPARENT: traceparent } }),
+      });
       return this.waitForLaunch(child, signal);
     } catch {
       return err(appError('INTERNAL_ERROR', 'Chrome could not be started', true));

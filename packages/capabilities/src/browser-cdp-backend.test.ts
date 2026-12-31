@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { ok, type Result } from '@unified-mpc/domain';
 import { BrowserCdpBackend, type BrowserCdpProtocol, type BrowserCdpTab } from './browser-cdp-backend.js';
+import { CAPABILITY_TRACE_ID_METADATA_KEY } from './task-ownership.js';
 
 const tab = (id: string, title: string, url: string): BrowserCdpTab => ({
   id,
@@ -69,6 +71,33 @@ describe('BrowserCdpBackend', () => {
     expect(result).toMatchObject({ ok: true, value: { ok: true, text: 'hello', tag: 'DIV' } });
     expect(requests[0]?.method).toBe('Runtime.evaluate');
     expect(requests[0]?.params.expression).toContain('document.querySelector');
+  });
+
+
+  it('forwards only a bounded trace id into the browser launcher', async () => {
+    const calls: Array<{ readonly traceId?: string }> = [];
+    const backend = new BrowserCdpBackend({
+      protocol: protocolStub({ tabs: [] }),
+      launcher: async (_url, _signal, traceId): Promise<Result<unknown>> => {
+        calls.push(traceId === undefined ? {} : { traceId });
+        return ok({ ready: true });
+      },
+    });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    await expect(backend.execute({
+      action: 'launch',
+      parameters: { url: 'https://example.com/' },
+      userConfirmed: true,
+      metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId },
+    })).resolves.toMatchObject({ ok: true });
+    await expect(backend.execute({
+      action: 'launch',
+      parameters: { url: 'https://example.com/' },
+      userConfirmed: true,
+      metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: 'not-a-trace-id' },
+    })).resolves.toMatchObject({ ok: true });
+
+    expect(calls).toEqual([{ traceId }, {}]);
   });
 
   it('does not navigate any tab when tab_id is absent', async () => {

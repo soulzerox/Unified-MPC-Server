@@ -61,7 +61,7 @@ export function createPlatformCapabilitySet(options: PlatformCapabilitySetOption
   const browserProtocol = new NodeBrowserCdpProtocol({ platform, profileDir: path.join(options.dataPath, 'browser-profile') });
   const browser = new BrowserCdpBackend({
     protocol: browserProtocol,
-    launcher: (url: string | undefined, signal?: AbortSignal): Promise<import('@unified-mpc/domain').Result<unknown>> => browserProtocol.launch(url, signal),
+    launcher: (url: string | undefined, signal?: AbortSignal, traceId?: string): Promise<import('@unified-mpc/domain').Result<unknown>> => browserProtocol.launch(url, signal, traceId),
   });
   const webFetch = new WebFetchCapabilityBackend();
 

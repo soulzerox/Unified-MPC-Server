@@ -1707,8 +1707,8 @@ export class ToolRegistry {
         ? approvalExecutionInput
         : withCapabilityGoalCorrelation(approvalExecutionInput, admittedGoalCorrelation);
       // Trace correlation uses the same per-call channel, bounded to the OTel
-      // trace id so a heavy shell run can be tied back to the request (#136).
-      const executionInput = tool.name !== 'shell' && tool.name !== 'wsl_exec'
+      // trace id so process-launching capabilities stay tied back to the request (#136).
+      const executionInput = tool.name !== 'shell' && tool.name !== 'wsl_exec' && tool.name !== 'dom_cdp'
         ? goalCorrelatedInput
         : withCapabilityTraceId(goalCorrelatedInput, traceContext.traceId);
       const execution = await this.executeWithinResponseBudget(
@@ -5328,8 +5328,9 @@ function stripCallerGoalCorrelation(input: unknown): unknown {
 
 /**
  * The runtime injects the invocation's bounded trace id into capability
- * metadata for shell tools. A caller-supplied copy is stripped first so a
- * request cannot forge the trace correlation its work is recorded under.
+ * metadata for process-launching capabilities. A caller-supplied copy is
+ * stripped first so a request cannot forge the trace correlation its work is
+ * recorded under.
  */
 function stripCallerTraceCorrelation(input: unknown): unknown {
   if (!isRecord(input) || !isRecord(input.metadata)) return input;

@@ -2,6 +2,7 @@ import { appError, err, isApplicationAuthorized, ok, type InvocationAuthorizatio
 import type { CapabilityBackend } from './local-capability-service.js';
 import { prohibitedTypedTextReason } from './agent-command-policy.js';
 import { NodeBrowserCdpProtocol } from './browser-cdp-protocol.js';
+import { readCapabilityTraceId } from './task-ownership.js';
 
 export interface BrowserCdpTab {
   readonly id: string;
@@ -25,7 +26,7 @@ export interface BrowserCdpProtocol {
 
 export interface BrowserCdpBackendOptions {
   readonly protocol?: BrowserCdpProtocol;
-  readonly launcher?: (url: string | undefined, signal?: AbortSignal) => Promise<Result<unknown>>;
+  readonly launcher?: (url: string | undefined, signal?: AbortSignal, traceId?: string) => Promise<Result<unknown>>;
 }
 
 type BrowserAction = 'launch' | 'status' | 'list_tabs' | 'new_tab' | 'close_tab' | 'navigate' | 'evaluate' | 'query' | 'click' | 'type' | 'wait' | 'screenshot';
@@ -38,6 +39,7 @@ interface BrowserRequest {
   readonly allowProtectedTabAction: boolean;
   readonly timeoutSeconds: number;
   readonly dryRun: boolean;
+  readonly traceId?: string;
   readonly userConfirmed: boolean;
 }
 
@@ -49,7 +51,7 @@ const MAX_TIMEOUT_SECONDS = 3600;
 
 export class BrowserCdpBackend implements CapabilityBackend {
   private readonly protocol: BrowserCdpProtocol;
-  private readonly launcher: ((url: string | undefined, signal?: AbortSignal) => Promise<Result<unknown>>) | undefined;
+  private readonly launcher: ((url: string | undefined, signal?: AbortSignal, traceId?: string) => Promise<Result<unknown>>) | undefined;
 
   public constructor(options: BrowserCdpBackendOptions = {}) {
     this.protocol = options.protocol ?? new NodeBrowserCdpProtocol();
@@ -104,7 +106,7 @@ export class BrowserCdpBackend implements CapabilityBackend {
       case 'status': return ok(await this.protocol.status(signal));
       case 'launch':
         if (this.launcher === undefined) return err(appError('INTERNAL_ERROR', 'Browser launcher is not configured', true));
-        return this.launcher(readString(parameters, 'url'), signal);
+        return this.launcher(readString(parameters, 'url'), signal, request.traceId);
       case 'list_tabs': return ok({ tabs: await this.protocol.listTabs(signal) });
       case 'new_tab': return ok(await this.protocol.newTab(readString(parameters, 'url') ?? 'about:blank', signal));
       case 'close_tab': return this.withTab(request, action, async (tab) => ok(await this.protocol.closeTab(tab.id, signal)), signal);
@@ -206,6 +208,7 @@ function parseBrowserRequest(value: unknown): Result<BrowserRequest> {
   if (typeof timeoutSeconds !== 'number' || !Number.isFinite(timeoutSeconds) || timeoutSeconds < 0.1 || timeoutSeconds > MAX_TIMEOUT_SECONDS) return err(appError('INVALID_INPUT', 'DOM timeout is invalid'));
   const dryRun = value.dry_run === undefined ? false : value.dry_run;
   if (typeof dryRun !== 'boolean') return err(appError('INVALID_INPUT', 'Dry-run flag is invalid'));
+  const traceId = readCapabilityTraceId(value);
 
   const stepsValue = value.steps;
   if (stepsValue !== undefined && (!Array.isArray(stepsValue) || stepsValue.length < 1 || stepsValue.length > 100)) return err(appError('INVALID_INPUT', 'DOM steps must contain 1 to 100 items'));
@@ -237,6 +240,7 @@ function parseBrowserRequest(value: unknown): Result<BrowserRequest> {
     allowProtectedTabAction,
     timeoutSeconds,
     dryRun,
+    ...(traceId === undefined ? {} : { traceId }),
     userConfirmed: value.userConfirmed === true,
   });
 }

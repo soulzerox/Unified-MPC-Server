@@ -511,7 +511,8 @@ export function mcpClientSession(client: Client, close: () => Promise<void>): Mc
 }
 
 export const defaultMcpClientFactory: McpClientFactory = {
-  async connect(config: McpServerLaunchConfig, signal?: AbortSignal): Promise<McpClientSession> {
+  async connect(config: McpServerLaunchConfig, signal?: AbortSignal, trace?: McpTraceMetadata): Promise<McpClientSession> {
+    const traceparent = boundedTraceMetadata(trace)?.traceparent;
     let disposeStderrDrain = (): void => undefined;
     let childStderrCapture: ReturnType<typeof captureChildStderr> | undefined;
     let transport: StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport;
@@ -530,6 +531,7 @@ export const defaultMcpClientFactory: McpClientFactory = {
         env: {
           ...definedEnv(process.env),
           ...(config.env ?? {}),
+          ...(traceparent === undefined ? {} : { TRACEPARENT: traceparent }),
         },
         stderr: 'pipe',
       });

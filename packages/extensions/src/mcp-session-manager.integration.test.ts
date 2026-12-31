@@ -9,12 +9,12 @@ afterEach(() => {
   delete process.env.UNIFIED_MPC_EXTERNAL_MCP_SECRET;
 });
 
-async function connectFixture(era: 'legacy' | 'modern'): ReturnType<typeof defaultMcpClientFactory.connect> {
+async function connectFixture(era: 'legacy' | 'modern', traceparent?: string): ReturnType<typeof defaultMcpClientFactory.connect> {
   return defaultMcpClientFactory.connect({
     command: process.execPath,
     args: [fixturePath],
     env: { UNIFIED_MPC_EXTERNAL_MCP_FIXTURE_ERA: era },
-  });
+  }, undefined, traceparent === undefined ? undefined : { traceparent });
 }
 
 describe('McpSessionManager lifecycle reconciliation', () => {
@@ -75,6 +75,27 @@ describe('default External MCP client protocol negotiation', () => {
       ]);
     } finally {
       await session.close();
+    }
+  }, 20_000);
+
+  it('forwards a bounded W3C traceparent to stdio MCP children and drops malformed metadata', async () => {
+    const traceparent = `00-${'4'.repeat(32)}-${'0'.repeat(15)}1-01`;
+    const traced = await connectFixture('legacy', traceparent);
+    try {
+      await expect(traced.listTools()).resolves.toEqual([
+        expect.objectContaining({ name: 'legacy_ping', description: `legacy external MCP fixture-traceparent=${traceparent}` }),
+      ]);
+    } finally {
+      await traced.close();
+    }
+
+    const malformed = await connectFixture('legacy', 'not-a-traceparent');
+    try {
+      await expect(malformed.listTools()).resolves.toEqual([
+        expect.objectContaining({ name: 'legacy_ping', description: 'legacy external MCP fixture' }),
+      ]);
+    } finally {
+      await malformed.close();
     }
   }, 20_000);
 

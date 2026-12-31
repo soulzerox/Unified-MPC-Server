@@ -1012,8 +1012,11 @@ describe('MCP tool registry', () => {
     expect((await registry.invoke('vision_annotated_capture', {
       workspaceId: 'workspace-a', capture: 'display', metadata: forged,
     }, { traceId })).isError).not.toBe(true);
+    expect((await registry.invoke('health', {
+      operation: 'check_tool', tool: 'shell', metadata: forged,
+    }, { traceId })).isError).not.toBe(true);
 
-    expect(calls.length).toBeGreaterThanOrEqual(4);
+    expect(calls.length).toBeGreaterThanOrEqual(5);
     for (const call of calls) {
       expect(call).toMatchObject({ input: { metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId } } });
     }

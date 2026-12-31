@@ -829,6 +829,7 @@ export const healthCapabilitySchema = z.object({
   operation: z.enum(['check_all', 'check_tool']).default('check_all'),
   tool: z.enum(['shell', 'dom_cdp', 'accessibility', 'input_event', 'vision', 'window', 'health', 'system_info', 'notification', 'file_dialog', 'clipboard', 'web_fetch', 'audio', 'screen_record', 'office', 'scheduler', 'wsl_exec', 'wsl_fs']).optional(),
   request_id: z.string().trim().min(1).max(128).optional(),
+  metadata: capabilityMetadataSchema.optional(),
 }).strict();
 
 export const systemInfoCapabilitySchema = z.object({

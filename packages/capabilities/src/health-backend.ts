@@ -2,6 +2,7 @@ import { appError, err, ok, type Result } from '@unified-mpc/domain';
 import { capabilityToolNames, type CapabilityToolName } from './index.js';
 import { capabilityDescriptors } from './capability-descriptors.js';
 import type { CapabilityBackend } from './local-capability-service.js';
+import { readCapabilityTraceId, withCapabilityTraceId } from './task-ownership.js';
 
 interface HealthCapabilityOptions {
   readonly platform?: NodeJS.Platform;
@@ -39,27 +40,32 @@ export class HealthCapabilityBackend implements CapabilityBackend {
     const tool = input.tool;
     const validatedTool = isCapabilityToolName(tool) ? tool : undefined;
     if (operation === 'check_tool' && validatedTool === undefined) return err(appError('INVALID_INPUT', 'Health tool is required'));
-    if (operation === 'check_tool' && validatedTool !== undefined) return ok({ tool: validatedTool, ...(await this.check(validatedTool)) });
+    const traceId = readCapabilityTraceId(input);
+    if (operation === 'check_tool' && validatedTool !== undefined) return ok({ tool: validatedTool, ...(await this.check(validatedTool, traceId)) });
 
     const capabilities: Record<string, unknown> = {};
-    for (const name of capabilityToolNames) capabilities[name] = await this.check(name);
+    for (const name of capabilityToolNames) capabilities[name] = await this.check(name, traceId);
     return ok({ capabilities });
   }
 
-  private async check(tool: CapabilityToolName): Promise<Record<string, unknown>> {
+  private async check(tool: CapabilityToolName, traceId: string | undefined): Promise<Record<string, unknown>> {
     if (tool === 'shell' || tool === 'health' || tool === 'web_fetch') return this.describe(tool, { available: true, ready: true, local: true });
     const composed = this.backends[tool];
-    if (composed !== undefined) return this.describe(tool, await this.checkDelegated(composed, statusInputFor(tool)));
-    if (tool === 'scheduler') return this.describe(tool, await this.checkDelegated(this.scheduler, { action: 'list' }));
+    if (composed !== undefined) return this.describe(tool, await this.checkDelegated(composed, this.statusInput(tool, traceId)));
+    if (tool === 'scheduler') return this.describe(tool, await this.checkDelegated(this.scheduler, this.statusInput(tool, traceId)));
     if (tool === 'system_info' || tool === 'notification' || tool === 'file_dialog' || tool === 'clipboard'
       || tool === 'audio' || tool === 'screen_record' || tool === 'office') {
       return this.describe(tool, { available: this.platform === 'win32', ready: this.platform === 'win32', local: true, ...(this.platform === 'win32' ? {} : { reason: 'unsupported_platform' }) });
     }
     if (tool === 'input_event' || tool === 'vision' || tool === 'window') return this.describe(tool, { available: this.platform === 'win32', ready: this.platform === 'win32', local: true, ...(this.platform === 'win32' ? {} : { reason: 'unsupported_platform' }) });
-    if (tool === 'dom_cdp') return this.describe(tool, await this.checkDelegated(this.domCdp, { action: 'status' }));
-    if (tool === 'wsl_exec') return this.describe(tool, await this.checkDelegated(this.wslExec, { operation: 'status' }));
-    if (tool === 'wsl_fs') return this.describe(tool, await this.checkDelegated(this.wslFs, { operation: 'status' }));
-    return this.describe(tool, await this.checkDelegated(this.accessibility, { action: 'status' }));
+    if (tool === 'dom_cdp') return this.describe(tool, await this.checkDelegated(this.domCdp, this.statusInput(tool, traceId)));
+    if (tool === 'wsl_exec') return this.describe(tool, await this.checkDelegated(this.wslExec, this.statusInput(tool, traceId)));
+    if (tool === 'wsl_fs') return this.describe(tool, await this.checkDelegated(this.wslFs, this.statusInput(tool, traceId)));
+    return this.describe(tool, await this.checkDelegated(this.accessibility, this.statusInput(tool, traceId)));
+  }
+
+  private statusInput(tool: CapabilityToolName, traceId: string | undefined): Record<string, unknown> {
+    return withCapabilityTraceId(statusInputFor(tool), traceId) as Record<string, unknown>;
   }
 
   private describe(tool: CapabilityToolName, value: Record<string, unknown>): Record<string, unknown> {

@@ -185,6 +185,11 @@ export class NativeHostProcessBridge {
     if (!integrity.ok) return integrity;
     let child: ChildProcess;
     try {
+      const env = sanitizedNativeHostEnvironment();
+      for (const key of Object.keys(env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+      }
+      if (traceparent !== undefined) env.TRACEPARENT = traceparent;
       child = this.spawnProcess(this.executablePath, [], {
         shell: false,
         windowsHide: true,
@@ -193,7 +198,7 @@ export class NativeHostProcessBridge {
         // Native providers only need the host/session environment (PATH,
         // DISPLAY, DBUS, HOME, ...). Do not inherit credentials that happen
         // to be present in the Electron/CLI parent process.
-        env: { ...sanitizedNativeHostEnvironment(), ...(traceparent === undefined ? {} : { TRACEPARENT: traceparent }) },
+        env,
       });
     } catch {
       return err(appError('PROCESS_NOT_FOUND', `${this.platform} native host could not be started`, true));

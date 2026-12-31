@@ -177,6 +177,7 @@ describe('NativeHostProcessBridge', () => {
 
   it('exports only bounded TRACEPARENT into native helper spawns', async (): Promise<void> => {
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const previousTraceparent = process.env.TRACEPARENT;
     const spawnEnvironments: NodeJS.ProcessEnv[] = [];
     const bridgeFor = (): NativeHostProcessBridge => new NativeHostProcessBridge({
       platform: 'linux',
@@ -189,10 +190,16 @@ describe('NativeHostProcessBridge', () => {
         return child as never;
       },
     });
-    for (const traceIdArg of [traceId, 'not-a-trace-id', undefined]) {
-      const bridge = bridgeFor();
-      await expect(bridge.execute('observe', {}, undefined, undefined, traceIdArg)).resolves.toMatchObject({ ok: true });
-      await bridge.close();
+    process.env.TRACEPARENT = '00-ambientmustnotleak0000000000000000-0000000000000001-01';
+    try {
+      for (const traceIdArg of [traceId, 'not-a-trace-id', undefined]) {
+        const bridge = bridgeFor();
+        await expect(bridge.execute('observe', {}, undefined, undefined, traceIdArg)).resolves.toMatchObject({ ok: true });
+        await bridge.close();
+      }
+    } finally {
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
     }
 
     expect(spawnEnvironments).toHaveLength(3);

@@ -379,11 +379,17 @@ function lookupOnPath(executable: string, pathValue: string | undefined, platfor
 }
 
 function runPdfProvider(provider: string, args: readonly string[], signal?: AbortSignal, traceparent?: string): Promise<Result<string>> {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+  }
+  const bounded = boundedTraceparent(traceparent);
+  if (bounded !== undefined) env.TRACEPARENT = bounded;
   return new Promise((resolve) => {
     const child = spawn(provider, [...args], {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-      ...(traceparent === undefined ? {} : { env: { ...process.env, TRACEPARENT: traceparent } }),
+      env,
     });
     let stdout = '';
     let settled = false;

@@ -169,7 +169,7 @@ describe('LspRuntimeService', () => {
     expect(captured).toEqual([traceparent, traceparent, undefined]);
   });
 
-  it('propagates valid TRACEPARENT into the language server environment and drops malformed metadata', async () => {
+  it('propagates valid TRACEPARENT into the language server environment and strips ambient or malformed values', async () => {
     const root = path.normalize(await mkdtemp(path.join(tmpdir(), 'unified-mpc-lsp-test-')));
     await writeFile(path.join(root, 'a.ts'), 'export const broken = 1;\n', 'utf8');
     const fakeServer = await createFakeServer();
@@ -179,18 +179,29 @@ describe('LspRuntimeService', () => {
     });
     const traceId = 'a'.repeat(32);
     const traceparent = `00-${traceId}-${'b'.repeat(16)}-01`;
-    const traced = await runtime.renamePlan(
-      { workspaceId: 'ws-1', file: 'a.ts', line: 0, character: 13, newName: 'trace-env' },
-      undefined,
-      { traceContext: { traceId, traceParent: traceparent } },
-    );
-    expect(editNewText(traced)).toBe(traceparent);
-    const malformed = await runtime.renamePlan(
-      { workspaceId: 'ws-1', file: 'a.ts', line: 0, character: 13, newName: 'trace-env' },
-      undefined,
-      { traceContext: { traceId: 'not-a-trace-id', traceParent: 'not-a-traceparent' } },
-    );
-    expect(editNewText(malformed)).toBe(process.env.TRACEPARENT ?? 'missing-env');
+    const previousTraceparent = process.env.TRACEPARENT;
+    process.env.TRACEPARENT = `00-${'f'.repeat(32)}-${'e'.repeat(16)}-01`;
+    try {
+      const traced = await runtime.renamePlan(
+        { workspaceId: 'ws-1', file: 'a.ts', line: 0, character: 13, newName: 'trace-env' },
+        undefined,
+        { traceContext: { traceId, traceParent: traceparent } },
+      );
+      expect(editNewText(traced)).toBe(traceparent);
+      const malformed = await runtime.renamePlan(
+        { workspaceId: 'ws-1', file: 'a.ts', line: 0, character: 13, newName: 'trace-env' },
+        undefined,
+        { traceContext: { traceId: 'not-a-trace-id', traceParent: 'not-a-traceparent' } },
+      );
+      expect(editNewText(malformed)).toBe('missing-env');
+      const untraced = await runtime.renamePlan(
+        { workspaceId: 'ws-1', file: 'a.ts', line: 0, character: 13, newName: 'trace-env' },
+      );
+      expect(editNewText(untraced)).toBe('missing-env');
+    } finally {
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
+    }
   });
 
   it('records bounded admission trace for admitted and rejected LSP process decisions', async () => {

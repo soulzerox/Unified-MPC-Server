@@ -184,7 +184,7 @@ describe('upgrade runtime multi-session persistence', () => {
     const previousPath = process.env.PATH;
     const previousTraceparent = process.env.TRACEPARENT;
     process.env.PATH = `${binDir}${path.delimiter}${previousPath ?? ''}`;
-    delete process.env.TRACEPARENT;
+    process.env.TRACEPARENT = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
     try {
       const runtime = new UpgradeRuntimeService(services, actorA);
       const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';

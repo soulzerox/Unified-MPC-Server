@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   appError,
   boundedTraceContextRef,
+  boundedTraceparent,
   err,
   isApplicationAuthorized,
   isFullBypassAuthorization,
@@ -3179,6 +3180,15 @@ function runDependencyCommand(
     let settled = false;
     let stdout = '';
     let stderr = '';
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...command.environment,
+    };
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+    }
+    const bounded = boundedTraceparent(traceparent);
+    if (bounded !== undefined) env.TRACEPARENT = bounded;
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(command.executable, [...command.args], {
@@ -3186,12 +3196,7 @@ function runDependencyCommand(
         windowsHide: true,
         shell: false,
         detached: platform !== 'win32',
-        env: {
-          ...process.env,
-          ...command.environment,
-          // Standard W3C trace-context carrier for child processes (#136).
-          ...(traceparent === undefined ? {} : { TRACEPARENT: traceparent }),
-        },
+        env,
       });
     } catch {
       resolve(err(appError('PROCESS_NOT_FOUND', `${command.executable} could not be started for dependency bootstrap`, true)));
@@ -3596,7 +3601,9 @@ function readSkillMatchLimit(input: Record<string, unknown>): number {
 
 /** Diagnostic child environment. Exported so a test pins it to the shared credential predicate. */
 export function sanitizedDiagnosticEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(base).filter(([key]) => !isCredentialEnvironmentKey(key)));
+  return Object.fromEntries(
+    Object.entries(base).filter(([key]) => !isCredentialEnvironmentKey(key) && key.toUpperCase() !== 'TRACEPARENT'),
+  );
 }
 
 function isSafeDiagnosticServiceName(value: string, platform: NodeJS.Platform): boolean {

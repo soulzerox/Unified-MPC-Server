@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -83,6 +83,30 @@ describe('DocumentRuntimeService', () => {
       await runtime.inspectPdf({ workspaceId: 'ws-1', file_path: file }, undefined, undefined, traceparent);
       await runtime.comparePdfPages({ workspaceId: 'ws-1', baseline_path: file, actual_path: file }, undefined, undefined, 'not-a-traceparent');
       expect(traces).toEqual([traceparent, traceparent, undefined, undefined]);
+    });
+  });
+
+  it('exports only bounded TRACEPARENT into PDF provider spawns and strips ambient values (#136)', async () => {
+    await withWorkspace(async (root, file) => {
+      const traceOut = path.join(root, 'traceparent.txt');
+      const provider = path.join(root, 'pdftotext-provider');
+      await writeFile(provider, `#!/usr/bin/env node\nrequire('node:fs').writeFileSync(${JSON.stringify(traceOut)}, process.env.TRACEPARENT ?? '');\nprocess.stdout.write('layout text');\n`, 'utf8');
+      await chmod(provider, 0o755);
+      const traceparent = `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`;
+      const previousTraceparent = process.env.TRACEPARENT;
+      process.env.TRACEPARENT = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+      try {
+        const runtime = new DocumentRuntimeService(servicesWithOffice(root, {}), actor, { pdfProvider: provider });
+        await runtime.extractTables({ workspaceId: 'ws-1', file_path: file }, undefined, undefined, traceparent);
+        expect(await readFile(traceOut, 'utf8')).toBe(traceparent);
+        await runtime.extractTables({ workspaceId: 'ws-1', file_path: file }, undefined, undefined, 'not-a-traceparent');
+        expect(await readFile(traceOut, 'utf8')).toBe('');
+        await runtime.extractTables({ workspaceId: 'ws-1', file_path: file });
+        expect(await readFile(traceOut, 'utf8')).toBe('');
+      } finally {
+        if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+        else process.env.TRACEPARENT = previousTraceparent;
+      }
     });
   });
 

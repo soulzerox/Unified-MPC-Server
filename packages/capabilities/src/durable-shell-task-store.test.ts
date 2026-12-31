@@ -1986,7 +1986,7 @@ describe('durable worker identity capture (#876)', () => {
       const harness = spawn(process.execPath, [harnessPath, specPath], {
         cwd: root,
         stdio: 'ignore',
-        env: { ...process.env, PATH: fakeBin, DURABLE_WORKER_PATH: workerPath },
+        env: { ...process.env, PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`, DURABLE_WORKER_PATH: workerPath },
       });
       const harnessExited = new Promise<void>((resolve) => harness.once('exit', () => resolve()));
       await harnessExited;

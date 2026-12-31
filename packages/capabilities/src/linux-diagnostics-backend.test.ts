@@ -71,4 +71,32 @@ describe('LinuxDiagnosticsCapabilityBackend', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.platform === 'win32')('forwards a bounded invocation trace id to the default diagnostics runner', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-diagnostics-trace-forward-'));
+    const executable = path.join(root, 'journalctl');
+    const capture = path.join(root, 'traceparent.log');
+    const previousPath = process.env.PATH;
+    const previousTraceparent = process.env.TRACEPARENT;
+    try {
+      await writeFile(executable, `#!/bin/sh\nenv | grep -i '^traceparent=' > ${JSON.stringify(capture)} || true\nprintf '[]\\n'\n`, 'utf8');
+      await chmod(executable, 0o755);
+      process.env.PATH = `${root}${path.delimiter}${previousPath ?? ''}`;
+      process.env.TRACEPARENT = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+
+      const backend = new LinuxDiagnosticsCapabilityBackend();
+      const traceId = '4'.repeat(32);
+      await expect(backend.execute({
+        action: 'logs',
+        metadata: { 'unified-mpc.traceId.v1': traceId },
+      })).resolves.toMatchObject({ ok: true, value: { available: true, count: 0 } });
+      expect(await readFile(capture, 'utf8')).toMatch(new RegExp(`^TRACEPARENT=00-${traceId}-[0-9a-f]{16}-01\\n?$`));
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

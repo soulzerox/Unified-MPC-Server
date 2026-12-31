@@ -1,5 +1,5 @@
 import { appError, err, ok, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
-import type { CapabilityService } from '@unified-mpc/capabilities';
+import { readCapabilityTraceId, withCapabilityTraceId, type CapabilityService } from '@unified-mpc/capabilities';
 import { SetOfMarksService } from './set-of-marks-service.js';
 
 interface ComputerUseInput extends Record<string, unknown> {
@@ -59,7 +59,7 @@ export class ComputerUseService {
   }
 
   private async snapshot(request: ComputerUseInput, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
-    const captureInput = compact({
+    const captureInput = this.withTrace(request, compact({
       workspaceId: request.workspaceId,
       capture: request.capture ?? 'display',
       region: request.region,
@@ -69,18 +69,18 @@ export class ComputerUseService {
       max_depth: request.max_depth,
       max_marks: request.max_marks,
       ttl_seconds: request.ttl_seconds,
-    });
+    }));
     const annotated = await this.setOfMarks.capture(captureInput, signal, authorization);
     if (annotated.ok) return ok({ mode: 'annotated', ...asRecord(annotated.value) });
     if (signal?.aborted === true) return cancelledResult();
 
-    const fallback = await this.executeCapability('vision', compact({
+    const fallback = await this.executeCapability('vision', this.withTrace(request, compact({
       action: `capture_${String(request.capture ?? 'display')}`,
       region: request.region,
       app: request.app,
       window_index: request.window_index,
       display_id: request.display_id,
-    }), signal, authorization);
+    })), signal, authorization);
     if (!fallback.ok) return annotated;
     return ok({
       mode: 'visual_fallback',
@@ -91,7 +91,7 @@ export class ComputerUseService {
   }
 
   private async inspect(request: ComputerUseInput, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
-    return this.executeCapability('accessibility', {
+    return this.executeCapability('accessibility', this.withTrace(request, {
       action: 'observe',
       parameters: compact({
         ...asRecord(request.app),
@@ -99,14 +99,14 @@ export class ComputerUseService {
         max_depth: request.max_depth,
         max_items: request.max_items,
       }),
-    }, signal, authorization);
+    }), signal, authorization);
   }
 
   private async click(request: ComputerUseInput, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
     const target = readTarget(request.target);
     if (target === undefined) return err(appError('INVALID_INPUT', 'computer_use click requires a target'));
     if (hasMarkTarget(target)) {
-      return this.setOfMarks.act(compact({
+      return this.setOfMarks.act(this.withTrace(request, compact({
         workspaceId: request.workspaceId,
         observationId: target.observationId,
         observationHash: target.observationHash,
@@ -114,15 +114,15 @@ export class ComputerUseService {
         action: 'click',
         userConfirmed: request.userConfirmed,
         dry_run: request.dry_run,
-      }), signal, authorization);
+      })), signal, authorization);
     }
     if (hasSemanticTarget(target)) {
-      const semantic = await this.executeCapability('accessibility', {
+      const semantic = await this.executeCapability('accessibility', this.withTrace(request, {
         action: 'click',
         parameters: { ...asRecord(request.app), ...target },
         userConfirmed: request.userConfirmed,
         dry_run: request.dry_run,
-      }, signal, authorization);
+      }), signal, authorization);
       if (semantic.ok || !isFiniteNumber(target.x) || !isFiniteNumber(target.y)) return semantic;
       return this.inputEvent('click', { x: target.x, y: target.y }, request, signal, authorization);
     }
@@ -135,7 +135,7 @@ export class ComputerUseService {
     if (target !== undefined) {
       let focused: Result<unknown>;
       if (hasMarkTarget(target)) {
-        focused = await this.setOfMarks.act(compact({
+        focused = await this.setOfMarks.act(this.withTrace(request, compact({
           workspaceId: request.workspaceId,
           observationId: target.observationId,
           observationHash: target.observationHash,
@@ -143,14 +143,14 @@ export class ComputerUseService {
           action: 'focus',
           userConfirmed: request.userConfirmed,
           dry_run: request.dry_run,
-        }), signal, authorization);
+        })), signal, authorization);
       } else if (hasSemanticTarget(target)) {
-        focused = await this.executeCapability('accessibility', {
+        focused = await this.executeCapability('accessibility', this.withTrace(request, {
           action: 'focus',
           parameters: { ...asRecord(request.app), ...target },
           userConfirmed: request.userConfirmed,
           dry_run: request.dry_run,
-        }, signal, authorization);
+        }), signal, authorization);
       } else if (isFiniteNumber(target.x) && isFiniteNumber(target.y)) {
         focused = await this.inputEvent('click', { x: target.x, y: target.y }, request, signal, authorization);
       } else {
@@ -188,18 +188,18 @@ export class ComputerUseService {
     authorization?: InvocationAuthorization,
   ): Promise<Result<{ readonly x: number; readonly y: number }>> {
     if (hasMarkTarget(target)) {
-      return this.setOfMarks.resolvePoint(compact({
+      return this.setOfMarks.resolvePoint(this.withTrace(request, compact({
         workspaceId: request.workspaceId,
         observationId: target.observationId,
         observationHash: target.observationHash,
         markId: target.markId,
-      }), signal, authorization);
+      })), signal, authorization);
     }
     if (hasSemanticTarget(target)) {
-      const found = await this.executeCapability('accessibility', {
+      const found = await this.executeCapability('accessibility', this.withTrace(request, {
         action: 'find_element',
         parameters: { ...asRecord(request.app), ...target },
-      }, signal, authorization);
+      }), signal, authorization);
       if (found.ok) {
         const center = readElementCenter(found.value);
         if (center !== undefined) return ok(center);
@@ -228,23 +228,27 @@ export class ComputerUseService {
   }
 
   private async inputEvent(operation: string, parameters: Readonly<Record<string, unknown>>, request: ComputerUseInput, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
-    return this.executeCapability('input_event', {
+    return this.executeCapability('input_event', this.withTrace(request, {
       operation,
       parameters,
       userConfirmed: request.userConfirmed,
       dry_run: request.dry_run,
-    }, signal, authorization);
+    }), signal, authorization);
   }
 
   private async activateWindow(request: ComputerUseInput, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
     const parameters = compact({ ...asRecord(request.app), window_index: request.window_index });
     if (!hasWindowSelector(parameters)) return err(appError('INVALID_INPUT', 'computer_use activate_window requires app selector or window_index'));
-    return this.executeCapability('window', {
+    return this.executeCapability('window', this.withTrace(request, {
       operation: 'activate',
       parameters,
       userConfirmed: request.userConfirmed,
       dry_run: request.dry_run,
-    }, signal, authorization);
+    }), signal, authorization);
+  }
+
+  private withTrace(request: ComputerUseInput, input: unknown): unknown {
+    return withCapabilityTraceId(input, readCapabilityTraceId(request));
   }
 
   private async executeCapability(tool: 'accessibility' | 'input_event' | 'vision' | 'window', input: unknown, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {

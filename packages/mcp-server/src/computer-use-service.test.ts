@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
-import type { CapabilityService, CapabilityToolName } from '@unified-mpc/capabilities';
+import { CAPABILITY_TRACE_ID_METADATA_KEY, type CapabilityService, type CapabilityToolName } from '@unified-mpc/capabilities';
 import { ComputerUseService } from './computer-use-service.js';
 import { SetOfMarksService } from './set-of-marks-service.js';
 
@@ -101,6 +101,37 @@ describe('ComputerUseService', () => {
     expect(clicked).toMatchObject({ ok: true, value: { clicked: true } });
     const finalClick = calls.find((call) => call.tool === 'accessibility' && isRecord(call.input) && call.input.action === 'click');
     expect(finalClick?.input).toMatchObject({ userConfirmed: true });
+  });
+
+  it('forwards a bounded trace id into child capability calls and drops malformed metadata', async () => {
+    const calls: Array<{ tool: CapabilityToolName; input: unknown }> = [];
+    const capabilities = capabilityService(calls, async (tool, input) => {
+      if (tool === 'accessibility') {
+        return ok({ elements: [{ element: { name: 'Save', automation_id: 'save', enabled: true, offscreen: false, bounds: { x: 20, y: 30, width: 100, height: 40 } } }] });
+      }
+      if (tool === 'vision' && isRecord(input) && input.action === 'annotate') return ok({ ...image, annotated: true });
+      return ok(image);
+    });
+    const service = new ComputerUseService(capabilities, new SetOfMarksService(capabilities));
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+    await expect(service.execute({
+      workspaceId: 'ws-1',
+      action: 'snapshot',
+      metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId },
+    })).resolves.toMatchObject({ ok: true });
+    await expect(service.execute({
+      workspaceId: 'ws-1',
+      action: 'inspect',
+      metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: 'malformed' },
+    })).resolves.toMatchObject({ ok: true });
+
+    expect(calls.slice(0, 3)).not.toHaveLength(0);
+    for (const call of calls.slice(0, 3)) {
+      expect(call.input).toMatchObject({ metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId } });
+    }
+    const inspectInput = calls[3]?.input;
+    expect(isRecord(inspectInput) && isRecord(inspectInput.metadata) ? inspectInput.metadata[CAPABILITY_TRACE_ID_METADATA_KEY] : undefined).toBeUndefined();
   });
 
   it('focuses a semantic field before typing and forwards confirmation to raw input', async () => {

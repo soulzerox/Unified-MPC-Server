@@ -983,6 +983,42 @@ describe('MCP tool registry', () => {
     });
   });
 
+  it('forwards the bounded invocation trace id through native facade tools', async () => {
+    const calls: Array<{ tool: string; input: unknown }> = [];
+    const registry = new ToolRegistry({
+      capabilities: {
+        async execute(tool, input): Promise<ReturnType<typeof ok>> {
+          calls.push({ tool, input });
+          const request = typeof input === 'object' && input !== null ? input as Record<string, unknown> : {};
+          if (tool === 'accessibility' && request.action === 'observe') {
+            return ok({ elements: [{ element: { name: 'Save', automation_id: 'save', enabled: true, offscreen: false, bounds: { x: 0, y: 0, width: 10, height: 10 } } }] });
+          }
+          if (tool === 'vision' && request.action === 'annotate') {
+            return ok({ format: 'png', mime_type: 'image/png', data_base64: 'cG5n', width: 8, height: 6, annotated: true });
+          }
+          if (tool === 'vision') return ok({ format: 'png', mime_type: 'image/png', data_base64: 'cG5n', width: 8, height: 6 });
+          return ok({ ok: true });
+        },
+      },
+    }, actor, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-a', rootPath: '/tmp/project-a' }),
+    });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const forged = { [CAPABILITY_TRACE_ID_METADATA_KEY]: 'a'.repeat(32) };
+
+    expect((await registry.invoke('computer_use', {
+      workspaceId: 'workspace-a', action: 'inspect', metadata: forged,
+    }, { traceId })).isError).not.toBe(true);
+    expect((await registry.invoke('vision_annotated_capture', {
+      workspaceId: 'workspace-a', capture: 'display', metadata: forged,
+    }, { traceId })).isError).not.toBe(true);
+
+    expect(calls.length).toBeGreaterThanOrEqual(4);
+    for (const call of calls) {
+      expect(call).toMatchObject({ input: { metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId } } });
+    }
+  });
+
   it('forces MCP command execution to return immediately and caps follow-up waits', async () => {
     const calls: Array<{ tool: string; input: unknown }> = [];
     const registry = new ToolRegistry({

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { appError, err, isApplicationAuthorized, ok, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
-import type { CapabilityService } from '@unified-mpc/capabilities';
+import { readCapabilityTraceId, withCapabilityTraceId, type CapabilityService } from '@unified-mpc/capabilities';
 
 interface Bounds {
   readonly x: number;
@@ -82,6 +82,7 @@ export class SetOfMarksService {
     if (!parsed.ok) return parsed;
     if (signal?.aborted) return cancelledResult('Visual capture');
     this.pruneExpired();
+    const traceId = readCapabilityTraceId(input);
 
     const observed = await this.executeCapability('accessibility', {
       action: 'observe',
@@ -90,12 +91,12 @@ export class SetOfMarksService {
         max_depth: parsed.value.maxDepth,
         max_items: Math.min(parsed.value.maxMarks * 4, 2_000),
       },
-    }, signal, authorization);
+    }, signal, authorization, traceId);
     if (!observed.ok) return observed;
     if (signal?.aborted) return cancelledResult('Visual capture');
     const observedMarks = extractMarks(observed.value, parsed.value.maxMarks);
 
-    const captured = await this.executeCapability('vision', parsed.value.visionInput, signal, authorization);
+    const captured = await this.executeCapability('vision', parsed.value.visionInput, signal, authorization, traceId);
     if (!captured.ok) return captured;
     if (signal?.aborted) return cancelledResult('Visual capture');
     const sourceImage = normalizeImage(captured.value, false);
@@ -107,7 +108,7 @@ export class SetOfMarksService {
       image_base64: sourceImage.value.data_base64,
       marks: marks.map((mark) => ({ mark_id: mark.markId, label: mark.label, bounds: mark.annotationBounds })),
     };
-    const annotated = await this.executeCapability('vision', annotationInput, signal, authorization);
+    const annotated = await this.executeCapability('vision', annotationInput, signal, authorization, traceId);
     if (signal?.aborted) return cancelledResult('Visual capture');
     const annotatedImage = annotated.ok ? normalizeImage(annotated.value, true) : undefined;
     const image = annotatedImage?.ok === true
@@ -137,6 +138,7 @@ export class SetOfMarksService {
     const parsed = parseActionInput(input);
     if (!parsed.ok) return parsed;
     if (signal?.aborted) return cancelledResult('Marked UI action');
+    const traceId = readCapabilityTraceId(input);
     const observation = this.store.get(parsed.value.observationId);
     if (observation === undefined) return err(appError('INVALID_INPUT', 'The visual observation is unknown or stale'));
     if (this.now() >= observation.expiresAtMs) {
@@ -154,14 +156,15 @@ export class SetOfMarksService {
     if (parsed.value.dryRun === true) return ok({ dry_run: true, observationId: observation.observationId, markId: mark.markId, action: parsed.value.action });
 
     const targetParameters = { ...observation.uiParameters, ...mark.target };
-    const current = await this.executeCapability('accessibility', { action: 'find_element', parameters: targetParameters }, signal, authorization);
+    const current = await this.executeCapability('accessibility', { action: 'find_element', parameters: targetParameters }, signal, authorization, traceId);
     if (!current.ok) return current;
     if (signal?.aborted) return cancelledResult('Marked UI action');
     const actionParameters = parsed.value.value === undefined ? targetParameters : { ...targetParameters, value: parsed.value.value };
-    return this.executeCapability('accessibility', { action: parsed.value.action, parameters: actionParameters, userConfirmed: parsed.value.userConfirmed }, signal, authorization);
+    return this.executeCapability('accessibility', { action: parsed.value.action, parameters: actionParameters, userConfirmed: parsed.value.userConfirmed }, signal, authorization, traceId);
   }
 
   public async resolvePoint(input: unknown, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<{ readonly x: number; readonly y: number }>> {
+    const traceId = readCapabilityTraceId(input);
     const parsed = parseActionInput({ ...(isRecord(input) ? input : {}), action: 'read_value' });
     if (!parsed.ok) return parsed;
     if (signal?.aborted) return cancelledResult('Marked UI target resolution');
@@ -178,7 +181,7 @@ export class SetOfMarksService {
     if (mark === undefined) return err(appError('INVALID_INPUT', 'The visual mark is unknown or stale'));
 
     const targetParameters = { ...observation.uiParameters, ...mark.target };
-    const current = await this.executeCapability('accessibility', { action: 'find_element', parameters: targetParameters }, signal, authorization);
+    const current = await this.executeCapability('accessibility', { action: 'find_element', parameters: targetParameters }, signal, authorization, traceId);
     if (!current.ok) return current;
     if (signal?.aborted) return cancelledResult('Marked UI target resolution');
     const bounds = extractElementBounds(current.value);
@@ -186,9 +189,9 @@ export class SetOfMarksService {
     return ok({ x: Math.round(bounds.x + bounds.width / 2), y: Math.round(bounds.y + bounds.height / 2) });
   }
 
-  private async executeCapability(tool: 'accessibility' | 'vision', input: unknown, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
+  private async executeCapability(tool: 'accessibility' | 'vision', input: unknown, signal?: AbortSignal, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<unknown>> {
     if (this.capabilities === undefined) return err(appError('INTERNAL_ERROR', 'Capability service is unavailable', true));
-    return this.capabilities.execute(tool, input, signal, authorization);
+    return this.capabilities.execute(tool, withCapabilityTraceId(input, traceId), signal, authorization);
   }
 
   private pruneExpired(): void {

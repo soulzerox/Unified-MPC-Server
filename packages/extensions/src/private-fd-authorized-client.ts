@@ -1,6 +1,6 @@
 import { Client } from '@modelcontextprotocol/client';
 import { randomBytes } from 'node:crypto';
-import type { McpClientFactory, McpClientSession } from './mcp-session-manager.js';
+import { boundedTraceMetadata, type McpClientFactory, type McpClientSession } from './mcp-session-manager.js';
 import { PrivateFdStdioClientTransport } from './private-fd-stdio-transport.js';
 import type { McpResourceSummary, McpToolSummary } from './types.js';
 
@@ -46,7 +46,7 @@ export function createPrivateFdAuthorizedClientFactory(
   options: PrivateFdAuthorizedClientFactoryOptions,
 ): McpClientFactory {
   return {
-    async connect(config, signal): Promise<McpClientSession> {
+    async connect(config, signal, trace): Promise<McpClientSession> {
       if (config.type !== undefined && config.type !== 'stdio') throw denied();
       if (signal?.aborted || typeof options.createBootstrap !== 'function') throw denied();
       let bootstrap: PrivateFdSessionBootstrap;
@@ -67,11 +67,13 @@ export function createPrivateFdAuthorizedClientFactory(
         bootstrap.dispose();
         throw denied();
       }
+      const traceparent = boundedTraceMetadata(trace)?.traceparent;
       const transport = new PrivateFdStdioClientTransport({
         command: config.command,
         ...(config.args === undefined ? {} : { args: config.args }),
         ...(config.cwd === undefined ? {} : { cwd: config.cwd }),
         ...(config.env === undefined ? {} : { env: config.env }),
+        ...(traceparent === undefined ? {} : { traceparent }),
         bootstrap: bootstrap.payload,
       });
       const client = new Client(

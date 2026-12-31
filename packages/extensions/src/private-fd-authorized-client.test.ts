@@ -102,6 +102,38 @@ describe('private FD3 per-session authority MCP client', () => {
     expect(created[0]?.disposed).toBe(true);
   }, 20_000);
 
+  it('forwards bounded trace metadata to the private worker environment and strips ambient variants (#136)', async () => {
+    const { factory, launch } = await setup();
+    const traceparent = `00-${'4'.repeat(32)}-${'0'.repeat(15)}1-01`;
+    const previousUpper = process.env.TRACEPARENT;
+    const previousLower = process.env.traceparent;
+    process.env.TRACEPARENT = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    process.env.traceparent = 'lowercase-ambient';
+    try {
+      const session = await factory.connect(
+        {
+          ...launch,
+          env: {
+            TRACEPARENT: `00-${'c'.repeat(32)}-${'d'.repeat(16)}-01`,
+            traceparent: 'lowercase-config',
+          },
+        },
+        undefined,
+        { traceparent },
+      );
+      try {
+        expect(decode(await session.callTool('health', {}))).toMatchObject({ traceparent, lowercaseTraceparent: null });
+      } finally {
+        await session.close();
+      }
+    } finally {
+      if (previousUpper === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousUpper;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
+    }
+  }, 20_000);
+
   it('refuses forged workspace, missing workspace, fake authority_proof and unknown tool before IPC', async () => {
     const { factory, launch, created } = await setup();
     const session = await factory.connect(launch);

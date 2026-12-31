@@ -75,7 +75,11 @@ for await (const line of createInterface({ input: process.stdin })) {
         structuredContent: response }); continue;
     }
     if (name === 'health' || name === 'version') {
-      respond(message.id, { content: [{ type: 'text', text: JSON.stringify({ accepted, unscoped: true, proofReceived: Object.hasOwn(args, 'authority_proof') }) }] }); continue;
+      respond(message.id, { content: [{ type: 'text', text: JSON.stringify({
+        accepted, unscoped: true, proofReceived: Object.hasOwn(args, 'authority_proof'),
+        traceparent: process.env.TRACEPARENT ?? null,
+        lowercaseTraceparent: process.env.traceparent ?? null,
+      }) }] }); continue;
     }
     const valid = check(name, args);
     if (valid) accepted += 1;

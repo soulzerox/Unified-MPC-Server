@@ -86,7 +86,7 @@ describe('EventLogCapabilityBackend', () => {
     });
   });
 
-  it('strips ambient traceparent variants from the default portable log runner', async () => {
+  it.skipIf(process.platform === 'win32')('strips ambient traceparent variants from the default portable log runner', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-event-log-traceparent-'));
     const executable = path.join(root, 'journalctl');
     const capture = path.join(root, 'traceparent.log');

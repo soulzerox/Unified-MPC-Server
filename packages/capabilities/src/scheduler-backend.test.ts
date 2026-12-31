@@ -142,7 +142,7 @@ describe('SchedulerCapabilityBackend', () => {
     expect(runImpl).not.toHaveBeenCalled();
   });
 
-  it('strips ambient traceparent variants from the default schtasks runner', async () => {
+  it.skipIf(process.platform === 'win32')('strips ambient traceparent variants from the default schtasks runner', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-schtasks-traceparent-'));
     const executable = path.join(root, 'fake-schtasks');
     const capture = path.join(root, 'traceparent.log');

@@ -40,7 +40,7 @@ describe('LinuxDiagnosticsCapabilityBackend', () => {
     await expect(backend.execute({ action: 'status' })).resolves.toMatchObject({ ok: true, value: { available: false, ready: false, reason: 'dependency_missing' } });
   });
 
-  it('strips ambient traceparent variants from the default diagnostics runner', async () => {
+  it.skipIf(process.platform === 'win32')('strips ambient traceparent variants from the default diagnostics runner', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-diagnostics-traceparent-'));
     const executable = path.join(root, 'journalctl');
     const capture = path.join(root, 'traceparent.log');

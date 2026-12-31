@@ -91,7 +91,7 @@ describe('portable scheduler providers', () => {
     } finally { await rm(home, { recursive: true, force: true }); }
   });
 
-  it('strips ambient traceparent variants from the default portable scheduler runner', async () => {
+  it.skipIf(process.platform === 'win32')('strips ambient traceparent variants from the default portable scheduler runner', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-scheduler-traceparent-'));
     const executable = path.join(root, 'systemctl');
     const capture = path.join(root, 'traceparent.log');

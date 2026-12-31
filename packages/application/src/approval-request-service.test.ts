@@ -97,6 +97,13 @@ describe('ApprovalRequestService (#19 phase 2)', () => {
     await expect(service.requestApproval(createInput({ traceId }))).resolves.toMatchObject({ approvalId: 'ap-1' });
     await expect(store.getById('ap-1')).resolves.toMatchObject({ traceId });
     expect(events[0]).toMatchObject({ type: 'requested', approvalId: 'ap-1', traceId });
+    await expect(service.listPendingRequests({ workspaceId: WORKSPACE, now: NOW + 10 }))
+      .resolves.toMatchObject({ ok: true, requests: [{ requestId: 'ap-1', traceId }] });
+    await expect(service.describeApprovalDecision({
+      approvalId: 'ap-1',
+      actionFingerprint: computeApprovalActionFingerprint(frozenAction()),
+      now: NOW + 10,
+    })).resolves.toMatchObject({ ok: true, description: { requestId: 'ap-1', traceId } });
     await expect(service.requestApproval(createInput({
       id: 'ap-2',
       traceId: 'not-a-trace-id',

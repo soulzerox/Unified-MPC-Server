@@ -178,6 +178,8 @@ export interface PendingApprovalSummary {
   readonly summary: string;
   /** Structured fields for read-only/intent presentation adapters (#19 slice 43/2). */
   readonly presentationRequest: ApprovalPresentationRequest;
+  /** Bounded creation trace id for operator-surface correlation (#136). */
+  readonly traceId?: string;
 }
 
 export type ListPendingApprovalsResult =
@@ -253,6 +255,8 @@ export interface ApprovalDecisionDescription {
   readonly presentation: string;
   /** Structured fields a presentation adapter may see; no fingerprint or scope. */
   readonly presentationRequest: ApprovalPresentationRequest;
+  /** Bounded creation trace id for broker dialog correlation (#136). */
+  readonly traceId?: string;
 }
 
 export type DescribeApprovalDecisionResult =
@@ -499,6 +503,7 @@ export class ApprovalRequestService {
         actionFingerprint: resolved.record.actionFingerprint,
         presentation,
         presentationRequest,
+        ...(resolved.record.traceId === undefined ? {} : { traceId: resolved.record.traceId }),
       },
     };
   }
@@ -641,7 +646,14 @@ export class ApprovalRequestService {
       } catch {
         continue;
       }
-      requests.push({ requestId: stored.id, expiresAt: stored.expiresAt, presentation, summary, presentationRequest });
+      requests.push({
+        requestId: stored.id,
+        expiresAt: stored.expiresAt,
+        presentation,
+        summary,
+        presentationRequest,
+        ...(stored.traceId === undefined ? {} : { traceId: stored.traceId }),
+      });
     }
     return { ok: true, requests };
   }

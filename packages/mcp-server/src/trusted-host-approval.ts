@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createTraceSpanId, formatTraceparent, isTraceId } from '@unified-mpc/domain';
 
 const DEFAULT_APPROVAL_TIMEOUT_MS = 5 * 60_000;
 const MAX_COMMAND_STDOUT_BYTES = 4_096;
@@ -46,6 +47,8 @@ export interface NativeApprovalDialogOptions {
   readonly timeoutMs?: number;
   readonly confirmLabel?: string;
   readonly cancelLabel?: string;
+  /** Bounded invocation trace id exported to the dialog child as TRACEPARENT (#136). */
+  readonly traceId?: string;
 }
 
 /**
@@ -72,6 +75,7 @@ export async function requestNativeApprovalDialog(
       timeoutMs: normalizeTimeout(options.timeoutMs),
       confirmLabel: options.confirmLabel?.trim() || 'Approve',
       cancelLabel: options.cancelLabel?.trim() || 'Deny',
+      ...(options.traceId === undefined ? {} : { traceId: options.traceId }),
     });
     return result === true ? 'approved' : result === false ? 'denied' : 'unavailable';
   } catch {
@@ -86,6 +90,7 @@ interface ResolvedGuiApprovalOptions {
   readonly timeoutMs: number;
   readonly confirmLabel: string;
   readonly cancelLabel: string;
+  readonly traceId?: string;
 }
 
 async function requestGuiApproval(
@@ -97,10 +102,17 @@ async function requestGuiApproval(
       return requestLinuxGuiApproval(message, options);
     case 'darwin':
       return resolveCommandChain([
-        macOsApprovalCommand(message, options.environment, options.timeoutMs, options.confirmLabel, options.cancelLabel),
+        macOsApprovalCommand(
+          message,
+          options.environment,
+          options.timeoutMs,
+          options.confirmLabel,
+          options.cancelLabel,
+          options.traceId,
+        ),
       ], options.runCommand);
     case 'win32': {
-      const environment = dialogChildEnvironment('win32', options.environment);
+      const environment = dialogChildEnvironment('win32', options.environment, options.traceId);
       return resolveCommandChain([
         windowsApprovalCommand('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', message, environment, options.timeoutMs),
         windowsApprovalCommand('C:\\Program Files\\PowerShell\\7\\pwsh.exe', message, environment, options.timeoutMs),
@@ -118,7 +130,7 @@ async function requestLinuxGuiApproval(
   const hasGuiSession = Boolean(options.environment.DISPLAY?.trim() || options.environment.WAYLAND_DISPLAY?.trim());
   if (!hasGuiSession) return null;
 
-  const environment = dialogChildEnvironment('linux', options.environment);
+  const environment = dialogChildEnvironment('linux', options.environment, options.traceId);
   const zenityBase = {
     args: [
       '--question',
@@ -166,6 +178,7 @@ function macOsApprovalCommand(
   timeoutMs: number,
   confirmLabel: string,
   cancelLabel: string,
+  traceId?: string,
 ): HostApprovalCommandRequest {
   const script = [
     'on run argv',
@@ -183,7 +196,7 @@ function macOsApprovalCommand(
   return {
     command: MACOS_OSASCRIPT_COMMAND,
     args: ['-e', script, '--', message, confirmLabel, cancelLabel],
-    environment: dialogChildEnvironment('darwin', environment),
+    environment: dialogChildEnvironment('darwin', environment, traceId),
     resultMode: 'stdout-approve',
     timeoutMs,
   };
@@ -210,7 +223,11 @@ function windowsApprovalCommand(
   };
 }
 
-function dialogChildEnvironment(platform: NodeJS.Platform, environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+function dialogChildEnvironment(
+  platform: NodeJS.Platform,
+  environment: NodeJS.ProcessEnv,
+  traceId?: string,
+): NodeJS.ProcessEnv {
   const sanitized: NodeJS.ProcessEnv = {};
   for (const key of DIALOG_ENVIRONMENT_KEYS) {
     const value = environment[key];
@@ -220,9 +237,12 @@ function dialogChildEnvironment(platform: NodeJS.Platform, environment: NodeJS.P
     sanitized.SystemRoot = 'C:\\Windows';
     sanitized.WINDIR = 'C:\\Windows';
     sanitized.PATH = 'C:\\Windows\\System32;C:\\Windows';
-    return sanitized;
+  } else {
+    sanitized.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
   }
-  sanitized.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+  if (traceId !== undefined && isTraceId(traceId)) {
+    sanitized.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
+  }
   return sanitized;
 }
 

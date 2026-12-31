@@ -1,7 +1,17 @@
 import { spawn } from 'node:child_process';
 import { isAbsolute } from 'node:path';
 import type { ApprovalReplyRefusalReason } from '@unified-mpc/application';
-import { MIN_APPROVAL_OPERATOR_SECRET_LENGTH, appError, err, ok, renderApprovalSummaryFromRequest, type Result } from '@unified-mpc/domain';
+import {
+  MIN_APPROVAL_OPERATOR_SECRET_LENGTH,
+  appError,
+  createTraceSpanId,
+  err,
+  formatTraceparent,
+  isTraceId,
+  ok,
+  renderApprovalSummaryFromRequest,
+  type Result,
+} from '@unified-mpc/domain';
 import { requestNativeApprovalDialog, type NativeApprovalDialogResult } from '@unified-mpc/mcp-server';
 import { readSecretFromTerminal } from './publish-credential.js';
 import type {
@@ -113,6 +123,8 @@ export interface PendingApprovalRow {
   readonly requestId: string;
   readonly expiresAt: number;
   readonly presentation: string;
+  /** Bounded creation trace id for operator-dialog correlation (#136). */
+  readonly traceId?: string;
 }
 
 export interface DecidedApprovalRow {
@@ -158,6 +170,8 @@ export interface ApprovalDecisionConfirmationInput {
   readonly decision: 'approve' | 'deny';
   /** The stored request's plain-language explanation, as the list surface prints it. */
   readonly presentation: string;
+  /** Bounded creation trace id for native dialog correlation (#136). */
+  readonly traceId?: string;
 }
 
 export type ApprovalDecisionConfirmationDialog = (message: string) => Promise<NativeApprovalDialogResult>;
@@ -189,7 +203,11 @@ export async function confirmApprovalDecisionWithOperatingSystemDialog(
 ): Promise<Result<void>> {
   const requestDialog = options.requestDialog
     ?? ((message: string): Promise<NativeApprovalDialogResult> =>
-      requestNativeApprovalDialog(message, { confirmLabel: 'Confirm', cancelLabel: 'Cancel' }));
+      requestNativeApprovalDialog(message, {
+        confirmLabel: 'Confirm',
+        cancelLabel: 'Cancel',
+        ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
+      }));
   let result: NativeApprovalDialogResult;
   try {
     result = await requestDialog(formatApprovalDecisionDialogMessage(input));
@@ -240,11 +258,18 @@ export function formatApprovalBrokerDecisionDialogMessage(input: ApprovalBrokerD
  */
 export async function requestBrokerDecisionWithOperatingSystemDialog(
   input: ApprovalBrokerDecisionDialogInput,
-  options: { readonly requestDialog?: (message: string) => Promise<NativeApprovalDialogResult> } = {},
+  options: {
+    readonly requestDialog?: (message: string) => Promise<NativeApprovalDialogResult>;
+    readonly traceId?: string;
+  } = {},
 ): Promise<ApprovalBrokerDecisionDialogResult> {
   const requestDialog = options.requestDialog
     ?? ((message: string): Promise<NativeApprovalDialogResult> =>
-      requestNativeApprovalDialog(message, { confirmLabel: 'Confirm', cancelLabel: 'Cancel' }));
+      requestNativeApprovalDialog(message, {
+        confirmLabel: 'Confirm',
+        cancelLabel: 'Cancel',
+        ...(options.traceId === undefined ? {} : { traceId: options.traceId }),
+      }));
   const requested = input.choices.length === 1 ? input.choices[0] : undefined;
   try {
     const result = await requestDialog(formatApprovalBrokerDecisionDialogMessage(input));
@@ -309,13 +334,19 @@ export type ApprovalBrokerOperatorSecretCommandResult =
   | { readonly status: 'cancelled' }
   | { readonly status: 'unavailable' };
 
-function operatorSecretDialogEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+function operatorSecretDialogEnvironment(
+  environment: NodeJS.ProcessEnv,
+  traceId?: string,
+): NodeJS.ProcessEnv {
   const sanitized: NodeJS.ProcessEnv = {};
   for (const key of OPERATOR_SECRET_DIALOG_ENVIRONMENT_KEYS) {
     const value = environment[key];
     if (value !== undefined) sanitized[key] = value;
   }
   sanitized.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+  if (traceId !== undefined && isTraceId(traceId)) {
+    sanitized.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
+  }
   return sanitized;
 }
 
@@ -412,13 +443,14 @@ export async function requestBrokerOperatorSecretWithOperatingSystemDialog(
     readonly platform?: NodeJS.Platform;
     readonly environment?: NodeJS.ProcessEnv;
     readonly timeoutMs?: number;
+    readonly traceId?: string;
   } = {},
 ): Promise<string | null> {
   const requestSecret = options.requestSecret ?? (async (message: string): Promise<string | null> => {
     if ((options.platform ?? process.platform) !== 'linux') return null;
     const environment = options.environment ?? process.env;
     if (!environment.DISPLAY?.trim() && !environment.WAYLAND_DISPLAY?.trim()) return null;
-    const childEnvironment = operatorSecretDialogEnvironment(environment);
+    const childEnvironment = operatorSecretDialogEnvironment(environment, options.traceId);
     const runCommand = options.runCommand ?? runOperatorSecretDialogCommand;
     const timeoutMs = options.timeoutMs ?? OPERATOR_SECRET_DIALOG_TIMEOUT_MS;
     for (const request of linuxOperatorSecretDialogCommands(message)) {

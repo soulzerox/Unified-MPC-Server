@@ -2299,7 +2299,13 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
         database: getWorkspaceState().database,
         workspaceId: identity.value.repository_id,
         ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
-        run: (signal) => indexStructuralWorkspace({ repositoryRoot: root, identity: identity.value, store, signal }),
+        run: (signal) => indexStructuralWorkspace({
+          repositoryRoot: root,
+          identity: identity.value,
+          store,
+          signal,
+          ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
+        }),
       });
       if (!admitted.ok) throw new Error(admitted.error.message);
       const indexed = admitted.value;

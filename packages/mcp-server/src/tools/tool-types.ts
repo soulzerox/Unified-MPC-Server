@@ -335,6 +335,8 @@ export type CodeIndexInput = {
   readonly workspaceId: string;
   readonly path?: string;
   readonly ref?: string;
+  /** Bounded W3C trace id from the invocation, forwarded to spawned Git probes. */
+  readonly traceId?: string;
 };
 
 /** The same fields `unified-mpc code index` prints, minus the store's internal identity. */

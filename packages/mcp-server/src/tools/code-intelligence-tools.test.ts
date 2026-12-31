@@ -744,10 +744,10 @@ describe('code_index tool', () => {
     expect(controller.snapshot().activeOperations).toBe(0);
   });
 
-  it('carries the invocation trace id into its resource admission request', async () => {
+  it('carries the invocation trace id into its resource admission request and indexing port', async () => {
     const controller = new ResourceAdmissionController(DEFAULT_PROCESS_RESOURCE_ADMISSION_LIMITS);
     const acquire = vi.spyOn(controller, 'tryAcquire');
-    const { tool } = indexTool({ index: async () => ok(indexReport), controller });
+    const { tool, indexed } = indexTool({ index: async () => ok(indexReport), controller });
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const parsed = tool.parse({ workspaceId });
     if (!parsed.ok) throw new Error(parsed.error.message);
@@ -758,6 +758,7 @@ describe('code_index tool', () => {
       resourceClass: 'rag_indexing',
       traceId,
     }));
+    expect(indexed).toEqual([{ workspaceId, traceId }]);
   });
 
   it('records bounded admission trace for admitted and rejected code_index decisions', async () => {

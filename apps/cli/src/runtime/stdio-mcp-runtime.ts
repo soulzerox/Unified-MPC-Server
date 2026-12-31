@@ -2098,6 +2098,7 @@ export function createStdioMcpRuntime(
             store: new SqliteStructuralRecordStore(database),
             secretSuppressions: parseSecretSuppressionsSetting(settingsRepository.get(USER_SETTING_KEYS.secretSuppressions)),
             ...(signal === undefined ? {} : { signal }),
+            ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
           });
           if (!indexed.ok) return err(indexed.error);
           const generation = indexed.value.generation;

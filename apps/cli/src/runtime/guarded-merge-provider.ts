@@ -151,9 +151,17 @@ async function runGitHubCli(args: readonly string[]): Promise<string> {
     timeout: MERGE_API_TIMEOUT_MS,
     maxBuffer: MERGE_API_MAX_BUFFER_BYTES,
     encoding: 'utf8',
-    env: { ...process.env, GH_PROMPT_DISABLED: '1' },
+    env: githubCliEnvironment(),
   });
   return String(stdout);
+}
+
+function githubCliEnvironment(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+  }
+  return { ...env, GH_PROMPT_DISABLED: '1' };
 }
 
 function repositoryCoordinates(value: string): { owner: string; repo: string } {

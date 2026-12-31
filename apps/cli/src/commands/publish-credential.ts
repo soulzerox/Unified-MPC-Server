@@ -186,11 +186,16 @@ export async function runPublishCredentialCommand(
 /** Resolve every push URL of one remote without a shell and without contacting the network. */
 export async function resolveGitPushUrls(workspaceRoot: string, remote: string): Promise<Result<readonly string[]>> {
   try {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+    }
     const { stdout } = await execFileAsync('git', ['remote', 'get-url', '--push', '--all', remote], {
       cwd: workspaceRoot,
       timeout: 15_000,
       maxBuffer: 64 * 1024,
       shell: false,
+      env,
     });
     return ok(stdout.split('\n').map((line) => line.trim()).filter((line) => line.length > 0));
   } catch {

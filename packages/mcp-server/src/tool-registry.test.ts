@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { appError, err, ok, type ApprovalRequestRecord, type ApprovalRequestStorePort, type StoredApprovalRequest } from '@unified-mpc/domain';
-import { LocalCapabilityService, ShellCapabilityBackend } from '@unified-mpc/capabilities';
+import { CAPABILITY_TRACE_ID_METADATA_KEY, LocalCapabilityService, ShellCapabilityBackend } from '@unified-mpc/capabilities';
 import { permissionProfiles, type ApprovalExecutionResult, type PermissionProfile } from '@unified-mpc/permissions';
 import { ResourceAdmissionController } from '@unified-mpc/workspace';
 import { DEFAULT_DESTRUCTIVE_AUTO_APPROVAL_POLICY, type DestructiveAutoApprovalPolicy, type ToolAvailabilitySnapshot } from '@unified-mpc/shared';
@@ -932,6 +932,31 @@ describe('MCP tool registry', () => {
     expect(byName.get('health')?.parse({ operation: 'check_all' })).toMatchObject({ ok: true });
     expect(byName.get('wsl_exec')?.parse({ workspaceId: 'workspace-1', executable: 'node', arguments: ['--version'] })).toMatchObject({ ok: true });
     expect(byName.get('wsl_fs')?.parse({ operation: 'translate', workspaceId: 'workspace-1', direction: 'windows_to_wsl', path: 'C:\\workspace' })).toMatchObject({ ok: true });
+  });
+
+
+  it('forwards the bounded invocation trace id into dom_cdp capability metadata', async () => {
+    const calls: Array<{ tool: string; input: unknown }> = [];
+    const registry = new ToolRegistry({
+      capabilities: {
+        async execute(tool, input): Promise<ReturnType<typeof ok>> {
+          calls.push({ tool, input });
+          return ok({ ok: true });
+        },
+      },
+    }, actor);
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const response = await registry.invoke('dom_cdp', {
+      action: 'list_tabs',
+      metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: 'a'.repeat(32) },
+    }, { traceId });
+
+    expect(response.isError).not.toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      tool: 'dom_cdp',
+      input: { action: 'list_tabs', metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId } },
+    });
   });
 
   it('forces MCP command execution to return immediately and caps follow-up waits', async () => {

@@ -15,7 +15,7 @@ import {
   type ResourceAdmissionController,
   type ResourceAdmissionLease,
 } from '@unified-mpc/workspace';
-import type { McpApplicationServices, McpToolExecutionContext } from './tools/tool-types.js';
+import { traceMetadataForContext, type McpApplicationServices, type McpToolExecutionContext } from './tools/tool-types.js';
 import { recordResourceAdmissionTrace } from './trace-contribution.js';
 
 /**
@@ -40,7 +40,7 @@ export interface LspRuntimeOptions {
   readonly environment?: NodeJS.ProcessEnv;
   readonly timeoutMs?: number;
   /** Injectable for tests: creates the server process. */
-  readonly spawner?: (command: readonly string[]) => Result<ChildProcess>;
+  readonly spawner?: (command: readonly string[], traceparent?: string) => Result<ChildProcess>;
   /** Test/fixture override; production uses the actual host platform. */
   readonly platform?: NodeJS.Platform;
   /** Process-owned admission controller shared with all other expensive subsystems. */
@@ -155,7 +155,7 @@ class LspConnection {
 export class LspRuntimeService {
   private readonly environment: NodeJS.ProcessEnv;
   private readonly timeoutMs: number;
-  private readonly spawner: (command: readonly string[]) => Result<ChildProcess>;
+  private readonly spawner: (command: readonly string[], traceparent?: string) => Result<ChildProcess>;
   private readonly platform: NodeJS.Platform;
   private readonly resourceAdmissionController: ResourceAdmissionController | undefined;
   private readonly resourceAdmissionSessionId: string;
@@ -312,7 +312,7 @@ export class LspRuntimeService {
       admissionLease = admission.lease;
     }
 
-    const spawned = this.spawner(command);
+    const spawned = this.spawner(command, traceMetadataForContext(executionContext?.traceContext)?.traceparent);
     if (!spawned.ok) {
       this.releaseAdmission(admissionLease);
       return spawned;
@@ -434,9 +434,13 @@ export class LspRuntimeService {
   }
 }
 
-function defaultSpawner(command: readonly string[]): Result<ChildProcess> {
+function defaultSpawner(command: readonly string[], traceparent?: string): Result<ChildProcess> {
   try {
-    return ok(spawn(command[0]!, [...command.slice(1)], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }));
+    return ok(spawn(command[0]!, [...command.slice(1)], {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...(traceparent === undefined ? {} : { env: { ...process.env, TRACEPARENT: traceparent } }),
+    }));
   } catch {
     return err(appError('EXECUTABLE_NOT_FOUND', `Language server could not start: ${command[0]}`));
   }

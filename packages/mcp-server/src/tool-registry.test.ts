@@ -959,6 +959,30 @@ describe('MCP tool registry', () => {
     });
   });
 
+  it('forwards the bounded invocation trace id into native capability metadata', async () => {
+    const calls: Array<{ tool: string; input: unknown }> = [];
+    const registry = new ToolRegistry({
+      capabilities: {
+        async execute(tool, input): Promise<ReturnType<typeof ok>> {
+          calls.push({ tool, input });
+          return ok({ ok: true });
+        },
+      },
+    }, actor);
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const response = await registry.invoke('window', {
+      operation: 'list',
+      metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: 'a'.repeat(32) },
+    }, { traceId });
+
+    expect(response.isError).not.toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      tool: 'window',
+      input: { operation: 'list', metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId } },
+    });
+  });
+
   it('forces MCP command execution to return immediately and caps follow-up waits', async () => {
     const calls: Array<{ tool: string; input: unknown }> = [];
     const registry = new ToolRegistry({

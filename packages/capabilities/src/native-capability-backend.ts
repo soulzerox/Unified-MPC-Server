@@ -12,7 +12,7 @@ import {
 import type { CapabilityBackend } from './local-capability-service.js';
 import { prohibitedTypedTextReason } from './agent-command-policy.js';
 import { NativeHostProcessBridge } from './native-host-protocol.js';
-import { readCapabilityActiveWorkspaceRoot } from './task-ownership.js';
+import { readCapabilityActiveWorkspaceRoot, readCapabilityTraceId } from './task-ownership.js';
 import { isNativeCapabilityAction } from './native-capability-contract.js';
 
 export type PortableNativeCapabilityName = 'accessibility' | 'input_event' | 'vision' | 'window' | 'audio' | 'screen_record' | 'office';
@@ -46,12 +46,13 @@ export class NativeCapabilityBackend implements CapabilityBackend {
     if (signal?.aborted === true) return err(appError('PROCESS_TIMEOUT', `${this.capability} operation was cancelled`, true));
     const bridge = this.options.bridge;
     if (bridge === undefined) return ok(this.unavailable('native_host_missing'));
+    const traceId = readCapabilityTraceId(input);
     const operation = readAction(input);
     if (!isNativeCapabilityAction(this.capability, operation)) {
       return err(appError('INVALID_INPUT', `${this.capability} action is not supported`));
     }
     if (operation === 'status') {
-      const health = await bridge.execute('health', {}, signal, authorization);
+      const health = await bridge.execute('health', {}, signal, authorization, traceId);
       if (!health.ok) return health;
       const host = isRecord(health.value) ? health.value : {};
       const capabilityStatuses = isRecord(host.capabilities) ? host.capabilities : undefined;
@@ -90,7 +91,7 @@ export class NativeCapabilityBackend implements CapabilityBackend {
         if (denial !== undefined) return err(appError('PERMISSION_DENIED', denial));
       }
     }
-    const result = await bridge.execute(this.capability, input, signal, authorization);
+    const result = await bridge.execute(this.capability, input, signal, authorization, traceId);
     if (!result.ok) return result;
     if (isRecord(result.value)) return ok({ ...result.value, backend: `${this.options.platform}-native-host`, available: result.value.available !== false });
     return ok({ backend: `${this.options.platform}-native-host`, available: true, value: result.value });

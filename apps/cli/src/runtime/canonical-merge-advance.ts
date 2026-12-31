@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
-import { createTraceSpanId, formatTraceparent, isTraceId, type RepositoryMergePolicy } from '@unified-mpc/domain';
+import { type RepositoryMergePolicy } from '@unified-mpc/domain';
 import {
   advanceRevisionFromGit,
   CanonicalManifestStore,
@@ -12,7 +12,7 @@ import {
   type GitRevisionAdvanceResult,
 } from '@unified-mpc/workspace';
 
-import { createCanonicalGitSource } from './canonical-git-source.js';
+import { createCanonicalGitSource, gitSpawnEnvironment } from './canonical-git-source.js';
 import { githubRepositoryFromRemote } from './github-remote.js';
 
 const execFileAsync = promisify(execFile);
@@ -104,17 +104,6 @@ export function canonicalAdvanceOutcome(
       ? { status: 'registered' }
       : { status: 'refused', reason: result.artifacts.reason },
   };
-}
-
-function gitSpawnEnvironment(traceId: string | undefined): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
-  }
-  if (isTraceId(traceId)) {
-    env.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
-  }
-  return env;
 }
 
 async function fetchBranch(checkoutPath: string, branch: string, traceId?: string): Promise<void> {

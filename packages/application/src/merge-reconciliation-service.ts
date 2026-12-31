@@ -64,6 +64,7 @@ export type MergeReconciliationResult =
 export interface MergeObservationRequest {
   readonly repository: string;
   readonly pullRequest: number;
+  readonly traceId?: string;
 }
 
 export interface MergeObservationReader {
@@ -76,6 +77,7 @@ export interface ObservedMergeReconciliationRequest {
   readonly pullRequest: number;
   readonly expectedMergeMethod: MergeMethod;
   readonly receiptRef?: string;
+  readonly traceId?: string;
 }
 
 export type ObservedMergeReconciliationResult = MergeReconciliationResult | {
@@ -96,6 +98,7 @@ export class ObservedMergeReconciliationService {
       observation = await this.observer.observe({
         repository: request.repository,
         pullRequest: request.pullRequest,
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
       });
     } catch {
       return {
@@ -127,6 +130,7 @@ export class AutomaticMergeReconciliationService {
       observation = await this.observer.observe({
         repository: request.repository,
         pullRequest: request.pullRequest,
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
       });
     } catch {
       return { status: 'inspect_required', reason: 'merge_observation_error' };

@@ -1,13 +1,19 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { MergeMethod, MergeObservation } from '@unified-mpc/domain';
+import {
+  createTraceSpanId,
+  formatTraceparent,
+  isTraceId,
+  type MergeMethod,
+  type MergeObservation,
+} from '@unified-mpc/domain';
 import type { MergeObservationReader, MergeObservationRequest } from '@unified-mpc/application';
 
 const execFileAsync = promisify(execFile);
 const SHA_PATTERN = /^[0-9a-f]{40,64}$/i;
 
 export interface GitHubApiReader {
-  get(path: string, options?: { readonly maxBufferBytes?: number }): Promise<unknown>;
+  get(path: string, options?: { readonly maxBufferBytes?: number; readonly traceId?: string }): Promise<unknown>;
 }
 
 export function createGitHubMergeObservationPort(
@@ -15,10 +21,10 @@ export function createGitHubMergeObservationPort(
 ): MergeObservationReader {
   return {
     async observe(request: MergeObservationRequest): Promise<MergeObservation> {
+      const traceId = isTraceId(request.traceId) ? request.traceId : undefined;
       const { owner, repo } = repositoryCoordinates(request.repository);
-      const pull = requiredRecord(await github.get(
-        `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${request.pullRequest}`,
-      ), 'pull request');
+      const pullPath = `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${request.pullRequest}`;
+      const pull = requiredRecord(await githubApiRead(github, pullPath, traceId), 'pull request');
 
       if (pull.number !== request.pullRequest) {
         throw new Error('GitHub pull request identity mismatch');
@@ -57,9 +63,8 @@ export function createGitHubMergeObservationPort(
       const mergeSha = optionalSha(pull.merge_commit_sha, 'merge commit SHA');
       let mergeMethod: MergeMethod | undefined;
       if (mergeSha !== undefined) {
-        const commit = requiredRecord(await github.get(
-          `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${mergeSha}`,
-        ), 'merge commit');
+        const commitPath = `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${mergeSha}`;
+        const commit = requiredRecord(await githubApiRead(github, commitPath, traceId), 'merge commit');
         if (commit.sha !== mergeSha) {
           throw new Error('GitHub merge commit identity mismatch');
         }
@@ -94,11 +99,16 @@ export function createGitHubMergeObservationPort(
   };
 }
 
-function traceFreeEnvironment(): NodeJS.ProcessEnv {
+function githubApiRead(github: GitHubApiReader, apiPath: string, traceId: string | undefined): Promise<unknown> {
+  return traceId === undefined ? github.get(apiPath) : github.get(apiPath, { traceId });
+}
+
+function githubApiEnvironment(traceId: string | undefined): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of Object.keys(env)) {
     if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
   }
+  if (isTraceId(traceId)) env.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
   return env;
 }
 
@@ -109,7 +119,7 @@ export function createGitHubApiReader(): GitHubApiReader {
         timeout: 30_000,
         maxBuffer: options?.maxBufferBytes ?? 2 * 1024 * 1024,
         encoding: 'utf8',
-        env: traceFreeEnvironment(),
+        env: githubApiEnvironment(options?.traceId),
       });
       return JSON.parse(stdout);
     },

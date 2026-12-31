@@ -170,6 +170,21 @@ describe('createGitHubMergeObservationPort', () => {
     await expect(observer.observe({ repository: REPOSITORY, pullRequest: 281 }))
       .rejects.toThrow('repository identity mismatch');
   });
+
+  it('forwards the caller trace id to GitHub API reads (#136)', async () => {
+    const traceId = '4'.repeat(32);
+    const get = vi.fn(async (path: string, _options?: { readonly traceId?: string }): Promise<unknown> => {
+      if (path.endsWith('/pulls/281')) {
+        return pull({ merged: false, merged_at: null, merge_commit_sha: null });
+      }
+      throw new Error(`unexpected path ${path}`);
+    });
+    const observer = createGitHubMergeObservationPort({ get });
+
+    await expect(observer.observe({ repository: REPOSITORY, pullRequest: 281, traceId }))
+      .resolves.toMatchObject({ merged: false });
+    expect(get).toHaveBeenCalledWith('repos/soulzerox/Unified-MPC-Server/pulls/281', { traceId });
+  });
 });
 
 describe('createGitHubApiReader', () => {
@@ -195,6 +210,15 @@ describe('createGitHubApiReader', () => {
       await expect(createGitHubApiReader().get('repos/example/repo/pulls/1')).resolves.toEqual({ ok: true });
       const captured = await readFile(capture, 'utf8');
       expect(captured).not.toMatch(/traceparent=/i);
+
+      const traceId = '4'.repeat(32);
+      await expect(createGitHubApiReader().get('repos/example/repo/pulls/1', { traceId })).resolves.toEqual({ ok: true });
+      expect(await readFile(capture, 'utf8'))
+        .toMatch(new RegExp(`^TRACEPARENT=00-${traceId}-[0-9a-f]{16}-01$`, 'm'));
+
+      await expect(createGitHubApiReader().get('repos/example/repo/pulls/1', { traceId: 'not-a-trace-id' }))
+        .resolves.toEqual({ ok: true });
+      expect(await readFile(capture, 'utf8')).not.toMatch(/traceparent=/i);
     } finally {
       if (previousPath === undefined) delete process.env.PATH;
       else process.env.PATH = previousPath;

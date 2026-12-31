@@ -1,4 +1,4 @@
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { appError, err, isTraceId, ok, type Result } from '@unified-mpc/domain';
 import type {
   GuardedMergeAuthoritativeSubject,
   GuardedMergeSubjectSource,
@@ -30,12 +30,16 @@ export async function observeOpenPullRequest(
   github: GitHubApiReader,
   repository: string,
   pullRequest: number,
+  traceId?: string,
 ): Promise<Result<OpenPullRequestSubject>> {
   try {
     const { owner, repo } = repositoryCoordinates(repository);
-    const raw = requiredRecord(await github.get(
-      `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${pullRequest}`,
-    ), 'pull request');
+    const apiPath = `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${pullRequest}`;
+    const boundedTraceId = isTraceId(traceId) ? traceId : undefined;
+    const raw = requiredRecord(
+      boundedTraceId === undefined ? await github.get(apiPath) : await github.get(apiPath, { traceId: boundedTraceId }),
+      'pull request',
+    );
     if (raw.number !== pullRequest) return err(appError('CONFLICT', 'GitHub pull request identity mismatch'));
     if (raw.state !== 'open' || raw.merged === true) {
       return err(appError('CONFLICT', 'Pull request evidence and merges require an open unmerged pull request'));
@@ -68,7 +72,7 @@ export function createAuthoritativeMergeSubjectSource(
 ): GuardedMergeSubjectSource {
   return {
     async read(request): Promise<GuardedMergeAuthoritativeSubject> {
-      const observed = await observeOpenPullRequest(github, request.repository, request.pullRequest);
+      const observed = await observeOpenPullRequest(github, request.repository, request.pullRequest, request.traceId);
       if (!observed.ok) throw new Error(observed.error.message);
       return {
         headSha: observed.value.headSha,

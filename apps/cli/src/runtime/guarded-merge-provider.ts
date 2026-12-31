@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { createTraceSpanId, formatTraceparent, isTraceId } from '@unified-mpc/domain';
 import type { GuardedMergeDispatchPort } from '@unified-mpc/application';
 import type { ExtensionsService } from '@unified-mpc/extensions';
 
@@ -22,6 +23,7 @@ export interface GitHubMergeInvocation {
   readonly pullRequest: number;
   readonly headSha: string;
   readonly method: 'merge' | 'squash' | 'rebase';
+  readonly traceId?: string;
 }
 
 export interface GitHubMergeApi {
@@ -29,7 +31,7 @@ export interface GitHubMergeApi {
 }
 
 /** Runs one authenticated GitHub CLI call and returns stdout. */
-export type GitHubCliRunner = (args: readonly string[]) => Promise<string>;
+export type GitHubCliRunner = (args: readonly string[], traceId?: string) => Promise<string>;
 
 /**
  * First-party merge executor backed by the GitHub REST API through the
@@ -45,20 +47,22 @@ export function createGitHubMergeApi(run: GitHubCliRunner = runGitHubCli): GitHu
       const headSha = requiredHeadSha(request.headSha);
       const method = requiredMergeMethod(request.method);
 
+      const args = [
+        'api',
+        '--method',
+        'PUT',
+        '-H',
+        'Accept: application/vnd.github+json',
+        `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${pullNumber}/merge`,
+        '-f',
+        `merge_method=${method}`,
+        '-f',
+        `sha=${headSha}`,
+      ];
+      const traceId = isTraceId(request.traceId) ? request.traceId : undefined;
       let stdout: string;
       try {
-        stdout = await run([
-          'api',
-          '--method',
-          'PUT',
-          '-H',
-          'Accept: application/vnd.github+json',
-          `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${pullNumber}/merge`,
-          '-f',
-          `merge_method=${method}`,
-          '-f',
-          `sha=${headSha}`,
-        ]);
+        stdout = traceId === undefined ? await run(args) : await run(args, traceId);
       } catch (error: unknown) {
         throw new Error(`GitHub merge API call failed: ${failureDetail(error)}`);
       }
@@ -97,6 +101,7 @@ export function createBuiltinGuardedMergeDispatchPort(
         pullRequest: request.subject.pullRequest,
         headSha: request.subject.headSha,
         method: request.mergeMethod,
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
       });
     },
   };
@@ -146,21 +151,22 @@ export function createGuardedMergeDispatchPort(
   };
 }
 
-async function runGitHubCli(args: readonly string[]): Promise<string> {
+async function runGitHubCli(args: readonly string[], traceId?: string): Promise<string> {
   const { stdout } = await execFileAsync('gh', [...args], {
     timeout: MERGE_API_TIMEOUT_MS,
     maxBuffer: MERGE_API_MAX_BUFFER_BYTES,
     encoding: 'utf8',
-    env: githubCliEnvironment(),
+    env: githubCliEnvironment(traceId),
   });
   return String(stdout);
 }
 
-function githubCliEnvironment(): NodeJS.ProcessEnv {
+function githubCliEnvironment(traceId: string | undefined): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of Object.keys(env)) {
     if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
   }
+  if (isTraceId(traceId)) env.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
   return { ...env, GH_PROMPT_DISABLED: '1' };
 }
 

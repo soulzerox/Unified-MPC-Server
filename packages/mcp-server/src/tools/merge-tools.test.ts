@@ -364,6 +364,38 @@ describe('mergeTools', () => {
     expect(result).toMatchObject({ ok: true, value: { status: 'dispatched', receiptRef: 'receipt-278' } });
   });
 
+  it('forwards the bounded invocation trace id to guarded merge dispatch (#136)', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const dispatch = vi.fn(async () => ({
+      status: 'dispatched' as const,
+      receiptRef: 'receipt-278',
+      subject: {
+        repository: policy.repository,
+        pullRequest: 278,
+        headSha: '1'.repeat(40),
+        baseBranch: 'main',
+        baseSha: '2'.repeat(40),
+      },
+    }));
+    const tool = mergeTools(context({
+      mergePolicy: { async getByRepository(): Promise<RepositoryMergePolicy> { return policy; } },
+      guardedMerge: { dispatch },
+    } as unknown as McpToolContext['services'])).find((candidate) => candidate.name === 'guarded_pr_merge');
+    if (tool === undefined) throw new Error('missing guarded_pr_merge');
+
+    const result = await tool.execute({
+      repository: policy.repository,
+      pullRequest: 278,
+      headSha: '1'.repeat(40),
+      baseBranch: 'main',
+      baseSha: '2'.repeat(40),
+      receiptRef: 'receipt-278',
+    }, new AbortController().signal, undefined, undefined, { traceContext: { traceId } });
+
+    expect(result).toMatchObject({ ok: true, value: { status: 'dispatched', receiptRef: 'receipt-278' } });
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ traceId }));
+  });
+
   it('reconciles provider-observed merge state with the host-owned policy and defaults to merge method', async () => {
     const reconcile = vi.fn(async () => ({
       status: 'policy_breach' as const,
@@ -395,6 +427,29 @@ describe('mergeTools', () => {
         record: { decision: { reason: 'verification_receipt_missing' } },
       },
     });
+  });
+
+  it('forwards the bounded invocation trace id to merge reconciliation (#136)', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const reconcile = vi.fn(async () => ({
+      status: 'policy_breach' as const,
+      record: {
+        decision: { status: 'POLICY_BREACH' as const, reason: 'verification_receipt_missing' as const },
+      },
+    }));
+    const tool = mergeTools(context({
+      mergePolicy: { async getByRepository(): Promise<RepositoryMergePolicy> { return policy; } },
+      mergeReconciliation: { reconcile },
+    } as unknown as McpToolContext['services'])).find((candidate) => candidate.name === 'merge_reconcile');
+    if (tool === undefined) throw new Error('missing merge_reconcile');
+
+    const result = await tool.execute({
+      repository: policy.repository,
+      pullRequest: 281,
+    }, new AbortController().signal, undefined, undefined, { traceContext: { traceId } });
+
+    expect(result).toMatchObject({ ok: true, value: { status: 'policy_breach' } });
+    expect(reconcile).toHaveBeenCalledWith(expect.objectContaining({ traceId }));
   });
 
   it('reconciles against the method the policy declares when the caller omits it', async () => {

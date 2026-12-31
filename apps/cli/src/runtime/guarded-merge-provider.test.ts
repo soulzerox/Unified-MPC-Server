@@ -158,6 +158,16 @@ describe('built-in GitHub merge provider', () => {
     ]);
   });
 
+  it('forwards the caller trace id to the GitHub CLI runner (#136)', async () => {
+    const traceId = '4'.repeat(32);
+    const run = vi.fn(async () => JSON.stringify({ merged: true }));
+    const api = createGitHubMergeApi(run);
+
+    await expect(api.merge({ ...invocation, traceId })).resolves.toBeUndefined();
+
+    expect(run).toHaveBeenCalledWith(expect.any(Array), traceId);
+  });
+
   it('fails closed when GitHub answers with merged:false', async () => {
     const api = createGitHubMergeApi(async () => JSON.stringify({
       merged: false,
@@ -232,6 +242,14 @@ describe('built-in GitHub merge provider', () => {
       const captured = await readFile(capture, 'utf8');
       expect(captured).not.toMatch(/traceparent=/i);
       expect(captured).toContain('GH_PROMPT_DISABLED=1');
+
+      const traceId = '4'.repeat(32);
+      await expect(createGitHubMergeApi().merge({ ...invocation, traceId })).resolves.toBeUndefined();
+      expect(await readFile(capture, 'utf8'))
+        .toMatch(new RegExp(`^TRACEPARENT=00-${traceId}-[0-9a-f]{16}-01$`, 'm'));
+
+      await expect(createGitHubMergeApi().merge({ ...invocation, traceId: 'not-a-trace-id' })).resolves.toBeUndefined();
+      expect(await readFile(capture, 'utf8')).not.toMatch(/traceparent=/i);
     } finally {
       if (previousPath === undefined) delete process.env.PATH;
       else process.env.PATH = previousPath;
@@ -272,6 +290,23 @@ describe('built-in guarded merge dispatch port', () => {
       pullRequest: subject.pullRequest,
       headSha: subject.headSha,
       method: 'squash',
+    });
+  });
+
+  it('forwards the caller trace id into the merge invocation (#136)', async () => {
+    const traceId = '4'.repeat(32);
+    const merge = vi.fn(async () => undefined);
+    const port = createBuiltinGuardedMergeDispatchPort({ merge });
+
+    await expect(port.dispatchMerge({ receiptRef: 'receipt-278', subject, mergeMethod: 'merge', traceId }))
+      .resolves.toBeUndefined();
+
+    expect(merge).toHaveBeenCalledWith({
+      repository: subject.repository,
+      pullRequest: subject.pullRequest,
+      headSha: subject.headSha,
+      method: 'merge',
+      traceId,
     });
   });
 });

@@ -35,6 +35,7 @@ export interface GuardedMergeSubjectSource {
   read(request: {
     readonly repository: string;
     readonly pullRequest: number;
+    readonly traceId?: string;
   }): Promise<GuardedMergeAuthoritativeSubject>;
 }
 
@@ -42,6 +43,7 @@ export interface GuardedMergeDispatchRequest {
   readonly receiptRef: string;
   readonly subject: MergeEvidenceSubject;
   readonly mergeMethod: MergeMethod;
+  readonly traceId?: string;
 }
 
 export interface GuardedMergeDispatchPort {
@@ -52,6 +54,7 @@ export interface GuardedMergeRequest {
   readonly policy: RepositoryMergePolicy;
   readonly subject: MergeEvidenceSubject;
   readonly receiptRef: string;
+  readonly traceId?: string;
 }
 
 export type GuardedMergeInspectReason =
@@ -106,6 +109,7 @@ export class GuardedMergeService {
       authoritative = await this.subjectSource.read({
         repository: request.subject.repository,
         pullRequest: request.subject.pullRequest,
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
       });
     } catch {
       return {
@@ -168,6 +172,7 @@ export class GuardedMergeService {
         receiptRef,
         subject: authorized,
         mergeMethod: request.policy.mergeMethod ?? 'merge',
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
       });
     } catch (error: unknown) {
       const detail = dispatchFailureDetail(error);

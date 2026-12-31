@@ -77,6 +77,14 @@ describe('observeOpenPullRequest', () => {
     const result = await observeOpenPullRequest(githubFor({ ...pullRequest(), number: 99 }), REPOSITORY, 17);
     expect(result.ok).toBe(false);
   });
+
+  it('forwards the caller trace id to the GitHub pull request read (#136)', async () => {
+    const traceId = '4'.repeat(32);
+    const github = githubFor(pullRequest());
+
+    await expect(observeOpenPullRequest(github, REPOSITORY, 17, traceId)).resolves.toMatchObject({ ok: true });
+    expect(github.get).toHaveBeenCalledWith('repos/soulzerox/Unified-MPC-Server/pulls/17', { traceId });
+  });
 });
 
 describe('createAuthoritativeMergeSubjectSource', () => {
@@ -92,5 +100,15 @@ describe('createAuthoritativeMergeSubjectSource', () => {
   it('throws when the subject cannot be confirmed, so the merge fails closed', async () => {
     const source = createAuthoritativeMergeSubjectSource(githubFor(pullRequest({ state: 'closed' })));
     await expect(source.read({ repository: REPOSITORY, pullRequest: 17 })).rejects.toThrow();
+  });
+
+  it('forwards the subject-read trace id to the GitHub API (#136)', async () => {
+    const traceId = '4'.repeat(32);
+    const github = githubFor(pullRequest());
+    const source = createAuthoritativeMergeSubjectSource(github);
+
+    await expect(source.read({ repository: REPOSITORY, pullRequest: 17, traceId }))
+      .resolves.toMatchObject({ headSha: HEAD });
+    expect(github.get).toHaveBeenCalledWith('repos/soulzerox/Unified-MPC-Server/pulls/17', { traceId });
   });
 });

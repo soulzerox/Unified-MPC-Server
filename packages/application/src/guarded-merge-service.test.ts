@@ -216,6 +216,31 @@ describe('GuardedMergeService', () => {
     expect(calls).toEqual([{ receiptRef: RECEIPT_REF, subject, mergeMethod: 'squash' }]);
   });
 
+  it('forwards the caller trace id to subject confirmation and merge dispatch (#136)', async () => {
+    const traceId = '4'.repeat(32);
+    const calls: GuardedMergeDispatchRequest[] = [];
+    const reads: Array<{ readonly repository: string; readonly pullRequest: number; readonly traceId?: string }> = [];
+    const service = new GuardedMergeService(
+      reader({ receiptRef: RECEIPT_REF, receipt: receipt() }),
+      dispatchPort(calls),
+      {
+        async read(request): Promise<GuardedMergeAuthoritativeSubject> {
+          reads.push(request);
+          return { headSha: HEAD, baseBranch: 'main', baseSha: BASE };
+        },
+      },
+    );
+
+    await expect(service.dispatch({ policy, subject, receiptRef: RECEIPT_REF, traceId }))
+      .resolves.toMatchObject({ status: 'dispatched' });
+    expect(reads).toEqual([{
+      repository: subject.repository,
+      pullRequest: subject.pullRequest,
+      traceId,
+    }]);
+    expect(calls).toEqual([{ receiptRef: RECEIPT_REF, subject, mergeMethod: 'merge', traceId }]);
+  });
+
   it('fails closed when receipt storage cannot be inspected', async () => {
     const calls: GuardedMergeDispatchRequest[] = [];
     const failingReader: GuardedMergeReceiptReader = {

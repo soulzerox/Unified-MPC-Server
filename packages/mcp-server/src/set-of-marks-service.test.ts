@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { appError, err, ok, type Result } from '@unified-mpc/domain';
-import type { CapabilityService, CapabilityToolName } from '@unified-mpc/capabilities';
+import { CAPABILITY_TRACE_ID_METADATA_KEY, type CapabilityService, type CapabilityToolName } from '@unified-mpc/capabilities';
 import { SetOfMarksObservationStore, SetOfMarksService } from './set-of-marks-service.js';
 
 const image = {
@@ -46,6 +46,47 @@ describe('SetOfMarksService', () => {
     } });
     expect(calls.map((call) => call.tool)).toEqual(['accessibility', 'vision', 'vision']);
     expect(calls[2]?.input).toMatchObject({ action: 'annotate', marks: [{ mark_id: 'm1', bounds: { x: 20, y: 30, width: 100, height: 40 } }] });
+  });
+
+  it('forwards a bounded trace id into captured and acted capability calls and drops malformed metadata', async () => {
+    const calls: Array<{ tool: CapabilityToolName; input: unknown }> = [];
+    const capabilities: CapabilityService = {
+      execute: async (tool, input): Promise<Result<unknown>> => {
+        calls.push({ tool, input });
+        if (tool === 'accessibility' && isRecord(input) && input.action === 'observe') {
+          return ok({ elements: [{ element: { name: 'Save', automation_id: 'save', enabled: true, offscreen: false, bounds: { x: 20, y: 30, width: 100, height: 40 } } }] });
+        }
+        if (tool === 'accessibility' && isRecord(input) && input.action === 'find_element') return ok({ element: { name: 'Save', automation_id: 'save' } });
+        if (tool === 'accessibility' && isRecord(input) && input.action === 'click') return ok({ clicked: true });
+        if (tool === 'vision' && isRecord(input) && input.action === 'annotate') return ok({ ...image, annotated: true });
+        return ok(image);
+      },
+    };
+    const service = new SetOfMarksService(capabilities);
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const captured = await service.capture({
+      workspaceId: 'ws-1',
+      capture: 'display',
+      metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId },
+    });
+    if (!captured.ok || !isRecord(captured.value)) throw new Error('capture failed');
+    await expect(service.act({
+      workspaceId: 'ws-1',
+      observationId: captured.value.observationId,
+      markId: 'm1',
+      observationHash: captured.value.observationHash,
+      action: 'click',
+      userConfirmed: true,
+      metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId },
+    })).resolves.toMatchObject({ ok: true, value: { clicked: true } });
+    await expect(service.capture({
+      workspaceId: 'ws-1',
+      capture: 'display',
+      metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: 'malformed' },
+    })).resolves.toMatchObject({ ok: true });
+
+    expect(calls.slice(0, 5).every((call) => isRecord(call.input) && isRecord(call.input.metadata) && call.input.metadata[CAPABILITY_TRACE_ID_METADATA_KEY] === traceId)).toBe(true);
+    expect(calls.slice(5).every((call) => !isRecord(call.input) || !isRecord(call.input.metadata) || call.input.metadata[CAPABILITY_TRACE_ID_METADATA_KEY] === undefined)).toBe(true);
   });
 
   it('revalidates a mark and rejects unknown, stale, expired, or cross-workspace actions', async () => {

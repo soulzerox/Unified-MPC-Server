@@ -287,6 +287,47 @@ describe('GoalWorkspaceService', () => {
     }
   });
 
+  it('forwards the bounded trace id to canonical admission when creating a Goal Workspace (#136)', async () => {
+    const parentRoot = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-goal-admission-trace-'));
+    const repository = new MemoryWorkspaceRepository();
+    repository.workspaces.push({
+      id: 'project-1', displayName: 'Project', rootPath: parentRoot, realRootPath: parentRoot, createdAt: '2026-09-23T00:00:00.000Z', lifecycleKind: 'project',
+    });
+    const git = new FakeGitPort();
+    git.runResults = [
+      { exitCode: 0, stdout: `${git.refreshedBaseSha}\n`, stderr: '' },
+      { exitCode: 0, stdout: '', stderr: '' },
+    ];
+    const pinned: Array<{ goalWorkspaceId: string; commitSha: string; worktreePath: string; baseBranch: string; traceId?: string }> = [];
+    const admission: GoalCanonicalAdmissionPort = {
+      pinBaseAtCommit: async (input) => {
+        pinned.push(input);
+        return { status: 'pinned', baseManifestId: 'manifest-trace' };
+      },
+      releaseBase: async (): Promise<void> => undefined,
+    };
+    const traceId = '4'.repeat(32);
+
+    try {
+      await mkdir(path.join(parentRoot, '.unified-mpc', 'worktrees', 'goal-trace'), { recursive: true });
+      const result = await new GoalWorkspaceService(repository, git, { canonicalAdmission: admission }).create({
+        goalId: 'goal-trace', parentWorkspaceId: 'project-1', branchName: 'codex/goal-trace', traceId,
+      });
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error(result.error.message);
+      expect(pinned).toEqual([{
+        goalWorkspaceId: result.value.workspace.id,
+        commitSha: git.refreshedBaseSha,
+        worktreePath: path.join(parentRoot, '.unified-mpc', 'worktrees', 'goal-trace'),
+        baseBranch: 'main',
+        traceId,
+      }]);
+    } finally {
+      await rm(parentRoot, { recursive: true, force: true });
+    }
+  });
+
   it('fetches and pins the repository base branch instead of main', async () => {
     const parentRoot = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-goal-trunk-'));
     const repository = new MemoryWorkspaceRepository();
@@ -871,6 +912,34 @@ describe('GoalWorkspaceService', () => {
       baseBranch: 'main',
     }]);
     expect(harness.receipts.map((receipt) => receipt.status)).toEqual(['started', 'completed']);
+  });
+
+  it('forwards the bounded trace id to the canonical re-pin after a guarded rebase (#136)', async () => {
+    const pinned: Array<{ goalWorkspaceId: string; commitSha: string; worktreePath: string; baseBranch: string; traceId?: string }> = [];
+    const harness = guardedRebaseHarness({
+      canonicalAdmission: {
+        pinBaseAtCommit: async (input) => {
+          pinned.push(input);
+          return { status: 'pinned', baseManifestId: 'manifest-new-base' };
+        },
+        releaseBase: async (): Promise<void> => undefined,
+      },
+    });
+    const traceId = '5'.repeat(32);
+    const result = await harness.service.rebaseStaleBase({
+      goalId: 'goal-1', expectedAdmissionGeneration: 4,
+      lease: { leaseId: harness.lease.leaseId, generation: harness.lease.generation },
+      traceId,
+    });
+
+    expect(result).toMatchObject({ ok: true, value: { status: 'REBASED' } });
+    expect(pinned).toEqual([{
+      goalWorkspaceId: 'goal-workspace-1',
+      commitSha: harness.newBase,
+      worktreePath: '/goal',
+      baseBranch: 'main',
+      traceId,
+    }]);
   });
 
   it('keeps a completed rebase when the canonical re-pin is skipped or fails', async () => {

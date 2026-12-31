@@ -9,8 +9,8 @@ import {
   type GoalCanonicalAdmissionOutcome,
   type ListGoalsResult,
 } from '@unified-mpc/application';
-import { ok } from '@unified-mpc/domain';
-import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { ok, parseTraceparent } from '@unified-mpc/domain';
+import { defineTool, missingService, traceMetadataForContext, type McpToolContext, type McpToolDefinition, type McpToolExecutionContext } from './tool-types.js';
 
 const goalKey = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
 const goalId = z.string().min(1).max(128);
@@ -152,6 +152,11 @@ const reconcileGoalWorktreesSchema = z.object({
 
 export const GOAL_TOOL_NAMES = ['run_goal', 'get_goal', 'checkpoint_goal', 'finish_goal', 'cancel_goal', 'reconcile_goals', 'reconcile_goal_worktrees', 'list_goals'] as const;
 
+function traceIdForContext(executionContext?: McpToolExecutionContext): string | undefined {
+  const trace = traceMetadataForContext(executionContext?.traceContext);
+  return trace === undefined ? undefined : parseTraceparent(trace.traceparent)?.traceId;
+}
+
 export function goalTools(context: McpToolContext): McpToolDefinition[] {
   return [
     defineTool({
@@ -160,16 +165,18 @@ export function goalTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: runGoalSchema,
-      handler: async (input) => {
+      handler: async (input, _signal, _authorization, _budget, executionContext) => {
         const goals = context.services.goals;
         if (goals === undefined) return missingService();
         let runWorkspaceId = input.workspaceId;
         let canonicalAdmission: GoalCanonicalAdmissionOutcome | undefined;
         const goalRunWorkspace = context.services.goalRunWorkspace;
+        const traceId = traceIdForContext(executionContext);
         if (goalRunWorkspace !== undefined) {
           const resolved = await goalRunWorkspace.resolveRunWorkspace(context.actor, {
             workspaceId: input.workspaceId,
             goalKey: input.goalKey,
+            ...(traceId === undefined ? {} : { traceId }),
           });
           if (!resolved.ok) return resolved;
           runWorkspaceId = resolved.value.workspaceId;
@@ -327,15 +334,17 @@ export function goalTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: true },
       inputSchema: rebaseGoalWorkspaceSchema,
-      handler: async (input) => {
+      handler: async (input, _signal, _authorization, _budget, executionContext) => {
         const workspace = context.services.goalRunWorkspace;
         if (workspace === undefined) return missingService();
+        const traceId = traceIdForContext(executionContext);
         const rebased = await workspace.rebaseRunWorkspace(context.actor, {
           workspaceId: input.workspaceId,
           goalId: input.goalId,
           leaseToken: input.leaseToken,
           leaseGeneration: input.leaseGeneration,
           expectedAdmissionGeneration: input.expectedAdmissionGeneration,
+          ...(traceId === undefined ? {} : { traceId }),
         });
         if (!rebased.ok) return rebased;
         return ok({

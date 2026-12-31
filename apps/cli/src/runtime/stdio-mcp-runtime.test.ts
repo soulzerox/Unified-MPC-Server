@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
@@ -14,13 +14,24 @@ import {
 } from '@unified-mpc/storage';
 import { permissionProfiles } from '@unified-mpc/permissions';
 import { CAPABILITY_TASK_OWNER_METADATA_KEY } from '@unified-mpc/capabilities';
-import { DEFAULT_EXTENSIONS_SETTINGS, EXTENSIONS_SETTINGS_KEY, EXTENSIONS_SETTINGS_SCHEMA_VERSION, IdeSyncService, POLICY_BLOCK_END, POLICY_BLOCK_START } from '@unified-mpc/extensions';
+import {
+  DEFAULT_EXTENSIONS_SETTINGS,
+  EXTENSIONS_SETTINGS_KEY,
+  EXTENSIONS_SETTINGS_SCHEMA_VERSION,
+  IdeSyncService,
+  POLICY_BLOCK_END,
+  POLICY_BLOCK_START,
+  type McpClientFactory,
+  type McpClientSession,
+} from '@unified-mpc/extensions';
 import { USER_SETTING_KEYS, serializeToolAvailabilitySnapshot } from '@unified-mpc/shared';
 import { appError, canonicalManifestId, err, ok, type ResultBudget } from '@unified-mpc/domain';
 import {
+  THAI_RAG_CONTRACT_FINGERPRINT,
   THAI_RAG_DEPLOYMENT_EMBEDDING_PROFILE,
   type ThaiRagProviderDriver,
 } from '@unified-mpc/thai-rag';
+import { NativeThaiRagProviderDriver } from './native-thai-rag-provider.js';
 import { createStdioMcpRuntime, thaiRagProviderLaunchEnv } from './stdio-mcp-runtime.js';
 import { sharedActivityLeaseDirectoryPath, ToolRegistry } from '@unified-mpc/mcp-server';
 import {
@@ -322,6 +333,26 @@ describe('stdio MCP runtime', () => {
         baseManifestId: fixture.manifestId,
       });
     } finally {
+      await fixture.runtime.close();
+      fixture.db.close();
+    }
+  });
+
+  it('forwards a bounded Goal admission trace into base and repository Git resolution (#136)', async () => {
+    const fixture = await canonicalGoalFixture('canonical-pin-trace-project');
+    const capture = await installFakeGitTraceCapture();
+    try {
+      const traceId = '9'.repeat(32);
+      capture.setAmbient(`00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`);
+      const result = await fixture.runtime.services.goalRunWorkspace?.resolveRunWorkspace(fixture.runtime.actor, {
+        workspaceId: fixture.projectId, goalKey: 'canonical-pin-trace', traceId,
+      });
+      expect(result?.ok).toBe(true);
+      const expected = new RegExp(`^UPPER=00-${traceId}-[0-9a-f]{16}-01$`);
+      const lines = await capture.lines();
+      expect(lines.filter((line) => expected.test(line)).length).toBeGreaterThanOrEqual(2);
+    } finally {
+      await capture.restore();
       await fixture.runtime.close();
       fixture.db.close();
     }
@@ -849,6 +880,105 @@ describe('stdio MCP runtime', () => {
       expect(JSON.stringify(entries)).not.toContain('RAW_QUERY_SHOULD_NOT_LEAK');
     } finally {
       await runtime.close();
+    }
+  });
+
+  it('forwards only a bounded TRACEPARENT to the Thai-RAG canonical source plan (#136)', async () => {
+    const dataPath = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-rag-source-trace-'));
+    const rootPath = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-rag-source-root-'));
+    temporaryRoots.push(dataPath, rootPath);
+    const workspaceId = '11111111-1111-4111-8111-111111111111';
+    const seen: Array<string | undefined> = [];
+    const toolNames = [
+      'remember', 'recall', 'record_event', 'forget', 'pre_edit_context',
+      'code_search', 'code_context', 'code_blast_radius', 'code_index',
+      'index_status', 'health', 'version',
+    ];
+    const handshake = {
+      provider_id: 'thai-rag',
+      provider_version: '0.1.0',
+      contract_version: '1.0',
+      compatibility_range: { min: '1.0', max: '1.x' },
+      contract_fingerprint: THAI_RAG_CONTRACT_FINGERPRINT,
+      index_job_contract_version: '1.0',
+      capabilities: toolNames,
+      workspace_scope_model: 'explicit_workspace_id',
+      state: 'ready',
+      workspace_ready: true,
+      embedding_index_generation: 1,
+      components: {
+        worker_reachable: true, sqlite_available: true, fts_available: true,
+        vector_store_available: true, embedder_available: true,
+        lexical_retrieval_available: true, semantic_retrieval_available: true, active_jobs: [],
+      },
+      embedding: {
+        profile: THAI_RAG_DEPLOYMENT_EMBEDDING_PROFILE,
+        model: `${THAI_RAG_DEPLOYMENT_EMBEDDING_PROFILE}@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`,
+        dimension: 768,
+        preprocessing_version: '1',
+      },
+      generation: {
+        contract: THAI_RAG_CONTRACT_FINGERPRINT,
+        embedding: THAI_RAG_DEPLOYMENT_EMBEDDING_PROFILE,
+        index: '1',
+        storage: 'sqlite',
+      },
+    };
+    const success = (result: string, data?: Record<string, unknown>): Record<string, unknown> => ({
+      content: [{ type: 'text', text: result }],
+      structuredContent: data === undefined ? { result } : { result, data },
+    });
+    const clientFactory: McpClientFactory = {
+      async connect(): Promise<McpClientSession> {
+        return {
+          listTools: async (): Promise<Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>> => toolNames.map((name) => ({
+            name, description: name, inputSchema: { type: 'object' },
+          })),
+          listResources: async (): Promise<[]> => [],
+          callTool: async (tool: string): Promise<unknown> => {
+            if (tool === 'health' || tool === 'version') return success(tool, handshake);
+            return success('ok', { status: 'ok', indexed: 0 });
+          },
+          close: async (): Promise<void> => undefined,
+        };
+      },
+    };
+    const driver = new NativeThaiRagProviderDriver({
+      dataRoot: dataPath,
+      launchConfig: { command: '/python' },
+      workspacesProvider: async (): Promise<readonly { id: string; rootPath: string; realRootPath: string }[]> => [
+        { id: workspaceId, rootPath, realRootPath: rootPath },
+      ],
+      codeIndexSourceProvider: async (_workspace, trace): Promise<null> => {
+        seen.push(trace?.traceparent);
+        return null;
+      },
+      clientFactory,
+    });
+    try {
+      expect((await driver.start({
+        providerRoot: path.join(dataPath, 'thai-rag'),
+        ownerId: 'owner',
+        providerVersion: '4.61.0',
+        embeddingIndexGeneration: 1,
+      })).ok).toBe(true);
+      const traceId = '7'.repeat(32);
+      const traceparent = `00-${traceId}-${'c'.repeat(16)}-01`;
+      const indexed = await driver.call('code_index', {
+        workspace_id: workspaceId, workspace_path: rootPath, force: false, background: false,
+      }, undefined, undefined, { traceparent });
+      expect(indexed.ok).toBe(true);
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every((entry) => entry === traceparent)).toBe(true);
+
+      seen.length = 0;
+      const malformed = await driver.call('code_index', {
+        workspace_id: workspaceId, workspace_path: rootPath, force: false, background: false,
+      }, undefined, undefined, { traceparent: 'not-a-traceparent' });
+      expect(malformed.ok).toBe(true);
+      expect(seen.every((entry) => entry === undefined)).toBe(true);
+    } finally {
+      await driver.stop();
     }
   });
 
@@ -2165,3 +2295,50 @@ describe('stdio MCP runtime', () => {
     }
   });
 });
+
+async function installFakeGitTraceCapture(): Promise<{
+  setAmbient: (traceparent: string) => void;
+  lines: () => Promise<string[]>;
+  restore: () => Promise<void>;
+}> {
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  const binDir = await mkdtemp(path.join(os.tmpdir(), 'unified-runtime-git-bin-'));
+  const wrapper = path.join(binDir, 'git');
+  const traceLog = path.join(binDir, 'trace.log');
+  const quotedRealGit = `'${realGit.replaceAll("'", "'\\''")}'`;
+  await writeFile(
+    wrapper,
+    `#!/bin/sh\n{\n  printf 'UPPER=%s\\n' "\${TRACEPARENT-}"\n  env | grep -i '^traceparent=' | grep -v '^TRACEPARENT=' || true\n} >> "$TRACE_LOG"\nexec ${quotedRealGit} "$@"\n`,
+    'utf8',
+  );
+  await chmod(wrapper, 0o755);
+  const previousPath = process.env.PATH;
+  const previousUpper = process.env.TRACEPARENT;
+  const previousLower = process.env.traceparent;
+  const previousMixed = process.env.TraceParent;
+  const previousLog = process.env.TRACE_LOG;
+  process.env.PATH = `${binDir}${process.env.PATH === undefined ? '' : `${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`}`;
+  process.env.TRACE_LOG = traceLog;
+  await writeFile(traceLog, '', 'utf8');
+  return {
+    setAmbient: (traceparent: string): void => {
+      process.env.TRACEPARENT = traceparent;
+      process.env.traceparent = traceparent;
+      process.env.TraceParent = traceparent;
+    },
+    lines: async (): Promise<string[]> => (await readFile(traceLog, 'utf8')).split('\n').slice(0, -1),
+    restore: async (): Promise<void> => {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      if (previousUpper === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousUpper;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
+      if (previousMixed === undefined) delete process.env.TraceParent;
+      else process.env.TraceParent = previousMixed;
+      if (previousLog === undefined) delete process.env.TRACE_LOG;
+      else process.env.TRACE_LOG = previousLog;
+      await rm(binDir, { recursive: true, force: true });
+    },
+  };
+}

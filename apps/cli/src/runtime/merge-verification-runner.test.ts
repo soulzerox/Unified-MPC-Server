@@ -1,3 +1,6 @@
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { err, appError, type MergeVerificationReceipt, type RepositoryMergePolicy } from '@unified-mpc/domain';
 import type { WorkspaceRepository } from '@unified-mpc/workspace';
@@ -246,6 +249,172 @@ describe('createMergeVerificationRunPort', () => {
       undefined,
       traceId,
     );
+  });
+
+  it('propagates bounded traceparent into default local gate spawns and strips ambient variants (#136)', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'merge-verification-command-trace-'));
+    const traceId = '6'.repeat(32);
+    const ambient = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    const previousUpper = process.env.TRACEPARENT;
+    const previousLower = process.env.traceparent;
+    const policyFor = (traceOut: string): RepositoryMergePolicy => ({
+      ...localPolicy(),
+      requiredGates: [{
+        name: 'trace env probe',
+        source: 'local_command',
+        command: {
+          executable: process.execPath,
+          args: [
+            '-e',
+            `require('node:fs').writeFileSync(process.argv[1], JSON.stringify({ upper: process.env.TRACEPARENT ?? null, lower: process.env.traceparent ?? null }))`,
+            traceOut,
+          ],
+        },
+      }],
+    });
+    try {
+      process.env.TRACEPARENT = ambient;
+      process.env.traceparent = ambient;
+      const tracedOut = path.join(root, 'traced.json');
+      const traced = await createService({
+        github: githubFor(),
+        receipts: receiptWriter().writer,
+        workspaces,
+        workspaceVerifier: workspaceVerifier(vi.fn(async () => ({ ok: true as const, value: { rootPath: root } }))),
+        randomId: () => 'traced-receipt',
+      }).run({
+        policy: policyFor(tracedOut),
+        repository: REPOSITORY,
+        pullRequest: 17,
+        workspaceId: 'workspace-1',
+        traceId,
+        review: { outcome: 'clean_llm_review', reviewId: 55 },
+      });
+      expect(traced).toMatchObject({ ok: true });
+      expect(JSON.parse(await readFile(tracedOut, 'utf8'))).toEqual({
+        upper: expect.stringMatching(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`)),
+        lower: null,
+      });
+
+      for (const [index, untracedId] of [undefined, 'not-a-trace-id'].entries()) {
+        const untracedOut = path.join(root, `untraced-${index}.json`);
+        const untraced = await createService({
+          github: githubFor(),
+          receipts: receiptWriter().writer,
+          workspaces,
+          workspaceVerifier: workspaceVerifier(vi.fn(async () => ({ ok: true as const, value: { rootPath: root } }))),
+          randomId: () => `untraced-receipt-${index}`,
+        }).run({
+          policy: policyFor(untracedOut),
+          repository: REPOSITORY,
+          pullRequest: 17,
+          workspaceId: 'workspace-1',
+          ...(untracedId === undefined ? {} : { traceId: untracedId }),
+          review: { outcome: 'clean_llm_review', reviewId: 55 },
+        });
+        expect(untraced).toMatchObject({ ok: true });
+        expect(JSON.parse(await readFile(untracedOut, 'utf8'))).toEqual({ upper: null, lower: null });
+      }
+    } finally {
+      if (previousUpper === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousUpper;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('propagates bounded traceparent into exact-head Git probes and strips ambient variants (#136)', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'merge-verification-git-trace-'));
+    const binDir = await mkdtemp(path.join(tmpdir(), 'merge-verification-bin-'));
+    const wrapper = path.join(binDir, 'git');
+    const traceLog = path.join(binDir, 'trace.log');
+    const traceId = '7'.repeat(32);
+    const ambient = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    await writeFile(
+      wrapper,
+      `#!/bin/sh\nprintf '%s\\n' "\${TRACEPARENT-}" >> "$TRACE_LOG"\ncase "$*" in\n  "rev-parse HEAD") printf '%s\\n' "$FAKE_GIT_HEAD" ;;\n  "status --porcelain=v1 --untracked-files=normal") ;;\n  "config --get remote.origin.url") printf '%s\\n' "https://github.com/soulzerox/thai-rag-mcp.git" ;;\n  *) exit 1 ;;\nesac\n`,
+      'utf8',
+    );
+    await chmod(wrapper, 0o755);
+    const previousPath = process.env.PATH;
+    const previousUpper = process.env.TRACEPARENT;
+    const previousLower = process.env.traceparent;
+    const previousTraceLog = process.env.TRACE_LOG;
+    const previousHead = process.env.FAKE_GIT_HEAD;
+    const gitWorkspaces = { get: async () => ({ realRootPath: root }) } as unknown as WorkspaceRepository;
+    const policy: RepositoryMergePolicy = {
+      ...localPolicy(),
+      requiredGates: [{
+        name: 'stub gate',
+        source: 'local_command',
+        command: { executable: process.execPath, args: ['-e', 'process.exit(0)'] },
+      }],
+    };
+    const readLines = async (): Promise<string[]> => (await readFile(traceLog, 'utf8')).split('\n').slice(0, -1);
+    try {
+      process.env.PATH = `${binDir}${path.delimiter}${previousPath ?? ''}`;
+      process.env.TRACE_LOG = traceLog;
+      process.env.FAKE_GIT_HEAD = HEAD;
+      process.env.TRACEPARENT = ambient;
+      process.env.traceparent = ambient;
+
+      const traced = await createService({
+        github: githubFor(),
+        receipts: receiptWriter().writer,
+        workspaces: gitWorkspaces,
+        commandRunner: { run: async () => ({ exitCode: 0, stdout: '', stderr: '' }) },
+        randomId: () => 'traced-git-receipt',
+      }).run({
+        policy,
+        repository: REPOSITORY,
+        pullRequest: 17,
+        workspaceId: 'workspace-1',
+        traceId,
+        review: { outcome: 'clean_llm_review', reviewId: 55 },
+      });
+      expect(traced).toMatchObject({ ok: true });
+      const tracedLines = await readLines();
+      expect(tracedLines).toHaveLength(6);
+      for (const line of tracedLines) {
+        expect(line).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`));
+      }
+
+      for (const [index, untracedId] of [undefined, 'not-a-trace-id'].entries()) {
+        await writeFile(traceLog, '', 'utf8');
+        const untraced = await createService({
+          github: githubFor(),
+          receipts: receiptWriter().writer,
+          workspaces: gitWorkspaces,
+          commandRunner: { run: async () => ({ exitCode: 0, stdout: '', stderr: '' }) },
+          randomId: () => `untraced-git-receipt-${index}`,
+        }).run({
+          policy,
+          repository: REPOSITORY,
+          pullRequest: 17,
+          workspaceId: 'workspace-1',
+          ...(untracedId === undefined ? {} : { traceId: untracedId }),
+          review: { outcome: 'clean_llm_review', reviewId: 55 },
+        });
+        expect(untraced).toMatchObject({ ok: true });
+        const untracedLines = await readLines();
+        expect(untracedLines).toHaveLength(6);
+        expect(untracedLines.every((line) => line === '')).toBe(true);
+      }
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      if (previousUpper === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousUpper;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
+      if (previousTraceLog === undefined) delete process.env.TRACE_LOG;
+      else process.env.TRACE_LOG = previousTraceLog;
+      if (previousHead === undefined) delete process.env.FAKE_GIT_HEAD;
+      else process.env.FAKE_GIT_HEAD = previousHead;
+      await rm(root, { recursive: true, force: true });
+      await rm(binDir, { recursive: true, force: true });
+    }
   });
 
   it('refuses to persist when the verification workspace changes after a local gate', async () => {

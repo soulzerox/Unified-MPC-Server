@@ -122,7 +122,12 @@ describe('private FD3 per-session authority MCP client', () => {
         { traceparent },
       );
       try {
-        expect(decode(await session.callTool('health', {}))).toMatchObject({ traceparent, lowercaseTraceparent: null });
+        expect(decode(await session.callTool('health', {}, undefined, undefined, { traceparent })))
+          .toMatchObject({ traceparent, lowercaseTraceparent: null, callTraceparent: traceparent });
+        expect(decode(await session.callTool('health', {}, undefined, undefined, { traceparent: 'not-a-traceparent' })))
+          .toMatchObject({ traceparent, lowercaseTraceparent: null, callTraceparent: null });
+        expect(decode(await session.callTool('health', {})))
+          .toMatchObject({ traceparent, lowercaseTraceparent: null, callTraceparent: null });
       } finally {
         await session.close();
       }

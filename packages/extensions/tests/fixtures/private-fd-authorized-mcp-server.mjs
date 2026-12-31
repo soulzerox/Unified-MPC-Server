@@ -79,6 +79,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         accepted, unscoped: true, proofReceived: Object.hasOwn(args, 'authority_proof'),
         traceparent: process.env.TRACEPARENT ?? null,
         lowercaseTraceparent: process.env.traceparent ?? null,
+        callTraceparent: message.params?._meta?.traceparent ?? null,
       }) }] }); continue;
     }
     const valid = check(name, args);

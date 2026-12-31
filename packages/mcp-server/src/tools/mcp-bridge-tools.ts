@@ -71,7 +71,7 @@ export function mcpBridgeTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       inputSchema: mcpInstallSchema,
-      handler: async (input) => context.services.installer === undefined
+      handler: async (input, _signal, _authorization, _budget, executionContext) => context.services.installer === undefined
         ? missingService()
         : context.services.installer.installServer({
           name: input.name,
@@ -84,6 +84,7 @@ export function mcpBridgeTools(context: McpToolContext): McpToolDefinition[] {
           ...(input.url === undefined ? {} : { url: input.url }),
           ...(input.source === undefined ? {} : { source: input.source }),
           ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
+          ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
         }),
     }),
     defineTool({

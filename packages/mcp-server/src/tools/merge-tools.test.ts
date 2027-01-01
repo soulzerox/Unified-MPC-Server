@@ -150,6 +150,59 @@ describe('mergeTools', () => {
     expect(run).toHaveBeenCalledWith(expect.objectContaining({ traceId }), signal);
   });
 
+  it('drops malformed trace ids before merge verification, dispatch and reconciliation (#136)', async () => {
+    const traceContext = { traceId: 'not-a-trace-id' };
+    const run = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        receiptRef: 'merge-verification:278@head:receipt',
+        receipt: {} as never,
+        decision: { status: 'MERGE_ALLOWED' as const, blockers: [] as const },
+        sequence: 1,
+      },
+    }));
+    const dispatch = vi.fn(async () => ({
+      status: 'dispatched' as const,
+      receiptRef: 'receipt-278',
+      subject: {} as never,
+    }));
+    const reconcile = vi.fn(async () => ({ status: 'reconciled' as const, record: {} as never }));
+    const tools = mergeTools(context({
+      mergePolicy: { async getByRepository(): Promise<RepositoryMergePolicy> { return policy; } },
+      mergeVerificationRun: { run },
+      guardedMerge: { dispatch },
+      mergeReconciliation: { reconcile },
+    } as unknown as McpToolContext['services']));
+    const verify = tools.find((candidate) => candidate.name === 'merge_verification_run');
+    const merge = tools.find((candidate) => candidate.name === 'guarded_pr_merge');
+    const rec = tools.find((candidate) => candidate.name === 'merge_reconcile');
+    if (verify === undefined || merge === undefined || rec === undefined) throw new Error('missing merge tools');
+    const signal = new AbortController().signal;
+
+    expect(await verify.execute({
+      repository: policy.repository,
+      pullRequest: 278,
+      workspaceId: 'workspace-1',
+      review: { outcome: 'clean_llm_review', reviewId: 55 },
+    }, signal, undefined, undefined, { traceContext })).toMatchObject({ ok: true });
+    expect(await merge.execute({
+      repository: policy.repository,
+      pullRequest: 278,
+      headSha: '1'.repeat(40),
+      baseBranch: 'main',
+      baseSha: '2'.repeat(40),
+      receiptRef: 'receipt-278',
+    }, signal, undefined, undefined, { traceContext })).toMatchObject({ ok: true });
+    expect(await rec.execute({
+      repository: policy.repository,
+      pullRequest: 281,
+    }, signal, undefined, undefined, { traceContext })).toMatchObject({ ok: true });
+
+    expect(run.mock.calls[0]?.[0]).not.toHaveProperty('traceId');
+    expect(dispatch.mock.calls[0]?.[0]).not.toHaveProperty('traceId');
+    expect(reconcile.mock.calls[0]?.[0]).not.toHaveProperty('traceId');
+  });
+
   it('fails closed before verification when no authoritative repository policy exists', async () => {
     const run = vi.fn();
     const tool = mergeTools(context({

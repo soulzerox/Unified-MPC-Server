@@ -267,7 +267,10 @@ describe('LspRuntimeService', () => {
       undefined,
       { traceContext: { traceId: 'not-a-trace-id' } },
     )).toMatchObject({ ok: false, error: { code: 'RESOURCE_PRESSURE', recoverable: true } });
-    expect(rejectedAdmission.mock.calls.map(([request]) => request.traceId)).toEqual([traceId, undefined]);
+    expect(await rejected.renamePlan(
+      { workspaceId: 'ws-1', file: 'a.ts', line: 0, character: 13, newName: 'fixed' },
+    )).toMatchObject({ ok: false, error: { code: 'RESOURCE_PRESSURE', recoverable: true } });
+    expect(rejectedAdmission.mock.calls.map(([request]) => request.traceId)).toEqual([traceId, undefined, undefined]);
     expect(spawns).toBe(0);
 
     const entries = traceProjection.byTraceId(traceId);

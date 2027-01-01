@@ -1,5 +1,5 @@
 import type { CommandSpec } from '@unified-mpc/domain';
-import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { defineTool, missingService, traceIdForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 import { processHandleSchema, processLogsSchema, processStartSchema, processStopSchema, projectCommandSchema } from './schemas.js';
 
 type ProjectCommandKind = 'dev' | 'test' | 'lint' | 'typecheck' | 'build';
@@ -20,7 +20,7 @@ export function processTools(context: McpToolContext): McpToolDefinition[] {
           ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
           ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
-        }, signal, authorization, executionContext?.traceContext?.traceId),
+        }, signal, authorization, traceIdForContext(executionContext)),
     }),
     defineTool({
       name: 'process_list',
@@ -93,7 +93,7 @@ function projectCommandTools(context: McpToolContext): McpToolDefinition[] {
         input.userConfirmed === true,
         readApprovedProjectCommand(input),
         authorization,
-        executionContext?.traceContext?.traceId,
+        traceIdForContext(executionContext),
       ),
   }));
 }

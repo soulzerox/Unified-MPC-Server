@@ -75,4 +75,24 @@ describe('codex_run tracing', () => {
       traceparent,
     );
   });
+
+  it('drops malformed and absent trace ids before CodexService.run', async () => {
+    const run = vi.fn(async () => ok({ codexTaskId: 'codex-1', processId: 'process-1' }));
+    const tool = codexTools({
+      actor: { clientId: 'client-a', clientName: 'ChatGPT' },
+      services: { codex: { run } },
+    } as unknown as McpToolContext).find((candidate) => candidate.name === 'codex_run');
+    if (tool === undefined) throw new Error('missing codex_run');
+    const input = { workspaceId: 'workspace-a', instruction: 'Inspect only.', userConfirmed: true };
+    const signal = new AbortController().signal;
+
+    await tool.execute(input, signal, undefined, undefined, { traceContext: { traceId: 'not-a-trace-id' } });
+    await tool.execute(input, signal);
+
+    expect(run).toHaveBeenCalledTimes(2);
+    for (const call of run.mock.calls) {
+      expect(call[7]).toBeUndefined();
+      expect(call[8]).toBeUndefined();
+    }
+  });
 });

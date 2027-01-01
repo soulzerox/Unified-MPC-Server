@@ -1,4 +1,4 @@
-import { defineTool, missingService, traceMetadataForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { defineTool, missingService, traceIdForContext, traceMetadataForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 import { codexRunSchema, codexStatusSchema, codexStopSchema, codexTaskHandleSchema, codexTaskLogsSchema } from './schemas.js';
 
 export const CODEX_TOOL_NAMES = Object.freeze([
@@ -38,7 +38,7 @@ export function codexTools(context: McpToolContext): McpToolDefinition[] {
           input.userConfirmed === true,
           authorization,
           undefined,
-          executionContext?.traceContext?.traceId,
+          traceIdForContext(executionContext),
           traceMetadataForContext(executionContext?.traceContext)?.traceparent,
         ),
     }),

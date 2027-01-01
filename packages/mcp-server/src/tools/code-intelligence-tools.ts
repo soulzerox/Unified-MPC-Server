@@ -15,6 +15,7 @@ import { recordResourceAdmissionTrace } from '../trace-contribution.js';
 import {
   defineTool,
   missingService,
+  traceIdForContext,
   type CodeImpactInput,
   type CodeImpactOutcome,
   type CodeQueryInput,
@@ -318,13 +319,14 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
         // RAG indexing and heavy verification, so it cannot overlap a full local gate.
         const controller = context.resourceAdmissionController;
         const admissionStarted = Date.now();
+        const traceId = traceIdForContext(executionContext);
         let lease: ResourceAdmissionLease | undefined;
         if (controller !== undefined) {
           const decision = tryAdmitRagIndex(controller, {
             operationId: `code-index:${randomUUID()}`,
             workspaceId: workspaceId.value,
             ...(context.resourceAdmissionSessionId === undefined ? {} : { sessionId: context.resourceAdmissionSessionId }),
-            ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
+            ...(traceId === undefined ? {} : { traceId }),
             cost: context.ragIndexAdmissionCost ?? DEFAULT_RAG_INDEX_ADMISSION_COST,
           });
           if (executionContext?.traceProjection !== undefined && executionContext.callId !== undefined) {
@@ -362,7 +364,7 @@ export function codeIntelligenceTools(context: McpToolContext): McpToolDefinitio
             workspaceId: workspaceId.value,
             ...(input.path === undefined ? {} : { path: input.path }),
             ...(input.ref === undefined ? {} : { ref: input.ref }),
-            ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
+            ...(traceId === undefined ? {} : { traceId }),
           }, signal);
           return outcome.ok ? ok(outcome.value) : err(outcome.error);
         } finally {

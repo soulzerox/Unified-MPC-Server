@@ -1,5 +1,10 @@
-import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { defineTool, missingService, traceIdForContext, type McpToolContext, type McpToolDefinition, type McpToolExecutionContext } from './tool-types.js';
 import { gitDiffSchema, gitLogSchema, gitPublishPreflightSchema, gitPublishSchema, gitRunSchema, gitStatusSchema, publishApproveSchema } from './schemas.js';
+
+function traceIdField(executionContext?: McpToolExecutionContext): { traceId?: string } {
+  const traceId = traceIdForContext(executionContext);
+  return traceId === undefined ? {} : { traceId };
+}
 
 export function gitTools(context: McpToolContext): McpToolDefinition[] {
   return [
@@ -11,7 +16,7 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
       inputSchema: gitStatusSchema,
       handler: async (input, signal, _authorization, _budget, executionContext) => context.services.git === undefined
         ? missingService()
-        : context.services.git.status(context.actor, input.workspaceId, signal, executionContext?.traceContext?.traceId),
+        : context.services.git.status(context.actor, input.workspaceId, signal, traceIdForContext(executionContext)),
     }),
     defineTool({
       name: 'git_diff',
@@ -25,7 +30,7 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
           ...(input.path === undefined ? {} : { path: input.path }),
           ...(input.staged === undefined ? {} : { staged: input.staged }),
           ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes }),
-        }, signal, executionContext?.traceContext?.traceId),
+        }, signal, traceIdForContext(executionContext)),
     }),
     defineTool({
       name: 'git_log',
@@ -38,7 +43,7 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
         : context.services.git.log(context.actor, input.workspaceId, {
           ...(input.maxCommits === undefined ? {} : { maxCommits: input.maxCommits }),
           ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes }),
-        }, signal, executionContext?.traceContext?.traceId),
+        }, signal, traceIdForContext(executionContext)),
     }),
     defineTool({
       name: 'git',
@@ -54,7 +59,7 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
           ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
           ...(input.timeoutSeconds === undefined ? {} : { timeoutMs: Math.floor(input.timeoutSeconds * 1000) }),
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
-          ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
+          ...traceIdField(executionContext),
         }, signal, authorization),
     }),
     defineTool({
@@ -70,7 +75,7 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
           ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
           remote: input.remote,
           branch: input.branch,
-          ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
+          ...traceIdField(executionContext),
         }, signal),
     }),
     defineTool({
@@ -90,7 +95,7 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
           ...(input.ttlSeconds === undefined ? {} : { ttlSeconds: input.ttlSeconds }),
           ...(input.forceWithLease === undefined ? {} : { forceWithLease: input.forceWithLease }),
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
-          ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
+          ...traceIdField(executionContext),
         }, signal),
     }),
     defineTool({
@@ -108,7 +113,7 @@ export function gitTools(context: McpToolContext): McpToolDefinition[] {
           branch: input.branch,
           expectedSha: input.expectedSha,
           approvalId: input.approvalId,
-          ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
+          ...traceIdField(executionContext),
         }, signal),
     }),
   ];

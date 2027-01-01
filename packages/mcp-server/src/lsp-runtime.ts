@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { appError, boundedTraceparent, err, isTraceId, ok, type Result } from '@unified-mpc/domain';
+import { appError, boundedTraceparent, err, ok, type Result } from '@unified-mpc/domain';
 import type { FileActor } from '@unified-mpc/application';
 import {
   DEFAULT_LSP_PROCESS_ADMISSION_COST,
@@ -15,7 +15,7 @@ import {
   type ResourceAdmissionController,
   type ResourceAdmissionLease,
 } from '@unified-mpc/workspace';
-import { traceMetadataForContext, type McpApplicationServices, type McpToolExecutionContext } from './tools/tool-types.js';
+import { traceIdForContext, traceMetadataForContext, type McpApplicationServices, type McpToolExecutionContext } from './tools/tool-types.js';
 import { recordResourceAdmissionTrace } from './trace-contribution.js';
 
 /**
@@ -275,12 +275,12 @@ export class LspRuntimeService {
 
     let admissionLease: ResourceAdmissionLease | undefined;
     if (this.resourceAdmissionController !== undefined) {
-      const traceId = executionContext?.traceContext?.traceId;
+      const traceId = traceIdForContext(executionContext);
       const admission = tryAdmitLspProcess(this.resourceAdmissionController, {
         operationId: `lsp:${randomUUID()}`,
         workspaceId,
         sessionId: this.resourceAdmissionSessionId,
-        ...(traceId !== undefined && isTraceId(traceId) ? { traceId } : {}),
+        ...(traceId === undefined ? {} : { traceId }),
         cost: this.lspProcessAdmissionCost,
       });
       if (executionContext?.traceProjection !== undefined && executionContext.callId !== undefined) {

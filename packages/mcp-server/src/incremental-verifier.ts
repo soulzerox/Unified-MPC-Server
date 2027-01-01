@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { appError, err, ok, type InvocationAuthorization, type Result, type WorkspaceEvidenceFreshness } from '@unified-mpc/domain';
+import { appError, err, isTraceId, ok, type InvocationAuthorization, type Result, type WorkspaceEvidenceFreshness } from '@unified-mpc/domain';
 import type { McpToolContext } from './tools/tool-types.js';
 
 const DEFAULT_VERIFY_WAIT_MS = 5 * 60 * 1000;
@@ -55,7 +55,8 @@ export class IncrementalVerifier {
       return err(appError('INTERNAL_ERROR', 'Incremental verification services are unavailable', true));
     }
 
-    const fingerprint = await buildDiffFingerprint(context, workspaceId, signal);
+    const boundedTraceId = isTraceId(traceId) ? traceId : undefined;
+    const fingerprint = await buildDiffFingerprint(context, workspaceId, signal, boundedTraceId);
     if (!fingerprint.ok) return fingerprint;
     const cached = this.cache.get(workspaceId);
     if (cached?.cacheKey === fingerprint.value.cacheKey) {
@@ -84,7 +85,7 @@ export class IncrementalVerifier {
     this.misses += 1;
 
     if (signal.aborted) return cancelledVerification();
-    const started = await processService.startProjectCommand(context.actor, workspaceId, 'typecheck', signal, userConfirmed, undefined, authorization, traceId);
+    const started = await processService.startProjectCommand(context.actor, workspaceId, 'typecheck', signal, userConfirmed, undefined, authorization, boundedTraceId);
     if (!started.ok) return started;
     let process = started.value;
     const deadline = this.now() + this.maxWaitMs;
@@ -162,16 +163,17 @@ async function buildDiffFingerprint(
   context: McpToolContext,
   workspaceId: string,
   signal: AbortSignal,
+  traceId?: string,
 ): Promise<Result<{ readonly cacheKey: string; readonly evidenceIdentity: string; readonly changedFiles: readonly string[] }>> {
   const git = context.services.git;
   if (git === undefined) return err(appError('INTERNAL_ERROR', 'Git service is unavailable', true));
-  const before = await git.observeWorkspace(context.actor, workspaceId, {}, signal);
+  const before = await git.observeWorkspace(context.actor, workspaceId, {}, signal, traceId);
   if (!before.ok) return before;
-  const unstaged = await git.diff(context.actor, workspaceId, { maxBytes: 2 * 1024 * 1024 }, signal);
+  const unstaged = await git.diff(context.actor, workspaceId, { maxBytes: 2 * 1024 * 1024 }, signal, traceId);
   if (!unstaged.ok) return unstaged;
-  const staged = await git.diff(context.actor, workspaceId, { staged: true, maxBytes: 2 * 1024 * 1024 }, signal);
+  const staged = await git.diff(context.actor, workspaceId, { staged: true, maxBytes: 2 * 1024 * 1024 }, signal, traceId);
   if (!staged.ok) return staged;
-  const after = await git.observeWorkspace(context.actor, workspaceId, {}, signal);
+  const after = await git.observeWorkspace(context.actor, workspaceId, {}, signal, traceId);
   if (!after.ok) return after;
   // The fence compares the same set the key decides on, so a branch rename that
   // races the fingerprinting cannot abort a verification it could not invalidate.

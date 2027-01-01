@@ -569,4 +569,78 @@ describe('session tools', () => {
     expect(traceIds[0]).toBe(traceId);
     expect(traceIds.slice(1).every((value) => value === undefined)).toBe(true);
   });
+
+  it('forwards bounded trace ids into verify_incremental fingerprint git reads and typecheck start', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const gitCalls: Array<{ op: string; traceId: string | undefined }> = [];
+    const startTraceIds: Array<string | undefined> = [];
+    const context = {
+      actor,
+      contextEconomy: new ContextEconomyRuntime(),
+      services: {
+        git: {
+          async observeWorkspace(_actor: unknown, _workspaceId: string, _options: unknown, _signal: unknown, trace: string | undefined) {
+            gitCalls.push({ op: 'observe', traceId: trace });
+            return ok({
+              repositoryIdentity: 'repo-1',
+              gitCommonDirIdentity: 'common-1',
+              gitCommonDirFilesystemIdentity: 'fs-1',
+              worktreeIdentity: 'worktree-1',
+              branch: 'feat/trace',
+              head: 'a'.repeat(40),
+              statusEntries: [],
+              stagedFingerprint: 'staged-1',
+              dirtyFingerprint: '',
+            });
+          },
+          async diff(_actor: unknown, _workspaceId: string, request: { staged?: boolean }, _signal: unknown, trace: string | undefined) {
+            gitCalls.push({ op: request.staged === true ? 'staged' : 'unstaged', traceId: trace });
+            return ok({ patch: '', truncated: false });
+          },
+        },
+        process: {
+          async startProjectCommand(...args: unknown[]) {
+            startTraceIds.push(args[7] as string | undefined);
+            return ok({
+              processId: 'typecheck-1',
+              executable: 'pnpm',
+              args: ['typecheck'],
+              cwd: 'E:/repo',
+              state: 'exited' as const,
+              startedAt: '2026-08-22T01:00:00.000Z',
+              finishedAt: '2026-08-22T01:00:01.000Z',
+              exitCode: 0,
+            });
+          },
+          async status() {
+            throw new Error('status should not be needed for an already-terminal start result');
+          },
+          async logs() {
+            return ok({ entries: [], truncated: false, nextSequence: 1 });
+          },
+        },
+      },
+    } as unknown as McpToolContext;
+    const signal = new AbortController().signal;
+    const cases: Array<{ executionContext: Parameters<McpToolDefinition['execute']>[4]; expected: string | undefined }> = [
+      { executionContext: { traceContext: { traceId } }, expected: traceId },
+      { executionContext: { traceContext: { traceId: 'not-a-trace-id' } }, expected: undefined },
+      { executionContext: undefined, expected: undefined },
+    ];
+
+    for (const { executionContext, expected } of cases) {
+      gitCalls.length = 0;
+      startTraceIds.length = 0;
+      const tool = findTool(context, new IncrementalVerifier(), 'verify_incremental');
+      const response = await tool.execute({ workspaceId: 'workspace-1' }, signal, undefined, undefined, executionContext);
+      expect(response.ok).toBe(true);
+      expect(gitCalls).toEqual([
+        { op: 'observe', traceId: expected },
+        { op: 'unstaged', traceId: expected },
+        { op: 'staged', traceId: expected },
+        { op: 'observe', traceId: expected },
+      ]);
+      expect(startTraceIds).toEqual([expected]);
+    }
+  });
 });

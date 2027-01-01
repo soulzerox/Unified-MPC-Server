@@ -72,7 +72,7 @@ export interface PublishCredentialInspection {
 export class SqlitePublishCredentialRepository implements PublishCredentialPort {
   public constructor(private readonly options: PublishCredentialRepositoryOptions) {}
 
-  public async grant(lease: PublishCredentialLease, secret: string): Promise<Result<void>> {
+  public async grant(lease: PublishCredentialLease, secret: string, traceId?: string): Promise<Result<void>> {
     if (!isValidPublishCredentialLease(lease)) {
       return err(invalidLease('The publish credential lease is invalid'));
     }
@@ -107,7 +107,7 @@ export class SqlitePublishCredentialRepository implements PublishCredentialPort 
     }
 
     try {
-      await this.options.secretStore.set(secretKey(lease.leaseId), secret);
+      await this.options.secretStore.set(secretKey(lease.leaseId), secret, traceId);
       return ok(undefined);
     } catch (error: unknown) {
       this.deleteRow(lease.leaseId);
@@ -116,7 +116,7 @@ export class SqlitePublishCredentialRepository implements PublishCredentialPort 
   }
 
   /** Returns material only for a live lease; expired rows and revoked rows answer null. */
-  public async open(leaseId: string, now: number): Promise<Result<PublishCredentialMaterial | null>> {
+  public async open(leaseId: string, now: number, traceId?: string): Promise<Result<PublishCredentialMaterial | null>> {
     if (!isPublishCredentialLeaseId(leaseId) || !isPublishCredentialTimestamp(now)) {
       return err(invalidLease('The publish credential lease id is invalid'));
     }
@@ -130,7 +130,7 @@ export class SqlitePublishCredentialRepository implements PublishCredentialPort 
 
     let secret: string | null;
     try {
-      secret = await this.options.secretStore.get(secretKey(leaseId));
+      secret = await this.options.secretStore.get(secretKey(leaseId), traceId);
     } catch (error: unknown) {
       return err(secretServiceFailure(error));
     }
@@ -164,12 +164,12 @@ export class SqlitePublishCredentialRepository implements PublishCredentialPort 
   }
 
   /** Deletes the secret first, then tombstones the row. Safe to call twice. */
-  public async revoke(leaseId: string, now: number): Promise<Result<void>> {
+  public async revoke(leaseId: string, now: number, traceId?: string): Promise<Result<void>> {
     if (!isPublishCredentialLeaseId(leaseId) || !isPublishCredentialTimestamp(now)) {
       return err(invalidLease('The publish credential lease id is invalid'));
     }
     try {
-      await this.options.secretStore.delete(secretKey(leaseId));
+      await this.options.secretStore.delete(secretKey(leaseId), traceId);
     } catch (error: unknown) {
       return err(secretServiceFailure(error));
     }

@@ -34,9 +34,9 @@ export interface PublishCredentialMaterial {
  */
 export interface PublishCredentialPort {
   /** Host-side: store the operator secret for one lease. */
-  grant(lease: PublishCredentialLease, secret: string): Promise<Result<void>>;
+  grant(lease: PublishCredentialLease, secret: string, traceId?: string): Promise<Result<void>>;
   /** Host-side: open one live lease. Unknown, revoked and expired leases answer null. */
-  open(leaseId: string, now: number): Promise<Result<PublishCredentialMaterial | null>>;
+  open(leaseId: string, now: number, traceId?: string): Promise<Result<PublishCredentialMaterial | null>>;
   /**
    * Host-side: the newest live lease for one workspace and remote, if any. The
    * preflight and the approval use it to learn whether a credential exists for
@@ -56,7 +56,7 @@ export interface PublishCredentialPort {
    * `publish-credential-locked` when the keyring collection is locked), because
    * the token may still be live.
    */
-  revoke(leaseId: string, now: number): Promise<Result<void>>;
+  revoke(leaseId: string, now: number, traceId?: string): Promise<Result<void>>;
 }
 
 /**

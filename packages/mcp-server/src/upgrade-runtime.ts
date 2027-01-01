@@ -477,7 +477,7 @@ export class UpgradeRuntimeService {
       case 'task_cancel':
       case 'task_result':
       case 'task_list':
-        return this.managedTask(name, input, signal, authorization);
+        return this.managedTask(name, input, signal, authorization, executionContext?.traceContext?.traceId);
       case 'delegate':
       case 'delegate_status':
       case 'delegate_cancel':
@@ -1262,6 +1262,7 @@ export class UpgradeRuntimeService {
     input: Record<string, unknown>,
     signal?: AbortSignal,
     authorization?: InvocationAuthorization,
+    traceId?: string,
   ): Promise<Result<unknown>> {
     const capabilities = this.services.capabilities;
     if (capabilities === undefined) return ok(truthfulUnavailable(name, 'needs_setup', ['local shell task runtime']));
@@ -1271,31 +1272,31 @@ export class UpgradeRuntimeService {
       if (executable === undefined) {
         return err(appError('INVALID_INPUT', 'task_create requires executable (or command); pass arguments, cwd, timeout_seconds, and workspaceId as needed'));
       }
-      return capabilities.execute('shell', withCapabilityOwnerMetadata({
+      return capabilities.execute('shell', withCapabilityTraceId(withCapabilityOwnerMetadata({
         ...input,
         operation: 'run',
         executable,
         execution: 'background',
         ...(workspaceId === undefined ? {} : { workspaceId }),
-      }, this.actor), signal, authorization);
+      }, this.actor), traceId), signal, authorization);
     }
     if (name === 'task_list') {
-      return capabilities.execute('shell', withCapabilityOwnerMetadata({
+      return capabilities.execute('shell', withCapabilityTraceId(withCapabilityOwnerMetadata({
         operation: 'list',
         ...(workspaceId === undefined ? {} : { workspaceId }),
-      }, this.actor), signal, authorization);
+      }, this.actor), traceId), signal, authorization);
     }
     const taskId = readString(input, 'taskId') ?? readString(input, 'task_id');
     if (taskId === undefined) return err(appError('INVALID_INPUT', `${name} requires taskId`));
     const operation = name === 'task_status' ? 'status' : name === 'task_result' ? 'result' : 'cancel';
-    return capabilities.execute('shell', withCapabilityOwnerMetadata({
+    return capabilities.execute('shell', withCapabilityTraceId(withCapabilityOwnerMetadata({
       operation,
       task_id: taskId,
       include_stdout: true,
       include_stderr: true,
       ...(workspaceId === undefined ? {} : { workspaceId }),
       ...(name === 'task_cancel' ? { userConfirmed: input.userConfirmed === true } : {}),
-    }, this.actor), signal, authorization);
+    }, this.actor), traceId), signal, authorization);
   }
 
   private async agentDelegation(

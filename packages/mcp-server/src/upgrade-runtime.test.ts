@@ -2474,6 +2474,54 @@ describe('durable task recovery routing (#170)', () => {
   });
 });
 
+describe('managed shell task trace forwarding (#136)', () => {
+  it('forwards bounded execution trace ids alongside owner metadata for all managed task tools', async () => {
+    const calls: Record<string, unknown>[] = [];
+    const runtime = new UpgradeRuntimeService({
+      capabilities: {
+        async execute(tool: string, request: Record<string, unknown>): Promise<ReturnType<typeof ok>> {
+          expect(tool).toBe('shell');
+          calls.push(request);
+          return ok({ tasks: [] });
+        },
+      },
+    }, actor);
+    const cases: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+      ['task_create', { executable: 'echo hi', workspaceId: 'workspace-a' }],
+      ['task_list', { workspaceId: 'workspace-a' }],
+      ['task_status', { taskId: 'task-1', workspaceId: 'workspace-a' }],
+      ['task_result', { taskId: 'task-1', workspaceId: 'workspace-a' }],
+      ['task_cancel', { taskId: 'task-1', workspaceId: 'workspace-a', userConfirmed: true }],
+    ];
+    const traceId = 'd'.repeat(32);
+
+    for (const [tool, input] of cases) {
+      calls.length = 0;
+      await expect(runtime.execute(tool, input, undefined, undefined, { traceContext: { traceId } }))
+        .resolves.toMatchObject({ ok: true });
+      expect(calls[0]?.metadata).toEqual(expect.objectContaining({
+        [CAPABILITY_TASK_OWNER_METADATA_KEY]: expect.objectContaining({ clientId: actor.clientId, workspaceId: 'workspace-a' }),
+        [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId,
+      }));
+    }
+
+    for (const context of [
+      { traceContext: { traceId: 'not-a-trace-id' } },
+      { traceContext: { traceParent: 'not-a-traceparent' } },
+      undefined,
+    ]) {
+      for (const [tool, input] of cases) {
+        calls.length = 0;
+        await expect(runtime.execute(tool, input, undefined, undefined, context))
+          .resolves.toMatchObject({ ok: true });
+        const metadata = (calls[0]?.metadata ?? {}) as Record<string, unknown>;
+        expect(metadata[CAPABILITY_TASK_OWNER_METADATA_KEY]).toMatchObject({ clientId: actor.clientId, workspaceId: 'workspace-a' });
+        expect(metadata[CAPABILITY_TRACE_ID_METADATA_KEY]).toBeUndefined();
+      }
+    }
+  });
+});
+
 describe('sanitizedDiagnosticEnvironment', () => {
   it('uses the shared credential predicate and strips ambient TRACEPARENT', () => {
     const credentials = {

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ok } from '@unified-mpc/domain';
+import { processTools } from './tools/process-tools.js';
+import type { McpToolContext, McpToolExecutionContext } from './tools/tool-types.js';
 import { ToolRegistry, type ApprovalExecutionPort, type McpApplicationServices, type WorkspaceScope } from './tool-registry.js';
 
 const actor = { clientId: 'process-boundary', clientName: 'process-boundary-test' };
@@ -109,6 +111,55 @@ describe('process_start gateway boundary', () => {
     expect(response).toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_DENIED' } } });
     expect(approvals).toEqual([]);
     expect(starts).toEqual([]);
+  });
+
+  it('forwards only valid invocation trace ids to direct and project process starts', async () => {
+    const traceId = '4'.repeat(32);
+    const observedTraceIds: Array<string | undefined> = [];
+    const context = {
+      actor,
+      services: {
+        process: {
+          async start(_actor: unknown, _workspaceId: string, _request: unknown, _signal?: AbortSignal, _authorization?: unknown, observed?: string) {
+            observedTraceIds.push(observed);
+            return ok({ processId: 'process-1' });
+          },
+          async startProjectCommand(
+            _actor: unknown,
+            _workspaceId: string,
+            _kind: unknown,
+            _signal?: AbortSignal,
+            _userConfirmed?: boolean,
+            _approvedCommand?: unknown,
+            _authorization?: unknown,
+            observed?: string,
+          ) {
+            observedTraceIds.push(observed);
+            return ok({ processId: 'process-2' });
+          },
+        },
+      },
+    } as unknown as McpToolContext;
+    const tools = processTools(context);
+    const calls: ReadonlyArray<readonly [string, unknown]> = [
+      ['process_start', { workspaceId: 'workspace-a', executable: 'node', args: [] }],
+      ['project_test', { workspaceId: 'workspace-a' }],
+    ];
+    const cases: ReadonlyArray<{ readonly executionContext?: McpToolExecutionContext; readonly expected?: string }> = [
+      { executionContext: { traceContext: { traceId } }, expected: traceId },
+      { executionContext: { traceContext: { traceId: 'not-a-trace-id' } } },
+      {},
+    ];
+    const signal = new AbortController().signal;
+
+    for (const testCase of cases) {
+      for (const [name, input] of calls) {
+        const tool = tools.find((candidate) => candidate.name === name);
+        if (tool === undefined) throw new Error(`Missing process tool: ${name}`);
+        await tool.execute(input, signal, undefined, undefined, testCase.executionContext);
+      }
+      expect(observedTraceIds.splice(0)).toEqual([testCase.expected, testCase.expected]);
+    }
   });
 });
 

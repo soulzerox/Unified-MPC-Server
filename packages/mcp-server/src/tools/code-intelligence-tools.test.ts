@@ -761,6 +761,23 @@ describe('code_index tool', () => {
     expect(indexed).toEqual([{ workspaceId, traceId }]);
   });
 
+  it('drops malformed and absent trace ids from code_index admission and indexing', async () => {
+    const controller = new ResourceAdmissionController(DEFAULT_PROCESS_RESOURCE_ADMISSION_LIMITS);
+    const acquire = vi.spyOn(controller, 'tryAcquire');
+    const { tool, indexed } = indexTool({ index: async () => ok(indexReport), controller });
+    const parsed = tool.parse({ workspaceId });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    const signal = new AbortController().signal;
+
+    expect(await tool.execute(parsed.value, signal, undefined, undefined, {
+      traceContext: { traceId: 'not-a-trace-id' },
+    })).toMatchObject({ ok: true });
+    expect(await tool.execute(parsed.value, signal)).toMatchObject({ ok: true });
+
+    expect(acquire.mock.calls.map(([request]) => request.traceId)).toEqual([undefined, undefined]);
+    expect(indexed).toEqual([{ workspaceId }, { workspaceId }]);
+  });
+
   it('records bounded admission trace for admitted and rejected code_index decisions', async () => {
     const controller = new ResourceAdmissionController(DEFAULT_PROCESS_RESOURCE_ADMISSION_LIMITS);
     const traceProjection = createTraceProjection({

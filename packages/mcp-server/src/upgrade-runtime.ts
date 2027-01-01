@@ -46,7 +46,7 @@ import {
   type Workspace,
 } from '@unified-mpc/workspace';
 import { z } from 'zod';
-import { traceMetadataForContext, type McpApplicationServices, type McpToolDefinition, type McpToolExecutionContext } from './tools/tool-types.js';
+import { traceIdForContext, traceMetadataForContext, type McpApplicationServices, type McpToolDefinition, type McpToolExecutionContext } from './tools/tool-types.js';
 import { summarizeSkillCatalog } from './tools/skill-summary.js';
 import { ContextEngine } from './context-engine.js';
 import type { ActivityTelemetrySnapshot, ActivityTracker, ToolTelemetrySnapshot } from './activity-tracker.js';
@@ -478,7 +478,7 @@ export class UpgradeRuntimeService {
       case 'task_cancel':
       case 'task_result':
       case 'task_list':
-        return this.managedTask(name, input, signal, authorization, executionContext?.traceContext?.traceId);
+        return this.managedTask(name, input, signal, authorization, traceIdForContext(executionContext));
       case 'delegate':
       case 'delegate_status':
       case 'delegate_cancel':
@@ -566,14 +566,14 @@ export class UpgradeRuntimeService {
       case 'mcp_hub':
         return this.externalMcpHub();
       case 'self_heal_plan':
-        return this.selfHealPlan(input, authorization, executionContext?.traceContext?.traceId);
+        return this.selfHealPlan(input, authorization, traceIdForContext(executionContext));
       case 'self_heal_apply':
-        return this.selfHealApply(input, authorization, executionContext?.traceContext?.traceId);
+        return this.selfHealApply(input, authorization, traceIdForContext(executionContext));
       case 'git_worktree_spawn':
         return this.gitWorktreeSpawn(input, signal, authorization, executionContext);
       case 'event_watch':
       case 'crash_trace':
-        return this.eventLogQuery(name, input, signal, executionContext?.traceContext?.traceId);
+        return this.eventLogQuery(name, input, signal, traceIdForContext(executionContext));
       case 'sandbox_exec':
         return ok(truthfulUnavailable(name, 'unsupported', ['Linux Ubuntu host does not support Windows Sandbox']));
       case 'db_inspect':
@@ -597,26 +597,26 @@ export class UpgradeRuntimeService {
       case 'inspect_pdf':
         return this.documents.inspectPdf(input, signal, authorization, traceMetadataForContext(executionContext?.traceContext)?.traceparent);
       case 'inspect_workbook':
-        return this.documents.inspectWorkbook(input, authorization, executionContext?.traceContext?.traceId);
+        return this.documents.inspectWorkbook(input, authorization, traceIdForContext(executionContext));
       case 'docx_merge':
-        return this.documents.docxMerge(input, signal, authorization, executionContext?.traceContext?.traceId);
+        return this.documents.docxMerge(input, signal, authorization, traceIdForContext(executionContext));
       case 'office_ppt':
-        return this.officePowerPoint(input, signal, authorization, executionContext?.traceContext?.traceId);
+        return this.officePowerPoint(input, signal, authorization, traceIdForContext(executionContext));
       case 'office_outlook':
-        return this.officeOutlook(input, authorization, executionContext?.traceContext?.traceId);
+        return this.officeOutlook(input, authorization, traceIdForContext(executionContext));
       case 'handoff_context':
         return this.compoundContext(name, input, traceMetadataForContext(executionContext?.traceContext));
       case 'benchmark_run':
-        return this.benchmarkRun(input, signal, authorization, executionContext?.traceContext?.traceId);
+        return this.benchmarkRun(input, signal, authorization, traceIdForContext(executionContext));
       case 'regression_report':
         return this.regressionReport(input);
       case 'project_profile_get':
       case 'project_profile_set':
         return this.projectProfile(name, input, signal, authorization);
       case 'compare_workbook_layout':
-        return this.documents.compareWorkbookLayout(input, authorization, executionContext?.traceContext?.traceId);
+        return this.documents.compareWorkbookLayout(input, authorization, traceIdForContext(executionContext));
       case 'render_excel_preview':
-        return this.documents.renderWorkbookPreview(input, authorization, executionContext?.traceContext?.traceId);
+        return this.documents.renderWorkbookPreview(input, authorization, traceIdForContext(executionContext));
       case 'compare_pdf_pages':
         return this.documents.comparePdfPages(input, signal, authorization, traceMetadataForContext(executionContext?.traceContext)?.traceparent);
       case 'debug_attach':
@@ -640,14 +640,14 @@ export class UpgradeRuntimeService {
       case 'affected_modules':
       case 'git_history_context':
       case 'git_blame_context':
-        return this.gitInsight(name, input, signal, executionContext?.traceContext?.traceId);
+        return this.gitInsight(name, input, signal, traceIdForContext(executionContext));
       case 'discover_tests':
       case 'test_failures':
       case 'coverage_context':
       case 'test_history':
         return this.testInsight(name, input, signal, traceMetadataForContext(executionContext?.traceContext));
       case 'run_affected_tests':
-        return this.runAffectedTests(input, signal, authorization, executionContext?.traceContext?.traceId);
+        return this.runAffectedTests(input, signal, authorization, traceIdForContext(executionContext));
       case 'inspect_web_app':
       case 'debug_ui':
       case 'capture_ui_state':
@@ -655,7 +655,7 @@ export class UpgradeRuntimeService {
       case 'network_context':
       case 'console_context':
       case 'browser_debug_context':
-        return this.browserInsight(name, input, signal, authorization, executionContext?.traceContext?.traceId);
+        return this.browserInsight(name, input, signal, authorization, traceIdForContext(executionContext));
       case 'windows_environment':
       case 'service_context':
       case 'process_context':
@@ -665,13 +665,13 @@ export class UpgradeRuntimeService {
       case 'installed_runtime_context':
       case 'path_context':
       case 'startup_context':
-        return this.diagnosticInsight(name, input, signal, authorization, executionContext?.traceContext?.traceId);
+        return this.diagnosticInsight(name, input, signal, authorization, traceIdForContext(executionContext));
       case 'capture_screenshot':
       case 'compare_screenshot':
       case 'dom_snapshot':
       case 'layout_metadata':
       case 'visual_context':
-        return this.visualInsight(name, input, signal, authorization, executionContext?.traceContext?.traceId);
+        return this.visualInsight(name, input, signal, authorization, traceIdForContext(executionContext));
       case 'context_ranking':
         return ok({ signals: { exactSymbol: 100, exactFilename: 80, recentChange: 60, sameModule: 50, dependency: 40, test: 30, text: 20, proximity: 10 }, lowerRankedResultsRemainAvailable: true });
       case 'dev_context':
@@ -1734,7 +1734,7 @@ export class UpgradeRuntimeService {
   ): Promise<Result<unknown>> {
     const workspaceId = readString(input, 'workspaceId');
     if (workspaceId === undefined) return err(appError('INVALID_INPUT', 'workspaceId is required for a Git worktree'));
-    const traceId = isTraceId(executionContext?.traceContext?.traceId) ? executionContext.traceContext.traceId : undefined;
+    const traceId = traceIdForContext(executionContext);
     const worktreePath = readString(input, 'worktreePath') ?? `.worktrees/agent-${randomUUID().slice(0, 8)}`;
     const platform = this.diagnostics.platform;
     if (platform !== 'win32' && worktreePath.includes('\\')) {
@@ -2171,7 +2171,7 @@ export class UpgradeRuntimeService {
   ): Promise<Result<unknown>> {
     const workspaceId = readString(input, 'workspaceId');
     const rawWorktreePath = readString(input, 'worktreePath');
-    const traceId = isTraceId(executionContext?.traceContext?.traceId) ? executionContext.traceContext.traceId : undefined;
+    const traceId = traceIdForContext(executionContext);
     const platform = this.diagnostics.platform;
     if (rawWorktreePath !== undefined && platform !== 'win32' && rawWorktreePath.includes('\\')) {
       return err(appError('INVALID_INPUT', 'Git worktree path uses a foreign host path syntax'));

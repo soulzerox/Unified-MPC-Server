@@ -1,5 +1,5 @@
-import { appError, err, isTraceId, ok, type MergeEvidenceBlocker } from '@unified-mpc/domain';
-import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { appError, err, ok, type MergeEvidenceBlocker } from '@unified-mpc/domain';
+import { defineTool, missingService, traceIdForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 import { guardedPrMergeSchema, mergePolicyGetSchema, mergeReconcileSchema, mergeVerificationRunSchema, mergeVerificationStatusSchema } from './schemas.js';
 
 export function mergeTools(context: McpToolContext): McpToolDefinition[] {
@@ -51,13 +51,13 @@ export function mergeTools(context: McpToolContext): McpToolDefinition[] {
           ));
         }
 
-        const traceId = executionContext?.traceContext?.traceId;
+        const traceId = traceIdForContext(executionContext);
         return context.services.mergeVerificationRun.run({
           policy,
           repository: input.repository,
           pullRequest: input.pullRequest,
           ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
-          ...(isTraceId(traceId) ? { traceId } : {}),
+          ...(traceId === undefined ? {} : { traceId }),
           review: {
             outcome: input.review.outcome,
             ...(input.review.reviewId === undefined ? {} : { reviewId: input.review.reviewId }),
@@ -115,7 +115,7 @@ export function mergeTools(context: McpToolContext): McpToolDefinition[] {
           ));
         }
 
-        const traceId = executionContext?.traceContext?.traceId;
+        const traceId = traceIdForContext(executionContext);
         const result = await context.services.guardedMerge.dispatch({
           policy,
           subject: {
@@ -126,7 +126,7 @@ export function mergeTools(context: McpToolContext): McpToolDefinition[] {
             ...(input.baseSha === undefined ? {} : { baseSha: input.baseSha }),
           },
           receiptRef: input.receiptRef,
-          ...(isTraceId(traceId) ? { traceId } : {}),
+          ...(traceId === undefined ? {} : { traceId }),
         });
         if (result.status === 'blocked') {
           return err(appError(
@@ -181,14 +181,14 @@ export function mergeTools(context: McpToolContext): McpToolDefinition[] {
           ));
         }
 
-        const traceId = executionContext?.traceContext?.traceId;
+        const traceId = traceIdForContext(executionContext);
         const result = await context.services.mergeReconciliation.reconcile({
           policy,
           repository: input.repository,
           pullRequest: input.pullRequest,
           expectedMergeMethod,
           ...(input.receiptRef === undefined ? {} : { receiptRef: input.receiptRef }),
-          ...(isTraceId(traceId) ? { traceId } : {}),
+          ...(traceId === undefined ? {} : { traceId }),
         });
         return ok(result);
       },

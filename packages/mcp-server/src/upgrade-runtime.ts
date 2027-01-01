@@ -15,6 +15,7 @@ import {
   isTraceId,
   isTraceSpanId,
   ok,
+  parseTraceparent,
   sanitizeTraceAttributes,
   type InvocationAuthorization,
   type Result,
@@ -590,7 +591,7 @@ export class UpgradeRuntimeService {
       case 'lsp_rename':
         return this.lsp.renamePlan(input, signal, executionContext);
       case 'git_worktree_remove':
-        return this.gitWorktreeRemove(input, authorization);
+        return this.gitWorktreeRemove(input, authorization, executionContext);
       case 'pdf_extract_tables':
         return this.documents.extractTables(input, signal, authorization, traceMetadataForContext(executionContext?.traceContext)?.traceparent);
       case 'inspect_pdf':
@@ -639,7 +640,7 @@ export class UpgradeRuntimeService {
       case 'affected_modules':
       case 'git_history_context':
       case 'git_blame_context':
-        return this.gitInsight(name, input, signal);
+        return this.gitInsight(name, input, signal, executionContext?.traceContext?.traceId);
       case 'discover_tests':
       case 'test_failures':
       case 'coverage_context':
@@ -1733,6 +1734,7 @@ export class UpgradeRuntimeService {
   ): Promise<Result<unknown>> {
     const workspaceId = readString(input, 'workspaceId');
     if (workspaceId === undefined) return err(appError('INVALID_INPUT', 'workspaceId is required for a Git worktree'));
+    const traceId = isTraceId(executionContext?.traceContext?.traceId) ? executionContext.traceContext.traceId : undefined;
     const worktreePath = readString(input, 'worktreePath') ?? `.worktrees/agent-${randomUUID().slice(0, 8)}`;
     const platform = this.diagnostics.platform;
     if (platform !== 'win32' && worktreePath.includes('\\')) {
@@ -1807,6 +1809,7 @@ export class UpgradeRuntimeService {
           candidateTimeoutMs: typeof input.timeoutMs === 'number' ? input.timeoutMs : undefined,
           signal,
           authorization,
+          traceId,
         }));
     } catch (error) {
       if (!isRuntimeLockTimeout(error)) throw error;
@@ -1880,12 +1883,14 @@ export class UpgradeRuntimeService {
     authorization: InvocationAuthorization | undefined,
     userConfirmed: boolean,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<readonly string[] | undefined> {
     if (this.services.git === undefined) return undefined;
     const listing = await this.services.git.run(this.actor, {
       workspaceId,
       args: ['worktree', 'list', '--porcelain', '-z'],
       userConfirmed,
+      ...(traceId === undefined ? {} : { traceId }),
     }, signal, authorization);
     if (!listing.ok || listing.value.exitCode !== 0) return undefined;
     // `-z` separates fields with NUL instead of newline and never quotes a
@@ -1918,8 +1923,9 @@ export class UpgradeRuntimeService {
     readonly candidateTimeoutMs: number | undefined;
     readonly signal: AbortSignal | undefined;
     readonly authorization: InvocationAuthorization | undefined;
+    readonly traceId: string | undefined;
   }): Promise<Result<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }>> {
-    const { workspaceId, managedWorktreePath, absolutePath, ref } = params;
+    const { workspaceId, managedWorktreePath, absolutePath, ref, traceId } = params;
     const git = this.services.git;
     if (git === undefined) return err(appError('INTERNAL_ERROR', 'Git service is not configured', true));
     const platform = this.diagnostics.platform;
@@ -1928,6 +1934,7 @@ export class UpgradeRuntimeService {
       params.authorization,
       params.userConfirmed,
       params.signal,
+      traceId,
     );
     const registeredBefore = registrationsBefore?.some(
       (candidate) => sameHostPath(candidate, absolutePath, platform),
@@ -1936,6 +1943,7 @@ export class UpgradeRuntimeService {
       workspaceId,
       args: ['worktree', 'add', '--detach', managedWorktreePath, ref],
       ...(params.candidateTimeoutMs === undefined ? {} : { timeoutMs: params.candidateTimeoutMs }),
+      ...(traceId === undefined ? {} : { traceId }),
     }, undefined, params.authorization);
     if (!result.ok) return result;
     // `git worktree add` reports a refusal as an ordinary result, so the exit
@@ -1956,6 +1964,7 @@ export class UpgradeRuntimeService {
       params.authorization,
       params.userConfirmed,
       undefined,
+      traceId,
     );
     const leftRegistered = registered?.some(
       (candidate) => sameHostPath(candidate, absolutePath, platform),
@@ -1965,7 +1974,7 @@ export class UpgradeRuntimeService {
     // failed, because removing it would delete another owner's worktree; an
     // unreadable listing keeps the conservative report-only behaviour too.
     const cleanup = leftRegistered && registrationsBefore !== undefined && !registeredBefore
-      ? await this.clearSpawnLeftover(workspaceId, managedWorktreePath)
+      ? await this.clearSpawnLeftover(workspaceId, managedWorktreePath, traceId)
       : undefined;
     const detail = result.value.stderr.trim();
     return err(appError(
@@ -2011,9 +2020,13 @@ export class UpgradeRuntimeService {
   private async clearSpawnLeftover(
     workspaceId: string,
     worktreePath: string,
+    traceId?: string,
   ): Promise<{ readonly cleared: boolean; readonly reason?: string }> {
     if (this.services.git === undefined) return { cleared: false, reason: 'Git service is not configured' };
-    const removed = await this.services.git.removeManagedWorktree(this.actor, workspaceId, { worktreePath });
+    const removed = await this.services.git.removeManagedWorktree(this.actor, workspaceId, {
+      worktreePath,
+      ...(traceId === undefined ? {} : { traceId }),
+    });
     if (!removed.ok) return { cleared: false, reason: summarizeGitFailure(removed.error.message) };
     if (removed.value.exitCode !== 0) {
       const reason = summarizeGitFailure(removed.value.stderr);
@@ -2151,9 +2164,14 @@ export class UpgradeRuntimeService {
     });
   }
 
-  private async gitWorktreeRemove(input: Record<string, unknown>, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
+  private async gitWorktreeRemove(
+    input: Record<string, unknown>,
+    authorization?: InvocationAuthorization,
+    executionContext?: McpToolExecutionContext,
+  ): Promise<Result<unknown>> {
     const workspaceId = readString(input, 'workspaceId');
     const rawWorktreePath = readString(input, 'worktreePath');
+    const traceId = isTraceId(executionContext?.traceContext?.traceId) ? executionContext.traceContext.traceId : undefined;
     const platform = this.diagnostics.platform;
     if (rawWorktreePath !== undefined && platform !== 'win32' && rawWorktreePath.includes('\\')) {
       return err(appError('INVALID_INPUT', 'Git worktree path uses a foreign host path syntax'));
@@ -2220,6 +2238,7 @@ export class UpgradeRuntimeService {
     const result = await this.services.git.removeManagedWorktree(this.actor, workspaceId, {
       worktreePath,
       ...(typeof input.timeoutMs === 'number' ? { timeoutMs: input.timeoutMs } : {}),
+      ...(traceId === undefined ? {} : { traceId }),
     });
     if (!result.ok) return result;
     // Git reports a refusal as an ordinary command result, so the exit code is
@@ -2531,7 +2550,8 @@ export class UpgradeRuntimeService {
       mode: 'full',
     }, undefined, undefined, trace);
     if (!context.ok) return context;
-    const git = await this.services.git!.status(this.actorForOperation(), workspaceId!);
+    const traceId = parseTraceparent(trace?.traceparent ?? '')?.traceId;
+    const git = await this.services.git!.status(this.actorForOperation(), workspaceId!, undefined, traceId);
     if (!git.ok) return git;
     return ok({
       tool: name,
@@ -2687,24 +2707,29 @@ export class UpgradeRuntimeService {
       : installed;
   }
 
-  private async gitInsight(name: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<Result<unknown>> {
+  private async gitInsight(name: string, input: Record<string, unknown>, signal?: AbortSignal, traceId?: string): Promise<Result<unknown>> {
     const workspaceId = readString(input, 'workspaceId');
     if (workspaceId === undefined) return err(appError('INVALID_INPUT', `${name} requires workspaceId`));
     const git = this.services.git;
     if (git === undefined) return ok(truthfulUnavailable(name, 'needs_setup', ['configured Git service']));
+    const boundedTraceId = isTraceId(traceId) ? traceId : undefined;
 
     if (name === 'git_history_context') {
-      const history = await git.log(this.actor, workspaceId, { maxCommits: boundedInteger(input.maxCommits, 25, 1, 100) }, signal);
+      const history = await git.log(this.actor, workspaceId, { maxCommits: boundedInteger(input.maxCommits, 25, 1, 100) }, signal, boundedTraceId);
       return history.ok ? ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, history: history.value }) : history;
     }
     if (name === 'git_blame_context') {
       const filePath = readString(input, 'path');
       if (filePath === undefined) return err(appError('INVALID_INPUT', 'git_blame_context requires path'));
-      const blame = await git.run(this.actor, { workspaceId, args: ['blame', '--line-porcelain', '--', filePath] }, signal);
+      const blame = await git.run(this.actor, {
+        workspaceId,
+        args: ['blame', '--line-porcelain', '--', filePath],
+        ...(boundedTraceId === undefined ? {} : { traceId: boundedTraceId }),
+      }, signal);
       return blame.ok ? ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, path: filePath, blame: blame.value }) : blame;
     }
 
-    const status = await git.status(this.actor, workspaceId, signal);
+    const status = await git.status(this.actor, workspaceId, signal, boundedTraceId);
     if (!status.ok) return status;
     if (name === 'affected_modules') {
       const changedPaths = status.value.entries.map((entry) => entry.path);
@@ -2723,9 +2748,9 @@ export class UpgradeRuntimeService {
       return ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, changedPaths, modules, index });
     }
 
-    const diff = await git.diff(this.actor, workspaceId, { maxBytes: boundedInteger(input.maxBytes, 64_000, 1_000, 4 * 1024 * 1024) }, signal);
+    const diff = await git.diff(this.actor, workspaceId, { maxBytes: boundedInteger(input.maxBytes, 64_000, 1_000, 4 * 1024 * 1024) }, signal, boundedTraceId);
     if (!diff.ok) return diff;
-    const history = await git.log(this.actor, workspaceId, { maxCommits: boundedInteger(input.maxCommits, 20, 1, 100) }, signal);
+    const history = await git.log(this.actor, workspaceId, { maxCommits: boundedInteger(input.maxCommits, 20, 1, 100) }, signal, boundedTraceId);
     if (!history.ok) return history;
     return ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, gitStatus: status.value, diff: diff.value, history: history.value });
   }

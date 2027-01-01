@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { err, ok, type AppError, type Result, type ResultBudget, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
+import { err, ok, parseTraceparent, type AppError, type Result, type ResultBudget, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
 import type { FileActor, GitService, SearchService, SearchTraceMetadata } from '@unified-mpc/application';
 import { classifyContextPath } from '@unified-mpc/search';
 import type { McpApplicationServices } from './tools/tool-types.js';
@@ -577,7 +577,7 @@ export class ContextEngine {
     const limit = SEARCH_LIMIT[request.mode ?? 'optimized'];
     const searchTextPromise = this.safeSearchText(workspaceId, request, limit, signal, trace);
     const searchFilesPromise = this.safeSearchFiles(workspaceId, request, limit, undefined, signal, trace);
-    const gitPromise = this.safeGitStatus(workspaceId);
+    const gitPromise = this.safeGitStatus(workspaceId, parseTraceparent(trace?.traceparent ?? '')?.traceId);
     const [textResult, filesResult, gitResult] = await Promise.all([searchTextPromise, searchFilesPromise, gitPromise]);
     if (signal?.aborted) return err({ code: 'PROCESS_TIMEOUT', message: 'Context search was cancelled', recoverable: true });
     if (!textResult.ok && !filesResult.ok) return err(textResult.error);
@@ -695,10 +695,10 @@ export class ContextEngine {
     }
   }
 
-  private async safeGitStatus(workspaceId: string): Promise<Awaited<ReturnType<GitService['status']>>> {
+  private async safeGitStatus(workspaceId: string, traceId?: string): Promise<Awaited<ReturnType<GitService['status']>>> {
     if (this.services.git === undefined) return ok({ entries: [] as never[] });
     try {
-      return await this.services.git.status(this.actor, workspaceId);
+      return await this.services.git.status(this.actor, workspaceId, undefined, traceId);
     } catch {
       return err({ code: 'INTERNAL_ERROR', message: 'Context Git lookup failed', recoverable: true });
     }

@@ -1106,7 +1106,7 @@ export class ToolRegistry {
       if (this.approvalRequestCreationPort !== undefined && approvalId === undefined && !approvalCreationSuppressed
         && tool.name !== 'tool_batch'
         && governedApprovalRequired) {
-        const facts = await this.collectApprovalFacts(tool.name, approvalExecutionInput, activeWorkspaceScope, mutationFenceWorkspaceId, goalLease?.goalId);
+        const facts = await this.collectApprovalFacts(tool.name, approvalExecutionInput, activeWorkspaceScope, mutationFenceWorkspaceId, goalLease?.goalId, traceContext.traceId);
         const analysis = buildToolApprovalAnalysis({
           toolName: tool.name,
           input: approvalExecutionInput,
@@ -2752,6 +2752,7 @@ export class ToolRegistry {
         child.workspaceScope ?? params.activeWorkspaceScope,
         child.activityWorkspaceId,
         params.goalLease?.goalId,
+        params.traceContext?.traceId,
       );
       childAnalyses.push({
         callId: child.callId,
@@ -4325,13 +4326,15 @@ export class ToolRegistry {
     scope: WorkspaceScope | null,
     workspaceId: string | undefined,
     goalId: string | undefined,
+    traceId?: string,
   ): Promise<ApprovalAnalysisFacts> {
     const rootPath = scope?.rootPath;
     const git = this.services.git;
+    const boundedTraceId = isTraceId(traceId) ? traceId : undefined;
     let statusEntries: readonly { readonly path: string; readonly kind: string }[] | undefined;
     if (git?.status !== undefined && workspaceId !== undefined) {
       try {
-        const statusResult = await git.status(this.actor, workspaceId);
+        const statusResult = await git.status(this.actor, workspaceId, undefined, boundedTraceId);
         if (statusResult.ok) statusEntries = statusResult.value.entries;
       } catch {
         statusEntries = undefined;
@@ -4364,6 +4367,7 @@ export class ToolRegistry {
             const tracked = await git.run(this.actor, {
               workspaceId,
               args: ['ls-files', '--error-unmatch', '--', relative],
+              ...(boundedTraceId === undefined ? {} : { traceId: boundedTraceId }),
             });
             if (!tracked.ok) return undefined;
             return tracked.value.exitCode === 0 ? 'tracked-clean' : 'untracked';

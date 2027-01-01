@@ -109,6 +109,39 @@ describe('upgrade runtime readiness facades', () => {
     expect(calls).toEqual(['status', 'diff', 'log', 'status', 'log', 'run']);
   });
 
+  it('forwards bounded invocation trace ids into Git insight facades (#136)', async () => {
+    const traceIds: Array<string | undefined> = [];
+    const services = {
+      git: {
+        async status(_actor: unknown, _workspaceId: string, _signal: unknown, traceId?: string) {
+          traceIds.push(traceId);
+          return ok({ entries: [{ path: 'packages/app/src/a.ts', kind: 'modified', indexStatus: ' ', worktreeStatus: 'M' }] });
+        },
+        async diff(_actor: unknown, _workspaceId: string, _request: unknown, _signal: unknown, traceId?: string) {
+          traceIds.push(traceId);
+          return ok({ patch: 'diff --git a/a b/a', truncated: false });
+        },
+        async log(_actor: unknown, _workspaceId: string, _request: unknown, _signal: unknown, traceId?: string) {
+          traceIds.push(traceId);
+          return ok({ commits: [{ hash: 'abc', subject: 'change' }], truncated: false });
+        },
+        async run(_actor: unknown, request: { traceId?: string }) {
+          traceIds.push(request.traceId);
+          return ok({ exitCode: 0, stdout: 'blame-output', stderr: '' });
+        },
+      },
+    } as unknown as McpApplicationServices;
+    const runtime = new UpgradeRuntimeService(services, actor);
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const context = { traceContext: { traceId } };
+    const malformed = { traceContext: { traceId: 'not-a-trace-id' } };
+
+    await expect(runtime.execute('review_changes', { workspaceId: 'ws' }, undefined, undefined, context)).resolves.toMatchObject({ ok: true });
+    await expect(runtime.execute('git_history_context', { workspaceId: 'ws' }, undefined, undefined, malformed)).resolves.toMatchObject({ ok: true });
+    await expect(runtime.execute('git_blame_context', { workspaceId: 'ws', path: 'a.ts' })).resolves.toMatchObject({ ok: true });
+    expect(traceIds).toEqual([traceId, traceId, traceId, undefined, undefined]);
+  });
+
   it('discovers tests through the real workspace index and previews/runs the project test command', async () => {
     const calls: string[] = [];
     const traceIds: Array<string | undefined> = [];

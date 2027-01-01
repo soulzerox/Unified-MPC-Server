@@ -157,6 +157,27 @@ describe('context engine', () => {
     ]);
   });
 
+  it('forwards the bounded context trace id into Git status reads', async () => {
+    const traceId = '4'.repeat(32);
+    const trace = { traceparent: `00-${traceId}-${'b'.repeat(16)}-01` };
+    const observed: Array<string | undefined> = [];
+    const source = {
+      ...services(),
+      git: {
+        async status(_actor: unknown, _workspaceId: string, _signal?: AbortSignal, statusTraceId?: string): Promise<ReturnType<typeof ok>> {
+          observed.push(statusTraceId);
+          return ok({ entries: [] });
+        },
+      },
+    } as unknown as McpApplicationServices;
+    const engine = new ContextEngine(source, actor);
+
+    await expect(engine.collect({ query: 'login', workspaceId: 'workspace-1' }, undefined, undefined, trace)).resolves.toMatchObject({ ok: true });
+    await expect(engine.collect({ query: 'login', workspaceId: 'workspace-1' }, undefined, undefined, { traceparent: 'not-a-traceparent' })).resolves.toMatchObject({ ok: true });
+    await expect(engine.collect({ query: 'login', workspaceId: 'workspace-1' })).resolves.toMatchObject({ ok: true });
+    expect(observed).toEqual([traceId, undefined, undefined]);
+  });
+
   it('forwards bounded execution trace metadata from context tools into context searches', async () => {
     const traceId = '4'.repeat(32);
     const traceparent = `00-${traceId}-${'b'.repeat(16)}-01`;

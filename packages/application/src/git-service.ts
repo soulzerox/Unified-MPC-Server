@@ -57,6 +57,8 @@ export interface GitRunRequest {
 export interface RemoveManagedWorktreeRequest {
   readonly worktreePath: string;
   readonly timeoutMs?: number;
+  /** Bounded invocation trace id forwarded to the worktree-remove Git spawn. */
+  readonly traceId?: string;
 }
 
 export interface RefreshedAdmissionRef {
@@ -885,6 +887,7 @@ export class GitService {
       ['worktree', 'remove', managed.value.relativePath],
       request.timeoutMs,
       signal,
+      request.traceId,
     );
   }
 

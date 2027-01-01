@@ -2522,6 +2522,81 @@ describe('managed shell task trace forwarding (#136)', () => {
   });
 });
 
+describe('self-heal trace forwarding (#136)', () => {
+  const staleStart = new Date(Date.now() - 48 * 60 * 60 * 1_000).toISOString();
+
+  const runtimeWithCalls = (calls: Record<string, unknown>[]): UpgradeRuntimeService => new UpgradeRuntimeService({
+    capabilities: {
+      async execute(tool: string, request: Record<string, unknown>): Promise<ReturnType<typeof ok>> {
+        expect(tool).toBe('shell');
+        calls.push(request);
+        if (request.operation === 'list') {
+          return ok({ tasks: [{ task_id: 'stale-1', state: 'running', durable: true, started_at: staleStart }] });
+        }
+        return ok({ task_id: request.task_id, state: 'cancelled' });
+      },
+    },
+  }, actor);
+
+  it('forwards bounded execution trace ids into self-heal plan list and apply list/cancel shell calls', async () => {
+    const calls: Record<string, unknown>[] = [];
+    const runtime = runtimeWithCalls(calls);
+    const traceId = 'e'.repeat(32);
+    const context = { traceContext: { traceId } };
+
+    const plan = await runtime.execute('self_heal_plan', { workspaceId: 'ws-1' }, undefined, undefined, context);
+    expect(plan).toMatchObject({ ok: true, value: { mutationRequired: true, safeReversibleFixes: [
+      expect.objectContaining({ id: 'cancel-stale-task-stale-1', kind: 'cancel_stale_task' }),
+    ] } });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.operation).toBe('list');
+    expect(calls[0]?.metadata).toEqual({ [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId });
+
+    if (!plan.ok) throw new Error('plan should be available');
+    const planId = String((plan.value as { planId: string }).planId);
+    calls.length = 0;
+    const applied = await runtime.execute('self_heal_apply', { workspaceId: 'ws-1', planId, dryRun: false, userConfirmed: true, fixIds: ['cancel-stale-task-stale-1'] }, undefined, undefined, context);
+    expect(applied).toMatchObject({ ok: true, value: { dryRun: false, applied: [
+      expect.objectContaining({ id: 'cancel-stale-task-stale-1', ok: true }),
+    ] } });
+    expect(calls.map((call) => call.operation)).toEqual(['list', 'cancel']);
+    for (const call of calls) {
+      expect(call.metadata).toEqual({ [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId });
+    }
+  });
+
+  it('ignores malformed or absent trace contexts while preserving plan and apply behavior', async () => {
+    const calls: Record<string, unknown>[] = [];
+    const runtime = runtimeWithCalls(calls);
+
+    for (const context of [
+      { traceContext: { traceId: 'not-a-trace-id' } },
+      { traceContext: { traceParent: 'not-a-traceparent' } },
+      undefined,
+    ]) {
+      calls.length = 0;
+      const plan = await runtime.execute('self_heal_plan', { workspaceId: 'ws-1' }, undefined, undefined, context);
+      expect(plan).toMatchObject({ ok: true, value: { mutationRequired: true, safeReversibleFixes: [
+        expect.objectContaining({ id: 'cancel-stale-task-stale-1', kind: 'cancel_stale_task' }),
+      ] } });
+      expect(calls).toHaveLength(1);
+      expect((calls[0]?.metadata as Record<string, unknown> | undefined)?.[CAPABILITY_TRACE_ID_METADATA_KEY]).toBeUndefined();
+
+      if (!plan.ok) throw new Error('plan should be available');
+      const planId = String((plan.value as { planId: string }).planId);
+      calls.length = 0;
+      const applied = await runtime.execute('self_heal_apply', { workspaceId: 'ws-1', planId, dryRun: false, userConfirmed: true, fixIds: ['cancel-stale-task-stale-1'] }, undefined, undefined, context);
+      expect(applied).toMatchObject({ ok: true, value: { dryRun: false, applied: [
+        expect.objectContaining({ id: 'cancel-stale-task-stale-1', ok: true }),
+      ] } });
+      expect(calls.map((call) => call.operation)).toEqual(['list', 'cancel']);
+      for (const call of calls) {
+        expect((call.metadata as Record<string, unknown> | undefined)?.[CAPABILITY_TRACE_ID_METADATA_KEY]).toBeUndefined();
+      }
+    }
+  });
+});
+
 describe('sanitizedDiagnosticEnvironment', () => {
   it('uses the shared credential predicate and strips ambient TRACEPARENT', () => {
     const credentials = {

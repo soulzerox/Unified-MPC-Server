@@ -47,6 +47,7 @@ interface Fixture {
     approvalIssued: number;
     lastApproval: GoalRelocationHostApproval | null;
     lastExpectedNewHead: string | undefined;
+    traceIds: Array<string | undefined>;
     goal: GoalRecord;
     old: Workspace;
     next: Workspace;
@@ -139,6 +140,7 @@ async function fixture(): Promise<Fixture> {
     approvalIssued: 0,
     lastApproval: null as GoalRelocationHostApproval | null,
     lastExpectedNewHead: undefined as string | undefined,
+    traceIds: [] as Array<string | undefined>,
     goal, old, next, oldReceipt: original,
     newReceipt: null as WorkspaceAdmissionReceipt | null,
   };
@@ -166,7 +168,8 @@ async function fixture(): Promise<Fixture> {
       async getAdmissionReceipt(id) { return id === oldId ? state.oldReceipt : id === newId ? state.newReceipt : null; },
     },
     git: {
-      async observeWorkspace(cwd) {
+      async observeWorkspace(cwd, traceId) {
+        state.traceIds.push(traceId);
         if (cwd === oldRoot) {
           oldObservations += 1;
           return ok(state.revalidationDrift && oldObservations > 1
@@ -192,7 +195,8 @@ async function fixture(): Promise<Fixture> {
         };
       },
     },
-    validateAdmission: async (workspaceId, checkedGoalId, leaseGeneration, admissionGeneration) => {
+    validateAdmission: async (workspaceId, checkedGoalId, leaseGeneration, admissionGeneration, traceId) => {
+      state.traceIds.push(traceId);
       state.admissionChecks += 1;
       return state.admissionAdmitted && workspaceId === newId && checkedGoalId === goalId
         && leaseGeneration === goal.leaseGeneration
@@ -289,6 +293,19 @@ describe('GoalWorkspaceRelocationOrchestrator #298', () => {
     expect(await readFile(path.join(f.oldRoot, 'src/dirty.ts'), 'utf8')).toBe('const dirty = 1;\n');
     expect(await readFile(path.join(f.oldRoot, 'tests/new.test.ts'), 'utf8')).toBe('test();\n');
     expect(f.state.old.lifecycleKind).toBe('inspection');
+  });
+
+  it('forwards a bounded trace id to relocation observations and admission validation and omits it when absent (#136)', async () => {
+    const traceId = '7'.repeat(32);
+    const traced = await fixture();
+    expect((await traced.service.transfer({ ...traced.request, traceId })).ok).toBe(true);
+    expect(traced.state.traceIds.length).toBeGreaterThan(0);
+    expect(traced.state.traceIds.every((value) => value === traceId)).toBe(true);
+
+    const untraced = await fixture();
+    expect((await untraced.service.transfer(untraced.request)).ok).toBe(true);
+    expect(untraced.state.traceIds.length).toBeGreaterThan(0);
+    expect(untraced.state.traceIds.every((value) => value === undefined)).toBe(true);
   });
 
   it('rejects a custody pin bound to another authenticated owner before prepare', async () => {

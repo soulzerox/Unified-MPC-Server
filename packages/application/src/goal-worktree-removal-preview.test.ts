@@ -71,6 +71,17 @@ describe('createGoalWorktreeRemovalPreviewPort', () => {
     expect(requests).toEqual([{ workspaceId: WORKSPACE, actor, ownershipScope: 'client' }]);
   });
 
+  it('forwards an optional trace id and omits it when absent (#136)', async () => {
+    const traceId = 'a'.repeat(32);
+    const traced = previewPort(ok(report([entry()])));
+    await traced.port.preview({ workspaceId: WORKSPACE, worktreePath: WORKTREE, actor, traceId });
+    expect(traced.requests).toEqual([{ workspaceId: WORKSPACE, actor, ownershipScope: 'client', traceId }]);
+
+    const untraced = previewPort(ok(report([entry()])));
+    await untraced.port.preview({ workspaceId: WORKSPACE, worktreePath: WORKTREE, actor });
+    expect(untraced.requests).toEqual([{ workspaceId: WORKSPACE, actor, ownershipScope: 'client' }]);
+  });
+
   it('reports an owned clean worktree with its owner and no ownership warning', async () => {
     const { port } = previewPort(ok(report([entry()])));
 

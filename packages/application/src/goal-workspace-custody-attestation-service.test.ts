@@ -43,6 +43,7 @@ interface Fixture {
     wrongReadback: boolean;
     driftGoal: boolean;
     goal: GoalRecord;
+    traceIds: Array<string | undefined>;
   };
 }
 
@@ -116,6 +117,7 @@ async function fixture(): Promise<Fixture> {
   const state = {
     approved: true, recordCount: 0, saved: null as GoalCustodyRecordRequest | null,
     wrongReadback: false, driftGoal: false, goal,
+    traceIds: [] as Array<string | undefined>,
   };
   let goalRead = 0;
   const ports: GoalWorkspaceCustodyAttestationPorts = {
@@ -153,8 +155,12 @@ async function fixture(): Promise<Fixture> {
       async getAdmissionReceipt(id) { return id === oldId ? admission : null; },
     },
     git: {
-      async observeWorkspace() { return ok(snapshot); },
-      async observeReplacement() {
+      async observeWorkspace(_rootPath, traceId) {
+        state.traceIds.push(traceId);
+        return ok(snapshot);
+      },
+      async observeReplacement(_rootPath, traceId) {
+        state.traceIds.push(traceId);
         return ok({ ...snapshot, head: nextHead, branch: 'goal/replacement',
           worktreeIdentity: 'new-worktree', statusEntries: [],
           dirtyFingerprint: 'clean', stagedFingerprint: 'none' });
@@ -195,6 +201,19 @@ describe('GoalWorkspaceCustodyAttestationService #298', () => {
       newWorkspaceHead: nextHead,
     });
     expect(await readFile(path.join(f.originalPath, tracked.path), 'utf8')).toBe('const original = true;\n');
+  });
+
+  it('forwards a bounded trace id to source and replacement observations and omits it when absent (#136)', async () => {
+    const traceId = '6'.repeat(32);
+    const traced = await fixture();
+    expect((await traced.service.verifyAndPin({ ...traced.request, traceId })).ok).toBe(true);
+    expect(traced.state.traceIds.length).toBeGreaterThan(0);
+    expect(traced.state.traceIds.every((value) => value === traceId)).toBe(true);
+
+    const untraced = await fixture();
+    expect((await untraced.service.verifyAndPin(untraced.request)).ok).toBe(true);
+    expect(untraced.state.traceIds.length).toBeGreaterThan(0);
+    expect(untraced.state.traceIds.every((value) => value === undefined)).toBe(true);
   });
 
   it('refuses denied Host Approval even when all retained bytes are valid', async () => {

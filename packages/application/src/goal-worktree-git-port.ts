@@ -9,8 +9,8 @@ import type {
 
 /** Narrow slice of `GitAdapter` the worktree probes rely on (structurally satisfied by it). */
 export interface GoalWorktreeGitAdapter {
-  status(cwd: string): Promise<Result<GitStatusResult>>;
-  run(cwd: string, args: readonly string[], timeoutMs?: number, signal?: AbortSignal): Promise<Result<GitCommandResult>>;
+  status(cwd: string, signal?: AbortSignal, traceId?: string): Promise<Result<GitStatusResult>>;
+  run(cwd: string, args: readonly string[], timeoutMs?: number, signal?: AbortSignal, traceId?: string): Promise<Result<GitCommandResult>>;
 }
 
 export interface CreateGoalWorktreeGitPortOptions {
@@ -55,16 +55,16 @@ export function createGoalWorktreeGitPort(options: CreateGoalWorktreeGitPortOpti
   const exists = options.exists ?? worktreeDirectoryExists;
   return {
     exists: (worktreePath: string): Promise<boolean> => exists(worktreePath),
-    async status(worktreePath: string): Promise<GoalWorktreeStatusProbe> {
-      const result = await git.status(worktreePath);
+    async status(worktreePath: string, traceId?: string): Promise<GoalWorktreeStatusProbe> {
+      const result = await git.status(worktreePath, undefined, traceId);
       if (!result.ok) throw new Error(`git status failed for ${worktreePath}: ${result.error.message}`);
       return {
         dirtyEntries: result.value.entries.length,
         unmergedEntries: result.value.entries.filter((entry) => isUnmergedEntry(entry)).length,
       };
     },
-    async headSha(worktreePath: string): Promise<string | null> {
-      const result = await git.run(worktreePath, ['rev-parse', 'HEAD']);
+    async headSha(worktreePath: string, traceId?: string): Promise<string | null> {
+      const result = await git.run(worktreePath, ['rev-parse', 'HEAD'], undefined, undefined, traceId);
       if (!result.ok || result.value.exitCode !== 0) return null;
       const sha = result.value.stdout.trim();
       return sha.length === 0 ? null : sha;
@@ -74,8 +74,8 @@ export function createGoalWorktreeGitPort(options: CreateGoalWorktreeGitPortOpti
      * after spawn are exactly the work that must not be discarded, so the ledger
      * `ref` is informational only.
      */
-    async isAncestor(input: GoalWorktreeAncestryProbeInput): Promise<'yes' | 'no' | 'unknown'> {
-      const result = await git.run(input.worktreePath, ['merge-base', '--is-ancestor', 'HEAD', input.base]);
+    async isAncestor(input: GoalWorktreeAncestryProbeInput, traceId?: string): Promise<'yes' | 'no' | 'unknown'> {
+      const result = await git.run(input.worktreePath, ['merge-base', '--is-ancestor', 'HEAD', input.base], undefined, undefined, traceId);
       if (!result.ok) return 'unknown';
       if (result.value.exitCode === 0) return 'yes';
       if (result.value.exitCode === 1) return 'no';

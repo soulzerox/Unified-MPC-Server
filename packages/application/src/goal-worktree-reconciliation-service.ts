@@ -79,11 +79,11 @@ export interface GoalWorktreeGitPort {
   /** Whether the worktree path still exists on disk. */
   exists(worktreePath: string): Promise<boolean>;
   /** Porcelain status counts for the worktree (throws on git failure). */
-  status(worktreePath: string): Promise<GoalWorktreeStatusProbe>;
+  status(worktreePath: string, traceId?: string): Promise<GoalWorktreeStatusProbe>;
   /** HEAD sha of the worktree repository, or null when unresolvable. */
-  headSha(worktreePath: string): Promise<string | null>;
+  headSha(worktreePath: string, traceId?: string): Promise<string | null>;
   /** Whether the worktree HEAD is contained by the integration base. */
-  isAncestor(input: GoalWorktreeAncestryProbeInput): Promise<'yes' | 'no' | 'unknown'>;
+  isAncestor(input: GoalWorktreeAncestryProbeInput, traceId?: string): Promise<'yes' | 'no' | 'unknown'>;
 }
 
 export interface GoalWorktreeAncestryProbeInput {
@@ -111,6 +111,7 @@ export interface GoalWorktreeClassificationOptions extends GoalWorktreeClassific
   readonly activeLeaseWorktreePaths?: ReadonlySet<string>;
   /** Integration ref that proves a head was merged (default `origin/main`). */
   readonly integrationBase?: string;
+  readonly traceId?: string;
 }
 
 export interface GoalWorktreeClassificationEntry {
@@ -159,7 +160,7 @@ export class GoalWorktreeReconciliationService {
   ): Promise<GoalWorktreeClassificationReport> {
     const integrationBase = options.integrationBase ?? this.defaultIntegrationBase;
     const classified = await Promise.all(entries.map(async (entry) => {
-      return this.classifyEntry(entry, options.actor, options.activeLeaseWorktreePaths, integrationBase, options.ownershipScope ?? 'session');
+      return this.classifyEntry(entry, options.actor, options.activeLeaseWorktreePaths, integrationBase, options.ownershipScope ?? 'session', options.traceId);
     }));
     return {
       integrationBase,
@@ -175,6 +176,7 @@ export class GoalWorktreeReconciliationService {
     activeLeaseWorktreePaths: ReadonlySet<string> | undefined,
     integrationBase: string,
     ownershipScope: 'session' | 'client',
+    traceId: string | undefined,
   ): Promise<GoalWorktreeClassificationEntry> {
     const blockers = new Set<GoalWorktreeBlocker>();
     const blockerDetails: string[] = [];
@@ -207,7 +209,7 @@ export class GoalWorktreeReconciliationService {
     }
 
     try {
-      const status = await this.git.status(entry.worktreePath);
+      const status = await this.git.status(entry.worktreePath, traceId);
       if (status.dirtyEntries > 0) blockers.add('dirty');
       if (status.unmergedEntries > 0) blockers.add('unmerged_changes');
     } catch (error: unknown) {
@@ -217,13 +219,13 @@ export class GoalWorktreeReconciliationService {
     }
 
     try {
-      const head = await this.git.headSha(entry.worktreePath);
+      const head = await this.git.headSha(entry.worktreePath, traceId);
       if (head === null) {
         blockers.add('probe_failed');
         blockerDetails.push('HEAD sha unresolvable');
         return this.report(entry, blockers, blockerDetails);
       }
-      const ancestry = await this.git.isAncestor({ worktreePath: entry.worktreePath, ref: entry.ref, base: integrationBase });
+      const ancestry = await this.git.isAncestor({ worktreePath: entry.worktreePath, ref: entry.ref, base: integrationBase }, traceId);
       if (ancestry === 'no') {
         blockers.add('unintegrated_head');
       } else if (ancestry === 'unknown') {

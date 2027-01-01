@@ -918,25 +918,34 @@ export function createStdioMcpRuntime(
   const getRegisteredGoal = async (rootPath: string): Promise<Workspace | null> =>
     (await workspaceRepository.list()).find((entry) =>
       entry.realRootPath === rootPath && entry.lifecycleKind === 'goal') ?? null;
-  const observeRegisteredGoal = async (rootPath: string): ReturnType<GitService['observeWorkspace']> => {
+  const observeRegisteredGoal = async (
+    rootPath: string,
+    traceId?: string,
+  ): ReturnType<GitService['observeWorkspace']> => {
     const registered = await getRegisteredGoal(rootPath);
     if (registered === null) {
       return err(appError('WORKSPACE_NOT_FOUND', 'Goal retention Git observation requires a registered Goal workspace'));
     }
-    return gitService.observeWorkspace(custodyActor, registered.id);
+    return gitService.observeWorkspace(custodyActor, registered.id, {}, undefined, traceId);
   };
 // The relocation target is a clean temporary workspace, not a Goal one.
-  const observeRegisteredReplacement = async (rootPath: string): ReturnType<GitService['observeWorkspace']> => {
+  const observeRegisteredReplacement = async (
+    rootPath: string,
+    traceId?: string,
+  ): ReturnType<GitService['observeWorkspace']> => {
     const registered = (await workspaceRepository.list()).find((entry) =>
       entry.realRootPath === rootPath && entry.lifecycleKind === 'temporary') ?? null;
     if (registered === null) {
       return err(appError('WORKSPACE_NOT_FOUND', 'Goal relocation requires a registered replacement workspace'));
     }
-    return gitService.observeWorkspace(custodyActor, registered.id);
+    return gitService.observeWorkspace(custodyActor, registered.id, {}, undefined, traceId);
   };
   // Relocation observes both sides: the Goal source and the clean temporary
   // replacement that becomes the Goal.
-  const observeRegisteredRelocation = async (rootPath: string): ReturnType<GitService['observeWorkspace']> => {
+  const observeRegisteredRelocation = async (
+    rootPath: string,
+    traceId?: string,
+  ): ReturnType<GitService['observeWorkspace']> => {
     const registered = (await workspaceRepository.list()).find((entry) =>
       entry.realRootPath === rootPath
       && (entry.lifecycleKind === 'goal' || entry.lifecycleKind === 'temporary')) ?? null;
@@ -948,20 +957,28 @@ export function createStdioMcpRuntime(
     // cannot be re-verified against the canonical Goal afterwards.
     const baseRef = registered.baseRef ?? registered.baseRevision;
     return gitService.observeWorkspace(custodyActor, registered.id,
-      baseRef === undefined ? {} : { baseRef });
+      baseRef === undefined ? {} : { baseRef }, undefined, traceId);
   };
   const registeredGitSeal = {
-    status: async (rootPath: string): ReturnType<GitService['status']> => {
+    status: async (rootPath: string, traceId?: string): ReturnType<GitService['status']> => {
       const registered = await getRegisteredGoal(rootPath);
       return registered === null
         ? err(appError('WORKSPACE_NOT_FOUND', 'Goal retention Git status requires a registered Goal workspace'))
-        : gitService.status(custodyActor, registered.id);
+        : gitService.status(custodyActor, registered.id, undefined, traceId);
     },
-    run: async (rootPath: string, args: readonly string[]): ReturnType<GitService['run']> => {
+    run: async (
+      rootPath: string,
+      args: readonly string[],
+      traceId?: string,
+    ): ReturnType<GitService['run']> => {
       const registered = await getRegisteredGoal(rootPath);
       return registered === null
         ? err(appError('WORKSPACE_NOT_FOUND', 'Goal retention Git command requires a registered Goal workspace'))
-        : gitService.run(custodyActor, { workspaceId: registered.id, args: [...args] });
+        : gitService.run(custodyActor, {
+          workspaceId: registered.id,
+          args: [...args],
+          ...(traceId === undefined ? {} : { traceId }),
+        });
     },
   };
   const goalWorkspacePorts = {

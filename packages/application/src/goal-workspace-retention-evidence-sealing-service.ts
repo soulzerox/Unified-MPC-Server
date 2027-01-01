@@ -24,7 +24,7 @@ export interface GoalRetentionEvidenceSealingPorts {
     getAdmissionReceipt(id: string): Promise<WorkspaceAdmissionReceipt | null>;
   };
   readonly git: {
-    observeWorkspace(rootPath: string): Promise<Result<GitWorkspaceSnapshot>>;
+    observeWorkspace(rootPath: string, traceId?: string): Promise<Result<GitWorkspaceSnapshot>>;
     seal: GoalWorkspaceRetentionGitPort;
   };
   readonly evidence: {
@@ -135,7 +135,7 @@ export class GoalWorkspaceRetentionEvidenceSealingService {
       || admission.writeLeaseGeneration > goal.leaseGeneration) {
       return err(appError('CONFLICT', 'Original Goal admission receipt is missing or invalidated', true));
     }
-    const initial = await git.observeWorkspace(source.realRootPath);
+    const initial = await git.observeWorkspace(source.realRootPath, request.traceId);
     if (!initial.ok) return initial;
     if (!matchesSource(initial.value, admission, admission.expectedWorkspaceHead, source.branchName)) {
       return err(appError('CONFLICT', 'Original Git identity drifted before retention sealing', true));
@@ -146,6 +146,7 @@ export class GoalWorkspaceRetentionEvidenceSealingService {
       sourceRoot: source.realRootPath, retentionRoot: root,
       expectedHead: admission.expectedWorkspaceHead,
       expectedBranch: source.branchName, git: git.seal,
+      ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
     });
     if (!sealed.ok) return sealed;
     const pinned: GoalCustodyTrustedEvidence = {
@@ -162,7 +163,7 @@ export class GoalWorkspaceRetentionEvidenceSealingService {
       return err(appError('CONFLICT', 'Original mixed dirty bytes were not safely retained', true));
     }
     const [latestGoal, latestGit, latestAdmission, latestBundle, latestSource] = await Promise.all([
-      goals.getById(goal.id), git.observeWorkspace(source.realRootPath),
+      goals.getById(goal.id), git.observeWorkspace(source.realRootPath, request.traceId),
       workspaces.getAdmissionReceipt(source.id), verifyRetainedGoalWorkspaceBundle(pinned),
       verifyGoalWorkspaceDirtySourceBytes(source.realRootPath, verified.value),
     ]);

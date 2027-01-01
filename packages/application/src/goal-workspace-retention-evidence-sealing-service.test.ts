@@ -37,6 +37,7 @@ async function fixture(): Promise<{
     drift: boolean;
     rejectStore: boolean;
     wrongReadback: boolean;
+    traceIds: Array<string | undefined>;
   };
   original: string;
   root: string;
@@ -94,7 +95,8 @@ async function fixture(): Promise<{
     leaseExpiresAt: '2099-10-09T00:00:00.000Z',
   };
   const state = { hostApproved: true, saved: null as GoalCustodyTrustedEvidence | null,
-    writes: 0, drift: false, rejectStore: false, wrongReadback: false };
+    writes: 0, drift: false, rejectStore: false, wrongReadback: false,
+    traceIds: [] as Array<string | undefined> };
   let readCount = 0;
   const ports: GoalRetentionEvidenceSealingPorts = {
     host: {
@@ -117,10 +119,11 @@ async function fixture(): Promise<{
       async getAdmissionReceipt() { return admission; },
     },
     git: {
-      async observeWorkspace() { return ok(snapshot); },
+      async observeWorkspace(_rootPath, traceId) { state.traceIds.push(traceId); return ok(snapshot); },
       seal: {
-        async status() { return ok({ entries: [tracked, untracked] }); },
-        async run(_cwd, args) {
+        async status(_cwd, traceId) { state.traceIds.push(traceId); return ok({ entries: [tracked, untracked] }); },
+        async run(_cwd, args, traceId) {
+          state.traceIds.push(traceId);
           return ok({ exitCode: 0, stdout: args[0] === 'rev-parse' ? head + '\n' : snapshot.branch + '\n', stderr: '' });
         },
       },
@@ -156,6 +159,19 @@ describe('first-party sealed Goal retention evidence #298', () => {
       expectedGoalId: request.goalId, expectedWorkspaceId: request.oldWorkspaceId,
       newWorkspaceId: request.newWorkspaceId, expectedHead: head,
     });
+  });
+
+  it('forwards a bounded trace id to observation and sealing probes and omits it when absent (#136)', async () => {
+    const traceId = '5'.repeat(32);
+    const traced = await fixture();
+    expect((await traced.service.sealAndRecord({ ...request, traceId })).ok).toBe(true);
+    expect(traced.state.traceIds.length).toBeGreaterThan(0);
+    expect(traced.state.traceIds.every((value) => value === traceId)).toBe(true);
+
+    const untraced = await fixture();
+    expect((await untraced.service.sealAndRecord(request)).ok).toBe(true);
+    expect(untraced.state.traceIds.length).toBeGreaterThan(0);
+    expect(untraced.state.traceIds.every((value) => value === undefined)).toBe(true);
   });
 
   it('requires a real host per-action approval, never an implicit Full Bypass', async () => {

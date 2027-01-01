@@ -13,7 +13,7 @@ import type {
 } from '@unified-mpc/application';
 import { UpgradeRuntimeService } from './upgrade-runtime.js';
 import { UpgradeRuntimeStateStore } from './upgrade-runtime-state-store.js';
-import type { McpApplicationServices } from './tools/tool-types.js';
+import type { McpApplicationServices, McpToolExecutionContext } from './tools/tool-types.js';
 
 const actor: FileActor = { clientId: 'client-a', clientName: 'test', sessionId: 'session-a' };
 const workspaceId = 'ws-1';
@@ -142,14 +142,18 @@ async function fixture(
   return { runtime, gitCalls, requests, state };
 }
 
-function remove(runtime: UpgradeRuntimeService, input: Record<string, unknown> = {}): Promise<Result<unknown>> {
+function remove(
+  runtime: UpgradeRuntimeService,
+  input: Record<string, unknown> = {},
+  executionContext?: McpToolExecutionContext,
+): Promise<Result<unknown>> {
   return runtime.execute('git_worktree_remove', {
     workspaceId,
     worktreePath,
     dryRun: false,
     userConfirmed: true,
     ...input,
-  });
+  }, undefined, undefined, executionContext);
 }
 
 describe('git_worktree_remove worktree safety gate', () => {
@@ -354,6 +358,35 @@ describe('git_worktree_remove worktree safety gate', () => {
         userConfirmed: true,
       }, undefined, undefined, testCase.executionContext)).resolves.toMatchObject({ ok: true, value: { status: 'completed' } });
       expect(observedTraceIds).toEqual([testCase.expected]);
+    }
+  });
+
+  it('forwards only a bounded trace id into worktree cleanup classification (#136)', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const cases: Array<{ readonly executionContext?: McpToolExecutionContext; readonly expected: string | undefined }> = [
+      { executionContext: { traceContext: { traceId } }, expected: traceId },
+      { executionContext: { traceContext: { traceId: 'not-a-trace-id' } }, expected: undefined },
+      { expected: undefined },
+    ];
+    for (const testCase of cases) {
+      const { runtime, requests } = await fixture(
+        async () => ok(report([entry()])),
+        {
+          gitService: () => ({
+            async removeManagedWorktree(): Promise<ReturnType<typeof ok>> {
+              return ok({ exitCode: 0, stdout: 'removed', stderr: '' });
+            },
+          }) as unknown as McpApplicationServices['git'],
+        },
+      );
+      await expect(remove(runtime, {}, testCase.executionContext)).resolves.toMatchObject({
+        ok: true, value: { status: 'completed' },
+      });
+      expect(requests).toEqual([{
+        workspaceId,
+        actor: { clientId: actor.clientId, sessionId: actor.sessionId },
+        ...(testCase.expected === undefined ? {} : { traceId: testCase.expected }),
+      }]);
     }
   });
 

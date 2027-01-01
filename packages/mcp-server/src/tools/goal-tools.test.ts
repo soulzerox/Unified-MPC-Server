@@ -394,6 +394,61 @@ describe('durable goal MCP tools', () => {
     expect(rebaseRequest).toEqual({ ...rebaseInput, traceId });
   });
 
+  it('forwards only a bounded execution trace id from finish_goal and reconcile_goal_worktrees (#136)', async () => {
+    const traceId = '5'.repeat(32);
+    const cases: Array<{ readonly executionContext?: { readonly traceContext: { readonly traceId: string; readonly traceParent: string } }; readonly expected: string | undefined }> = [
+      { executionContext: { traceContext: { traceId, traceParent: `00-${traceId}-${'a'.repeat(16)}-01` } }, expected: traceId },
+      { executionContext: { traceContext: { traceId: 'malformed', traceParent: 'not-a-traceparent' } }, expected: undefined },
+      { expected: undefined },
+    ];
+    const finishInput = {
+      goalId: 'goal-1', leaseToken: 'lease-token', expectedRevision: 3,
+      status: 'completed', summary: 'done', evidence: [],
+    };
+    for (const testCase of cases) {
+      let finishRequest: unknown;
+      let worktreeRequest: unknown;
+      const context = {
+        actor,
+        contextEconomy: new ContextEconomyRuntime(),
+        services: {
+          goals: {
+            async finishGoal(_actor: unknown, request: unknown) {
+              finishRequest = request;
+              return ok({ goalId: 'goal-1', status: 'completed' });
+            },
+          },
+          goalWorktrees: {
+            async classify(request: unknown) {
+              worktreeRequest = request;
+              return ok({ integrationBase: 'origin/main', entries: [], safeToCleanCount: 0, keepCount: 0 });
+            },
+          },
+        },
+      } as unknown as McpToolContext;
+      const signal = new AbortController().signal;
+
+      const finished = await tool(context, 'finish_goal').execute(
+        finishInput, signal, undefined, undefined, testCase.executionContext,
+      );
+      expect(finished.ok).toBe(true);
+      expect(finishRequest).toEqual({
+        ...finishInput,
+        ...(testCase.expected === undefined ? {} : { traceId: testCase.expected }),
+      });
+
+      const classified = await tool(context, 'reconcile_goal_worktrees').execute(
+        { workspaceId: 'workspace-1' }, signal, undefined, undefined, testCase.executionContext,
+      );
+      expect(classified.ok).toBe(true);
+      expect(worktreeRequest).toEqual({
+        actor: { clientId: actor.clientId, sessionId: actor.sessionId },
+        workspaceId: 'workspace-1',
+        ...(testCase.expected === undefined ? {} : { traceId: testCase.expected }),
+      });
+    }
+  });
+
   it('passes an exact bounded staged-recovery proof without weakening lease ownership', async () => {
     let received: unknown;
     const registry = new ToolRegistry({

@@ -202,6 +202,34 @@ describe('goal completion worktree gate', () => {
     });
   });
 
+  it('forwards a bounded trace id to completion worktree classification (#136)', async () => {
+    let observed: GoalWorktreeReconciliationRequest | undefined;
+    const service = await fixture(async (request) => {
+      observed = request;
+      return ok(report([]));
+    });
+    const started = await startedGoal(service);
+    const traceId = 'b'.repeat(32);
+
+    const completed = await service.finishGoal(actor, {
+      goalId: started.goalId,
+      leaseToken: started.leaseToken,
+      expectedRevision: started.revision,
+      status: 'completed',
+      summary: 'Done.',
+      evidence: [],
+      traceId,
+    });
+
+    expect(completed).toMatchObject({ ok: true, value: { status: 'completed' } });
+    expect(observed).toMatchObject({
+      actor: { clientId: 'client', sessionId: 'session-a' },
+      ownershipScope: 'client',
+      workspaceId: 'workspace-1',
+      traceId,
+    });
+  });
+
   it('refuses completion when an earlier session of the same client left dirty work', async () => {
     const worktreeRoot = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-goal-gate-worktree-'));
     temporaryRoots.push(worktreeRoot);

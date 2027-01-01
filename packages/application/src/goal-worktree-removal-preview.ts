@@ -63,6 +63,7 @@ export interface GoalWorktreeRemovalPreviewRequest {
    */
   readonly worktreePath: string;
   readonly actor: GoalWorktreeReconcilerActor;
+  readonly traceId?: string;
 }
 
 export interface GoalWorktreeRemovalPreviewPort {
@@ -108,6 +109,7 @@ export function createGoalWorktreeRemovalPreviewPort(
         workspaceId: request.workspaceId,
         actor: request.actor,
         ownershipScope: 'client',
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
       });
       if (!classified.ok) return classified;
       const entry = classified.value.entries.find(

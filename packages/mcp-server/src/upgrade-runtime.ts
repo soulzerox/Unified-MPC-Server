@@ -2188,7 +2188,7 @@ export class UpgradeRuntimeService {
       return err(appError('PERMISSION_DENIED', 'Worktree is owned by another client session'));
     }
     const cleanupBlocker = await this.runtimeDeploymentCleanupBlocker(workspaceId, worktreePath);
-    const worktreeSafety = await this.worktreeCleanupSafety(workspaceId, worktreePath);
+    const worktreeSafety = await this.worktreeCleanupSafety(workspaceId, worktreePath, traceId);
     if (!worktreeSafety.ok) return worktreeSafety;
     const plan = {
       tool: 'git_worktree_remove', workspaceId, worktreePath,
@@ -2281,6 +2281,7 @@ export class UpgradeRuntimeService {
   private async worktreeCleanupSafety(
     workspaceId: string,
     worktreePath: string,
+    traceId?: string,
   ): Promise<Result<WorktreeCleanupSafety>> {
     const goalWorktrees = this.services.goalWorktrees;
     if (goalWorktrees === undefined) {
@@ -2289,6 +2290,7 @@ export class UpgradeRuntimeService {
     const classified = await goalWorktrees.classify({
       workspaceId,
       actor: { clientId: this.actor.clientId, sessionId: actorSessionId(this.actor) },
+      ...(traceId === undefined ? {} : { traceId }),
     });
     if (!classified.ok) {
       return err(appError(

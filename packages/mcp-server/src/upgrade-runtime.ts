@@ -600,9 +600,9 @@ export class UpgradeRuntimeService {
       case 'docx_merge':
         return this.documents.docxMerge(input, signal, authorization);
       case 'office_ppt':
-        return this.officePowerPoint(input, signal, authorization);
+        return this.officePowerPoint(input, signal, authorization, executionContext?.traceContext?.traceId);
       case 'office_outlook':
-        return this.officeOutlook(input, authorization);
+        return this.officeOutlook(input, authorization, executionContext?.traceContext?.traceId);
       case 'handoff_context':
         return this.compoundContext(name, input, traceMetadataForContext(executionContext?.traceContext));
       case 'benchmark_run':
@@ -1646,7 +1646,7 @@ export class UpgradeRuntimeService {
     return ok({ ...preview, dryRun: false, applied, automaticDestructiveRetry: false });
   }
 
-  private async officePowerPoint(input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
+  private async officePowerPoint(input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<unknown>> {
     const capabilities = this.services.capabilities;
     if (capabilities === undefined) return ok({ tool: 'office_ppt', status: 'optional', available: false, reason: 'Office capability is not configured' });
     const action = readString(input, 'action') ?? 'read';
@@ -1676,13 +1676,13 @@ export class UpgradeRuntimeService {
       safeTargetPath = prepared.value.targetPath;
       replacementBackup = prepared.value.replacementBackup;
     }
-    const result = await capabilities.execute('office', {
+    const result = await capabilities.execute('office', withCapabilityTraceId({
       app: 'powerpoint',
       action,
       file_path: safeFilePath,
       ...(safeTargetPath === undefined ? {} : { target_path: safeTargetPath }),
       ...(action === 'save_as' && input.userConfirmed === true ? { userConfirmed: true } : {}),
-    }, signal, authorization);
+    }, traceId), signal, authorization);
     if (!result.ok) return withReplacementRecoveryDetails(result, replacementBackup);
     return ok({
       ...plan,
@@ -1693,7 +1693,7 @@ export class UpgradeRuntimeService {
     });
   }
 
-  private async officeOutlook(input: Record<string, unknown>, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
+  private async officeOutlook(input: Record<string, unknown>, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<unknown>> {
     if (this.diagnostics.platform !== 'win32') {
       return ok(truthfulUnavailable('office_outlook', 'unsupported', ['Windows host', 'Microsoft Outlook COM'])) as Result<unknown>;
     }
@@ -1703,7 +1703,7 @@ export class UpgradeRuntimeService {
     if (action !== 'list_folders' && action !== 'list_messages') return err(appError('INVALID_INPUT', 'office_outlook action must be list_folders or list_messages'));
     const folder = readString(input, 'folder');
     const maxMessages = typeof input.max_messages === 'number' ? Math.min(100, Math.max(1, Math.trunc(input.max_messages))) : undefined;
-    const result = await capabilities.execute('office', { app: 'outlook', action, ...(folder === undefined ? {} : { folder }), ...(maxMessages === undefined ? {} : { max_messages: maxMessages }) }, undefined, authorization);
+    const result = await capabilities.execute('office', withCapabilityTraceId({ app: 'outlook', action, ...(folder === undefined ? {} : { folder }), ...(maxMessages === undefined ? {} : { max_messages: maxMessages }) }, traceId), undefined, authorization);
     return result.ok ? ok({ tool: 'office_outlook', status: 'ready', available: true, action, result: result.value }) : result;
   }
 

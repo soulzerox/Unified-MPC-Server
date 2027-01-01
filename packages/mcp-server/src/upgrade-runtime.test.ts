@@ -2166,6 +2166,44 @@ describe('upgrade runtime', () => {
     ]);
   });
 
+  it('forwards bounded execution trace ids into office capability calls (#136)', async () => {
+    const calls: Record<string, unknown>[] = [];
+    const runtime = new UpgradeRuntimeService({
+      platform: 'win32',
+      capabilities: {
+        async execute(tool: string, request: Record<string, unknown>): Promise<ReturnType<typeof ok>> {
+          expect(tool).toBe('office');
+          calls.push(request);
+          return ok({ app: request.app, action: request.action, ok: true });
+        },
+      },
+    }, actor);
+    const cases: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+      ['office_ppt', { action: 'read', file_path: 'C:\\work\\deck.pptx' }],
+      ['office_outlook', { action: 'list_messages', folder: '\\Mailbox\\Inbox' }],
+    ];
+    const traceId = 'f'.repeat(32);
+    const context = { traceContext: { traceId } };
+
+    for (const [tool, input] of cases) {
+      calls.length = 0;
+      await expect(runtime.execute(tool, input, undefined, undefined, context)).resolves.toMatchObject({ ok: true });
+      expect(calls[0]?.metadata).toEqual({ [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId });
+    }
+
+    for (const missingContext of [
+      { traceContext: { traceId: 'not-a-trace-id' } },
+      { traceContext: { traceParent: 'not-a-traceparent' } },
+      undefined,
+    ]) {
+      for (const [tool, input] of cases) {
+        calls.length = 0;
+        await expect(runtime.execute(tool, input, undefined, undefined, missingContext)).resolves.toMatchObject({ ok: true });
+        expect((calls[0]?.metadata as Record<string, unknown> | undefined)?.[CAPABILITY_TRACE_ID_METADATA_KEY]).toBeUndefined();
+      }
+    }
+  });
+
   it('routes skills_import into the canonical Unified store without writing a workspace skill copy', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-canonical-skill-import-'));
     const fileReads: string[] = [];

@@ -481,7 +481,7 @@ export class ContextEngine {
     return ok({ files, totalFiles: files.length, failedFiles: files.filter((file) => file.error !== undefined).length });
   }
 
-  public async snapshot(workspaceId: string): Promise<Result<WorkspaceSnapshotResult>> {
+  public async snapshot(workspaceId: string, traceId?: string): Promise<Result<WorkspaceSnapshotResult>> {
     const workspace = this.services.workspaceInfo === undefined
       ? undefined
       : await this.services.workspaceInfo.info(this.actor, workspaceId);
@@ -492,7 +492,9 @@ export class ContextEngine {
     if (project !== undefined && !project.ok) return err(project.error);
     let admission: WorkspaceAdmissionProjection | undefined;
     try {
-      admission = await this.services.workspaceAdmissionProjection?.readWorkspaceAdmissionProjection(workspaceId);
+      admission = traceId === undefined
+        ? await this.services.workspaceAdmissionProjection?.readWorkspaceAdmissionProjection(workspaceId)
+        : await this.services.workspaceAdmissionProjection?.readWorkspaceAdmissionProjection(workspaceId, traceId);
     } catch {
       admission = undefined;
     }

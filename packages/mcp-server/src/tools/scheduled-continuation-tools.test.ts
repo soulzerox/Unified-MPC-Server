@@ -168,6 +168,41 @@ describe('scheduled continuation MCP tools', () => {
     });
   });
 
+  it('forwards the bounded execution trace id into Goal Workspace admission', async () => {
+    const traceId = '4'.repeat(32);
+    const traceparent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    const admitRunWorkspace = vi.fn(async () => ok({ admissionGeneration: 7 }));
+    const services = {
+      scheduledContinuations: {
+        async claimScheduledContinuation() {
+          return ok({
+            outcome: 'acquired',
+            goal: {
+              goalId: 'goal-1', workspaceId: 'goal-workspace-1',
+              leaseExpiresAt: '2026-10-01T12:00:00.000Z',
+            },
+            leaseToken: 'current-token', leaseGeneration: 4,
+          });
+        },
+      },
+      goalRunWorkspace: { admitRunWorkspace },
+    } as unknown as McpApplicationServices;
+    const claim = scheduledContinuationTools(context(services)).find((entry) => entry.name === 'claim_scheduled_continuation');
+    if (claim === undefined) throw new Error('claim tool missing');
+    const result = await claim.execute(
+      { continuationId: 'c-1', leaseSeconds: 600 },
+      new AbortController().signal,
+      undefined,
+      undefined,
+      { traceContext: { traceId, traceParent: traceparent } },
+    );
+    expect(result).toMatchObject({ ok: true, value: { outcome: 'acquired' } });
+    expect(admitRunWorkspace).toHaveBeenCalledWith(actor, {
+      workspaceId: 'goal-workspace-1', goalId: 'goal-1',
+      leaseGeneration: 4, leaseExpiresAt: '2026-10-01T12:00:00.000Z', traceId,
+    });
+  });
+
   it('retains the acquired scheduled lease and fails closed when writer admission is unavailable', async () => {
     const services = {
       scheduledContinuations: {

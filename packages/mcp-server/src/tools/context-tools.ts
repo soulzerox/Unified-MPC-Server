@@ -1,4 +1,4 @@
-import { defineTool, missingService, traceMetadataForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { defineTool, missingService, traceIdForContext, traceMetadataForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 import { ContextBrokerValidationError, err, ok, serializeContextBrokerWorkspaceSnapshot, type Result, type ResultBudget } from '@unified-mpc/domain';
 import { ContextEngine } from '../context-engine.js';
 import {
@@ -89,7 +89,8 @@ export function contextTools(context: McpToolContext, engine: ContextEngine): Mc
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: workspaceSnapshotSchema,
-      handler: async (input) => engine.snapshot(input.workspaceId),
+      handler: async (input, _signal, _authorization, _budget, executionContext) =>
+        engine.snapshot(input.workspaceId, traceIdForContext(executionContext)),
     }),
     defineTool({
       name: 'context_broker_snapshot',

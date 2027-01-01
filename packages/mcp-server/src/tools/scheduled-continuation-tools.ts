@@ -4,7 +4,7 @@ import {
   MAX_SUCCESSOR_DELAY_MINUTES,
   MIN_SUCCESSOR_DELAY_MINUTES,
 } from '@unified-mpc/application';
-import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { defineTool, missingService, traceIdForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 
 const continuationId = z.string().min(1).max(128);
 const goalId = z.string().min(1).max(128);
@@ -196,9 +196,10 @@ export function scheduledContinuationTools(context: McpToolContext): McpToolDefi
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: claimSchema,
-      handler: async (input) => {
+      handler: async (input, _signal, _authorization, _budget, executionContext) => {
         const service = context.services.scheduledContinuations;
         if (service === undefined) return missingService();
+        const traceId = traceIdForContext(executionContext);
         const claimed = await service.claimScheduledContinuation(context.actor, input);
         if (!claimed.ok) return claimed;
         if (claimed.value.outcome !== 'acquired' && claimed.value.outcome !== 'recurring_acquired') return claimed;
@@ -220,6 +221,7 @@ export function scheduledContinuationTools(context: McpToolContext): McpToolDefi
           goalId: goal.goalId,
           leaseGeneration: claimed.value.leaseGeneration,
           leaseExpiresAt: goal.leaseExpiresAt,
+          ...(traceId === undefined ? {} : { traceId }),
         });
         if (!admitted.ok) {
           return ok({

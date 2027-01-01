@@ -210,6 +210,54 @@ describe('context engine', () => {
     ]);
   });
 
+  it('forwards the bounded snapshot trace id into workspace admission projection', async () => {
+    const traceId = '4'.repeat(32);
+    const observed: Array<string | undefined> = [];
+    const source = {
+      ...services(),
+      workspaceInfo: {
+        ...services().workspaceInfo!,
+        async info() { return ok({ id: 'workspace-1' }); },
+      },
+      workspaceAdmissionProjection: {
+        async readWorkspaceAdmissionProjection(_workspaceId: string, projectionTraceId?: string) {
+          observed.push(projectionTraceId);
+          return undefined;
+        },
+      },
+    } as unknown as McpApplicationServices;
+    const engine = new ContextEngine(source, actor);
+
+    await expect(engine.snapshot('workspace-1', traceId)).resolves.toMatchObject({ ok: true });
+    await expect(engine.snapshot('workspace-1')).resolves.toMatchObject({ ok: true });
+    expect(observed).toEqual([traceId, undefined]);
+  });
+
+  it('forwards the bounded workspace_snapshot trace id and omits malformed trace metadata', async () => {
+    const traceId = '4'.repeat(32);
+    const traceparent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    const observed: Array<string | undefined> = [];
+    const engine = {
+      async snapshot(_workspaceId: string, snapshotTraceId?: string): Promise<ReturnType<typeof ok>> {
+        observed.push(snapshotTraceId);
+        return ok({});
+      },
+    };
+    const tools = contextTools({} as McpToolContext, engine as unknown as ContextEngine);
+    const snapshot = tools.find((tool) => tool.name === 'workspace_snapshot');
+    if (snapshot === undefined) throw new Error('workspace_snapshot tool missing');
+    const signal = new AbortController().signal;
+
+    await snapshot.execute({ workspaceId: 'workspace-1' }, signal, undefined, undefined, {
+      traceContext: { traceId, traceParent: traceparent },
+    });
+    await snapshot.execute({ workspaceId: 'workspace-1' }, signal, undefined, undefined, {
+      traceContext: { traceId: 'not-a-trace-id', traceParent: 'not-a-traceparent' },
+    });
+    await snapshot.execute({ workspaceId: 'workspace-1' }, signal);
+    expect(observed).toEqual([traceId, undefined, undefined]);
+  });
+
   it('bounds context search and materialization before reading candidates', async () => {
     const result = await new ContextEngine(services(), actor).collect({ query: 'login', workspaceId: 'workspace-1', mode: 'exhaustive', pageSize: 20 }, {
       maxItems: 1,

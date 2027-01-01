@@ -61,7 +61,7 @@ export interface AgentSwarmServiceOptions {
     'storeActive' | 'markTerminationUnverified' | 'markReleased'
   >;
   readonly workspaceAdmissionProjection?: {
-    readWorkspaceAdmissionProjection(workspaceId: string): Promise<WorkspaceAdmissionProjection | undefined>;
+    readWorkspaceAdmissionProjection(workspaceId: string, traceId?: string): Promise<WorkspaceAdmissionProjection | undefined>;
   };
 }
 
@@ -121,8 +121,12 @@ export class AgentSwarmService {
 
     let admissionProjection: WorkspaceAdmissionProjection | undefined;
     if (this.workspaceAdmissionProjection !== undefined) {
+      const rawTraceId = trace?.traceContext?.traceId;
+      const traceId = rawTraceId !== undefined && isTraceId(rawTraceId) ? rawTraceId : undefined;
       try {
-        admissionProjection = await this.workspaceAdmissionProjection.readWorkspaceAdmissionProjection(request.workspaceId);
+        admissionProjection = traceId === undefined
+          ? await this.workspaceAdmissionProjection.readWorkspaceAdmissionProjection(request.workspaceId)
+          : await this.workspaceAdmissionProjection.readWorkspaceAdmissionProjection(request.workspaceId, traceId);
       } catch {
         return err(appError('WORKSPACE_ADMISSION_STALE', 'Delegated workspace admission context could not be refreshed', true));
       }

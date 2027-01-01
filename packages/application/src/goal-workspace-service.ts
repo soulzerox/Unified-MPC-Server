@@ -6,14 +6,14 @@ import { GitAdapter, type GitCommandResult, type GitGuardedRebaseRequest, type G
 import { resolveManagedWorktreePath, WorkspaceService, type Workspace, type WorkspaceRepository, type WorkspaceWriterLease } from '@unified-mpc/workspace';
 
 export interface GoalWorkspaceGitPort {
-  status(cwd: string, signal?: AbortSignal): Promise<Result<GitStatusResult>>;
-  run(cwd: string, args: readonly string[], timeoutMs?: number, signal?: AbortSignal): Promise<Result<GitCommandResult>>;
-  refreshRemoteRef?(cwd: string, remote: string, sourceRef: string, destinationRef: string, signal?: AbortSignal): Promise<Result<string>>;
-  observeWorkspace?(cwd: string, options?: GitWorkspaceSnapshotOptions, signal?: AbortSignal): Promise<Result<import('@unified-mpc/git').GitWorkspaceSnapshot>>;
-  remoteBranchSha?(cwd: string, remote: string, branchName: string, signal?: AbortSignal): Promise<Result<string | null>>;
-  isAncestor?(cwd: string, ancestorSha: string, descendantSha: string, signal?: AbortSignal): Promise<Result<boolean>>;
-  createRecoveryRef?(cwd: string, recoveryRef: string, expectedHead: string, signal?: AbortSignal): Promise<Result<void>>;
-  guardedRebase?(cwd: string, request: GitGuardedRebaseRequest, signal?: AbortSignal): Promise<Result<GitGuardedRebaseResult>>;
+  status(cwd: string, signal?: AbortSignal, traceId?: string): Promise<Result<GitStatusResult>>;
+  run(cwd: string, args: readonly string[], timeoutMs?: number, signal?: AbortSignal, traceId?: string): Promise<Result<GitCommandResult>>;
+  refreshRemoteRef?(cwd: string, remote: string, sourceRef: string, destinationRef: string, signal?: AbortSignal, traceId?: string): Promise<Result<string>>;
+  observeWorkspace?(cwd: string, options?: GitWorkspaceSnapshotOptions, signal?: AbortSignal, traceId?: string): Promise<Result<import('@unified-mpc/git').GitWorkspaceSnapshot>>;
+  remoteBranchSha?(cwd: string, remote: string, branchName: string, signal?: AbortSignal, traceId?: string): Promise<Result<string | null>>;
+  isAncestor?(cwd: string, ancestorSha: string, descendantSha: string, signal?: AbortSignal, traceId?: string): Promise<Result<boolean>>;
+  createRecoveryRef?(cwd: string, recoveryRef: string, expectedHead: string, signal?: AbortSignal, traceId?: string): Promise<Result<void>>;
+  guardedRebase?(cwd: string, request: GitGuardedRebaseRequest, signal?: AbortSignal, traceId?: string): Promise<Result<GitGuardedRebaseResult>>;
 }
 
 export interface GoalWorkspaceAdmissionCaptureRequest {
@@ -25,6 +25,8 @@ export interface GoalWorkspaceAdmissionCaptureRequest {
   readonly runtime: Pick<WorkspaceAdmissionReceipt,
     'runtimeDeploymentId' | 'runtimeGeneration' | 'runtimeBuildVersion' | 'runtimeBuildCommit'
     | 'runtimeBuildDirty' | 'runtimeProtocolGeneration' | 'runtimeStartedAt'>;
+  /** Bounded W3C trace id forwarded to the bounded admission Git observation (#136). */
+  readonly traceId?: string;
 }
 
 export interface GoalWorkspaceCreateRequest {
@@ -297,7 +299,7 @@ export class GoalWorkspaceService {
     }
     const observed = await this.git.observeWorkspace(workspace.realRootPath, {
       ...(workspace.baseRevision === undefined ? {} : { baseRef: workspace.baseRevision }),
-    });
+    }, undefined, request.traceId);
     if (!observed.ok) return observed;
     const snapshot = observed.value;
     if (snapshot.head !== request.checkpointHead || snapshot.baseSha === undefined || snapshot.mergeBaseSha === undefined
@@ -370,7 +372,7 @@ export class GoalWorkspaceService {
     const workspaceKind = request.goalWorkspaceKind ?? 'git_worktree';
     if (workspaceKind === 'snapshot') return this.createSnapshot(parent, request);
 
-    const status = await this.git.status(parent.realRootPath);
+    const status = await this.git.status(parent.realRootPath, undefined, request.traceId);
     if (!status.ok) return status;
     if (status.value.entries.length > 0) {
       return err(appError('CONFLICT', 'Parent workspace is dirty; provide an explicit checkpoint or patch source', true));
@@ -384,7 +386,9 @@ export class GoalWorkspaceService {
         return err(appError('INTERNAL_ERROR', `Fresh origin/${baseBranch} resolution is unavailable`, true));
       }
       const destinationRef = `refs/unified-mpc/admission/base-${randomUUID()}`;
-      const refreshed = await this.git.refreshRemoteRef(parent.realRootPath, 'origin', `refs/heads/${baseBranch}`, destinationRef);
+      const refreshed = await this.git.refreshRemoteRef(
+        parent.realRootPath, 'origin', `refs/heads/${baseBranch}`, destinationRef, undefined, request.traceId,
+      );
       if (!refreshed.ok) return refreshed;
       if (!isCommitSha(refreshed.value)) return err(appError('INTERNAL_ERROR', `Fresh origin/${baseBranch} ref did not resolve to a commit SHA`, true));
       requestedBase = refreshed.value;
@@ -392,7 +396,7 @@ export class GoalWorkspaceService {
     }
     const base = await this.git.run(parent.realRootPath, [
       'rev-parse', '--verify', '--end-of-options', `${requestedBase}^{commit}`,
-    ]);
+    ], undefined, undefined, request.traceId);
     if (!base.ok) return base;
     const baseError = successfulGitCommand(base, 'Goal Workspace base revision could not be resolved');
     if (baseError !== null) return baseError;
@@ -405,7 +409,7 @@ export class GoalWorkspaceService {
     await mkdir(path.dirname(worktreePath), { recursive: true });
     const add = await this.git.run(parent.realRootPath, [
       'worktree', 'add', '-b', request.branchName!, worktreePath, resolvedBase,
-    ]);
+    ], undefined, undefined, request.traceId);
     const addError = successfulGitCommand(add, 'Goal Workspace worktree could not be created');
     if (addError !== null) return addError;
 
@@ -423,7 +427,7 @@ export class GoalWorkspaceService {
       ...(request.ownerJobId === undefined ? {} : { ownerJobId: request.ownerJobId }),
     });
     if (!registered.ok) {
-      await this.removeWorktree(parent.realRootPath, worktreePath);
+      await this.removeWorktree(parent.realRootPath, worktreePath, request.traceId);
       return registered;
     }
     const canonicalAdmission = await this.pinCanonicalBase(registered.value.id, resolvedBase, worktreePath, baseBranch, request.traceId);
@@ -515,7 +519,7 @@ export class GoalWorkspaceService {
    * registry metadata or attempting recovery. A branch mismatch is explicit
    * conflict evidence, not permission to silently rebind the goal.
    */
-  public async status(goalId: string): Promise<Result<GoalWorkspaceStatus>> {
+  public async status(goalId: string, traceId?: string): Promise<Result<GoalWorkspaceStatus>> {
     if (!isGoalId(goalId)) return err(appError('INVALID_INPUT', 'Goal id is invalid'));
     const workspace = await this.findActiveGoal(goalId);
     if (workspace === null) return err(appError('WORKSPACE_NOT_FOUND', 'Goal Workspace was not found'));
@@ -531,12 +535,12 @@ export class GoalWorkspaceService {
       return ok(workspaceStatus(workspace, 'unknown', 0, 'Goal Workspace is not Git-backed'));
     }
 
-    const current = await this.git.status(workspace.realRootPath);
+    const current = await this.git.status(workspace.realRootPath, undefined, traceId);
     if (!current.ok) return ok(workspaceStatus(workspace, 'unavailable', 0, 'Git status is unavailable'));
-    const branch = await this.git.run(workspace.realRootPath, ['branch', '--show-current']);
+    const branch = await this.git.run(workspace.realRootPath, ['branch', '--show-current'], undefined, undefined, traceId);
     const branchName = successfulOutput(branch);
     if (branchName === null) return ok(workspaceStatus(workspace, 'unavailable', current.value.entries.length, 'Goal Workspace branch could not be resolved'));
-    const head = await this.git.run(workspace.realRootPath, ['rev-parse', '--verify', 'HEAD']);
+    const head = await this.git.run(workspace.realRootPath, ['rev-parse', '--verify', 'HEAD'], undefined, undefined, traceId);
     const headRevision = successfulOutput(head);
     if (headRevision === null) return ok(workspaceStatus(workspace, 'unavailable', current.value.entries.length, 'Goal Workspace head could not be resolved', branchName));
 
@@ -556,7 +560,7 @@ export class GoalWorkspaceService {
    * either workspace. Callers must use this evidence before recording an
    * integration result.
    */
-  public async integrationPreflight(goalId: string): Promise<Result<GoalWorkspaceIntegrationPreflight>> {
+  public async integrationPreflight(goalId: string, traceId?: string): Promise<Result<GoalWorkspaceIntegrationPreflight>> {
     if (!isGoalId(goalId)) return err(appError('INVALID_INPUT', 'Goal id is invalid'));
     const workspace = await this.findActiveGoal(goalId);
     if (workspace === null) return err(appError('WORKSPACE_NOT_FOUND', 'Goal Workspace was not found'));
@@ -564,7 +568,7 @@ export class GoalWorkspaceService {
     const parent = await this.repository.get(workspace.parentWorkspaceId);
     if (parent === null) return err(appError('WORKSPACE_NOT_FOUND', 'Goal Workspace integration target was not found'));
 
-    const targetStatus = await this.git.status(parent.realRootPath);
+    const targetStatus = await this.git.status(parent.realRootPath, undefined, traceId);
     if (!targetStatus.ok) {
       return ok(integrationPreflight(workspace, 'unavailable', 0, ['target_workspace_unavailable']));
     }
@@ -572,7 +576,7 @@ export class GoalWorkspaceService {
       return ok(integrationPreflight(workspace, 'dirty', targetStatus.value.entries.length, ['target_workspace_dirty']));
     }
 
-    const goalStatus = await this.status(goalId);
+    const goalStatus = await this.status(goalId, traceId);
     if (!goalStatus.ok) return goalStatus;
     const blockers: string[] = [];
     if (goalStatus.value.workspaceState !== 'clean') {
@@ -580,12 +584,12 @@ export class GoalWorkspaceService {
     }
     if (workspace.baseRevision === undefined) blockers.push('base_revision_missing');
 
-    const targetBranch = successfulOutput(await this.git.run(parent.realRootPath, ['branch', '--show-current']));
-    const targetHead = successfulOutput(await this.git.run(parent.realRootPath, ['rev-parse', '--verify', 'HEAD']));
+    const targetBranch = successfulOutput(await this.git.run(parent.realRootPath, ['branch', '--show-current'], undefined, undefined, traceId));
+    const targetHead = successfulOutput(await this.git.run(parent.realRootPath, ['rev-parse', '--verify', 'HEAD'], undefined, undefined, traceId));
     if (targetBranch === null || targetHead === null) {
       blockers.push('target_git_identity_unavailable');
     } else if (workspace.baseRevision !== undefined) {
-      const ancestor = await this.git.run(parent.realRootPath, ['merge-base', '--is-ancestor', workspace.baseRevision, targetHead]);
+      const ancestor = await this.git.run(parent.realRootPath, ['merge-base', '--is-ancestor', workspace.baseRevision, targetHead], undefined, undefined, traceId);
       if (!ancestor.ok || ancestor.value.exitCode !== 0) blockers.push('target_branch_drift');
     }
 
@@ -677,7 +681,7 @@ export class GoalWorkspaceService {
       return ok({ status: 'RECOVERY_REQUIRED', reason: 'workspace_base_revision_changed' });
     }
 
-    const observed = await this.git.observeWorkspace(workspace.realRootPath, { baseRef: oldBaseSha });
+    const observed = await this.git.observeWorkspace(workspace.realRootPath, { baseRef: oldBaseSha }, undefined, request.traceId);
     if (!observed.ok) return observed;
     const operationId = randomUUID();
     const refreshedBase = await this.git.refreshRemoteRef(
@@ -685,6 +689,8 @@ export class GoalWorkspaceService {
       movingBase.remote,
       `refs/heads/${movingBase.branch}`,
       `refs/unified-mpc/admission/rebase-${operationId}`,
+      undefined,
+      request.traceId,
     );
     if (!refreshedBase.ok) return refreshedBase;
     if (!isCommitSha(refreshedBase.value)) {
@@ -692,9 +698,9 @@ export class GoalWorkspaceService {
     }
     const newBaseSha = refreshedBase.value.toLowerCase();
 
-    const remoteGoal = await this.git.remoteBranchSha(workspace.realRootPath, movingBase.remote, workspace.branchName);
+    const remoteGoal = await this.git.remoteBranchSha(workspace.realRootPath, movingBase.remote, workspace.branchName, undefined, request.traceId);
     if (!remoteGoal.ok) return remoteGoal;
-    const ancestry = await this.git.isAncestor(workspace.realRootPath, oldBaseSha, newBaseSha);
+    const ancestry = await this.git.isAncestor(workspace.realRootPath, oldBaseSha, newBaseSha, undefined, request.traceId);
     if (!ancestry.ok) return ancestry;
 
     const decision = decideGuardedBaseRebase({
@@ -732,7 +738,7 @@ export class GoalWorkspaceService {
     }
     const expectedReceiptRevision = latestRebase?.receiptRevision ?? 0;
     const recoveryRef = `refs/unified-mpc/recovery/rebase/${operationId}`;
-    const recovery = await this.git.createRecoveryRef(workspace.realRootPath, recoveryRef, decision.oldHead);
+    const recovery = await this.git.createRecoveryRef(workspace.realRootPath, recoveryRef, decision.oldHead, undefined, request.traceId);
     if (!recovery.ok) return recovery;
 
     const started: WorkspaceBaseRebaseReceipt = {
@@ -781,7 +787,7 @@ export class GoalWorkspaceService {
       oldBaseSha: decision.oldBaseSha,
       newBaseSha: decision.newBaseSha,
       recoveryRef,
-    });
+    }, undefined, request.traceId);
     const finishedAt = this.now().toISOString();
     if (!rebase.ok) {
       const admissionInvalidated = await this.repository.invalidateAdmissionReceipt(
@@ -956,7 +962,7 @@ export class GoalWorkspaceService {
     });
   }
 
-  public async remove(goalId: string): Promise<Result<void>> {
+  public async remove(goalId: string, traceId?: string): Promise<Result<void>> {
     if (!isGoalId(goalId)) return err(appError('INVALID_INPUT', 'Goal id is invalid'));
     const workspace = await this.findActiveGoal(goalId);
     if (workspace === null) return err(appError('WORKSPACE_NOT_FOUND', 'Goal Workspace was not found'));
@@ -965,7 +971,7 @@ export class GoalWorkspaceService {
     }
     const removed = workspace.goalWorkspaceKind === 'snapshot'
       ? await this.removeSnapshot(await this.parentRoot(workspace), workspace.realRootPath)
-      : await this.removeGitWorktree(workspace);
+      : await this.removeGitWorktree(workspace, traceId);
     if (!removed.ok) return removed;
     if (this.repository.archive === undefined) {
       return err(appError('CONFLICT', 'Goal Workspace removal requires durable archival support', true));
@@ -1034,19 +1040,19 @@ export class GoalWorkspaceService {
     return ok(updated);
   }
 
-  private async removeWorktree(parentRoot: string, worktreePath: string): Promise<Result<void>> {
-    const result = await this.git.run(parentRoot, ['worktree', 'remove', worktreePath]);
+  private async removeWorktree(parentRoot: string, worktreePath: string, traceId?: string): Promise<Result<void>> {
+    const result = await this.git.run(parentRoot, ['worktree', 'remove', worktreePath], undefined, undefined, traceId);
     const error = successfulGitCommand(result, 'Goal Workspace worktree could not be removed');
     return error ?? ok(undefined);
   }
 
-  private async removeGitWorktree(workspace: Workspace): Promise<Result<void>> {
-    const status = await this.git.status(workspace.realRootPath);
+  private async removeGitWorktree(workspace: Workspace, traceId?: string): Promise<Result<void>> {
+    const status = await this.git.status(workspace.realRootPath, undefined, traceId);
     if (!status.ok) return status;
     if (status.value.entries.length > 0) {
       return err(appError('CONFLICT', 'Dirty Goal Workspace cannot be removed automatically', true));
     }
-    return this.removeWorktree(await this.parentRoot(workspace), workspace.realRootPath);
+    return this.removeWorktree(await this.parentRoot(workspace), workspace.realRootPath, traceId);
   }
 
   private async removeSnapshot(parentRoot: string, snapshotPath: string): Promise<Result<void>> {

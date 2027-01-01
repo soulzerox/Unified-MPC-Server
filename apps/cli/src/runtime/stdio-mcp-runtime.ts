@@ -1285,6 +1285,7 @@ export function createStdioMcpRuntime(
       const currentBranch = await gitService.run(runActor, {
         workspaceId: parent.id,
         args: ['branch', '--show-current'],
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
       });
       if (!currentBranch.ok) return currentBranch;
       if (currentBranch.value.exitCode !== 0) {
@@ -1294,7 +1295,7 @@ export function createStdioMcpRuntime(
       const baseBranch = await resolveGoalBaseBranch(parent.realRootPath, branchName, mergePolicy, undefined, request.traceId);
       let baseRevision: string | undefined;
       if (branchName !== baseBranch) {
-        const history = await gitService.log(runActor, parent.id, { maxCommits: 1 });
+        const history = await gitService.log(runActor, parent.id, { maxCommits: 1 }, undefined, request.traceId);
         if (!history.ok) return history;
         const head = history.value.entries[0]?.hash;
         if (head === undefined || !/^[0-9a-f]{40}$/.test(head)) {
@@ -1341,7 +1342,11 @@ export function createStdioMcpRuntime(
       );
       if (!writer.ok) return writer;
 
-      const bootstrapped = await goalRuntimeControlPlane.bootstrapWorkspace(request.workspaceId);
+      const bootstrapped = await goalRuntimeControlPlane.bootstrapWorkspace(
+        request.workspaceId,
+        undefined,
+        request.traceId,
+      );
       if (bootstrapped.admission?.status !== 'ADMITTED'
         || bootstrapped.admission.admissionGeneration === undefined) {
         return err(appError(
@@ -1368,6 +1373,7 @@ export function createStdioMcpRuntime(
           goalId: request.goalId,
           leaseGeneration: request.leaseGeneration,
           leaseExpiresAt,
+          ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
         });
       }
       if (stagedRecovery !== undefined && unstagedRecovery !== undefined) {
@@ -1401,7 +1407,7 @@ export function createStdioMcpRuntime(
         return err(appError('WORKSPACE_ADMISSION_STALE', `${recoveryKind === 'staged' ? 'Staged' : 'Unstaged'} admission recovery no longer matches the prior owner admission receipt`, true));
       }
 
-      const observed = await goalWorkspaceTruth.readAdmission(request.workspaceId);
+      const observed = await goalWorkspaceTruth.readAdmission(request.workspaceId, request.traceId);
       if (observed.workspaceKind !== 'git'
         || observed.workspaceHead !== recovery.expectedWorkspaceHead
         || observed.goalId !== request.goalId
@@ -1418,7 +1424,7 @@ export function createStdioMcpRuntime(
         return err(appError('WORKSPACE_ADMISSION_STALE', `${recoveryKind === 'staged' ? 'Staged' : 'Unstaged'} admission recovery detected repository, branch, HEAD, base, or lease drift`, true));
       }
 
-      const status = await gitService.status(runActor, request.workspaceId);
+      const status = await gitService.status(runActor, request.workspaceId, undefined, request.traceId);
       if (!status.ok) return status;
       const changedEntries = recoveryKind === 'staged'
         ? status.value.entries.filter((entry) => entry.indexStatus !== ' ' && entry.indexStatus !== '?' && entry.indexStatus !== '!')
@@ -1443,7 +1449,7 @@ export function createStdioMcpRuntime(
       const diff = await gitService.diff(runActor, request.workspaceId, {
         ...(recoveryKind === 'staged' ? { staged: true } : {}),
         maxBytes: 1024 * 1024,
-      });
+      }, undefined, request.traceId);
       if (!diff.ok) return diff;
       if (diff.value.truncated) {
         return err(appError('WORKSPACE_ADMISSION_STALE',
@@ -1472,6 +1478,7 @@ export function createStdioMcpRuntime(
               admissionGeneration: recovery.expectedAdmissionGeneration,
               expectedWorkspaceHead: recovery.expectedWorkspaceHead,
               expectedStagedFingerprint: observed.stagedFingerprint ?? '',
+              ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
             })
           : await goalRuntimeControlPlane.recoverUnstagedWorkspaceAdmission({
               callId: `unstaged-recovery:${diffSha256}`,
@@ -1482,6 +1489,7 @@ export function createStdioMcpRuntime(
               expectedWorkspaceHead: recovery.expectedWorkspaceHead,
               expectedDirtyFingerprint: observed.dirtyFingerprint ?? '',
               expectedStagedFingerprint: observed.stagedFingerprint ?? '',
+              ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
             });
       } catch {
         return err(appError('WORKSPACE_ADMISSION_STALE',
@@ -1534,7 +1542,7 @@ export function createStdioMcpRuntime(
       if (!writer.ok) return writer;
       const lease = { leaseId: writer.value.leaseId, generation: writer.value.generation };
 
-      const observed = await goalWorkspaceTruth.readAdmission(request.workspaceId);
+      const observed = await goalWorkspaceTruth.readAdmission(request.workspaceId, request.traceId);
       if (observed.workspaceKind !== 'git' || observed.workspaceHead === undefined) {
         return ok({
           status: 'RECOVERY_REQUIRED' as const,
@@ -1586,6 +1594,7 @@ export function createStdioMcpRuntime(
           checkpointHead: observed.workspaceHead,
           workflowVersion: 1,
           runtime,
+          ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
         });
         if (!captured.ok) {
           return ok({

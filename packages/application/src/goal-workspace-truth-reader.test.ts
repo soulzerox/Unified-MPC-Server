@@ -231,6 +231,36 @@ describe('GoalWorkspaceTruthReader', () => {
     },
   );
 
+  it('forwards the bounded trace id to status, moving-base refresh, and admission observation', async (): Promise<void> => {
+    const traceId = '4'.repeat(32);
+    const privateRef = 'refs/unified-mpc/admission/workspaces/workspace-1/main';
+    const currentBase = 'c'.repeat(40);
+    const status = vi.fn(async () => ok({ entries: [] }));
+    const refreshAdmissionRef = vi.fn(async () => ok({ ref: privateRef, sha: currentBase }));
+    const observeWorkspace = vi.fn(async () => ok({
+      repositoryIdentity: 'repo-1', gitCommonDirIdentity: 'common-1', worktreeIdentity: 'worktree-1',
+      branch: 'codex/goal-1', head: 'a'.repeat(40), statusEntries: [], stagedFingerprint: 'staged',
+      dirtyFingerprint: 'dirty', baseRef: 'origin/main', resolvedBaseRef: privateRef,
+      baseSha: currentBase, mergeBaseSha: 'b'.repeat(40),
+    }));
+    const { reader } = fixture({
+      git: { status, refreshAdmissionRef, observeWorkspace },
+      workspace: { ...workspace, lifecycleKind: 'goal', goalWorkspaceKind: 'git_worktree', baseRef: 'origin/main', baseRevision: 'b'.repeat(40) },
+    });
+
+    await expect(reader.read(workspace.id, traceId)).resolves.toMatchObject({ state: 'clean' });
+    await expect(reader.readAdmission(workspace.id, traceId)).resolves.toMatchObject({
+      baseRef: 'origin/main', baseSha: currentBase, resolvedBaseRef: privateRef,
+    });
+    expect(status).toHaveBeenCalledExactlyOnceWith(expect.anything(), workspace.id, undefined, traceId);
+    expect(refreshAdmissionRef).toHaveBeenCalledWith(
+      expect.anything(), workspace.id, 'origin', 'refs/heads/main', undefined, traceId,
+    );
+    expect(observeWorkspace).toHaveBeenCalledWith(
+      expect.anything(), workspace.id, expect.objectContaining({ baseRef: 'origin/main', resolvedBaseRef: privateRef }), undefined, traceId,
+    );
+  });
+
   it('fingerprints bounded snapshot content as non-Git admission evidence', async () => {
     const root = await mkdtemp(path.join(process.cwd(), '.goal-snapshot-'));
     try {

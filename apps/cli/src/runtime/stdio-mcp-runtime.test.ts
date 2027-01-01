@@ -358,6 +358,49 @@ describe('stdio MCP runtime', () => {
     }
   });
 
+  it('forwards bounded runtime admission and recovery trace ids into Git probes (#136)', async () => {
+    const fixture = await canonicalGoalFixture('runtime-admission-trace-project');
+    const capture = await installFakeGitTraceCapture();
+    try {
+      const resolved = await fixture.runtime.services.goalRunWorkspace?.resolveRunWorkspace(fixture.runtime.actor, {
+        workspaceId: fixture.projectId, goalKey: 'runtime-admission-trace',
+      });
+      expect(resolved).toMatchObject({ ok: true });
+      if (resolved === undefined || !resolved.ok) return;
+      const acquired = await fixture.runtime.services.goals?.runGoal(fixture.runtime.actor, {
+        workspaceId: resolved.value.workspaceId, goalKey: 'runtime-admission-trace',
+        objective: 'Verify runtime admission traces.', plan: { steps: [] }, leaseSeconds: 600,
+      });
+      expect(acquired).toMatchObject({ ok: true, value: { acquired: true } });
+      if (acquired === undefined || !acquired.ok || acquired.value.leaseExpiresAt === undefined || acquired.value.leaseToken === undefined) return;
+
+      const admitTrace = '7'.repeat(32);
+      const admitted = await fixture.runtime.services.goalRunWorkspace?.admitRunWorkspace(fixture.runtime.actor, {
+        workspaceId: resolved.value.workspaceId, goalId: acquired.value.goalId,
+        leaseGeneration: acquired.value.leaseGeneration, leaseExpiresAt: acquired.value.leaseExpiresAt,
+        traceId: admitTrace,
+      });
+      expect(admitted).toMatchObject({ ok: true });
+
+      const recoverTrace = '8'.repeat(32);
+      const recovered = await fixture.runtime.services.goalRunWorkspace?.recoverRunWorkspace(fixture.runtime.actor, {
+        workspaceId: resolved.value.workspaceId, goalId: acquired.value.goalId,
+        leaseToken: acquired.value.leaseToken, leaseGeneration: acquired.value.leaseGeneration,
+        traceId: recoverTrace,
+      });
+      expect(recovered).toMatchObject({ ok: true });
+
+      const lines = await capture.lines();
+      const expectedLine = (traceId: string): RegExp => new RegExp(`^UPPER=00-${traceId}-[0-9a-f]{16}-01$`);
+      expect(lines.some((line) => expectedLine(admitTrace).test(line))).toBe(true);
+      expect(lines.some((line) => expectedLine(recoverTrace).test(line))).toBe(true);
+    } finally {
+      await capture.restore();
+      await fixture.runtime.close();
+      fixture.db.close();
+    }
+  });
+
   it('refuses to pin a live manifest that belongs to another repository', async () => {
     const fixture = await canonicalGoalFixture(
       'canonical-pin-foreign-project',

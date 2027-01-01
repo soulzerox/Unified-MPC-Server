@@ -30,6 +30,7 @@ export interface GoalMutationFenceServiceOptions {
     goalId: string,
     leaseGeneration: number,
     admissionGeneration: number | undefined,
+    traceId?: string,
   ) => Promise<Result<void>>;
   readonly recordSuccessfulMutation?: (binding: {
     readonly callId: string;
@@ -37,6 +38,7 @@ export interface GoalMutationFenceServiceOptions {
     readonly goalId: string;
     readonly leaseGeneration: number;
     readonly admissionGeneration: number;
+    readonly traceId?: string;
   }) => Promise<void>;
 }
 
@@ -62,6 +64,7 @@ interface GoalWorkspaceCallBinding {
   readonly workspaceId: string;
   readonly leaseGeneration: number;
   readonly admissionGeneration?: number;
+  readonly traceId?: string;
 }
 
 export class GoalMutationFenceService implements ScheduledContinuationWorkerLivenessPort {
@@ -104,10 +107,13 @@ export class GoalMutationFenceService implements ScheduledContinuationWorkerLive
     workspaceId: string,
     callId: string,
     proof: GoalLeaseProof,
+    traceId?: string,
   ): Promise<Result<GoalMutationFenceAdmission>> {
     try {
       if (this.validateAdmission !== undefined) {
-        const admission = await this.validateAdmission(workspaceId, proof.goalId, proof.leaseGeneration, proof.admissionGeneration);
+        const admission = traceId === undefined
+          ? await this.validateAdmission(workspaceId, proof.goalId, proof.leaseGeneration, proof.admissionGeneration)
+          : await this.validateAdmission(workspaceId, proof.goalId, proof.leaseGeneration, proof.admissionGeneration, traceId);
         if (!admission.ok) return admission;
       }
       const now = this.now();
@@ -128,8 +134,9 @@ export class GoalMutationFenceService implements ScheduledContinuationWorkerLive
       this.workspaceCalls.set(callId, {
         goalId: admitted.goalId, workspaceId, leaseGeneration: admitted.leaseGeneration,
         ...(proof.admissionGeneration === undefined ? {} : { admissionGeneration: proof.admissionGeneration }),
+        ...(traceId === undefined ? {} : { traceId }),
       });
-      await this.recordRuntimeStartBestEffort(callId, workspaceId, admitted.goalId, admitted.leaseGeneration, startedAt);
+      await this.recordRuntimeStartBestEffort(callId, workspaceId, admitted.goalId, admitted.leaseGeneration, startedAt, traceId);
       return ok(admitted);
     } catch (error: unknown) {
       return mapFenceError(error);
@@ -156,12 +163,13 @@ export class GoalMutationFenceService implements ScheduledContinuationWorkerLive
             goalId: workspaceBinding.goalId,
             leaseGeneration: workspaceBinding.leaseGeneration,
             admissionGeneration: workspaceBinding.admissionGeneration,
+            ...(workspaceBinding.traceId === undefined ? {} : { traceId: workspaceBinding.traceId }),
           });
         } catch {
           // A missed receipt update leaves the next mutation fail-closed.
         }
       }
-      await this.refreshWorkspaceTruthBestEffort(workspaceBinding?.goalId);
+      await this.refreshWorkspaceTruthBestEffort(workspaceBinding?.goalId, workspaceBinding?.traceId);
     } finally {
       this.runtimeCalls.delete(callId);
       this.workspaceCalls.delete(callId);
@@ -196,10 +204,13 @@ export class GoalMutationFenceService implements ScheduledContinuationWorkerLive
     goalId: string,
     leaseGeneration: number,
     occurredAt: string,
+    traceId?: string,
   ): Promise<void> {
     if (this.runtimeEvents === undefined) return;
     try {
-      const snapshot = await this.runtimeEvents.ensureGoalSnapshot(goalId);
+      const snapshot = traceId === undefined
+        ? await this.runtimeEvents.ensureGoalSnapshot(goalId)
+        : await this.runtimeEvents.ensureGoalSnapshot(goalId, traceId);
       const projection = snapshot.projection;
       if (
         projection.workspaceId !== workspaceId
@@ -259,10 +270,11 @@ export class GoalMutationFenceService implements ScheduledContinuationWorkerLive
     }
   }
 
-  private async refreshWorkspaceTruthBestEffort(goalId: string | undefined): Promise<void> {
+  private async refreshWorkspaceTruthBestEffort(goalId: string | undefined, traceId?: string): Promise<void> {
     if (goalId === undefined || this.runtimeEvents?.refreshGoalWorkspaceTruth === undefined) return;
     try {
-      await this.runtimeEvents.refreshGoalWorkspaceTruth(goalId);
+      if (traceId === undefined) await this.runtimeEvents.refreshGoalWorkspaceTruth(goalId);
+      else await this.runtimeEvents.refreshGoalWorkspaceTruth(goalId, traceId);
     } catch {
       // Filesystem/Git observation is a non-critical side path. Ending the
       // durable mutation fence must not fail because workspace truth refresh did.

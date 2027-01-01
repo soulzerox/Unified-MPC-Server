@@ -279,6 +279,7 @@ describe('durable goal MCP tools', () => {
     expect(received).toEqual({
       workspaceId: 'goal-workspace-1', goalId: 'goal-1',
       leaseToken: 'current-token', leaseGeneration: 8,
+      traceId: expect.stringMatching(/^[0-9a-f]{32}$/),
     });
   });
 
@@ -418,6 +419,7 @@ describe('durable goal MCP tools', () => {
     expect(received).toEqual({
       workspaceId: 'goal-workspace-1', goalId: 'goal-1', leaseToken: 'current-token',
       leaseGeneration: 8, stagedRecovery,
+      traceId: expect.stringMatching(/^[0-9a-f]{32}$/),
     });
   });
 
@@ -535,6 +537,7 @@ describe('durable goal MCP tools', () => {
     expect(received).toEqual({
       workspaceId: 'goal-workspace-1', goalId: 'goal-1', leaseToken: 'current-token',
       leaseGeneration: 8, unstagedRecovery,
+      traceId: expect.stringMatching(/^[0-9a-f]{32}$/),
     });
     expect(recoveries).toBe(1);
   });

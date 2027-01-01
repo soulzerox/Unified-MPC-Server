@@ -18,19 +18,21 @@ export interface GoalWorkspaceIntegrationObservation {
 }
 
 export interface GoalWorkspaceGitStatusPort {
-  status(actor: FileActor, workspaceId: string, signal?: AbortSignal): Promise<Result<GitStatusResult>>;
+  status(actor: FileActor, workspaceId: string, signal?: AbortSignal, traceId?: string): Promise<Result<GitStatusResult>>;
   refreshAdmissionRef?(
     actor: FileActor,
     workspaceId: string,
     remote: string,
     sourceRef: string,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<{ readonly ref: string; readonly sha: string }>>;
   observeWorkspace?(
     actor: FileActor,
     workspaceId: string,
     options?: GitWorkspaceSnapshotOptions,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<GitWorkspaceSnapshot>>;
 }
 
@@ -90,7 +92,7 @@ export class GoalWorkspaceTruthReader {
     this.probeRoot = options.probeRoot ?? probeWorkspaceRoot;
   }
 
-  public async read(workspaceId: string): Promise<GoalWorkspaceTruthObservation> {
+  public async read(workspaceId: string, traceId?: string): Promise<GoalWorkspaceTruthObservation> {
     let workspace;
     try {
       workspace = await this.workspaces.get(workspaceId);
@@ -112,7 +114,9 @@ export class GoalWorkspaceTruthReader {
 
     let status;
     try {
-      status = await this.git.status(this.actor, workspaceId);
+      status = traceId === undefined
+        ? await this.git.status(this.actor, workspaceId)
+        : await this.git.status(this.actor, workspaceId, undefined, traceId);
     } catch {
       return { state: 'unavailable', detail: 'Git status probe failed' };
     }
@@ -170,7 +174,7 @@ export class GoalWorkspaceTruthReader {
   }
 
   /** Reads bounded Git admission evidence without treating a snapshot's parent repo as its own. */
-  public async readAdmission(workspaceId: string): Promise<GoalWorkspaceAdmissionObservation> {
+  public async readAdmission(workspaceId: string, traceId?: string): Promise<GoalWorkspaceAdmissionObservation> {
     let workspace;
     try {
       workspace = await this.workspaces.get(workspaceId);
@@ -225,7 +229,11 @@ export class GoalWorkspaceTruthReader {
       }
       let refreshed;
       try {
-        refreshed = await this.git.refreshAdmissionRef(this.actor, workspaceId, movingBase[1], `refs/heads/${movingBase[2]}`);
+        refreshed = traceId === undefined
+          ? await this.git.refreshAdmissionRef(this.actor, workspaceId, movingBase[1], `refs/heads/${movingBase[2]}`)
+          : await this.git.refreshAdmissionRef(
+              this.actor, workspaceId, movingBase[1], `refs/heads/${movingBase[2]}`, undefined, traceId,
+            );
       } catch {
         return { workspaceId, workspaceKind: 'git', dirtyState: 'unknown', detail: 'moving base ref refresh failed' };
       }
@@ -234,11 +242,14 @@ export class GoalWorkspaceTruthReader {
     }
     let observed;
     try {
-      observed = await this.git.observeWorkspace(this.actor, workspaceId, {
+      const options = {
         ...(workspace.baseRef === undefined
           ? (workspace.baseRevision === undefined ? {} : { baseRef: workspace.baseRevision })
           : { baseRef: workspace.baseRef, resolvedBaseRef: resolvedBaseRef! }),
-      });
+      };
+      observed = traceId === undefined
+        ? await this.git.observeWorkspace(this.actor, workspaceId, options)
+        : await this.git.observeWorkspace(this.actor, workspaceId, options, undefined, traceId);
     } catch {
       return { workspaceId, workspaceKind: 'unknown', dirtyState: 'unknown', detail: 'bounded Git observation failed' };
     }

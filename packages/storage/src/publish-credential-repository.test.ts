@@ -13,18 +13,22 @@ class FakeSecretStore implements SecretStore {
   public failSet = false;
   public failDelete = false;
   public failWith: Error | null = null;
+  public readonly traceCalls: Array<{ operation: 'get' | 'set' | 'delete'; key: string; traceId?: string }> = [];
 
-  public async get(key: string): Promise<string | null> {
+  public async get(key: string, traceId?: string): Promise<string | null> {
+    this.traceCalls.push({ operation: 'get', key, ...(traceId === undefined ? {} : { traceId }) });
     if (this.failGet) throw this.failWith ?? new Error('Secret Service unavailable');
     return this.values.get(key) ?? null;
   }
 
-  public async set(key: string, value: string): Promise<void> {
+  public async set(key: string, value: string, traceId?: string): Promise<void> {
+    this.traceCalls.push({ operation: 'set', key, ...(traceId === undefined ? {} : { traceId }) });
     if (this.failSet) throw this.failWith ?? new Error('Secret Service unavailable');
     this.values.set(key, value);
   }
 
-  public async delete(key: string): Promise<void> {
+  public async delete(key: string, traceId?: string): Promise<void> {
+    this.traceCalls.push({ operation: 'delete', key, ...(traceId === undefined ? {} : { traceId }) });
     if (this.failDelete) throw this.failWith ?? new Error('Secret Service unavailable');
     this.values.delete(key);
   }
@@ -73,6 +77,19 @@ describe('SqlitePublishCredentialRepository', () => {
     await expect(repository.revoke('lease-1', NOW + 1)).resolves.toEqual({ ok: true, value: undefined });
     expect(store.values.has('publish-lease-1')).toBe(false);
     await expect(repository.open('lease-1', NOW + 2)).resolves.toEqual({ ok: true, value: null });
+  });
+
+  it('forwards the caller trace id to the SecretStore for grant, open and revoke (#136)', async () => {
+    const { repository, store } = setup();
+    const traceId = '9'.repeat(32);
+    await repository.grant(lease(), SECRET, traceId);
+    await repository.open('lease-1', NOW, traceId);
+    await repository.revoke('lease-1', NOW + 1, traceId);
+    expect(store.traceCalls).toEqual([
+      { operation: 'set', key: 'publish-lease-1', traceId },
+      { operation: 'get', key: 'publish-lease-1', traceId },
+      { operation: 'delete', key: 'publish-lease-1', traceId },
+    ]);
   });
 
   it('refuses an expired lease and never returns its secret', async () => {

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createTraceSpanId, formatTraceparent, isTraceId } from '@unified-mpc/domain';
 
 export interface SecretStoreIdentity {
   readonly provider: string;
@@ -6,9 +7,9 @@ export interface SecretStoreIdentity {
 }
 
 export interface SecretStore {
-  get(key: string): Promise<string | null>;
-  set(key: string, value: string): Promise<void>;
-  delete(key: string): Promise<void>;
+  get(key: string, traceId?: string): Promise<string | null>;
+  set(key: string, value: string, traceId?: string): Promise<void>;
+  delete(key: string, traceId?: string): Promise<void>;
   describe?(): SecretStoreIdentity;
 }
 
@@ -18,7 +19,7 @@ export interface SecretToolSecretStoreOptions {
   readonly run?: SecretToolRunner;
 }
 
-type SecretToolRunner = (args: readonly string[], input?: string) => Promise<string>;
+type SecretToolRunner = (args: readonly string[], input?: string, traceId?: string) => Promise<string>;
 
 /**
  * Why a Secret Service call failed. The publish path reports these separately
@@ -52,7 +53,7 @@ export class SecretToolSecretStore implements SecretStore {
   public constructor(options: SecretToolSecretStoreOptions = {}) {
     this.service = options.service?.trim() || 'unified-mpc';
     this.command = options.command?.trim() || 'secret-tool';
-    this.run = options.run ?? ((args, input): Promise<string> => runSecretTool(this.command, args, input));
+    this.run = options.run ?? ((args, input, traceId): Promise<string> => runSecretTool(this.command, args, input, traceId));
   }
 
   public describe(): SecretStoreIdentity {
@@ -62,10 +63,10 @@ export class SecretToolSecretStore implements SecretStore {
     };
   }
 
-  public async get(key: string): Promise<string | null> {
+  public async get(key: string, traceId?: string): Promise<string | null> {
     const normalized = normalizeKey(key);
     try {
-      const value = await this.run(['lookup', 'service', this.service, 'key', normalized]);
+      const value = await this.run(['lookup', 'service', this.service, 'key', normalized], undefined, traceId);
       return value.trim().length === 0 ? null : value.trim();
     } catch (error: unknown) {
       // `secret-tool` exits 1 for an absent item *and* for real failures such as
@@ -75,20 +76,20 @@ export class SecretToolSecretStore implements SecretStore {
     }
   }
 
-  public async set(key: string, value: string): Promise<void> {
+  public async set(key: string, value: string, traceId?: string): Promise<void> {
     const normalized = normalizeKey(key);
     if (value.trim().length === 0) throw new Error('Secret value must not be empty');
     try {
-      await this.run(['store', '--label', 'Unified-MPC-Server secret', 'service', this.service, 'key', normalized], value);
+      await this.run(['store', '--label', 'Unified-MPC-Server secret', 'service', this.service, 'key', normalized], value, traceId);
     } catch (error: unknown) {
       throw secretStoreError('write', error);
     }
   }
 
-  public async delete(key: string): Promise<void> {
+  public async delete(key: string, traceId?: string): Promise<void> {
     const normalized = normalizeKey(key);
     try {
-      await this.run(['clear', 'service', this.service, 'key', normalized]);
+      await this.run(['clear', 'service', this.service, 'key', normalized], undefined, traceId);
     } catch (error: unknown) {
       if (classifySecretStoreFailure(error) === 'secret-store-failed' && isAbsentSecret(error)) return;
       throw secretStoreError('delete', error);
@@ -102,20 +103,23 @@ function normalizeKey(key: string): string {
   return value;
 }
 
-function secretToolSpawnEnvironment(): NodeJS.ProcessEnv {
+function secretToolSpawnEnvironment(traceId?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of Object.keys(env)) {
     if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
   }
+  if (isTraceId(traceId)) {
+    env.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
+  }
   return env;
 }
 
-function runSecretTool(command: string, args: readonly string[], input?: string): Promise<string> {
+function runSecretTool(command: string, args: readonly string[], input?: string, traceId?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, [...args], {
       shell: false,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: secretToolSpawnEnvironment(),
+      env: secretToolSpawnEnvironment(traceId),
     });
     let stdout = '';
     let stderr = '';

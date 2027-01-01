@@ -235,7 +235,7 @@ export class GitService {
     if (!workspace.ok) return workspace;
     const cwd = await this.resolveCwd(request.workspaceId, request.cwd);
     if (!cwd.ok) return cwd;
-    const credential = await this.openPublishCredential(workspace.value.id, request.remote, this.publishNow());
+    const credential = await this.openPublishCredential(workspace.value.id, request.remote, this.publishNow(), request.traceId);
     if (!credential.ok) return credential;
     const preflight = await this.adapter.publishPreflight(cwd.value, request.remote, request.branch, {
       signal,
@@ -304,7 +304,7 @@ export class GitService {
     // A lease that already exists binds this receipt to one host set and one
     // short expiry (#297 §5). Without a lease the receipt stays credential-free
     // and S1 behaviour is unchanged.
-    const credential = await this.openPublishCredential(workspace.value.id, binding.value.remote, now);
+    const credential = await this.openPublishCredential(workspace.value.id, binding.value.remote, now, request.traceId);
     if (!credential.ok) return credential;
 
     const preflight = await this.adapter.publishPreflight(
@@ -482,7 +482,7 @@ export class GitService {
         ));
       }
     }
-    const credential = await this.openPublishCredential(workspace.value.id, binding.value.remote, now);
+    const credential = await this.openPublishCredential(workspace.value.id, binding.value.remote, now, request.traceId);
     if (!credential.ok) return credential;
     if (bound && (credential.value === null || credential.value.lease.leaseId !== receipt.leaseId)) {
       return err(appError(
@@ -634,7 +634,11 @@ export class GitService {
     } finally {
       let leaseRevokeFailed = false;
       try {
-        const revoked = await this.options.publishCredentials?.revoke(spend.lease.leaseId, this.publishNow());
+        const revoked = await this.options.publishCredentials?.revoke(
+          spend.lease.leaseId,
+          this.publishNow(),
+          request.traceId,
+        );
         // `revoke` reports failure as an error result, not a throw, so an
         // unchecked await would drop a failed release silently and let the
         // row claim a clean spend.
@@ -666,6 +670,7 @@ export class GitService {
     workspaceId: string,
     remote: string,
     now: number,
+    traceId?: string,
   ): Promise<Result<PublishCredentialMaterial | null>> {
     const port = this.options.publishCredentials;
     if (port === undefined) return ok(null);
@@ -681,7 +686,7 @@ export class GitService {
     }
     if (lease === null) return ok(null);
     try {
-      return await port.open(lease.leaseId, now);
+      return await port.open(lease.leaseId, now, traceId);
     } catch {
       return err(appError('INTERNAL_ERROR', 'The publish credential lease could not be opened', true, {
         reason: 'publish-credential-store-unavailable',

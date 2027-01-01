@@ -71,7 +71,8 @@ function material(overrides: Partial<PublishCredentialLease> = {}): PublishCrede
 
 class FakeCredentialPort implements PublishCredentialPort {
   public readonly live = new Map<string, PublishCredentialMaterial>();
-  public readonly revoked: Array<{ leaseId: string; now: number }> = [];
+  public readonly opened: Array<{ leaseId: string; now: number; traceId?: string }> = [];
+  public readonly revoked: Array<{ leaseId: string; now: number; traceId?: string }> = [];
   public findLiveCalls = 0;
   public failRevoke = false;
   public throwRevoke = false;
@@ -80,7 +81,8 @@ class FakeCredentialPort implements PublishCredentialPort {
     return { ok: true, value: undefined };
   }
 
-  public async open(leaseId: string, now: number): Promise<Result<PublishCredentialMaterial | null>> {
+  public async open(leaseId: string, now: number, traceId?: string): Promise<Result<PublishCredentialMaterial | null>> {
+    this.opened.push({ leaseId, now, ...(traceId === undefined ? {} : { traceId }) });
     const found = this.live.get(leaseId);
     return { ok: true, value: found !== undefined && found.lease.expiresAt > now ? found : null };
   }
@@ -95,8 +97,8 @@ class FakeCredentialPort implements PublishCredentialPort {
     return { ok: true, value: matches[0]?.lease ?? null };
   }
 
-  public async revoke(leaseId: string, now: number): Promise<Result<void>> {
-    this.revoked.push({ leaseId, now });
+  public async revoke(leaseId: string, now: number, traceId?: string): Promise<Result<void>> {
+    this.revoked.push({ leaseId, now, ...(traceId === undefined ? {} : { traceId }) });
     if (this.throwRevoke) throw new Error('revoke crashed');
     if (this.failRevoke) {
       return { ok: false, error: appError('INTERNAL_ERROR', 'The ledger is unavailable') };
@@ -223,6 +225,8 @@ describe('GitService publish credentials', () => {
     });
 
     expect(observedTraceIds).toEqual([traceId, traceId, traceId, traceId, traceId, traceId]);
+    expect(credentials.opened.map((call) => call.traceId)).toEqual([traceId, traceId, traceId]);
+    expect(credentials.revoked).toEqual([{ leaseId: 'lease-1', now: NOW, traceId }]);
   });
 
   it('reports publish-credential-required when no lease backs a helper-blocked preflight', async () => {

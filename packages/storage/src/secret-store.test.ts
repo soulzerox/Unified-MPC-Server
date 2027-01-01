@@ -172,4 +172,81 @@ describe('SecretToolSecretStore', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('injects a canonical traceparent for valid caller trace ids on get, set and delete (#136)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'secret-tool-traceparent-'));
+    const capture = path.join(root, 'capture');
+    const wrapper = path.join(root, 'secret-tool');
+    const saved = Object.entries(process.env).filter(([key]) => key.toUpperCase() === 'TRACEPARENT');
+    try {
+      await writeFile(
+        wrapper,
+        `#!/bin/sh\ncat >/dev/null\nenv | grep -i '^traceparent=' >> '${capture}' || true\nprintf 'secret-value\\n'\n`,
+      );
+      await chmod(wrapper, 0o755);
+      for (const key of Object.keys(process.env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete process.env[key];
+      }
+      process.env.traceparent = 'ambient-lower';
+      process.env.TraceParent = 'ambient-mixed';
+
+      const traceId = '7'.repeat(32);
+      const store = new SecretToolSecretStore({ service: 'test-service', command: wrapper });
+      await store.set('tunnel_token', 'secret-value', traceId);
+      await expect(store.get('tunnel_token', traceId)).resolves.toBe('secret-value');
+      await store.delete('tunnel_token', traceId);
+
+      const lines = (await readFile(capture, 'utf8')).split('\n').filter((line) => line.length > 0);
+      expect(lines).toHaveLength(3);
+      for (const line of lines) {
+        expect(line).toMatch(new RegExp(`^traceparent=00-${traceId}-[0-9a-f]{16}-01$`, 'i'));
+      }
+    } finally {
+      for (const key of Object.keys(process.env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete process.env[key];
+      }
+      for (const [key, value] of saved) {
+        if (value !== undefined) process.env[key] = value;
+      }
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves no traceparent when the caller trace id is malformed or absent (#136)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'secret-tool-traceparent-'));
+    const capture = path.join(root, 'capture');
+    const wrapper = path.join(root, 'secret-tool');
+    const saved = Object.entries(process.env).filter(([key]) => key.toUpperCase() === 'TRACEPARENT');
+    try {
+      await writeFile(
+        wrapper,
+        `#!/bin/sh\ncat >/dev/null\nenv | grep -i '^traceparent=' >> '${capture}' || true\nprintf 'secret-value\\n'\n`,
+      );
+      await chmod(wrapper, 0o755);
+      for (const key of Object.keys(process.env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete process.env[key];
+      }
+      process.env.TRACEPARENT = 'ambient-upper';
+      process.env.traceparent = 'ambient-lower';
+
+      const store = new SecretToolSecretStore({ service: 'test-service', command: wrapper });
+      const malformed = 'not-a-trace-id';
+      await store.set('tunnel_token', 'secret-value', malformed);
+      await expect(store.get('tunnel_token', malformed)).resolves.toBe('secret-value');
+      await store.delete('tunnel_token', malformed);
+      await store.set('tunnel_token', 'secret-value');
+      await expect(store.get('tunnel_token')).resolves.toBe('secret-value');
+      await store.delete('tunnel_token');
+
+      expect(await readFile(capture, 'utf8')).toBe('');
+    } finally {
+      for (const key of Object.keys(process.env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete process.env[key];
+      }
+      for (const [key, value] of saved) {
+        if (value !== undefined) process.env[key] = value;
+      }
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

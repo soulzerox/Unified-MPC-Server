@@ -6,8 +6,8 @@ import { appError, err, ok, type Result } from '@unified-mpc/domain';
 import type { GitCommandResult, GitStatusResult } from '@unified-mpc/git';
 
 export interface GoalWorkspaceRetentionGitPort {
-  status(cwd: string): Promise<Result<GitStatusResult>>;
-  run(cwd: string, args: readonly string[]): Promise<Result<GitCommandResult>>;
+  status(cwd: string, traceId?: string): Promise<Result<GitStatusResult>>;
+  run(cwd: string, args: readonly string[], traceId?: string): Promise<Result<GitCommandResult>>;
 }
 
 /**
@@ -23,6 +23,7 @@ export interface SealMixedDirtyGoalWorkspaceRequest {
   readonly expectedBranch: string;
   readonly git: GoalWorkspaceRetentionGitPort;
   readonly maxBytes?: number;
+  readonly traceId?: string;
 }
 
 export interface GoalWorkspaceRetainedFile {
@@ -76,8 +77,8 @@ function isContained(root: string, candidate: string): boolean {
 }
 
 async function exactGitIdentity(request: SealMixedDirtyGoalWorkspaceRequest): Promise<boolean> {
-  const head = await request.git.run(request.sourceRoot, ['rev-parse', '--verify', 'HEAD']);
-  const branch = await request.git.run(request.sourceRoot, ['branch', '--show-current']);
+  const head = await request.git.run(request.sourceRoot, ['rev-parse', '--verify', 'HEAD'], request.traceId);
+  const branch = await request.git.run(request.sourceRoot, ['branch', '--show-current'], request.traceId);
   return head.ok && branch.ok
     && head.value.exitCode === 0 && head.value.stdout.trim() === request.expectedHead
     && branch.value.exitCode === 0 && branch.value.stdout.trim() === request.expectedBranch;
@@ -168,7 +169,7 @@ export async function sealMixedDirtyGoalWorkspace(request: SealMixedDirtyGoalWor
       return err(appError('CONFLICT', 'Retention must be outside the dirty source workspace', true));
     }
     if (!(await exactGitIdentity(request))) return err(appError('CONFLICT', 'Original Git HEAD or branch has changed', true));
-    const initial = await request.git.status(request.sourceRoot);
+    const initial = await request.git.status(request.sourceRoot, request.traceId);
     if (!initial.ok) return initial;
     const observed = observedMixedEntries(initial.value.entries);
     if (observed === null) return err(appError('CONFLICT', 'Expected a bounded mixed tracked/untracked unstaged delta', true));
@@ -193,7 +194,7 @@ export async function sealMixedDirtyGoalWorkspace(request: SealMixedDirtyGoalWor
       }
       entries.push(seal);
     }
-    const latest = await request.git.status(request.sourceRoot);
+    const latest = await request.git.status(request.sourceRoot, request.traceId);
     if (!latest.ok) return latest;
     if (JSON.stringify(observedMixedEntries(latest.value.entries)) !== JSON.stringify(observed)
       || !(await exactGitIdentity(request))) {

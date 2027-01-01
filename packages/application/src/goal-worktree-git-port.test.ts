@@ -9,6 +9,7 @@ import { createGoalWorktreeGitPort, type GoalWorktreeGitAdapter } from './goal-w
 interface ScriptedCall {
   readonly args: readonly string[];
   readonly cwd: string;
+  readonly traceId?: string;
 }
 
 interface ScriptedRunnerOptions {
@@ -22,8 +23,8 @@ interface ScriptedRunnerOptions {
 function scriptedGit(options: ScriptedRunnerOptions = {}): { readonly git: GitAdapter; readonly calls: ScriptedCall[] } {
   const calls: ScriptedCall[] = [];
   const runner = {
-    async run(args: readonly string[], cwd: string): Promise<GitRunResult> {
-      calls.push({ args, cwd });
+    async run(args: readonly string[], cwd: string, runOptions?: { readonly traceId?: string }): Promise<GitRunResult> {
+      calls.push({ args, cwd, ...(runOptions?.traceId === undefined ? {} : { traceId: runOptions.traceId }) });
       if (args[0] === 'status') {
         return { exitCode: options.statusExit ?? 0, stdout: options.status ?? '', stderr: '' };
       }
@@ -117,6 +118,23 @@ describe('createGoalWorktreeGitPort', () => {
   });
 
   describe('isAncestor', () => {
+    it('forwards an optional trace id to every worktree Git probe (#136)', async () => {
+      const traceId = '8'.repeat(32);
+      const traced = scriptedGit();
+      const port = createGoalWorktreeGitPort({ git: traced.git });
+      await port.status(WORKTREE, traceId);
+      await port.headSha(WORKTREE, traceId);
+      await port.isAncestor({ worktreePath: WORKTREE, ref: 'main', base: 'origin/main' }, traceId);
+      expect(traced.calls.map((call) => call.traceId)).toEqual([traceId, traceId, traceId]);
+
+      const untraced = scriptedGit();
+      const plain = createGoalWorktreeGitPort({ git: untraced.git });
+      await plain.status(WORKTREE);
+      await plain.headSha(WORKTREE);
+      await plain.isAncestor({ worktreePath: WORKTREE, ref: 'main', base: 'origin/main' });
+      expect(untraced.calls.every((call) => call.traceId === undefined)).toBe(true);
+    });
+
     it('maps exit 0 to yes and exit 1 to no against the worktree HEAD', async () => {
       const yes = scriptedGit({ ancestryExit: 0 });
       const no = scriptedGit({ ancestryExit: 1 });

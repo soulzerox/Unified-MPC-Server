@@ -121,6 +121,7 @@ export interface FinishGoalRequest {
   readonly status: GoalTerminalStatus;
   readonly summary: string;
   readonly evidence: readonly GoalEvidence[];
+  readonly traceId?: string;
 }
 
 export interface CancelGoalRequest {
@@ -698,7 +699,7 @@ export class GoalContinuationService {
         return this.mapError(error);
       }
       if (request.status === 'completed') {
-        const worktreeBlocker = await this.goalCompletionWorktreeBlocker(actor, current);
+        const worktreeBlocker = await this.goalCompletionWorktreeBlocker(actor, current, request.traceId);
         if (worktreeBlocker !== undefined) return err(worktreeBlocker);
       }
 
@@ -794,7 +795,11 @@ export class GoalContinuationService {
    * work in a worktree it owns. The reconciler stays the single owner of the
    * classification; this method only turns its verdict into a refusal.
    */
-  private async goalCompletionWorktreeBlocker(actor: FileActor, goal: GoalRecord): Promise<AppError | undefined> {
+  private async goalCompletionWorktreeBlocker(
+    actor: FileActor,
+    goal: GoalRecord,
+    traceId?: string,
+  ): Promise<AppError | undefined> {
     if (this.goalWorktrees === undefined) return undefined;
     try {
       const classified = await this.goalWorktrees.classify({
@@ -806,6 +811,7 @@ export class GoalContinuationService {
         // completion gate is client-scoped while cleanup stays session-strict.
         ownershipScope: 'client',
         workspaceId: goal.workspaceId,
+        ...(traceId === undefined ? {} : { traceId }),
       });
       if (!classified.ok) {
         return appError('CONFLICT', 'Goal completion is blocked because goal worktree safety could not be verified', true);

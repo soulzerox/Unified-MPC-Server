@@ -11,6 +11,7 @@ import {
   ok,
   parseApprovalDecisionReply,
   parseApprovalOperatorCredential,
+  parseTraceparent,
   serializeApprovalOperatorCredential,
   evaluateApprovalOperatorSecret,
   type ApprovalOperatorCredential,
@@ -3056,6 +3057,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
         return err(appError('INTERNAL_ERROR', 'Goal worktree reconciliation is unavailable'));
       }
       const actor = { clientId: 'cli', sessionId: 'cli' };
+      const traceId = parseTraceparent(process.env.TRACEPARENT ?? '')?.traceId;
       const journal = new SqliteWorkspaceJournalRepository(state.database);
       const goalRuntimeSnapshots = new SqliteGoalRuntimeSnapshotRepository(state.database);
       const goalRuntimeProjections = new Map<string, GoalRuntimeProjection>();
@@ -3084,7 +3086,12 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
           evaluate: (evaluationOptions) => state.service.evaluateGoalWorkspaceCleanup(evaluationOptions),
         }),
         removal: async (request) => {
-          const previewed = await preview.preview({ workspaceId: request.workspaceId, worktreePath: request.worktreePath, actor });
+          const previewed = await preview.preview({
+            workspaceId: request.workspaceId,
+            worktreePath: request.worktreePath,
+            actor,
+            ...(traceId === undefined ? {} : { traceId }),
+          });
           if (!previewed.ok) return previewed;
           return ok({
             worktreePath: previewed.value.worktreePath,
@@ -3098,6 +3105,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
             workspaceId: request.workspaceId,
             actor,
             ownershipScope: 'client',
+            ...(traceId === undefined ? {} : { traceId }),
           });
           if (!classified.ok) return classified;
           return ok(goalCompletionWorktreeBlockers(classified.value.entries));

@@ -54,6 +54,7 @@ export interface GoalRelocationRuntimeRequest {
   readonly newWorkspaceId: string;
   readonly actor: { readonly clientId: string; readonly sessionId: string };
   readonly leaseToken: string;
+  readonly traceId?: string;
 }
 
 /** Pin is persisted separately from the retention bundle by a trusted store. */
@@ -103,7 +104,7 @@ export interface GoalRelocationOrchestratorPorts {
     get(workspaceId: string): Promise<Workspace | null>;
     getAdmissionReceipt(workspaceId: string): Promise<WorkspaceAdmissionReceipt | null>;
   };
-  readonly git: { observeWorkspace(rootPath: string): Promise<Result<GitWorkspaceSnapshot>> };
+  readonly git: { observeWorkspace(rootPath: string, traceId?: string): Promise<Result<GitWorkspaceSnapshot>> };
   readonly custody: { readPinned(operationId: string): Promise<GoalRelocationCustodyPin | null> };
   readonly transfer: GoalRelocationTransferPort;
   readonly runtimeIdentity: GoalRuntimeAdmissionIdentity;
@@ -117,6 +118,7 @@ export interface GoalRelocationOrchestratorPorts {
     goalId: string,
     leaseGeneration: number,
     admissionGeneration: number | undefined,
+    traceId?: string,
   ) => Promise<Result<void>>;
   readonly now?: () => Date;
 }
@@ -334,7 +336,10 @@ export class GoalWorkspaceRelocationOrchestrator {
 
     const retained = await verifyRetainedGoalWorkspaceBundle(pin);
     if (!retained.ok) return retained;
-    const first = await Promise.all([git.observeWorkspace(old.realRootPath), git.observeWorkspace(next.realRootPath)]);
+    const first = await Promise.all([
+      git.observeWorkspace(old.realRootPath, request.traceId),
+      git.observeWorkspace(next.realRootPath, request.traceId),
+    ]);
     const oldSnap = first[0];
     const newSnap = first[1];
     if (!oldSnap.ok) return oldSnap;
@@ -398,7 +403,8 @@ export class GoalWorkspaceRelocationOrchestrator {
     }
 
     const [afterOld, afterNew, afterGoal, afterPin] = await Promise.all([
-      git.observeWorkspace(old.realRootPath), git.observeWorkspace(next.realRootPath),
+      git.observeWorkspace(old.realRootPath, request.traceId),
+      git.observeWorkspace(next.realRootPath, request.traceId),
       goals.getById(goal.id), verifyRetainedGoalWorkspaceBundle(pin),
     ]);
     if (!afterOld.ok) return afterOld;
@@ -471,7 +477,7 @@ export class GoalWorkspaceRelocationOrchestrator {
     manifestSha256: string,
   ): Promise<Result<GoalRelocationOrchestratorResult>> {
     const admitted = await this.ports.validateAdmission(
-      next.id, goal.id, goal.leaseGeneration, receipt.admissionGeneration,
+      next.id, goal.id, goal.leaseGeneration, receipt.admissionGeneration, request.traceId,
     );
     if (admitted.ok) {
       return ok({

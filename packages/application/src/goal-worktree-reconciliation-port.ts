@@ -36,6 +36,7 @@ export interface GoalWorktreeReconciliationRequest {
    * outlives the session that spawned a worktree.
    */
   readonly ownershipScope?: 'session' | 'client';
+  readonly traceId?: string;
 }
 
 export interface GoalWorktreeReconciliationPort {
@@ -96,6 +97,7 @@ export function createGoalWorktreeReconciliationPort(
         ...(request.ownershipScope === undefined ? {} : { ownershipScope: request.ownershipScope }),
         ...(activeLeaseWorktreePaths.size === 0 ? {} : { activeLeaseWorktreePaths }),
         ...(options.integrationBase === undefined ? {} : { integrationBase: options.integrationBase }),
+        ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
       }));
     },
   };

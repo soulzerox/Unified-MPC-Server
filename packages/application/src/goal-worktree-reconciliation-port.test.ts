@@ -17,17 +17,23 @@ interface ScriptedGitOptions {
   readonly ancestryExit?: number;
 }
 
-function scriptedGit(options: ScriptedGitOptions = {}): { readonly git: GitAdapter; readonly calls: string[][] } {
+function scriptedGit(options: ScriptedGitOptions = {}): {
+  readonly git: GitAdapter;
+  readonly calls: string[][];
+  readonly traceIds: Array<string | undefined>;
+} {
   const calls: string[][] = [];
+  const traceIds: Array<string | undefined> = [];
   const runner = {
-    async run(args: readonly string[], cwd: string): Promise<GitRunResult> {
+    async run(args: readonly string[], cwd: string, runOptions?: { readonly traceId?: string }): Promise<GitRunResult> {
       calls.push([cwd, ...args]);
+      traceIds.push(runOptions?.traceId);
       if (args[0] === 'status') return { exitCode: 0, stdout: options.status ?? '', stderr: '' };
       if (args[0] === 'rev-parse') return { exitCode: 0, stdout: `${options.head ?? 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2'}\n`, stderr: '' };
       return { exitCode: options.ancestryExit ?? 0, stdout: '', stderr: '' };
     },
   };
-  return { git: new GitAdapter(runner), calls };
+  return { git: new GitAdapter(runner), calls, traceIds };
 }
 
 describe('createGoalWorktreeReconciliationPort', () => {
@@ -53,10 +59,15 @@ describe('createGoalWorktreeReconciliationPort', () => {
     readonly leasedWorkspaceIds?: readonly string[];
     readonly leaseProbe?: () => Promise<readonly string[]>;
     readonly ledger?: readonly GoalWorktreeReconciliationLedgerEntry[];
-  } = {}): { readonly calls: string[][]; readonly port: GoalWorktreeReconciliationPort } {
+  } = {}): {
+    readonly calls: string[][];
+    readonly traceIds: Array<string | undefined>;
+    readonly port: GoalWorktreeReconciliationPort;
+  } {
     const git = scriptedGit(options.git);
     return {
       calls: git.calls,
+      traceIds: git.traceIds,
       port: createGoalWorktreeReconciliationPort({
         git: git.git,
         listLedgerEntries: async (): Promise<readonly GoalWorktreeReconciliationLedgerEntry[]> => options.ledger ?? worktrees,
@@ -110,6 +121,19 @@ describe('createGoalWorktreeReconciliationPort', () => {
       ok: true,
       value: { entries: [{ disposition: 'keep', blockers: ['externally_owned', 'unintegrated_head'] }] },
     });
+  });
+
+  it('forwards an optional trace id to every classification probe (#136)', async () => {
+    const traceId = '9'.repeat(32);
+    const traced = port();
+    expect(await traced.port.classify({ workspaceId: 'ws-1', actor, traceId })).toMatchObject({ ok: true });
+    expect(traced.traceIds.length).toBe(3);
+    expect(traced.traceIds.every((value) => value === traceId)).toBe(true);
+
+    const untraced = port();
+    expect(await untraced.port.classify({ workspaceId: 'ws-1', actor })).toMatchObject({ ok: true });
+    expect(untraced.traceIds.length).toBe(3);
+    expect(untraced.traceIds.every((value) => value === undefined)).toBe(true);
   });
 
   it('forwards client scope so a worktree from an earlier session is still the goal own work', async () => {

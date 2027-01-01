@@ -394,7 +394,13 @@ export function goalTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: finishGoalSchema,
-      handler: async (input) => context.services.goals?.finishGoal(context.actor, input) ?? missingService(),
+      handler: async (input, _signal, _authorization, _budget, executionContext) => {
+        const traceId = traceIdForContext(executionContext);
+        return context.services.goals?.finishGoal(context.actor, {
+          ...input,
+          ...(traceId === undefined ? {} : { traceId }),
+        }) ?? missingService();
+      },
     }),
     defineTool({
       name: 'cancel_goal',
@@ -425,15 +431,17 @@ export function goalTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: reconcileGoalWorktreesSchema,
-      handler: async (input) => {
+      handler: async (input, _signal, _authorization, _budget, executionContext) => {
         const goalWorktrees = context.services.goalWorktrees;
         if (goalWorktrees === undefined) return missingService();
+        const traceId = traceIdForContext(executionContext);
         const classified = await goalWorktrees.classify({
           actor: {
             clientId: context.actor.clientId,
             ...(context.actor.sessionId === undefined ? {} : { sessionId: context.actor.sessionId }),
           },
           ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
+          ...(traceId === undefined ? {} : { traceId }),
         });
         if (!classified.ok) return classified;
         return ok({

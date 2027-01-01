@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { mkdtemp, chmod, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -11,6 +11,7 @@ import { ok, err, type Result } from '@unified-mpc/domain';
 import { canonicalManifestId, canonicalRevisionId, computeTreeOid, fileArtifactId } from '@unified-mpc/domain';
 import type { ExtensionsService } from '@unified-mpc/extensions';
 import { EXTENSIONS_SETTINGS_KEY } from '@unified-mpc/extensions';
+import { GitAdapter } from '@unified-mpc/git';
 import {
   advanceRevisionFromGit,
   ArtifactQuarantineStore,
@@ -21,12 +22,60 @@ import {
   RevisionPinRegistry,
   type StoredManifest,
 } from '@unified-mpc/workspace';
-import { SqliteApprovalRequestRepository, SqliteDatabase, SqliteHeavyJobQueueRepository, SqliteSettingsRepository, SqliteStructuralRecordStore, SqliteWorkspaceRepository } from '@unified-mpc/storage';
+import { GitService } from '@unified-mpc/application';
+import { SqliteApprovalRequestRepository, SqliteDatabase, SqliteGoalRepository, SqliteHeavyJobQueueRepository, SqliteSettingsRepository, SqliteStructuralRecordStore, SqliteWorkspaceRepository } from '@unified-mpc/storage';
 import { createDefaultCliDependencies, parseCliArgs, runCli, type CliDependencies } from './index.js';
 import { createCanonicalGitSource } from './runtime/canonical-git-source.js';
 import { createStdioMcpRuntime } from './runtime/stdio-mcp-runtime.js';
 
 const execFileAsync = promisify(execFile);
+
+async function installFakeGitTraceCapture(): Promise<{
+  setAmbient: (traceparent: string) => void;
+  lines: () => Promise<string[]>;
+  restore: () => Promise<void>;
+}> {
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  const binDir = await mkdtemp(path.join(os.tmpdir(), 'unified-cli-git-bin-'));
+  const wrapper = path.join(binDir, 'git');
+  const traceLog = path.join(binDir, 'trace.log');
+  const quotedRealGit = `'${realGit.replaceAll("'", "'\\''")}'`;
+  await writeFile(
+    wrapper,
+    `#!/bin/sh\n{\n  printf 'UPPER=%s\\n' "\${TRACEPARENT-}"\n  env | grep -i '^traceparent=' | grep -v '^TRACEPARENT=' || true\n} >> "$TRACE_LOG"\nexec ${quotedRealGit} "$@"\n`,
+    'utf8',
+  );
+  await chmod(wrapper, 0o755);
+  const previousPath = process.env.PATH;
+  const previousUpper = process.env.TRACEPARENT;
+  const previousLower = process.env.traceparent;
+  const previousMixed = process.env.TraceParent;
+  const previousLog = process.env.TRACE_LOG;
+  process.env.PATH = `${binDir}${process.env.PATH === undefined ? '' : `${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`}`;
+  process.env.TRACE_LOG = traceLog;
+  await writeFile(traceLog, '', 'utf8');
+  return {
+    setAmbient: (traceparent: string): void => {
+      process.env.TRACEPARENT = traceparent;
+      process.env.traceparent = traceparent;
+      process.env.TraceParent = traceparent;
+    },
+    lines: async (): Promise<string[]> => (await readFile(traceLog, 'utf8')).split('\n').slice(0, -1),
+    restore: async (): Promise<void> => {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      if (previousUpper === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousUpper;
+      if (previousLower === undefined) delete process.env.traceparent;
+      else process.env.traceparent = previousLower;
+      if (previousMixed === undefined) delete process.env.TraceParent;
+      else process.env.TraceParent = previousMixed;
+      if (previousLog === undefined) delete process.env.TRACE_LOG;
+      else process.env.TRACE_LOG = previousLog;
+      await rm(binDir, { recursive: true, force: true });
+    },
+  };
+}
 
 const sourceRuntimeAdmissionIdentity = {
   runtimeDeploymentId: 'cli-test-deployment',
@@ -1418,6 +1467,75 @@ if (previousHome === undefined) delete process.env.HOME;
       else process.env.XDG_DATA_HOME = previousXdgDataHome;
       await rm(root, { recursive: true, force: true });
       await rm(dataPath, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('forwards a valid TRACEPARENT into close gate preview and completion Git probes (#136)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-gate-trace-'));
+    const dataPath = path.join(root, 'data');
+    const projectRoot = path.join(root, 'project');
+    const worktreePath = path.join(projectRoot, '.worktrees', 'trace-wt');
+    await mkdir(dataPath, { recursive: true });
+    await mkdir(worktreePath, { recursive: true });
+    const previousDataPath = process.env.UNIFIED_MPC_DATA_PATH;
+    const previousHome = process.env.HOME;
+    const previousXdgDataHome = process.env.XDG_DATA_HOME;
+    const previousTraceparent = process.env.TRACEPARENT;
+    process.env.UNIFIED_MPC_DATA_PATH = dataPath;
+    process.env.HOME = path.join(root, 'home');
+    process.env.XDG_DATA_HOME = path.join(root, 'xdg');
+    const statusSpy = vi.spyOn(GitAdapter.prototype, 'status').mockResolvedValue(ok({ entries: [] }));
+    const runSpy = vi.spyOn(GitAdapter.prototype, 'run').mockImplementation(async (_cwd, args) => ok({
+      exitCode: 0,
+      stdout: args.includes('rev-parse') ? `${'a'.repeat(40)}\n` : '',
+      stderr: '',
+    }));
+    try {
+      const dependencies = createDefaultCliDependencies({ runtimeAdmissionIdentity: sourceRuntimeAdmissionIdentity });
+      const added = await dependencies.workspaceAdd(projectRoot);
+      expect(added.ok).toBe(true);
+      if (!added.ok) return;
+      const traceId = '5'.repeat(32);
+      process.env.TRACEPARENT = `00-${traceId}-${'b'.repeat(16)}-01`;
+      const stateDir = path.join(dataPath, 'upgrade-runtime.state-v2');
+      await mkdir(stateDir, { recursive: true });
+      await writeFile(path.join(stateDir, 'shared.json'), JSON.stringify({
+        version: 2,
+        plugins: [],
+        worktrees: [{
+          workspaceId: added.value.id,
+          worktreePath,
+          ref: 'refs/heads/task',
+          owner: 'cli',
+          ownerSessionId: 'cli',
+          createdAt: new Date().toISOString(),
+        }],
+      }), 'utf8');
+
+      const result = await dependencies.gateCheck?.({
+        kind: 'gate-check',
+        phase: 'close',
+        workspaceId: added.value.id,
+        worktrees: [worktreePath],
+        json: false,
+        dryRun: true,
+      });
+
+      expect(result).toMatchObject({ ok: true });
+      expect(statusSpy.mock.calls.some(([cwd, , passedTraceId]) => cwd === worktreePath && passedTraceId === traceId)).toBe(true);
+      expect(runSpy.mock.calls.some(([cwd, , , , passedTraceId]) => cwd === worktreePath && passedTraceId === traceId)).toBe(true);
+    } finally {
+      statusSpy.mockRestore();
+      runSpy.mockRestore();
+      if (previousDataPath === undefined) delete process.env.UNIFIED_MPC_DATA_PATH;
+      else process.env.UNIFIED_MPC_DATA_PATH = previousDataPath;
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousXdgDataHome;
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
+      await rm(root, { recursive: true, force: true });
     }
   }, 30_000);
 
@@ -3853,4 +3971,140 @@ describe('CLI execution dispatcher', () => {
       await rm(dataPath, { recursive: true, force: true });
     }
   }, 20_000);
+});
+
+describe('stdio MCP runtime goal trace flow', () => {
+  it('forwards bounded trace ids through retention sealing, custody and relocation Git probes (#136)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-goal-trace-flow-'));
+    const source = path.join(root, 'repository');
+    const oldPath = path.join(root, 'original-goal');
+    const nextPath = path.join(root, 'clean-destination');
+    const dataPath = path.join(root, 'data');
+    await mkdir(source);
+    const git = (cwd: string, ...args: string[]): string =>
+      execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    git(source, 'init', '-q', '-b', 'main');
+    git(source, 'config', 'user.name', 'Trace Test');
+    git(source, 'config', 'user.email', 'test@example.invalid');
+    await writeFile(path.join(source, 'tracked.txt'), 'committed\n');
+    git(source, 'add', 'tracked.txt');
+    git(source, 'commit', '-qm', 'base');
+    git(source, 'worktree', 'add', '-qb', 'goal/trace-retention', oldPath, 'HEAD');
+    git(source, 'worktree', 'add', '-qb', 'goal/trace-replacement', nextPath, 'HEAD');
+    await writeFile(path.join(oldPath, 'tracked.txt'), 'foreign tracked bytes\n');
+    await writeFile(path.join(oldPath, 'foreign-untracked.txt'), 'foreign untracked bytes\n');
+    const actor = { clientId: 'trace-host', sessionId: 'trace-session' };
+    const goalId = 'goal-trace-flow';
+    const sourceId = 'goal-trace-source';
+    const newId = 'goal-trace-replacement';
+    const operationId = 'trace-operation';
+    const ownerLeaseToken = 'trace-owner-lease';
+    const now = new Date().toISOString();
+    const project = {
+      id: 'trace-project', displayName: 'Trace Project', rootPath: source,
+      realRootPath: source, createdAt: now, lifecycleKind: 'project' as const,
+    };
+    const initial = new SqliteDatabase(path.join(dataPath, 'unified-mpc.sqlite'));
+    await new SqliteWorkspaceRepository(initial).insert(project);
+    initial.close();
+    const runtimeAdmissionIdentity = {
+      runtimeDeploymentId: 'trace-deploy', runtimeGeneration: 'trace-generation',
+      runtimeBuildVersion: 'test', runtimeBuildCommit: '0'.repeat(40),
+      runtimeBuildDirty: false, runtimeProtocolGeneration: 1, runtimeStartedAt: now,
+    };
+    const runtime = createStdioMcpRuntime(dataPath, project, true, {
+      fullBypassAll: true,
+      checkpointEncryptionKey: Buffer.alloc(32, 0x46),
+      runtimeAdmissionIdentity,
+      trustedGoalRelocationActorProvider: () => actor,
+      goalRelocationExactActionApproval: async () => true,
+    });
+    const db = new SqliteDatabase(path.join(dataPath, 'unified-mpc.sqlite'));
+    const capture = await installFakeGitTraceCapture();
+    try {
+      await runtime.recoveryReady;
+      const workspaces = new SqliteWorkspaceRepository(db);
+      await workspaces.insert({
+        id: sourceId, displayName: 'Original Goal', rootPath: oldPath,
+        realRootPath: oldPath, createdAt: now, lifecycleKind: 'goal',
+        goalId, parentWorkspaceId: project.id, goalWorkspaceKind: 'git_worktree',
+        branchName: 'goal/trace-retention',
+      });
+      const baseCommit = git(source, 'rev-parse', 'HEAD');
+      await workspaces.insert({
+        id: newId, displayName: 'Clean destination', rootPath: nextPath,
+        realRootPath: nextPath, createdAt: now, lifecycleKind: 'temporary',
+        parentWorkspaceId: project.id, ownerSessionId: actor.sessionId,
+        baseRevision: baseCommit,
+      });
+      const goals = new SqliteGoalRepository(db);
+      const acquired = await goals.acquire({
+        goalId, goalKey: 'runtime-trace-flow', workspaceId: sourceId,
+        ownerClientId: actor.clientId, ownerSessionId: actor.sessionId,
+        objective: 'Trace retention and relocation.', plan: { steps: [] },
+        leaseTokenHash: createHash('sha256').update(ownerLeaseToken).digest('hex'),
+        now, leaseSeconds: 600,
+      });
+      expect(acquired.acquired).toBe(true);
+      const liveGoal = await goals.getById(goalId);
+      await workspaces.synchronizeGoalWriterLease(
+        sourceId, goalId, 'trace-lease', `${actor.clientId}:${actor.sessionId}`,
+        1, liveGoal!.leaseExpiresAt!, now,
+      );
+      const observed = await new GitService(workspaces).observeWorkspace({
+        clientId: actor.clientId, clientName: 'Trace Host',
+      }, sourceId);
+      if (!observed.ok) throw new Error(observed.error.message);
+      const snapshot = observed.value;
+      db.connection.prepare(`
+        INSERT INTO workspace_admission_receipts (
+          workspace_id, admission_generation, write_lease_generation, receipt_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?)
+      `).run(sourceId, 1, 1, JSON.stringify({
+        admissionId: 'trace-admission', workspaceKind: 'git', createdAt: now,
+        runtimeDeploymentId: runtimeAdmissionIdentity.runtimeDeploymentId,
+        runtimeGeneration: runtimeAdmissionIdentity.runtimeGeneration,
+        runtimeBuildVersion: runtimeAdmissionIdentity.runtimeBuildVersion,
+        runtimeBuildCommit: runtimeAdmissionIdentity.runtimeBuildCommit,
+        runtimeBuildDirty: runtimeAdmissionIdentity.runtimeBuildDirty,
+        runtimeProtocolGeneration: runtimeAdmissionIdentity.runtimeProtocolGeneration,
+        runtimeStartedAt: runtimeAdmissionIdentity.runtimeStartedAt, workflowVersion: 1,
+        workspaceId: sourceId, goalId, projectId: project.id,
+        branchName: snapshot.branch, expectedWorkspaceHead: snapshot.head,
+        observedWorkspaceHead: snapshot.head,
+        repositoryIdentity: snapshot.repositoryIdentity,
+        gitCommonDirIdentity: snapshot.gitCommonDirIdentity,
+        worktreeIdentity: snapshot.worktreeIdentity,
+        dirtyFingerprint: snapshot.dirtyFingerprint,
+        stagedFingerprint: snapshot.stagedFingerprint,
+        writeLeaseGeneration: 1, admissionGeneration: 1, dirtyState: 'dirty',
+      }), now);
+      capture.setAmbient(`00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`);
+      const request = {
+        operationId, goalId, oldWorkspaceId: sourceId,
+        newWorkspaceId: newId, actor, leaseToken: ownerLeaseToken,
+      };
+      const sealTrace = '6'.repeat(32);
+      const sealResult = await runtime.goalRetentionEvidenceSealing?.sealAndRecord({ ...request, traceId: sealTrace });
+      if (sealResult === undefined || !sealResult.ok) throw new Error(sealResult?.error.message ?? 'seal missing');
+      const custodyTrace = '7'.repeat(32);
+      expect(await runtime.goalCustodyAttestation?.verifyAndPin({ ...request, traceId: custodyTrace }))
+        .toMatchObject({ ok: true, value: { status: 'verified_and_pinned' } });
+      const relocationTrace = '8'.repeat(32);
+      expect(await runtime.goalWorkspaceRelocation?.transfer({ ...request, traceId: relocationTrace }))
+        .toMatchObject({ ok: true, value: { status: 'admitted' } });
+
+      const lines = await capture.lines();
+      const traced = (traceId: string): RegExp => new RegExp(`^UPPER=00-${traceId}-[0-9a-f]{16}-01$`);
+      for (const traceId of [sealTrace, custodyTrace, relocationTrace]) {
+        expect(lines.some((line) => traced(traceId).test(line)), traceId).toBe(true);
+      }
+      expect(lines.some((line) => line.startsWith(`UPPER=00-${'a'.repeat(32)}-`))).toBe(false);
+    } finally {
+      await capture.restore();
+      await runtime.close();
+      db.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

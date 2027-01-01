@@ -26,6 +26,7 @@ async function harness(): Promise<{
   request: SealMixedDirtyGoalWorkspaceRequest;
   statusCalls: () => number;
   observedHeadCalls: () => number;
+  traceCalls: () => Array<string | undefined>;
   setEntries: (value: GitStatusResult['entries']) => void;
   setVerificationEntries: (value: GitStatusResult['entries']) => void;
   setVerificationHead: (value: string) => void;
@@ -47,12 +48,15 @@ async function harness(): Promise<{
   let head = HEAD;
   let statusCalls = 0;
   let observedHeadCalls = 0;
+  const traceCalls: Array<string | undefined> = [];
   const git: GoalWorkspaceRetentionGitPort = {
-    async status() {
+    async status(_cwd, traceId) {
       statusCalls += 1;
+      traceCalls.push(traceId);
       return { ok: true, value: { entries: statusCalls > 1 && verificationEntries ? verificationEntries : entries } };
     },
-    async run(_cwd, args) {
+    async run(_cwd, args, traceId) {
+      traceCalls.push(traceId);
       if (args[0] === 'rev-parse') {
         observedHeadCalls += 1;
         return { ok: true, value: { exitCode: 0, stdout: (observedHeadCalls > 1 && verificationHead ? verificationHead : head) + '\n', stderr: '' } };
@@ -75,6 +79,7 @@ async function harness(): Promise<{
   };
   return { root, sourceRoot, retentionRoot, request, statusCalls: (): number => statusCalls,
     observedHeadCalls: (): number => observedHeadCalls,
+    traceCalls: (): Array<string | undefined> => [...traceCalls],
     setEntries: (value: GitStatusResult['entries']): void => { entries = value; },
     setVerificationEntries: (value: GitStatusResult['entries']): void => { verificationEntries = value; },
     setVerificationHead: (value: string): void => { verificationHead = value; },
@@ -104,6 +109,17 @@ describe('sealMixedDirtyGoalWorkspace — #298', () => {
     expect(onDisk.entries).toEqual(result.value.entries);
     expect(t.statusCalls()).toBe(2);
     expect(t.observedHeadCalls()).toBe(2);
+  });
+
+  it('forwards a trace id to every retention Git command and omits it when absent (#136)', async () => {
+    const traceId = '4'.repeat(32);
+    const traced = await harness();
+    expect((await sealMixedDirtyGoalWorkspace({ ...traced.request, traceId })).ok).toBe(true);
+    expect(traced.traceCalls()).toEqual(Array.from({ length: 6 }, () => traceId));
+
+    const untraced = await harness();
+    expect((await sealMixedDirtyGoalWorkspace(untraced.request)).ok).toBe(true);
+    expect(untraced.traceCalls()).toEqual(Array.from({ length: 6 }, () => undefined));
   });
 
   it('refuses tracked-only, untracked-only, or unexpected staged deltas', async () => {

@@ -30,6 +30,7 @@ export interface GoalCustodyAuthenticatedRequest {
   /** The actor and session are resolved by the trusted host transport. */
   readonly actor: { readonly clientId: string; readonly sessionId: string };
   readonly leaseToken: string;
+  readonly traceId?: string;
 }
 
 export interface GoalCustodyRecordRequest extends GoalRelocationCustodyPin {
@@ -47,9 +48,9 @@ export interface GoalWorkspaceCustodyAttestationPorts {
     getAdmissionReceipt(workspaceId: string): Promise<WorkspaceAdmissionReceipt | null>;
   };
   readonly git: {
-    observeWorkspace(rootPath: string): Promise<Result<GitWorkspaceSnapshot>>;
+    observeWorkspace(rootPath: string, traceId?: string): Promise<Result<GitWorkspaceSnapshot>>;
     /** The relocation target is a clean temporary workspace, not a Goal one. */
-    observeReplacement(rootPath: string): Promise<Result<GitWorkspaceSnapshot>>;
+    observeReplacement(rootPath: string, traceId?: string): Promise<Result<GitWorkspaceSnapshot>>;
   };
   readonly custody: {
     recordVerified(request: GoalCustodyRecordRequest): Promise<boolean>;
@@ -131,7 +132,7 @@ export class GoalWorkspaceCustodyAttestationService {
 
     const verified = await verifyRetainedGoalWorkspaceBundle(evidence);
     if (!verified.ok) return verified;
-    const observed = await git.observeWorkspace(old.realRootPath);
+    const observed = await git.observeWorkspace(old.realRootPath, request.traceId);
     if (!observed.ok) return observed;
     const oldSnap = observed.value;
     if (oldSnap.head !== evidence.expectedHead || oldSnap.branch !== old.branchName
@@ -146,7 +147,7 @@ export class GoalWorkspaceCustodyAttestationService {
     // The replacement HEAD is observed HERE, under the same host fence that
     // verified the source, so the pin can never name a head a caller chose.
     // A replacement that is not exactly clean cannot be a relocation target.
-    const replacement = await git.observeReplacement(next.realRootPath);
+    const replacement = await git.observeReplacement(next.realRootPath, request.traceId);
     if (!replacement.ok) return replacement;
     const replacementSnap = replacement.value;
     if (replacementSnap.statusEntries.length !== 0) {
@@ -156,8 +157,8 @@ export class GoalWorkspaceCustodyAttestationService {
     // Verify again directly before pinning, so the trusted storage cannot seal
     // a stale owner/lease or a manifest mutated between checks.
     const [goalAfter, originalAfter, replacementAfter, retainedAfter, sourceAfter] = await Promise.all([
-      goals.getById(goal.id), git.observeWorkspace(old.realRootPath),
-      git.observeReplacement(next.realRootPath),
+      goals.getById(goal.id), git.observeWorkspace(old.realRootPath, request.traceId),
+      git.observeReplacement(next.realRootPath, request.traceId),
       verifyRetainedGoalWorkspaceBundle(evidence),
       verifyGoalWorkspaceDirtySourceBytes(old.realRootPath, verified.value),
     ]);

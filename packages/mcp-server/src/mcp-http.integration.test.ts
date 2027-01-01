@@ -2226,6 +2226,37 @@ describe('MCP localhost HTTP transport', { timeout: 30_000 }, () => {
     });
   });
 
+  it('forwards bounded invocation trace ids into remaining capability tool metadata', async () => {
+    const calls: Array<{ readonly tool: string; readonly input: unknown }> = [];
+    const registry = new ToolRegistry({
+      capabilities: { async execute(tool, input): Promise<ReturnType<typeof ok>> {
+        calls.push({ tool, input });
+        return ok({ ok: true });
+      } },
+    }, { clientId: 'client-1', clientName: 'test' }, {
+      activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-a', rootPath: '/tmp/Project' }),
+    });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const forged = { 'unified-mpc.traceId.v1': 'a'.repeat(32) };
+    const invocations: readonly (readonly [string, Record<string, unknown>])[] = [
+      ['system_info', { operation: 'all', metadata: forged }],
+      ['notification', { title: 'Done', message: 'Finished', metadata: forged }],
+      ['file_dialog', { action: 'open', metadata: forged }],
+      ['clipboard', { action: 'get_text', metadata: forged }],
+      ['web_fetch', { url: 'https://example.com', method: 'GET', metadata: forged }],
+      ['wsl_fs', { operation: 'status', metadata: forged }],
+    ];
+
+    for (const [tool, input] of invocations) {
+      const response = await registry.invoke(tool, input, { traceId });
+      expect(response.isError, tool).not.toBe(true);
+    }
+    expect(calls.map((call) => call.tool)).toEqual(invocations.map(([tool]) => tool));
+    for (const call of calls) {
+      expect(call).toMatchObject({ input: { metadata: { 'unified-mpc.traceId.v1': traceId } } });
+    }
+  });
+
   it('drops identifier-less explicit invocation trace state and baggage before generating a local trace id', async () => {
     const events: ActivitySinkEvent[] = [];
     const registry = new ToolRegistry({

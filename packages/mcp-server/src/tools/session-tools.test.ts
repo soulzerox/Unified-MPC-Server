@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { appError, err, ok } from '@unified-mpc/domain';
+import { CAPABILITY_TRACE_ID_METADATA_KEY } from '@unified-mpc/capabilities';
 import { ContextEconomyRuntime } from '../context-economy.js';
 import { IncrementalVerifier } from '../incremental-verifier.js';
 import { sessionTools } from './session-tools.js';
@@ -93,6 +94,62 @@ describe('session tools', () => {
     expect(value.prompt).toEqual(expect.stringContaining('Refresh connector'));
     expect(value.prompt).toEqual(expect.stringContaining('Continue until the requested acceptance is complete'));
     expect(value.prompt).not.toEqual(expect.stringContaining('Before ending'));
+  });
+
+  it('forwards bounded trace ids into handoff git and background-task reads', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const gitCalls: Array<{ op: string; traceId: string | undefined }> = [];
+    const capabilityCalls: Array<{ request: { operation?: string; metadata?: Record<string, unknown> } }> = [];
+    const context = {
+      actor,
+      contextEconomy: new ContextEconomyRuntime(),
+      services: {
+        file: {
+          async readFile() {
+            return ok({ path: 'docs/PHASE_PROGRESS.md', content: '# Tracker', startLine: 1, endLine: 1 });
+          },
+        },
+        git: {
+          async status(_actor: unknown, _workspaceId: string, _signal: unknown, trace: string | undefined) {
+            gitCalls.push({ op: 'status', traceId: trace });
+            return ok({ entries: [] });
+          },
+          async diff(_actor: unknown, _workspaceId: string, request: { staged?: boolean }, _signal: unknown, trace: string | undefined) {
+            gitCalls.push({ op: request.staged === true ? 'staged' : 'unstaged', traceId: trace });
+            return ok({ patch: '', truncated: false });
+          },
+        },
+        capabilities: {
+          async execute(_tool: string, request: { operation?: string; metadata?: Record<string, unknown> }) {
+            capabilityCalls.push({ request });
+            return ok({ tasks: [] });
+          },
+        },
+      },
+    } as unknown as McpToolContext;
+    const tool = findTool(context, new IncrementalVerifier(), 'session_handoff');
+    const signal = new AbortController().signal;
+
+    for (const executionContext of [
+      { traceContext: { traceId } },
+      { traceContext: { traceId: 'not-a-trace-id' } },
+      undefined,
+    ]) {
+      gitCalls.length = 0;
+      capabilityCalls.length = 0;
+      const response = await tool.execute({ workspaceId: 'workspace-1' }, signal, undefined, undefined, executionContext);
+      expect(response.ok).toBe(true);
+      const expected = executionContext?.traceContext.traceId === traceId ? traceId : undefined;
+      expect(gitCalls).toEqual([
+        { op: 'status', traceId: expected },
+        { op: 'unstaged', traceId: expected },
+        { op: 'staged', traceId: expected },
+      ]);
+      expect(capabilityCalls).toHaveLength(1);
+      const metadata = capabilityCalls[0]?.request.metadata;
+      if (expected === undefined) expect(metadata?.[CAPABILITY_TRACE_ID_METADATA_KEY]).toBeUndefined();
+      else expect(metadata).toEqual({ [CAPABILITY_TRACE_ID_METADATA_KEY]: expected });
+    }
   });
 
   it('derives handoff task state from the journal projection rather than the chat', async () => {

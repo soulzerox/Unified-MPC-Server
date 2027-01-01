@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { appError, err, isTraceId, ok, type Result } from '@unified-mpc/domain';
 import {
   WORKSPACE_RESUME_DEFAULT_LIMIT,
   WORKSPACE_RESUME_MAX_LIMIT,
@@ -8,6 +8,7 @@ import {
   type WorkspaceResumeSnapshot,
   type WorkspaceResumeSnapshotReader,
 } from '@unified-mpc/application';
+import { withCapabilityTraceId } from '@unified-mpc/capabilities';
 import { IncrementalVerifier } from '../incremental-verifier.js';
 import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 
@@ -43,7 +44,7 @@ export function sessionTools(context: McpToolContext, verifier: IncrementalVerif
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: sessionHandoffSchema,
-      handler: async (input, signal) => createSessionHandoff(context, input, signal),
+      handler: async (input, signal, _authorization, _budget, executionContext) => createSessionHandoff(context, input, signal, executionContext?.traceContext?.traceId),
     }),
     defineTool({
       name: 'verify_incremental',
@@ -101,25 +102,27 @@ async function createSessionHandoff(
   context: McpToolContext,
   input: z.infer<typeof sessionHandoffSchema>,
   signal: AbortSignal,
+  traceId?: string,
 ): Promise<Result<Record<string, unknown>>> {
   if (context.services.file === undefined || context.services.git === undefined) return missingService();
   const trackerPath = input.trackerPath ?? DEFAULT_TRACKER_PATH;
   const maxDiffBytes = input.maxDiffBytes ?? DEFAULT_MAX_DIFF_BYTES;
+  const boundedTraceId = isTraceId(traceId) ? traceId : undefined;
 
   const tracker = await context.services.file.readFile(context.actor, input.workspaceId, { path: trackerPath });
   if (!tracker.ok) return err(tracker.error);
   if (signal.aborted) return cancelledHandoff();
 
-  const status = await context.services.git.status(context.actor, input.workspaceId, signal);
+  const status = await context.services.git.status(context.actor, input.workspaceId, signal, boundedTraceId);
   if (!status.ok) return err(status.error);
   if (signal.aborted) return cancelledHandoff();
-  const unstaged = await context.services.git.diff(context.actor, input.workspaceId, { maxBytes: maxDiffBytes }, signal);
+  const unstaged = await context.services.git.diff(context.actor, input.workspaceId, { maxBytes: maxDiffBytes }, signal, boundedTraceId);
   if (!unstaged.ok) return err(unstaged.error);
   if (signal.aborted) return cancelledHandoff();
-  const staged = await context.services.git.diff(context.actor, input.workspaceId, { staged: true, maxBytes: maxDiffBytes }, signal);
+  const staged = await context.services.git.diff(context.actor, input.workspaceId, { staged: true, maxBytes: maxDiffBytes }, signal, boundedTraceId);
   if (!staged.ok) return err(staged.error);
 
-  const backgroundTasks = await readBackgroundTasks(context, signal);
+  const backgroundTasks = await readBackgroundTasks(context, signal, boundedTraceId);
   // The journal, not the chat, is where durable task state lives: a session that never
   // saw the earlier calls still reads what they were and which are still open here.
   const journal = await readHandoffJournal(context, input.workspaceId);
@@ -201,9 +204,13 @@ async function readHandoffJournal(
   return ok(read.value);
 }
 
-async function readBackgroundTasks(context: McpToolContext, signal: AbortSignal): Promise<readonly Record<string, unknown>[]> {
+async function readBackgroundTasks(
+  context: McpToolContext,
+  signal: AbortSignal,
+  traceId?: string,
+): Promise<readonly Record<string, unknown>[]> {
   if (context.services.capabilities === undefined || signal.aborted) return [];
-  const listed = await context.services.capabilities.execute('shell', { operation: 'list' }, signal);
+  const listed = await context.services.capabilities.execute('shell', withCapabilityTraceId({ operation: 'list' }, traceId), signal);
   if (!listed.ok || typeof listed.value !== 'object' || listed.value === null || Array.isArray(listed.value)) return [];
   const tasks = (listed.value as { tasks?: unknown }).tasks;
   if (!Array.isArray(tasks)) return [];

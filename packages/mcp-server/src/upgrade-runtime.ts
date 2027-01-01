@@ -565,9 +565,9 @@ export class UpgradeRuntimeService {
       case 'mcp_hub':
         return this.externalMcpHub();
       case 'self_heal_plan':
-        return this.selfHealPlan(input, authorization);
+        return this.selfHealPlan(input, authorization, executionContext?.traceContext?.traceId);
       case 'self_heal_apply':
-        return this.selfHealApply(input, authorization);
+        return this.selfHealApply(input, authorization, executionContext?.traceContext?.traceId);
       case 'git_worktree_spawn':
         return this.gitWorktreeSpawn(input, signal, authorization, executionContext);
       case 'event_watch':
@@ -1559,7 +1559,7 @@ export class UpgradeRuntimeService {
     return ok({ tool: 'mcp_resources', status: 'ready', available: true, ready: true, executed: true, servers });
   }
 
-  private async selfHealPlan(input: Record<string, unknown>, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
+  private async selfHealPlan(input: Record<string, unknown>, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<unknown>> {
     const workspaceId = readString(input, 'workspaceId');
     const evidence: Record<string, unknown> = {};
     const fixes: SelfHealFix[] = [];
@@ -1578,7 +1578,7 @@ export class UpgradeRuntimeService {
     }
 
     if (this.services.capabilities !== undefined) {
-      const list = await this.services.capabilities.execute('shell', { operation: 'list' }, undefined, authorization);
+      const list = await this.services.capabilities.execute('shell', withCapabilityTraceId({ operation: 'list' }, traceId), undefined, authorization);
       if (list.ok && typeof list.value === 'object' && list.value !== null && Array.isArray((list.value as { tasks?: unknown }).tasks)) {
         const tasks = (list.value as { tasks: Record<string, unknown>[] }).tasks;
         const cutoff = Date.now() - 24 * 60 * 60 * 1_000;
@@ -1606,8 +1606,8 @@ export class UpgradeRuntimeService {
     });
   }
 
-  private async selfHealApply(input: Record<string, unknown>, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
-    const plan = await this.selfHealPlan(input, authorization);
+  private async selfHealApply(input: Record<string, unknown>, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<unknown>> {
+    const plan = await this.selfHealPlan(input, authorization, traceId);
     if (!plan.ok) return plan;
     const planValue = plan.value as { planId: string; safeReversibleFixes: SelfHealFix[] };
     const requested = Array.isArray(input.fixIds) ? input.fixIds.map(String) : undefined;
@@ -1637,7 +1637,7 @@ export class UpgradeRuntimeService {
         const result = await this.services.workspaceIndex.indexWorkspace(String(fix.args.workspaceId));
         applied.push({ id: fix.id, kind: fix.kind, ok: result.ok, ...(result.ok ? {} : { error: result.error.message }) });
       } else if (fix.kind === 'cancel_stale_task' && this.services.capabilities !== undefined) {
-        const result = await this.services.capabilities.execute('shell', fix.args, undefined, authorization);
+        const result = await this.services.capabilities.execute('shell', withCapabilityTraceId(fix.args, traceId), undefined, authorization);
         applied.push({ id: fix.id, kind: fix.kind, ok: result.ok, ...(result.ok ? {} : { error: result.error.message }) });
       } else {
         applied.push({ id: fix.id, kind: fix.kind, ok: false, error: 'unsupported-fix-kind' });

@@ -654,7 +654,7 @@ export class UpgradeRuntimeService {
       case 'network_context':
       case 'console_context':
       case 'browser_debug_context':
-        return this.browserInsight(name, input, signal, authorization);
+        return this.browserInsight(name, input, signal, authorization, executionContext?.traceContext?.traceId);
       case 'windows_environment':
       case 'service_context':
       case 'process_context':
@@ -670,7 +670,7 @@ export class UpgradeRuntimeService {
       case 'dom_snapshot':
       case 'layout_metadata':
       case 'visual_context':
-        return this.visualInsight(name, input, signal, authorization);
+        return this.visualInsight(name, input, signal, authorization, executionContext?.traceContext?.traceId);
       case 'context_ranking':
         return ok({ signals: { exactSymbol: 100, exactFilename: 80, recentChange: 60, sameModule: 50, dependency: 40, test: 30, text: 20, proximity: 10 }, lowerRankedResultsRemainAvailable: true });
       case 'dev_context':
@@ -2772,7 +2772,7 @@ export class UpgradeRuntimeService {
     return started.ok ? ok({ tool: 'run_affected_tests', status: 'ready', available: true, ready: true, executed: true, started: true, process: started.value }) : started;
   }
 
-  private async browserInsight(name: string, input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
+  private async browserInsight(name: string, input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<unknown>> {
     const capabilities = this.services.capabilities;
     if (name === 'network_context') return ok(truthfulUnavailable(name, 'needs_setup', ['CDP network event subscription and retained event stream']));
     if (name === 'console_context') return ok(truthfulUnavailable(name, 'needs_setup', ['CDP Runtime/Log event subscription and retained event stream']));
@@ -2780,7 +2780,7 @@ export class UpgradeRuntimeService {
     const target = requireBrowserTabId(name, input);
     if (!target.ok) return target;
     const tabId = target.value;
-    const invoke = (action: string, parameters: Record<string, unknown> = {}): Promise<Result<unknown>> => capabilities.execute('dom_cdp', { action, parameters, tab_id: tabId }, signal, authorization);
+    const invoke = (action: string, parameters: Record<string, unknown> = {}): Promise<Result<unknown>> => capabilities.execute('dom_cdp', withCapabilityTraceId({ action, parameters, tab_id: tabId }, traceId), signal, authorization);
     const status = await invoke('status');
     if (!status.ok) return status;
     if (browserRuntimeNeedsStart(status.value)) {
@@ -2817,7 +2817,7 @@ export class UpgradeRuntimeService {
     return screenshot.ok ? ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, tabs: tabs.value, body: body.value, screenshot: screenshot.value, unavailableStreams: ['console', 'network'] }) : screenshot;
   }
 
-  private async visualInsight(name: string, input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
+  private async visualInsight(name: string, input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<unknown>> {
     if (name === 'compare_screenshot') {
       const baseline = readString(input, 'baseline_base64') ?? readString(input, 'left_base64');
       const actual = readString(input, 'actual_base64') ?? readString(input, 'right_base64');
@@ -2835,7 +2835,7 @@ export class UpgradeRuntimeService {
     const target = requireBrowserTabId(name, input);
     if (!target.ok) return target;
     const tabId = target.value;
-    const invoke = (action: string, parameters: Record<string, unknown> = {}): Promise<Result<unknown>> => capabilities.execute('dom_cdp', { action, parameters, tab_id: tabId }, signal, authorization);
+    const invoke = (action: string, parameters: Record<string, unknown> = {}): Promise<Result<unknown>> => capabilities.execute('dom_cdp', withCapabilityTraceId({ action, parameters, tab_id: tabId }, traceId), signal, authorization);
     if (name === 'capture_screenshot') {
       const screenshot = await invoke('screenshot');
       return screenshot.ok ? ok({ tool: name, status: 'ready', available: true, ready: true, executed: true, screenshot: screenshot.value }) : screenshot;

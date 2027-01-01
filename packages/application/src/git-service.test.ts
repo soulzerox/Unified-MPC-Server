@@ -594,18 +594,19 @@ describe('GitService', () => {
       async status(): Promise<never> { throw new Error('not used'); },
       async diff(): Promise<never> { throw new Error('not used'); },
       async log(): Promise<never> { throw new Error('not used'); },
-      async run(cwd: string, args: readonly string[], timeoutMs?: number, signal?: AbortSignal) {
-        calls.push([cwd, args, timeoutMs, signal]);
+      async run(cwd: string, args: readonly string[], timeoutMs?: number, signal?: AbortSignal, traceId?: string) {
+        calls.push([cwd, args, timeoutMs, signal, traceId]);
         return { ok: true as const, value: { exitCode: 0, stdout: '', stderr: '' } };
       },
     } as unknown as GitAdapter;
     const service = new GitService(repository(workspace), undefined, adapter);
     const signal = new AbortController().signal;
+    const traceId = '4'.repeat(32);
 
     const removed = await service.removeManagedWorktree(
       { clientId: 'test', clientName: 'test' },
       workspace.id,
-      { worktreePath: '.unified-mpc/worktrees/goal-1', timeoutMs: 5_000 },
+      { worktreePath: '.unified-mpc/worktrees/goal-1', timeoutMs: 5_000, traceId },
       signal,
     );
 
@@ -615,6 +616,7 @@ describe('GitService', () => {
       ['worktree', 'remove', '.unified-mpc/worktrees/goal-1'],
       5_000,
       signal,
+      traceId,
     ]]);
   });
 

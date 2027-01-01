@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -1833,6 +1833,56 @@ describe('MCP tool registry', () => {
     expect(gitDetails?.blastRadius?.some((entry) => entry.includes('Git operation: `clean`'))).toBe(true);
   });
 
+  it('forwards bounded invocation trace ids into approval Git facts (#136)', async () => {
+    const rootPath = await mkdtemp(path.join(tmpdir(), 'unified-mpc-approval-trace-'));
+    try {
+      const target = path.join(rootPath, 'notes.md');
+      await writeFile(target, 'hello', 'utf8');
+      const created: CreateApprovalRequestInput[] = [];
+      const port: ApprovalRequestCreationPort = {
+        async requestApproval(input): Promise<CreatedApprovalRequest> {
+          created.push(input);
+          return { approvalId: `ap-${created.length}`, actionFingerprint: `sha256:${'a'.repeat(64)}` };
+        },
+      };
+      const statusTraceIds: Array<string | undefined> = [];
+      const runTraceIds: Array<string | undefined> = [];
+      const git = {
+        async status(_actor: unknown, _workspaceId: string, _signal?: AbortSignal, traceId?: string): Promise<ReturnType<typeof ok>> {
+          statusTraceIds.push(traceId);
+          return ok({ entries: [] });
+        },
+        async run(_actor: unknown, request: { args?: readonly string[]; traceId?: string }): Promise<ReturnType<typeof ok>> {
+          runTraceIds.push(request.traceId);
+          return ok({ exitCode: 1, stdout: '', stderr: '' });
+        },
+      } as unknown as McpApplicationServices['git'];
+      const registry = new ToolRegistry({
+        file: { async deleteFile(): Promise<ReturnType<typeof ok>> { return ok(undefined); } } as McpApplicationServices['file'],
+        git,
+      }, actor, {
+        profileProvider: (): PermissionProfile => permissionProfiles.full,
+        activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope | null> => ({ workspaceId: 'workspace-1', rootPath }),
+        approvalExecutionPort: autoApprovalPort,
+        approvalRequestCreationPort: port,
+      });
+      const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+      const input = { workspaceId: 'workspace-1', path: target };
+
+      await expect(registry.invoke('delete_file', input, { traceId })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+      await expect(registry.invoke('delete_file', input, { traceId: 'not-a-trace-id' })).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+      await expect(registry.invoke('delete_file', input)).resolves.toMatchObject({ isError: true, structuredContent: { error: { code: 'PERMISSION_REQUIRED' } } });
+
+      expect(created).toHaveLength(3);
+      expect(statusTraceIds[0]).toBe(traceId);
+      expect(statusTraceIds.slice(1).every((id) => typeof id === 'string' && /^[0-9a-f]{32}$/.test(id))).toBe(true);
+      expect(new Set(statusTraceIds).size).toBe(3);
+      expect(runTraceIds).toEqual(statusTraceIds);
+    } finally {
+      await rm(rootPath, { recursive: true, force: true });
+    }
+  });
+
   it('resolves ambiguous git checkout refs before approval category creation (#19)', async () => {
     const rootPath = await mkdtemp(path.join(tmpdir(), 'unified-mpc-checkout-ref-fixture-'));
     initGitRepo(rootPath);
@@ -1927,6 +1977,50 @@ describe('MCP tool registry', () => {
     expect(created[0]?.category).toBe('BOUNDED_MUTATION');
     expect(gitCalls).toEqual([['rev-parse', '--verify', '--quiet', 'main^{commit}']]);
     expect(executions).toBe(0);
+  });
+
+  it('forwards bounded invocation trace ids into checkout ref resolution (#136)', async () => {
+    const rootPath = await mkdtemp(path.join(tmpdir(), 'unified-mpc-checkout-trace-'));
+    try {
+      initGitRepo(rootPath);
+      const runTraceIds: Array<string | undefined> = [];
+      const git = {
+        async run(_actor: unknown, request: { traceId?: string }): Promise<ReturnType<typeof ok>> {
+          runTraceIds.push(request.traceId);
+          return ok({ exitCode: 0, stdout: '', stderr: '' });
+        },
+      } as unknown as McpApplicationServices['git'];
+      const registry = new ToolRegistry({
+        capabilities: { async execute(): Promise<ReturnType<typeof ok>> { return ok({ accepted: true }); } },
+        git,
+      }, actor, {
+        profileProvider: (): PermissionProfile => permissionProfiles.balanced,
+        activeWorkspaceScopeProvider: async (): Promise<WorkspaceScope> => ({ workspaceId: 'workspace-1', rootPath }),
+        approvalExecutionPort: autoApprovalPort,
+        approvalRequestCreationPort: { async requestApproval(): Promise<null> { return null; } },
+      });
+      const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+      const checkout = (): Record<string, unknown> => ({
+        workspaceId: 'workspace-1',
+        operation: 'run',
+        executable: 'git',
+        arguments: ['checkout', 'main'],
+      });
+
+      await registry.invoke('shell', checkout(), { traceId });
+      await registry.invoke('shell', checkout(), { traceId: 'not-a-trace-id' });
+      await registry.invoke('shell', checkout());
+      await registry.invoke('tool_batch', { calls: [{ id: 'checkout', tool: 'shell', arguments: checkout() }] }, { traceId });
+
+      expect(runTraceIds).toHaveLength(4);
+      expect(runTraceIds[0]).toBe(traceId);
+      expect(runTraceIds[3]).toBe(traceId);
+      expect(runTraceIds.slice(1).every((id) => typeof id === 'string' && /^[0-9a-f]{32}$/.test(id))).toBe(true);
+      expect(runTraceIds[1]).not.toBe('not-a-trace-id');
+      expect(new Set(runTraceIds).size).toBe(3);
+    } finally {
+      await rm(rootPath, { recursive: true, force: true });
+    }
   });
 
   it('fails closed when approval creation is refused and keeps the legacy flow without a creation port (#19 phase 3)', async () => {

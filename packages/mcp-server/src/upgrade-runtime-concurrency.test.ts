@@ -160,6 +160,7 @@ describe('upgrade runtime multi-session persistence', () => {
     await writeFixture('traced');
     await writeFixture('malformed');
 
+    const requests: Array<{ readonly args: readonly string[]; readonly traceId?: string }> = [];
     const services = {
       runtimeStatePath,
       workspaceInfo: {
@@ -175,7 +176,11 @@ describe('upgrade runtime multi-session persistence', () => {
         },
       },
       git: {
-        async run(): Promise<ReturnType<typeof ok>> {
+        async run(_actor: FileActor, request: { readonly args?: readonly string[]; readonly traceId?: string }): Promise<ReturnType<typeof ok>> {
+          requests.push({
+            args: request.args ?? [],
+            ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
+          });
           return ok({ exitCode: 0, stdout: 'ok', stderr: '' });
         },
       },
@@ -198,8 +203,11 @@ describe('upgrade runtime multi-session persistence', () => {
 
       const observed = await readFile(traceOut, 'utf8');
       expect(parseTraceparent(observed)?.traceId).toBe(traceId);
+      expect(requests.some((request) => request.args[0] === 'worktree' && request.args[1] === 'add')).toBe(true);
+      expect(requests.every((request) => request.traceId === traceId)).toBe(true);
 
       await rm(traceOut);
+      const tracedRequestCount = requests.length;
       await expect(runtime.execute('git_worktree_spawn', {
         workspaceId: 'ws-deps-trace',
         worktreePath: '.worktrees/malformed',
@@ -208,6 +216,7 @@ describe('upgrade runtime multi-session persistence', () => {
         userConfirmed: true,
       }, undefined, undefined, { traceContext: { traceId: 'not-a-trace-id' } })).resolves.toMatchObject({ ok: true });
       expect(await readFile(traceOut, 'utf8')).toBe('');
+      expect(requests.slice(tracedRequestCount).every((request) => request.traceId === undefined)).toBe(true);
     } finally {
       process.env.PATH = previousPath;
       if (previousTraceparent === undefined) delete process.env.TRACEPARENT;

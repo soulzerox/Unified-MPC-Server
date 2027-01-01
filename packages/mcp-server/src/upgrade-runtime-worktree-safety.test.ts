@@ -322,6 +322,41 @@ describe('git_worktree_remove worktree safety gate', () => {
     expect(calls).toEqual([[workspaceRoot, ['worktree', 'remove', worktreePath]]]);
   });
 
+  it('forwards bounded trace ids into managed worktree removals (#136)', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const cases: Array<{ readonly executionContext?: { readonly traceContext: { readonly traceId: string } }; readonly expected: string | undefined }> = [
+      { executionContext: { traceContext: { traceId } }, expected: traceId },
+      { executionContext: { traceContext: { traceId: 'not-a-trace-id' } }, expected: undefined },
+      { expected: undefined },
+    ];
+    for (const testCase of cases) {
+      const observedTraceIds: Array<string | undefined> = [];
+      const { runtime } = await fixture(
+        async () => ok(report([entry()])),
+        {
+          gitService: () => ({
+            async removeManagedWorktree(
+              _actor: FileActor,
+              _targetWorkspaceId: string,
+              request: { readonly traceId?: string },
+            ): Promise<ReturnType<typeof ok>> {
+              observedTraceIds.push(request.traceId);
+              return ok({ exitCode: 0, stdout: 'removed', stderr: '' });
+            },
+          }) as unknown as McpApplicationServices['git'],
+        },
+      );
+
+      await expect(runtime.execute('git_worktree_remove', {
+        workspaceId,
+        worktreePath,
+        dryRun: false,
+        userConfirmed: true,
+      }, undefined, undefined, testCase.executionContext)).resolves.toMatchObject({ ok: true, value: { status: 'completed' } });
+      expect(observedTraceIds).toEqual([testCase.expected]);
+    }
+  });
+
   it('never reconciles "not a working tree" while the path is still registered', async () => {
     const { runtime, state } = await fixture(
       async () => ok(report([entry()])),

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { appError, createTraceProjection, err, ok } from '@unified-mpc/domain';
 import type { TraceProjection } from '@unified-mpc/domain';
-import { CAPABILITY_TASK_OWNER_METADATA_KEY, sanitizedChildEnvironment } from '@unified-mpc/capabilities';
+import { CAPABILITY_TASK_OWNER_METADATA_KEY, CAPABILITY_TRACE_ID_METADATA_KEY, sanitizedChildEnvironment } from '@unified-mpc/capabilities';
 import type { FileActor } from '@unified-mpc/application';
 import { UpgradeRuntimeService, sanitizedDiagnosticEnvironment } from './upgrade-runtime.js';
 import { UpgradeRuntimeStateStore } from './upgrade-runtime-state-store.js';
@@ -79,6 +79,62 @@ describe('upgrade runtime', () => {
     });
     expect(result).toMatchObject({ ok: true });
     expect(observed).toEqual([{ traceparent }]);
+  });
+
+  it('forwards bounded execution trace ids into dom_cdp capability metadata for browser and visual insight tools (#136)', async () => {
+    const calls: Record<string, unknown>[] = [];
+    const runtime = new UpgradeRuntimeService({
+      capabilities: {
+        async execute(tool: string, input: Record<string, unknown>): Promise<ReturnType<typeof ok>> {
+          expect(tool).toBe('dom_cdp');
+          calls.push(input);
+          if (input.action === 'status') return ok({ ready: true, port: 9222 });
+          if (input.action === 'list_tabs') return ok({ tabs: [{ id: 'tab-1', title: 'App', url: 'http://localhost' }] });
+          if (input.action === 'query') return ok({ text: 'hello' });
+          if (input.action === 'screenshot') return ok({ format: 'png', data_base64: 'aGVsbG8=' });
+          return ok({});
+        },
+      },
+    } as unknown as McpApplicationServices, actor);
+    const tools = [
+      'inspect_web_app',
+      'debug_ui',
+      'capture_ui_state',
+      'form_context',
+      'browser_debug_context',
+      'capture_screenshot',
+      'dom_snapshot',
+      'layout_metadata',
+      'visual_context',
+    ];
+    const traceId = 'a'.repeat(32);
+
+    for (const tool of tools) {
+      calls.length = 0;
+      await expect(runtime.execute(tool, { tab_id: 'tab-1' }, undefined, undefined, { traceContext: { traceId } }))
+        .resolves.toMatchObject({ ok: true });
+      expect(calls.length).toBeGreaterThan(0);
+      for (const call of calls) {
+        expect(call.metadata).toEqual({ [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId });
+      }
+    }
+
+    for (const context of [
+      { traceContext: { traceId: 'not-a-trace-id' } },
+      { traceContext: { traceParent: 'not-a-traceparent' } },
+      undefined,
+    ]) {
+      for (const tool of tools) {
+        calls.length = 0;
+        await expect(runtime.execute(tool, { tab_id: 'tab-1' }, undefined, undefined, context))
+          .resolves.toMatchObject({ ok: true });
+        expect(calls.length).toBeGreaterThan(0);
+        for (const call of calls) {
+          const metadata = call.metadata as Record<string, unknown> | undefined;
+          expect(metadata?.[CAPABILITY_TRACE_ID_METADATA_KEY]).toBeUndefined();
+        }
+      }
+    }
   });
 
   it('propagates bounded trace metadata into PDF provider spawns (#136)', async () => {

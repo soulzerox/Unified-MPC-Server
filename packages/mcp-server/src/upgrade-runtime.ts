@@ -596,9 +596,9 @@ export class UpgradeRuntimeService {
       case 'inspect_pdf':
         return this.documents.inspectPdf(input, signal, authorization, traceMetadataForContext(executionContext?.traceContext)?.traceparent);
       case 'inspect_workbook':
-        return this.documents.inspectWorkbook(input, authorization);
+        return this.documents.inspectWorkbook(input, authorization, executionContext?.traceContext?.traceId);
       case 'docx_merge':
-        return this.documents.docxMerge(input, signal, authorization);
+        return this.documents.docxMerge(input, signal, authorization, executionContext?.traceContext?.traceId);
       case 'office_ppt':
         return this.officePowerPoint(input, signal, authorization, executionContext?.traceContext?.traceId);
       case 'office_outlook':
@@ -613,9 +613,9 @@ export class UpgradeRuntimeService {
       case 'project_profile_set':
         return this.projectProfile(name, input, signal, authorization);
       case 'compare_workbook_layout':
-        return this.documents.compareWorkbookLayout(input, authorization);
+        return this.documents.compareWorkbookLayout(input, authorization, executionContext?.traceContext?.traceId);
       case 'render_excel_preview':
-        return this.documents.renderWorkbookPreview(input, authorization);
+        return this.documents.renderWorkbookPreview(input, authorization, executionContext?.traceContext?.traceId);
       case 'compare_pdf_pages':
         return this.documents.comparePdfPages(input, signal, authorization, traceMetadataForContext(executionContext?.traceContext)?.traceparent);
       case 'debug_attach':

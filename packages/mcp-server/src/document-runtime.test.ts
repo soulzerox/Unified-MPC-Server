@@ -2,8 +2,10 @@ import { chmod, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ok } from '@unified-mpc/domain';
+import { ok, type Result } from '@unified-mpc/domain';
+import { CAPABILITY_TRACE_ID_METADATA_KEY } from '@unified-mpc/capabilities';
 import { DocumentRuntimeService } from './document-runtime.js';
+import { UpgradeRuntimeService } from './upgrade-runtime.js';
 import type { McpApplicationServices } from './tools/tool-types.js';
 
 const actor = { clientId: 'test-client', clientName: 'test' };
@@ -12,7 +14,7 @@ function servicesWithOffice(root: string, officeResults: Record<string, unknown>
   return {
     workspaceInfo: { info: async () => ok({ id: 'ws-1', realRootPath: root, rootPath: root }) },
     capabilities: {
-      async execute(_tool: string, request: { app?: string; action?: string; file_path?: string; merge_paths?: string[] }) {
+      async execute(_tool: string, request: { app?: string; action?: string; file_path?: string; merge_paths?: string[]; metadata?: Record<string, unknown> }) {
         const key = `${request.app}:${request.action}`;
         const handler = officeResults[key];
         if (typeof handler === 'function') return handler(request);
@@ -190,6 +192,85 @@ describe('DocumentRuntimeService', () => {
         target_path: 'merged.docx',
         dryRun: false,
       }, undefined, fullBypassAuthorization)).resolves.toMatchObject({ ok: true, value: { applied: true } });
+    });
+  });
+
+  it('forwards bounded trace ids into office capability calls for workbook and docx tools (#136)', async () => {
+    await withWorkspace(async (root, file) => {
+      await writeFile(path.join(root, 'merge.docx'), 'b');
+      const calls: Array<Record<string, unknown>> = [];
+      const office = (request: Record<string, unknown>): Result<unknown> => {
+        calls.push(request);
+        if (request.app === 'excel' && request.action === 'sheets') return ok({ sheets: [{ name: 'Sheet1' }] });
+        if (request.app === 'excel' && request.action === 'read') return ok({ values: [[1]] });
+        return ok({ app: request.app, action: request.action, saved: true });
+      };
+      const runtime = new DocumentRuntimeService(servicesWithOffice(root, {
+        'excel:sheets': office,
+        'excel:read': office,
+        'word:merge': office,
+      }), actor);
+      const traceId = 'c'.repeat(32);
+      const invocations: Array<(trace: string | undefined) => Promise<Result<unknown>>> = [
+        (trace): Promise<Result<unknown>> => runtime.inspectWorkbook({ workspaceId: 'ws-1', file_path: file }, undefined, trace),
+        (trace): Promise<Result<unknown>> => runtime.renderWorkbookPreview({ workspaceId: 'ws-1', file_path: file }, undefined, trace),
+        (trace): Promise<Result<unknown>> => runtime.compareWorkbookLayout({ workspaceId: 'ws-1', baseline_path: file, actual_path: file }, undefined, trace),
+        (trace): Promise<Result<unknown>> => runtime.docxMerge({
+          workspaceId: 'ws-1', file_path: file, merge_paths: ['merge.docx'], target_path: 'merged.docx', dryRun: false, userConfirmed: true,
+        }, undefined, undefined, trace),
+      ];
+
+      for (const trace of [traceId, 'not-a-trace-id', undefined]) {
+        for (const invoke of invocations) {
+          calls.length = 0;
+          await expect(invoke(trace)).resolves.toMatchObject({ ok: true });
+          expect(calls.length).toBeGreaterThan(0);
+          for (const call of calls) {
+            if (trace === traceId) expect(call.metadata).toEqual({ [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId });
+            else expect((call.metadata as Record<string, unknown> | undefined)?.[CAPABILITY_TRACE_ID_METADATA_KEY]).toBeUndefined();
+          }
+        }
+      }
+    });
+  });
+
+  it('forwards executionContext trace ids through upgrade document tool dispatch (#136)', async () => {
+    await withWorkspace(async (root, file) => {
+      await writeFile(path.join(root, 'merge.docx'), 'b');
+      const calls: Array<Record<string, unknown>> = [];
+      const office = (request: Record<string, unknown>): Result<unknown> => {
+        calls.push(request);
+        if (request.app === 'excel' && request.action === 'sheets') return ok({ sheets: [{ name: 'Sheet1' }] });
+        if (request.app === 'excel' && request.action === 'read') return ok({ values: [[1]] });
+        return ok({ app: request.app, action: request.action, saved: true });
+      };
+      const runtime = new UpgradeRuntimeService(servicesWithOffice(root, {
+        'excel:sheets': office,
+        'excel:read': office,
+        'word:merge': office,
+      }), actor);
+      const traceId = 'd'.repeat(32);
+      const cases: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+        ['inspect_workbook', { workspaceId: 'ws-1', file_path: file }],
+        ['render_excel_preview', { workspaceId: 'ws-1', file_path: file }],
+        ['compare_workbook_layout', { workspaceId: 'ws-1', baseline_path: file, actual_path: file }],
+        ['docx_merge', { workspaceId: 'ws-1', file_path: file, merge_paths: ['merge.docx'], target_path: 'merged.docx', dryRun: false, userConfirmed: true }],
+      ];
+
+      for (const context of [{ traceContext: { traceId } }, { traceContext: { traceId: 'not-a-trace-id' } }, undefined]) {
+        for (const [tool, input] of cases) {
+          calls.length = 0;
+          await expect(runtime.execute(tool, input, undefined, undefined, context)).resolves.toMatchObject({ ok: true });
+          expect(calls.length).toBeGreaterThan(0);
+          for (const call of calls) {
+            if (context === undefined || context.traceContext.traceId === 'not-a-trace-id') {
+              expect((call.metadata as Record<string, unknown> | undefined)?.[CAPABILITY_TRACE_ID_METADATA_KEY]).toBeUndefined();
+            } else {
+              expect(call.metadata).toEqual({ [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId });
+            }
+          }
+        }
+      }
     });
   });
 

@@ -10,7 +10,7 @@ import {
 } from '@unified-mpc/application';
 import { withCapabilityTraceId } from '@unified-mpc/capabilities';
 import { IncrementalVerifier } from '../incremental-verifier.js';
-import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { defineTool, missingService, traceIdForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 
 const DEFAULT_TRACKER_PATH = 'docs/PHASE_PROGRESS.md';
 const DEFAULT_MAX_DIFF_BYTES = 16_000;
@@ -44,7 +44,7 @@ export function sessionTools(context: McpToolContext, verifier: IncrementalVerif
       permission: 'READ',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: sessionHandoffSchema,
-      handler: async (input, signal, _authorization, _budget, executionContext) => createSessionHandoff(context, input, signal, executionContext?.traceContext?.traceId),
+      handler: async (input, signal, _authorization, _budget, executionContext) => createSessionHandoff(context, input, signal, traceIdForContext(executionContext)),
     }),
     defineTool({
       name: 'verify_incremental',
@@ -52,7 +52,7 @@ export function sessionTools(context: McpToolContext, verifier: IncrementalVerif
       permission: 'EXECUTE',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: verifyIncrementalSchema,
-      handler: async (input, signal, authorization, _budget, executionContext) => verifier.verify(context, input.workspaceId, signal, input.userConfirmed === true, authorization, executionContext?.traceContext?.traceId),
+      handler: async (input, signal, authorization, _budget, executionContext) => verifier.verify(context, input.workspaceId, signal, input.userConfirmed === true, authorization, traceIdForContext(executionContext)),
     }),
     defineTool({
       name: 'workspace_resume',

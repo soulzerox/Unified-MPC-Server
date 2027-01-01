@@ -16,6 +16,7 @@ export interface LegacyExtensionMutationReportEntry {
   readonly userConfirmed?: boolean;
   readonly resultCode: string;
   readonly durationMs: number;
+  readonly traceId?: string;
 }
 
 export interface LegacyExtensionMutationReportSummary {
@@ -37,8 +38,16 @@ const OUTCOMES: readonly LegacyExtensionMutationAuditOutcome[] = [
   'client_local_allowed',
 ];
 
+const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
+
 function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function parseTraceId(value: unknown): string | undefined {
+  return typeof value === 'string' && TRACE_ID_PATTERN.test(value) && value !== '0'.repeat(32)
+    ? value
+    : undefined;
 }
 
 function parseOutcome(value: unknown): LegacyExtensionMutationAuditOutcome | undefined {
@@ -66,6 +75,7 @@ function parseEntry(event: AuditEvent): LegacyExtensionMutationReportEntry | und
 
   const extensionScope = meta['extensionScope'];
   const userConfirmed = meta['userConfirmed'];
+  const traceId = parseTraceId(meta['traceId']);
   return {
     timestamp: event.timestamp,
     actorId: event.actorId,
@@ -82,6 +92,7 @@ function parseEntry(event: AuditEvent): LegacyExtensionMutationReportEntry | und
     ...(typeof userConfirmed === 'boolean' ? { userConfirmed } : {}),
     resultCode: event.resultCode,
     durationMs: event.durationMs,
+    ...(traceId === undefined ? {} : { traceId }),
   };
 }
 

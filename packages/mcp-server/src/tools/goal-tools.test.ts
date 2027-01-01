@@ -5,7 +5,9 @@ import { ActivityTracker, type ActivitySinkEvent } from '../activity-tracker.js'
 import { ToolRegistry } from '../tool-registry.js';
 import { HarnessActivationLedger, hashHarnessText } from '../harness-runtime.js';
 import { goalTools } from './goal-tools.js';
-import type { McpToolContext, McpToolDefinition } from './tool-types.js';
+import { mcpBridgeTools } from './mcp-bridge-tools.js';
+import { skillTools } from './skill-tools.js';
+import type { McpToolContext, McpToolDefinition, McpToolExecutionContext } from './tool-types.js';
 
 const actor = { clientId: 'chatgpt-web-client', clientName: 'ChatGPT Web', sessionId: 'session-a' };
 
@@ -446,6 +448,60 @@ describe('durable goal MCP tools', () => {
         workspaceId: 'workspace-1',
         ...(testCase.expected === undefined ? {} : { traceId: testCase.expected }),
       });
+    }
+  });
+
+  it('forwards only a bounded execution trace id from skills_remove and mcp_remove (#136)', async () => {
+    const traceId = '6'.repeat(32);
+    const cases: Array<{ readonly executionContext?: McpToolExecutionContext; readonly expected: string | undefined }> = [
+      { executionContext: { traceContext: { traceId, traceParent: `00-${traceId}-${'b'.repeat(16)}-01` } }, expected: traceId },
+      { executionContext: { traceContext: { traceId: 'malformed', traceParent: 'not-a-traceparent' } }, expected: undefined },
+      { expected: undefined },
+    ];
+    for (const testCase of cases) {
+      const skillRequests: unknown[] = [];
+      const serverRequests: unknown[] = [];
+      const context = {
+        actor,
+        contextEconomy: new ContextEconomyRuntime(),
+        services: {
+          extensions: {
+            async removeSkill(input: unknown) {
+              skillRequests.push(input);
+              return ok({ name: 'demo-skill', removedPaths: [], legacyDuplicates: [] });
+            },
+            async removeServer(input: unknown) {
+              serverRequests.push(input);
+              return ok({
+                name: 'demo-server', updatedConfigFiles: [], processTerminated: true,
+                removedPaths: [], recoveryStatus: 'completed', recoveryIds: [], legacyDuplicates: [],
+              });
+            },
+          },
+        },
+      } as unknown as McpToolContext;
+      const signal = new AbortController().signal;
+      const skillsRemove = skillTools(context).find((entry) => entry.name === 'skills_remove');
+      const mcpRemove = mcpBridgeTools(context).find((entry) => entry.name === 'mcp_remove');
+      if (skillsRemove === undefined || mcpRemove === undefined) throw new Error('removal tools are not registered');
+
+      const skillResult = await skillsRemove.execute(
+        { name: 'demo-skill' }, signal, undefined, undefined, testCase.executionContext,
+      );
+      expect(skillResult.ok).toBe(true);
+      expect(skillRequests).toEqual([{
+        name: 'demo-skill',
+        ...(testCase.expected === undefined ? {} : { traceId: testCase.expected }),
+      }]);
+
+      const serverResult = await mcpRemove.execute(
+        { name: 'demo-server' }, signal, undefined, undefined, testCase.executionContext,
+      );
+      expect(serverResult.ok).toBe(true);
+      expect(serverRequests).toEqual([{
+        name: 'demo-server',
+        ...(testCase.expected === undefined ? {} : { traceId: testCase.expected }),
+      }]);
     }
   });
 

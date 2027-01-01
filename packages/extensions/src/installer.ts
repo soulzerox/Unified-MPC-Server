@@ -7,6 +7,7 @@ import {
   appError,
   decideProvenanceActivation,
   err,
+  isTraceId,
   ok,
   withVerificationOutcome,
   type AppError,
@@ -53,6 +54,7 @@ export interface InstallerLegacyAuditInput {
   readonly userConfirmed?: boolean;
   readonly resultCode: string;
   readonly durationMs?: number;
+  readonly traceId?: string;
 }
 
 export interface InstallerLegacyAuditSink {
@@ -242,6 +244,7 @@ export class InstallerService {
     readonly name: string;
     readonly extensionScope: InstallExtensionScope | undefined;
     readonly userConfirmed: boolean;
+    readonly traceId?: string;
   }): Promise<Result<never> | undefined> {
     const legacyTargets = this.expandTargets(input.targets).filter((target) => target !== 'unified-mpc');
     if (legacyTargets.length === 0) return undefined;
@@ -288,6 +291,7 @@ export class InstallerService {
           userConfirmed: input.userConfirmed,
           resultCode: confirmed ? 'OK' : outcome === 'blocked' ? 'PERMISSION_DENIED' : 'PERMISSION_REQUIRED',
           durationMs: Math.max(0, Date.now() - startedAt),
+          ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
         }).then(() => true, () => false);
       if (confirmed && !auditRecorded) {
         return err(appError(
@@ -376,6 +380,7 @@ export class InstallerService {
     }
     const targetError = validateTargets(input.targets);
     if (targetError !== undefined) return err(targetError);
+    const traceId = isTraceId(input.traceId) ? input.traceId : undefined;
 
     const block = await this.clientLocalInstallBlock({
       kind: 'skill',
@@ -385,10 +390,11 @@ export class InstallerService {
       name: skillName,
       extensionScope: input.extensionScope,
       userConfirmed: input.userConfirmed === true,
+      ...(traceId === undefined ? {} : { traceId }),
     });
     if (block !== undefined) return block;
 
-    const materialized = await this.materializeSkillSource(input.source, input.traceId);
+    const materialized = await this.materializeSkillSource(input.source, traceId);
     if (!materialized.ok) return err(materialized.error);
     try {
       return await this.installSkillFromResolvedSource(input, skillName, materialized.value.path);
@@ -861,6 +867,7 @@ export class InstallerService {
     if (input.transport !== 'stdio' && input.transport !== 'sse' && input.transport !== 'http') {
       return err(appError('INVALID_INPUT', `Unsupported transport: "${String(input.transport)}"`));
     }
+    const traceId = isTraceId(input.traceId) ? input.traceId : undefined;
 
     const scope: InstallScope = input.scope ?? 'global';
     if (scope !== 'global' && scope !== 'workspace') {
@@ -924,11 +931,12 @@ export class InstallerService {
       name: serverName,
       extensionScope: input.extensionScope,
       userConfirmed: input.userConfirmed === true,
+      ...(traceId === undefined ? {} : { traceId }),
     });
     if (block !== undefined) return block;
 
     if (input.transport === 'stdio' && input.source !== undefined) {
-      const materialized = await this.materializeServerSource(serverName, input.source, input.traceId);
+      const materialized = await this.materializeServerSource(serverName, input.source, traceId);
       if (!materialized.ok) return err(materialized.error);
       managedSourcePath = materialized.value.path;
       managedVersionRoot = materialized.value.versionRoot;

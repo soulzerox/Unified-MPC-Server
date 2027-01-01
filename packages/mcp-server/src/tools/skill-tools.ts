@@ -1,7 +1,7 @@
 import { ok } from '@unified-mpc/domain';
 import { skillQueryIsRanked } from '@unified-mpc/extensions';
 import { z } from 'zod';
-import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { defineTool, missingService, traceIdForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 import { skillsListSchema, skillsReadSchema } from './schemas.js';
 import { summarizeSkillCatalog } from './skill-summary.js';
 
@@ -63,15 +63,17 @@ export function skillTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       inputSchema: skillInstallSchema,
-      handler: async (input, _signal, _authorization, _budget, executionContext) => context.services.installer === undefined
-        ? missingService()
-        : context.services.installer.installSkill({
+      handler: async (input, _signal, _authorization, _budget, executionContext) => {
+        if (context.services.installer === undefined) return missingService();
+        const traceId = traceIdForContext(executionContext);
+        return context.services.installer.installSkill({
           name: input.name,
           source: input.source,
           targets: ['unified-mpc'],
           scope: 'global',
-          ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
-        }),
+          ...(traceId === undefined ? {} : { traceId }),
+        });
+      },
     }),
     defineTool({
       name: 'skills_remove',
@@ -79,9 +81,14 @@ export function skillTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'DANGEROUS',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       inputSchema: skillRemoveSchema,
-      handler: async (input) => context.services.extensions === undefined
-        ? missingService()
-        : context.services.extensions.removeSkill({ name: input.name }),
+      handler: async (input, _signal, _authorization, _budget, executionContext) => {
+        if (context.services.extensions === undefined) return missingService();
+        const traceId = traceIdForContext(executionContext);
+        return context.services.extensions.removeSkill({
+          name: input.name,
+          ...(traceId === undefined ? {} : { traceId }),
+        });
+      },
     }),
     defineTool({
       name: 'ponytail_session',

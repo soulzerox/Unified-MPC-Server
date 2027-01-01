@@ -1799,6 +1799,38 @@ describe('InstallerService - client-local legacy target guard (#75)', () => {
     await expect(readFile(path.join(dataDir, 'extensions', 'skills', 'guarded-skill', 'SKILL.md'), 'utf8')).rejects.toThrow();
   });
 
+  it('forwards bounded trace IDs into legacy guard audit metadata (#136)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'installer-guard-trace-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const sourceDir = await guardedSkillSource(root);
+    const audit = auditRecorder();
+    const installer = createInstaller({
+      homeDir: home,
+      dataDir,
+      legacyExtensionAudit: audit.sink,
+    });
+    const traceId = '4'.repeat(32);
+
+    await installer.installSkill({ name: 'guarded-skill', source: sourceDir, targets: ['cursor'], traceId });
+    await installer.installSkill({ name: 'guarded-skill', source: sourceDir, targets: ['cursor'], traceId: 'malformed' });
+    await installer.installSkill({ name: 'guarded-skill', source: sourceDir, targets: ['cursor'] });
+    await installer.installServer({
+      name: 'guarded-child',
+      transport: 'stdio',
+      command: 'node',
+      targets: ['claude'],
+      traceId,
+    });
+
+    expect(audit.records).toHaveLength(4);
+    expect(audit.records[0]).toMatchObject({ extensionKind: 'skill', traceId });
+    expect('traceId' in audit.records[1]!).toBe(false);
+    expect('traceId' in audit.records[2]!).toBe(false);
+    expect(audit.records[3]).toMatchObject({ extensionKind: 'mcp', traceId });
+  });
+
   it('requires human confirmation for the client-local escape hatch', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'installer-guard-confirm-'));
     temporaryRoots.push(root);

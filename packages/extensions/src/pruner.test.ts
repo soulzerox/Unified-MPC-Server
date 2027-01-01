@@ -1386,6 +1386,37 @@ describe('PrunerService - client-local legacy target guard (#75)', () => {
     await expect(readFile(path.join(cursorSkill, 'SKILL.md'), 'utf8')).resolves.toBe('# Guarded\n');
   });
 
+  it('forwards bounded trace IDs into legacy removal audit metadata (#136)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-guard-trace-'));
+    temporaryRoots.push(root);
+    const home = path.join(root, 'home');
+    const dataDir = path.join(root, 'data');
+    const cursorSkill = path.join(home, '.cursor', 'skills', 'guarded-skill');
+    await mkdir(cursorSkill, { recursive: true });
+    await writeFile(path.join(cursorSkill, 'SKILL.md'), '# Guarded\n', 'utf8');
+    const cursorConfig = path.join(home, '.cursor', 'mcp.json');
+    await mkdir(path.dirname(cursorConfig), { recursive: true });
+    await writeFile(cursorConfig, JSON.stringify({ mcpServers: { 'guarded-child': { command: 'node' } } }, null, 2), 'utf8');
+    const audit = auditRecorder();
+    const pruner = createPruner({
+      homeDir: home,
+      dataDir,
+      legacyExtensionAudit: audit.sink,
+    });
+    const traceId = '4'.repeat(32);
+
+    await pruner.pruneSkill({ name: 'guarded-skill', targets: ['cursor'], scope: 'global', traceId });
+    await pruner.pruneSkill({ name: 'guarded-skill', targets: ['cursor'], scope: 'global', traceId: 'malformed' });
+    await pruner.pruneSkill({ name: 'guarded-skill', targets: ['cursor'], scope: 'global' });
+    await pruner.pruneServer({ name: 'guarded-child', targets: ['cursor'], scope: 'global', traceId });
+
+    expect(audit.records).toHaveLength(4);
+    expect(audit.records[0]).toMatchObject({ extensionKind: 'skill', operation: 'remove', traceId });
+    expect('traceId' in audit.records[1]!).toBe(false);
+    expect('traceId' in audit.records[2]!).toBe(false);
+    expect(audit.records[3]).toMatchObject({ extensionKind: 'mcp', operation: 'remove', traceId });
+  });
+
   it('requires human confirmation for the client-local skill escape hatch', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'pruner-guard-confirm-'));
     temporaryRoots.push(root);

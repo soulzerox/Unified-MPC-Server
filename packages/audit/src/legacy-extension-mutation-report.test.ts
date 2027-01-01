@@ -55,6 +55,19 @@ describe('summarizeLegacyExtensionMutations', () => {
     });
   });
 
+  it('projects bounded trace ids and drops malformed ones (#136)', () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const report = summarizeLegacyExtensionMutations([
+      event({ id: 'traced' }, { traceId }),
+      event({ id: 'malformed' }, { traceId: 'not-a-trace-id' }),
+      event({ id: 'absent' }),
+    ]);
+
+    expect(report.events.map((entry) => entry.traceId)).toEqual([traceId, undefined, undefined]);
+    expect('traceId' in report.events[1]!).toBe(false);
+    expect('traceId' in report.events[2]!).toBe(false);
+  });
+
   it('counts malformed guard rows as ignored instead of throwing', () => {
     const report = summarizeLegacyExtensionMutations([
       event({ id: 'bad-1' }, { outcome: 'unknown' }),

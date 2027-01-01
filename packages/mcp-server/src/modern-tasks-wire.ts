@@ -9,6 +9,7 @@ import {
   type McpServer,
 } from '@modelcontextprotocol/server';
 import type { FileActor } from '@unified-mpc/application';
+import { isTraceId } from '@unified-mpc/domain';
 import { z } from 'zod';
 import {
   MODERN_TASKS_EXTENSION_ID,
@@ -16,6 +17,7 @@ import {
 } from './modern-tasks-protocol.js';
 import type { McpApplicationServices } from './tool-registry.js';
 import type { McpContent, McpToolResponse } from './result-mapper.js';
+import { readTraceContext } from './activity-tracker.js';
 
 const MAX_TASK_ID_BYTES = 4096;
 const requestMetaSchema = z.record(z.string(), z.unknown()).optional();
@@ -67,19 +69,20 @@ export async function maybeHandleModernTasksWireRequest(
 
   try {
     requireModernTasksClient(request.params);
+    const traceId = requestTraceId(request);
     if (request.method === 'tasks/update') {
       const params = parseTaskParams(updateParamsSchema, request.params, request.method);
       return {
         jsonrpc: '2.0',
         id: request.id,
-        result: await protocol.updateTask({ taskId: params.taskId, inputResponses: params.inputResponses }),
+        result: await protocol.updateTask({ taskId: params.taskId, inputResponses: params.inputResponses }, traceId),
       };
     }
 
     const params = parseTaskParams(taskIdParamsSchema, request.params, request.method);
     const result = request.method === 'tasks/get'
-      ? await protocol.getTask({ taskId: params.taskId })
-      : await protocol.cancelTask({ taskId: params.taskId });
+      ? await protocol.getTask({ taskId: params.taskId }, traceId)
+      : await protocol.cancelTask({ taskId: params.taskId }, traceId);
     return { jsonrpc: '2.0', id: request.id, result };
   } catch (error: unknown) {
     return taskErrorResponse(request.id, error);
@@ -106,13 +109,20 @@ export async function maybeTransformModernTasksWireResponse(
   if (toolResponse === undefined) return response;
 
   try {
-    const task = await protocol.maybeCreateTask(toolName, params?.arguments, toolResponse);
+    const task = await protocol.maybeCreateTask(toolName, params?.arguments, toolResponse, requestTraceId(request));
     return task === undefined ? response : { ...response, result: task };
   } catch {
     // The already validated synchronous CallToolResult remains correct when a
     // backing handle cannot be re-resolved strongly enough to create a task.
     return response;
   }
+}
+
+function requestTraceId(request: JSONRPCMessage): string | undefined {
+  if (!isJSONRPCRequest(request)) return undefined;
+  const params = asRecord(request.params);
+  const traceId = readTraceContext({ _meta: params?._meta }).traceId;
+  return isTraceId(traceId) ? traceId : undefined;
 }
 
 function parseTaskParams<T>(schema: z.ZodType<T>, params: unknown, method: string): T {

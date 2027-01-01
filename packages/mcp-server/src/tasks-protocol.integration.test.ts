@@ -1,4 +1,5 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { CAPABILITY_TRACE_ID_METADATA_KEY } from '@unified-mpc/capabilities';
 import { ok } from '@unified-mpc/domain';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -23,15 +24,21 @@ const taskResultSchema = z.looseObject({
   lastUpdatedAt: z.string(),
 });
 
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const TRACEPARENT = `00-${TRACE_ID}-00f067aa0ba902b7-01`;
+
 describe('MCP tasks protocol over localhost HTTP', () => {
   let handle: McpHttpServerHandle;
+  let requests: Array<{ operation?: string; task_id?: string; metadata?: Record<string, unknown> }>;
 
   beforeEach(async () => {
+    requests = [];
     handle = await startMcpHttp({
       port: 0,
       services: {
         capabilities: {
-          async execute(tool: string, request: { operation?: string; task_id?: string }) {
+          async execute(tool: string, request: { operation?: string; task_id?: string; metadata?: Record<string, unknown> }) {
+            requests.push(request);
             if (tool !== 'shell') return { ok: false, error: { code: 'INVALID_INPUT', message: 'unsupported tool' } } as const;
             if (request.operation === 'list') return ok({ tasks: [completedTask] });
             if (request.task_id === 'task-done') return ok(completedTask);
@@ -71,7 +78,9 @@ describe('MCP tasks protocol over localhost HTTP', () => {
       { name: 'unified-mpc-tasks-test-client', version: '0.1.0' },
       { versionNegotiation: { mode: 'legacy' } },
     );
-    const transport = new StreamableHTTPClientTransport(handle.endpoint);
+    const transport = new StreamableHTTPClientTransport(handle.endpoint, {
+      requestInit: { headers: { traceparent: TRACEPARENT } },
+    });
 
     try {
       await client.connect(transport);
@@ -97,6 +106,8 @@ describe('MCP tasks protocol over localhost HTTP', () => {
         .rejects.toMatchObject({ code: -32602 });
       await expect(client.request({ method: 'tasks/get', params: { taskId: 'missing' } }, taskResultSchema))
         .rejects.toMatchObject({ code: -32602 });
+      expect(requests.length).toBeGreaterThan(0);
+      expect(requests.every((request) => request.metadata?.[CAPABILITY_TRACE_ID_METADATA_KEY] === TRACE_ID)).toBe(true);
     } finally {
       await client.close();
     }

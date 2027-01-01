@@ -1,10 +1,12 @@
 import { ProtocolError, ProtocolErrorCode, RELATED_TASK_META_KEY, type McpServer } from '@modelcontextprotocol/server';
-import type { AppError, Result } from '@unified-mpc/domain';
+import { isTraceId, type AppError, type Result } from '@unified-mpc/domain';
 import type { FileActor } from '@unified-mpc/application';
+import { withCapabilityTraceId } from '@unified-mpc/capabilities';
 import { DEFAULT_MCP_POLL_WAIT_SECONDS, MAX_CONFIGURABLE_WAIT_SECONDS, MIN_CONFIGURABLE_WAIT_SECONDS } from '@unified-mpc/shared';
 import { z } from 'zod';
 import type { McpApplicationServices } from './tool-registry.js';
-import { withCapabilityOwnerMetadata } from './request-scope.js';
+import { readTraceContext } from './activity-tracker.js';
+import { createHttpRequestScope, withCapabilityOwnerMetadata } from './request-scope.js';
 
 /**
  * Protocol-level exposure of durable background tasks per the MCP Tasks
@@ -126,13 +128,13 @@ export class TasksProtocol {
     this.pollTickMs = options.pollTickMs ?? DEFAULT_POLL_TICK_MS;
   }
 
-  public async getTask(params: TaskIdParams): Promise<ProtocolTask> {
-    return this.protocolTask(params.taskId);
+  public async getTask(params: TaskIdParams, traceId?: string): Promise<ProtocolTask> {
+    return this.protocolTask(params.taskId, traceId);
   }
 
-  public async listTasks(params: ListParams): Promise<{ tasks: ProtocolTask[]; nextCursor?: string }> {
+  public async listTasks(params: ListParams, traceId?: string): Promise<{ tasks: ProtocolTask[]; nextCursor?: string }> {
     const offset = params.cursor === undefined ? 0 : decodeCursor(params.cursor);
-    const snapshots = await this.listSnapshots();
+    const snapshots = await this.listSnapshots(traceId);
     const pollIntervalMs = this.currentPollIntervalMs();
     const mapped = snapshots
       .map((snapshot) => toProtocolTask(snapshot, pollIntervalMs))
@@ -142,12 +144,12 @@ export class TasksProtocol {
     return { tasks, ...(nextOffset < mapped.length ? { nextCursor: encodeCursor(nextOffset) } : {}) };
   }
 
-  public async cancelTask(params: TaskIdParams): Promise<ProtocolTask> {
-    const current = await this.protocolTask(params.taskId);
+  public async cancelTask(params: TaskIdParams, traceId?: string): Promise<ProtocolTask> {
+    const current = await this.protocolTask(params.taskId, traceId);
     if (TERMINAL_STATUSES.has(current.status)) {
       throw invalidParams(`Cannot cancel task: already in terminal status '${current.status}'`);
     }
-    const cancelled = await this.executeShell('cancel', params.taskId);
+    const cancelled = await this.executeShell('cancel', params.taskId, traceId);
     if (!cancelled.ok) throw this.shellError(cancelled.error);
     const task = toProtocolTask(this.snapshot(cancelled.value), this.currentPollIntervalMs());
     if (task === undefined) throw invalidParams(`Task not found: ${params.taskId}`);
@@ -163,10 +165,10 @@ export class TasksProtocol {
    * the client back to tasks/get polling (documented deviation, see
    * docs/mcp/MCP_TASKS.md).
    */
-  public async taskResult(params: TaskIdParams): Promise<TaskResultPayload> {
+  public async taskResult(params: TaskIdParams, traceId?: string): Promise<TaskResultPayload> {
     const waitDeadline = Date.now() + this.currentMaxResultWaitMs();
     for (;;) {
-      const result = await this.executeShell('status', params.taskId);
+      const result = await this.executeShell('status', params.taskId, traceId);
       if (!result.ok) throw this.shellError(result.error);
       const snapshot = this.snapshot(result.value);
       const task = toProtocolTask(snapshot, this.currentPollIntervalMs());
@@ -185,8 +187,8 @@ export class TasksProtocol {
     }
   }
 
-  private async protocolTask(taskId: string): Promise<ProtocolTask> {
-    const result = await this.executeShell('status', taskId);
+  private async protocolTask(taskId: string, traceId?: string): Promise<ProtocolTask> {
+    const result = await this.executeShell('status', taskId, traceId);
     if (!result.ok) throw this.shellError(result.error);
     const task = toProtocolTask(this.snapshot(result.value), this.currentPollIntervalMs());
     if (task === undefined) throw invalidParams(`Task not found: ${taskId}`);
@@ -208,26 +210,24 @@ export class TasksProtocol {
     return this.currentConfiguredPollWaitMs() ?? this.pollIntervalMs;
   }
 
-  private async listSnapshots(): Promise<ShellSnapshot[]> {
-    const result = await this.executeShell('list');
+  private async listSnapshots(traceId?: string): Promise<ShellSnapshot[]> {
+    const result = await this.executeShell('list', undefined, traceId);
     if (!result.ok) throw this.shellError(result.error);
     const value = this.snapshot(result.value);
     if (!Array.isArray(value.tasks)) return [];
     return value.tasks.filter((task): task is ShellSnapshot => typeof task === 'object' && task !== null);
   }
 
-  private async executeShell(operation: 'list'): Promise<Result<unknown>>;
-  private async executeShell(operation: 'status' | 'cancel', taskId: string): Promise<Result<unknown>>;
-  private async executeShell(operation: 'list' | 'status' | 'cancel', taskId?: string): Promise<Result<unknown>> {
+  private async executeShell(operation: 'list' | 'status' | 'cancel', taskId?: string, traceId?: string): Promise<Result<unknown>> {
     const capabilities = this.services.capabilities;
     if (capabilities === undefined) throw internalError('Capability service is unavailable');
-    return capabilities.execute('shell', withCapabilityOwnerMetadata({
+    return capabilities.execute('shell', withCapabilityTraceId(withCapabilityOwnerMetadata({
       operation,
       ...(taskId === undefined ? {} : { task_id: taskId }),
       ...(operation === 'cancel' ? { userConfirmed: true } : {}),
       include_stdout: true,
       include_stderr: true,
-    }, this.actor));
+    }, this.actor), traceId));
   }
 
   private shellError(error: AppError): ProtocolError {
@@ -254,9 +254,24 @@ export function registerTasksProtocol(
   const taskIdParams = z.object({ taskId: z.string() });
   const listParams = z.object({ cursor: z.string().optional() });
   const asWireResult = (result: Promise<unknown>): Promise<Record<string, unknown>> => result as Promise<Record<string, unknown>>;
-  server.server.setRequestHandler('tasks/get', { params: taskIdParams }, async (params) => asWireResult(protocol.getTask(params)));
-  server.server.setRequestHandler('tasks/result', { params: taskIdParams }, async (params) => asWireResult(protocol.taskResult(params)));
-  server.server.setRequestHandler('tasks/list', { params: listParams }, async (params) => asWireResult(protocol.listTasks(params)));
-  server.server.setRequestHandler('tasks/cancel', { params: taskIdParams }, async (params) => asWireResult(protocol.cancelTask(params)));
+  server.server.setRequestHandler('tasks/get', { params: taskIdParams }, async (params, context) => asWireResult(protocol.getTask(params, requestTraceId(context))));
+  server.server.setRequestHandler('tasks/result', { params: taskIdParams }, async (params, context) => asWireResult(protocol.taskResult(params, requestTraceId(context))));
+  server.server.setRequestHandler('tasks/list', { params: listParams }, async (params, context) => asWireResult(protocol.listTasks(params, requestTraceId(context))));
+  server.server.setRequestHandler('tasks/cancel', { params: taskIdParams }, async (params, context) => asWireResult(protocol.cancelTask(params, requestTraceId(context))));
   return protocol;
+}
+
+function requestTraceId(context: unknown): string | undefined {
+  const metaTraceId = readTraceContext(context).traceId;
+  if (isTraceId(metaTraceId)) return metaTraceId;
+  const request = readHttpRequest(context);
+  return request === undefined ? undefined : createHttpRequestScope({ request, fallbackSessionId: 'tasks-protocol' }).traceId;
+}
+
+function readHttpRequest(context: unknown): Request | undefined {
+  if (typeof context !== 'object' || context === null || Array.isArray(context)) return undefined;
+  const http = (context as { http?: unknown }).http;
+  if (typeof http !== 'object' || http === null || Array.isArray(http)) return undefined;
+  const request = (http as { req?: unknown }).req;
+  return request instanceof Request ? request : undefined;
 }

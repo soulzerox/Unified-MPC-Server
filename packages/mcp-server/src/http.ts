@@ -509,7 +509,10 @@ function createSessionfulMcpHandler(options: McpHttpServerOptions): McpHttpHandl
         const requestMessage = await readJsonRpcRequest(request);
         if (requestMessage === undefined) return modernHandler.fetch(request, requestOptions);
         const requestScope = createHttpRequestScope({ request, fallbackSessionId: endpointFallbackSessionId });
-        const protocol = new ModernTasksProtocol(options.services, { actor: actorForRequestScope(options.actor, requestScope) });
+        const protocol = new ModernTasksProtocol(options.services, {
+          actor: actorForRequestScope(options.actor, requestScope),
+          ...(requestScope.traceId === undefined ? {} : { traceId: requestScope.traceId }),
+        });
         const taskResponse = await maybeHandleModernTasksWireRequest(protocol, requestMessage);
         if (taskResponse !== undefined) return Response.json(taskResponse, { headers: { 'cache-control': 'no-store' } });
         const result = await modernHandler.fetch(request, requestOptions);

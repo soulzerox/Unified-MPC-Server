@@ -899,6 +899,7 @@ export class ToolRegistry {
             checkoutTarget,
             mutationWorkspaceId ?? activeWorkspaceScope?.workspaceId ?? activityWorkspaceId,
             parentSignal,
+            traceContext.traceId,
           );
           if (gitCheckoutRefContext?.resolvesAsGitRef?.(checkoutTarget) === true) {
             mutationDecision = inspectMutationOperation(tool.name, activeRoutedInput, tool.permission, gitCheckoutRefContext);
@@ -1251,6 +1252,7 @@ export class ToolRegistry {
           profile,
           fullBypass,
           parentSignal,
+          traceContext,
         });
         if (!evaluatedBatch.ok) {
           await this.activity.end(callId, evaluatedBatch.refusal.code, Date.now() - started, evaluatedBatch.refusal.message);
@@ -2473,6 +2475,7 @@ export class ToolRegistry {
     readonly profile: PermissionProfile;
     readonly fullBypass: boolean;
     readonly parentSignal: AbortSignal | undefined;
+    readonly traceContext?: TraceContext | undefined;
   }): Promise<{ readonly ok: true; readonly value: EvaluatedBatchManifest } | { readonly ok: false; readonly refusal: BatchRefusal }> {
     const refusal = (code: string, message: string): { readonly response: McpToolResponse; readonly code: string; readonly message: string } =>
       ({ response: mapError(appError(code as AppErrorCode, message, code === 'PERMISSION_REQUIRED')), code, message });
@@ -2577,6 +2580,7 @@ export class ToolRegistry {
             checkoutTarget,
             childWorkspaceId ?? childWorkspaceScope?.workspaceId ?? childActivityWorkspaceId,
             params.parentSignal,
+            params.traceContext?.traceId,
           );
           if (gitCheckoutRefContext?.resolvesAsGitRef?.(checkoutTarget) === true) {
             decision = inspectMutationOperation(call.tool, childInput, childTool.permission, gitCheckoutRefContext);
@@ -2959,13 +2963,16 @@ export class ToolRegistry {
     target: string,
     workspaceId: string | undefined,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<GitCheckoutRefContext | undefined> {
     const git = this.services.git;
     if (workspaceId === undefined || typeof git?.run !== 'function') return undefined;
+    const boundedTraceId = isTraceId(traceId) ? traceId : undefined;
     try {
       const resolved = await git.run(this.actor, {
         workspaceId,
         args: ['rev-parse', '--verify', '--quiet', `${target}^{commit}`],
+        ...(boundedTraceId === undefined ? {} : { traceId: boundedTraceId }),
       }, signal);
       if (!resolved.ok || resolved.value.exitCode !== 0) return undefined;
       return { resolvesAsGitRef: (candidate) => candidate === target };

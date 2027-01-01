@@ -3,8 +3,9 @@ import {
   ProtocolError,
   ProtocolErrorCode,
 } from '@modelcontextprotocol/server';
-import type { AppError } from '@unified-mpc/domain';
+import { isTraceId, type AppError } from '@unified-mpc/domain';
 import type { FileActor } from '@unified-mpc/application';
+import { withCapabilityTraceId } from '@unified-mpc/capabilities';
 import {
   DEFAULT_MCP_POLL_WAIT_SECONDS,
   MAX_CONFIGURABLE_WAIT_SECONDS,
@@ -70,22 +71,26 @@ interface ProviderObservation {
 
 export interface ModernTasksProtocolOptions {
   readonly actor: FileActor;
+  readonly traceId?: string;
 }
 
 export class ModernTasksProtocol {
   private readonly actor: FileActor;
+  private readonly traceId: string | undefined;
 
   public constructor(
     private readonly services: McpApplicationServices,
     options: ModernTasksProtocolOptions,
   ) {
     this.actor = options.actor;
+    this.traceId = isTraceId(options.traceId) ? options.traceId : undefined;
   }
 
   public async maybeCreateTask(
     toolName: string,
     input: unknown,
     response: McpToolResponse,
+    traceId?: string,
   ): Promise<ModernTaskCreateResult | undefined> {
     if (response.isError === true) return undefined;
     const descriptor = this.descriptorFor(toolName, input, response);
@@ -94,16 +99,16 @@ export class ModernTasksProtocol {
 
     // Strong-consistency boundary: never return a CreateTaskResult unless the
     // authoritative backing handle is already resolvable by tasks/get.
-    const observation = await this.observe(descriptor);
+    const observation = await this.observe(descriptor, this.resolveTraceId(traceId));
     return {
       resultType: 'task',
       ...toTaskBase(taskId, observation, this.currentPollIntervalMs()),
     };
   }
 
-  public async getTask(params: { readonly taskId: string }): Promise<ModernTaskGetResult> {
+  public async getTask(params: { readonly taskId: string }, traceId?: string): Promise<ModernTaskGetResult> {
     const descriptor = decodeTaskId(params.taskId);
-    const observation = await this.observe(descriptor);
+    const observation = await this.observe(descriptor, this.resolveTraceId(traceId));
     const base = toTaskBase(params.taskId, observation, this.currentPollIntervalMs());
     if (observation.status !== 'completed') return { resultType: 'complete', ...base };
     return {
@@ -113,18 +118,19 @@ export class ModernTasksProtocol {
     };
   }
 
-  public async updateTask(params: { readonly taskId: string; readonly inputResponses: Record<string, unknown> }): Promise<ModernTaskCompleteResult> {
+  public async updateTask(params: { readonly taskId: string; readonly inputResponses: Record<string, unknown> }, traceId?: string): Promise<ModernTaskCompleteResult> {
     // unified-mpc-managed shell/process tasks never enter input_required today. We
     // still validate task ownership/existence and intentionally ignore unknown
     // response keys, matching the extension's forward-compatible update rule.
     void params.inputResponses;
-    await this.getTask({ taskId: params.taskId });
+    await this.getTask({ taskId: params.taskId }, traceId);
     return { resultType: 'complete' };
   }
 
-  public async cancelTask(params: { readonly taskId: string }): Promise<ModernTaskCompleteResult> {
+  public async cancelTask(params: { readonly taskId: string }, traceId?: string): Promise<ModernTaskCompleteResult> {
     const descriptor = decodeTaskId(params.taskId);
-    const current = await this.observe(descriptor);
+    const resolvedTraceId = this.resolveTraceId(traceId);
+    const current = await this.observe(descriptor, resolvedTraceId);
     if (current.status === 'completed' || current.status === 'cancelled' || current.status === 'failed') {
       return { resultType: 'complete' };
     }
@@ -147,14 +153,14 @@ export class ModernTasksProtocol {
     if (descriptor.provider === 'shell') {
       const capabilities = this.services.capabilities;
       if (capabilities === undefined) throw internalError('Capability service is unavailable');
-      const cancelled = await capabilities.execute('shell', withCapabilityOwnerMetadata({
+      const cancelled = await capabilities.execute('shell', withCapabilityTraceId(withCapabilityOwnerMetadata({
         operation: 'cancel',
         task_id: descriptor.backingId,
         include_stdout: true,
         include_stderr: true,
         userConfirmed: true,
         ...(descriptor.workspaceId === undefined ? {} : { workspaceId: descriptor.workspaceId }),
-      }, this.actor));
+      }, this.actor), resolvedTraceId));
       if (!cancelled.ok) throw providerError(cancelled.error);
       return { resultType: 'complete' };
     }
@@ -211,10 +217,14 @@ export class ModernTasksProtocol {
     return undefined;
   }
 
-  private async observe(descriptor: ModernTaskDescriptor): Promise<ProviderObservation> {
+  private async observe(descriptor: ModernTaskDescriptor, traceId?: string): Promise<ProviderObservation> {
     if (descriptor.provider === 'goal') return this.observeGoal(descriptor);
-    if (descriptor.provider === 'shell') return this.observeShell(descriptor);
+    if (descriptor.provider === 'shell') return this.observeShell(descriptor, traceId);
     return this.observeProcess(descriptor);
+  }
+
+  private resolveTraceId(traceId?: string): string | undefined {
+    return isTraceId(traceId) ? traceId : this.traceId;
   }
 
   private async observeGoal(descriptor: ModernTaskDescriptor): Promise<ProviderObservation> {
@@ -292,16 +302,16 @@ export class ModernTasksProtocol {
     };
   }
 
-  private async observeShell(descriptor: ModernTaskDescriptor): Promise<ProviderObservation> {
+  private async observeShell(descriptor: ModernTaskDescriptor, traceId?: string): Promise<ProviderObservation> {
     const capabilities = this.services.capabilities;
     if (capabilities === undefined) throw internalError('Capability service is unavailable');
-    const result = await capabilities.execute('shell', withCapabilityOwnerMetadata({
+    const result = await capabilities.execute('shell', withCapabilityTraceId(withCapabilityOwnerMetadata({
       operation: 'status',
       task_id: descriptor.backingId,
       include_stdout: true,
       include_stderr: true,
       ...(descriptor.workspaceId === undefined ? {} : { workspaceId: descriptor.workspaceId }),
-    }, this.actor));
+    }, this.actor), traceId));
     if (!result.ok) throw providerError(result.error);
     const value = asRecord(result.value);
     if (value === undefined) throw internalError('Shell task returned an invalid status payload');

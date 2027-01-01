@@ -9,6 +9,7 @@ import {
   type JSONRPCResponse,
   type Transport,
 } from '@modelcontextprotocol/client';
+import { CAPABILITY_TRACE_ID_METADATA_KEY } from '@unified-mpc/capabilities';
 import { ok } from '@unified-mpc/domain';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { startMcpHttp, type McpHttpServerHandle } from './http.js';
@@ -18,6 +19,8 @@ const MODERN_PROTOCOL_VERSION = '2026-07-28';
 const MODERN_TASK_ID = 'modern-http-shell-task';
 const startedAt = '2026-09-07T05:00:00.000Z';
 const deadlineAt = '2026-09-07T05:10:00.000Z';
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const TRACEPARENT = `00-${TRACE_ID}-00f067aa0ba902b7-01`;
 
 type FakeTaskState = 'running' | 'cancelled';
 
@@ -66,21 +69,26 @@ function resultRecord(response: JSONRPCResponse): Record<string, unknown> {
   return response.result as Record<string, unknown>;
 }
 
-function rawRequest(id: string, method: string, params: Record<string, unknown>): JSONRPCRequest {
+function rawRequest(id: string, method: string, params: Record<string, unknown>, traceparent?: string): JSONRPCRequest {
   return {
     jsonrpc: '2.0',
     id,
     method,
-    params: { ...params, _meta: modernMeta() },
+    params: {
+      ...params,
+      _meta: { ...modernMeta(), ...(traceparent === undefined ? {} : { traceparent }) },
+    },
   };
 }
 
 describe('modern MCP Tasks extension over localhost HTTP', () => {
   let handle: McpHttpServerHandle;
   let taskState: FakeTaskState;
+  let requests: Array<{ operation?: string; task_id?: string; metadata?: Record<string, unknown> }>;
 
   beforeEach(async () => {
     taskState = 'running';
+    requests = [];
     const snapshot = (): Record<string, unknown> => ({
       task_id: MODERN_TASK_ID,
       state: taskState,
@@ -95,7 +103,8 @@ describe('modern MCP Tasks extension over localhost HTTP', () => {
       port: 0,
       services: {
         capabilities: {
-          async execute(tool: string, request: { operation?: string; task_id?: string }) {
+          async execute(tool: string, request: { operation?: string; task_id?: string; metadata?: Record<string, unknown> }) {
+            requests.push(request);
             if (tool !== 'shell') return { ok: false, error: { code: 'INVALID_INPUT', message: 'unsupported tool' } } as const;
             if (request.operation === 'run') {
               taskState = 'running';
@@ -125,7 +134,9 @@ describe('modern MCP Tasks extension over localhost HTTP', () => {
         capabilities: { extensions: { [MODERN_TASKS_EXTENSION_ID]: {} } },
       },
     );
-    const transport = new StreamableHTTPClientTransport(handle.endpoint);
+    const transport = new StreamableHTTPClientTransport(handle.endpoint, {
+      requestInit: { headers: { traceparent: TRACEPARENT } },
+    });
 
     try {
       await client.connect(transport);
@@ -154,6 +165,40 @@ describe('modern MCP Tasks extension over localhost HTTP', () => {
 
       const afterCancel = resultRecord(await sendRawRequest(transport, rawRequest('modern-get-cancelled', 'tasks/get', { taskId })));
       expect(afterCancel).toMatchObject({ resultType: 'complete', taskId, status: 'cancelled' });
+      expect(requests.length).toBeGreaterThan(0);
+      expect(requests.every((request) => request.metadata?.[CAPABILITY_TRACE_ID_METADATA_KEY] === TRACE_ID)).toBe(true);
+    } finally {
+      await client.close();
+    }
+  }, 30_000);
+
+  it('forwards a per-request _meta traceparent when the modern protocol has no default trace id', async () => {
+    const client = new Client(
+      { name: 'unified-mpc-modern-tasks-meta-trace-client', version: '0.1.0' },
+      {
+        versionNegotiation: { mode: { pin: MODERN_PROTOCOL_VERSION } },
+        capabilities: { extensions: { [MODERN_TASKS_EXTENSION_ID]: {} } },
+      },
+    );
+    const transport = new StreamableHTTPClientTransport(handle.endpoint);
+
+    try {
+      await client.connect(transport);
+      const created = resultRecord(await sendRawRequest(transport, rawRequest('meta-create', 'tools/call', {
+        name: 'shell',
+        arguments: { operation: 'run', executable: 'fake-shell-command', arguments: [] },
+      }, TRACEPARENT)));
+      expect(created.resultType).toBe('task');
+      const taskId = String(created.taskId);
+
+      const got = resultRecord(await sendRawRequest(transport, rawRequest('meta-get', 'tasks/get', { taskId }, TRACEPARENT)));
+      expect(got).toMatchObject({ resultType: 'complete', taskId, status: 'working' });
+      expect(requests.length).toBeGreaterThan(0);
+      expect(requests.every((request) => request.metadata?.[CAPABILITY_TRACE_ID_METADATA_KEY] === TRACE_ID)).toBe(true);
+
+      const beforeMalformed = requests.length;
+      await sendRawRequest(transport, rawRequest('meta-malformed', 'tasks/get', { taskId }, '00-not-a-traceparent'));
+      expect(requests.slice(beforeMalformed).every((request) => request.metadata?.[CAPABILITY_TRACE_ID_METADATA_KEY] === undefined)).toBe(true);
     } finally {
       await client.close();
     }

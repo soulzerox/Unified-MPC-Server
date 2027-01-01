@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { appError, err, ok } from '@unified-mpc/domain';
-import { CAPABILITY_TASK_OWNER_METADATA_KEY } from '@unified-mpc/capabilities';
+import { CAPABILITY_TASK_OWNER_METADATA_KEY, CAPABILITY_TRACE_ID_METADATA_KEY } from '@unified-mpc/capabilities';
 import { TasksProtocol } from './tasks-protocol.js';
 import type { McpApplicationServices } from './tool-registry.js';
 
@@ -185,5 +185,37 @@ describe('TasksProtocol', () => {
     const protocol = new TasksProtocol(services, { actor: { clientId: 'client-1', clientName: 'test', sessionId: 'session-a' } });
     await protocol.listTasks({});
     expect(requests[0]).toMatchObject({ metadata: { [CAPABILITY_TASK_OWNER_METADATA_KEY]: { clientId: 'client-1', sessionId: 'session-a' } } });
+  });
+
+  it('forwards a valid caller trace id into shell capability metadata and drops malformed ids', async () => {
+    const traceId = '0123456789abcdef0123456789abcdef';
+    const calls: Array<{ operation?: string; task_id?: string; metadata?: Record<string, unknown> }> = [];
+    const completed = { task_id: 'task-done', state: 'completed', exit_code: 0, stdout: 'ok', started_at: '2026-08-22T01:00:00.000Z', finished_at: '2026-08-22T01:01:00.000Z' };
+    const services = {
+      capabilities: {
+        async execute(_tool: string, request: { operation?: string; task_id?: string; metadata?: Record<string, unknown> }) {
+          calls.push(request);
+          if (request.operation === 'list') return ok({ tasks: [runningDurable, completed] });
+          const task = request.task_id === 'task-done' ? completed : request.task_id === 'task-running' ? runningDurable : undefined;
+          if (task === undefined) return err(appError('PROCESS_NOT_FOUND', 'Task was not found'));
+          return ok(request.operation === 'cancel' ? { ...task, state: 'cancelled', finished_at: '2026-08-22T02:30:00.000Z' } : task);
+        },
+      },
+    } as unknown as McpApplicationServices;
+    const protocol = new TasksProtocol(services, {
+      actor: { clientId: 'client-1', clientName: 'test', sessionId: 'session-a' },
+      maxResultWaitMs: 60,
+      pollTickMs: 20,
+    });
+
+    await protocol.listTasks({}, traceId);
+    await protocol.getTask({ taskId: 'task-running' }, traceId);
+    await protocol.taskResult({ taskId: 'task-done' }, traceId);
+    await protocol.cancelTask({ taskId: 'task-running' }, traceId);
+    expect(calls.length).toBeGreaterThanOrEqual(4);
+    expect(calls.every((call) => call.metadata?.[CAPABILITY_TRACE_ID_METADATA_KEY] === traceId)).toBe(true);
+
+    await protocol.listTasks({}, 'malformed-trace');
+    expect(calls.at(-1)?.metadata?.[CAPABILITY_TRACE_ID_METADATA_KEY]).toBeUndefined();
   });
 });

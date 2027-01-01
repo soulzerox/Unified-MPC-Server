@@ -12,6 +12,7 @@ import {
   type Result,
 } from '@unified-mpc/domain';
 import type { FileActor } from '@unified-mpc/application';
+import { withCapabilityTraceId } from '@unified-mpc/capabilities';
 import { hostPathApi, isAbsoluteHostPath, isHostPathWithin, resolveHostPath } from '@unified-mpc/workspace';
 import { withReplacementRecoveryDetails } from './replacement-recovery.js';
 import type { McpApplicationServices } from './tools/tool-types.js';
@@ -111,7 +112,7 @@ export class DocumentRuntimeService {
     });
   }
 
-  public async inspectWorkbook(input: Record<string, unknown>, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
+  public async inspectWorkbook(input: Record<string, unknown>, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<unknown>> {
     const file = readString(input.file_path ?? input.path ?? input.file);
     const workspaceId = readString(input.workspaceId);
     if (file === undefined || workspaceId === undefined) return err(appError('INVALID_INPUT', 'inspect_workbook requires workspaceId and file_path'));
@@ -122,11 +123,11 @@ export class DocumentRuntimeService {
     const target = await this.boundedFile(workspaceId, file, authorization);
     if (!target.ok) return target;
 
-    const sheetsResult = await capabilities.execute('office', { app: 'excel', action: 'sheets', file_path: target.value }, undefined, authorization);
+    const sheetsResult = await capabilities.execute('office', withCapabilityTraceId({ app: 'excel', action: 'sheets', file_path: target.value }, traceId), undefined, authorization);
     if (!sheetsResult.ok) return sheetsResult;
     const sheets = (sheetsResult.value as { sheets?: unknown }).sheets;
     if (!Array.isArray(sheets)) return err(appError('INTERNAL_ERROR', 'Workbook sheet listing returned an unexpected shape', true));
-    const sample = await capabilities.execute('office', { app: 'excel', action: 'read', file_path: target.value, range: 'A1:C8' }, undefined, authorization);
+    const sample = await capabilities.execute('office', withCapabilityTraceId({ app: 'excel', action: 'read', file_path: target.value, range: 'A1:C8' }, traceId), undefined, authorization);
     const sampleValues = sample.ok && typeof (sample.value as { values?: unknown }).values !== 'undefined'
       ? (sample.value as { values: unknown }).values
       : undefined;
@@ -140,8 +141,8 @@ export class DocumentRuntimeService {
     });
   }
 
-  public async renderWorkbookPreview(input: Record<string, unknown>, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
-    const inspected = await this.inspectWorkbook(input, authorization);
+  public async renderWorkbookPreview(input: Record<string, unknown>, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<unknown>> {
+    const inspected = await this.inspectWorkbook(input, authorization, traceId);
     if (!inspected.ok) return inspected;
     const value = inspected.value as { status?: unknown; available?: unknown; workspaceId?: unknown; file?: unknown; sheets?: unknown; sampleRange?: unknown; sample?: unknown; requirements?: unknown; reason?: unknown };
     if (value.available === false) return inspected;
@@ -153,7 +154,7 @@ export class DocumentRuntimeService {
     });
   }
 
-  public async compareWorkbookLayout(input: Record<string, unknown>, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
+  public async compareWorkbookLayout(input: Record<string, unknown>, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<unknown>> {
     const workspaceId = readString(input.workspaceId);
     const baseline = readString(input.baseline_path ?? input.baseline ?? input.left_path ?? input.left);
     const actual = readString(input.actual_path ?? input.actual ?? input.right_path ?? input.right);
@@ -161,8 +162,8 @@ export class DocumentRuntimeService {
       return err(appError('INVALID_INPUT', 'compare_workbook_layout requires workspaceId plus baseline_path/actual_path'));
     }
     const [left, right] = await Promise.all([
-      this.inspectWorkbook({ workspaceId, file_path: baseline }, authorization),
-      this.inspectWorkbook({ workspaceId, file_path: actual }, authorization),
+      this.inspectWorkbook({ workspaceId, file_path: baseline }, authorization, traceId),
+      this.inspectWorkbook({ workspaceId, file_path: actual }, authorization, traceId),
     ]);
     if (!left.ok) return left;
     if (!right.ok) return right;
@@ -214,7 +215,7 @@ export class DocumentRuntimeService {
     });
   }
 
-  public async docxMerge(input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<unknown>> {
+  public async docxMerge(input: Record<string, unknown>, signal?: AbortSignal, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<unknown>> {
     const workspaceId = readString(input.workspaceId);
     const primary = readString(input.file_path ?? input.primary);
     const target = readString(input.target_path ?? input.target);
@@ -253,14 +254,14 @@ export class DocumentRuntimeService {
       ...(input.userConfirmed === true ? { userConfirmed: true } : {}),
     }, signal, authorization);
     if (!prepared.ok) return prepared;
-    const merged = await capabilities.execute('office', {
+    const merged = await capabilities.execute('office', withCapabilityTraceId({
       app: 'word',
       action: 'merge',
       file_path: prepared.value.sourcePaths[0],
       merge_paths: prepared.value.sourcePaths.slice(1),
       target_path: prepared.value.targetPath,
       ...(input.userConfirmed === true ? { userConfirmed: true } : {}),
-    }, signal, authorization);
+    }, traceId), signal, authorization);
     if (!merged.ok) return withReplacementRecoveryDetails(merged, prepared.value.replacementBackup);
     return ok({
       ...plan,

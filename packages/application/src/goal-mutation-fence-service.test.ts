@@ -237,6 +237,34 @@ describe('GoalMutationFenceService', () => {
     expect(refreshGoalWorkspaceTruth).toHaveBeenCalledWith('goal-1');
   });
 
+  it('forwards the bounded trace id through admission validation, runtime events, mutation receipt, and truth refresh', async (): Promise<void> => {
+    const traceId = '4'.repeat(32);
+    const validateAdmission = vi.fn(async () => ({ ok: true as const, value: undefined }));
+    const recordSuccessfulMutation = vi.fn(async (_binding: unknown) => undefined);
+    const ensureGoalSnapshot = vi.fn(async (_goalId: string, _traceId?: string): Promise<GoalRuntimeSnapshotRecord> => runtimeSnapshot());
+    const publishGoalRuntimeEvent = vi.fn(async (): Promise<GoalRuntimeSnapshotRecord> => runtimeSnapshot({ runtimeState: 'running' }));
+    const refreshGoalWorkspaceTruth = vi.fn(async (_goalId: string, _traceId?: string): Promise<GoalRuntimeSnapshotRecord> =>
+      runtimeSnapshot({ workspaceState: 'dirty' }));
+    const service = new GoalMutationFenceService(repository(), {
+      validateAdmission,
+      recordSuccessfulMutation,
+      runtimeEvents: { ensureGoalSnapshot, publishGoalRuntimeEvent, refreshGoalWorkspaceTruth },
+    });
+
+    await expect(service.begin(actor, 'workspace-1', 'call-trace', {
+      goalId: 'goal-1', leaseToken: 'private-token', leaseGeneration: 3, admissionGeneration: 2,
+    }, traceId)).resolves.toMatchObject({ ok: true });
+    await service.end('call-trace', true);
+
+    expect(validateAdmission).toHaveBeenCalledWith('workspace-1', 'goal-1', 3, 2, traceId);
+    expect(ensureGoalSnapshot).toHaveBeenCalledWith('goal-1', traceId);
+    expect(recordSuccessfulMutation).toHaveBeenCalledWith({
+      callId: 'call-trace', workspaceId: 'workspace-1', goalId: 'goal-1',
+      leaseGeneration: 3, admissionGeneration: 2, traceId,
+    });
+    expect(refreshGoalWorkspaceTruth).toHaveBeenCalledWith('goal-1', traceId);
+  });
+
   it('keeps fence completion successful when workspace observation fails', async (): Promise<void> => {
     const runtimeEvents: GoalRuntimeEventPublisher = {
       ensureGoalSnapshot: vi.fn(async (): Promise<GoalRuntimeSnapshotRecord> => runtimeSnapshot()),

@@ -81,7 +81,7 @@ export interface ProjectSnapshotPort {
 }
 
 export interface WorkspaceAdmissionProjectionPort {
-  readWorkspaceAdmissionProjection(workspaceId: string): Promise<WorkspaceAdmissionProjection | undefined>;
+  readWorkspaceAdmissionProjection(workspaceId: string, traceId?: string): Promise<WorkspaceAdmissionProjection | undefined>;
 }
 
 export interface GoalRunWorkspacePort {
@@ -103,6 +103,8 @@ export interface GoalRunWorkspacePort {
     readonly goalId: string;
     readonly leaseGeneration: number;
     readonly leaseExpiresAt: string;
+    /** Bounded W3C trace id forwarded to runtime admission Git probes (#136). */
+    readonly traceId?: string;
   }): Promise<Result<{ readonly admissionGeneration: number }>>;
   /** Retry a failed post-acquisition admission without rotating the durable lease. */
   recoverRunWorkspace(actor: FileActor, request: {
@@ -110,6 +112,8 @@ export interface GoalRunWorkspacePort {
     readonly goalId: string;
     readonly leaseToken: string;
     readonly leaseGeneration: number;
+    /** Bounded W3C trace id forwarded to recovery Git probes (#136). */
+    readonly traceId?: string;
     readonly stagedRecovery?: {
       readonly expectedAdmissionGeneration: number;
       readonly expectedWorkspaceHead: string;
@@ -584,6 +588,12 @@ export function traceMetadataForContext(trace: McpToolExecutionContext['traceCon
   return trace.traceId !== undefined && isTraceId(trace.traceId)
     ? { traceparent: formatTraceparent(trace.traceId, createTraceSpanId()) }
     : undefined;
+}
+
+/** Extract only the validated trace id from an invocation context (#136). */
+export function traceIdForContext(executionContext?: McpToolExecutionContext): string | undefined {
+  const trace = traceMetadataForContext(executionContext?.traceContext);
+  return trace === undefined ? undefined : parseTraceparent(trace.traceparent)?.traceId;
 }
 
 export interface McpToolDefinition {

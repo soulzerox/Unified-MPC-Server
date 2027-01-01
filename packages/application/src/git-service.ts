@@ -190,11 +190,12 @@ export class GitService {
     workspaceId: string,
     options: GitWorkspaceSnapshotOptions = {},
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<GitWorkspaceSnapshot>> {
     void actor;
     const workspace = await this.getWorkspace(workspaceId);
     if (!workspace.ok) return workspace;
-    return this.adapter.observeWorkspace(workspace.value.realRootPath, options, signal);
+    return this.adapter.observeWorkspace(workspace.value.realRootPath, options, signal, traceId);
   }
 
   public async refreshAdmissionRef(
@@ -203,6 +204,7 @@ export class GitService {
     remote: string,
     sourceRef: string,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<RefreshedAdmissionRef>> {
     void actor;
     const workspace = await this.getWorkspace(workspaceId);
@@ -210,7 +212,7 @@ export class GitService {
     const workspaceKey = createHash('sha256').update(workspaceId).digest('hex');
     const refKey = createHash('sha256').update(sourceRef).digest('hex');
     const ref = `refs/unified-mpc/admission/workspaces/${workspaceKey}/${refKey}`;
-    const refreshed = await this.adapter.refreshRemoteRef(workspace.value.realRootPath, remote, sourceRef, ref, signal);
+    const refreshed = await this.adapter.refreshRemoteRef(workspace.value.realRootPath, remote, sourceRef, ref, signal, traceId);
     return refreshed.ok ? ok({ ref, sha: refreshed.value }) : refreshed;
   }
 
@@ -220,11 +222,12 @@ export class GitService {
     remote: string,
     branchName: string,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<string | null>> {
     void actor;
     const workspace = await this.getWorkspace(workspaceId);
     if (!workspace.ok) return workspace;
-    return this.adapter.remoteBranchSha(workspace.value.realRootPath, remote, branchName, signal);
+    return this.adapter.remoteBranchSha(workspace.value.realRootPath, remote, branchName, signal, traceId);
   }
 
   public async publishPreflight(
@@ -790,11 +793,12 @@ export class GitService {
     ancestorSha: string,
     descendantSha: string,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<boolean>> {
     void actor;
     const workspace = await this.getWorkspace(workspaceId);
     if (!workspace.ok) return workspace;
-    return this.adapter.isAncestor(workspace.value.realRootPath, ancestorSha, descendantSha, signal);
+    return this.adapter.isAncestor(workspace.value.realRootPath, ancestorSha, descendantSha, signal, traceId);
   }
 
   public async createRecoveryRef(
@@ -803,11 +807,12 @@ export class GitService {
     recoveryRef: string,
     expectedHead: string,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<void>> {
     void actor;
     const workspace = await this.getWorkspace(workspaceId);
     if (!workspace.ok) return workspace;
-    return this.adapter.createRecoveryRef(workspace.value.realRootPath, recoveryRef, expectedHead, signal);
+    return this.adapter.createRecoveryRef(workspace.value.realRootPath, recoveryRef, expectedHead, signal, traceId);
   }
 
   public async guardedRebase(
@@ -815,11 +820,12 @@ export class GitService {
     workspaceId: string,
     request: GitGuardedRebaseRequest,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<GitGuardedRebaseResult>> {
     void actor;
     const workspace = await this.getWorkspace(workspaceId);
     if (!workspace.ok) return workspace;
-    return this.adapter.guardedRebase(workspace.value.realRootPath, request, signal);
+    return this.adapter.guardedRebase(workspace.value.realRootPath, request, signal, traceId);
   }
 
   public async diff(

@@ -9,8 +9,8 @@ import {
   type GoalCanonicalAdmissionOutcome,
   type ListGoalsResult,
 } from '@unified-mpc/application';
-import { ok, parseTraceparent } from '@unified-mpc/domain';
-import { defineTool, missingService, traceMetadataForContext, type McpToolContext, type McpToolDefinition, type McpToolExecutionContext } from './tool-types.js';
+import { ok } from '@unified-mpc/domain';
+import { defineTool, missingService, traceIdForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 
 const goalKey = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
 const goalId = z.string().min(1).max(128);
@@ -152,11 +152,6 @@ const reconcileGoalWorktreesSchema = z.object({
 
 export const GOAL_TOOL_NAMES = ['run_goal', 'get_goal', 'checkpoint_goal', 'finish_goal', 'cancel_goal', 'reconcile_goals', 'reconcile_goal_worktrees', 'list_goals'] as const;
 
-function traceIdForContext(executionContext?: McpToolExecutionContext): string | undefined {
-  const trace = traceMetadataForContext(executionContext?.traceContext);
-  return trace === undefined ? undefined : parseTraceparent(trace.traceparent)?.traceId;
-}
-
 export function goalTools(context: McpToolContext): McpToolDefinition[] {
   return [
     defineTool({
@@ -204,6 +199,7 @@ export function goalTools(context: McpToolContext): McpToolDefinition[] {
             goalId: result.value.goalId,
             leaseGeneration: result.value.leaseGeneration,
             leaseExpiresAt: result.value.leaseExpiresAt,
+            ...(traceId === undefined ? {} : { traceId }),
           });
           if (!admitted.ok) {
             // Acquisition already rotated the durable lease. Never erase its token
@@ -294,14 +290,16 @@ export function goalTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: retryGoalAdmissionSchema,
-      handler: async (input) => {
+      handler: async (input, _signal, _authorization, _budget, executionContext) => {
         const workspace = context.services.goalRunWorkspace;
         if (workspace === undefined) return missingService();
+        const traceId = traceIdForContext(executionContext);
         const recovered = await workspace.recoverRunWorkspace(context.actor, {
           workspaceId: input.workspaceId,
           goalId: input.goalId,
           leaseToken: input.leaseToken,
           leaseGeneration: input.leaseGeneration,
+          ...(traceId === undefined ? {} : { traceId }),
           ...(input.stagedRecovery === undefined ? {} : { stagedRecovery: input.stagedRecovery }),
           ...(input.unstagedRecovery === undefined ? {} : { unstagedRecovery: input.unstagedRecovery }),
         });

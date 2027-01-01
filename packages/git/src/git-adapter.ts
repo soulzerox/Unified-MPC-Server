@@ -254,8 +254,9 @@ export class GitAdapter {
     cwd: string,
     options: GitWorkspaceSnapshotOptions = {},
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<GitWorkspaceSnapshot>> {
-    const rootResult = await this.runner.run(['rev-parse', '--show-toplevel'], cwd, this.signalOptions(signal));
+    const rootResult = await this.runner.run(['rev-parse', '--show-toplevel'], cwd, this.signalOptions(signal, traceId));
     const rootError = this.mapError(rootResult);
     if (rootError !== null) return rootError;
     let workspaceRoot: string;
@@ -265,7 +266,7 @@ export class GitAdapter {
       return err(appError('GIT_NOT_REPOSITORY', 'Git worktree root could not be resolved'));
     }
 
-    const commonResult = await this.runner.run(['rev-parse', '--git-common-dir'], cwd, this.signalOptions(signal));
+    const commonResult = await this.runner.run(['rev-parse', '--git-common-dir'], cwd, this.signalOptions(signal, traceId));
     const commonError = this.mapError(commonResult);
     if (commonError !== null) return commonError;
     let commonDirectory: string;
@@ -289,19 +290,19 @@ export class GitAdapter {
       return err(appError('CONFLICT', 'Git common directory filesystem identity is unavailable'));
     }
 
-    const headResult = await this.runner.run(['rev-parse', '--verify', 'HEAD^{commit}'], cwd, this.signalOptions(signal));
+    const headResult = await this.runner.run(['rev-parse', '--verify', 'HEAD^{commit}'], cwd, this.signalOptions(signal, traceId));
     const headError = this.mapError(headResult);
     if (headError !== null) return headError;
     const head = headResult.stdout.trim().toLowerCase();
     if (!isCommitSha(head)) return err(appError('INTERNAL_ERROR', 'Git HEAD did not resolve to a commit', true));
 
-    const branchResult = await this.runner.run(['branch', '--show-current'], cwd, this.signalOptions(signal));
+    const branchResult = await this.runner.run(['branch', '--show-current'], cwd, this.signalOptions(signal, traceId));
     const branchError = this.mapError(branchResult);
     if (branchError !== null) return branchError;
     const branch = branchResult.stdout.trim() || null;
 
     const statusResult = await this.runner.run(
-      ['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd, this.signalOptions(signal),
+      ['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd, this.signalOptions(signal, traceId),
     );
     const statusError = this.mapError(statusResult);
     if (statusError !== null) return statusError;
@@ -324,12 +325,12 @@ export class GitAdapter {
       `:(exclude,glob)**/${segment}/**`,
     ]);
     const stagedResult = await this.runner.run(
-      ['diff', '--cached', '--binary', '--no-ext-diff', '--', '.', ...diffPathspecs], cwd, this.signalOptions(signal),
+      ['diff', '--cached', '--binary', '--no-ext-diff', '--', '.', ...diffPathspecs], cwd, this.signalOptions(signal, traceId),
     );
     const stagedError = this.mapError(stagedResult);
     if (stagedError !== null) return stagedError;
     const unstagedResult = await this.runner.run(
-      ['diff', '--binary', '--no-ext-diff', '--', '.', ...diffPathspecs], cwd, this.signalOptions(signal),
+      ['diff', '--binary', '--no-ext-diff', '--', '.', ...diffPathspecs], cwd, this.signalOptions(signal, traceId),
     );
     const unstagedError = this.mapError(unstagedResult);
     if (unstagedError !== null) return unstagedError;
@@ -380,21 +381,21 @@ export class GitAdapter {
     }
 
     const baseRef = options.resolvedBaseRef ?? options.baseRef;
-    const base = baseRef === undefined ? undefined : await this.resolveAdmissionRef(cwd, baseRef, signal);
+    const base = baseRef === undefined ? undefined : await this.resolveAdmissionRef(cwd, baseRef, signal, traceId);
     if (base !== undefined && !base.ok) return base;
-    const mergeBase = base === undefined ? undefined : await this.runner.run(['merge-base', head, baseRef!], cwd, this.signalOptions(signal));
+    const mergeBase = base === undefined ? undefined : await this.runner.run(['merge-base', head, baseRef!], cwd, this.signalOptions(signal, traceId));
     if (mergeBase !== undefined) {
       const mergeError = this.mapError(mergeBase);
       if (mergeError !== null) return mergeError;
     }
     const remoteGoalRef = options.resolvedRemoteGoalRef ?? options.remoteGoalRef;
-    const remoteGoal = remoteGoalRef === undefined ? undefined : await this.resolveAdmissionRef(cwd, remoteGoalRef, signal);
+    const remoteGoal = remoteGoalRef === undefined ? undefined : await this.resolveAdmissionRef(cwd, remoteGoalRef, signal, traceId);
     if (remoteGoal !== undefined && !remoteGoal.ok) return remoteGoal;
 
-    const currentHead = await this.runner.run(['rev-parse', '--verify', 'HEAD^{commit}'], cwd, this.signalOptions(signal));
-    const currentBranch = await this.runner.run(['branch', '--show-current'], cwd, this.signalOptions(signal));
+    const currentHead = await this.runner.run(['rev-parse', '--verify', 'HEAD^{commit}'], cwd, this.signalOptions(signal, traceId));
+    const currentBranch = await this.runner.run(['branch', '--show-current'], cwd, this.signalOptions(signal, traceId));
     const currentStatus = await this.runner.run(
-      ['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd, this.signalOptions(signal),
+      ['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd, this.signalOptions(signal, traceId),
     );
     const currentHeadError = this.mapError(currentHead);
     if (currentHeadError !== null) return currentHeadError;
@@ -406,9 +407,9 @@ export class GitAdapter {
       return err(appError('CONFLICT', 'Git workspace changed during admission scan'));
     }
     const currentEntries = parsePorcelainStatus(currentStatus.stdout).filter((entry) => !isExcludedPath(entry.path, excluded));
-    const currentBase = baseRef === undefined ? undefined : await this.resolveAdmissionRef(cwd, baseRef, signal);
+    const currentBase = baseRef === undefined ? undefined : await this.resolveAdmissionRef(cwd, baseRef, signal, traceId);
     if (currentBase !== undefined && !currentBase.ok) return currentBase;
-    const currentRemoteGoal = remoteGoalRef === undefined ? undefined : await this.resolveAdmissionRef(cwd, remoteGoalRef, signal);
+    const currentRemoteGoal = remoteGoalRef === undefined ? undefined : await this.resolveAdmissionRef(cwd, remoteGoalRef, signal, traceId);
     if (currentRemoteGoal !== undefined && !currentRemoteGoal.ok) return currentRemoteGoal;
     if (currentHead.stdout.trim().toLowerCase() !== head
       || (currentBranch.stdout.trim() || null) !== branch
@@ -440,7 +441,7 @@ export class GitAdapter {
     });
   }
 
-  private async resolveAdmissionRef(cwd: string, ref: string, signal?: AbortSignal): Promise<Result<string>> {
+  private async resolveAdmissionRef(cwd: string, ref: string, signal?: AbortSignal, traceId?: string): Promise<Result<string>> {
     // Goal Workspaces forked from an existing feature branch pin their exact
     // committed SHA instead of a moving named ref. Accept only a full commit
     // object ID (never a rev expression or abbreviated SHA), then verify that
@@ -450,7 +451,7 @@ export class GitAdapter {
       || ref.includes('..') || ref.includes('//') || ref.endsWith('/'))) {
       return err(appError('INVALID_INPUT', 'Git admission ref is invalid'));
     }
-    const result = await this.runner.run(['rev-parse', '--verify', `${ref}^{commit}`], cwd, this.signalOptions(signal));
+    const result = await this.runner.run(['rev-parse', '--verify', `${ref}^{commit}`], cwd, this.signalOptions(signal, traceId));
     const error = this.mapError(result);
     if (error !== null) return error;
     const sha = result.stdout.trim().toLowerCase();
@@ -463,6 +464,7 @@ export class GitAdapter {
     sourceRef: string,
     destinationRef: string,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<string>> {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(remote)
       || !sourceRef.startsWith('refs/heads/')
@@ -473,19 +475,19 @@ export class GitAdapter {
       return err(appError('INVALID_INPUT', 'Git admission ref is invalid'));
     }
     for (const ref of [sourceRef, destinationRef]) {
-      const validRef = await this.runner.run(['check-ref-format', ref], cwd, this.signalOptions(signal));
+      const validRef = await this.runner.run(['check-ref-format', ref], cwd, this.signalOptions(signal, traceId));
       if (validRef.exitCode !== 0) return err(appError('INVALID_INPUT', 'Git admission ref is invalid'));
     }
 
     const fetch = await this.runner.run(
       ['fetch', '--no-tags', '--no-write-fetch-head', remote, `+${sourceRef}:${destinationRef}`],
       cwd,
-      this.signalOptions(signal),
+      this.signalOptions(signal, traceId),
     );
     const fetchError = this.mapError(fetch);
     if (fetchError !== null) return fetchError;
 
-    const resolved = await this.runner.run(['rev-parse', '--verify', `${destinationRef}^{commit}`], cwd, this.signalOptions(signal));
+    const resolved = await this.runner.run(['rev-parse', '--verify', `${destinationRef}^{commit}`], cwd, this.signalOptions(signal, traceId));
     const resolveError = this.mapError(resolved);
     if (resolveError !== null) return resolveError;
     const sha = resolved.stdout.trim();
@@ -616,6 +618,7 @@ export class GitAdapter {
     ancestorSha: string,
     descendantSha: string,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<boolean>> {
     if (!isCommitSha(ancestorSha) || !isCommitSha(descendantSha)) {
       return err(appError('INVALID_INPUT', 'Git ancestry requires exact commit SHAs'));
@@ -623,7 +626,7 @@ export class GitAdapter {
     const result = await this.runner.run(
       ['merge-base', '--is-ancestor', ancestorSha.toLowerCase(), descendantSha.toLowerCase()],
       cwd,
-      this.signalOptions(signal),
+      this.signalOptions(signal, traceId),
     );
     if (result.exitCode === 0) return ok(true);
     if (result.exitCode === 1) return ok(false);
@@ -636,14 +639,15 @@ export class GitAdapter {
     recoveryRef: string,
     expectedHead: string,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<void>> {
     if (!/^refs\/unified-mpc\/recovery\/rebase\/[A-Za-z0-9._-]{1,128}$/.test(recoveryRef)
       || !isCommitSha(expectedHead)) {
       return err(appError('INVALID_INPUT', 'Git rebase recovery reference is invalid'));
     }
-    const validRef = await this.runner.run(['check-ref-format', recoveryRef], cwd, this.signalOptions(signal));
+    const validRef = await this.runner.run(['check-ref-format', recoveryRef], cwd, this.signalOptions(signal, traceId));
     if (validRef.exitCode !== 0) return err(appError('INVALID_INPUT', 'Git rebase recovery reference is invalid'));
-    const head = await this.runner.run(['rev-parse', '--verify', 'HEAD^{commit}'], cwd, this.signalOptions(signal));
+    const head = await this.runner.run(['rev-parse', '--verify', 'HEAD^{commit}'], cwd, this.signalOptions(signal, traceId));
     const headError = this.mapError(head);
     if (headError !== null) return headError;
     if (head.stdout.trim().toLowerCase() !== expectedHead.toLowerCase()) {
@@ -652,7 +656,7 @@ export class GitAdapter {
     const update = await this.runner.run(
       ['update-ref', recoveryRef, expectedHead.toLowerCase(), '0'.repeat(expectedHead.length)],
       cwd,
-      this.signalOptions(signal),
+      this.signalOptions(signal, traceId),
     );
     const updateError = this.mapError(update);
     return updateError ?? ok(undefined);
@@ -662,6 +666,7 @@ export class GitAdapter {
     cwd: string,
     request: GitGuardedRebaseRequest,
     signal?: AbortSignal,
+    traceId?: string,
   ): Promise<Result<GitGuardedRebaseResult>> {
     if (request.expectedBranch.length === 0 || request.expectedBranch.length > 1024
       || !isCommitSha(request.oldHead) || !isCommitSha(request.oldBaseSha) || !isCommitSha(request.newBaseSha)
@@ -671,7 +676,7 @@ export class GitAdapter {
     const executableConfig = await this.runner.run(
       ['config', '--get-regexp', '^(merge\\..*\\.driver|filter\\..*\\.(clean|smudge|process)|core\\.(attributesFile|fsmonitor)|sequence\\.editor|core\\.editor|gpg\\..*\\.program|commit\\.gpgSign)$'],
       cwd,
-      this.signalOptions(signal),
+      this.signalOptions(signal, traceId),
     );
     if (executableConfig.exitCode === 0) {
       return err(appError('PERMISSION_DENIED', 'Guarded rebase cannot run with executable Git transformation configuration'));
@@ -681,16 +686,16 @@ export class GitAdapter {
       if (configError !== null) return configError;
     }
 
-    const branch = await this.runner.run(['branch', '--show-current'], cwd, this.signalOptions(signal));
+    const branch = await this.runner.run(['branch', '--show-current'], cwd, this.signalOptions(signal, traceId));
     const branchError = this.mapError(branch);
     if (branchError !== null) return branchError;
-    const head = await this.runner.run(['rev-parse', '--verify', 'HEAD^{commit}'], cwd, this.signalOptions(signal));
+    const head = await this.runner.run(['rev-parse', '--verify', 'HEAD^{commit}'], cwd, this.signalOptions(signal, traceId));
     const headError = this.mapError(head);
     if (headError !== null) return headError;
-    const status = await this.runner.run(['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd, this.signalOptions(signal));
+    const status = await this.runner.run(['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd, this.signalOptions(signal, traceId));
     const statusError = this.mapError(status);
     if (statusError !== null) return statusError;
-    const recovery = await this.runner.run(['rev-parse', '--verify', `${request.recoveryRef}^{commit}`], cwd, this.signalOptions(signal));
+    const recovery = await this.runner.run(['rev-parse', '--verify', `${request.recoveryRef}^{commit}`], cwd, this.signalOptions(signal, traceId));
     const recoveryError = this.mapError(recovery);
     if (recoveryError !== null) return recoveryError;
     if (branch.stdout.trim() !== request.expectedBranch
@@ -708,13 +713,13 @@ export class GitAdapter {
     const rebase = await this.runner.run(
       [...safeConfig, 'rebase', '--no-autostash', '--onto', request.newBaseSha.toLowerCase(), request.oldBaseSha.toLowerCase()],
       cwd,
-      this.signalOptions(signal),
+      this.signalOptions(signal, traceId),
     );
     if (rebase.exitCode === 0) {
-      const newHead = await this.runner.run(['rev-parse', '--verify', 'HEAD^{commit}'], cwd, this.signalOptions(signal));
+      const newHead = await this.runner.run(['rev-parse', '--verify', 'HEAD^{commit}'], cwd, this.signalOptions(signal, traceId));
       const newHeadError = this.mapError(newHead);
       if (newHeadError !== null) return newHeadError;
-      const clean = await this.runner.run(['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd, this.signalOptions(signal));
+      const clean = await this.runner.run(['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd, this.signalOptions(signal, traceId));
       const cleanError = this.mapError(clean);
       if (cleanError !== null) return cleanError;
       const resolvedHead = newHead.stdout.trim().toLowerCase();
@@ -727,18 +732,18 @@ export class GitAdapter {
     const unmerged = await this.runner.run(
       ['diff', '--name-only', '--diff-filter=U', '-z', '--'],
       cwd,
-      this.signalOptions(signal),
+      this.signalOptions(signal, traceId),
     );
     const conflictedPaths = unmerged.exitCode === 0
       ? unmerged.stdout.split('\0').filter((value) => value.length > 0).slice(0, 100)
       : [];
-    const abort = await this.runner.run([...safeConfig, 'rebase', '--abort'], cwd, this.signalOptions(signal));
+    const abort = await this.runner.run([...safeConfig, 'rebase', '--abort'], cwd, this.signalOptions(signal, traceId));
     const abortSucceeded = abort.exitCode === 0;
     let headAfterAbort: string | undefined;
     let cleanAfterAbort: boolean | undefined;
     if (abortSucceeded) {
-      const restoredHead = await this.runner.run(['rev-parse', '--verify', 'HEAD^{commit}'], cwd, this.signalOptions(signal));
-      const restoredStatus = await this.runner.run(['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd, this.signalOptions(signal));
+      const restoredHead = await this.runner.run(['rev-parse', '--verify', 'HEAD^{commit}'], cwd, this.signalOptions(signal, traceId));
+      const restoredStatus = await this.runner.run(['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd, this.signalOptions(signal, traceId));
       if (restoredHead.exitCode === 0 && isCommitSha(restoredHead.stdout.trim())) {
         headAfterAbort = restoredHead.stdout.trim().toLowerCase();
       }

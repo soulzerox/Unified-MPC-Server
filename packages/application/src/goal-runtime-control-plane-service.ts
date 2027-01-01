@@ -61,7 +61,7 @@ export interface GoalRuntimePublicationOptions {
 }
 
 export interface GoalRuntimeEventPublisher {
-  ensureGoalSnapshot(goalId: string): Promise<GoalRuntimeSnapshotRecord>;
+  ensureGoalSnapshot(goalId: string, traceId?: string): Promise<GoalRuntimeSnapshotRecord>;
   publishGoalRuntimeEvent(event: GoalRuntimeEvent): Promise<GoalRuntimeSnapshotRecord>;
   /**
    * Serialized read-decide-append on one Goal: `prepare` runs under the same
@@ -75,7 +75,7 @@ export interface GoalRuntimeEventPublisher {
     prepare: (snapshot: GoalRuntimeSnapshotRecord) => Promise<GoalRuntimeEvent | undefined>,
     options?: GoalRuntimePublicationOptions,
   ): Promise<GoalRuntimeSnapshotRecord>;
-  refreshGoalWorkspaceTruth?(goalId: string): Promise<GoalRuntimeSnapshotRecord>;
+  refreshGoalWorkspaceTruth?(goalId: string, traceId?: string): Promise<GoalRuntimeSnapshotRecord>;
 }
 
 export type GoalRuntimeAdmissionIdentity = Pick<WorkspaceAdmissionReceipt,
@@ -145,12 +145,12 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
     this.now = options.now ?? ((): Date => new Date());
   }
 
-  public async ensureGoalSnapshot(goalId: string): Promise<GoalRuntimeSnapshotRecord> {
+  public async ensureGoalSnapshot(goalId: string, traceId?: string): Promise<GoalRuntimeSnapshotRecord> {
     return this.withGoalLock(goalId, async () => {
       let snapshot = await this.ensureGoalSnapshotUnlocked(goalId);
       snapshot = await this.catchUpSnapshotUnlocked(snapshot);
       snapshot = await this.reconcileDurableTerminalStateUnlocked(snapshot);
-      snapshot = await this.refreshWorkspaceTruthUnlocked(snapshot);
+      snapshot = await this.refreshWorkspaceTruthUnlocked(snapshot, undefined, traceId);
       snapshot = await this.refreshIntegrationTruthUnlocked(snapshot);
       return this.reconcileDurableBlockerTruthUnlocked(snapshot);
     });
@@ -182,6 +182,7 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
     readonly goalId: string;
     readonly leaseGeneration: number;
     readonly admissionGeneration: number;
+    readonly traceId?: string;
   }): Promise<void> {
     const receipts = this.workspaceAdmissionReceipts;
     const runtime = this.runtimeAdmissionIdentity;
@@ -190,7 +191,7 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
     }
     const [receipt, observed] = await Promise.all([
       receipts.getAdmissionReceipt(binding.workspaceId),
-      this.readWorkspaceAdmissionBestEffort(binding.workspaceId),
+      this.readWorkspaceAdmissionBestEffort(binding.workspaceId, binding.traceId),
     ]);
     const now = this.now();
     const nonGit = observed?.workspaceKind === 'non_git';
@@ -245,6 +246,7 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
     readonly admissionGeneration: number;
     readonly expectedWorkspaceHead: string;
     readonly expectedStagedFingerprint: string;
+    readonly traceId?: string;
   }): Promise<number> {
     const receipts = this.workspaceAdmissionReceipts;
     const runtime = this.runtimeAdmissionIdentity;
@@ -253,7 +255,7 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
     }
     const [receipt, observed] = await Promise.all([
       receipts.getAdmissionReceipt(binding.workspaceId),
-      this.readWorkspaceAdmissionBestEffort(binding.workspaceId),
+      this.readWorkspaceAdmissionBestEffort(binding.workspaceId, binding.traceId),
     ]);
     const now = this.now();
     if (receipt === null || observed === null || observed.workspaceKind !== 'git'
@@ -320,6 +322,7 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
     readonly expectedWorkspaceHead: string;
     readonly expectedDirtyFingerprint: string;
     readonly expectedStagedFingerprint: string;
+    readonly traceId?: string;
   }): Promise<number> {
     const receipts = this.workspaceAdmissionReceipts;
     const runtime = this.runtimeAdmissionIdentity;
@@ -328,7 +331,7 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
     }
     const [receipt, observed] = await Promise.all([
       receipts.getAdmissionReceipt(binding.workspaceId),
-      this.readWorkspaceAdmissionBestEffort(binding.workspaceId),
+      this.readWorkspaceAdmissionBestEffort(binding.workspaceId, binding.traceId),
     ]);
     const now = this.now();
     if (receipt === null || observed === null || observed.workspaceKind !== 'git'
@@ -388,12 +391,12 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
     return recovered.admissionGeneration;
   }
 
-  public async refreshGoalWorkspaceTruth(goalId: string): Promise<GoalRuntimeSnapshotRecord> {
+  public async refreshGoalWorkspaceTruth(goalId: string, traceId?: string): Promise<GoalRuntimeSnapshotRecord> {
     return this.withGoalLock(goalId, async () => {
       let snapshot = await this.ensureGoalSnapshotUnlocked(goalId);
       snapshot = await this.catchUpSnapshotUnlocked(snapshot);
       snapshot = await this.reconcileDurableTerminalStateUnlocked(snapshot);
-      snapshot = await this.refreshWorkspaceTruthUnlocked(snapshot);
+      snapshot = await this.refreshWorkspaceTruthUnlocked(snapshot, undefined, traceId);
       snapshot = await this.refreshIntegrationTruthUnlocked(snapshot);
       return this.reconcileDurableBlockerTruthUnlocked(snapshot);
     });
@@ -404,8 +407,9 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
     goalId: string,
     leaseGeneration: number,
     expectedAdmissionGeneration: number | undefined,
+    traceId?: string,
   ): Promise<Result<void>> {
-    const observation = await this.readWorkspaceAdmissionBestEffort(workspaceId);
+    const observation = await this.readWorkspaceAdmissionBestEffort(workspaceId, traceId);
     const admission = await this.classifyAdmissionBestEffort(workspaceId, observation);
     if (admission?.status === 'ADMITTED'
       && expectedAdmissionGeneration !== undefined
@@ -430,10 +434,11 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
   public async bootstrapWorkspace(
     workspaceId: string,
     limit = DEFAULT_BOOTSTRAP_LIMIT,
+    traceId?: string,
   ): Promise<GoalRuntimeBootstrapResult> {
     const goals = await this.goals.list({ workspaceId, limit });
-    const workspaceObservation = await this.readWorkspaceTruthBestEffort(workspaceId);
-    const admissionObservation = await this.readWorkspaceAdmissionBestEffort(workspaceId);
+    const workspaceObservation = await this.readWorkspaceTruthBestEffort(workspaceId, traceId);
+    const admissionObservation = await this.readWorkspaceAdmissionBestEffort(workspaceId, traceId);
     const admission = await this.classifyAdmissionBestEffort(workspaceId, admissionObservation);
     const admissionProjection = await this.projectWorkspaceAdmissionBestEffort(workspaceId, admissionObservation, admission);
     let snapshotsReady = 0;
@@ -442,7 +447,7 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
         let snapshot = await this.ensureGoalSnapshotUnlocked(goal.id);
         snapshot = await this.catchUpSnapshotUnlocked(snapshot);
         snapshot = await this.reconcileDurableTerminalStateUnlocked(snapshot);
-        snapshot = await this.refreshWorkspaceTruthUnlocked(snapshot, workspaceObservation);
+        snapshot = await this.refreshWorkspaceTruthUnlocked(snapshot, workspaceObservation, traceId);
         await this.reconcileDurableBlockerTruthUnlocked(snapshot);
       });
       snapshotsReady += 1;
@@ -456,8 +461,8 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
     };
   }
 
-  public async readWorkspaceAdmissionProjection(workspaceId: string): Promise<WorkspaceAdmissionProjection | undefined> {
-    const observation = await this.readWorkspaceAdmissionBestEffort(workspaceId);
+  public async readWorkspaceAdmissionProjection(workspaceId: string, traceId?: string): Promise<WorkspaceAdmissionProjection | undefined> {
+    const observation = await this.readWorkspaceAdmissionBestEffort(workspaceId, traceId);
     const admission = await this.classifyAdmissionBestEffort(workspaceId, observation);
     return this.projectWorkspaceAdmissionBestEffort(workspaceId, observation, admission);
   }
@@ -847,10 +852,10 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
     }
   }
 
-  private async readWorkspaceAdmissionBestEffort(workspaceId: string): Promise<GoalWorkspaceAdmissionObservation | null> {
+  private async readWorkspaceAdmissionBestEffort(workspaceId: string, traceId?: string): Promise<GoalWorkspaceAdmissionObservation | null> {
     if (this.workspaceAdmission === undefined) return null;
     try {
-      return await this.workspaceAdmission.readAdmission(workspaceId);
+      return await this.workspaceAdmission.readAdmission(workspaceId, traceId);
     } catch {
       return { workspaceId, workspaceKind: 'unknown', dirtyState: 'unknown', detail: 'workspace admission observation failed' };
     }
@@ -858,10 +863,11 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
 
   private async readWorkspaceTruthBestEffort(
     workspaceId: string,
+    traceId?: string,
   ): Promise<GoalWorkspaceTruthObservation | null> {
     if (this.workspaceTruth === undefined) return null;
     try {
-      return await this.workspaceTruth.read(workspaceId);
+      return await this.workspaceTruth.read(workspaceId, traceId);
     } catch {
       return { state: 'unavailable', detail: 'workspace truth probe failed' };
     }
@@ -870,9 +876,10 @@ export class GoalRuntimeControlPlaneService implements GoalRuntimeEventPublisher
   private async refreshWorkspaceTruthUnlocked(
     snapshot: GoalRuntimeSnapshotRecord,
     suppliedObservation?: GoalWorkspaceTruthObservation | null,
+    traceId?: string,
   ): Promise<GoalRuntimeSnapshotRecord> {
     const observation = suppliedObservation === undefined
-      ? await this.readWorkspaceTruthBestEffort(snapshot.projection.workspaceId)
+      ? await this.readWorkspaceTruthBestEffort(snapshot.projection.workspaceId, traceId)
       : suppliedObservation;
     if (observation === null || observation.state === snapshot.projection.workspaceState) return snapshot;
 

@@ -1473,12 +1473,20 @@ export class ToolRegistry {
         && mutationFenceWorkspaceId !== undefined
         && this.services.goalMutationFence !== undefined
       ) {
-        const admitted = await this.services.goalMutationFence.begin(
-          this.actor,
-          mutationFenceWorkspaceId,
-          callId,
-          mutationFenceProof,
-        );
+        const admitted = selectedTraceId === undefined
+          ? await this.services.goalMutationFence.begin(
+            this.actor,
+            mutationFenceWorkspaceId,
+            callId,
+            mutationFenceProof,
+          )
+          : await this.services.goalMutationFence.begin(
+            this.actor,
+            mutationFenceWorkspaceId,
+            callId,
+            mutationFenceProof,
+            selectedTraceId,
+          );
         if (!admitted.ok) {
           const response = mapError(admitted.error);
           await this.activity.end(callId, admitted.error.code, Date.now() - started, admitted.error.message);

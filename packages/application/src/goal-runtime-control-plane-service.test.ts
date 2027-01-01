@@ -58,10 +58,10 @@ function fixture(options: {
   events?: readonly GoalRuntimeEventRecord[];
   replayWindowMissed?: boolean;
   workspaceTruth?: {
-    read(workspaceId: string): Promise<GoalWorkspaceTruthObservation>;
+    read(workspaceId: string, traceId?: string): Promise<GoalWorkspaceTruthObservation>;
     readIntegration?(goalId: string): Promise<GoalWorkspaceIntegrationObservation>;
   };
-  workspaceAdmission?: { readAdmission(workspaceId: string): Promise<GoalWorkspaceAdmissionObservation> };
+  workspaceAdmission?: { readAdmission(workspaceId: string, traceId?: string): Promise<GoalWorkspaceAdmissionObservation> };
   workspaceAdmissionReceipt?: {
     getAdmissionReceipt(workspaceId: string): Promise<WorkspaceAdmissionReceipt | null>;
     compareAndSwapAdmissionReceipt?(workspaceId: string, expectedGeneration: number, leaseGeneration: number, receipt: WorkspaceAdmissionReceipt): Promise<boolean>;
@@ -170,6 +170,36 @@ describe('GoalRuntimeControlPlaneService', () => {
     stagedFingerprint: 'opaque-staged', baseRef: 'main', baseSha: 'b'.repeat(40), mergeBaseSha: 'b'.repeat(40),
     remoteGoalSha: 'c'.repeat(40),
   };
+
+  it('forwards the bounded trace id into workspace truth and admission reads', async () => {
+    const traceId = '4'.repeat(32);
+    const truthCalls: Array<readonly [string, string | undefined]> = [];
+    const admissionCalls: Array<readonly [string, string | undefined]> = [];
+    const runtime = fixture({
+      workspaceTruth: {
+        read: async (id, idTrace) => {
+          truthCalls.push([id, idTrace]);
+          return { state: 'clean', detail: 'Git workspace is clean' };
+        },
+      },
+      workspaceAdmission: {
+        readAdmission: async (id, idTrace) => {
+          admissionCalls.push([id, idTrace]);
+          return observedAdmission;
+        },
+      },
+    });
+
+    await expect(runtime.service.bootstrapWorkspace(workspaceId, undefined, traceId)).resolves.toBeDefined();
+    expect(truthCalls).toEqual([[workspaceId, traceId]]);
+    expect(admissionCalls).toEqual([[workspaceId, traceId]]);
+
+    truthCalls.length = 0;
+    admissionCalls.length = 0;
+    await expect(runtime.service.readWorkspaceAdmissionProjection(workspaceId, traceId)).resolves.toBeDefined();
+    expect(truthCalls).toEqual([]);
+    expect(admissionCalls).toEqual([[workspaceId, traceId]]);
+  });
 
   it('admits bootstrap only when persisted receipt and exact current workspace/runtime identities match', async () => {
     const runtime = fixture({

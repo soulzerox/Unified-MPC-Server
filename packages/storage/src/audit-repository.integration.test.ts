@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AuditEvent } from '@unified-mpc/audit';
+import { AuditService, type AuditEvent } from '@unified-mpc/audit';
 import { SqliteAuditRepository } from './audit-repository.js';
 import { SqliteDatabase } from './database.js';
 
@@ -116,6 +116,39 @@ describe('SqliteAuditRepository', () => {
       'needle',
     )).resolves.toEqual(new Set(['call-a', 'started-a', 'call-a:completed']));
     await expect(repository.activityTargetDetailsMatching(['call-a'], 'absent')).resolves.toEqual(new Set());
+    database.close();
+  });
+
+  it('persists only bounded legacy extension mutation trace ids (#136)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-audit-legacy-trace-db-'));
+    temporaryRoots.push(root);
+    const database = new SqliteDatabase(path.join(root, 'state.db'));
+    const repository = new SqliteAuditRepository(database);
+    const service = new AuditService(repository);
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const base = {
+      actorId: 'client-1',
+      actorName: 'test',
+      workspaceId: 'workspace-1',
+      extensionKind: 'skill' as const,
+      client: 'claude',
+      operation: 'remove' as const,
+      canonicalOperation: 'extensions.skill.remove',
+      outcome: 'blocked' as const,
+      resultCode: 'PERMISSION_DENIED',
+    };
+
+    await service.recordLegacyExtensionMutation({ ...base, requestedPath: 'valid', traceId });
+    await service.recordLegacyExtensionMutation({ ...base, requestedPath: 'malformed', traceId: 'not-a-trace-id' });
+    await service.recordLegacyExtensionMutation({ ...base, requestedPath: 'zero', traceId: '0'.repeat(32) });
+    await service.recordLegacyExtensionMutation({ ...base, requestedPath: 'absent' });
+
+    const events = await repository.listScoped({ actionPrefix: 'legacy_extension_mutation' }, 10);
+    const metadataByPath = new Map(events.map((event) => [event.metadata.requestedPath, event.metadata]));
+    expect(metadataByPath.get('valid')?.traceId).toBe(traceId);
+    expect('traceId' in metadataByPath.get('malformed')!).toBe(false);
+    expect('traceId' in metadataByPath.get('zero')!).toBe(false);
+    expect('traceId' in metadataByPath.get('absent')!).toBe(false);
     database.close();
   });
 

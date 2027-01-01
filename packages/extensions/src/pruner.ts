@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { appError, err, isTraceId, ok, type Result } from '@unified-mpc/domain';
 import { CanonicalExtensionRegistry } from './canonical-extension-registry.js';
 import { legacySkillClientForSource, SkillCatalog } from './skill-catalog.js';
 import type {
@@ -28,6 +28,8 @@ export interface PruneSkillInput {
   /** `client-local` is the explicit non-canonical escape hatch for legacy targets and requires userConfirmed. */
   readonly extensionScope?: InstallExtensionScope;
   readonly userConfirmed?: boolean;
+  /** Bounded W3C trace id forwarded to legacy removal audit metadata (#136). */
+  readonly traceId?: string;
 }
 
 export interface LegacySkillDuplicate {
@@ -53,6 +55,8 @@ export interface PruneServerInput {
   /** `client-local` is the explicit non-canonical escape hatch for legacy targets and requires userConfirmed. */
   readonly extensionScope?: InstallExtensionScope;
   readonly userConfirmed?: boolean;
+  /** Bounded W3C trace id forwarded to legacy removal audit metadata (#136). */
+  readonly traceId?: string;
 }
 
 export interface LegacyServerDuplicate {
@@ -163,6 +167,7 @@ export class PrunerService {
     readonly name: string;
     readonly extensionScope: InstallExtensionScope | undefined;
     readonly userConfirmed: boolean;
+    readonly traceId?: string;
   }): Promise<Result<never> | undefined> {
     const legacyTargets = this.expandTargets(input.targets).filter((target) => target !== 'unified-mpc');
     if (legacyTargets.length === 0) return undefined;
@@ -209,6 +214,7 @@ export class PrunerService {
           userConfirmed: input.userConfirmed,
           resultCode: confirmed ? 'OK' : outcome === 'blocked' ? 'PERMISSION_DENIED' : 'PERMISSION_REQUIRED',
           durationMs: Math.max(0, Date.now() - startedAt),
+          ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
         }).then(() => true, () => false);
       if (confirmed && !auditRecorded) {
         return err(appError(
@@ -252,6 +258,7 @@ export class PrunerService {
     if (targetError !== undefined) return err(targetError);
 
     const targets = this.expandTargets(input.targets ?? ['unified-mpc']);
+    const traceId = isTraceId(input.traceId) ? input.traceId : undefined;
     const block = await this.clientLocalRemoveBlock({
       kind: 'skill',
       targets,
@@ -260,6 +267,7 @@ export class PrunerService {
       name: skillName,
       extensionScope: input.extensionScope,
       userConfirmed: input.userConfirmed === true,
+      ...(traceId === undefined ? {} : { traceId }),
     });
     if (block !== undefined) return block;
     let canonicalDirectory: string | undefined;
@@ -541,6 +549,7 @@ export class PrunerService {
     }
 
     const targets = this.expandTargets(input.targets ?? ['unified-mpc']);
+    const traceId = isTraceId(input.traceId) ? input.traceId : undefined;
     const block = await this.clientLocalRemoveBlock({
       kind: 'mcp',
       targets,
@@ -549,6 +558,7 @@ export class PrunerService {
       name: serverName,
       extensionScope: input.extensionScope,
       userConfirmed: input.userConfirmed === true,
+      ...(traceId === undefined ? {} : { traceId }),
     });
     if (block !== undefined) return block;
     const configFiles = targets

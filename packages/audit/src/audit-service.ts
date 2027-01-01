@@ -11,6 +11,14 @@ import type {
   PublishAuditInput,
 } from './audit-types.js';
 
+const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
+
+function boundedLegacyTraceId(value: unknown): string | undefined {
+  return typeof value === 'string' && TRACE_ID_PATTERN.test(value) && value !== '0'.repeat(32)
+    ? value
+    : undefined;
+}
+
 export class AuditService {
   public constructor(
     private readonly repository: AuditEventRepository,
@@ -117,6 +125,7 @@ export class AuditService {
     const permissionDecision = input.outcome === 'blocked'
       ? 'DENY'
       : input.outcome === 'confirmation_required' ? 'ASK' : 'ALLOW';
+    const traceId = boundedLegacyTraceId(input.traceId);
     return this.record({
       ...(input.timestamp === undefined ? {} : { timestamp: input.timestamp }),
       actorId: input.actorId,
@@ -137,6 +146,7 @@ export class AuditService {
         outcome: input.outcome,
         ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
         ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
+        ...(traceId === undefined ? {} : { traceId }),
       },
     });
   }

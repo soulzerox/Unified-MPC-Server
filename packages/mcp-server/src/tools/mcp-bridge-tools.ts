@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { defineTool, missingService, traceMetadataForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { defineTool, missingService, traceIdForContext, traceMetadataForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 import { mcpCallSchema, mcpDescribeSchema, mcpListSchema, policySnapshotSchema, taskBootstrapSchema } from './schemas.js';
 
 const mcpInstallSchema = z.object({
@@ -71,9 +71,10 @@ export function mcpBridgeTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       inputSchema: mcpInstallSchema,
-      handler: async (input, _signal, _authorization, _budget, executionContext) => context.services.installer === undefined
-        ? missingService()
-        : context.services.installer.installServer({
+      handler: async (input, _signal, _authorization, _budget, executionContext) => {
+        if (context.services.installer === undefined) return missingService();
+        const traceId = traceIdForContext(executionContext);
+        return context.services.installer.installServer({
           name: input.name,
           transport: input.transport,
           targets: ['unified-mpc'],
@@ -84,8 +85,9 @@ export function mcpBridgeTools(context: McpToolContext): McpToolDefinition[] {
           ...(input.url === undefined ? {} : { url: input.url }),
           ...(input.source === undefined ? {} : { source: input.source }),
           ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
-          ...(executionContext?.traceContext?.traceId === undefined ? {} : { traceId: executionContext.traceContext.traceId }),
-        }),
+          ...(traceId === undefined ? {} : { traceId }),
+        });
+      },
     }),
     defineTool({
       name: 'mcp_remove',
@@ -93,9 +95,14 @@ export function mcpBridgeTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'DANGEROUS',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       inputSchema: mcpRemoveSchema,
-      handler: async (input) => context.services.extensions === undefined
-        ? missingService()
-        : context.services.extensions.removeServer({ name: input.name }),
+      handler: async (input, _signal, _authorization, _budget, executionContext) => {
+        if (context.services.extensions === undefined) return missingService();
+        const traceId = traceIdForContext(executionContext);
+        return context.services.extensions.removeServer({
+          name: input.name,
+          ...(traceId === undefined ? {} : { traceId }),
+        });
+      },
     }),
     defineTool({
       name: 'mcp_call',

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { mkdir, readFile } from 'node:fs/promises';
-import { appError, err, ok, type Result, type ResultBudget } from '@unified-mpc/domain';
+import { appError, err, isTraceId, ok, type Result, type ResultBudget } from '@unified-mpc/domain';
 import { McpConfigLoader } from './mcp-config-loader.js';
 import { fingerprintExternalMcpValue, McpSessionManager, type McpClientFactory } from './mcp-session-manager.js';
 import { configuredPolicies, reconcileRuntimePolicies } from './runtime-policy.js';
@@ -293,7 +293,7 @@ export class LocalExtensionsService implements ExtensionsService {
     );
   }
 
-  public async removeSkill(input: { readonly name: string }): Promise<Result<PruneSkillResult>> {
+  public async removeSkill(input: { readonly name: string; readonly traceId?: string }): Promise<Result<PruneSkillResult>> {
     if (this.dataDir === undefined) {
       return err(appError('INTERNAL_ERROR', 'Canonical Skill removal requires a configured Unified data directory', true));
     }
@@ -321,12 +321,14 @@ export class LocalExtensionsService implements ExtensionsService {
       ...(this.appDataDir === undefined ? {} : { appDataDir: this.appDataDir }),
       ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
     });
+    const traceId = isTraceId(input.traceId) ? input.traceId : undefined;
     const removed = await pruner.pruneSkill({
       name,
       targets: ['unified-mpc'],
       scope: 'global',
       ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
       ...(canonicalDirectory === undefined ? {} : { canonicalDirectory }),
+      ...(traceId === undefined ? {} : { traceId }),
     });
     if (!removed.ok || removed.value.removedPaths.length === 0) return removed;
     const recorded = await this.recordRemovedBundledSkillName(name);
@@ -334,7 +336,7 @@ export class LocalExtensionsService implements ExtensionsService {
     return removed;
   }
 
-  public async removeServer(input: { readonly name: string }): Promise<Result<PruneServerResult>> {
+  public async removeServer(input: { readonly name: string; readonly traceId?: string }): Promise<Result<PruneServerResult>> {
     if (this.dataDir === undefined) {
       return err(appError('INTERNAL_ERROR', 'Canonical MCP server removal requires a configured Unified data directory', true));
     }
@@ -353,11 +355,13 @@ export class LocalExtensionsService implements ExtensionsService {
       ...(this.appDataDir === undefined ? {} : { appDataDir: this.appDataDir }),
       ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
     });
+    const traceId = isTraceId(input.traceId) ? input.traceId : undefined;
     const removed = await pruner.pruneServer({
       name: serverName,
       targets: ['unified-mpc'],
       scope: 'global',
       ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+      ...(traceId === undefined ? {} : { traceId }),
     });
     if (removed.ok) this.sessions.unpin(serverName);
     return removed;

@@ -170,9 +170,9 @@ export interface ExtensionsService {
     readonly catalogFingerprint?: string;
   }, signal?: AbortSignal, budget?: ResultBudget, trace?: McpTraceMetadata): Promise<Result<unknown>>;
   /** Remove one canonical Skill from the parent-owned store without touching legacy client copies. */
-  removeSkill(input: { readonly name: string }): Promise<Result<PruneSkillResult>>;
+  removeSkill(input: { readonly name: string; readonly traceId?: string }): Promise<Result<PruneSkillResult>>;
   /** Remove one canonical MCP server registration, stopping its live child session and managed source. */
-  removeServer(input: { readonly name: string }): Promise<Result<PruneServerResult>>;
+  removeServer(input: { readonly name: string; readonly traceId?: string }): Promise<Result<PruneServerResult>>;
   close(): Promise<void>;
 }
 

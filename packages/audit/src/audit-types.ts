@@ -201,6 +201,8 @@ export interface LegacyExtensionMutationAuditInput {
   readonly userConfirmed?: boolean;
   readonly resultCode: string;
   readonly durationMs?: number;
+  /** Bounded W3C trace id when the guard decision came from a traced invocation (#136). */
+  readonly traceId?: string;
 }
 
 export interface LegacyExtensionMutationAuditSink {

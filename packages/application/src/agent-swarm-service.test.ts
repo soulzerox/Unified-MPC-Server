@@ -404,6 +404,124 @@ describe('AgentSwarmService', () => {
     }
   });
 
+  it('normalizes start trace context before admission and child launch', async () => {
+    const traceId = 'a'.repeat(32);
+    const otherTraceId = 'c'.repeat(32);
+    const validTraceParent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    const mismatchedTraceParent = `00-${otherTraceId}-${'b'.repeat(16)}-01`;
+    const cases = [
+      {
+        name: 'valid trace id',
+        traceContext: { traceId },
+        expectedTraceId: traceId,
+        expectedTraceContext: { traceId },
+      },
+      {
+        name: 'valid matching traceparent',
+        traceContext: { traceId, traceParent: validTraceParent },
+        expectedTraceId: traceId,
+        expectedTraceContext: { traceId, traceParent: validTraceParent },
+      },
+      {
+        name: 'valid traceparent without trace id',
+        traceContext: { traceParent: validTraceParent },
+        expectedTraceId: traceId,
+        expectedTraceContext: { traceId, traceParent: validTraceParent },
+      },
+      {
+        name: 'malformed trace id',
+        traceContext: { traceId: 'not-a-trace-id' },
+        expectedTraceId: undefined,
+        expectedTraceContext: undefined,
+      },
+      {
+        name: 'malformed traceparent with valid trace id',
+        traceContext: { traceId, traceParent: 'malformed-traceparent' },
+        expectedTraceId: traceId,
+        expectedTraceContext: { traceId },
+      },
+      {
+        name: 'mismatched traceparent drops the parent',
+        traceContext: { traceId, traceParent: mismatchedTraceParent },
+        expectedTraceId: traceId,
+        expectedTraceContext: { traceId },
+      },
+      {
+        name: 'malformed traceparent without trace id',
+        traceContext: { traceParent: 'malformed-traceparent' },
+        expectedTraceId: undefined,
+        expectedTraceContext: undefined,
+      },
+      {
+        name: 'absent trace context',
+        traceContext: undefined,
+        expectedTraceId: undefined,
+        expectedTraceContext: undefined,
+      },
+    ] as const;
+
+    for (const testCase of cases) {
+      const resourceAdmissionController = new ResourceAdmissionController({
+        globalCost: 16,
+        workspaceCost: 16,
+        sessionCost: 16,
+        maxOperations: 4,
+        resourceClassCost: { delegated_agent: 8 },
+      });
+      const events: AgentSwarmAdmissionTraceEvent[] = [];
+      const fake = runningCodex();
+      const projection: WorkspaceAdmissionProjection = {
+        workspace: { id: 'workspace-a', kind: 'git', branch: 'goal/one', dirtyState: 'clean' },
+        base: { freshness: 'current' },
+        ownership: { goalId: 'goal-1', writeLeaseGeneration: 3 },
+        admission: { status: 'ADMITTED', generation: 2, remediation: 'none' },
+      };
+      const readProjection = vi.fn(async () => projection);
+      const { database, service } = await fixture(fake.codex, {
+        resourceAdmissionController,
+        recordAdmissionTrace: (event) => events.push(event),
+        workspaceAdmissionProjection: { readWorkspaceAdmissionProjection: readProjection },
+      });
+      try {
+        const trace = {
+          toolName: 'agent_swarm_run',
+          callId: 'call-trace',
+          ...(testCase.traceContext === undefined ? {} : { traceContext: testCase.traceContext }),
+        };
+        const started = await service.start(actor, startRequest(), undefined, authorization, trace);
+        expect(started, testCase.name).toMatchObject({ ok: true });
+        if (!started.ok) continue;
+        await service.cancel(actor, 'workspace-a', started.value.swarmId, authorization);
+
+        expect(readProjection.mock.calls, testCase.name).toEqual(
+          testCase.expectedTraceId === undefined
+            ? [['workspace-a']]
+            : [['workspace-a', testCase.expectedTraceId]],
+        );
+        expect(fake.run.mock.calls.at(-1)?.[7], testCase.name).toBe(testCase.expectedTraceId);
+        const admitted = events.find((event) => event.decision.admitted);
+        expect(admitted, testCase.name).toMatchObject({
+          workspaceId: 'workspace-a',
+          decision: {
+            admitted: true,
+            ...(testCase.expectedTraceId === undefined ? {} : { lease: { traceId: testCase.expectedTraceId } }),
+          },
+          trace: {
+            toolName: 'agent_swarm_run',
+            callId: 'call-trace',
+            ...(testCase.expectedTraceContext === undefined ? {} : { traceContext: testCase.expectedTraceContext }),
+          },
+        });
+        if (testCase.expectedTraceContext === undefined) {
+          expect(admitted?.trace, testCase.name).not.toHaveProperty('traceContext');
+        }
+      } finally {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        database.close();
+      }
+    }
+  });
+
   it('reports queued wait until a delegated task is admitted after wait', async () => {
     const resourceAdmissionController = new ResourceAdmissionController({
       globalCost: 16,

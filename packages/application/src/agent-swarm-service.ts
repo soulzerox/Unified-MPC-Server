@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Redactor } from '@unified-mpc/audit';
-import { appError, err, isApplicationAuthorized, isTraceId, ok, type GoalTaskCancellationObservation, type InvocationAuthorization, type Result, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
+import { appError, boundedTraceparent, err, isApplicationAuthorized, isTraceId, ok, parseTraceparent, type GoalTaskCancellationObservation, type InvocationAuthorization, type Result, type WorkspaceAdmissionProjection } from '@unified-mpc/domain';
 import type { ManagedProcess, ManagedProcessRecoveryIdentity, ProcessLogResult } from '@unified-mpc/process';
 import { DEFAULT_DELEGATED_AGENT_ADMISSION_COST, tryAdmitDelegatedAgent, type ResourceAdmissionController, type ResourceAdmissionDecision, type ResourceAdmissionLease } from '@unified-mpc/workspace';
 import {
@@ -44,6 +44,10 @@ export interface AgentSwarmStartTrace {
   readonly executionGeneration?: number;
 }
 
+type NormalizedAgentSwarmStartTrace = Omit<AgentSwarmStartTrace, 'traceContext'> & {
+  readonly traceContext?: { readonly traceId: string; readonly traceParent?: string };
+};
+
 export interface AgentSwarmAdmissionTraceEvent {
   readonly trace: AgentSwarmStartTrace;
   readonly workspaceId: string;
@@ -73,7 +77,7 @@ interface LiveSwarm {
   readonly abortController: AbortController;
   readonly resourceLeases: Map<string, ResourceAdmissionLease>;
   readonly admissionRejectionSignatures: Map<string, string>;
-  readonly trace?: AgentSwarmStartTrace;
+  readonly trace?: NormalizedAgentSwarmStartTrace;
   monitor?: Promise<void>;
 }
 
@@ -118,11 +122,11 @@ export class AgentSwarmService {
     const ownerSessionId = actorSessionId(actor);
     const existing = this.repository.findByIdempotency(actor.clientId, ownerSessionId, request.workspaceId, request.idempotencyKey);
     if (existing !== undefined) return ok(toSnapshot(existing));
+    const normalizedTrace = normalizeStartTrace(trace);
+    const traceId = normalizedTrace?.traceContext?.traceId;
 
     let admissionProjection: WorkspaceAdmissionProjection | undefined;
     if (this.workspaceAdmissionProjection !== undefined) {
-      const rawTraceId = trace?.traceContext?.traceId;
-      const traceId = rawTraceId !== undefined && isTraceId(rawTraceId) ? rawTraceId : undefined;
       try {
         admissionProjection = traceId === undefined
           ? await this.workspaceAdmissionProjection.readWorkspaceAdmissionProjection(request.workspaceId)
@@ -168,7 +172,7 @@ export class AgentSwarmService {
       abortController: new AbortController(),
       resourceLeases: new Map<string, ResourceAdmissionLease>(),
       admissionRejectionSignatures: new Map<string, string>(),
-      ...(trace === undefined ? {} : { trace }),
+      ...(normalizedTrace === undefined ? {} : { trace: normalizedTrace }),
     };
     this.live.set(stored.id, live);
     await this.tick(stored.id, live, signal);
@@ -362,7 +366,7 @@ export class AgentSwarmService {
           workspaceId: launchSwarm.workspaceId,
           sessionId: actorSessionId(live.actor),
           cost: this.delegatedAgentAdmissionCost,
-          ...(traceId !== undefined && isTraceId(traceId) ? { traceId } : {}),
+          ...(traceId === undefined ? {} : { traceId }),
         });
         let shouldRecordAdmissionTrace = true;
         if (admission.admitted) {
@@ -505,6 +509,29 @@ export class AgentSwarmService {
     if (swarm === undefined) throw new Error('Agent swarm ownership changed unexpectedly');
     return swarm;
   }
+}
+
+function normalizeStartTrace(trace: AgentSwarmStartTrace | undefined): NormalizedAgentSwarmStartTrace | undefined {
+  if (trace === undefined) return undefined;
+  const { traceContext, ...metadata } = trace;
+  const normalized = normalizeTraceContext(traceContext);
+  return normalized === undefined ? metadata : { ...metadata, traceContext: normalized };
+}
+
+function normalizeTraceContext(
+  traceContext: { readonly traceId?: string; readonly traceParent?: string } | undefined,
+): { readonly traceId: string; readonly traceParent?: string } | undefined {
+  if (traceContext === undefined) return undefined;
+  const traceId = isTraceId(traceContext.traceId) ? traceContext.traceId : undefined;
+  const traceParent = boundedTraceparent(traceContext.traceParent);
+  const parsed = traceParent === undefined ? undefined : parseTraceparent(traceParent);
+  if (traceId !== undefined) {
+    return parsed !== undefined && traceParent !== undefined && parsed.traceId === traceId
+      ? { traceId, traceParent }
+      : { traceId };
+  }
+  if (parsed === undefined) return undefined;
+  return { traceId: parsed.traceId, ...(traceParent === undefined ? {} : { traceParent }) };
 }
 
 function validateStart(request: AgentSwarmStartRequest): Result<void> {

@@ -434,22 +434,26 @@ export interface CliDependencies {
       readonly filePath?: string;
       readonly limit: number;
     };
+    readonly traceId?: string;
   }): Promise<StructuralQueryReport>;
   structuralRetentionPlan?(input: {
     readonly path: string;
     readonly ref: string;
     readonly keep: number;
     readonly limit?: number;
+    readonly traceId?: string;
   }): Promise<StructuralRetentionReport>;
   structuralStatus?(input: {
     readonly path: string;
     readonly ref: string;
     readonly limit: number;
+    readonly traceId?: string;
   }): Promise<StructuralStatusReport>;
   structuralGenerationDelete?(input: {
     readonly path: string;
     readonly ref: string;
     readonly generationId: string;
+    readonly traceId?: string;
   }): Promise<StructuralDeletionReport>;
   structuralRetentionSweep?(input: {
     readonly keep: number;
@@ -461,12 +465,14 @@ export interface CliDependencies {
     readonly baseRef: string;
     readonly headRef: string;
     readonly limit: number;
+    readonly traceId?: string;
   }): Promise<StructuralImpactReport>;
   structuralReview?(input: {
     readonly path: string;
     readonly baseRef: string;
     readonly headRef: string;
     readonly limit: number;
+    readonly traceId?: string;
   }): Promise<StructuralReviewReport>;
   indexJobList?(input: {
     readonly workspaceId?: string;
@@ -1220,9 +1226,11 @@ Commands:
     case 'code-retention-plan':
     case 'code-retention-delete':
     case 'code-retention-sweep': {
+      const traceId = parseTraceparent(process.env.TRACEPARENT ?? '')?.traceId;
       return runCodeCommand(
         parsed.value,
         {
+          ...(traceId === undefined ? {} : { traceId }),
           ...(dependencies.structuralIndex === undefined ? {} : { index: dependencies.structuralIndex }),
           ...(dependencies.structuralQuery === undefined ? {} : { query: dependencies.structuralQuery }),
           ...(dependencies.structuralImpact === undefined ? {} : { impact: dependencies.structuralImpact }),
@@ -2328,7 +2336,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
     structuralQuery: async (input): Promise<StructuralQueryReport> => {
       const dataPath = resolveDataPathFromShared();
       const root = path.resolve(input.path);
-      const identity = await resolveStructuralIdentity(root, input.ref, dataPath);
+      const identity = await resolveStructuralIdentity(root, input.ref, dataPath, input.traceId);
       if (!identity.ok) throw new Error(identity.error.message);
       // One adapter is both halves: the store the read uses and the registry the pin is written to.
       const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
@@ -2400,9 +2408,9 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       const root = path.resolve(input.path);
       // Both generations are addressed by canonical identity, never by "the newest": a
       // comparison of a generation with an unrelated tree would be a change set for nothing.
-      const baseIdentity = await resolveStructuralIdentity(root, input.baseRef, dataPath);
+      const baseIdentity = await resolveStructuralIdentity(root, input.baseRef, dataPath, input.traceId);
       if (!baseIdentity.ok) throw new Error(baseIdentity.error.message);
-      const headIdentity = await resolveStructuralIdentity(root, input.headRef, dataPath);
+      const headIdentity = await resolveStructuralIdentity(root, input.headRef, dataPath, input.traceId);
       if (!headIdentity.ok) throw new Error(headIdentity.error.message);
       const answer = await runStructuralImpact({
         store: new SqliteStructuralRecordStore(getWorkspaceState().database),
@@ -2418,9 +2426,9 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       const root = path.resolve(input.path);
       // The same identity rules as impact, for the same reason: a change set is only
       // meaningful between two generations the canonical stores describe.
-      const baseIdentity = await resolveStructuralIdentity(root, input.baseRef, dataPath);
+      const baseIdentity = await resolveStructuralIdentity(root, input.baseRef, dataPath, input.traceId);
       if (!baseIdentity.ok) throw new Error(baseIdentity.error.message);
-      const headIdentity = await resolveStructuralIdentity(root, input.headRef, dataPath);
+      const headIdentity = await resolveStructuralIdentity(root, input.headRef, dataPath, input.traceId);
       if (!headIdentity.ok) throw new Error(headIdentity.error.message);
       const answer = await runStructuralReview({
         store: new SqliteStructuralRecordStore(getWorkspaceState().database),
@@ -2436,7 +2444,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
       const root = path.resolve(input.path);
       // The ref only resolves the repository the generations belong to: a status is about
       // everything this repository stored, never about one ref's generation.
-      const identity = await resolveStructuralIdentity(root, input.ref, dataPath);
+      const identity = await resolveStructuralIdentity(root, input.ref, dataPath, input.traceId);
       if (!identity.ok) throw new Error(identity.error.message);
       const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
       const listed = await store.listGenerations({
@@ -2463,7 +2471,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
     structuralRetentionPlan: async (input): Promise<StructuralRetentionReport> => {
       const dataPath = resolveDataPathFromShared();
       const root = path.resolve(input.path);
-      const identity = await resolveStructuralIdentity(root, input.ref, dataPath);
+      const identity = await resolveStructuralIdentity(root, input.ref, dataPath, input.traceId);
       if (!identity.ok) throw new Error(identity.error.message);
       const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
       const plan = await planStructuralGenerationRetention({
@@ -2491,7 +2499,7 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
     structuralGenerationDelete: async (input): Promise<StructuralDeletionReport> => {
       const dataPath = resolveDataPathFromShared();
       const root = path.resolve(input.path);
-      const identity = await resolveStructuralIdentity(root, input.ref, dataPath);
+      const identity = await resolveStructuralIdentity(root, input.ref, dataPath, input.traceId);
       if (!identity.ok) throw new Error(identity.error.message);
       const store = new SqliteStructuralRecordStore(getWorkspaceState().database);
       // The reference check is re-asked inside the delete, never inherited from a plan.

@@ -885,6 +885,86 @@ describe('CLI default dependency lifecycle', () => {
     }
   });
 
+  it('forwards validated CLI TRACEPARENT into code command Git identity probes (#136)', async () => {
+    let root: string | undefined;
+    const previousDataPath = process.env.UNIFIED_MPC_DATA_PATH;
+    const previousHome = process.env.HOME;
+    const previousXdgDataHome = process.env.XDG_DATA_HOME;
+    const previousTraceparent = process.env.TRACEPARENT;
+    try {
+      root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-code-trace-'));
+      const repo = path.join(root, 'repo');
+      await mkdir(repo, { recursive: true });
+      const git = async (...args: string[]): Promise<string> => (await execFileAsync('git', args, { cwd: repo })).stdout;
+      await git('init', '-b', 'main');
+      await git('config', 'user.email', 'test@example.com');
+      await git('config', 'user.name', 'Test');
+      await git('config', 'commit.gpgsign', 'false');
+      await git('remote', 'add', 'origin', 'git@github.com:Example/Repo.git');
+      await writeFile(path.join(repo, 'a.ts'), 'export function parse(input: string): string { return input; }\n');
+      await git('add', '.');
+      await git('commit', '-m', 'first');
+      const promoted = await advanceRevisionFromGit({
+        root: path.join(root, 'canonical'),
+        source: createCanonicalGitSource(repo),
+        targetRef: 'refs/heads/main',
+        now: new Date(),
+      });
+      expect(promoted.status).toBe('promoted');
+      process.env.UNIFIED_MPC_DATA_PATH = root;
+      process.env.HOME = path.join(root, 'home');
+      process.env.XDG_DATA_HOME = path.join(root, 'xdg');
+
+      const dependencies = createDefaultCliDependencies();
+      await dependencies.structuralIndex!({ path: repo, ref: 'refs/heads/main' });
+      const capture = await installFakeGitTraceCapture();
+      try {
+        const traceId = 'a'.repeat(32);
+        capture.setAmbient(`00-${traceId}-${'b'.repeat(16)}-01`);
+        const output: string[] = [];
+        const run = async (args: readonly string[]): Promise<number> => runCli(args, {
+          ...dependencies,
+          write: (text) => output.push(text),
+          writeError: (text) => output.push(text),
+        });
+        const queryArgs = ['code', 'query', 'summary', '--path', repo, '--ref', 'refs/heads/main', '--json'];
+
+        expect(await run(queryArgs)).toBe(0);
+        const validLines = await capture.lines();
+        expect(validLines.length).toBeGreaterThan(0);
+        expect(validLines.every((line) => new RegExp(`^UPPER=00-${traceId}-[0-9a-f]{16}-01$`).test(line))).toBe(true);
+
+        const beforeMalformed = validLines.length;
+        capture.setAmbient('not-a-traceparent');
+        expect(await run(queryArgs)).toBe(0);
+        const malformedLines = (await capture.lines()).slice(beforeMalformed);
+        expect(malformedLines.length).toBeGreaterThan(0);
+        expect(malformedLines.every((line) => line === 'UPPER=')).toBe(true);
+
+        const beforeAbsent = beforeMalformed + malformedLines.length;
+        delete process.env.TRACEPARENT;
+        delete process.env.traceparent;
+        delete process.env.TraceParent;
+        expect(await run(['code', 'status', '--path', repo, '--ref', 'refs/heads/main', '--json'])).toBe(0);
+        const absentLines = (await capture.lines()).slice(beforeAbsent);
+        expect(absentLines.length).toBeGreaterThan(0);
+        expect(absentLines.every((line) => line === 'UPPER=')).toBe(true);
+      } finally {
+        await capture.restore();
+      }
+    } finally {
+      if (previousDataPath === undefined) delete process.env.UNIFIED_MPC_DATA_PATH;
+      else process.env.UNIFIED_MPC_DATA_PATH = previousDataPath;
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousXdgDataHome;
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
+      if (root !== undefined) await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it('answers code impact for two promoted generations from stored evidence', async () => {
     let root: string | undefined;
     const previousDataPath = process.env.UNIFIED_MPC_DATA_PATH;

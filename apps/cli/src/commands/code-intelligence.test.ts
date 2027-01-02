@@ -18,7 +18,14 @@ import {
   parseCodeReviewArgs,
   parseCodeStatusArgs,
   runCodeCommand,
+  type CodeCommand,
+  type StructuralDeletionReport,
+  type StructuralImpactReport,
+  type StructuralIndexReport,
   type StructuralQueryReport,
+  type StructuralRetentionReport,
+  type StructuralReviewReport,
+  type StructuralStatusReport,
 } from './code-intelligence.js';
 
 describe('parseCodeIndexArgs', () => {
@@ -880,5 +887,80 @@ describe('code review output', () => {
     );
     expect(exit).toBe(0);
     expect(lines.at(-1)).toContain('structural review');
+  });
+});
+
+describe('code command trace propagation', () => {
+  const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+  const indexReport = {
+    generationId: GENERATION,
+    ref: 'refs/remotes/origin/main',
+    commitSha: 'b'.repeat(40),
+    repositoryId: 'repo:v1:test',
+    fileCount: 1,
+  };
+  const statusReport = { repositoryId: 'repo:v1:test', generations: [], truncated: false };
+  const planReport = { repositoryId: 'repo:v1:test', keep: 1, droppable: [], blocked: [], truncated: false };
+  const commands: readonly CodeCommand[] = [
+    { kind: 'code-index', json: false },
+    { kind: 'code-query', query: 'symbols', limit: 5, json: false },
+    { kind: 'code-impact', baseRef: 'refs/heads/main', limit: 5, json: false },
+    { kind: 'code-review', baseRef: 'refs/heads/main', limit: 5, json: false },
+    { kind: 'code-status', limit: 5, json: false },
+    { kind: 'code-retention-plan', keep: 1, json: false },
+    { kind: 'code-retention-delete', generationId: GENERATION, json: false },
+  ];
+
+  async function runWithTrace(traceId?: string): Promise<Record<string, unknown>> {
+    const received: Record<string, unknown> = {};
+    const write = (): void => {};
+    const dependencies = {
+      ...(traceId === undefined ? {} : { traceId }),
+      index: async (input: { readonly path: string; readonly ref: string; readonly traceId?: string }): Promise<StructuralIndexReport> => {
+        received.index = input;
+        return indexReport;
+      },
+      query: async (input: { readonly path: string; readonly ref: string; readonly traceId?: string }): Promise<StructuralQueryReport> => {
+        received.query = input;
+        return report;
+      },
+      impact: async (input: { readonly path: string; readonly baseRef: string; readonly headRef: string; readonly traceId?: string }): Promise<StructuralImpactReport> => {
+        received.impact = input;
+        return impactReport;
+      },
+      review: async (input: { readonly path: string; readonly baseRef: string; readonly headRef: string; readonly traceId?: string }): Promise<StructuralReviewReport> => {
+        received.review = input;
+        return reviewReport;
+      },
+      status: async (input: { readonly path: string; readonly ref: string; readonly traceId?: string }): Promise<StructuralStatusReport> => {
+        received.status = input;
+        return statusReport;
+      },
+      retentionPlan: async (input: { readonly path: string; readonly ref: string; readonly traceId?: string }): Promise<StructuralRetentionReport> => {
+        received.retentionPlan = input;
+        return planReport;
+      },
+      retentionDelete: async (input: { readonly path: string; readonly ref: string; readonly generationId: string; readonly traceId?: string }): Promise<StructuralDeletionReport> => {
+        received.retentionDelete = input;
+        return { generationId: input.generationId };
+      },
+    };
+    for (const command of commands) expect(await runCodeCommand(command, dependencies, write, write)).toBe(0);
+    return received;
+  }
+
+  it('forwards a validated trace id to every structural dependency', async () => {
+    const received = await runWithTrace(traceId);
+    expect(Object.keys(received).sort()).toEqual([
+      'impact', 'index', 'query', 'retentionDelete', 'retentionPlan', 'review', 'status',
+    ]);
+    for (const input of Object.values(received)) expect(input).toMatchObject({ traceId });
+  });
+
+  it('omits malformed and absent trace ids from dependency inputs', async () => {
+    for (const invalid of [undefined, 'not-a-trace-id', `${'a'.repeat(32)}-\n`]) {
+      const received = await runWithTrace(invalid);
+      for (const input of Object.values(received)) expect(input).not.toHaveProperty('traceId');
+    }
   });
 });

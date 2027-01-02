@@ -10,7 +10,7 @@ import {
   type StructuralQueryReport,
   type StructuralSymbolLine,
 } from '@unified-mpc/code-intelligence';
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { appError, err, isTraceId, ok, type Result } from '@unified-mpc/domain';
 import { MAX_READ_LIMIT } from '@unified-mpc/storage';
 
 /**
@@ -931,11 +931,14 @@ export function formatStructuralReview(report: StructuralReviewReport): string {
 }
 
 export interface CodeCommandDependencies {
-  index?(input: { readonly path: string; readonly ref: string }): Promise<StructuralIndexReport>;
+  /** Validated bounded W3C trace id for this command invocation (#136). */
+  readonly traceId?: string;
+  index?(input: { readonly path: string; readonly ref: string; readonly traceId?: string }): Promise<StructuralIndexReport>;
   status?(input: {
     readonly path: string;
     readonly ref: string;
     readonly limit: number;
+    readonly traceId?: string;
   }): Promise<StructuralStatusReport>;
   query?(input: {
     readonly path: string;
@@ -948,17 +951,20 @@ export interface CodeCommandDependencies {
       readonly filePath?: string;
       readonly limit: number;
     };
+    readonly traceId?: string;
   }): Promise<StructuralQueryReport>;
   retentionPlan?(input: {
     readonly path: string;
     readonly ref: string;
     readonly keep: number;
     readonly limit?: number;
+    readonly traceId?: string;
   }): Promise<StructuralRetentionReport>;
   retentionDelete?(input: {
     readonly path: string;
     readonly ref: string;
     readonly generationId: string;
+    readonly traceId?: string;
   }): Promise<StructuralDeletionReport>;
   retentionSweep?(input: {
     readonly keep: number;
@@ -970,12 +976,14 @@ export interface CodeCommandDependencies {
     readonly baseRef: string;
     readonly headRef: string;
     readonly limit: number;
+    readonly traceId?: string;
   }): Promise<StructuralImpactReport>;
   review?(input: {
     readonly path: string;
     readonly baseRef: string;
     readonly headRef: string;
     readonly limit: number;
+    readonly traceId?: string;
   }): Promise<StructuralReviewReport>;
 }
 
@@ -987,13 +995,17 @@ export async function runCodeCommand(
 ): Promise<number> {
   const path = command.path ?? process.cwd();
   const ref = command.ref ?? DEFAULT_STRUCTURAL_REF;
+  const traceId = dependencies.traceId !== undefined && isTraceId(dependencies.traceId)
+    ? dependencies.traceId
+    : undefined;
+  const trace = traceId === undefined ? {} : { traceId };
   if (command.kind === 'code-index') {
     if (dependencies.index === undefined) {
       writeError('Structural index service is not available');
       return 1;
     }
     try {
-      const report = await dependencies.index({ path, ref });
+      const report = await dependencies.index({ path, ref, ...trace });
       write(command.json ? JSON.stringify(report, null, 2) : formatStructuralIndex(report));
       return 0;
     } catch (error) {
@@ -1007,7 +1019,7 @@ export async function runCodeCommand(
       return 1;
     }
     try {
-      const report = await dependencies.status({ path, ref, limit: command.limit });
+      const report = await dependencies.status({ path, ref, limit: command.limit, ...trace });
       write(command.json ? JSON.stringify(report, null, 2) : formatStructuralStatus(report));
       return 0;
     } catch (error) {
@@ -1026,6 +1038,7 @@ export async function runCodeCommand(
         ref,
         keep: command.keep,
         ...(command.limit === undefined ? {} : { limit: command.limit }),
+        ...trace,
       });
       write(command.json ? JSON.stringify(report, null, 2) : formatStructuralRetention(report));
       return 0;
@@ -1040,7 +1053,7 @@ export async function runCodeCommand(
       return 1;
     }
     try {
-      const report = await dependencies.retentionDelete({ path, ref, generationId: command.generationId });
+      const report = await dependencies.retentionDelete({ path, ref, generationId: command.generationId, ...trace });
       write(command.json ? JSON.stringify(report, null, 2) : formatStructuralDeletion(report));
       return 0;
     } catch (error) {
@@ -1077,6 +1090,7 @@ export async function runCodeCommand(
         baseRef: command.baseRef,
         headRef: ref,
         limit: command.limit,
+        ...trace,
       });
       write(command.json ? JSON.stringify(report, null, 2) : formatStructuralImpact(report));
       return 0;
@@ -1096,6 +1110,7 @@ export async function runCodeCommand(
         baseRef: command.baseRef,
         headRef: ref,
         limit: command.limit,
+        ...trace,
       });
       write(command.json ? JSON.stringify(report, null, 2) : formatStructuralReview(report));
       return 0;
@@ -1120,6 +1135,7 @@ export async function runCodeCommand(
         ...(command.targetPath === undefined ? {} : { targetPath: command.targetPath }),
         ...(command.filePath === undefined ? {} : { filePath: command.filePath }),
       },
+      ...trace,
     });
     write(command.json ? JSON.stringify(report, null, 2) : formatStructuralQuery(report));
     return 0;

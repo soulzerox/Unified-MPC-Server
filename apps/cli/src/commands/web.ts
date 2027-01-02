@@ -588,7 +588,7 @@ function createStorageDiagnosticsProbe(
   secretStore: SecretStore,
 ): StorageDiagnosticsProbe {
   const sqlitePath = path.join(dataPath, 'unified-mpc.sqlite');
-  return async () => {
+  return async (traceId?: string) => {
     const schemaRow = database.connection.prepare(
       'SELECT id FROM schema_migrations ORDER BY id DESC LIMIT 1',
     ).get();
@@ -610,7 +610,7 @@ function createStorageDiagnosticsProbe(
     let secretServiceError: 'lookup_failed' | undefined;
     for (const key of STORAGE_DIAGNOSTIC_SECRET_KEYS) {
       try {
-        secretPresence[key] = await secretStore.get(key) !== null;
+        secretPresence[key] = await secretStore.get(key, traceId) !== null;
       } catch {
         secretServiceAvailable = false;
         secretServiceError = 'lookup_failed';

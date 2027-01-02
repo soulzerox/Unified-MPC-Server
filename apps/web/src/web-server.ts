@@ -1249,7 +1249,7 @@ export class ControlPlaneServer {
 
     if (pathname === '/api/chatgpt-gateway/start' && req.method === 'POST') {
       this.cancelPersistedGatewayRestore();
-      const result = await this.gateway.start();
+      const result = await this.gateway.start(readRequestTraceId(req));
       if (result.ok) this.settingsRepository?.set(SETTING_KEYS.gatewayDesiredState, 'RUNNING');
       this.recordLog(result.ok ? 'SUCCESS' : 'ERROR', `ChatGPT Gateway start: ${result.ok ? 'OK' : 'FAILED'}`);
       res.writeHead(result.ok ? 200 : 500, { 'Content-Type': 'application/json' });
@@ -1573,7 +1573,7 @@ export class ControlPlaneServer {
 
       const result = await this.cloudflareReconciler.reconcile(apiToken, setup, traceId);
       this.cancelPersistedGatewayRestore();
-      const applied = await this.gateway.applyConfiguration({ publicUrl: setup.publicUrl, tunnelToken: result.tunnelToken });
+      const applied = await this.gateway.applyConfiguration({ publicUrl: setup.publicUrl, tunnelToken: result.tunnelToken }, traceId);
       if (!applied.ok) throw new Error(applied.error.message);
       runtimeChanged = true;
       this.settingsRepository.set(SETTING_KEYS.accountId, setup.accountId.trim());
@@ -1590,7 +1590,7 @@ export class ControlPlaneServer {
       this.settingsRepository.set(SETTING_KEYS.tokenConfigured, 'true');
 
       // Persist allowlists before probe; MCP reads them dynamically during gateway.start().
-      const started = await this.gateway.start();
+      const started = await this.gateway.start(traceId);
       if (!started.ok) throw new Error(started.error.message);
       this.settingsRepository.set(SETTING_KEYS.gatewayDesiredState, 'RUNNING');
 
@@ -1600,9 +1600,9 @@ export class ControlPlaneServer {
     } catch (error) {
       if (runtimeChanged) {
         await this.gateway.stop().catch(() => undefined);
-        await this.gateway.applyConfiguration(previousConfiguration).catch(() => undefined);
+        await this.gateway.applyConfiguration(previousConfiguration, traceId).catch(() => undefined);
         if ((previousGatewayState === 'BRIDGE_HEALTHY' || previousGatewayState === 'SESSION_CONNECTED') && previousConfiguration.publicUrl !== undefined && (previousConfiguration.tunnelName !== undefined || previousConfiguration.tunnelToken !== undefined)) {
-          await this.gateway.start().catch(() => undefined);
+          await this.gateway.start(traceId).catch(() => undefined);
         }
       }
       for (const [key, value] of previousSettings) writeOptional(this.settingsRepository, key, value ?? undefined);
@@ -1622,6 +1622,7 @@ export class ControlPlaneServer {
     }
     const body = await parseRequestBody(req, res);
     if (body === undefined || !isObject(body)) return;
+    const traceId = readRequestTraceId(req);
     const current = await this.readGatewayConfiguration();
     const currentSettings = await this.publicSettings();
     const previousStored = new Map<string, string | null>([
@@ -1664,7 +1665,7 @@ export class ControlPlaneServer {
       return;
     }
     this.cancelPersistedGatewayRestore();
-    const applied = await this.gateway.applyConfiguration(configuration);
+    const applied = await this.gateway.applyConfiguration(configuration, traceId);
     if (!applied.ok) {
       res.writeHead(applied.error.code === 'INVALID_INPUT' ? 400 : 409, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(applied));
@@ -1678,12 +1679,12 @@ export class ControlPlaneServer {
       if (allowedOrigins !== undefined) settings.set(SETTING_KEYS.allowedOrigins, allowedOrigins);
       if (next.tunnelToken !== undefined) {
         if (this.secretStore === undefined) throw new Error('Secure secret storage is unavailable');
-        if (next.tunnelToken === '') await this.secretStore.delete('cloudflare_tunnel_token');
-        else await this.secretStore.set('cloudflare_tunnel_token', next.tunnelToken);
+        if (next.tunnelToken === '') await this.secretStore.delete('cloudflare_tunnel_token', traceId);
+        else await this.secretStore.set('cloudflare_tunnel_token', next.tunnelToken, traceId);
         settings.set(SETTING_KEYS.tokenConfigured, next.tunnelToken === '' ? 'false' : 'true');
       }
     } catch (error) {
-      await this.gateway.applyConfiguration(current);
+      await this.gateway.applyConfiguration(current, traceId);
       for (const [key, value] of previousStored) writeOptional(this.settingsRepository, key, value ?? undefined);
       res.writeHead(503, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: error instanceof Error ? error.message : 'Settings persistence failed' }));

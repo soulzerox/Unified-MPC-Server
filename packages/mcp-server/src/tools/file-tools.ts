@@ -1,5 +1,5 @@
 import { appError, err } from '@unified-mpc/domain';
-import { defineTool, missingService, type McpToolContext, type McpToolDefinition } from './tool-types.js';
+import { defineTool, missingService, traceIdForContext, type McpToolContext, type McpToolDefinition } from './tool-types.js';
 import {
   applyPatchSchema,
   copyFileSchema,
@@ -53,7 +53,7 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: writeFileSchema,
-      handler: async (input, signal, authorization) => context.services.file === undefined
+      handler: async (input, signal, authorization, _budget, executionContext) => context.services.file === undefined
         ? missingService()
         : context.services.file.writeFile(context.actor, input.workspaceId, {
           path: input.path,
@@ -61,7 +61,7 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
           ...(input.overwriteExisting === undefined ? {} : { overwriteExisting: input.overwriteExisting }),
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
           ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
-        }, signal, authorization),
+        }, signal, authorization, traceIdForContext(executionContext)),
     }),
     defineTool({
       name: 'apply_patch',
@@ -69,13 +69,13 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: applyPatchSchema,
-      handler: async (input, signal, authorization) => context.services.file === undefined
+      handler: async (input, signal, authorization, _budget, executionContext) => context.services.file === undefined
         ? missingService()
         : context.services.file.applyPatch(context.actor, input.workspaceId, {
           files: input.files,
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
           ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
-        }, signal, authorization),
+        }, signal, authorization, traceIdForContext(executionContext)),
     }),
     defineTool({
       name: 'edit_file',
@@ -83,7 +83,7 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: editFileSchema,
-      handler: async (input, signal, authorization) => context.services.file === undefined
+      handler: async (input, signal, authorization, _budget, executionContext) => context.services.file === undefined
         ? missingService()
         : context.services.file.editFile(context.actor, input.workspaceId, {
           path: input.path,
@@ -92,7 +92,7 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
           ...(input.expectedOccurrences === undefined ? {} : { expectedOccurrences: input.expectedOccurrences }),
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
           ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
-        }, signal, authorization),
+        }, signal, authorization, traceIdForContext(executionContext)),
     }),
     defineTool({
       name: 'move_file',
@@ -100,14 +100,14 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: moveFileSchema,
-      handler: async (input, signal, authorization) => context.services.file === undefined
+      handler: async (input, signal, authorization, _budget, executionContext) => context.services.file === undefined
         ? missingService()
         : context.services.file.moveFile(context.actor, input.workspaceId, {
           sourcePath: input.sourcePath,
           destinationPath: input.destinationPath,
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
           ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
-        }, signal, authorization),
+        }, signal, authorization, traceIdForContext(executionContext)),
     }),
     defineTool({
       name: 'copy_file',
@@ -115,14 +115,14 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: copyFileSchema,
-      handler: async (input, signal, authorization) => context.services.file === undefined
+      handler: async (input, signal, authorization, _budget, executionContext) => context.services.file === undefined
         ? missingService()
         : context.services.file.copyFile(context.actor, input.workspaceId, {
           sourcePath: input.sourcePath,
           destinationPath: input.destinationPath,
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
           ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
-        }, signal, authorization),
+        }, signal, authorization, traceIdForContext(executionContext)),
     }),
     defineTool({
       name: 'delete_file',
@@ -130,13 +130,13 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'DANGEROUS',
       annotations: { readOnlyHint: false, destructiveHint: true },
       inputSchema: deleteFileSchema,
-      handler: async (input, signal, authorization) => context.services.file === undefined
+      handler: async (input, signal, authorization, _budget, executionContext) => context.services.file === undefined
         ? missingService()
         : context.services.file.deleteFile(context.actor, input.workspaceId, {
           path: input.path,
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
           ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
-        }, signal, authorization),
+        }, signal, authorization, traceIdForContext(executionContext)),
     }),
     defineTool({
       name: 'list_recovery_items',
@@ -154,13 +154,13 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: restoreDeletedFileSchema,
-      handler: async (input, signal, authorization) => context.services.file === undefined
+      handler: async (input, signal, authorization, _budget, executionContext) => context.services.file === undefined
         ? missingService()
         : context.services.file.restoreDeletedFile(context.actor, input.workspaceId, {
           recoveryId: input.recoveryId,
           ...(input.userConfirmed === undefined ? {} : { userConfirmed: input.userConfirmed }),
           ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
-        }, signal, authorization),
+        }, signal, authorization, traceIdForContext(executionContext)),
     }),
     defineTool({
       name: 'list_checkpoints',
@@ -178,13 +178,15 @@ export function fileTools(context: McpToolContext): McpToolDefinition[] {
       permission: 'WRITE',
       annotations: { readOnlyHint: false, destructiveHint: true },
       inputSchema: restoreCheckpointSchema,
-      handler: async (input, _signal, authorization) => {
+      handler: async (input, _signal, authorization, _budget, executionContext) => {
         if (input.userConfirmed !== true && authorization?.applicationApproved !== true) return err(appError('PERMISSION_REQUIRED', 'Checkpoint restore requires explicit user confirmation'));
+        const traceId = traceIdForContext(executionContext);
         return context.services.checkpoint === undefined
           ? missingService()
           : context.services.checkpoint.restore(context.actor, input.workspaceId, input.checkpointId, {
             userConfirmed: input.userConfirmed === true,
             ...(input.extensionScope === undefined ? {} : { extensionScope: input.extensionScope }),
+            ...(traceId === undefined ? {} : { traceId }),
           }, authorization);
       },
     }),

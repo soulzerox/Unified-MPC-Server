@@ -366,7 +366,7 @@ export class FileService {
     return ok({ files });
   }
 
-  public async writeFile(actor: FileActor, workspaceId: string | undefined, request: WriteFileRequest, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<WriteFileResult>> {
+  public async writeFile(actor: FileActor, workspaceId: string | undefined, request: WriteFileRequest, signal?: AbortSignal, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<WriteFileResult>> {
     if (typeof request?.path !== 'string' || typeof request.content !== 'string') {
       return err(appError('INVALID_INPUT', 'Write request is invalid'));
     }
@@ -381,7 +381,7 @@ export class FileService {
     const resolved = await this.guard.resolveForWrite(workspace, request.path, authorization);
     if (isAborted(signal)) return cancelledFileMutation();
     if (!resolved.ok) return resolved;
-    const legacyBlock = await this.guardLegacyExtensionMutation(actor, resolved.value, 'install', request, workspace.id);
+    const legacyBlock = await this.guardLegacyExtensionMutation(actor, resolved.value, 'install', request, workspace.id, {}, traceId);
     if (legacyBlock !== undefined) return legacyBlock;
     const existing = await this.inspectExistingFile(resolved.value.absolutePath);
     if (isAborted(signal)) return cancelledFileMutation();
@@ -415,7 +415,7 @@ export class FileService {
     });
   }
 
-  public async applyPatch(actor: FileActor, workspaceId: string | undefined, request: ApplyPatchRequest, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<ApplyPatchResult>> {
+  public async applyPatch(actor: FileActor, workspaceId: string | undefined, request: ApplyPatchRequest, signal?: AbortSignal, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<ApplyPatchResult>> {
     const validation = this.patchApplier.validate(request?.files ?? []);
     if (!validation.ok) return validation;
     const firstPath = request.files[0]?.path;
@@ -440,7 +440,7 @@ export class FileService {
       const resolved = await this.guard.resolveForWrite(workspace, patch.path, authorization);
       if (isAborted(signal)) return cancelledFileMutation();
       if (!resolved.ok) return resolved;
-      const legacyBlock = await this.guardLegacyExtensionMutation(actor, resolved.value, 'install', request, workspace.id);
+      const legacyBlock = await this.guardLegacyExtensionMutation(actor, resolved.value, 'install', request, workspace.id, {}, traceId);
       if (legacyBlock !== undefined) return legacyBlock;
       const existing = await this.inspectExistingFile(resolved.value.absolutePath);
       if (isAborted(signal)) return cancelledFileMutation();
@@ -481,7 +481,7 @@ export class FileService {
     });
   }
 
-  public async editFile(actor: FileActor, workspaceId: string | undefined, request: EditFileRequest, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<EditFileResult>> {
+  public async editFile(actor: FileActor, workspaceId: string | undefined, request: EditFileRequest, signal?: AbortSignal, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<EditFileResult>> {
     const expectedOccurrences = request?.expectedOccurrences ?? 1;
     if (typeof request?.path !== 'string' || typeof request.oldText !== 'string' || request.oldText.length === 0
       || typeof request.newText !== 'string' || !Number.isInteger(expectedOccurrences) || expectedOccurrences < 1 || expectedOccurrences > 100) {
@@ -493,7 +493,7 @@ export class FileService {
     const workspace = workspaceResult.value;
     const resolved = await this.guard.resolveForRead(workspace, request.path, authorization);
     if (!resolved.ok) return resolved;
-    const legacyBlock = await this.guardLegacyExtensionMutation(actor, resolved.value, 'install', request, workspace.id);
+    const legacyBlock = await this.guardLegacyExtensionMutation(actor, resolved.value, 'install', request, workspace.id, {}, traceId);
     if (legacyBlock !== undefined) return legacyBlock;
     const applicationApproved = isApplicationAuthorized(authorization, request.userConfirmed === true);
     if (!isFullBypassAuthorization(authorization) && !applicationApproved && this.protectCriticalFiles() && isProtectedCriticalPath(resolved.value.relativePath)) {
@@ -535,8 +535,8 @@ export class FileService {
     });
   }
 
-  public async moveFile(actor: FileActor, workspaceId: string | undefined, request: MoveFileRequest, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<void>> {
-    const prepared = await this.prepareTransfer(actor, workspaceId, request, 'move_file', signal, authorization);
+  public async moveFile(actor: FileActor, workspaceId: string | undefined, request: MoveFileRequest, signal?: AbortSignal, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<void>> {
+    const prepared = await this.prepareTransfer(actor, workspaceId, request, 'move_file', signal, authorization, traceId);
     if (!prepared.ok) return prepared;
     if (isAborted(signal)) return cancelledFileMutation();
     const { sourceAbs, destinationAbs, isDirectory } = prepared.value;
@@ -560,8 +560,8 @@ export class FileService {
     return ok(undefined);
   }
 
-  public async copyFile(actor: FileActor, workspaceId: string | undefined, request: CopyFileRequest, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<CopyFileResult>> {
-    const prepared = await this.prepareTransfer(actor, workspaceId, request, 'copy_file', signal, authorization);
+  public async copyFile(actor: FileActor, workspaceId: string | undefined, request: CopyFileRequest, signal?: AbortSignal, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<CopyFileResult>> {
+    const prepared = await this.prepareTransfer(actor, workspaceId, request, 'copy_file', signal, authorization, traceId);
     if (!prepared.ok) return prepared;
     if (isAborted(signal)) return cancelledFileMutation();
     const { sourceAbs, destinationAbs, isDirectory, sourceRelative, destinationRelative } = prepared.value;
@@ -587,6 +587,7 @@ export class FileService {
     request: PrepareExternalFileMutationRequest,
     signal?: AbortSignal,
     authorization?: InvocationAuthorization,
+    traceId?: string,
   ): Promise<Result<PreparedExternalFileMutation>> {
     if (typeof request?.targetPath !== 'string' || !Array.isArray(request.sourcePaths ?? [])) {
       return err(appError('INVALID_INPUT', 'External file mutation request is invalid'));
@@ -612,7 +613,7 @@ export class FileService {
 
     const target = await this.guard.resolveForWrite(workspace, request.targetPath, authorization);
     if (!target.ok) return target;
-    const legacyBlock = await this.guardLegacyExtensionMutation(actor, target.value, 'install', request, workspaceId);
+    const legacyBlock = await this.guardLegacyExtensionMutation(actor, target.value, 'install', request, workspaceId, {}, traceId);
     if (legacyBlock !== undefined) return legacyBlock;
     if (target.value.outsideWorkspace !== true && target.value.relativePath.length === 0) return err(appError('PERMISSION_DENIED', 'Workspace root cannot be an external mutation target'));
     const targetType = await this.inspectExistingFile(target.value.realPath ?? target.value.absolutePath);
@@ -659,7 +660,7 @@ export class FileService {
     });
   }
 
-  public async deleteFile(actor: FileActor, workspaceId: string | undefined, request: DeleteFileRequest, signal?: AbortSignal, authorization?: InvocationAuthorization): Promise<Result<DeleteFileResult>> {
+  public async deleteFile(actor: FileActor, workspaceId: string | undefined, request: DeleteFileRequest, signal?: AbortSignal, authorization?: InvocationAuthorization, traceId?: string): Promise<Result<DeleteFileResult>> {
     if (typeof request?.path !== 'string') return err(appError('INVALID_INPUT', 'Delete request is invalid'));
     const fullBypass = isFullBypassAuthorization(authorization);
     const policyAllowsDelete = this.allowDeleteWithoutConfirmation() || fullBypass;
@@ -689,6 +690,7 @@ export class FileService {
       request,
       workspaceResult.value.id,
       existingTarget?.isDirectory() === true ? { includeAncestors: true } : {},
+      traceId,
     );
     if (legacyBlock !== undefined) return legacyBlock;
     if ((resolved.value.outsideWorkspace !== true && resolved.value.relativePath.length === 0)
@@ -802,6 +804,7 @@ export class FileService {
     request: RestoreDeletedFileRequest,
     signal?: AbortSignal,
     authorization?: InvocationAuthorization,
+    traceId?: string,
   ): Promise<Result<RestoreDeletedFileResult>> {
     void actor;
     if (this.recoveryTrashRoot === undefined) return err(appError('INVALID_INPUT', 'Recovery Trash is not configured'));
@@ -833,7 +836,7 @@ export class FileService {
     if (isAborted(signal)) return cancelledFileMutation();
     const destination = await this.guard.resolveForWrite(workspace, metadata.relativePath, authorization);
     if (!destination.ok) return destination;
-    const legacyBlock = await this.guardLegacyExtensionMutation(actor, destination.value, 'install', request, workspaceId, metadata.isDirectory ? { includeAncestors: true } : {});
+    const legacyBlock = await this.guardLegacyExtensionMutation(actor, destination.value, 'install', request, workspaceId, metadata.isDirectory ? { includeAncestors: true } : {}, traceId);
     if (legacyBlock !== undefined) return legacyBlock;
     const kind = recoveryKind(metadata);
     if (destination.value.exists && kind === 'deleted') return err(appError('INVALID_INPUT', 'Restore target already exists; refusing to overwrite it'));
@@ -1056,6 +1059,7 @@ export class FileService {
     action: 'move_file' | 'copy_file',
     signal?: AbortSignal,
     authorization?: InvocationAuthorization,
+    traceId?: string,
   ): Promise<Result<{
     readonly sourceAbs: string;
     readonly destinationAbs: string;
@@ -1085,10 +1089,10 @@ export class FileService {
     if (!sourceType.value) return err(appError('FILE_NOT_FOUND', 'Source file was not found'));
     const guardOptions = sourceType.value === 'directory' ? { includeAncestors: true } : {};
     if (action === 'move_file') {
-      const sourceLegacyBlock = await this.guardLegacyExtensionMutation(actor, source.value, 'remove', request, workspace.id, guardOptions);
+      const sourceLegacyBlock = await this.guardLegacyExtensionMutation(actor, source.value, 'remove', request, workspace.id, guardOptions, traceId);
       if (sourceLegacyBlock !== undefined) return sourceLegacyBlock;
     }
-    const destinationLegacyBlock = await this.guardLegacyExtensionMutation(actor, destination.value, 'install', request, workspace.id, guardOptions);
+    const destinationLegacyBlock = await this.guardLegacyExtensionMutation(actor, destination.value, 'install', request, workspace.id, guardOptions, traceId);
     if (destinationLegacyBlock !== undefined) return destinationLegacyBlock;
     const destinationType = await this.inspectExistingFile(destinationAbs);
     if (isAborted(signal)) return cancelledFileMutation();
@@ -1119,10 +1123,12 @@ export class FileService {
     request: LegacyExtensionMutationOptions,
     workspaceId: string,
     options: LegacyExtensionGuardOptions = {},
+    traceId?: string,
   ): Promise<Result<never> | undefined> {
     return legacyExtensionMutationBlock(actor, resolved, action, request, {
       ...options,
       workspaceId,
+      ...(traceId === undefined ? {} : { traceId }),
       ...(this.legacyExtensionAudit === undefined ? {} : { audit: this.legacyExtensionAudit }),
     });
   }

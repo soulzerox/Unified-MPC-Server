@@ -182,24 +182,26 @@ describe('CheckpointService', () => {
     const created = await service.createForFiles(actor, workspace.id, [path.join('.claude', 'skills', 'demo', 'SKILL.md')]);
     if (!created.ok) throw new Error('checkpoint creation failed');
 
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     await expect(service.restore(actor, workspace.id, created.value.id, {
-      profile: permissionProfiles.full, userConfirmed: true,
+      profile: permissionProfiles.full, userConfirmed: true, traceId,
     })).resolves.toMatchObject({ ok: false, error: { code: 'PERMISSION_DENIED' } });
     await expect(service.restore(actor, workspace.id, created.value.id, {
-      profile: permissionProfiles.full, userConfirmed: true, extensionScope: 'client-local',
+      profile: permissionProfiles.full, userConfirmed: true, extensionScope: 'client-local', traceId: 'not-a-trace-id',
     })).resolves.toMatchObject({ ok: true });
 
     expect(events).toMatchObject([
       {
         workspaceId: workspace.id, extensionKind: 'skill', client: 'claude', operation: 'install',
         requestedPath: path.join('.claude', 'skills', 'demo', 'SKILL.md'),
-        canonicalOperation: 'extensions.skill.install', outcome: 'blocked', resultCode: 'PERMISSION_DENIED',
+        canonicalOperation: 'extensions.skill.install', outcome: 'blocked', resultCode: 'PERMISSION_DENIED', traceId,
       },
       {
         workspaceId: workspace.id, extensionScope: 'client-local', userConfirmed: true,
         outcome: 'client_local_allowed', resultCode: 'OK',
       },
     ]);
+    expect(events[1]).not.toHaveProperty('traceId');
   });
 
   it('rejects a checkpoint path that no longer resolves inside the workspace', async () => {

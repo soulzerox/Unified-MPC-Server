@@ -4,7 +4,7 @@ import type {
   LegacyExtensionMutationAuditOutcome,
   LegacyExtensionMutationAuditSink,
 } from '@unified-mpc/audit';
-import { appError, err, type Result } from '@unified-mpc/domain';
+import { appError, err, isTraceId, type Result } from '@unified-mpc/domain';
 import { nodeErrorCode } from '@unified-mpc/filesystem';
 import { classifyLegacyExtensionAncestor, classifyLegacyExtensionPath, type LegacyExtensionPathMatch } from '@unified-mpc/shared';
 import type { ResolvedWorkspacePath } from '@unified-mpc/workspace';
@@ -28,6 +28,8 @@ export interface LegacyExtensionGuardOptions {
   readonly includeAncestors?: boolean;
   readonly workspaceId?: string;
   readonly audit?: LegacyExtensionMutationAuditSink;
+  /** Validated OTel trace id from the invoking request; malformed values are dropped (#136). */
+  readonly traceId?: string;
 }
 
 export async function legacyExtensionMutationBlock(
@@ -66,12 +68,14 @@ export async function legacyExtensionMutationBlock(
     resultCode: string,
   ): Promise<boolean> => {
     if (options.audit === undefined) return false;
+    const traceId = options.traceId !== undefined && isTraceId(options.traceId) ? options.traceId : undefined;
     try {
       await options.audit.recordLegacyExtensionMutation({
         actorId: actor.clientId,
         actorName: actor.clientName,
         ...(actor.sessionId === undefined ? {} : { sessionId: actor.sessionId }),
         ...(options.workspaceId === undefined ? {} : { workspaceId: options.workspaceId }),
+        ...(traceId === undefined ? {} : { traceId }),
         extensionKind: match.kind,
         client: match.client,
         operation: action,

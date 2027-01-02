@@ -12,16 +12,16 @@ export interface BrowserCdpTab {
 }
 
 export interface BrowserCdpProtocol {
-  status(signal?: AbortSignal): Promise<{
+  status(signal?: AbortSignal, traceId?: string): Promise<{
     readonly ready: boolean;
     readonly port: number;
     readonly browserInstalled?: boolean;
     readonly readinessReason?: 'browser_ready' | 'browser_not_installed' | 'browser_not_running' | 'probe_failed';
   }>;
-  listTabs(signal?: AbortSignal): Promise<readonly BrowserCdpTab[]>;
-  newTab(url: string, signal?: AbortSignal): Promise<BrowserCdpTab>;
-  closeTab(tabId: string, signal?: AbortSignal): Promise<unknown>;
-  request(tabId: string, method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
+  listTabs(signal?: AbortSignal, traceId?: string): Promise<readonly BrowserCdpTab[]>;
+  newTab(url: string, signal?: AbortSignal, traceId?: string): Promise<BrowserCdpTab>;
+  closeTab(tabId: string, signal?: AbortSignal, traceId?: string): Promise<unknown>;
+  request(tabId: string, method: string, params: Record<string, unknown>, signal?: AbortSignal, traceId?: string): Promise<unknown>;
 }
 
 export interface BrowserCdpBackendOptions {
@@ -103,31 +103,31 @@ export class BrowserCdpBackend implements CapabilityBackend {
       return err(appError('PERMISSION_REQUIRED', 'Browser actions that can change local or remote state require explicit user confirmation'));
     }
     switch (action) {
-      case 'status': return ok(await this.protocol.status(signal));
+      case 'status': return ok(await this.protocol.status(signal, request.traceId));
       case 'launch':
         if (this.launcher === undefined) return err(appError('INTERNAL_ERROR', 'Browser launcher is not configured', true));
         return this.launcher(readString(parameters, 'url'), signal, request.traceId);
-      case 'list_tabs': return ok({ tabs: await this.protocol.listTabs(signal) });
-      case 'new_tab': return ok(await this.protocol.newTab(readString(parameters, 'url') ?? 'about:blank', signal));
-      case 'close_tab': return this.withTab(request, action, async (tab) => ok(await this.protocol.closeTab(tab.id, signal)), signal);
-      case 'navigate': return this.withTab(request, action, async (tab) => this.evaluateProtocol(tab.id, 'Page.navigate', { url: readString(parameters, 'url') ?? '' }, signal), signal);
+      case 'list_tabs': return ok({ tabs: await this.protocol.listTabs(signal, request.traceId) });
+      case 'new_tab': return ok(await this.protocol.newTab(readString(parameters, 'url') ?? 'about:blank', signal, request.traceId));
+      case 'close_tab': return this.withTab(request, action, async (tab) => ok(await this.protocol.closeTab(tab.id, signal, request.traceId)), signal);
+      case 'navigate': return this.withTab(request, action, async (tab) => this.evaluateProtocol(tab.id, 'Page.navigate', { url: readString(parameters, 'url') ?? '' }, signal, request.traceId), signal);
       case 'evaluate': {
         const expression = readString(parameters, 'expression');
         if (expression === undefined) return err(appError('INVALID_INPUT', 'JavaScript expression is required'));
         const denial = prohibitedTypedTextReason(expression);
         if (denial !== undefined) return err(appError('PERMISSION_DENIED', denial));
-        return this.withTab(request, action, async (tab) => this.evaluateProtocol(tab.id, 'Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, signal), signal);
+        return this.withTab(request, action, async (tab) => this.evaluateProtocol(tab.id, 'Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, signal, request.traceId), signal);
       }
-      case 'query': return this.withTab(request, action, async (tab) => this.evaluateProtocol(tab.id, 'Runtime.evaluate', { expression: queryScript(readString(parameters, 'selector') ?? ''), returnByValue: true, awaitPromise: true }, signal), signal);
-      case 'click': return this.withTab(request, action, async (tab) => this.evaluateProtocol(tab.id, 'Runtime.evaluate', { expression: clickScript(readString(parameters, 'selector') ?? ''), returnByValue: true, awaitPromise: true }, signal), signal);
+      case 'query': return this.withTab(request, action, async (tab) => this.evaluateProtocol(tab.id, 'Runtime.evaluate', { expression: queryScript(readString(parameters, 'selector') ?? ''), returnByValue: true, awaitPromise: true }, signal, request.traceId), signal);
+      case 'click': return this.withTab(request, action, async (tab) => this.evaluateProtocol(tab.id, 'Runtime.evaluate', { expression: clickScript(readString(parameters, 'selector') ?? ''), returnByValue: true, awaitPromise: true }, signal, request.traceId), signal);
       case 'type': {
         const denial = prohibitedTypedTextReason(readString(parameters, 'text') ?? '');
         if (denial !== undefined) return err(appError('PERMISSION_DENIED', denial));
-        return this.withTab(request, action, async (tab) => this.evaluateProtocol(tab.id, 'Runtime.evaluate', { expression: typeScript(readString(parameters, 'selector') ?? '', readString(parameters, 'text') ?? ''), returnByValue: true, awaitPromise: true }, signal), signal);
+        return this.withTab(request, action, async (tab) => this.evaluateProtocol(tab.id, 'Runtime.evaluate', { expression: typeScript(readString(parameters, 'selector') ?? '', readString(parameters, 'text') ?? ''), returnByValue: true, awaitPromise: true }, signal, request.traceId), signal);
       }
       case 'wait': return this.waitFor(request, parameters, signal);
       case 'screenshot': return this.withTab(request, action, async (tab) => {
-        const result = await this.protocol.request(tab.id, 'Page.captureScreenshot', { format: 'png' }, signal);
+        const result = await this.protocol.request(tab.id, 'Page.captureScreenshot', { format: 'png' }, signal, request.traceId);
         const data = readScreenshotData(result);
         return data === undefined ? err(appError('INTERNAL_ERROR', 'Browser screenshot response was invalid', true)) : ok({ format: 'png', data_base64: data });
       }, signal);
@@ -146,7 +146,7 @@ export class BrowserCdpBackend implements CapabilityBackend {
         expression: selector === undefined ? expression! : `Boolean(document.querySelector(${JSON.stringify(selector)}))`,
         returnByValue: true,
         awaitPromise: true,
-      }, signal), signal);
+      }, signal, request.traceId), signal);
       if (!result.ok) return result;
       if (result.value === true) return ok({ ready: true });
       await delay(Math.min(readNumber(parameters, 'poll_interval_seconds') ?? 0.1, 1) * 1000, signal);
@@ -163,7 +163,7 @@ export class BrowserCdpBackend implements CapabilityBackend {
     if (request.tabId === undefined) {
       return err(appError('INVALID_INPUT', `${action} requires tab_id; call list_tabs or new_tab first`));
     }
-    const tabs = await this.protocol.listTabs(signal);
+    const tabs = await this.protocol.listTabs(signal, request.traceId);
     const aborted = cancellationResult(signal);
     if (aborted !== null) return aborted;
     const tab = tabs.find((candidate) => candidate.id === request.tabId);
@@ -173,9 +173,9 @@ export class BrowserCdpBackend implements CapabilityBackend {
     return callback(tab);
   }
 
-  private async evaluateProtocol(tabId: string, method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<Result<unknown>> {
+  private async evaluateProtocol(tabId: string, method: string, params: Record<string, unknown>, signal?: AbortSignal, traceId?: string): Promise<Result<unknown>> {
     try {
-      return ok(readCdpValue(await this.protocol.request(tabId, method, params, signal)));
+      return ok(readCdpValue(await this.protocol.request(tabId, method, params, signal, traceId)));
     } catch {
       return err(appError('INTERNAL_ERROR', 'Browser CDP request failed', true));
     }

@@ -7,11 +7,14 @@ import { promisify } from 'node:util';
 import type { PublishAuditInput, PublishAuditSink } from '@unified-mpc/audit';
 import {
   appError,
+  createTraceSpanId,
   err,
+  formatTraceparent,
   isPublishCredentialHost,
   isPublishCredentialLeaseId,
   isPublishCredentialUsername,
   isPublishRemoteName,
+  isTraceId,
   ok,
   type AppError,
   type PublishCredentialLease,
@@ -69,7 +72,7 @@ export interface PublishCredentialInspection {
 export interface PublishCredentialCommandRunner {
   readonly credential: PublishCredentialPort;
   readonly resolveWorkspace: (workspaceReference: string) => Promise<Result<PublishCredentialWorkspace>>;
-  readonly resolvePushUrls: (workspaceRoot: string, remote: string) => Promise<Result<readonly string[]>>;
+  readonly resolvePushUrls: (workspaceRoot: string, remote: string, traceId?: string) => Promise<Result<readonly string[]>>;
   readonly readSecret: () => Promise<Result<string>>;
   readonly resolveDeployment: () => Promise<Result<PublishCredentialDeployment>>;
   /**
@@ -81,6 +84,8 @@ export interface PublishCredentialCommandRunner {
   readonly now?: () => number;
   readonly createLeaseId?: () => string;
   readonly inspect?: (leaseId: string) => Promise<Result<PublishCredentialInspection | null>>;
+  /** Validated bounded W3C trace id for this command invocation (#136). */
+  readonly traceId?: string;
 }
 
 /**
@@ -173,22 +178,26 @@ export async function runPublishCredentialCommand(
   write: (text: string) => void,
   writeError: (text: string) => void,
 ): Promise<number> {
+  const traceId = runner.traceId !== undefined && isTraceId(runner.traceId) ? runner.traceId : undefined;
   switch (command.kind) {
     case 'publish-credential-grant':
-      return runGrant(command, runner, write, writeError);
+      return runGrant(command, runner, traceId, write, writeError);
     case 'publish-credential-revoke':
-      return runRevoke(command.leaseId, runner, write, writeError);
+      return runRevoke(command.leaseId, runner, traceId, write, writeError);
     case 'publish-credential-status':
-      return runStatus(command.leaseId, runner, write, writeError);
+      return runStatus(command.leaseId, runner, traceId, write, writeError);
   }
 }
 
 /** Resolve every push URL of one remote without a shell and without contacting the network. */
-export async function resolveGitPushUrls(workspaceRoot: string, remote: string): Promise<Result<readonly string[]>> {
+export async function resolveGitPushUrls(workspaceRoot: string, remote: string, traceId?: string): Promise<Result<readonly string[]>> {
   try {
     const env: NodeJS.ProcessEnv = { ...process.env };
     for (const key of Object.keys(env)) {
       if (key.toUpperCase() === 'TRACEPARENT') delete env[key];
+    }
+    if (traceId !== undefined && isTraceId(traceId)) {
+      env.TRACEPARENT = formatTraceparent(traceId, createTraceSpanId());
     }
     const { stdout } = await execFileAsync('git', ['remote', 'get-url', '--push', '--all', remote], {
       cwd: workspaceRoot,
@@ -219,6 +228,7 @@ export async function readPublishCredentialSecret(
 async function runGrant(
   command: Extract<PublishCredentialCommand, { kind: 'publish-credential-grant' }>,
   runner: PublishCredentialCommandRunner,
+  traceId: string | undefined,
   write: (text: string) => void,
   writeError: (text: string) => void,
 ): Promise<number> {
@@ -234,7 +244,7 @@ async function runGrant(
   const workspace = await runner.resolveWorkspace(command.workspaceReference);
   if (!workspace.ok) return fail(workspace.error, writeError);
 
-  const urls = await runner.resolvePushUrls(workspace.value.rootPath, command.remote);
+  const urls = await runner.resolvePushUrls(workspace.value.rootPath, command.remote, traceId);
   if (!urls.ok) return fail(urls.error, writeError);
   if (urls.value.length === 0) {
     return fail(unsupported('The remote has no push URL'), writeError);
@@ -261,7 +271,7 @@ async function runGrant(
     createdAt,
     expiresAt,
   };
-  const granted = await runner.credential.grant(lease, secret.value);
+  const granted = await runner.credential.grant(lease, secret.value, traceId);
   if (!granted.ok) return fail(granted.error, writeError);
 
   // The lease is already live, so a failed audit write must not report the
@@ -276,6 +286,7 @@ async function runGrant(
     hosts: lease.hosts,
     username: lease.username,
     resultCode: 'SUCCESS',
+    ...(traceId === undefined ? {} : { traceId }),
   });
 
   write(`publish credential granted: ${lease.leaseId}`);
@@ -290,6 +301,7 @@ async function runGrant(
 async function runRevoke(
   leaseId: string,
   runner: PublishCredentialCommandRunner,
+  traceId: string | undefined,
   write: (text: string) => void,
   writeError: (text: string) => void,
 ): Promise<number> {
@@ -298,7 +310,8 @@ async function runRevoke(
   // Service entry before it touches the ledger, so the emergency action must
   // never be gated on a ledger read: a transient read error would otherwise
   // block the one command that kills a leaked token.
-  const revoked = await runner.credential.revoke(leaseId, now);
+  const revoked = await runner.credential.revoke(leaseId, now, traceId);
+  const traceAudit = traceId === undefined ? {} : { traceId };
   if (!revoked.ok) {
     // A failed `revoke` is not proof that the token survived: the port deletes
     // the Secret Service entry before it updates the ledger, so a ledger-stage
@@ -314,6 +327,7 @@ async function runRevoke(
       leaseId,
       resultCode: 'UNVERIFIED',
       reason: secretDeleted ? 'ledger-update-failed' : 'revoke-failed',
+      ...traceAudit,
     });
     return fail(secretDeleted ? unverifiedRevoke(leaseId) : revoked.error, writeError);
   }
@@ -330,6 +344,7 @@ async function runRevoke(
         leaseId,
         resultCode: 'UNVERIFIED',
         reason: 'ledger-unreadable',
+        ...traceAudit,
       });
       return fail(unverifiedRevoke(leaseId), writeError);
     }
@@ -348,6 +363,7 @@ async function runRevoke(
     action: 'publish_credential_revoke',
     leaseId,
     resultCode: 'SUCCESS',
+    ...traceAudit,
   });
   write(`publish credential revoked: ${leaseId}`);
   return 0;
@@ -369,12 +385,13 @@ async function recordPublishAudit(
 async function runStatus(
   leaseId: string,
   runner: PublishCredentialCommandRunner,
+  traceId: string | undefined,
   write: (text: string) => void,
   writeError: (text: string) => void,
 ): Promise<number> {
   const now = runner.now?.() ?? Date.now();
   if (runner.inspect === undefined) {
-    const opened = await runner.credential.open(leaseId, now);
+    const opened = await runner.credential.open(leaseId, now, traceId);
     if (!opened.ok) return fail(opened.error, writeError);
     if (opened.value === null) {
       write(`publish credential not found or not live: ${leaseId}`);

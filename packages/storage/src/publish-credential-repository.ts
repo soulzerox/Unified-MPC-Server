@@ -188,7 +188,7 @@ export class SqlitePublishCredentialRepository implements PublishCredentialPort 
    * passed. A row whose secret cannot be deleted is kept so the next sweep can
    * retry instead of leaving an unreachable secret behind.
    */
-  public async sweepExpired(now: number): Promise<number> {
+  public async sweepExpired(now: number, traceId?: string): Promise<number> {
     if (!isPublishCredentialTimestamp(now)) return 0;
     let rows: Array<Pick<CredentialRow, 'lease_id'>>;
     try {
@@ -201,7 +201,7 @@ export class SqlitePublishCredentialRepository implements PublishCredentialPort 
     let swept = 0;
     for (const row of rows) {
       try {
-        await this.options.secretStore.delete(secretKey(row.lease_id));
+        await this.options.secretStore.delete(secretKey(row.lease_id), traceId);
       } catch {
         continue;
       }

@@ -186,6 +186,28 @@ describe('AuditService', () => {
     expect(JSON.stringify(repository.events)).not.toContain('secret');
   });
 
+  it('records a valid publish trace id and drops malformed ones (#136)', async () => {
+    const repository = new MemoryAuditRepository();
+    const service = new AuditService(repository);
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    await service.recordPublish({
+      actorId: 'publish-credential-cli', actorName: 'unified-mpc publish-credential',
+      action: 'publish_credential_revoke', leaseId: 'lease-1', resultCode: 'SUCCESS', traceId,
+    });
+    await service.recordPublish({
+      actorId: 'publish-credential-cli', actorName: 'unified-mpc publish-credential',
+      action: 'publish_credential_revoke', leaseId: 'lease-1', resultCode: 'SUCCESS', traceId: 'not-a-trace-id',
+    });
+    await service.recordPublish({
+      actorId: 'publish-credential-cli', actorName: 'unified-mpc publish-credential',
+      action: 'publish_credential_revoke', leaseId: 'lease-1', resultCode: 'SUCCESS', traceId: '0'.repeat(32),
+    });
+
+    expect(repository.events[0]?.metadata).toMatchObject({ traceId });
+    expect(repository.events[1]?.metadata).not.toHaveProperty('traceId');
+    expect(repository.events[2]?.metadata).not.toHaveProperty('traceId');
+  });
+
   it('records approval lifecycle facts with closed identity metadata only', async () => {
     const repository = new MemoryAuditRepository();
     const service = new AuditService(repository);

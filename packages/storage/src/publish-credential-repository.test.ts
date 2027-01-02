@@ -123,6 +123,14 @@ describe('SqlitePublishCredentialRepository', () => {
     await expect(repository.open('lease-live', NOW + 1)).resolves.toMatchObject({ ok: true, value: { secret: 'live-secret' } });
   });
 
+  it('forwards the caller trace id to the SecretStore during sweepExpired (#136)', async () => {
+    const { store, repository } = setup();
+    const traceId = 'a'.repeat(32);
+    await expect(repository.grant(lease(), SECRET)).resolves.toMatchObject({ ok: true });
+    await expect(repository.sweepExpired(NOW + 15 * 60_000, traceId)).resolves.toBe(1);
+    expect(store.traceCalls).toContainEqual({ operation: 'delete', key: 'publish-lease-1', traceId });
+  });
+
   it('keeps a row whose secret cannot be deleted so the next sweep retries', async () => {
     const { database, store, repository } = setup();
     await expect(repository.grant(lease(), SECRET)).resolves.toMatchObject({ ok: true });

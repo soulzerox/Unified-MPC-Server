@@ -2915,13 +2915,18 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
         secretStore: getSecretStore(),
       });
       const audit = getAuditService();
+      const traceId = parseTraceparent(process.env.TRACEPARENT ?? '')?.traceId;
       // #297 §5 startup sweep: an abandoned lease must not survive the next
       // credential command. `sweepExpired` fails closed to 0, so it cannot block.
-      const swept = await credential.sweepExpired(Date.now());
-      await recordPublishCredentialSweep(audit, { reclaimed: swept });
+      const swept = await credential.sweepExpired(Date.now(), traceId);
+      await recordPublishCredentialSweep(audit, {
+        reclaimed: swept,
+        ...(traceId === undefined ? {} : { traceId }),
+      });
       return runPublishCredentialCommand(command, {
         credential,
         audit,
+        ...(traceId === undefined ? {} : { traceId }),
         resolveWorkspace: async (workspaceReference: string) => {
           const workspace = await resolveWorkspaceReference(workspaceReference);
           return workspace.ok

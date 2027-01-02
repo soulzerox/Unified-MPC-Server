@@ -204,11 +204,12 @@ describe('GitService publish credentials', () => {
       },
     });
     const ledger = new FakeApprovalLedger();
+    const audit = new RecordingAudit();
     const service = new GitService(repository(workspace), undefined, fake.adapter, {
       publishApprovals: ledger,
       publishApprovalAuthority: ledger,
       publishCredentials: credentials,
-      publishAudit: new RecordingAudit(),
+      publishAudit: audit,
       now: (): number => NOW,
     });
     const traceId = '4'.repeat(32);
@@ -227,6 +228,7 @@ describe('GitService publish credentials', () => {
     expect(observedTraceIds).toEqual([traceId, traceId, traceId, traceId, traceId, traceId]);
     expect(credentials.opened.map((call) => call.traceId)).toEqual([traceId, traceId, traceId]);
     expect(credentials.revoked).toEqual([{ leaseId: 'lease-1', now: NOW, traceId }]);
+    expect(audit.events).toMatchObject([{ action: 'publish_credential_use', traceId }]);
   });
 
   it('reports publish-credential-required when no lease backs a helper-blocked preflight', async () => {

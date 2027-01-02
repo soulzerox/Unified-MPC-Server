@@ -13,7 +13,7 @@ import type {
 
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 
-function boundedLegacyTraceId(value: unknown): string | undefined {
+function boundedTraceId(value: unknown): string | undefined {
   return typeof value === 'string' && TRACE_ID_PATTERN.test(value) && value !== '0'.repeat(32)
     ? value
     : undefined;
@@ -66,6 +66,7 @@ export class AuditService {
    */
   public recordPublish(input: PublishAuditInput): Promise<void> {
     const targetSummary = publishTargetSummary(input);
+    const traceId = boundedTraceId(input.traceId);
     return this.record({
       ...(input.timestamp === undefined ? {} : { timestamp: input.timestamp }),
       actorId: input.actorId,
@@ -87,6 +88,7 @@ export class AuditService {
         ...(input.reason === undefined ? {} : { reason: input.reason }),
         ...(input.reclaimed === undefined ? {} : { reclaimed: input.reclaimed }),
         ...(input.leaseRevokeFailed === undefined ? {} : { leaseRevokeFailed: input.leaseRevokeFailed }),
+        ...(traceId === undefined ? {} : { traceId }),
       },
     });
   }
@@ -125,7 +127,7 @@ export class AuditService {
     const permissionDecision = input.outcome === 'blocked'
       ? 'DENY'
       : input.outcome === 'confirmation_required' ? 'ASK' : 'ALLOW';
-    const traceId = boundedLegacyTraceId(input.traceId);
+    const traceId = boundedTraceId(input.traceId);
     return this.record({
       ...(input.timestamp === undefined ? {} : { timestamp: input.timestamp }),
       actorId: input.actorId,

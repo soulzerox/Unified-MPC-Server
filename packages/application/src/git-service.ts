@@ -615,6 +615,7 @@ export class GitService {
       hosts: spend.lease.hosts,
       username: spend.lease.username,
       ...(receipt?.pushUrlFingerprint === undefined ? {} : { pushUrlFingerprint: receipt.pushUrlFingerprint }),
+      ...(request.traceId === undefined ? {} : { traceId: request.traceId }),
     };
     let resultCode = 'SUCCESS';
     let reason: string | undefined;

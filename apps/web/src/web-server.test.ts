@@ -1530,6 +1530,55 @@ describe('ControlPlaneServer - Local Web Control Plane & Telemetry', () => {
     }
   });
 
+  it('forwards inbound traceparent to GET settings secret reads, dropping malformed or absent traces', async () => {
+    const traceId = 'abcdef0123456789abcdef0123456789';
+    const secretTraceIds: Array<string | undefined> = [];
+    const settings = new Map<string, string>();
+    const configured = new ControlPlaneServer({
+      port: 0,
+      gateway: new GatewayService({ localPort: 0 }),
+      capabilityToken,
+      settingsRepository: {
+        get: (key: string): string | null => settings.get(key) ?? null,
+        set: (key: string, value: string): void => { settings.set(key, value); },
+        delete: (key: string): void => { settings.delete(key); },
+      },
+      secretStore: {
+        get: async (_key: string, traceId?: string): Promise<string | null> => {
+          secretTraceIds.push(traceId);
+          return null;
+        },
+        set: async (): Promise<void> => {},
+        delete: async (): Promise<void> => {},
+      },
+    });
+    await configured.listen();
+    try {
+      const baseHeaders = { Origin: `http://127.0.0.1:${configured.port}`, 'x-unified-mpc-capability': capabilityToken };
+      const valid = await fetch(`http://127.0.0.1:${configured.port}/api/settings`, {
+        headers: { ...baseHeaders, traceparent: `00-${traceId}-1234567890abcdef-01` },
+      });
+      expect(valid.status).toBe(200);
+      expect(secretTraceIds).toEqual([traceId, traceId]);
+
+      secretTraceIds.length = 0;
+      const malformed = await fetch(`http://127.0.0.1:${configured.port}/api/settings`, {
+        headers: { ...baseHeaders, traceparent: 'not-a-valid-traceparent' },
+      });
+      expect(malformed.status).toBe(200);
+      expect(secretTraceIds).toEqual([undefined, undefined]);
+
+      secretTraceIds.length = 0;
+      const absent = await fetch(`http://127.0.0.1:${configured.port}/api/settings`, {
+        headers: baseHeaders,
+      });
+      expect(absent.status).toBe(200);
+      expect(secretTraceIds).toEqual([undefined, undefined]);
+    } finally {
+      await configured.close();
+    }
+  });
+
   it('reports never-configured and secret-load-failed persistence states without exposing secret values', async () => {
     const empty = new Map<string, string>();
     const neverConfigured = new ControlPlaneServer({

@@ -1274,7 +1274,7 @@ export class ControlPlaneServer {
       }
       const [settings, persistence] = await Promise.all([
         this.publicSettings(),
-        this.gatewayPersistenceState(),
+        this.gatewayPersistenceState(readRequestTraceId(req)),
       ]);
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify({ settings, persistence }));
@@ -1446,7 +1446,7 @@ export class ControlPlaneServer {
     };
   }
 
-  private async gatewayPersistenceState(): Promise<GatewayPersistenceStatus> {
+  private async gatewayPersistenceState(traceId?: string): Promise<GatewayPersistenceStatus> {
     const settings = this.settingsRepository!;
     const requiredNonSecretValues = [
       settings.get(SETTING_KEYS.accountId),
@@ -1475,13 +1475,13 @@ export class ControlPlaneServer {
       }
     } else {
       try {
-        tunnelPresent = await this.secretStore.get('cloudflare_tunnel_token') !== null;
+        tunnelPresent = await this.secretStore.get('cloudflare_tunnel_token', traceId) !== null;
       } catch {
         tunnelPresent = null;
         loadFailed = true;
       }
       try {
-        apiPresent = await this.secretStore.get('cloudflare_api_token') !== null;
+        apiPresent = await this.secretStore.get('cloudflare_api_token', traceId) !== null;
       } catch {
         apiPresent = null;
         loadFailed = true;

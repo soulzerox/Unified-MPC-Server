@@ -12,6 +12,7 @@ import {
   parseApprovalDecisionReply,
   parseApprovalOperatorCredential,
   parseTraceparent,
+  isTraceId,
   serializeApprovalOperatorCredential,
   evaluateApprovalOperatorSecret,
   type ApprovalOperatorCredential,
@@ -420,6 +421,7 @@ export interface CliDependencies {
   indexRevisionAdvance?(input: {
     readonly ref: string;
     readonly repositoryId?: string;
+    readonly traceId?: string;
   }): Promise<GitRevisionAdvanceResult>;
   canonicalStatus?(): Promise<CanonicalStatusReport>;
   structuralIndex?(input: { readonly path: string; readonly ref: string; readonly traceId?: string }): Promise<StructuralIndexReport>;
@@ -837,9 +839,11 @@ Commands:
         return 1;
       }
       try {
+        const traceId = parseTraceparent(process.env.TRACEPARENT ?? '')?.traceId;
         const report = await dependencies.indexRevisionAdvance({
           ref: parsed.value.ref,
           ...(parsed.value.repositoryId === undefined ? {} : { repositoryId: parsed.value.repositoryId }),
+          ...(traceId === undefined ? {} : { traceId }),
         });
         write(parsed.value.json ? JSON.stringify(report, null, 2) : formatIndexRevisionAdvance(report));
         return indexRevisionAdvanceExitCode(report);
@@ -2275,9 +2279,10 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
     indexRevisionAdvance: async (input): Promise<GitRevisionAdvanceResult> => {
       const dataPath = resolveDataPathFromShared();
       assertStorageIdentitySafe(dataPath);
+      const traceId = input.traceId !== undefined && isTraceId(input.traceId) ? input.traceId : undefined;
       return advanceRevisionFromGit({
         root: path.join(dataPath, 'canonical'),
-        source: createCanonicalGitSource(process.cwd()),
+        source: createCanonicalGitSource(process.cwd(), traceId),
         targetRef: input.ref,
         now: new Date(),
         ...(input.repositoryId === undefined ? {} : { repositoryId: input.repositoryId }),

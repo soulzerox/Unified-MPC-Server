@@ -6,7 +6,7 @@ import { renderDashboardHtml } from './dashboard-html.js';
 import { CloudflareTunnelReconciler, type CloudflareTunnelSetup } from './cloudflare-client.js';
 import { GatewayService } from '@unified-mpc/cf-gateway';
 import type { GatewayTunnelConfiguration } from '@unified-mpc/cf-gateway';
-import { boundedTraceparent, err, ok, MAX_APPROVAL_HISTORY_ENTRIES, parseTraceparent, type Result } from '@unified-mpc/domain';
+import { boundedTraceparent, createTraceSpanId, err, formatTraceparent, isTraceId, ok, MAX_APPROVAL_HISTORY_ENTRIES, parseTraceparent, type Result } from '@unified-mpc/domain';
 import type {
   GoalRuntimeEventReplayPage,
   GoalRuntimeSnapshotRecord,
@@ -204,8 +204,8 @@ export interface WebMcpRuntimeIdentity {
   readonly buildDirty?: boolean;
 }
 
-export type McpIdentityProbe = (localPort: number) => Promise<WebMcpRuntimeIdentity | null>;
-export type McpRuntimeDiagnosticsProbe = (localPort: number) => Promise<McpRuntimeDiagnosticsSnapshot | null>;
+export type McpIdentityProbe = (localPort: number, traceId?: string) => Promise<WebMcpRuntimeIdentity | null>;
+export type McpRuntimeDiagnosticsProbe = (localPort: number, traceId?: string) => Promise<McpRuntimeDiagnosticsSnapshot | null>;
 
 export interface StorageDiagnosticsSnapshot {
   readonly dataRoot: string;
@@ -684,10 +684,11 @@ export class ControlPlaneServer {
 
     if (pathname === '/api/status' && req.method === 'GET') {
       const gateway = this.gateway.status();
+      const traceId = readRequestTraceId(req);
       let mcpIdentity: WebMcpRuntimeIdentity | null = null;
       let mcpIdentityError: string | undefined;
       try {
-        mcpIdentity = await this.mcpIdentityProbe(gateway.localPort);
+        mcpIdentity = await this.mcpIdentityProbe(gateway.localPort, traceId);
       } catch (error) {
         mcpIdentityError = error instanceof Error ? error.message : String(error);
       }
@@ -879,7 +880,7 @@ export class ControlPlaneServer {
 
     if (pathname === '/api/runtime-diagnostics' && req.method === 'GET') {
       const gateway = this.gateway.status();
-      const diagnostics = await this.mcpRuntimeDiagnosticsProbe(gateway.localPort);
+      const diagnostics = await this.mcpRuntimeDiagnosticsProbe(gateway.localPort, readRequestTraceId(req));
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Type', 'application/json');
       if (diagnostics === null) {
@@ -2938,11 +2939,12 @@ async function readJsonBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Pr
 }
 
 
-async function probeMcpRuntimeDiagnostics(localPort: number): Promise<McpRuntimeDiagnosticsSnapshot | null> {
+async function probeMcpRuntimeDiagnostics(localPort: number, traceId?: string): Promise<McpRuntimeDiagnosticsSnapshot | null> {
   if (!Number.isInteger(localPort) || localPort <= 0 || localPort > 65_535) return null;
+  const traceparent = isTraceId(traceId) ? formatTraceparent(traceId, createTraceSpanId()) : undefined;
   try {
     const response = await fetch(`http://127.0.0.1:${localPort}/_unified-mpc/runtime-diagnostics`, {
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', ...(traceparent === undefined ? {} : { traceparent }) },
       signal: AbortSignal.timeout(1_500),
     });
     if (!response.ok) return null;
@@ -2953,11 +2955,12 @@ async function probeMcpRuntimeDiagnostics(localPort: number): Promise<McpRuntime
   }
 }
 
-async function probeMcpRuntimeIdentity(localPort: number): Promise<WebMcpRuntimeIdentity | null> {
+async function probeMcpRuntimeIdentity(localPort: number, traceId?: string): Promise<WebMcpRuntimeIdentity | null> {
   if (!Number.isInteger(localPort) || localPort <= 0 || localPort > 65_535) return null;
+  const traceparent = isTraceId(traceId) ? formatTraceparent(traceId, createTraceSpanId()) : undefined;
   try {
     const response = await fetch(`http://127.0.0.1:${localPort}/_unified-mpc/identity`, {
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', ...(traceparent === undefined ? {} : { traceparent }) },
       signal: AbortSignal.timeout(1_500),
     });
     if (!response.ok) return null;

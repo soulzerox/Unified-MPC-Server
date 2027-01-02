@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { createTraceSpanId, formatTraceparent, isTraceId } from '@unified-mpc/domain';
 
 export interface CloudflareTunnelSetup {
   readonly accountId: string;
@@ -37,19 +38,20 @@ export class CloudflareTunnelReconciler {
     this.fetchImpl = options.fetch ?? fetch;
   }
 
-  public async reconcile(apiToken: string, setup: CloudflareTunnelSetup): Promise<CloudflareTunnelResult> {
+  public async reconcile(apiToken: string, setup: CloudflareTunnelSetup, traceId?: string): Promise<CloudflareTunnelResult> {
     const token = normalizeApiToken(apiToken);
     const normalized = normalizeSetup(setup);
+    const boundedTraceId = isTraceId(traceId) ? traceId : undefined;
     const headers = {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
     };
 
-    const zone = await this.findZone(headers, normalized.zoneName);
-    const tunnel = await this.findOrCreateTunnel(headers, normalized.accountId, normalized.tunnelName);
-    const tunnelToken = await this.requestTunnelToken(headers, normalized.accountId, tunnel.id);
-    await this.configureTunnel(headers, normalized.accountId, tunnel.id, normalized.publicUrl, normalized.originUrl);
-    await this.upsertDnsRecord(headers, zone.id, normalized.publicUrl, `${tunnel.id}.cfargotunnel.com`);
+    const zone = await this.findZone(headers, normalized.zoneName, boundedTraceId);
+    const tunnel = await this.findOrCreateTunnel(headers, normalized.accountId, normalized.tunnelName, boundedTraceId);
+    const tunnelToken = await this.requestTunnelToken(headers, normalized.accountId, tunnel.id, boundedTraceId);
+    await this.configureTunnel(headers, normalized.accountId, tunnel.id, normalized.publicUrl, normalized.originUrl, boundedTraceId);
+    await this.upsertDnsRecord(headers, zone.id, normalized.publicUrl, `${tunnel.id}.cfargotunnel.com`, boundedTraceId);
 
     return {
       tunnelId: tunnel.id,
@@ -59,22 +61,28 @@ export class CloudflareTunnelReconciler {
     };
   }
 
-  private async findZone(headers: Record<string, string>, zoneName: string): Promise<{ readonly id: string }> {
+  private async findZone(headers: Record<string, string>, zoneName: string, traceId?: string): Promise<{ readonly id: string }> {
     const response = await this.request<readonly Zone[]>(
       `/zones?name=${encodeURIComponent(zoneName)}&status=active&per_page=1`,
       'resolve zone',
       headers,
+      undefined,
+      undefined,
+      traceId,
     );
     const zone = response.result?.[0];
     if (zone?.id === undefined) throw new Error('Cloudflare zone was not found or is not active');
     return { id: zone.id };
   }
 
-  private async findOrCreateTunnel(headers: Record<string, string>, accountId: string, name: string): Promise<{ readonly id: string }> {
+  private async findOrCreateTunnel(headers: Record<string, string>, accountId: string, name: string, traceId?: string): Promise<{ readonly id: string }> {
     const query = await this.request<readonly Tunnel[]>(
       `/accounts/${encodeURIComponent(accountId)}/cfd_tunnel?name=${encodeURIComponent(name)}&per_page=100`,
       'find tunnel',
       headers,
+      undefined,
+      undefined,
+      traceId,
     );
     const existing = query.result?.find((tunnel) => tunnel.name === name && typeof tunnel.id === 'string');
     if (existing?.id !== undefined) return { id: existing.id };
@@ -89,16 +97,20 @@ export class CloudflareTunnelReconciler {
         config_src: 'cloudflare',
         tunnel_secret: randomBytes(32).toString('base64'),
       },
+      traceId,
     );
     if (created.result?.id === undefined) throw new Error('Cloudflare tunnel creation returned no tunnel ID');
     return { id: created.result.id };
   }
 
-  private async requestTunnelToken(headers: Record<string, string>, accountId: string, tunnelId: string): Promise<string> {
+  private async requestTunnelToken(headers: Record<string, string>, accountId: string, tunnelId: string, traceId?: string): Promise<string> {
     const response = await this.request<string>(
       `/accounts/${encodeURIComponent(accountId)}/cfd_tunnel/${encodeURIComponent(tunnelId)}/token`,
       'get tunnel token',
       headers,
+      undefined,
+      undefined,
+      traceId,
     );
     return requireNonEmpty(response.result, 'Cloudflare tunnel token');
   }
@@ -109,6 +121,7 @@ export class CloudflareTunnelReconciler {
     tunnelId: string,
     publicUrl: string,
     originUrl: string,
+    traceId?: string,
   ): Promise<void> {
     await this.request(
       `/accounts/${encodeURIComponent(accountId)}/cfd_tunnel/${encodeURIComponent(tunnelId)}/configurations`,
@@ -123,15 +136,19 @@ export class CloudflareTunnelReconciler {
           ],
         },
       },
+      traceId,
     );
   }
 
-  private async upsertDnsRecord(headers: Record<string, string>, zoneId: string, publicUrl: string, target: string): Promise<void> {
+  private async upsertDnsRecord(headers: Record<string, string>, zoneId: string, publicUrl: string, target: string, traceId?: string): Promise<void> {
     const hostname = new URL(publicUrl).hostname;
     const records = await this.request<readonly DnsRecord[]>(
       `/zones/${encodeURIComponent(zoneId)}/dns_records?name=${encodeURIComponent(hostname)}&per_page=100`,
       'find DNS record',
       headers,
+      undefined,
+      undefined,
+      traceId,
     );
     const matches = records.result ?? [];
     if (matches.length > 1 || matches.some((record) => record.type !== 'CNAME' || record.id === undefined)) {
@@ -139,9 +156,9 @@ export class CloudflareTunnelReconciler {
     }
     const body = { type: 'CNAME', name: hostname, content: target, ttl: 1, proxied: true };
     if (matches[0]?.id !== undefined) {
-      await this.request(`/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(matches[0].id)}`, 'update DNS record', headers, 'PUT', body);
+      await this.request(`/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(matches[0].id)}`, 'update DNS record', headers, 'PUT', body, traceId);
     } else {
-      await this.request(`/zones/${encodeURIComponent(zoneId)}/dns_records`, 'create DNS record', headers, 'POST', body);
+      await this.request(`/zones/${encodeURIComponent(zoneId)}/dns_records`, 'create DNS record', headers, 'POST', body, traceId);
     }
   }
 
@@ -151,10 +168,12 @@ export class CloudflareTunnelReconciler {
     headers: Record<string, string>,
     method = 'GET',
     body?: unknown,
+    traceId?: string,
   ): Promise<CloudflareResponse<T>> {
+    const traceparent = traceId === undefined ? undefined : formatTraceparent(traceId, createTraceSpanId());
     const response = await this.fetchImpl(`${API_ROOT}${path}`, {
       method,
-      headers,
+      headers: traceparent === undefined ? headers : { ...headers, traceparent },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(15_000),
     });

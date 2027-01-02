@@ -3949,6 +3949,32 @@ describe('CLI execution dispatcher', () => {
     expect(JSON.parse(output[0]!)).toEqual({ executed: 'echo', args: { hello: 'world' } });
   });
 
+  it('forwards validated ambient TRACEPARENT to tools call, dropping malformed or absent traces (#136)', async () => {
+    const traceId = 'e'.repeat(32);
+    const captured: Array<string | undefined> = [];
+    const output: string[] = [];
+    const deps: CliDependencies = {
+      ...baseDependencies,
+      toolsCall: async (name, args, forwardedTraceId) => {
+        captured.push(forwardedTraceId);
+        return ok({ executed: name, args });
+      },
+      write: (text) => output.push(text),
+    };
+    const previousTraceparent = process.env.TRACEPARENT;
+    try {
+      for (const traceparent of [`00-${traceId}-${'a'.repeat(16)}-01`, 'not-a-valid-traceparent', undefined]) {
+        if (traceparent === undefined) delete process.env.TRACEPARENT;
+        else process.env.TRACEPARENT = traceparent;
+        expect(await runCli(['tools', 'call', 'echo', '{"hello":"world"}'], deps)).toBe(0);
+      }
+    } finally {
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
+    }
+    expect(captured).toEqual([traceId, undefined, undefined]);
+  });
+
   it('routes gate check into the gate dependency and returns its exit code', async () => {
     const output: string[] = [];
     const seen: unknown[] = [];

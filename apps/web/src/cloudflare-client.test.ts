@@ -48,6 +48,68 @@ describe('CloudflareTunnelReconciler', () => {
     expect(JSON.stringify(result)).not.toContain(apiToken);
   });
 
+  it('forwards a validated trace id as traceparent on every Cloudflare API request', async () => {
+    const traceId = '0123456789abcdef0123456789abcdef';
+    const calls: Array<{ readonly url: string; readonly init: RequestInit }> = [];
+    const fetchMock: typeof fetch = async (input, init = {}): Promise<Response> => {
+      const url = String(input);
+      calls.push({ url, init });
+      const body = url.includes('/zones?')
+        ? { success: true, result: [{ id: 'zone-id', name: 'example.com' }] }
+        : url.includes('/cfd_tunnel?')
+          ? { success: true, result: [{ id: 'tunnel-id', name: 'user-tunnel' }] }
+          : url.includes('/dns_records?')
+            ? { success: true, result: [] }
+            : url.endsWith('/token')
+              ? { success: true, result: 'runtime-tunnel-token' }
+              : { success: true, result: {} };
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    await new CloudflareTunnelReconciler({ fetch: fetchMock }).reconcile('api-token', {
+      accountId: '0123456789abcdef0123456789abcdef',
+      zoneName: 'example.com',
+      tunnelName: 'user-tunnel',
+      publicUrl: 'https://mcp.example.com',
+      originUrl: 'http://127.0.0.1:18765',
+    }, traceId);
+    expect(calls).toHaveLength(6);
+    for (const call of calls) {
+      const traceparent = new Headers(call.init.headers).get('traceparent');
+      expect(traceparent).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`));
+    }
+  });
+
+  it('omits traceparent for malformed or absent trace ids', async () => {
+    const calls: RequestInit[] = [];
+    const fetchMock: typeof fetch = async (input, init = {}): Promise<Response> => {
+      calls.push(init);
+      const url = String(input);
+      const body = url.includes('/zones?')
+        ? { success: true, result: [{ id: 'zone-id', name: 'example.com' }] }
+        : url.includes('/cfd_tunnel?')
+          ? { success: true, result: [{ id: 'tunnel-id', name: 'user-tunnel' }] }
+          : url.includes('/dns_records?')
+            ? { success: true, result: [] }
+            : url.endsWith('/token')
+              ? { success: true, result: 'runtime-tunnel-token' }
+              : { success: true, result: {} };
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    const reconciler = new CloudflareTunnelReconciler({ fetch: fetchMock });
+    const setup = {
+      accountId: '0123456789abcdef0123456789abcdef',
+      zoneName: 'example.com',
+      tunnelName: 'user-tunnel',
+      publicUrl: 'https://mcp.example.com',
+      originUrl: 'http://127.0.0.1:18765',
+    };
+    await reconciler.reconcile('api-token', setup);
+    await reconciler.reconcile('api-token', setup, 'not-a-trace-id');
+    await reconciler.reconcile('api-token', setup, 'ABCDEF0123456789ABCDEF0123456789');
+    expect(calls).toHaveLength(18);
+    expect(calls.every((init) => new Headers(init.headers).get('traceparent') === null)).toBe(true);
+  });
+
   it('rejects public URLs outside configured zone and non-loopback origins', async () => {
     const reconciler = new CloudflareTunnelReconciler({ fetch: async (): Promise<Response> => new Response() });
     const input = {

@@ -1325,6 +1325,62 @@ describe('ControlPlaneServer - Local Web Control Plane & Telemetry', () => {
     } finally { await configured.close(); }
   });
 
+  it('forwards inbound traceparent to Cloudflare reconcile and secret calls, dropping malformed traces', async () => {
+    const traceId = 'abcdef0123456789abcdef0123456789';
+    const reconcilerTraceIds: Array<string | undefined> = [];
+    const secretTraceIds: Array<string | undefined> = [];
+    const settings = new Map<string, string>();
+    const secrets = new Map<string, string>();
+    const configured = new ControlPlaneServer({
+      port: 0,
+      gateway,
+      capabilityToken,
+      settingsRepository: { get: (key: string): string | null => settings.get(key) ?? null, set: (key: string, value: string): void => { settings.set(key, value); }, delete: (key: string): void => { settings.delete(key); } },
+      secretStore: {
+        get: async (key: string, traceId?: string): Promise<string | null> => { secretTraceIds.push(traceId); return secrets.get(key) ?? null; },
+        set: async (key: string, value: string, traceId?: string): Promise<void> => { secretTraceIds.push(traceId); secrets.set(key, value); },
+        delete: async (key: string, traceId?: string): Promise<void> => { secretTraceIds.push(traceId); secrets.delete(key); },
+      },
+      cloudflareReconciler: {
+        reconcile: async (_apiToken: string, _setup: Record<string, string>, traceId?: string): Promise<{ tunnelId: string; tunnelToken: string; zoneId: string; hostname: string }> => {
+          reconcilerTraceIds.push(traceId);
+          return { tunnelId: 'remote-id', tunnelToken: 'runtime-token', zoneId: 'zone-id', hostname: 'mcp.example.com' };
+        },
+      } as never,
+    });
+    await configured.listen();
+    try {
+      const body = JSON.stringify({
+        accountId: '0123456789abcdef0123456789abcdef',
+        zoneName: 'example.com',
+        tunnelName: 'user-tunnel',
+        publicUrl: 'https://mcp.example.com',
+        originUrl: 'http://127.0.0.1:18765',
+        apiToken: 'user-api-token',
+        allowedHostnames: ['mcp.example.com'],
+        allowedOrigins: ['https://mcp.example.com'],
+      });
+      const baseHeaders = { 'Content-Type': 'application/json', Origin: `http://127.0.0.1:${configured.port}`, 'x-unified-mpc-capability': capabilityToken };
+      const valid = await fetch(`http://127.0.0.1:${configured.port}/api/cloudflare/reconcile`, {
+        method: 'POST',
+        headers: { ...baseHeaders, traceparent: `00-${traceId}-1234567890abcdef-01` },
+        body,
+      });
+      expect(valid.status).toBe(200);
+      expect(reconcilerTraceIds).toEqual([traceId]);
+      expect(secretTraceIds.length).toBeGreaterThan(0);
+      expect(secretTraceIds.every((id) => id === traceId)).toBe(true);
+
+      const malformed = await fetch(`http://127.0.0.1:${configured.port}/api/cloudflare/reconcile`, {
+        method: 'POST',
+        headers: { ...baseHeaders, traceparent: 'not-a-valid-traceparent' },
+        body,
+      });
+      expect(malformed.status).toBe(200);
+      expect(reconcilerTraceIds).toEqual([traceId, undefined]);
+    } finally { await configured.close(); }
+  });
+
   it('reports never-configured and secret-load-failed persistence states without exposing secret values', async () => {
     const empty = new Map<string, string>();
     const neverConfigured = new ControlPlaneServer({

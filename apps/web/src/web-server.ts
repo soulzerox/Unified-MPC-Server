@@ -6,7 +6,7 @@ import { renderDashboardHtml } from './dashboard-html.js';
 import { CloudflareTunnelReconciler, type CloudflareTunnelSetup } from './cloudflare-client.js';
 import { GatewayService } from '@unified-mpc/cf-gateway';
 import type { GatewayTunnelConfiguration } from '@unified-mpc/cf-gateway';
-import { err, ok, MAX_APPROVAL_HISTORY_ENTRIES, type Result } from '@unified-mpc/domain';
+import { boundedTraceparent, err, ok, MAX_APPROVAL_HISTORY_ENTRIES, parseTraceparent, type Result } from '@unified-mpc/domain';
 import type {
   GoalRuntimeEventReplayPage,
   GoalRuntimeSnapshotRecord,
@@ -1525,6 +1525,7 @@ export class ControlPlaneServer {
     }
     const body = await parseRequestBody(req, res);
     if (body === undefined || !isObject(body)) return;
+    const traceId = readRequestTraceId(req);
     const previousConfiguration = this.gateway.configuration();
     const previousGatewayState = this.gateway.status().state;
     // Failure rollback covers runtime/credential identity only; user-entered desired
@@ -1540,11 +1541,11 @@ export class ControlPlaneServer {
     let secretSnapshotReady = false;
     let runtimeChanged = false;
     try {
-      previousApiToken = await this.secretStore.get('cloudflare_api_token');
-      previousTunnelToken = await this.secretStore.get('cloudflare_tunnel_token');
+      previousApiToken = await this.secretStore.get('cloudflare_api_token', traceId);
+      previousTunnelToken = await this.secretStore.get('cloudflare_tunnel_token', traceId);
       secretSnapshotReady = true;
       const providedApiToken = readOptionalString(body.apiToken, 'apiToken');
-      const apiToken = providedApiToken !== undefined && providedApiToken.length > 0 ? providedApiToken : await this.secretStore.get('cloudflare_api_token');
+      const apiToken = providedApiToken !== undefined && providedApiToken.length > 0 ? providedApiToken : await this.secretStore.get('cloudflare_api_token', traceId);
       const setup: CloudflareTunnelSetup = {
         accountId: readRequiredString(body.accountId, 'accountId'),
         zoneName: readRequiredString(body.zoneName, 'zoneName'),
@@ -1569,7 +1570,7 @@ export class ControlPlaneServer {
       this.settingsRepository.set(SETTING_KEYS.allowedHostnames, allowlists.hostnames);
       this.settingsRepository.set(SETTING_KEYS.allowedOrigins, allowlists.origins);
 
-      const result = await this.cloudflareReconciler.reconcile(apiToken, setup);
+      const result = await this.cloudflareReconciler.reconcile(apiToken, setup, traceId);
       this.cancelPersistedGatewayRestore();
       const applied = await this.gateway.applyConfiguration({ publicUrl: setup.publicUrl, tunnelToken: result.tunnelToken });
       if (!applied.ok) throw new Error(applied.error.message);
@@ -1582,8 +1583,8 @@ export class ControlPlaneServer {
       this.settingsRepository.set(SETTING_KEYS.allowedHostnames, allowlists.hostnames);
       this.settingsRepository.set(SETTING_KEYS.allowedOrigins, allowlists.origins);
       this.settingsRepository.set(SETTING_KEYS.remoteTunnelId, result.tunnelId);
-      if (providedApiToken !== undefined && providedApiToken.length > 0) await this.secretStore.set('cloudflare_api_token', apiToken);
-      await this.secretStore.set('cloudflare_tunnel_token', result.tunnelToken);
+      if (providedApiToken !== undefined && providedApiToken.length > 0) await this.secretStore.set('cloudflare_api_token', apiToken, traceId);
+      await this.secretStore.set('cloudflare_tunnel_token', result.tunnelToken, traceId);
       this.settingsRepository.set(SETTING_KEYS.apiTokenConfigured, 'true');
       this.settingsRepository.set(SETTING_KEYS.tokenConfigured, 'true');
 
@@ -1605,8 +1606,8 @@ export class ControlPlaneServer {
       }
       for (const [key, value] of previousSettings) writeOptional(this.settingsRepository, key, value ?? undefined);
       if (secretSnapshotReady) {
-        await restoreSecret(this.secretStore, 'cloudflare_api_token', previousApiToken);
-        await restoreSecret(this.secretStore, 'cloudflare_tunnel_token', previousTunnelToken);
+        await restoreSecret(this.secretStore, 'cloudflare_api_token', previousApiToken, traceId);
+        await restoreSecret(this.secretStore, 'cloudflare_tunnel_token', previousTunnelToken, traceId);
       }
       this.recordLog('ERROR', 'Cloudflare tunnel reconcile failed');
       sendJsonError(res, 400, error instanceof Error ? error.message : 'Cloudflare tunnel reconcile failed');
@@ -2853,9 +2854,15 @@ function writeOptional(settings: Pick<SqliteSettingsRepository, 'set' | 'delete'
   else settings.set(key, value);
 }
 
-async function restoreSecret(secretStore: SecretStore, key: string, value: string | null): Promise<void> {
-  if (value === null) await secretStore.delete(key).catch(() => undefined);
-  else await secretStore.set(key, value).catch(() => undefined);
+async function restoreSecret(secretStore: SecretStore, key: string, value: string | null, traceId?: string): Promise<void> {
+  if (value === null) await secretStore.delete(key, traceId).catch(() => undefined);
+  else await secretStore.set(key, value, traceId).catch(() => undefined);
+}
+
+function readRequestTraceId(req: IncomingMessage): string | undefined {
+  const raw = req.headers.traceparent;
+  const traceparent = boundedTraceparent(Array.isArray(raw) ? raw[0] : raw);
+  return traceparent === undefined ? undefined : parseTraceparent(traceparent)?.traceId;
 }
 
 function httpStatusForResult(result: { readonly ok: boolean; readonly error?: { readonly code: string } }): number {

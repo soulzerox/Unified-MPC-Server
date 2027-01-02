@@ -1,5 +1,6 @@
-import { appError, err, isApplicationAuthorized, ok, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
+import { appError, createTraceSpanId, err, formatTraceparent, isApplicationAuthorized, ok, type InvocationAuthorization, type Result } from '@unified-mpc/domain';
 import type { CapabilityBackend } from './local-capability-service.js';
+import { readCapabilityTraceId } from './task-ownership.js';
 
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
 const MAX_MAX_BYTES = 10 * 1024 * 1024;
@@ -38,8 +39,11 @@ export class WebFetchCapabilityBackend implements CapabilityBackend {
       if (typeof entry.name !== 'string' || typeof entry.value !== 'string') {
         return err(appError('INVALID_INPUT', 'Header entries must be name/value strings'));
       }
+      if (entry.name.toLowerCase() === 'traceparent') continue;
       headers[entry.name] = entry.value;
     }
+    const traceId = readCapabilityTraceId(input);
+    if (traceId !== undefined) headers.traceparent = formatTraceparent(traceId, createTraceSpanId());
 
     let body: string | undefined;
     if (request.body !== undefined) {

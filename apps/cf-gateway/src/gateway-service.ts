@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appError, err, ok, type Result } from '@unified-mpc/domain';
+import { appError, createTraceSpanId, err, formatTraceparent, isTraceId, ok, type Result } from '@unified-mpc/domain';
 import {
   HOST_PROJECTION_PROOF_TTL_MS,
   diagnoseContinuation,
@@ -70,9 +70,9 @@ export interface GatewayServiceOptions {
   readonly reconnectBaseDelayMs?: number;
   readonly reconnectMaxDelayMs?: number;
   readonly reconnectJitterRatio?: number;
-  readonly tunnelProvider?: () => Promise<TunnelHandle>;
-  readonly tunnelProviderFactory?: (configuration: GatewayTunnelConfiguration) => () => Promise<TunnelHandle>;
-  readonly healthProbe?: (url: string, timeoutMs: number) => Promise<number>;
+  readonly tunnelProvider?: (traceId?: string) => Promise<TunnelHandle>;
+  readonly tunnelProviderFactory?: (configuration: GatewayTunnelConfiguration) => (traceId?: string) => Promise<TunnelHandle>;
+  readonly healthProbe?: (url: string, timeoutMs: number, traceId?: string) => Promise<number>;
   /**
    * #174: raw persisted host projection proof. The MCP process writes it into the shared
    * per-user settings row when it serves a host request; this process can only read it.
@@ -115,9 +115,9 @@ export class GatewayService {
   private readonly reconnectBaseDelayMs: number;
   private readonly reconnectMaxDelayMs: number;
   private readonly reconnectJitterRatio: number;
-  private tunnelProvider: () => Promise<TunnelHandle>;
-  private readonly tunnelProviderFactory: (configuration: GatewayTunnelConfiguration) => () => Promise<TunnelHandle>;
-  private readonly healthProbe: (url: string, timeoutMs: number) => Promise<number>;
+  private tunnelProvider: (traceId?: string) => Promise<TunnelHandle>;
+  private readonly tunnelProviderFactory: (configuration: GatewayTunnelConfiguration) => (traceId?: string) => Promise<TunnelHandle>;
+  private readonly healthProbe: (url: string, timeoutMs: number, traceId?: string) => Promise<number>;
   private readonly hostProjectionProofReader: (() => string | null) | undefined;
   private readonly runtimeGenerationReader: (() => string | null) | undefined;
   private readonly hostProjectionTtlMs: number;
@@ -175,7 +175,7 @@ export class GatewayService {
     });
     this.tunnelProviderFactory = options.tunnelProviderFactory
       ?? (options.tunnelProvider === undefined
-        ? (configuration): (() => Promise<TunnelHandle>) => createCloudflaredTunnelProvider(this.localPort, configuration.tunnelName, configuration.tunnelToken, configuration.publicUrl, this.tunnelStartupTimeoutMs)
+        ? (configuration): ((traceId?: string) => Promise<TunnelHandle>) => createCloudflaredTunnelProvider(this.localPort, configuration.tunnelName, configuration.tunnelToken, configuration.publicUrl, this.tunnelStartupTimeoutMs)
         : (): (() => Promise<TunnelHandle>) => options.tunnelProvider!);
     this.tunnelProvider = options.tunnelProvider ?? this.tunnelProviderFactory(this.configurationValue);
     this.healthProbe = options.healthProbe ?? probeHttpEndpoint;
@@ -259,7 +259,7 @@ export class GatewayService {
     return { ...this.configurationValue };
   }
 
-  public async applyConfiguration(configuration: GatewayTunnelConfiguration): Promise<Result<void>> {
+  public async applyConfiguration(configuration: GatewayTunnelConfiguration, traceId?: string): Promise<Result<void>> {
     let next: GatewayTunnelConfiguration;
     try {
       next = normalizeConfiguration(configuration);
@@ -275,7 +275,7 @@ export class GatewayService {
     this.configurationValue = next;
     this.tunnelProvider = this.tunnelProviderFactory(next);
     if (!wasRunning) return ok(undefined);
-    const started = await this.start();
+    const started = await this.start(traceId);
     if (started.ok) {
       if (wasSessionConnected) {
         const connected = await this.connectSession();
@@ -286,7 +286,7 @@ export class GatewayService {
     this.configurationValue = previous;
     this.tunnelProvider = previousProvider;
     if (wasRunning) {
-      const restored = await this.start();
+      const restored = await this.start(traceId);
       if (restored.ok && wasSessionConnected) await this.connectSession();
     } else {
       this.state = 'STOPPED';
@@ -297,7 +297,8 @@ export class GatewayService {
     return err(appError('CONFLICT', `Gateway configuration rejected; previous configuration restored: ${started.error.message}`));
   }
 
-  public async start(): Promise<Result<{ readonly tunnelUrl: string; readonly localPort: number }>> {
+  public async start(traceId?: string): Promise<Result<{ readonly tunnelUrl: string; readonly localPort: number }>> {
+    const boundedTraceId = isTraceId(traceId) ? traceId : undefined;
     this.desiredRunning = true;
     this.clearReconnectTimer();
     if ((this.state === 'BRIDGE_HEALTHY' || this.state === 'SESSION_CONNECTED') && this.tunnel !== undefined && this.tunnelUrl !== undefined) {
@@ -341,7 +342,7 @@ export class GatewayService {
     let tunnel: TunnelHandle | undefined;
     let promoted = false;
     try {
-      const provider = this.tunnelProvider();
+      const provider = this.tunnelProvider(boundedTraceId);
       const providerResult = await Promise.race([
         provider.then(
           (value) => ({ kind: 'tunnel' as const, value }),
@@ -374,6 +375,7 @@ export class GatewayService {
         this.bridgeReadinessTimeoutMs,
         () => generation === this.startGeneration && this.state === 'INITIALIZING' && !pendingStart.cancelled,
         pendingStart.cancelledPromise,
+        boundedTraceId,
       );
       this.latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
       if (pendingStart.cancelled || generation !== this.startGeneration || this.state !== 'INITIALIZING') {
@@ -608,8 +610,8 @@ function normalizeConfiguration(configuration: GatewayTunnelConfiguration): Gate
   };
 }
 
-export function createCloudflaredTunnelProvider(localPort: number, tunnelName?: string, tunnelToken?: string, publicUrl?: string, startupTimeoutMs = 10_000): () => Promise<TunnelHandle> {
-  return () => new Promise<TunnelHandle>((resolve, reject) => {
+export function createCloudflaredTunnelProvider(localPort: number, tunnelName?: string, tunnelToken?: string, publicUrl?: string, startupTimeoutMs = 10_000): (traceId?: string) => Promise<TunnelHandle> {
+  return (traceId?: string) => new Promise<TunnelHandle>((resolve, reject) => {
     const named = tunnelName !== undefined || tunnelToken !== undefined;
     if (named !== (publicUrl !== undefined)) {
       reject(new Error('Cloudflare named tunnel requires exactly one public URL'));
@@ -630,10 +632,13 @@ export function createCloudflaredTunnelProvider(localPort: number, tunnelName?: 
       : tunnelName !== undefined
         ? ['tunnel', '--no-autoupdate', 'run', tunnelName]
         : ['tunnel', '--no-autoupdate', '--http-host-header', '127.0.0.1', '--url', `http://127.0.0.1:${localPort}`];
+    const boundedTraceId = isTraceId(traceId) ? traceId : undefined;
+    const traceparent = boundedTraceId === undefined ? undefined : formatTraceparent(boundedTraceId, createTraceSpanId());
     const childEnv: NodeJS.ProcessEnv = { ...process.env };
     for (const key of Object.keys(childEnv)) {
       if (key.toUpperCase() === 'TRACEPARENT') delete childEnv[key];
     }
+    if (traceparent !== undefined) childEnv.TRACEPARENT = traceparent;
     if (tunnelToken !== undefined) childEnv.TUNNEL_TOKEN = tunnelToken;
     const child = spawn(command, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -677,7 +682,7 @@ export function createCloudflaredTunnelProvider(localPort: number, tunnelName?: 
 }
 
 async function probeWithRetry(
-  probe: (url: string, timeoutMs: number) => Promise<number>,
+  probe: (url: string, timeoutMs: number, traceId?: string) => Promise<number>,
   url: string,
   timeoutMs: number,
   attempts: number,
@@ -685,6 +690,7 @@ async function probeWithRetry(
   readinessTimeoutMs: number,
   shouldContinue: () => boolean,
   cancelledPromise?: Promise<void>,
+  traceId?: string,
 ): Promise<number> {
   const supersededError = (): Error => new Error('Gateway start was superseded by a newer lifecycle operation');
   let statusCode = 0;
@@ -708,7 +714,7 @@ async function probeWithRetry(
       const probeResult = await Promise.race([
         (async (): Promise<{ readonly kind: 'probe'; readonly statusCode: number }> => {
           try {
-            return { kind: 'probe', statusCode: await probe(url, attemptTimeoutMs) };
+            return { kind: 'probe', statusCode: await probe(url, attemptTimeoutMs, traceId) };
           } catch {
             return { kind: 'probe', statusCode: 0 };
           }
@@ -742,8 +748,12 @@ async function probeWithRetry(
   }
 }
 
-async function probeHttpEndpoint(url: string, timeoutMs: number): Promise<number> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { Accept: 'application/json' } });
+async function probeHttpEndpoint(url: string, timeoutMs: number, traceId?: string): Promise<number> {
+  const traceparent = isTraceId(traceId) ? formatTraceparent(traceId, createTraceSpanId()) : undefined;
+  const response = await fetch(url, {
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: { Accept: 'application/json', ...(traceparent === undefined ? {} : { traceparent }) },
+  });
   return response.status;
 }
 

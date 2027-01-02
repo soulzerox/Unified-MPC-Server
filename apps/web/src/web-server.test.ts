@@ -1325,15 +1325,28 @@ describe('ControlPlaneServer - Local Web Control Plane & Telemetry', () => {
     } finally { await configured.close(); }
   });
 
-  it('forwards inbound traceparent to Cloudflare reconcile and secret calls, dropping malformed traces', async () => {
+  it('forwards inbound traceparent to Cloudflare reconcile, gateway, and secret calls, dropping malformed or absent traces', async () => {
     const traceId = 'abcdef0123456789abcdef0123456789';
     const reconcilerTraceIds: Array<string | undefined> = [];
     const secretTraceIds: Array<string | undefined> = [];
+    const providerTraceIds: Array<string | undefined> = [];
+    const probeTraceIds: Array<string | undefined> = [];
     const settings = new Map<string, string>();
     const secrets = new Map<string, string>();
+    const tracedGateway = new GatewayService({
+      localPort: 0,
+      tunnelProvider: async (requestTraceId?: string): Promise<{ url: string; stop(): Promise<void> }> => {
+        providerTraceIds.push(requestTraceId);
+        return { url: 'https://mcp.example.com', stop: async (): Promise<void> => {} };
+      },
+      healthProbe: async (_url: string, _timeoutMs: number, requestTraceId?: string): Promise<number> => {
+        probeTraceIds.push(requestTraceId);
+        return 200;
+      },
+    });
     const configured = new ControlPlaneServer({
       port: 0,
-      gateway,
+      gateway: tracedGateway,
       capabilityToken,
       settingsRepository: { get: (key: string): string | null => settings.get(key) ?? null, set: (key: string, value: string): void => { settings.set(key, value); }, delete: (key: string): void => { settings.delete(key); } },
       secretStore: {
@@ -1370,6 +1383,8 @@ describe('ControlPlaneServer - Local Web Control Plane & Telemetry', () => {
       expect(reconcilerTraceIds).toEqual([traceId]);
       expect(secretTraceIds.length).toBeGreaterThan(0);
       expect(secretTraceIds.every((id) => id === traceId)).toBe(true);
+      expect(providerTraceIds).toEqual([traceId]);
+      expect(probeTraceIds).toEqual([traceId]);
 
       const malformed = await fetch(`http://127.0.0.1:${configured.port}/api/cloudflare/reconcile`, {
         method: 'POST',
@@ -1378,7 +1393,141 @@ describe('ControlPlaneServer - Local Web Control Plane & Telemetry', () => {
       });
       expect(malformed.status).toBe(200);
       expect(reconcilerTraceIds).toEqual([traceId, undefined]);
-    } finally { await configured.close(); }
+      expect(providerTraceIds).toEqual([traceId, undefined]);
+      expect(probeTraceIds).toEqual([traceId, undefined]);
+
+      const absent = await fetch(`http://127.0.0.1:${configured.port}/api/cloudflare/reconcile`, {
+        method: 'POST',
+        headers: baseHeaders,
+        body,
+      });
+      expect(absent.status).toBe(200);
+      expect(reconcilerTraceIds).toEqual([traceId, undefined, undefined]);
+      expect(providerTraceIds).toEqual([traceId, undefined, undefined]);
+      expect(probeTraceIds).toEqual([traceId, undefined, undefined]);
+    } finally {
+      await tracedGateway.stop().catch(() => undefined);
+      await configured.close();
+    }
+  });
+
+  it('forwards inbound traceparent to gateway start and settings updates, dropping malformed or absent traces', async () => {
+    const traceId = 'abcdef0123456789abcdef0123456789';
+    const providerTraceIds: Array<string | undefined> = [];
+    const probeTraceIds: Array<string | undefined> = [];
+    const secretTraceIds: Array<string | undefined> = [];
+    const settings = new Map<string, string>();
+    const secrets = new Map<string, string>();
+    const tracedGateway = new GatewayService({
+      localPort: 0,
+      tunnelProvider: async (requestTraceId?: string): Promise<{ url: string; stop(): Promise<void> }> => {
+        providerTraceIds.push(requestTraceId);
+        return { url: 'https://fixture.example.trycloudflare.com', stop: async (): Promise<void> => {} };
+      },
+      healthProbe: async (_url: string, _timeoutMs: number, requestTraceId?: string): Promise<number> => {
+        probeTraceIds.push(requestTraceId);
+        return 200;
+      },
+    });
+    const configured = new ControlPlaneServer({
+      port: 0,
+      gateway: tracedGateway,
+      capabilityToken,
+      settingsRepository: { get: (key: string): string | null => settings.get(key) ?? null, set: (key: string, value: string): void => { settings.set(key, value); }, delete: (key: string): void => { settings.delete(key); } },
+      secretStore: {
+        get: async (key: string, traceId?: string): Promise<string | null> => { secretTraceIds.push(traceId); return secrets.get(key) ?? null; },
+        set: async (key: string, value: string, traceId?: string): Promise<void> => { secretTraceIds.push(traceId); secrets.set(key, value); },
+        delete: async (key: string, traceId?: string): Promise<void> => { secretTraceIds.push(traceId); secrets.delete(key); },
+      },
+    });
+    await configured.listen();
+    try {
+      const baseHeaders = { 'Content-Type': 'application/json', Origin: `http://127.0.0.1:${configured.port}`, 'x-unified-mpc-capability': capabilityToken };
+      const start = await fetch(`http://127.0.0.1:${configured.port}/api/chatgpt-gateway/start`, {
+        method: 'POST',
+        headers: { ...baseHeaders, traceparent: `00-${traceId}-1234567890abcdef-01` },
+      });
+      expect(start.status).toBe(200);
+      expect(providerTraceIds).toEqual([traceId]);
+      expect(probeTraceIds).toEqual([traceId]);
+      await fetch(`http://127.0.0.1:${configured.port}/api/chatgpt-gateway/stop`, { method: 'POST', headers: baseHeaders });
+
+      providerTraceIds.length = 0;
+      probeTraceIds.length = 0;
+      const malformedStart = await fetch(`http://127.0.0.1:${configured.port}/api/chatgpt-gateway/start`, {
+        method: 'POST',
+        headers: { ...baseHeaders, traceparent: 'not-a-valid-traceparent' },
+      });
+      expect(malformedStart.status).toBe(200);
+      expect(providerTraceIds).toEqual([undefined]);
+      expect(probeTraceIds).toEqual([undefined]);
+      await fetch(`http://127.0.0.1:${configured.port}/api/chatgpt-gateway/stop`, { method: 'POST', headers: baseHeaders });
+
+      providerTraceIds.length = 0;
+      probeTraceIds.length = 0;
+      const absentStart = await fetch(`http://127.0.0.1:${configured.port}/api/chatgpt-gateway/start`, {
+        method: 'POST',
+        headers: baseHeaders,
+      });
+      expect(absentStart.status).toBe(200);
+      expect(providerTraceIds).toEqual([undefined]);
+      expect(probeTraceIds).toEqual([undefined]);
+
+      providerTraceIds.length = 0;
+      probeTraceIds.length = 0;
+      secretTraceIds.length = 0;
+      const validSettings = await fetch(`http://127.0.0.1:${configured.port}/api/settings`, {
+        method: 'POST',
+        headers: { ...baseHeaders, traceparent: `00-${traceId}-1234567890abcdef-01` },
+        body: JSON.stringify({ publicUrl: 'https://mcp.example.com', tunnelToken: 'new-token-value' }),
+      });
+      expect(validSettings.status).toBe(200);
+      expect(providerTraceIds).toEqual([traceId]);
+      expect(probeTraceIds).toEqual([traceId]);
+      expect(secretTraceIds).toEqual([traceId]);
+
+      providerTraceIds.length = 0;
+      probeTraceIds.length = 0;
+      secretTraceIds.length = 0;
+      const configuredTokenSettings = await fetch(`http://127.0.0.1:${configured.port}/api/settings`, {
+        method: 'POST',
+        headers: { ...baseHeaders, traceparent: `00-${traceId}-1234567890abcdef-01` },
+        body: JSON.stringify({ publicUrl: 'https://mcp.example.edu' }),
+      });
+      expect(configuredTokenSettings.status).toBe(200);
+      expect(providerTraceIds).toEqual([traceId]);
+      expect(probeTraceIds).toEqual([traceId]);
+      expect(secretTraceIds).toEqual([traceId]);
+
+      providerTraceIds.length = 0;
+      probeTraceIds.length = 0;
+      secretTraceIds.length = 0;
+      const malformedSettings = await fetch(`http://127.0.0.1:${configured.port}/api/settings`, {
+        method: 'POST',
+        headers: { ...baseHeaders, traceparent: 'not-a-valid-traceparent' },
+        body: JSON.stringify({ publicUrl: 'https://mcp.example.org' }),
+      });
+      expect(malformedSettings.status).toBe(200);
+      expect(providerTraceIds).toEqual([undefined]);
+      expect(probeTraceIds).toEqual([undefined]);
+      expect(secretTraceIds).toEqual([undefined]);
+
+      providerTraceIds.length = 0;
+      probeTraceIds.length = 0;
+      secretTraceIds.length = 0;
+      const absentSettings = await fetch(`http://127.0.0.1:${configured.port}/api/settings`, {
+        method: 'POST',
+        headers: baseHeaders,
+        body: JSON.stringify({ publicUrl: 'https://mcp.example.net' }),
+      });
+      expect(absentSettings.status).toBe(200);
+      expect(providerTraceIds).toEqual([undefined]);
+      expect(probeTraceIds).toEqual([undefined]);
+      expect(secretTraceIds).toEqual([undefined]);
+    } finally {
+      await tracedGateway.stop().catch(() => undefined);
+      await configured.close();
+    }
   });
 
   it('reports never-configured and secret-load-failed persistence states without exposing secret values', async () => {

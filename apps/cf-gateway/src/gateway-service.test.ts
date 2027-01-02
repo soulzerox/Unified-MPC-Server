@@ -901,7 +901,65 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
     expect(starts).toBe(1);
   });
 
-  it('keeps named tunnel token out of cloudflared argv, strips ambient traceparent, and passes it through child environment', async () => {
+  it('forwards validated traceparent to tunnel provider and health probe, omitting malformed or absent traces', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const providerTraceIds: Array<string | undefined> = [];
+    const probeTraceIds: Array<string | undefined> = [];
+    const gateway = new GatewayService({
+      localPort: 18765,
+      tunnelProvider: async (traceId?: string): Promise<TunnelHandle> => {
+        providerTraceIds.push(traceId);
+        return tunnel();
+      },
+      healthProbe: async (_url: string, _timeoutMs: number, traceId?: string): Promise<number> => {
+        probeTraceIds.push(traceId);
+        return 200;
+      },
+    });
+
+    expect((await gateway.start(traceId)).ok).toBe(true);
+    expect(providerTraceIds).toEqual([traceId]);
+    expect(probeTraceIds).toEqual([traceId]);
+    await gateway.stop();
+    expect((await gateway.start('not-a-trace-id')).ok).toBe(true);
+    expect(providerTraceIds).toEqual([traceId, undefined]);
+    expect(probeTraceIds).toEqual([traceId, undefined]);
+    await gateway.stop();
+    expect((await gateway.start()).ok).toBe(true);
+    expect(providerTraceIds).toEqual([traceId, undefined, undefined]);
+    expect(probeTraceIds).toEqual([traceId, undefined, undefined]);
+    await gateway.stop();
+  });
+
+  it('emits a fresh W3C traceparent header on the default health probe only for valid trace ids', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const capturedTraceparents: Array<string | null> = [];
+    vi.stubGlobal('fetch', async (_input: unknown, init?: RequestInit): Promise<Response> => {
+      capturedTraceparents.push(new Headers(init?.headers).get('traceparent'));
+      return new Response(null, { status: 200 });
+    });
+    const gateway = new GatewayService({
+      localPort: 18765,
+      tunnelProvider: async (): Promise<TunnelHandle> => tunnel(),
+    });
+    try {
+      expect((await gateway.start(traceId)).ok).toBe(true);
+      await gateway.stop();
+      expect((await gateway.start('not-a-trace-id')).ok).toBe(true);
+      await gateway.stop();
+      expect((await gateway.start()).ok).toBe(true);
+      await gateway.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(capturedTraceparents).toHaveLength(3);
+    expect(capturedTraceparents[0]).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`));
+    expect(capturedTraceparents[1]).toBeNull();
+    expect(capturedTraceparents[2]).toBeNull();
+  });
+
+  it('keeps named tunnel token out of cloudflared argv and forwards validated traceparent to child environment', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
     const root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cloudflared-'));
     const script = path.join(root, 'cloudflared-fixture');
     const capture = path.join(root, 'capture');
@@ -927,7 +985,25 @@ describe('GatewayService - ChatGPT Web Bridge State Machine', () => {
       expect(captured).not.toContain('ambient-traceparent');
       expect(captured).not.toContain('lower-ambient-traceparent');
       expect(captured).toContain('tunnel\n--no-autoupdate\nrun');
+      expect(captured.split('\n')[1]).toBe('');
       await handle.stop();
+
+      const traced = await provider(traceId);
+      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+      const tracedCapture = await readFile(capture, 'utf8');
+      expect(tracedCapture).not.toContain('ambient-traceparent');
+      expect(tracedCapture).not.toContain('lower-ambient-traceparent');
+      expect(tracedCapture.split('\n')[1]).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`));
+      expect(tracedCapture.split('\n')[2]).toBe('');
+      await traced.stop();
+
+      const malformed = await provider('not-a-trace-id');
+      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+      const malformedCapture = await readFile(capture, 'utf8');
+      expect(malformedCapture).not.toContain('not-a-trace-id');
+      expect(malformedCapture.split('\n')[1]).toBe('');
+      expect(malformedCapture.split('\n')[2]).toBe('');
+      await malformed.stop();
     } finally {
       if (previous === undefined) delete process.env.UNIFIED_MPC_CLOUDFLARED_BIN;
       else process.env.UNIFIED_MPC_CLOUDFLARED_BIN = previous;

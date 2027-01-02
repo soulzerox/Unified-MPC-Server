@@ -481,6 +481,39 @@ describe('FileService writes', () => {
     expect(events.every((event) => typeof event.durationMs === 'number')).toBe(true);
   });
 
+  it('forwards only validated trace ids to legacy extension mutation audit rows (#136)', async () => {
+    const workspace = await createWorkspace();
+    const events: LegacyExtensionMutationAuditInput[] = [];
+    const service = new FileService(repository(workspace), undefined, undefined, {
+      profile: permissionProfiles.full,
+      legacyExtensionAudit: {
+        async recordLegacyExtensionMutation(input): Promise<void> { events.push(input); },
+      },
+    });
+    const target = path.join('.claude', 'skills', 'demo', 'SKILL.md');
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const cases: ReadonlyArray<readonly [string | undefined, string | undefined]> = [
+      [traceId, traceId],
+      ['not-a-trace-id', undefined],
+      ['0'.repeat(32), undefined],
+      [undefined, undefined],
+    ];
+
+    for (const [inputTraceId, expectedTraceId] of cases) {
+      await expect(service.writeFile(actor, workspace.id, {
+        path: target, content: 'local', userConfirmed: true,
+      }, undefined, undefined, inputTraceId)).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'PERMISSION_DENIED', details: { canonicalOperation: 'extensions.skill.install' } },
+      });
+      const event = events[events.length - 1];
+      if (event === undefined) throw new Error('Missing legacy extension mutation audit row');
+      if (expectedTraceId === undefined) expect(event).not.toHaveProperty('traceId');
+      else expect(event.traceId).toBe(expectedTraceId);
+    }
+    expect(events).toHaveLength(cases.length);
+  });
+
   it('fails closed when client-local escape-hatch provenance cannot be recorded', async () => {
     const workspace = await createWorkspace();
     const service = new FileService(repository(workspace), undefined, undefined, {

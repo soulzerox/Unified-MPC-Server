@@ -17,6 +17,8 @@ export interface RestoreOptions extends LegacyExtensionMutationOptions {
   readonly expectedCurrentHashes?: Readonly<Record<string, string>>;
   /** Required after a human reviews and confirms the restore. */
   readonly userConfirmed?: boolean;
+  /** Validated OTel trace id from the invoking request; malformed values are dropped (#136). */
+  readonly traceId?: string;
 }
 
 export interface RestoreResult {
@@ -141,6 +143,7 @@ export class CheckpointService implements CheckpointServicePort {
       if (!resolved.ok) return resolved;
       const legacyBlock = await legacyExtensionMutationBlock(actor, resolved.value, 'install', options, {
         workspaceId,
+        ...(options.traceId === undefined ? {} : { traceId: options.traceId }),
         ...(this.legacyExtensionAudit === undefined ? {} : { audit: this.legacyExtensionAudit }),
       });
       if (legacyBlock !== undefined) return legacyBlock;

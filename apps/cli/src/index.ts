@@ -1364,7 +1364,11 @@ Commands:
       const installer = dependencies.installSkill !== undefined
         ? { installSkill: dependencies.installSkill }
         : new InstallerService({ dataDir: resolveDataPathFromShared() });
-      const result = await runInstallSkill(installer, parsed.value);
+      const traceId = parseTraceparent(process.env.TRACEPARENT ?? '')?.traceId;
+      const result = await runInstallSkill(installer, {
+        ...parsed.value,
+        ...(traceId === undefined ? {} : { traceId }),
+      });
       if (!result.ok) {
         writeError(result.error.message);
         return 1;
@@ -1376,7 +1380,11 @@ Commands:
       const installer = dependencies.installServer !== undefined
         ? { installServer: dependencies.installServer }
         : new InstallerService({ dataDir: resolveDataPathFromShared() });
-      const result = await runInstallServer(installer, parsed.value);
+      const traceId = parseTraceparent(process.env.TRACEPARENT ?? '')?.traceId;
+      const result = await runInstallServer(installer, {
+        ...parsed.value,
+        ...(traceId === undefined ? {} : { traceId }),
+      });
       if (!result.ok) {
         writeError(result.error.message);
         return 1;
@@ -1388,7 +1396,11 @@ Commands:
       const pruner = dependencies.pruneSkill !== undefined
         ? { pruneSkill: dependencies.pruneSkill }
         : { pruneSkill: createDefaultCliDependencies().pruneSkill };
-      const result = await runPruneSkill(pruner, parsed.value);
+      const traceId = parseTraceparent(process.env.TRACEPARENT ?? '')?.traceId;
+      const result = await runPruneSkill(pruner, {
+        ...parsed.value,
+        ...(traceId === undefined ? {} : { traceId }),
+      });
       if (!result.ok) {
         writeError(result.error.message);
         return 1;
@@ -1403,7 +1415,11 @@ Commands:
       const pruner = dependencies.pruneServer !== undefined
         ? { pruneServer: dependencies.pruneServer }
         : { pruneServer: createDefaultCliDependencies().pruneServer };
-      const result = await runPruneServer(pruner, parsed.value);
+      const traceId = parseTraceparent(process.env.TRACEPARENT ?? '')?.traceId;
+      const result = await runPruneServer(pruner, {
+        ...parsed.value,
+        ...(traceId === undefined ? {} : { traceId }),
+      });
       if (!result.ok) {
         writeError(result.error.message);
         return 1;

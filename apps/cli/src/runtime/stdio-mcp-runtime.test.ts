@@ -32,7 +32,11 @@ import {
   type ThaiRagProviderDriver,
 } from '@unified-mpc/thai-rag';
 import { NativeThaiRagProviderDriver } from './native-thai-rag-provider.js';
-import { createStdioMcpRuntime, thaiRagProviderLaunchEnv } from './stdio-mcp-runtime.js';
+import {
+  createStdioMcpRuntime,
+  createWorkspaceSourceIdentityProvider,
+  thaiRagProviderLaunchEnv,
+} from './stdio-mcp-runtime.js';
 import { sharedActivityLeaseDirectoryPath, ToolRegistry } from '@unified-mpc/mcp-server';
 import {
   CanonicalManifestStore,
@@ -932,6 +936,8 @@ describe('stdio MCP runtime', () => {
     temporaryRoots.push(dataPath, rootPath);
     const workspaceId = '11111111-1111-4111-8111-111111111111';
     const seen: Array<string | undefined> = [];
+    const identitySeen: Array<string | undefined> = [];
+    const capture = await installFakeGitTraceCapture();
     const toolNames = [
       'remember', 'recall', 'record_event', 'forget', 'pre_edit_context',
       'code_search', 'code_context', 'code_blast_radius', 'code_index',
@@ -996,6 +1002,10 @@ describe('stdio MCP runtime', () => {
         seen.push(trace?.traceparent);
         return null;
       },
+      workspaceSourceIdentityProvider: async (_workspace, trace): Promise<null> => {
+        identitySeen.push(trace?.traceparent);
+        return null;
+      },
       clientFactory,
     });
     try {
@@ -1007,22 +1017,69 @@ describe('stdio MCP runtime', () => {
       })).ok).toBe(true);
       const traceId = '7'.repeat(32);
       const traceparent = `00-${traceId}-${'c'.repeat(16)}-01`;
+      const ambient = `00-${'9'.repeat(32)}-${'d'.repeat(16)}-01`;
+      capture.setAmbient(ambient);
       const indexed = await driver.call('code_index', {
         workspace_id: workspaceId, workspace_path: rootPath, force: false, background: false,
       }, undefined, undefined, { traceparent });
       expect(indexed.ok).toBe(true);
       expect(seen.length).toBeGreaterThan(0);
       expect(seen.every((entry) => entry === traceparent)).toBe(true);
+      expect(identitySeen.length).toBeGreaterThan(0);
+      expect(identitySeen.every((entry) => entry === traceparent)).toBe(true);
+      const captured = await capture.lines();
+      expect(captured.some((line) => new RegExp(`^UPPER=00-${traceId}-[0-9a-f]{16}-01$`).test(line))).toBe(true);
+      expect(captured.some((line) => line.includes('9'.repeat(32)))).toBe(false);
+      expect(captured.some((line) => /^traceparent=/i.test(line))).toBe(false);
 
       seen.length = 0;
+      const beforeMalformed = captured.length;
       const malformed = await driver.call('code_index', {
         workspace_id: workspaceId, workspace_path: rootPath, force: false, background: false,
       }, undefined, undefined, { traceparent: 'not-a-traceparent' });
       expect(malformed.ok).toBe(true);
       expect(seen.every((entry) => entry === undefined)).toBe(true);
+      const afterMalformed = (await capture.lines()).slice(beforeMalformed);
+      expect(afterMalformed.length).toBeGreaterThan(0);
+      expect(afterMalformed.every((line) => line === 'UPPER=')).toBe(true);
     } finally {
+      await capture.restore();
       await driver.stop();
     }
+  });
+
+  it('forwards only a bounded trace id from workspace source identity observation to Git (#136)', async () => {
+    const traceIds: Array<string | undefined> = [];
+    const provider = createWorkspaceSourceIdentityProvider({
+      observeWorkspace: async (_actor, _workspaceId, options, signal, traceId) => {
+        expect(options).toEqual({});
+        expect(signal).toBeUndefined();
+        traceIds.push(traceId);
+        return ok({
+          repositoryIdentity: 'repo',
+          gitCommonDirIdentity: 'common',
+          worktreeIdentity: 'worktree',
+          branch: 'main',
+          head: 'a'.repeat(40),
+          statusEntries: [],
+          stagedFingerprint: 'empty',
+          dirtyFingerprint: 'clean',
+        });
+      },
+    }, { clientId: 'test', clientName: 'Test' });
+    const workspace = {
+      id: '11111111-1111-4111-8111-111111111111',
+      realRootPath: '/tmp/repo',
+    };
+    const traceId = 'f'.repeat(32);
+    const traceparent = `00-${traceId}-${'e'.repeat(16)}-01`;
+    await expect(provider(workspace, { traceparent }))
+      .resolves.toMatchObject({ repositoryIdentity: 'repo', branchName: 'main', dirtyState: 'clean' });
+    await expect(provider(workspace, { traceparent: 'not-a-traceparent' }))
+      .resolves.toMatchObject({ repositoryIdentity: 'repo' });
+    await expect(provider(workspace))
+      .resolves.toMatchObject({ repositoryIdentity: 'repo' });
+    expect(traceIds).toEqual([traceId, undefined, undefined]);
   });
 
   it('retries a transient failed Thai-RAG start after the cooldown instead of keeping it for the process lifetime', async () => {

@@ -594,7 +594,7 @@ export interface CliDependencies {
    */
   confirmApprovalDecision?(input: ApprovalDecisionConfirmationInput): Promise<Result<void>>;
   toolsList?(): Promise<readonly ToolSummary[]> | readonly ToolSummary[];
-  toolsCall?(name: string, args: Record<string, unknown>): Promise<Result<unknown>>;
+  toolsCall?(name: string, args: Record<string, unknown>, traceId?: string): Promise<Result<unknown>>;
   gateCheck?(command: GateCheckCommand): Promise<Result<{ readonly lines: readonly string[]; readonly exitCode: number }>>;
   readonly write?: (text: string) => void;
   readonly writeError?: (text: string) => void;
@@ -1719,7 +1719,8 @@ Commands:
         writeError('Tools service not available');
         return 1;
       }
-      const result = await callFn(parsed.value.toolName, parsed.value.args);
+      const traceId = parseTraceparent(process.env.TRACEPARENT ?? '')?.traceId;
+      const result = await callFn(parsed.value.toolName, parsed.value.args, traceId);
       if (!result.ok) {
         writeError(result.error.message);
         return 1;
@@ -3068,8 +3069,12 @@ export function createDefaultCliDependencies(options: DefaultCliDependenciesOpti
         };
       });
     },
-    toolsCall: async (name: string, args: Record<string, unknown>): Promise<Result<unknown>> => {
-      const response = await (await getToolRegistry()).invoke(name, args);
+    toolsCall: async (name: string, args: Record<string, unknown>, traceId?: string): Promise<Result<unknown>> => {
+      const response = await (await getToolRegistry()).invoke(
+        name,
+        args,
+        traceId === undefined ? undefined : { traceId },
+      );
       if (response.isError) {
         const errorText = response.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n');
         return err(appError('INTERNAL_ERROR', errorText || `Tool ${name} failed`));

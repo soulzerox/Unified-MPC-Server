@@ -138,6 +138,16 @@ describe('startPublishCredentialSweep', () => {
     }]);
   });
 
+  it('forwards a valid trace id into the sweep audit row and drops a malformed one (#136)', async () => {
+    const events: PublishAuditInput[] = [];
+    const audit: PublishAuditSink = { recordPublish: async (input) => { events.push(input); } };
+    const traceId = 'b'.repeat(32);
+    await recordPublishCredentialSweep(audit, { reclaimed: 1, traceId });
+    await recordPublishCredentialSweep(audit, { reclaimed: 1, traceId: 'not-a-trace-id' });
+    expect(events[0]).toMatchObject({ action: 'publish_credential_sweep', traceId });
+    expect(events[1]).not.toHaveProperty('traceId');
+  });
+
   it('never rejects when the startup sweep fails', async () => {
     const sweeper = createSweeper();
     sweeper.fail = true;

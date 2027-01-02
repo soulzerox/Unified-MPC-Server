@@ -135,6 +135,8 @@ export interface PublishAuditInput {
    */
   readonly leaseRevokeFailed?: boolean;
   readonly durationMs?: number;
+  /** Bounded W3C trace id for the credential lifecycle command or sweep (#136). */
+  readonly traceId?: string;
 }
 
 /**

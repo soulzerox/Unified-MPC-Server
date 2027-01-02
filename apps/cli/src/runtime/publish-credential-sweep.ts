@@ -1,4 +1,5 @@
 import type { PublishAuditSink } from '@unified-mpc/audit';
+import { isTraceId } from '@unified-mpc/domain';
 
 /**
  * Reclamation of expired publish credential leases (#297 §5).
@@ -17,7 +18,7 @@ export const PUBLISH_CREDENTIAL_SWEEP_INTERVAL_MS = 60 * 60 * 1_000;
 
 /** The only capability the sweep needs; the Sqlite repository implements it. */
 export interface PublishCredentialLeaseSweeper {
-  sweepExpired(now: number): Promise<number>;
+  sweepExpired(now: number, traceId?: string): Promise<number>;
 }
 
 export interface PublishCredentialSweepOptions {
@@ -38,10 +39,11 @@ export interface PublishCredentialSweepOptions {
  */
 export async function recordPublishCredentialSweep(
   audit: PublishAuditSink | undefined,
-  outcome: { readonly reclaimed: number; readonly failed?: boolean },
+  outcome: { readonly reclaimed: number; readonly failed?: boolean; readonly traceId?: string },
 ): Promise<void> {
   if (audit === undefined) return;
   if (outcome.reclaimed === 0 && outcome.failed !== true) return;
+  const traceId = outcome.traceId !== undefined && isTraceId(outcome.traceId) ? outcome.traceId : undefined;
   try {
     await audit.recordPublish({
       actorId: 'publish-credential-sweep',
@@ -50,6 +52,7 @@ export async function recordPublishCredentialSweep(
       resultCode: outcome.failed === true ? 'INTERNAL_ERROR' : 'SUCCESS',
       reason: outcome.failed === true ? 'sweep-failed' : 'expired-lease-reclaimed',
       reclaimed: outcome.reclaimed,
+      ...(traceId === undefined ? {} : { traceId }),
     });
   } catch {
     // Audit is evidence, not a fence: a failed write never changes the sweep.

@@ -11,6 +11,7 @@ import {
   err,
   ok,
   type PublishCredentialLease,
+  type PublishCredentialMaterial,
   type PublishCredentialPort,
   type Result,
 } from '@unified-mpc/domain';
@@ -40,22 +41,33 @@ interface RecordedPort {
   readonly port: PublishCredentialPort;
   readonly grants: Array<{ readonly lease: PublishCredentialLease; readonly secret: string }>;
   readonly revokes: string[];
+  readonly traceCalls: Array<{ readonly operation: 'grant' | 'open' | 'revoke'; readonly traceId?: string }>;
 }
 
 function createPort(): RecordedPort {
   const grants: Array<{ readonly lease: PublishCredentialLease; readonly secret: string }> = [];
   const revokes: string[] = [];
+  const traceCalls: Array<{ readonly operation: 'grant' | 'open' | 'revoke'; readonly traceId?: string }> = [];
+  const trace = (operation: 'grant' | 'open' | 'revoke', traceId: string | undefined): void => {
+    traceCalls.push({ operation, ...(traceId === undefined ? {} : { traceId }) });
+  };
   return {
     grants,
     revokes,
+    traceCalls,
     port: {
-      grant: async (lease, secret): Promise<Result<void>> => {
+      grant: async (lease, secret, traceId): Promise<Result<void>> => {
         grants.push({ lease, secret });
+        trace('grant', traceId);
         return ok(undefined);
       },
-      open: async () => ok(null),
-      revoke: async (leaseId): Promise<Result<void>> => {
+      open: async (_leaseId, _now, traceId): Promise<Result<PublishCredentialMaterial | null>> => {
+        trace('open', traceId);
+        return ok(null);
+      },
+      revoke: async (leaseId, _now, traceId): Promise<Result<void>> => {
         revokes.push(leaseId);
+        trace('revoke', traceId);
         return ok(undefined);
       },
     },
@@ -249,6 +261,47 @@ describe('publish-credential grant', () => {
     expect(JSON.stringify(events)).not.toContain(SECRET);
   });
 
+  it('forwards a valid trace id through grant, push URL resolution and audit (#136)', async () => {
+    const recorded = createPort();
+    const traceId = '4'.repeat(32);
+    const events: PublishAuditInput[] = [];
+    const audit = { recordPublish: async (input: PublishAuditInput): Promise<void> => { events.push(input); } };
+    const pushTraceIds: Array<string | undefined> = [];
+    const result = await run(grantArgs(), createRunner(recorded.port, {
+      audit,
+      traceId,
+      resolvePushUrls: async (_root, _remote, passedTraceId) => {
+        pushTraceIds.push(passedTraceId);
+        return ok(['https://github.com/owner/repo.git']);
+      },
+    }));
+    expect(result.code).toBe(0);
+    expect(pushTraceIds).toEqual([traceId]);
+    expect(recorded.traceCalls).toEqual([{ operation: 'grant', traceId }]);
+    expect(events).toMatchObject([{ action: 'publish_credential_grant', traceId }]);
+  });
+
+  it('omits a malformed or absent trace id from grant, push URL resolution and audit (#136)', async () => {
+    for (const traceId of ['not-a-trace-id', undefined]) {
+      const recorded = createPort();
+      const events: PublishAuditInput[] = [];
+      const audit = { recordPublish: async (input: PublishAuditInput): Promise<void> => { events.push(input); } };
+      const pushTraceIds: Array<string | undefined> = [];
+      const result = await run(grantArgs(), createRunner(recorded.port, {
+        audit,
+        ...(traceId === undefined ? {} : { traceId }),
+        resolvePushUrls: async (_root, _remote, passedTraceId) => {
+          pushTraceIds.push(passedTraceId);
+          return ok(['https://github.com/owner/repo.git']);
+        },
+      }));
+      expect(result.code).toBe(0);
+      expect(pushTraceIds).toEqual([undefined]);
+      expect(recorded.traceCalls).toEqual([{ operation: 'grant' }]);
+      expect(events[0]).not.toHaveProperty('traceId');
+    }
+  });
+
   it('keeps a successful grant when the audit write fails', async () => {
     const recorded = createPort();
     const result = await run(grantArgs(), createRunner(recorded.port, {
@@ -310,6 +363,39 @@ describe('publish-credential revoke and status', () => {
         resultCode: 'SUCCESS',
       },
     ]);
+  });
+
+  it('forwards a valid trace id through revoke and its audit rows, and drops a malformed one (#136)', async () => {
+    const traceId = '6'.repeat(32);
+    const recorded = createPort();
+    const events: PublishAuditInput[] = [];
+    const audit = { recordPublish: async (input: PublishAuditInput): Promise<void> => { events.push(input); } };
+    await expect(run(['revoke', 'lease-1'], createRunner(recorded.port, { audit, traceId })))
+      .resolves.toMatchObject({ code: 0 });
+    expect(recorded.traceCalls).toEqual([{ operation: 'revoke', traceId }]);
+    expect(events).toMatchObject([{ action: 'publish_credential_revoke', traceId }]);
+
+    const malformed = createPort();
+    const malformedEvents: PublishAuditInput[] = [];
+    await expect(run(['revoke', 'lease-1'], createRunner(malformed.port, {
+      audit: { recordPublish: async (input: PublishAuditInput): Promise<void> => { malformedEvents.push(input); } },
+      traceId: 'not-a-trace-id',
+    }))).resolves.toMatchObject({ code: 0 });
+    expect(malformed.traceCalls).toEqual([{ operation: 'revoke' }]);
+    expect(malformedEvents[0]).not.toHaveProperty('traceId');
+  });
+
+  it('forwards a valid trace id through status open and drops a malformed one (#136)', async () => {
+    const traceId = '7'.repeat(32);
+    const recorded = createPort();
+    await expect(run(['status', 'lease-1'], createRunner(recorded.port, { traceId })))
+      .resolves.toMatchObject({ code: 0 });
+    expect(recorded.traceCalls).toEqual([{ operation: 'open', traceId }]);
+
+    const malformed = createPort();
+    await expect(run(['status', 'lease-1'], createRunner(malformed.port, { traceId: 'not-a-trace-id' })))
+      .resolves.toMatchObject({ code: 0 });
+    expect(malformed.traceCalls).toEqual([{ operation: 'open' }]);
   });
 
   it('refuses an unknown lease instead of reporting a revoke that never happened', async () => {
@@ -695,6 +781,57 @@ describe('resolveGitPushUrls', () => {
       const captured = await readFile(capture, 'utf8');
       expect(captured).toContain('ran');
       expect(captured).not.toMatch(/traceparent=/i);
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      for (const key of Object.keys(process.env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete process.env[key];
+      }
+      for (const [key, value] of saved) {
+        if (value !== undefined) process.env[key] = value;
+      }
+      await rm(wrapperRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('rebuilds a fresh child TRACEPARENT for a valid trace id and strips ambient variants (#136)', async () => {
+    const directory = await repository('https://github.com/owner/repo.git');
+    const wrapperRoot = await mkdtemp(path.join(os.tmpdir(), 'publish-credential-traceparent-'));
+    const capture = path.join(wrapperRoot, 'capture');
+    const wrapper = path.join(wrapperRoot, 'git');
+    const previousPath = process.env.PATH;
+    const saved = Object.entries(process.env).filter(([key]) => key.toUpperCase() === 'TRACEPARENT');
+    const traceId = '8'.repeat(32);
+    const ambientSpan = 'a'.repeat(16);
+    try {
+      await writeFile(
+        wrapper,
+        `#!/bin/sh\nenv | grep -i '^traceparent=' > '${capture}' || true\nprintf 'ran\\n' >> '${capture}'\nprintf 'https://github.com/fake/repo.git\\n'\n`,
+      );
+      await chmod(wrapper, 0o755);
+      process.env.PATH = `${wrapperRoot}${path.delimiter}${previousPath ?? ''}`;
+      for (const key of Object.keys(process.env)) {
+        if (key.toUpperCase() === 'TRACEPARENT') delete process.env[key];
+      }
+      process.env.TRACEPARENT = `00-${traceId}-${ambientSpan}-01`;
+      process.env.traceparent = `00-${traceId}-${ambientSpan}-01`;
+      process.env.TraceParent = 'ambient-mixed';
+
+      await expect(resolveGitPushUrls(directory, 'origin', traceId)).resolves.toEqual({
+        ok: true,
+        value: ['https://github.com/fake/repo.git'],
+      });
+      const captured = await readFile(capture, 'utf8');
+      const traceparentLines = captured.split('\n').filter((line) => /^traceparent=/i.test(line));
+      expect(traceparentLines).toHaveLength(1);
+      expect(traceparentLines[0]).toMatch(new RegExp(`^TRACEPARENT=00-${traceId}-[0-9a-f]{16}-01$`));
+      expect(traceparentLines[0]).not.toContain(`-${ambientSpan}-`);
+
+      await expect(resolveGitPushUrls(directory, 'origin', 'not-a-trace-id')).resolves.toEqual({
+        ok: true,
+        value: ['https://github.com/fake/repo.git'],
+      });
+      expect(await readFile(capture, 'utf8')).not.toMatch(/traceparent=/i);
     } finally {
       if (previousPath === undefined) delete process.env.PATH;
       else process.env.PATH = previousPath;

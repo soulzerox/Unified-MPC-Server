@@ -12,11 +12,21 @@ import type {
 } from './audit-types.js';
 
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
+const TRACE_PARENT_PATTERN = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
 
 function boundedTraceId(value: unknown): string | undefined {
   return typeof value === 'string' && TRACE_ID_PATTERN.test(value) && value !== '0'.repeat(32)
     ? value
     : undefined;
+}
+
+function boundedTraceParent(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const match = TRACE_PARENT_PATTERN.exec(value);
+  if (match === null) return undefined;
+  const [, version, traceId, spanId] = match;
+  if (version === 'ff' || traceId === '0'.repeat(32) || spanId === '0'.repeat(16)) return undefined;
+  return value;
 }
 
 export class AuditService {
@@ -44,6 +54,7 @@ export class AuditService {
   }
 
   public recordCodexRun(input: CodexRunAuditInput): Promise<void> {
+    const traceId = boundedTraceId(input.traceId);
     return this.record({
       ...(input.timestamp === undefined ? {} : { timestamp: input.timestamp }),
       actorId: input.actorId,
@@ -54,7 +65,7 @@ export class AuditService {
       durationMs: input.durationMs,
       metadata: {
         ...codexInstructionSummary(input.codexTaskId, input.instruction),
-        ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
+        ...(traceId === undefined ? {} : { traceId }),
       },
     });
   }
@@ -100,6 +111,7 @@ export class AuditService {
    */
   public recordApproval(input: ApprovalAuditInput): Promise<void> {
     const targetSummary = approvalTargetSummary(input);
+    const traceId = boundedTraceId(input.traceId);
     return this.record({
       ...(input.timestamp === undefined ? {} : { timestamp: input.timestamp }),
       actorId: input.actorId,
@@ -112,7 +124,7 @@ export class AuditService {
       metadata: {
         ...(input.approvalId === undefined ? {} : { approvalId: input.approvalId }),
         ...(input.goalId === undefined ? {} : { goalId: input.goalId }),
-        ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
+        ...(traceId === undefined ? {} : { traceId }),
         ...(input.category === undefined ? {} : { category: input.category }),
         ...(input.actionFingerprint === undefined ? {} : { actionFingerprint: input.actionFingerprint }),
       },
@@ -154,6 +166,8 @@ export class AuditService {
   }
 
   public recordMcpTool(input: McpToolAuditInput): Promise<void> {
+    const traceId = boundedTraceId(input.traceId);
+    const traceParent = boundedTraceParent(input.traceParent);
     return this.record({
       ...(input.timestamp === undefined ? {} : { timestamp: input.timestamp }),
       actorId: input.actorId,
@@ -173,8 +187,8 @@ export class AuditService {
           ? {}
           : { activityTargetDetail: redactActivityTargetDetail(input.activityTargetDetail, this.redactor) }),
         ...(input.resultMessage === undefined ? {} : { errorMessage: input.resultMessage }),
-        ...(input.traceId === undefined ? {} : { traceId: input.traceId }),
-        ...(input.traceParent === undefined ? {} : { traceParent: input.traceParent }),
+        ...(traceId === undefined ? {} : { traceId }),
+        ...(traceParent === undefined ? {} : { traceParent }),
         ...(input.authorizationMode === undefined ? {} : { authorizationMode: input.authorizationMode }),
       },
     });

@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import type { AuditEvent } from './audit-types.js';
+import { AuditService } from './audit-service.js';
+import type { AuditEvent, AuditEventRepository } from './audit-types.js';
 import { summarizeLegacyExtensionMutations } from './legacy-extension-mutation-report.js';
+
+function memoryRepository(events: AuditEvent[]): AuditEventRepository {
+  return {
+    insert: async (event): Promise<void> => { events.push(event); },
+    list: async () => events,
+    listByActionPrefix: async () => events,
+    listScoped: async () => events,
+    listSummaries: async () => [],
+    listActivityScoped: async () => [],
+    resolveActivityTargetDetail: async () => null,
+  };
+}
 
 function event(overrides: Partial<AuditEvent> = {}, metadata: Record<string, unknown> = {}): AuditEvent {
   return {
@@ -23,6 +36,47 @@ function event(overrides: Partial<AuditEvent> = {}, metadata: Record<string, unk
     ...overrides,
   };
 }
+
+describe('AuditService trace bounds (#136)', () => {
+  it('drops malformed trace ids and traceparents from approval, Codex and MCP audit metadata', async () => {
+    const events: AuditEvent[] = [];
+    const service = new AuditService(memoryRepository(events));
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const traceParent = `00-${traceId}-${'b'.repeat(16)}-01`;
+    const base = { actorId: 'test', actorName: 'test', resultCode: 'OK', durationMs: 1 };
+
+    await service.recordApproval({ ...base, action: 'approval_requested', traceId });
+    await service.recordApproval({ ...base, action: 'approval_requested', traceId: 'not-a-trace-id' });
+    await service.recordCodexRun({ ...base, codexTaskId: 'codex-1', instruction: 'check', traceId });
+    await service.recordCodexRun({ ...base, codexTaskId: 'codex-1', instruction: 'check', traceId: '0'.repeat(32) });
+    await service.recordMcpTool({
+      ...base,
+      toolName: 'read_file',
+      callId: 'call-1',
+      phase: 'completed',
+      targetDetail: { detailRef: null, itemCount: 0, preview: [], legacyIncomplete: false },
+      traceId,
+      traceParent,
+    });
+    await service.recordMcpTool({
+      ...base,
+      toolName: 'read_file',
+      callId: 'call-2',
+      phase: 'completed',
+      targetDetail: { detailRef: null, itemCount: 0, preview: [], legacyIncomplete: false },
+      traceId: 'not-a-trace-id',
+      traceParent: `00-${traceId}-${'0'.repeat(16)}-01`,
+    });
+
+    expect(events[0]?.metadata).toMatchObject({ traceId });
+    expect(events[1]?.metadata).not.toHaveProperty('traceId');
+    expect(events[2]?.metadata).toMatchObject({ traceId });
+    expect(events[3]?.metadata).not.toHaveProperty('traceId');
+    expect(events[4]?.metadata).toMatchObject({ traceId, traceParent });
+    expect(events[5]?.metadata).not.toHaveProperty('traceId');
+    expect(events[5]?.metadata).not.toHaveProperty('traceParent');
+  });
+});
 
 describe('summarizeLegacyExtensionMutations', () => {
   it('projects guard events and counts outcomes', () => {

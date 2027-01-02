@@ -1623,7 +1623,7 @@ export class ControlPlaneServer {
     const body = await parseRequestBody(req, res);
     if (body === undefined || !isObject(body)) return;
     const traceId = readRequestTraceId(req);
-    const current = await this.readGatewayConfiguration();
+    const current = await this.readGatewayConfiguration(traceId);
     const currentSettings = await this.publicSettings();
     const previousStored = new Map<string, string | null>([
       [SETTING_KEYS.tunnelName, this.settingsRepository.get(SETTING_KEYS.tunnelName)],
@@ -1816,10 +1816,10 @@ export class ControlPlaneServer {
     this.settingsRepository.set(SETTING_KEYS.extensions, JSON.stringify(updated));
   }
 
-  private async readGatewayConfiguration(): Promise<GatewayTunnelConfiguration & { readonly tunnelToken?: string }> {
+  private async readGatewayConfiguration(traceId?: string): Promise<GatewayTunnelConfiguration & { readonly tunnelToken?: string }> {
     const settings = this.settingsRepository!;
     const configured = settings.get(SETTING_KEYS.tokenConfigured) === 'true';
-    const token = configured ? await this.secretStore?.get('cloudflare_tunnel_token') : null;
+    const token = configured ? await this.secretStore?.get('cloudflare_tunnel_token', traceId) : null;
     return {
       ...(token ? {} : settings.get(SETTING_KEYS.tunnelName) ? { tunnelName: settings.get(SETTING_KEYS.tunnelName)! } : {}),
       ...(settings.get(SETTING_KEYS.publicUrl) ? { publicUrl: settings.get(SETTING_KEYS.publicUrl)! } : {}),

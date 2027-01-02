@@ -1488,6 +1488,20 @@ describe('ControlPlaneServer - Local Web Control Plane & Telemetry', () => {
 
       providerTraceIds.length = 0;
       probeTraceIds.length = 0;
+      secretTraceIds.length = 0;
+      const configuredTokenSettings = await fetch(`http://127.0.0.1:${configured.port}/api/settings`, {
+        method: 'POST',
+        headers: { ...baseHeaders, traceparent: `00-${traceId}-1234567890abcdef-01` },
+        body: JSON.stringify({ publicUrl: 'https://mcp.example.edu' }),
+      });
+      expect(configuredTokenSettings.status).toBe(200);
+      expect(providerTraceIds).toEqual([traceId]);
+      expect(probeTraceIds).toEqual([traceId]);
+      expect(secretTraceIds).toEqual([traceId]);
+
+      providerTraceIds.length = 0;
+      probeTraceIds.length = 0;
+      secretTraceIds.length = 0;
       const malformedSettings = await fetch(`http://127.0.0.1:${configured.port}/api/settings`, {
         method: 'POST',
         headers: { ...baseHeaders, traceparent: 'not-a-valid-traceparent' },
@@ -1496,9 +1510,11 @@ describe('ControlPlaneServer - Local Web Control Plane & Telemetry', () => {
       expect(malformedSettings.status).toBe(200);
       expect(providerTraceIds).toEqual([undefined]);
       expect(probeTraceIds).toEqual([undefined]);
+      expect(secretTraceIds).toEqual([undefined]);
 
       providerTraceIds.length = 0;
       probeTraceIds.length = 0;
+      secretTraceIds.length = 0;
       const absentSettings = await fetch(`http://127.0.0.1:${configured.port}/api/settings`, {
         method: 'POST',
         headers: baseHeaders,
@@ -1507,6 +1523,7 @@ describe('ControlPlaneServer - Local Web Control Plane & Telemetry', () => {
       expect(absentSettings.status).toBe(200);
       expect(providerTraceIds).toEqual([undefined]);
       expect(probeTraceIds).toEqual([undefined]);
+      expect(secretTraceIds).toEqual([undefined]);
     } finally {
       await tracedGateway.stop().catch(() => undefined);
       await configured.close();

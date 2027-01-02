@@ -1929,6 +1929,76 @@ describe('CLI execution dispatcher', () => {
     expect(thrown).toEqual(['git is not installed']);
   });
 
+  it('forwards validated CLI TRACEPARENT into canonical index Git probes (#136)', async () => {
+    let root: string | undefined;
+    const previousDataPath = process.env.UNIFIED_MPC_DATA_PATH;
+    const previousHome = process.env.HOME;
+    const previousXdgDataHome = process.env.XDG_DATA_HOME;
+    const previousTraceparent = process.env.TRACEPARENT;
+    const previousCwd = process.cwd();
+    try {
+      root = await mkdtemp(path.join(os.tmpdir(), 'unified-mpc-cli-index-trace-'));
+      const repo = path.join(root, 'repo');
+      await mkdir(repo, { recursive: true });
+      const git = async (...args: string[]): Promise<string> => (await execFileAsync('git', args, { cwd: repo })).stdout;
+      await git('init', '-b', 'main');
+      await git('config', 'user.email', 'test@example.com');
+      await git('config', 'user.name', 'Test');
+      await git('config', 'commit.gpgsign', 'false');
+      await git('remote', 'add', 'origin', 'git@github.com:Example/Repo.git');
+      await writeFile(path.join(repo, 'a.ts'), 'export const a = 1;\n');
+      await git('add', '.');
+      await git('commit', '-m', 'first');
+      process.env.UNIFIED_MPC_DATA_PATH = root;
+      process.env.HOME = path.join(root, 'home');
+      process.env.XDG_DATA_HOME = path.join(root, 'xdg');
+      process.chdir(repo);
+      const dependencies = createDefaultCliDependencies();
+      const capture = await installFakeGitTraceCapture();
+      try {
+        const run = async (): Promise<number> => runCli(
+          ['index', 'revision', 'advance', '--ref', 'refs/heads/main', '--json'],
+          { ...dependencies, write: () => {}, writeError: () => {} },
+        );
+        const traceId = 'c'.repeat(32);
+        capture.setAmbient(`00-${traceId}-${'b'.repeat(16)}-01`);
+        expect(await run()).toBe(0);
+        const validLines = await capture.lines();
+        expect(validLines.length).toBeGreaterThan(0);
+        expect(validLines.every((line) => new RegExp(`^UPPER=00-${traceId}-[0-9a-f]{16}-01$`).test(line))).toBe(true);
+
+        const beforeMalformed = validLines.length;
+        capture.setAmbient('not-a-traceparent');
+        expect(await run()).toBe(0);
+        const malformedLines = (await capture.lines()).slice(beforeMalformed);
+        expect(malformedLines.length).toBeGreaterThan(0);
+        expect(malformedLines.every((line) => line === 'UPPER=')).toBe(true);
+
+        const beforeAbsent = beforeMalformed + malformedLines.length;
+        delete process.env.TRACEPARENT;
+        delete process.env.traceparent;
+        delete process.env.TraceParent;
+        expect(await run()).toBe(0);
+        const absentLines = (await capture.lines()).slice(beforeAbsent);
+        expect(absentLines.length).toBeGreaterThan(0);
+        expect(absentLines.every((line) => line === 'UPPER=')).toBe(true);
+      } finally {
+        await capture.restore();
+        process.chdir(previousCwd);
+      }
+    } finally {
+      if (previousDataPath === undefined) delete process.env.UNIFIED_MPC_DATA_PATH;
+      else process.env.UNIFIED_MPC_DATA_PATH = previousDataPath;
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousXdgDataHome;
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
+      if (root !== undefined) await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it('reports canonical store status and exits non-zero when degraded', async () => {
     const report = {
       status: 'healthy' as const,

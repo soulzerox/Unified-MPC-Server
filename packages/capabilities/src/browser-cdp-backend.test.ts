@@ -100,6 +100,44 @@ describe('BrowserCdpBackend', () => {
     expect(calls).toEqual([{ traceId }, {}]);
   });
 
+  it('forwards only a bounded trace id into every browser protocol operation', async (): Promise<void> => {
+    const calls: Array<{ readonly action: string; readonly traceId?: string }> = [];
+    const protocol: BrowserCdpProtocol = {
+      async status(_signal, traceId) { calls.push({ action: 'status', ...(traceId === undefined ? {} : { traceId }) }); return { ready: true, port: 9222 }; },
+      async listTabs(_signal, traceId) { calls.push({ action: 'list_tabs', ...(traceId === undefined ? {} : { traceId }) }); return [tab('tab-1', 'Test', 'http://127.0.0.1/')]; },
+      async newTab(url, _signal, traceId) { calls.push({ action: 'new_tab', ...(traceId === undefined ? {} : { traceId }) }); return tab('tab-1', '', url); },
+      async closeTab(tabId, _signal, traceId) { calls.push({ action: 'close_tab', ...(traceId === undefined ? {} : { traceId }) }); return { closed: true, tab_id: tabId }; },
+      async request(_tabId, method, _params, _signal, traceId) {
+        calls.push({ action: `request:${method}`, ...(traceId === undefined ? {} : { traceId }) });
+        return { result: { result: { value: { ok: true } } } };
+      },
+    };
+    const backend = new BrowserCdpBackend({ protocol });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const metadata = { [CAPABILITY_TRACE_ID_METADATA_KEY]: traceId };
+
+    await expect(backend.execute({ action: 'status', metadata })).resolves.toMatchObject({ ok: true });
+    await expect(backend.execute({ action: 'list_tabs', metadata })).resolves.toMatchObject({ ok: true });
+    await expect(backend.execute({ action: 'new_tab', parameters: { url: 'https://example.com/' }, userConfirmed: true, metadata })).resolves.toMatchObject({ ok: true });
+    await expect(backend.execute({ action: 'close_tab', tab_id: 'tab-1', userConfirmed: true, metadata })).resolves.toMatchObject({ ok: true });
+    await expect(backend.execute({ action: 'query', tab_id: 'tab-1', parameters: { selector: 'body' }, metadata })).resolves.toMatchObject({ ok: true });
+    await expect(backend.execute({ action: 'status', metadata: { [CAPABILITY_TRACE_ID_METADATA_KEY]: 'not-a-trace-id' } })).resolves.toMatchObject({ ok: true });
+    await expect(backend.execute({ action: 'query', tab_id: 'tab-1', parameters: { selector: 'body' } })).resolves.toMatchObject({ ok: true });
+
+    expect(calls).toEqual([
+      { action: 'status', traceId },
+      { action: 'list_tabs', traceId },
+      { action: 'new_tab', traceId },
+      { action: 'list_tabs', traceId },
+      { action: 'close_tab', traceId },
+      { action: 'list_tabs', traceId },
+      { action: 'request:Runtime.evaluate', traceId },
+      { action: 'status' },
+      { action: 'list_tabs' },
+      { action: 'request:Runtime.evaluate' },
+    ]);
+  });
+
   it('does not navigate any tab when tab_id is absent', async () => {
     const requested: string[] = [];
     const protocol = protocolStub({

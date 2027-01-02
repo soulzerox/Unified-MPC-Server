@@ -82,6 +82,46 @@ describe('NodeBrowserCdpProtocol readiness', () => {
     expect(traceEntries(spawnOptions[2])).toEqual([]);
   });
 
+  it('forwards a bounded W3C traceparent on CDP HTTP requests and strips malformed or absent ids', async (): Promise<void> => {
+    const calls: RequestInit[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      calls.push(init ?? {});
+      const url = String(input);
+      if (url.includes('/json/new')) {
+        return new Response(JSON.stringify({
+          id: 'tab-1',
+          title: '',
+          url: 'about:blank',
+          webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/tab-1',
+        }), { status: 200 });
+      }
+      if (url.includes('/json/list')) return new Response('[]', { status: 200 });
+      return new Response('{}', { status: 200 });
+    }));
+    const browser = new NodeBrowserCdpProtocol({
+      platform: 'linux',
+      chromeExecutable: '/opt/chromium',
+      executableExists: (): boolean => true,
+    });
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const traceparentPattern = new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`);
+
+    await browser.status(undefined, traceId);
+    await browser.listTabs(undefined, traceId);
+    await browser.newTab('about:blank', undefined, traceId);
+    await browser.closeTab('tab-1', undefined, traceId);
+    await browser.status(undefined, 'not-a-trace-id');
+    await browser.status();
+
+    expect(calls).toHaveLength(6);
+    for (const call of calls.slice(0, 4)) {
+      expect(new Headers(call.headers).get('traceparent')).toMatch(traceparentPattern);
+    }
+    for (const call of calls.slice(4)) {
+      expect(new Headers(call.headers).has('traceparent')).toBe(false);
+    }
+  });
+
   it('reports a ready local CDP endpoint separately from installation state', async (): Promise<void> => {
     vi.stubGlobal('fetch', vi.fn(async (): Promise<Response> => new Response('{}', { status: 200 })));
     const browser = new NodeBrowserCdpProtocol({

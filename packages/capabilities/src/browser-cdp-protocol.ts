@@ -43,7 +43,7 @@ export class NodeBrowserCdpProtocol implements BrowserCdpProtocol {
     this.spawnProcess = options.spawnProcess ?? ((executable, args, spawnOptions): ChildProcess => spawn(executable, [...args], spawnOptions));
   }
 
-  public async status(signal?: AbortSignal): Promise<{
+  public async status(signal?: AbortSignal, traceId?: string): Promise<{
     readonly ready: boolean;
     readonly port: number;
     readonly browserInstalled: boolean;
@@ -52,15 +52,15 @@ export class NodeBrowserCdpProtocol implements BrowserCdpProtocol {
     const executable = this.findChromeExecutable();
     if (executable === undefined) return { ready: false, port: this.port, browserInstalled: false, readinessReason: 'browser_not_installed' };
     try {
-      const response = await fetch(this.endpoint('/json/version'), signal === undefined ? undefined : { signal });
+      const response = await fetch(this.endpoint('/json/version'), fetchOptions(signal, traceId));
       return { ready: response.ok, port: this.port, browserInstalled: true, readinessReason: response.ok ? 'browser_ready' : 'browser_not_running' };
     } catch {
       return { ready: false, port: this.port, browserInstalled: true, readinessReason: 'browser_not_running' };
     }
   }
 
-  public async listTabs(signal?: AbortSignal): Promise<readonly BrowserCdpTab[]> {
-    const value = await this.requestJson('/json/list', signal);
+  public async listTabs(signal?: AbortSignal, traceId?: string): Promise<readonly BrowserCdpTab[]> {
+    const value = await this.requestJson('/json/list', signal, traceId);
     if (!Array.isArray(value)) throw new Error('Chrome tabs response was invalid');
     return value.flatMap((item) => {
       const tab = toTab(item);
@@ -68,8 +68,8 @@ export class NodeBrowserCdpProtocol implements BrowserCdpProtocol {
     });
   }
 
-  public async newTab(url: string, signal?: AbortSignal): Promise<BrowserCdpTab> {
-    const response = await fetch(this.endpoint(`/json/new?${encodeURIComponent(url)}`), { method: 'PUT', ...(signal === undefined ? {} : { signal }) });
+  public async newTab(url: string, signal?: AbortSignal, traceId?: string): Promise<BrowserCdpTab> {
+    const response = await fetch(this.endpoint(`/json/new?${encodeURIComponent(url)}`), { method: 'PUT', ...fetchOptions(signal, traceId) });
     if (!response.ok) throw new Error(`Chrome new-tab request failed: ${response.status}`);
     const value: unknown = await response.json();
     const tab = toTab(value);
@@ -77,13 +77,13 @@ export class NodeBrowserCdpProtocol implements BrowserCdpProtocol {
     return tab;
   }
 
-  public async closeTab(tabId: string, signal?: AbortSignal): Promise<unknown> {
-    const response = await fetch(this.endpoint(`/json/close/${encodeURIComponent(tabId)}`), signal === undefined ? undefined : { signal });
+  public async closeTab(tabId: string, signal?: AbortSignal, traceId?: string): Promise<unknown> {
+    const response = await fetch(this.endpoint(`/json/close/${encodeURIComponent(tabId)}`), fetchOptions(signal, traceId));
     return { closed: response.ok, tab_id: tabId };
   }
 
-  public async request(tabId: string, method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-    const tabs = await this.listTabs(signal);
+  public async request(tabId: string, method: string, params: Record<string, unknown>, signal?: AbortSignal, traceId?: string): Promise<unknown> {
+    const tabs = await this.listTabs(signal, traceId);
     const tab = tabs.find((candidate) => candidate.id === tabId);
     if (tab === undefined) throw new Error('Chrome tab was not found');
     const socketUrl = validateWebSocketUrl(tab.webSocketDebuggerUrl, this.port);
@@ -93,7 +93,7 @@ export class NodeBrowserCdpProtocol implements BrowserCdpProtocol {
   public async launch(url: string | undefined, signal?: AbortSignal, traceId?: string): Promise<Result<unknown>> {
     if (!isSupportedBrowserPlatform(this.platform)) return err(appError('UNSUPPORTED_PLATFORM', `Browser launch is unsupported on ${this.platform}`, true));
     if (isAborted(signal)) return cancelledBrowserLaunch();
-    const existing = await this.status(signal);
+    const existing = await this.status(signal, traceId);
     if (isAborted(signal)) return cancelledBrowserLaunch();
     if (existing.ready) return ok({ ready: true, port: this.port, launched: false });
     const executable = this.findChromeExecutable();
@@ -121,20 +121,20 @@ export class NodeBrowserCdpProtocol implements BrowserCdpProtocol {
         stdio: 'ignore',
         env,
       });
-      return this.waitForLaunch(child, signal);
+      return this.waitForLaunch(child, signal, traceId);
     } catch {
       return err(appError('INTERNAL_ERROR', 'Chrome could not be started', true));
     }
   }
 
-  private async waitForLaunch(child: ChildProcess, signal?: AbortSignal): Promise<Result<unknown>> {
+  private async waitForLaunch(child: ChildProcess, signal?: AbortSignal, traceId?: string): Promise<Result<unknown>> {
     const deadline = Date.now() + 30_000;
     while (Date.now() <= deadline) {
       if (isAborted(signal)) {
         await stopUntilVerified(child, this.terminator, this.terminationRetryMs);
         return cancelledBrowserLaunch();
       }
-      const state = await this.status(signal);
+      const state = await this.status(signal, traceId);
       if (isAborted(signal)) {
         await stopUntilVerified(child, this.terminator, this.terminationRetryMs);
         return cancelledBrowserLaunch();
@@ -150,8 +150,8 @@ export class NodeBrowserCdpProtocol implements BrowserCdpProtocol {
     return `http://127.0.0.1:${this.port}${resource}`;
   }
 
-  private async requestJson(resource: string, signal?: AbortSignal): Promise<unknown> {
-    const response = await fetch(this.endpoint(resource), signal === undefined ? undefined : { signal });
+  private async requestJson(resource: string, signal?: AbortSignal, traceId?: string): Promise<unknown> {
+    const response = await fetch(this.endpoint(resource), fetchOptions(signal, traceId));
     if (!response.ok) throw new Error(`Chrome CDP HTTP request failed: ${response.status}`);
     const value: unknown = await response.json();
     return value;
@@ -194,6 +194,15 @@ function validateWebSocketUrl(value: string, port: number): string {
   return url.toString();
 }
 
+function fetchOptions(signal: AbortSignal | undefined, traceId: string | undefined): RequestInit {
+  const traceparent = traceId !== undefined && isTraceId(traceId) ? formatTraceparent(traceId, createTraceSpanId()) : undefined;
+  return {
+    ...(signal === undefined ? {} : { signal }),
+    ...(traceparent === undefined ? {} : { headers: { traceparent } }),
+  };
+}
+
+// CDP WebSocket requests cannot carry traceparent: Node's global WebSocket exposes no handshake headers.
 function sendWebSocketRequest(url: string, method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
   return new Promise((resolve, reject) => {
     if (typeof WebSocket === 'undefined') {

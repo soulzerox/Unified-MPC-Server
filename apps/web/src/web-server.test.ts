@@ -235,6 +235,56 @@ describe('ControlPlaneServer - Local Web Control Plane & Telemetry', () => {
     }
   });
 
+  it('forwards inbound traceparent to storage diagnostics probes, dropping malformed or absent traces', async () => {
+    const traceId = 'abcdef0123456789abcdef0123456789';
+    const probeTraceIds: Array<string | undefined> = [];
+    const probeServer = new ControlPlaneServer({
+      port: 0,
+      gateway,
+      storageDiagnosticsProbe: async (probeTraceId?: string): Promise<StorageDiagnosticsSnapshot> => {
+        probeTraceIds.push(probeTraceId);
+        return {
+          dataRoot: '/srv/unified-mpc',
+          sqlite: {
+            path: '/srv/unified-mpc/unified-mpc.sqlite',
+            exists: true,
+            schemaVersion: '029_goal_runtime_integration_observations',
+            settingsRowCount: 0,
+            keyPresence: {},
+          },
+          secretService: {
+            provider: 'linux-secret-service',
+            service: 'unified-mpc',
+            available: true,
+            secretPresence: {},
+          },
+        };
+      },
+    });
+    await probeServer.listen();
+    try {
+      const valid = await fetch(`http://127.0.0.1:${probeServer.port}/api/storage-diagnostics`, {
+        headers: { traceparent: `00-${traceId}-1234567890abcdef-01` },
+      });
+      expect(valid.status).toBe(200);
+      expect(probeTraceIds).toEqual([traceId]);
+
+      probeTraceIds.length = 0;
+      const malformed = await fetch(`http://127.0.0.1:${probeServer.port}/api/storage-diagnostics`, {
+        headers: { traceparent: 'not-a-valid-traceparent' },
+      });
+      expect(malformed.status).toBe(200);
+      expect(probeTraceIds).toEqual([undefined]);
+
+      probeTraceIds.length = 0;
+      const absent = await fetch(`http://127.0.0.1:${probeServer.port}/api/storage-diagnostics`);
+      expect(absent.status).toBe(200);
+      expect(probeTraceIds).toEqual([undefined]);
+    } finally {
+      await probeServer.close();
+    }
+  });
+
   it('requires startup capability for mutations and does not expose it in status or logs', async () => {
     const denied = await fetch(`http://127.0.0.1:${port}/api/chatgpt-gateway/start`, {
       method: 'POST', headers: { Origin: `http://127.0.0.1:${port}` },

@@ -225,7 +225,7 @@ export interface StorageDiagnosticsSnapshot {
   };
 }
 
-export type StorageDiagnosticsProbe = () => Promise<StorageDiagnosticsSnapshot>;
+export type StorageDiagnosticsProbe = (traceId?: string) => Promise<StorageDiagnosticsSnapshot>;
 
 /**
  * Read-only canonical store projection supplied by the CLI, which owns the
@@ -860,7 +860,7 @@ export class ControlPlaneServer {
         return;
       }
       try {
-        const diagnostics = await this.storageDiagnosticsProbe();
+        const diagnostics = await this.storageDiagnosticsProbe(readRequestTraceId(req));
         res.statusCode = 200;
         res.end(JSON.stringify({
           available: true,

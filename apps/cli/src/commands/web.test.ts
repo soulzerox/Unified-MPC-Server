@@ -696,12 +696,16 @@ describe('web CLI command', () => {
         ['cloudflare_api_token', 'super-secret-api-token'],
         ['cloudflare_tunnel_token', 'super-secret-tunnel-token'],
       ]);
+      const secretTraceIds: Array<string | undefined> = [];
       const secretStore = {
         describe: (): { provider: string; service: string } => ({
           provider: 'linux-secret-service',
           service: 'fixture-unified-mpc',
         }),
-        get: async (key: string): Promise<string | null> => secretValues.get(key) ?? null,
+        get: async (key: string, traceId?: string): Promise<string | null> => {
+          secretTraceIds.push(traceId);
+          return secretValues.get(key) ?? null;
+        },
         set: async (key: string, value: string): Promise<void> => { secretValues.set(key, value); },
         delete: async (key: string): Promise<void> => { secretValues.delete(key); },
       };
@@ -714,11 +718,25 @@ describe('web CLI command', () => {
         expect(result.ok).toBe(true);
         if (!result.ok) return;
         try {
-          const response = await fetch(`${result.value.url}/api/storage-diagnostics`);
+          const traceId = 'abcdef0123456789abcdef0123456789';
+          const response = await fetch(`${result.value.url}/api/storage-diagnostics`, {
+            headers: { traceparent: `00-${traceId}-1234567890abcdef-01` },
+          });
           expect(response.status).toBe(200);
           const text = await response.text();
           expect(text).not.toContain('super-secret-api-token');
           expect(text).not.toContain('super-secret-tunnel-token');
+          expect(secretTraceIds).toEqual([traceId, traceId]);
+          secretTraceIds.length = 0;
+          const malformed = await fetch(`${result.value.url}/api/storage-diagnostics`, {
+            headers: { traceparent: 'not-a-valid-traceparent' },
+          });
+          expect(malformed.status).toBe(200);
+          expect(secretTraceIds).toEqual([undefined, undefined]);
+          secretTraceIds.length = 0;
+          const absent = await fetch(`${result.value.url}/api/storage-diagnostics`);
+          expect(absent.status).toBe(200);
+          expect(secretTraceIds).toEqual([undefined, undefined]);
           expect(JSON.parse(text)).toMatchObject({
             available: true,
             scope: 'control-plane-storage',

@@ -1728,6 +1728,64 @@ describe('CLI execution dispatcher', () => {
     expect(output[1]).toContain('/home/user/.cursor/mcp.json');
   });
 
+  it('forwards validated TRACEPARENT to install and prune commands, dropping malformed or absent traces (#136)', async () => {
+    const traceId = 'f'.repeat(32);
+    const captures = {
+      installSkill: [] as Record<string, unknown>[],
+      installServer: [] as Record<string, unknown>[],
+      pruneSkill: [] as Record<string, unknown>[],
+      pruneServer: [] as Record<string, unknown>[],
+    };
+    const deps: CliDependencies = {
+      ...baseDependencies,
+      installSkill: async (input) => {
+        captures.installSkill.push({ ...input });
+        return ok({ name: input.name, installedPaths: [], targets: input.targets });
+      },
+      installServer: async (input) => {
+        captures.installServer.push({ ...input });
+        return ok({ name: input.name, targets: input.targets, updatedConfigFiles: [] });
+      },
+      pruneSkill: async (input) => {
+        captures.pruneSkill.push({ ...input });
+        return ok({ name: input.name, removedPaths: [], legacyDuplicates: [] });
+      },
+      pruneServer: async (input) => {
+        captures.pruneServer.push({ ...input });
+        return ok({
+          name: input.name,
+          updatedConfigFiles: [],
+          processTerminated: false,
+          removedPaths: [],
+          recoveryStatus: 'completed',
+          recoveryIds: [],
+          legacyDuplicates: [],
+        });
+      },
+      write: () => {},
+    };
+    const previousTraceparent = process.env.TRACEPARENT;
+    try {
+      for (const traceparent of [`00-${traceId}-${'a'.repeat(16)}-01`, 'not-a-valid-traceparent', undefined]) {
+        if (traceparent === undefined) delete process.env.TRACEPARENT;
+        else process.env.TRACEPARENT = traceparent;
+        expect(await runCli(['install', 'skill', 'my-skill', '/path/to/skill'], deps)).toBe(0);
+        expect(await runCli(['install', 'server', 'sqlite', '--command', 'uvx'], deps)).toBe(0);
+        expect(await runCli(['prune', 'skill', 'my-skill'], deps)).toBe(0);
+        expect(await runCli(['prune', 'server', 'sqlite'], deps)).toBe(0);
+      }
+    } finally {
+      if (previousTraceparent === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = previousTraceparent;
+    }
+    for (const captured of Object.values(captures)) {
+      expect(captured).toHaveLength(3);
+      expect(captured[0]).toMatchObject({ traceId });
+      expect(captured[1]).not.toHaveProperty('traceId');
+      expect(captured[2]).not.toHaveProperty('traceId');
+    }
+  });
+
   it('executes sync command', async () => {
     const output: string[] = [];
     const deps: CliDependencies = {

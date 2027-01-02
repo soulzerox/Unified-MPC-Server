@@ -18,6 +18,47 @@ describe('WebFetchCapabilityBackend', () => {
     expect(result).toMatchObject({ ok: true, value: { status: 200, text: 'hello world', byte_length: 11, truncated: false } });
   });
 
+  it('forwards a validated capability trace id as a bounded W3C traceparent header (#136)', async () => {
+    let seenHeaders: Record<string, string> | undefined;
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit): Promise<Response> => {
+      seenHeaders = init?.headers as Record<string, string>;
+      return textResponse('ok');
+    });
+    const backend = new WebFetchCapabilityBackend({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    const traceId = 'a'.repeat(32);
+
+    await expect(backend.execute({
+      url: 'https://example.com/docs',
+      headers: [
+        { name: 'TraceParent', value: '00-forged' },
+        { name: 'X-Test', value: 'kept' },
+      ],
+      metadata: { 'unified-mpc.traceId.v1': traceId },
+    })).resolves.toMatchObject({ ok: true });
+    expect(seenHeaders?.traceparent).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`));
+    expect(seenHeaders?.['X-Test']).toBe('kept');
+    expect(Object.keys(seenHeaders ?? {}).filter((name) => name.toLowerCase() === 'traceparent')).toEqual(['traceparent']);
+  });
+
+  it.each([
+    ['malformed trace id', { 'unified-mpc.traceId.v1': 'not-a-trace-id' }],
+    ['absent trace id', {}],
+  ])('strips caller traceparent header for %s (#136)', async (_label, metadata) => {
+    let seenHeaders: Record<string, string> | undefined;
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit): Promise<Response> => {
+      seenHeaders = init?.headers as Record<string, string>;
+      return textResponse('ok');
+    });
+    const backend = new WebFetchCapabilityBackend({ fetchImpl: fetchImpl as unknown as typeof fetch });
+
+    await expect(backend.execute({
+      url: 'https://example.com/docs',
+      headers: [{ name: 'traceparent', value: '00-forged' }],
+      metadata,
+    })).resolves.toMatchObject({ ok: true });
+    expect(Object.keys(seenHeaders ?? {}).some((name) => name.toLowerCase() === 'traceparent')).toBe(false);
+  });
+
   it('returns a dry-run preview without issuing the request', async () => {
     const fetchImpl = vi.fn(async (): Promise<Response> => textResponse('should not be fetched'));
     const backend = new WebFetchCapabilityBackend({ fetchImpl: fetchImpl as unknown as typeof fetch });

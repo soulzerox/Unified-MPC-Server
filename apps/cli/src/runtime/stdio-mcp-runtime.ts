@@ -371,6 +371,52 @@ async function resolveStructuralRoot(
   return lookup(input.workspaceId);
 }
 
+/**
+ * #136: workspace source identity observation is a traced path, so a bounded
+ * traceparent on the provider call becomes the validated trace id passed to
+ * Git observation.
+ */
+export function createWorkspaceSourceIdentityProvider(
+  gitService: Pick<GitService, 'observeWorkspace'>,
+  custodyActor: FileActor,
+): (
+  workspace: NativeThaiRagWorkspace,
+  trace?: ThaiRagTraceMetadata,
+) => Promise<WorkspaceSourceEvidenceIdentity | null> {
+  return async (workspace, trace): Promise<WorkspaceSourceEvidenceIdentity | null> => {
+    // Admission verification must be idempotent for the exact source the
+    // provider already admitted (issue #422). Git identity is cheap to read
+    // and changes whenever tracked or untracked source content changes.
+    try {
+      const traceId = parseTraceparent(boundedThaiRagTraceMetadata(trace)?.traceparent ?? '')?.traceId;
+      const observed = await gitService.observeWorkspace(custodyActor, workspace.id, {}, undefined, traceId);
+      if (!observed.ok) return null;
+      const source = observed.value;
+      return {
+        repositoryIdentity: source.repositoryIdentity,
+        gitCommonDirIdentity: source.gitCommonDirIdentity,
+        worktreeIdentity: source.worktreeIdentity,
+        ...(source.branch === null ? {} : { branchName: source.branch }),
+        workspaceHead: source.head,
+        dirtyFingerprint: source.dirtyFingerprint,
+        stagedFingerprint: source.stagedFingerprint,
+        // #210 §13: a plain checkout binds only when the worktree is clean
+        // and exactly on the manifest commit; deletions are declared to the
+        // provider instead of being fenced as expectations.
+        dirtyState: source.statusEntries.length === 0 ? 'clean' : 'dirty',
+        deletedPaths: source.statusEntries
+          .filter((entry) => entry.kind === 'deleted')
+          .map((entry) => entry.path),
+        // The additions counterpart: the fence cannot see a Goal path the
+        // overlay never recorded, so the binding check needs the full set.
+        changedPaths: Array.from(new Set(source.statusEntries.map((entry) => entry.path))).sort(),
+      };
+    } catch {
+      return null;
+    }
+  };
+}
+
 export function createStdioMcpRuntime(
   dataPath: string,
   workspace: Workspace,
@@ -708,37 +754,7 @@ export function createStdioMcpRuntime(
         ...(entry.lifecycleKind === undefined ? {} : { lifecycleKind: entry.lifecycleKind }),
         ...(entry.goalId === undefined ? {} : { goalId: entry.goalId }),
       })),
-    workspaceSourceIdentityProvider: async (workspace): Promise<WorkspaceSourceEvidenceIdentity | null> => {
-      // Admission verification must be idempotent for the exact source the
-      // provider already admitted (issue #422). Git identity is cheap to read
-      // and changes whenever tracked or untracked source content changes.
-      try {
-        const observed = await gitService.observeWorkspace(custodyActor, workspace.id);
-        if (!observed.ok) return null;
-        const source = observed.value;
-        return {
-          repositoryIdentity: source.repositoryIdentity,
-          gitCommonDirIdentity: source.gitCommonDirIdentity,
-          worktreeIdentity: source.worktreeIdentity,
-          ...(source.branch === null ? {} : { branchName: source.branch }),
-          workspaceHead: source.head,
-          dirtyFingerprint: source.dirtyFingerprint,
-          stagedFingerprint: source.stagedFingerprint,
-          // #210 §13: a plain checkout binds only when the worktree is clean
-          // and exactly on the manifest commit; deletions are declared to the
-          // provider instead of being fenced as expectations.
-          dirtyState: source.statusEntries.length === 0 ? 'clean' : 'dirty',
-          deletedPaths: source.statusEntries
-            .filter((entry) => entry.kind === 'deleted')
-            .map((entry) => entry.path),
-          // The additions counterpart: the fence cannot see a Goal path the
-          // overlay never recorded, so the binding check needs the full set.
-          changedPaths: Array.from(new Set(source.statusEntries.map((entry) => entry.path))).sort(),
-        };
-      } catch {
-        return null;
-      }
-    },
+    workspaceSourceIdentityProvider: createWorkspaceSourceIdentityProvider(gitService, custodyActor),
     // #210 §13: the driver owns no branch or merge-policy port, so resolve the
     // exact ref where that state already lives. A checkout without a branch or
     // origin returns null and indexes `absent`; a corrupt store throws and the

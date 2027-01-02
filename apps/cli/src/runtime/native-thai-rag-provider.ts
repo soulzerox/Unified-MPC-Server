@@ -5,6 +5,7 @@ import {
   classifyWorkspaceSourceEvidence,
   err,
   ok,
+  parseTraceparent,
   type AppError,
   type Result,
   type ResultBudget,
@@ -260,6 +261,7 @@ export interface NativeThaiRagProviderDriverOptions {
    */
   readonly workspaceSourceIdentityProvider?: (
     workspace: NativeThaiRagWorkspace,
+    trace?: ThaiRagTraceMetadata,
   ) => Promise<WorkspaceSourceEvidenceIdentity | null>;
   /**
    * The exact canonical ref this workspace means to bind, plus the repository
@@ -919,7 +921,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       // tracked-file enumeration is the only check that can fire (#137). Scoped paths were
       // already classified at entry.
       const excluded = requestedPaths.length === 0
-        ? [...new Set([...requestedSecrets, ...(await this.trackedSecretPaths(workspace.rootPath))])]
+        ? [...new Set([...requestedSecrets, ...(await this.trackedSecretPaths(workspace.rootPath, trace))])]
         : requestedSecrets;
       return ok(this.planWithSecretExclusions({ binding: 'absent', fence: 'none' }, excluded));
     }
@@ -938,7 +940,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     }
     if (resolution.status === 'absent') {
       const excluded = requestedPaths.length === 0
-        ? [...new Set([...requestedSecrets, ...(await this.trackedSecretPaths(workspace.rootPath))])]
+        ? [...new Set([...requestedSecrets, ...(await this.trackedSecretPaths(workspace.rootPath, trace))])]
         : requestedSecrets;
       return ok(this.planWithSecretExclusions({ binding: 'absent', fence: 'none' }, excluded));
     }
@@ -950,7 +952,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         const tombstones = goalWorkspaceId === null ? [] : await this.goalTombstones(goalWorkspaceId);
         const fence = await this.buildCanonicalFence(workspace.rootPath, requestedPaths, null, tombstones);
         const excluded = requestedPaths.length === 0
-          ? [...new Set([...requestedSecrets, ...(await this.trackedSecretPaths(workspace.rootPath))])]
+          ? [...new Set([...requestedSecrets, ...(await this.trackedSecretPaths(workspace.rootPath, trace))])]
           : requestedSecrets;
         return ok(this.planWithSecretExclusions({
           binding: 'goal_unadmitted',
@@ -979,7 +981,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         // a residual window no Unified-side check can close without child cooperation.
         const excluded = [...new Set([
           ...requestedSecrets,
-          ...(await this.secretPathsAmong(workspace.rootPath, await this.fullRequestCandidates(workspace.rootPath, [...view.keys()], requestedPaths))),
+          ...(await this.secretPathsAmong(workspace.rootPath, await this.fullRequestCandidates(workspace.rootPath, [...view.keys()], requestedPaths, trace))),
         ])];
         // A Goal's worktree may be dirty because the overlay records the
         // changed bytes. When it does not — no entry yet for a change, an
@@ -987,7 +989,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         // is not what this worktree holds, so claiming it would publish bytes
         // the base revision never contained. The fence sees only view keys, so
         // the status paths from the admission probe supply the additions.
-        const evidence = await this.workspaceEvidence(workspace.workspaceId);
+        const evidence = await this.workspaceEvidence(workspace.workspaceId, trace);
         if (fence.drifted || !this.goalViewCoversWorktree(evidence, view, tombstones)) {
           return ok(this.planWithSecretExclusions({
             binding: 'dirty',
@@ -1001,7 +1003,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
         }
         return ok(this.planWithSecretExclusions({ binding: 'bound', fence: fence.fence, ...fence.fields, sourceIdentity: identity }, excluded));
       }
-      const evidence = await this.workspaceEvidence(workspace.workspaceId);
+      const evidence = await this.workspaceEvidence(workspace.workspaceId, trace);
       const sameRevision = evidence?.workspaceHead === identity.commit_sha;
       const view = sameRevision
         ? new Map(manifest.entries.map((entry) => [entry.path, entry.contentHash] as const))
@@ -1016,9 +1018,9 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       // otherwise the tracked+untracked enumeration for a full request. Gitignored files
       // remain outside that enumeration; only the child's own sensitive-path skip answers.
       const postFenceSecrets = view !== null
-        ? await this.secretPathsAmong(workspace.rootPath, await this.fullRequestCandidates(workspace.rootPath, [...view.keys()], requestedPaths))
+        ? await this.secretPathsAmong(workspace.rootPath, await this.fullRequestCandidates(workspace.rootPath, [...view.keys()], requestedPaths, trace))
         : requestedPaths.length === 0
-          ? await this.trackedSecretPaths(workspace.rootPath)
+          ? await this.trackedSecretPaths(workspace.rootPath, trace)
           : [];
       const excluded = [...new Set([...requestedSecrets, ...postFenceSecrets])];
       // Only a clean checkout exactly on the manifest commit contains the
@@ -1053,11 +1055,11 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       .map((entry) => entry.path);
   }
 
-  private async workspaceEvidence(workspaceId: string): Promise<WorkspaceSourceEvidenceIdentity | null> {
+  private async workspaceEvidence(workspaceId: string, trace?: ThaiRagTraceMetadata): Promise<WorkspaceSourceEvidenceIdentity | null> {
     const provider = this.options.workspaceSourceIdentityProvider;
     if (provider === undefined) return null;
     try {
-      return await provider({ id: workspaceId, realRootPath: this.workspaceRoots.get(workspaceId) ?? '' });
+      return await provider({ id: workspaceId, realRootPath: this.workspaceRoots.get(workspaceId) ?? '' }, boundedThaiRagTraceMetadata(trace));
     } catch {
       // No observation means `dirtyState` is unknown, which never binds a
       // plain checkout; the call still indexes, just unanchored.
@@ -1072,8 +1074,8 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
    * non-git workspace) is "not checked here", like every other unchecked candidate: the
    * child's own skip policy answers, and a gitignored secret file remains outside this net.
    */
-  private async trackedSecretPaths(rootPath: string): Promise<readonly string[]> {
-    const files = await this.trackedFiles(rootPath);
+  private async trackedSecretPaths(rootPath: string, trace?: ThaiRagTraceMetadata): Promise<readonly string[]> {
+    const files = await this.trackedFiles(rootPath, trace);
     return files === null ? [] : this.secretPathsAmong(rootPath, files);
   }
 
@@ -1088,9 +1090,10 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     rootPath: string,
     viewKeys: readonly string[],
     requestedPaths: readonly string[],
+    trace?: ThaiRagTraceMetadata,
   ): Promise<readonly string[]> {
     if (requestedPaths.length > 0) return viewKeys;
-    const tracked = await this.trackedFiles(rootPath);
+    const tracked = await this.trackedFiles(rootPath, trace);
     if (tracked === null) return viewKeys;
     return [...new Set([...viewKeys, ...tracked])];
   }
@@ -1102,14 +1105,16 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
    * gitignored file is outside both — the child's gitignored skip covers it. The union of
    * the discovery halves is the full set, extension-blind.
    */
-  private async trackedFiles(rootPath: string): Promise<readonly string[] | null> {
+  private async trackedFiles(rootPath: string, trace?: ThaiRagTraceMetadata): Promise<readonly string[] | null> {
     // No `.git`-at-root pre-check: a workspace root need not be the repo root (the evidence
     // layer canonicalizes via `--show-toplevel` from any in-repo cwd), so gating on an entry
     // at the root would fail open for subdir workspaces. Discovery failure is the null case.
+    const traceId = parseTraceparent(boundedThaiRagTraceMetadata(trace)?.traceparent ?? '')?.traceId;
     const discovered = await discoverStructuralFiles({
       repositoryRoot: rootPath,
+      ...(traceId === undefined ? {} : { traceId }),
       listFiles: async (root) => {
-        const listed = await gitListFilesZ(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
+        const listed = await gitListFilesZ(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], undefined, traceId);
         return listed.ok ? listed : err(appError(listed.error.code, `secret candidate discovery refused ${root}: ${listed.error.message}`));
       },
     });
@@ -1968,7 +1973,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       for (const workspace of workspaces.filter((entry) => pending.has(entry.id)
         && requestedWorkspaceId === entry.id)) {
         const reason = this.pendingReindexReasons.get(workspace.id) ?? 'startup_verification';
-        const verification = await this.evaluateWorkspaceVerification(workspace, reason);
+        const verification = await this.evaluateWorkspaceVerification(workspace, reason, trace);
         if (verification.skip) {
           // The persisted verification proves this exact source identity was
           // already admitted. Drop the pending marker so a restart or another
@@ -2033,6 +2038,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
   private async evaluateWorkspaceVerification(
     workspace: NativeThaiRagWorkspace,
     reason: ThaiRagReindexReason,
+    trace?: ThaiRagTraceMetadata,
   ): Promise<{ readonly skip: boolean; readonly sourceIdentity?: WorkspaceSourceEvidenceIdentity }> {
     if (reason === 'explicit_request' || reason === 'explicit_force_reindex') {
       return { skip: false };
@@ -2041,7 +2047,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     if (provider === undefined) return { skip: false };
     let sourceIdentity: WorkspaceSourceEvidenceIdentity | null;
     try {
-      sourceIdentity = await provider(workspace);
+      sourceIdentity = await provider(workspace, boundedThaiRagTraceMetadata(trace));
     } catch {
       return { skip: false };
     }
@@ -2059,10 +2065,13 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
     // usable snapshot. Pre-edit evidence resolves the provider's persisted
     // active generation, which survives provider process restarts; matching it
     // to the recorded generation proves the snapshot is still active (#422).
-    return { skip: await this.workspaceSnapshotIsCurrent(recorded.value), sourceIdentity };
+    return { skip: await this.workspaceSnapshotIsCurrent(recorded.value, trace), sourceIdentity };
   }
 
-  private async workspaceSnapshotIsCurrent(record: ThaiRagWorkspaceVerificationRecord): Promise<boolean> {
+  private async workspaceSnapshotIsCurrent(
+    record: ThaiRagWorkspaceVerificationRecord,
+    trace?: ThaiRagTraceMetadata,
+  ): Promise<boolean> {
     if (record.probeFilePath === undefined || record.generationId === undefined || this.launchConfig === undefined || !this.started) {
       return false;
     }
@@ -2072,7 +2081,7 @@ export class NativeThaiRagProviderDriver implements ThaiRagProviderDriver {
       const status = await this.probeSessions.call(SERVER_NAME, this.launchConfig, 'pre_edit_context', {
         file_path: record.probeFilePath,
         workspace_id: record.workspaceId,
-      }, undefined, {}, undefined, this.snapshotProbeTimeoutMs);
+      }, undefined, {}, undefined, this.snapshotProbeTimeoutMs, boundedThaiRagTraceMetadata(trace));
       const normalized = normalizeWorkerCallResult('pre_edit_context', status);
       if (!normalized.ok) return false;
       const generation = nestedString(normalized.value, 'index_generation_id');
